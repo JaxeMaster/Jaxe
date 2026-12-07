@@ -203,7 +203,7 @@ fn main() -> Result<()> {
         } => {
             // `JAXE_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             // there, with the end of the title's slots that follows from it.
-            if let Some(n) = std::env::var("JAXE_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
+            if let Some(n) = view_limit_from_env(std::env::var("JAXE_VIEW_LIMIT").ok().as_deref()) {
                 jaxe_hle::translate_as_host(n);
             }
             translate::run(paths, validate, pipelines, list, jobs)
@@ -218,6 +218,9 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // For the overlay's profile row (`jaxe_gpu::overlay::perf`).
+            // SAFETY: at the start, before any other thread reads the environment.
+            unsafe { std::env::set_var("JAXE_CONSOLE_SHOWN", match console { Console::SeriesX => "SERIES X", Console::SeriesS => "SERIES S" }) };
             if execute {
                 advisor::check();
                 mods::load_mfg();
@@ -294,4 +297,28 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let game = jaxe_core::Config::load()?.game_dir;
     anyhow::ensure!(game.is_some(), "no paths given and JAXE_GAME_DIR is not set");
     Ok(game.into_iter().collect())
+}
+
+/// Parses the diagnostic null-slot override. Trim shell-added whitespace, as other JAXE switches do.
+fn view_limit_from_env(value: Option<&str>) -> Option<u32> {
+    value.and_then(|value| value.trim().parse().ok())
+}
+
+#[cfg(test)]
+mod view_limit_tests {
+    use super::view_limit_from_env;
+
+    #[test]
+    fn view_limit_accepts_shell_whitespace() {
+        assert_eq!(view_limit_from_env(Some(" 1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("1024 ")), Some(1024));
+        assert_eq!(view_limit_from_env(Some("\t1024\n")), Some(1024));
+    }
+
+    #[test]
+    fn view_limit_ignores_missing_or_invalid_values() {
+        for value in [None, Some(""), Some("   "), Some("abc"), Some("4294967296")] {
+            assert_eq!(view_limit_from_env(value), None, "{value:?}");
+        }
+    }
 }

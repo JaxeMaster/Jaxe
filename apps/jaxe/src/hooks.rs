@@ -148,6 +148,50 @@ extern "system" fn wc_heap_free(allocator: u64, at: u64) -> u64 {
     original(allocator, at)
 }
 
+/// Where `slot_ensure` was, and the title's lock functions and the range
+/// allocator's lock token, as addresses (`jaxe_game::hooks::RangeAllocator`).
+static SLOT_ENSURE: AtomicUsize = AtomicUsize::new(0);
+static RANGE_LOCK: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+/// In place of `slot_ensure(owner, size, slot)`: the function, with the range
+/// allocator's lock held from its unlocked size check to its last allocation, so
+/// two workers cannot both allocate a slot's live node. The lock is the title's
+/// own recursive one: the frees and allocations inside take it again as they did.
+extern "system" fn slot_ensuring(owner: u64, size: u64, slot: u64) -> u64 {
+    let [lock_fn, unlock_fn, lock] = [0, 1, 2].map(|i| RANGE_LOCK[i].load(Ordering::Acquire));
+    // SAFETY: the title's function as it was, and its lock functions, whose
+    // addresses are stored before the detour is placed; the registers reach the
+    // function as the caller set them.
+    unsafe {
+        let original: extern "system" fn(u64, u64, u64) -> u64 = std::mem::transmute(SLOT_ENSURE.load(Ordering::Acquire));
+        let enter: extern "system" fn(usize) = std::mem::transmute(lock_fn);
+        let leave: extern "system" fn(usize) = std::mem::transmute(unlock_fn);
+        enter(lock);
+        let result = original(owner, size, slot);
+        leave(lock);
+        result
+    }
+}
+
+/// Detours the title's range allocator's `slot_ensure` to run under the
+/// allocator's lock (`jaxe_game::hooks::RangeAllocator`), in the image at
+/// `base`, if it is a build we have it for. Call before the title runs.
+pub fn range_allocator(blake3_hex: &str, base: usize) {
+    let Some(r) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.range_allocator) else {
+        return;
+    };
+    for (i, rva) in [r.lock_fn, r.unlock_fn, r.lock].into_iter().enumerate() {
+        RANGE_LOCK[i].store(base + rva, Ordering::Release);
+    }
+    let f = r.slot_ensure;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`;
+    // `detour` compares the entry's bytes; no title code runs yet.
+    match unsafe { jaxe_loader::detour(base + f.rva, f.entry, f.rip_relative, slot_ensuring as *const () as usize, &SLOT_ENSURE) } {
+        Ok(()) => tracing::info!("hook: range allocator's slot_ensure at title+{:#x} runs under its lock", f.rva),
+        Err(e) => tracing::warn!("hook: range allocator's slot_ensure at title+{:#x} not placed: {e}; its race can hang the title", f.rva),
+    }
+}
+
 /// Gives the title's write-combined heap and its alias pool room past the
 /// console's (`jaxe_game::hooks::Capacities`), in the image at `base`,
 /// if it is a build we have them for. Both are sized for the console's
@@ -826,7 +870,28 @@ extern "system" fn phases_created() -> u64 {
     let original: extern "system" fn() -> u64 = unsafe { std::mem::transmute(PHASES_CREATE.load(Ordering::Acquire)) };
     let result = original();
     jaxe_hle::modules::d3d12x::wait_until_all_made();
+    after_load_reset();
     result
+}
+
+/// After the title built its render phases (a loading screen's end): its frame reset once, 5 s later, at most once a
+/// minute, as an F10 change of a restart-list option does. Some starts have flickering shadows or lights after a
+/// load that such a reset cures. `JAXE_LOAD_RESET=0` turns it off.
+fn after_load_reset() {
+    use std::sync::atomic::AtomicU64;
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if std::env::var_os("JAXE_LOAD_RESET").is_some_and(|v| v == "0") {
+        return;
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if now.saturating_sub(LAST.load(Ordering::Relaxed)) < 60 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("jaxe load reset".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        jaxe_hle::settings::reset_frame("after a load");
+    });
 }
 
 /// Detours the routine that builds the title's render phases in the image

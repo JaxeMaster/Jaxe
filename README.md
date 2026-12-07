@@ -7,4 +7,4 @@ An Xbox Series compatibility layer for Windows, tuned for AMD Radeon cards (RX 6
 shaders once (a progress bar shows it).
 
 No game files are included. Licensed under the GNU General Public License v3.0 or later (see LICENSE); a modified
-version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, the mod menu).
+version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, OptiScaler, the mod menu).

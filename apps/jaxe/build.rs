@@ -105,9 +105,19 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    replacements_in(&repo.join("shaders").join("replace"), &repo.join("target").join("shader-replace"));
+    // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
+    // JAXE_VIGNETTE=on).
+    replacements_in(
+        &repo.join("shaders").join("replace").join("vignette"),
+        &repo.join("target").join("shader-replace").join("vignette"),
+    );
+}
+
+fn replacements_in(sources: &Path, out: &Path) {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
-    let sources = shaders.join("replace");
-    let out = repo.join("target").join("shader-replace");
+    let (sources, out) = (sources.to_path_buf(), out.to_path_buf());
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");

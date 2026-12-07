@@ -215,7 +215,7 @@
     "setting.tex_lod_scale_slod3.label": "Zasięg teks., dal. 3",
     "setting.tex_lod_scale_slod4.about": "Skala zasięgu dla bardzo dalekich modeli, poziom 4.",
     "setting.tex_lod_scale_slod4.label": "Zasięg teks., dal. 4",
-    "setting.texture_detail.about": "Tekstury strumieniowane 1 lub 2 poziomy niżej: oszczędza ok. 75% VRAM bliskich tekstur na poziom (zob. F9).",
+    "setting.texture_detail.about": "Tekstury strumieniowane 1 lub 2 poziomy niżej: oszczędza ok. 75% VRAM bliskich tekstur na poziom (zob. F3).",
     "setting.texture_detail.label": "Szczegóły tekstur",
     "setting.texture_quality.about": "Jakość tekstur; brak znalezionego czytelnika.",
     "setting.texture_quality.label": "Jakość tekstur",

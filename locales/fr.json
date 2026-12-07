@@ -215,7 +215,7 @@
     "setting.tex_lod_scale_slod3.label": "Dist. tex., loin 3",
     "setting.tex_lod_scale_slod4.about": "Échelle de distance pour modèles très lointains, niv. 4.",
     "setting.tex_lod_scale_slod4.label": "Dist. tex., loin 4",
-    "setting.texture_detail.about": "Textures streamées 1 ou 2 niveaux plus bas : réduit d'env. 75% la VRAM des textures proches par niveau (voir F9).",
+    "setting.texture_detail.about": "Textures streamées 1 ou 2 niveaux plus bas : réduit d'env. 75% la VRAM des textures proches par niveau (voir F3).",
     "setting.texture_detail.label": "Détail des textures",
     "setting.texture_quality.about": "Qualité des textures ; aucun lecteur trouvé.",
     "setting.texture_quality.label": "Qualité textures",
