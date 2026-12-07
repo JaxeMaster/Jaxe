@@ -212,6 +212,8 @@ dependencies = [
  "anyhow",
  "blake3",
  "clap",
+ "jaxe-coop",
+ "jaxe-coop-shell",
  "jaxe-core",
  "jaxe-game",
  "jaxe-hle",
@@ -222,6 +224,31 @@ dependencies = [
  "memchr",
  "tracing",
  "walkdir",
+ "windows-sys",
+]
+
+[[package]]
+name = "jaxe-abi"
+version = "0.1.0"
+
+[[package]]
+name = "jaxe-coop"
+version = "0.1.0"
+dependencies = [
+ "jaxe-abi",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "jaxe-coop-shell"
+version = "0.1.0"
+dependencies = [
+ "jaxe-abi",
+ "jaxe-coop",
+ "jaxe-hle",
+ "jaxe-loader",
+ "tracing",
  "windows-sys",
 ]
 
@@ -275,6 +302,7 @@ name = "jaxe-hle"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "jaxe-abi",
  "jaxe-core",
  "jaxe-formats",
  "jaxe-game",
@@ -295,6 +323,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "iced-x86",
+ "jaxe-abi",
  "jaxe-core",
  "jaxe-pe",
  "jaxe-tracy",

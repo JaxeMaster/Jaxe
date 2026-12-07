@@ -21,6 +21,10 @@ jaxe-formats = { path = "crates/jaxe-formats" }
 jaxe-pipeline = { path = "crates/jaxe-pipeline" }
 jaxe-game = { path = "crates/jaxe-game" }
 jaxe-tracy = { path = "crates/jaxe-tracy" }
+# Co-op (two players, JAXE_COOP): plain shared types, co-op itself, and the part of it the program keeps.
+jaxe-abi = { path = "crates/jaxe-abi" }
+jaxe-coop = { path = "crates/jaxe-coop" }
+jaxe-coop-shell = { path = "crates/jaxe-coop-shell" }
 
 # External crates
 anyhow = "1.0.104"

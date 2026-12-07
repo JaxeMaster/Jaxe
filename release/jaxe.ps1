@@ -65,7 +65,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
-    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'
+    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'
 }
 
@@ -150,9 +150,9 @@ $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 
     'reflection_quality', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
     'rt_directional_shadows', 'rt_local_shadows', 'rt_lod_light_shadows', 'rt_dynamic_shadows', 'bvh_quality', 'global_illumination_quality',
     'motion_blur', 'upscaler_sharpening', 'taa'
-# High end: the console's detail, with draw distance 0.5: busy streets are limited by the objects drawn each frame
-# (render size barely changes the rate there), and LOD 0.5 measured +10% on the turning-camera bench, ground clean.
-$HighGame = @{ lod_scale = '0.5' }
+# High end: the console's detail, draw distance included (0.5 in 07.2 measured within noise, 48.0 vs 47.2 fps, and
+# players saw textures and buildings flip between low and high detail).
+$HighGame = @{}
 $LowGame = @{
     texture_detail = '1 level down'; lod_scale = '0.5'; grass_lod = '0.25'; small_cull_threshold = '2'
     volumetrics_quality = 'low'; directional_shadow_quality = 'low'; reflection_quality = 'low'; particle_quality = 'low'
@@ -191,14 +191,6 @@ function Get-AutoSettings($hw) {
     if ($mh -lt 1080) { $set.Resolution = 'Monitor'; $why += "Monitor ${mh}p: renders at the monitor's size" }
     $why += 'Anti-Lag 2 on, frame generation off, smooth shader compiles'
     [pscustomobject]@{ Set = $set; Why = $why }
-}
-
-# Graphics memory other programs hold on the card now (MB), or $null where Windows' counters can't be read.
-function Get-CardUseMB {
-    try {
-        $c = Get-Counter '\GPU Adapter Memory(*)\Dedicated Usage' -ErrorAction Stop
-        [int](($c.CounterSamples | Measure-Object CookedValue -Maximum).Maximum / 1MB)
-    } catch { $null }
 }
 
 # Tune for a frame rate: the profile picked stays, and so does the picture (1080p, FSR 4 at native size: anti-aliasing
@@ -276,6 +268,9 @@ function Invoke-Tune($target) {
     foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
     $s.FrameRate = "$target"
     if ($boxes) { foreach ($k in @($boxes.Keys)) { Set-Val $k } }
+    # The window's boxes show the tuned values too: Show-Tier (and closing the launcher) read the boxes back into
+    # the settings, and stale boxes put the old values back over the tuned ones (testers: "doesn't save").
+    if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
     Save-Settings $s; Show-Tier
     $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
     $report = "$head`n`n" + ($results -join "`n")
@@ -310,6 +305,9 @@ function Get-Launch($hw, $s) {
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
     $uq = & $pick $s.UpscaleQuality 'Native' 'Native'
+    # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
+    # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
+    if ($s.UpscaleQuality -eq 'Profile' -and $res -notin '1080p', '936p', '720p') { $uq = 'Quality' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -370,6 +368,9 @@ function Get-Launch($hw, $s) {
     # short and no tearing keep Windows composing (a little less smooth; the taskbar can show).
     if ($s.Window -like 'Borderless (*') { $e.JAXE_DISPLAY_MODE = 'borderless'; $e.JAXE_BORDERLESS_SHORT = 1; $e.JAXE_NO_TEARING = 1 }
     else { $e.JAXE_DISPLAY_MODE = $s.Window.ToLower() }
+    # The game's own 'borderless' setting (settings.ini, F10) switched a Windowed pick to borderless at once: the
+    # launcher's pick decides at every start (the env value wins over the file's; Alt+Enter still switches in game).
+    $e.JAXE_BORDERLESS = if ($s.Window -eq 'Windowed') { '0' } else { '1' }
     $e.JAXE_CONTROLS = switch ($s.Controls) { 'Mouse and keyboard' { 'mnk' } 'Controller only' { 'pad' } default { 'auto' } }
     # Controller only: the native mouse and keyboard (aim, map, menus, key prompts) off as well.
     if ($s.Controls -eq 'Controller only') { $e.JAXE_MNK = 0 }
@@ -395,6 +396,9 @@ function Get-Launch($hw, $s) {
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
     if ($s.FirstPerson -eq 'On') { $e.JAXE_FIRST_PERSON = 'on' }
     if ($s.Theme -eq 'Red') { $e.JAXE_THEME = 'red' }
+    # Two-player co-op (experimental): loaded and waiting; host or join from its own menu in game (F6), LAN or a VPN.
+    if ($s.Coop -eq 'On') { $e.JAXE_COOP = 'standby' }
+    $e.JAXE_RELEASE = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     # The darkened screen edges are off by default (the final pass's replacement draws none); On brings the game's back.
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
@@ -402,24 +406,19 @@ function Get-Launch($hw, $s) {
     # Low end: fewer pipeline compile threads beside the game (less CPU and RAM at once).
     # (Only on smaller CPUs: on 12+ threads fewer workers only made the once-per-version compile slower.)
     if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
+    # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
+    # some drivers goes away with fewer at once.
+    switch ($s.CompileThreads) { 'Max' { $e.JAXE_PRELOAD_THREADS = 'max' } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+)=(.*)$') { $e[$Matches[1]] = $Matches[2].Trim() } }
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
-    # ponytail: a fixed 2 GB streamed-memory budget on 8 GB cards; measure and tune per card size.
-    # The title streams into a pool sized for a console (Series X 6236 MB, Series S 3977 MB) that has the whole memory to itself. On a PC the
-    # browser, Discord and Windows hold 2-4 GB of the card too: a full card moves the game's memory into system RAM,
-    # and the frame rate halves minutes into play (RX 9070 XT 16 GB: 15.4 of 16 GB used, 2.1 GB spilled, 48 -> 21 fps).
-    # Auto: the card's memory less what other programs hold on it right now (browser, Discord, Windows), less
-    # what the game needs beside the pool (measured on High end: ~9 GB with ray tracing, spill included; Low end
-    # ~5.5 GB). Between 1.5 GB and the console's own pool size; a card whose use can't be read gets the table.
+    # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
+    # sized for a console that has all its memory to itself: on a 16 GB card it filled the card and spilled into
+    # system RAM (fps halving minutes in); 3.6 GB measured clean there. 07.2 sized it from the memory other programs
+    # held at launch, and Windows' counter read 5-6 GB on some idle PCs: 1.6 GB pools on 16 GB cards left the world a
+    # low-resolution mosaic (whole walls missing). A number in StreamBudget still sets it by hand.
+    # ponytail: fixed table by card size; per-card tuning from player logs if it falls short.
     $budget = if ($hw.VramGB -ge 20) { 0 } elseif ($hw.VramGB -ge 16) { 3600 } elseif ($hw.VramGB -ge 12) { 2600 } else { 2000 }
-    $others = Get-CardUseMB
-    if ($null -ne $others) {
-        $beside = if ($low) { 5500 } else { 9000 }
-        $title = if ($console -eq 'Series S') { 3977 } else { 6236 }
-        $budget = [math]::Max(1500, [math]::Min($title, $hw.VramGB * 1024 - $others - $beside))
-        if ($budget -ge $title) { $budget = 0 }
-    }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     $sum = "$prof  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
@@ -432,19 +431,35 @@ function Get-Launch($hw, $s) {
 }
 
 # Writes the profile's keys into the game's settings file (the engine writes the full file at its first start;
-# a key missing is added under the right section).
+# a key missing is added under the right section). What it wrote is kept beside it (launcher-wrote.ini): a key whose
+# value in the file differs from that while the launcher's own pick did not change since was changed in the game's F10
+# menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
 function Set-GameSettings($game) {
     if (-not $TitleId) { return }
     $dir = Join-Path $Root "data\$TitleId"
     $file = Join-Path $dir 'settings.ini'
+    $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
     $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { "[untested]`r`n" }
-    foreach ($k in $game.Keys) {
-        $pattern = "(?m)^[ \t]*$k[ \t]*=.*$"
-        if ($text -match $pattern) { $text = [regex]::Replace($text, $pattern, "$k = $($game[$k])") }
+    $wrote = @{}
+    if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
+    $taken = $false
+    foreach ($k in @($game.Keys)) {
+        $pattern = "(?m)^[ \t]*$k[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$"
+        $m = [regex]::Match($text, $pattern)
+        $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
+        $d = "D_$k"
+        if ($null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices[$d] -contains $inFile) {
+            $s[$d] = $inFile; $game[$k] = $inFile; $taken = $true
+            if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
+            continue
+        }
+        if ($m.Success) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
         else { $text = $text.TrimEnd() + "`r`n$k = $($game[$k])`r`n" }
     }
+    if ($taken) { Save-Settings $s }
     [IO.File]::WriteAllText($file, $text)
+    [IO.File]::WriteAllLines($wroteFile, [string[]]@($game.Keys | ForEach-Object { "$_=$($game[$_])" }))
 }
 
 function Test-Ready($s) {
@@ -1015,6 +1030,8 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Insert opens menu). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Not used with frame generation: the frame rate '30 game, 60 shown' uses frame generation too, so pick 60 or Uncapped with Frame generation Off for it."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
+    CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
+    Coop           = "Two-player co-op, experimental. On: in game press F6 for the co-op menu: one player hosts, the other joins with the host's address (same network, or a VPN such as Hamachi or ZeroTier; UDP port 7790 open on the host).`nBoth players need this same version. Its panels show over the game in Borderless or Windowed, not in Fullscreen. Missions are not synced yet."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F3 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F3 toggles it in the game either way."
@@ -1175,7 +1192,7 @@ $gt.Add_TextChanged({ Update-Folder })
 # The two profiles, as cards: the one in use is outlined in red. Auto (nothing picked yet) follows the PC.
 $pPl.Controls.Add((New-Lbl 'Profile' 32 348 300 24 $Text $fH2))
 $profCards = @(
-    @{ K = 'High end'; T = "High end`nSeries X, the game's full detail and ray tracing, 1080p, FSR 4 at native size (sharp, anti-aliasing only), Anti-Lag 2, draw distance 0.5, 60 fps cap. For 12 GB+ cards and 24 GB+ RAM."; X = 32 }
+    @{ K = 'High end'; T = "High end`nSeries X, the game's full detail and ray tracing, 1080p, FSR 4 at native size (sharp, anti-aliasing only), Anti-Lag 2, 60 fps cap. Above 1080p FSR Quality. For 12 GB+ cards and 24 GB+ RAM."; X = 32 }
     @{ K = 'Low end'; T = "Low end`nSeries S, 1080p, FSR 4 at native size, Anti-Lag 2, 60 fps, lower world detail, shadows and texture memory. For 8 GB cards / 16 GB RAM."; X = 364 }
 )
 $profBtns = @()
@@ -1262,7 +1279,9 @@ Add-Choice $pSy 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'X
 Add-Choice $pSy 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $pSy 'F3 overlay at start' 'Overlay' @('Off', 'On')
 Add-Choice $pSy 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
+Add-Choice $pSy 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
 Add-Choice $pSy 'Mod menu (F7)' 'ModMenu' @('Off', 'On')
+Add-Choice $pSy 'Co-op multiplayer (F6)' 'Coop' @('Off', 'On')
 Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
 Add-Choice $pSy 'Crash data' 'CrashData' @('Off', 'On')
 $ey = Add-RowBase $pSy 'Advanced switches' 'Extra'
@@ -1449,6 +1468,18 @@ function Ask-CrashUpload {
     # (An install updated from a build without this asks nothing about crashes from before it.)
     if ($first -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
     if ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    # A 'device removed' crash (the card's driver stopped the game) with the AMD crash fix off on this card: offer it.
+    # (Players' 07.2 logs: most crashes on RX 7000/9000 were these; the fix stays opt-in there, as it made shadows
+    # under bridges flicker on an RX 9070 XT.)
+    if ($s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
+        $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($err -and (Select-String -LiteralPath $err.FullName -Pattern 'device removed' -SimpleMatch -Quiet)) {
+            if ((Show-Msg "The crash was the graphics driver stopping the game ('device removed').`n`nTurn on the AMD crash fix for this card? It often stops these crashes; it can make some shadows flicker, and the next start builds the shaders again once (a few minutes). (Graphics > AMD crash fix: set it back to Auto to undo.)" 'YesNo' 'Question') -eq 'Yes') {
+                $s.CrashFix = 'On (all AMD cards)'; Save-Settings $s
+                if ($boxes -and $boxes.Contains('CrashFix')) { Set-Val 'CrashFix' }
+            }
+        }
+    }
 }
 if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
 [void]$f.ShowDialog()

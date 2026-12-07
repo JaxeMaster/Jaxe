@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+jaxe-abi.workspace = true
 jaxe-core.workspace = true
 jaxe-gpu.workspace = true
 jaxe-loader.workspace = true

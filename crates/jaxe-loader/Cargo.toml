@@ -16,6 +16,7 @@ tracing.workspace = true
 jaxe-tracy.workspace = true
 blake3.workspace = true
 iced-x86.workspace = true
+jaxe-abi.workspace = true
 windows-sys = { workspace = true, features = [
     "Wdk_System_Threading",
     "Win32_Foundation",

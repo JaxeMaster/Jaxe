@@ -1,0 +1,11 @@
+[package]
+name = "jaxe-abi"
+description = "Plain types shared by the program and modules built apart from it (co-op's live DLL)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

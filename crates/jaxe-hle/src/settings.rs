@@ -850,3 +850,6 @@ fn thread() -> String {
     let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
     format!("thread {id}")
 }
+
+/// Co-op's page in the F10 menu: not shown in this build (co-op has its own menu, F6).
+pub fn set_other_page(_page: jaxe_abi::page::OtherPage) {}

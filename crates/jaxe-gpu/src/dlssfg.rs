@@ -1015,6 +1015,7 @@ impl Presenting {
             && !(hdr && !pictures.over.is_empty());
         // The layer's panel over the picture, if one shows: its buffer.
         let mut panel = None;
+        let mut shot = None;
         let ran = self.run(host, |list| {
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
@@ -1071,12 +1072,22 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
+                // Clipboard screenshot (Shift+2): taken on the real kept frame after the overlay copy.
+                if shown == Shown::Kept && crate::screenshot::take() {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    shot = crate::screenshot::record(&host.device, list, &back);
+                }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
         });
         if let Some(panel) = panel {
             // Until that list has run (or at once, if it did not).
             self.retire(Box::new(panel));
+        }
+        if let Some(shot) = shot
+            && ran
+        {
+            shot.finish_after_fence(self.fence.clone(), self.sent);
         }
         if ran {
             self.present();

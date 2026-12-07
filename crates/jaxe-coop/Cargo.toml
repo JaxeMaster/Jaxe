@@ -1,0 +1,36 @@
+[package]
+name = "jaxe-coop"
+description = "Co-op for the title (JAXE_COOP): its own hook, natives, address table and UDP layer."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tracing.workspace = true
+jaxe-abi.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Threading",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_Graphics_Gdi",
+] }
+
+# A stand-in second player for tests with one game: answers as host or guest
+# and walks a circle around the first position it is sent.
+[[bin]]
+name = "coop-peer"
+path = "src/bin/coop_peer.rs"
+
+[lints]
+workspace = true

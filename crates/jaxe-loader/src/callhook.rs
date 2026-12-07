@@ -28,24 +28,9 @@ use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualProtect};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-/// The general registers as the thunk saved them, lowest address first;
-/// `ret` is the return address on the stack (writable: see the module).
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Regs {
-    pub r11: u64,
-    pub r10: u64,
-    pub r9: u64,
-    pub r8: u64,
-    pub rdx: u64,
-    pub rcx: u64,
-    pub rax: u64,
-    pub flags: u64,
-    pub ret: u64,
-}
-
-/// Called before the hooked code, with the saved registers.
-pub type Before = unsafe extern "C" fn(*mut Regs);
+// The saved registers and the routine's type are the shared ones (`jaxe_abi::regs`): co-op, built apart,
+// hands its routines to [`hook_entry`].
+pub use jaxe_abi::regs::{Before, Regs};
 /// Called when a function whose return an [`after_stub`] took returns:
 /// its `rax`, and the slot to write the real return address into.
 pub type After = unsafe extern "C" fn(u64, *mut u64);

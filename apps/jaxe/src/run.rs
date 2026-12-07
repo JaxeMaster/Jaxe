@@ -36,6 +36,8 @@ pub fn run(
     jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     jaxe_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    // Co-op (JAXE_COOP, launcher Multiplayer): its settings read before the title runs; off, nothing of it runs.
+    jaxe_coop_shell::start();
     let image = jaxe_loader::load(&prepared, &images)?;
     // The title's watchdog is fed while a draw or dispatch waits for its
     // pipeline (`jaxe_gpu::pipeline`, "wait for every pipeline").
@@ -258,6 +260,9 @@ pub fn run(
     // hooks (active when `JAXE_MNK != 0` and `JAXE_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { jaxe_hle::mousehook::install(image.base()) };
+    // Co-op: its natives found in the title's code and its one hook, after every patch of ours (a native entry of
+    // ours it meets is refused cleanly by its prologue check). Off, it returns at once.
+    jaxe_coop_shell::title_mapped(image.base(), &hash);
     // SAFETY: imports are bound; from here on we run title code.
     let main = unsafe { Arc::new(image).spawn_main(dlls, jaxe_hle::modules::placement::title_thread)? };
     let code = main

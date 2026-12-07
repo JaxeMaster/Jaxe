@@ -114,13 +114,14 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static CHANGING: Mutex<()> = Mutex::new(());
 static NUMBER: AtomicU64 = AtomicU64::new(0);
 
-fn put(place: Place, panel: Panel) {
+fn put(place: Place, panel: Panel) -> u64 {
     let slot = &SLOTS[place as usize];
     let number = NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     *slot.panel.lock().unwrap_or_else(|e| e.into_inner()) = Some((number, panel));
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
     slot.shown.store(true, Ordering::Release);
     SHOWN.store(true, Ordering::Release);
+    number
 }
 
 fn take_away(place: Place) {
@@ -157,9 +158,26 @@ pub(crate) fn show_at_top(panel: Panel) {
     put(Place::Top, panel);
 }
 
+/// Shows `panel` in the middle of the top from the next present on and returns
+/// its panel number so the caller can later hide only this panel
+/// ([`hide_top_if`]).
+pub(crate) fn show_at_top_numbered(panel: Panel) -> u64 {
+    put(Place::Top, panel)
+}
+
 /// Shows no panel at the top from the next present on.
 pub(crate) fn hide_top() {
     take_away(Place::Top);
+}
+
+/// Shows no panel at the top from the next present on, only if the panel
+/// currently stored there is still the one numbered `number`.
+pub(crate) fn hide_top_if(number: u64) {
+    let slot = &SLOTS[Place::Top as usize];
+    let panel = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    if panel.as_ref().is_some_and(|(n, _)| *n == number) {
+        take_away(Place::Top);
+    }
 }
 
 /// Whether a panel is to be drawn.
@@ -530,6 +548,13 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
             ((c + 0.055) / 1.055).powf(2.4)
         }
     };
+    // Each colour is worked out once: a panel has a few hundred colours but
+    // hundreds of thousands of pixels, and the HDR10 code took 9 powf a pixel
+    // (with HDR on, every F3 refresh was a frame-time spike of tens of ms).
+    let linear: [f32; 256] = std::array::from_fn(|v| linear(v as u8));
+    let linear = |v: u8| linear[v as usize];
+    let white = crate::hdr::paper_white();
+    let mut pq_codes: std::collections::HashMap<[u8; 3], u32> = std::collections::HashMap::new();
     for y in 0..picture.height as usize {
         let row = &picture.pixels[y * picture.width as usize..(y + 1) * picture.width as usize];
         // SAFETY: inside the caller's rows.
@@ -555,15 +580,16 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
                         // The panel is drawn as SDR display values: decode
                         // its sRGB, place them at paper white in Rec.2020, and
                         // write the PQ code.
-                        let white = crate::hdr::paper_white();
-                        let (lr, lg, lb) = (linear(r), linear(g), linear(b));
-                        let code = |nits: f32| {
-                            (crate::hdr::pq_encode_nits(nits) * 1023.0).round().clamp(0.0, 1023.0) as u32
-                        };
-                        let r = (0.6274039 * lr + 0.3292830 * lg + 0.0433131 * lb) * white;
-                        let g = (0.0690973 * lr + 0.9195404 * lg + 0.0113623 * lb) * white;
-                        let b = (0.0163914 * lr + 0.0880133 * lg + 0.8955953 * lb) * white;
-                        let v = code(r) | code(g) << 10 | code(b) << 20 | 3 << 30;
+                        let v = *pq_codes.entry([r, g, b]).or_insert_with(|| {
+                            let (lr, lg, lb) = (linear(r), linear(g), linear(b));
+                            let code = |nits: f32| {
+                                (crate::hdr::pq_encode_nits(nits) * 1023.0).round().clamp(0.0, 1023.0) as u32
+                            };
+                            let r = (0.6274039 * lr + 0.3292830 * lg + 0.0433131 * lb) * white;
+                            let g = (0.0690973 * lr + 0.9195404 * lg + 0.0113623 * lb) * white;
+                            let b = (0.0163914 * lr + 0.0880133 * lg + 0.8955953 * lb) * white;
+                            code(r) | code(g) << 10 | code(b) << 20 | 3 << 30
+                        });
                         out.add(4 * x).cast::<u32>().write_unaligned(v);
                     }
                     Texel::Rgba16f => {

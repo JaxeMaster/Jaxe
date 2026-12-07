@@ -13987,19 +13987,32 @@ impl Host {
                     }
                 })
                 .flatten();
-            if state != D3D12_RESOURCE_STATE_COPY_DEST {
+            let show_overlay = crate::overlay::shown();
+            if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             }
             // The layer's panel over the frame, if one shows.
             let overlay =
-                if crate::overlay::shown() { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+                if show_overlay { crate::overlay::record(self, list, &back, format, width, height) } else { None };
+            // Clipboard screenshot (Shift+2): recorded after the overlay copy so
+            // any visible panel (such as the F3 performance overlay) is included.
+            let shot = crate::screenshot::take()
+                .then(|| {
+                    if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    }
+                    crate::screenshot::record(&self.device, list, &back)
+                })
+                .flatten();
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, &base.0.texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
             #[cfg(feature = "diagnostics")]
             let rows = crate::passrec::rows(list, &base.0.texture, frame);
             crate::barriers::record_textures(list, &unread);
-            list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            if state != D3D12_RESOURCE_STATE_PRESENT {
+                to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
+            }
             crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
@@ -14018,6 +14031,14 @@ impl Host {
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);
+            }
+            if let Some(shot) = shot {
+                if flown != 0 {
+                    // Handed off to a background worker once the host retires this flight.
+                    retire(shot.arm());
+                } else {
+                    shot.finish();
+                }
             }
             if let Some((buffer, footprint)) = capture {
                 crate::capture::save_read_back(frame, &buffer, &footprint);

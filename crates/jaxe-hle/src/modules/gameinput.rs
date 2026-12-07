@@ -293,18 +293,37 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
+/// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off. Shift+2 copies the
+/// current frame (including the F3 overlay) to the Windows clipboard (`jaxe_gpu::screenshot::request`); the `2` key is
+/// swallowed until released so the title does not act on it. F9 does nothing (it was the title's frame reset; players
+/// pressed it by mistake and asked for it gone: each reset made the title's targets again, VRAM and slow frames). The
+/// title is given none of these.
 /// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off. F9 does nothing
 /// (it was the title's frame reset; players pressed it by mistake and asked for it gone: each reset made the title's
-/// targets again, VRAM and slow frames). The title is given neither key.
+/// targets again, VRAM and slow frames). Shift+2 copies the frame shown, panels included, to the clipboard
+/// (`jaxe_gpu::screenshot`). The title is given none of these keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
     const F3: u8 = 0x72;
+    const TWO: u8 = b'2';
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = keys.iter().any(|k| k.virtual_key == F3);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         jaxe_gpu::overlay::perf::toggle();
     }
-    keys.retain(|k| k.virtual_key != F9 && k.virtual_key != F3);
+    let shift = keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1));
+    let two = keys.iter().any(|k| k.virtual_key == TWO);
+    let was_two = TWO_HELD.swap(two, Ordering::Relaxed);
+    if !two {
+        SWALLOW_TWO.store(false, Ordering::Relaxed);
+    } else if shift && !was_two && !mnk::capturing_rebind() {
+        jaxe_gpu::screenshot::request();
+        SWALLOW_TWO.store(true, Ordering::Relaxed);
+    }
+    let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
+    keys.retain(|k| k.virtual_key != F9 && k.virtual_key != F3 && !(swallow_two && k.virtual_key == TWO));
     keys
 }
 
@@ -839,6 +858,9 @@ impl State {
             }))
         });
         self.update(devices, FALLBACK, fallback, now, &mut events);
+        // Controller only: the title is given no keyboard. Its own keyboard support took the keyboard as the device
+        // in use beside the pad and drove vehicles from it (a car crept forward on RT, a bicycle only reversed).
+        let keys = if mouse::controls_mode() == mouse::ControlsMode::Pad { Vec::new() } else { keys };
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
     }
