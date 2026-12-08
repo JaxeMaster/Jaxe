@@ -23,9 +23,10 @@
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
+use std::ops::{Deref, DerefMut};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -240,9 +241,29 @@ fn staging_override() -> Option<u64> {
     })
 }
 
+/// RAM-aware default DirectStorage staging floor (ported from a fork of this layer, GPL-3.0-or-later):
+/// `128 MiB` on hosts with `> 20 GiB` physical RAM, `64 MiB` on `<= 20 GiB` (e.g. 16 GiB PCs),
+/// still respecting `JAXE_DSTORAGE_STAGING_MB` and never below what the title requests.
+fn default_staging_floor() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        unsafe extern "system" {
+            fn GetPhysicallyInstalledSystemMemory(total_memory_in_kilobytes: *mut u64) -> i32;
+        }
+        let mut kib = 0u64;
+        // SAFETY: writes one u64 to local stack variable.
+        let ok = unsafe { GetPhysicallyInstalledSystemMemory(&mut kib) } != 0;
+        if !ok || kib > 20 * 1024 * 1024 {
+            128 << 20
+        } else {
+            64 << 20
+        }
+    })
+}
+
 /// The title asks for 32 MiB and stops if this fails.
 extern "system" fn set_staging_buffer_size(_: Factory, size: u32) -> HRESULT {
-    let effective = staging_override().unwrap_or_else(|| u64::from(size));
+    let effective = staging_override().unwrap_or_else(|| u64::from(size).max(default_staging_floor()));
     tracing::debug!(requested = size, effective, "dstorage: staging buffer size");
     if let Some(scheduler) = scheduler() {
         scheduler.lock().staging = effective;
@@ -951,7 +972,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = vec![0; size];
+                let mut data = ScratchBuf::take(&SCRATCH_A, size);
                 read_into(request, &mut data)?;
                 out.copy_from_slice(&data);
                 Ok(size)
@@ -1019,15 +1040,82 @@ fn file_id(request: &Request) -> Option<&store::FileId> {
         .as_ref()
 }
 
+/// Reusable worker-thread scratch buffers (ported from a fork of this layer, GPL-3.0-or-later)
+/// so streamed requests avoid repeated multi-megabyte heap allocation/free churn.
+const SCRATCH_RETAIN_CAP: usize = 8 << 20;
+
+thread_local! {
+    static SCRATCH_A: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    static SCRATCH_B: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+struct ScratchBuf {
+    slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>,
+    buf: Vec<u8>,
+}
+
+impl ScratchBuf {
+    fn take(slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>, len: usize) -> Self {
+        let mut buf = slot.with(Cell::take);
+        buf.resize(len, 0);
+        Self { slot, buf }
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.buf.truncate(len);
+    }
+}
+
+impl Deref for ScratchBuf {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl DerefMut for ScratchBuf {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+impl Drop for ScratchBuf {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        if buf.capacity() > SCRATCH_RETAIN_CAP {
+            buf = Vec::new();
+        }
+        self.slot.with(|cell| cell.set(buf));
+    }
+}
+
+enum SourceBuf {
+    Borrowed(&'static [u8]),
+    Scratch(ScratchBuf),
+}
+
+impl Deref for SourceBuf {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            SourceBuf::Borrowed(s) => s,
+            SourceBuf::Scratch(s) => s,
+        }
+    }
+}
+
 /// A compressed request's source as the last stage takes it: read, and
 /// with zlib before BCPack (the console's order) inflated.
-fn unpacked_source(request: &Request, bc: u8) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBuf, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = vec![0; request.intermediate_size as usize];
+        let mut packed = ScratchBuf::take(&SCRATCH_B, request.intermediate_size as usize);
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
-        return Ok(Cow::Owned(packed));
+        return Ok(SourceBuf::Scratch(packed));
     }
     Ok(source)
 }
@@ -1120,17 +1208,17 @@ fn load_bcpack_tables() -> Result<Tables, String> {
 
 /// A compressed request's source: borrowed from memory, or read from the
 /// file.
-fn read_source(request: &Request) -> Result<Cow<'static, [u8]>, HRESULT> {
+fn read_source(request: &Request) -> Result<SourceBuf, HRESULT> {
     let _zone = jaxe_tracy::zone!("dstorage: read the source");
     let size = request.source_size as usize;
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `size` bytes until completion.
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
-        return Ok(Cow::Borrowed(bytes));
+        return Ok(SourceBuf::Borrowed(bytes));
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = ScratchBuf::take(&SCRATCH_A, size);
     read_into(request, &mut bytes)?;
-    Ok(Cow::Owned(bytes))
+    Ok(SourceBuf::Scratch(bytes))
 }
 
 /// Fills `out` (the source size) from the request's file or memory.

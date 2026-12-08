@@ -143,6 +143,7 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
+    super::opening::save_slow();
     match super::created::save() {
         Some(Ok((new, listed))) if new > 0 => {
             tracing::debug!(new, listed, "pipeline creations: listed for the next start")
@@ -640,6 +641,8 @@ pub(crate) fn pipeline(
     Ok(pso)
 }
 
+static TRIM_PENDING: AtomicBool = AtomicBool::new(false);
+
 /// What the writer is given.
 enum Job {
     /// An entry: written unless one is there already, or over it
@@ -647,6 +650,8 @@ enum Job {
     Entry { name: String, blob: Arc<[u8]>, replace: bool },
     /// The list of the title's creations, and the counts' line after it.
     Created,
+    /// Release empty spare D3D12 buffer heaps that exceeded their idle timeout.
+    TrimIdleHeaps,
 }
 
 /// Hands `blob` to the writer.
@@ -701,6 +706,12 @@ fn send(job: Job) -> bool {
                     Job::Created => {
                         save_created();
                         say("a save of the list");
+                    }
+                    Job::TrimIdleHeaps => {
+                        let now = crate::host::now_ms();
+                        let available = crate::host::available_physical_ram();
+                        crate::heaps::release_idle(now, available);
+                        TRIM_PENDING.store(false, Relaxed);
                     }
                 }
             }
@@ -762,11 +773,15 @@ pub(crate) fn save_soon() {
     static LAST: AtomicU64 = AtomicU64::new(0);
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
+    // Host sweeps once per second; coalesce so at most one trim job is queued.
+    if crate::heaps::may_have_spare() && !TRIM_PENDING.swap(true, Relaxed) && !send(Job::TrimIdleHeaps) {
+        TRIM_PENDING.store(false, Relaxed);
+    }
     if now < LAST.load(Relaxed) + 20_000 {
         return;
     }
     let written = COUNTS.written.load(Relaxed);
-    if !super::created::waiting() && WRITTEN.load(Relaxed) == written {
+    if !super::created::waiting() && !super::opening::slow_waiting() && WRITTEN.load(Relaxed) == written {
         return;
     }
     LAST.store(now, Relaxed);

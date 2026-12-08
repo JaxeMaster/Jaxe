@@ -237,7 +237,10 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::camera_turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
+    // Weather and season cycle fixes (JAXE_WEATHER_FIX=0 turns them off).
+    crate::weather::install(&hash, image.base());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());

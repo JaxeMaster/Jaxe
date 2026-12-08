@@ -566,6 +566,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    // Remember slow compute loads (>= 50 ms) so future runs preload them ahead of dispatch.
+    if p.computes() && waited >= Duration::from_millis(50) && p.made.get().is_some_and(Option::is_some) {
+        super::opening::note_slow(&p.key);
+    }
     let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(e) = episode.as_mut() {
         e.waits += 1;
@@ -890,9 +894,21 @@ fn queue(p: &Arc<Pending>) {
     if p.warmed.load(Ordering::Relaxed) {
         return;
     }
-    if super::skipped_shader(&p.shaders).is_none() && !p.shaders.is_empty() {
-        start(p, QUEUED);
+    if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
+        return;
     }
+    // Once an opening scene has been recorded, defer compute PSOs not used in the
+    // opening (or previously measured slow) until first dispatch so unused compute
+    // PSOs never occupy RAM.
+    if p.computes()
+        && HEARTBEAT.load(Ordering::Relaxed) != 0
+        && waits_for_all()
+        && let Some(opening) = super::opening::previous()
+        && !opening.contains(&p.key)
+    {
+        return;
+    }
+    start(p, QUEUED);
 }
 
 /// At the title's creation of a pipeline: the one with its key, queued for
@@ -1119,8 +1135,26 @@ fn progress() {
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
         let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let mut recorded = false;
         loop {
             std::thread::sleep(Duration::from_millis(250));
+            // Snapshot dispatched compute PSOs 600 frames (~10 s at 60 fps) after entering the world.
+            if !recorded
+                && crate::capture::first_world_frame()
+                    .is_some_and(|first| crate::queue::presented().saturating_sub(first) >= 600)
+            {
+                recorded = true;
+                let shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
+                let keys = shared
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|map| map.values())
+                    .filter(|p| p.computes() && p.asked.load(Ordering::Relaxed) != u64::MAX)
+                    .map(|p| p.key.clone())
+                    .collect();
+                drop(shared);
+                super::opening::record(keys);
+            }
             let waiting = WAITING.load(Ordering::Relaxed);
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
@@ -1496,13 +1530,17 @@ const AMD_MESH_RX9000: &str = "06a8af4c912176a2";
 /// left out on any AMD card by default here, as players' fix for that scene named it.
 const AMD_MESH_ASKED: &str = "4cc64e0e379e2541";
 
+/// The draw a player's card hung at in a story mission's dive (two players' crash logs stopped at it); with it
+/// left out the dive played to its end.
+const AMD_DIVE: &str = "d36148c34da53e8c";
+
 /// Whether an AMD card's PCI device id is an RX 9000 card (RDNA 4: Navi 48 0x7550, Navi 44 0x7590).
 fn amd_rx9000(device_id: u32) -> bool {
     device_id & 0xff00 == 0x7500
 }
 
 /// The programs `JAXE_AMD_LEAVE_OUT` leaves out on an AMD card: unset or `default`, [`AMD_MESH_ASKED`] on every AMD
-/// card and [`AMD_MESH_RX9000`] too on an RX 9000; `off` (or `0`, `none`), none; else a list of `default` and
+/// card and [`AMD_MESH_RX9000`] and [`AMD_DIVE`] too; `off` (or `0`, `none`), none; else a list of `default` and
 /// 16-digit hashes. A list without `default` replaces it.
 fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
     let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
@@ -1514,7 +1552,7 @@ fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
         let adds: Vec<String> = match token.as_str() {
             // Players' crash logs: of the device removals that name the command the card stopped at, 7 of 10 stopped
             // at one of these two, on RX 7600 XT, RX 9070 and RX 9070 XT cards alike: both left out on every AMD card.
-            "default" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned()],
+            "default" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned(), AMD_DIVE.to_owned()],
             h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
             _ => continue,
         };

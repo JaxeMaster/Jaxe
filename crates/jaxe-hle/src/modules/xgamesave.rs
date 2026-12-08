@@ -75,6 +75,63 @@ fn saves_lock() -> std::sync::MutexGuard<'static, ()> {
     SAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Updates handed in and not yet written, by number, oldest first, and the next number
+/// (background saves ported from a fork of this layer, GPL-3.0-or-later).
+struct Turns {
+    next: u64,
+    waiting: std::collections::BTreeSet<u64>,
+}
+
+static TURNS: Mutex<Turns> = Mutex::new(Turns { next: 0, waiting: std::collections::BTreeSet::new() });
+static TURN_ENDED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn turns() -> std::sync::MutexGuard<'static, Turns> {
+    TURNS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// An update's place in the order the title handed them in; given up on drop.
+struct Turn(u64);
+
+impl Turn {
+    fn take() -> Turn {
+        let mut t = turns();
+        let n = t.next;
+        t.next += 1;
+        t.waiting.insert(n);
+        Turn(n)
+    }
+
+    fn wait(&self) {
+        wait_before(self.0);
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        turns().waiting.remove(&self.0);
+        TURN_ENDED.notify_all();
+    }
+}
+
+fn wait_before(n: u64) {
+    let mut t = turns();
+    while t.waiting.first().is_some_and(|&first| first < n) {
+        t = TURN_ENDED.wait(t).unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+/// Waits until every save update handed in so far is written.
+pub fn written() {
+    let next = turns().next;
+    wait_before(next);
+}
+
+/// Acquires [`saves_lock`] once every previously queued update is on disk.
+fn settled() -> std::sync::MutexGuard<'static, ()> {
+    written();
+    saves_lock()
+}
+
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
 /// byte becomes `%XX`. The result never contains a dot.
 fn file_name(name: &str) -> String {
@@ -351,6 +408,7 @@ struct Container {
     name: String,
     dir: PathBuf,
 }
+#[derive(Clone)]
 struct Update {
     name: String,
     dir: PathBuf,
@@ -385,13 +443,13 @@ impl Provider {
             .join(format!("{:016X}", xuser::XUID))
             .join(file_name(config));
         std::fs::create_dir_all(&root).map_err(|_| NO_ACCESS)?;
-        let _saves = saves_lock();
+        let _saves = settled();
         containers(&root); // converts old containers now
         Ok(Provider { root })
     }
 
     fn remaining(&self) -> u64 {
-        let _saves = saves_lock();
+        let _saves = settled();
         remaining(&self.root)
     }
 
@@ -530,7 +588,7 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
 
 /// Deletes a container: renamed away (one step), then removed.
 fn delete(root: &Path, name: &str) -> HRESULT {
-    let _saves = saves_lock();
+    let _saves = settled();
     let dir = container_dir(root, name);
     match current_named(&dir, name) {
         Ok(Some(_)) => {}
@@ -548,7 +606,7 @@ fn delete(root: &Path, name: &str) -> HRESULT {
 
 /// Reads the named blobs (all of them for `None`) of a container.
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
-    let _saves = saves_lock();
+    let _saves = settled();
     let version = current_named(&c.dir, &c.name)
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
@@ -618,7 +676,7 @@ pub struct BlobInfo {
 /// `keep` until it returns false; never under our lock (it may call us).
 fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callback: ContainerCallback) {
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
-        let _saves = saves_lock();
+        let _saves = settled();
         containers(root)
             .into_iter()
             .filter(|(name, _)| keep(name))
@@ -781,7 +839,7 @@ extern "system" fn enumerate_blobs(
     };
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
-        let _saves = saves_lock();
+        let _saves = settled();
         let version = current_named(&c.dir, &c.name).ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
@@ -937,8 +995,40 @@ extern "system" fn delete_blob(_: This, update: *mut Update, name: *const c_char
 }
 
 extern "system" fn submit_async(_: This, update: *const Update, block: *mut AsyncBlock) -> HRESULT {
-    let hr = get(update).map_or(E_INVALIDARG, Update::submit);
-    xasync::finished(block, (&raw const SUBMIT).cast(), hr)
+    let identity = (&raw const SUBMIT).cast();
+    // Clone so closing the Update handle immediately after submit_async stays safe.
+    let Some(update) = get(update).cloned() else {
+        return xasync::finished(block, identity, E_INVALIDARG);
+    };
+    if !async_saves() {
+        return xasync::finished(block, identity, write(&update));
+    }
+    let turn = Turn::take();
+    xasync::pending_with(block, identity, move || {
+        turn.wait();
+        let hr = write(&update);
+        drop(turn);
+        if hr < 0 { Err(hr) } else { Ok(Vec::new()) }
+    })
+}
+
+fn write(update: &Update) -> HRESULT {
+    let started = std::time::Instant::now();
+    let hr = update.submit();
+    tracing::info!(
+        ms = started.elapsed().as_millis() as u64,
+        result = format_args!("{hr:#x}"),
+        in_background = async_saves(),
+        "game save: update written"
+    );
+    hr
+}
+
+/// `JAXE_ASYNC_SAVES` (on unless `0`): writes save updates on our async worker
+/// instead of stalling the title's thread on disk flushes.
+fn async_saves() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_ASYNC_SAVES").ok().is_none_or(|v| v.trim() != "0"))
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -977,3 +1067,66 @@ static VTABLE: Methods<30> = Methods([
     submit_async as *const (),         // 0xe0
     submit_result as *const (),        // 0xe8
 ]);
+
+#[cfg(test)]
+mod async_save_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[test]
+    fn updates_are_written_in_order_and_seen_by_what_follows() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut held: Vec<Turn> = (0..5).map(|_| Turn::take()).collect();
+        drop(held.remove(2));
+        let threads: Vec<_> = held
+            .into_iter()
+            .rev()
+            .map(|turn| {
+                let order = order.clone();
+                std::thread::spawn(move || {
+                    turn.wait();
+                    std::thread::sleep(Duration::from_millis(5));
+                    order.lock().unwrap().push(turn.0);
+                })
+            })
+            .collect();
+        written();
+        let seen = order.lock().unwrap().clone();
+        assert_eq!(seen.len(), 4, "written() returned before every update finished");
+        assert!(seen.is_sorted());
+        for t in threads {
+            t.join().unwrap();
+        }
+
+        let root = std::env::temp_dir().join(format!("jaxe-save-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut queue = std::ptr::null();
+        assert_eq!(xasync::XTaskQueueCreate(0, 0, &mut queue), S_OK);
+        let mut blocks: Vec<Box<AsyncBlock>> = Vec::new();
+        for value in [b"first".as_slice(), b"second"] {
+            let update = give(Update {
+                name: "slot".into(),
+                dir: container_dir(&root, "slot"),
+                display: None,
+                changes: vec![("blob".into(), Some(value.to_vec()))],
+            });
+            // SAFETY: plain data; all zero is an idle block.
+            let mut block: Box<AsyncBlock> = Box::new(unsafe { std::mem::zeroed() });
+            block.queue = queue;
+            assert_eq!(submit_async(std::ptr::null_mut(), update, &mut *block), S_OK);
+            take(update);
+            blocks.push(block);
+        }
+        let container = Container { name: "slot".into(), dir: container_dir(&root, "slot") };
+        let blobs = read(&container, None).unwrap();
+        assert_eq!(blobs, [("blob".to_string(), b"second".to_vec())]);
+        for block in &mut blocks {
+            assert_eq!(xasync::XAsyncGetStatus(&mut **block, true), S_OK);
+            assert_eq!(submit_result(std::ptr::null_mut(), &mut **block), S_OK);
+        }
+        xasync::XTaskQueueCloseHandle(queue);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

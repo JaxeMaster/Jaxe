@@ -274,6 +274,11 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     if !host.card_ready() {
         return None;
     }
+    // Below the host RAM floor (`JAXE_HOST_RAM_FLOOR_MB`, default 768 MiB; ported from
+    // upstream, GPL-3.0-or-later) a new card copy is skipped so 16 GiB hosts keep headroom.
+    if !crate::host::host_ram_ok() {
+        return None;
+    }
     // Only while the card has room by the layer's budget
     // (`crate::cardmem::may_place`), and [`CARD_MOST`] at most.
     if !crate::cardmem::may_place(size) {
@@ -1521,7 +1526,12 @@ pub(crate) fn let_go_idle() {
         if map.is_empty() {
             return;
         }
-        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram());
+        let timeouts = if crate::memory_saver::enabled() {
+            [5_000, 3_000, 2_000]
+        } else {
+            [10_000, 5_000, 2_000]
+        };
+        let idle_ms = crate::host::ram_idle_ms(crate::host::available_physical_ram(), timeouts);
         let idle: Vec<(u64, u64)> = map
             .iter()
             .filter(|(_, s)| {

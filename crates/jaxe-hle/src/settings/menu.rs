@@ -456,7 +456,8 @@ fn act_on(s: &mut State, act: u32) {
 fn control_choice_count(row: ControlRow) -> usize {
     match row {
         ControlRow::Enabled | ControlRow::InvertY | ControlRow::MenuMouse | ControlRow::Quit => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::Prompts | ControlRow::ResetDefaults => 3,
+        ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
+        ControlRow::ResetDefaults => 4,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -471,7 +472,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::VehicleAutoCenter => b.vehicle_auto_center.to_index(),
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
-        ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS
+        ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
         ControlRow::Quit => 0,
         ControlRow::Bind(_) => 0,
     }
@@ -495,6 +496,7 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::ResetDefaults => match idx {
             1 => "Standard".to_owned(),
             2 => "Standard FPS".to_owned(),
+            3 => "every setting to default".to_owned(),
             _ => "cancel".to_owned(),
         },
         ControlRow::Bind(_) => String::new(),
@@ -507,6 +509,16 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             // The same end as closing the window: the title suspends, compiled pipelines go to disk, the process ends.
             crate::modules::lifecycle::end_title("quit from the menu", Box::new(|| {}));
         }
+        return;
+    }
+    if row == ControlRow::ResetDefaults && idx == 3 {
+        // Every setting of every page back to its default (the game's own or the layer's), and the controls too.
+        for o in 0..s.opts.len() {
+            change(s, o, None);
+        }
+        let _ = mnk::reset_defaults();
+        crate::mousehook::sync_vehicle_auto_center_from_env();
+        println!("settings       menu: every setting and control back to its default");
         return;
     }
     let res = match row {
@@ -840,7 +852,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Reset / Preset",
             "choose...".to_owned(),
             "action",
-            "Reset to Standard PC defaults or apply the Standard FPS preset (LS=Shift, A=Ctrl).",
+            "Reset the controls to Standard PC defaults, apply the Standard FPS preset (LS=Shift, A=Ctrl), or put every setting (graphics too) back to its default.",
         ),
     }
 }

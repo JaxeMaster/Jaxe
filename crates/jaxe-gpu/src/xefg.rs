@@ -149,6 +149,15 @@ pub(crate) fn on() -> bool {
     asked() > 0
 }
 
+/// Intel's swap chain presents in this run (made at the swap chain's creation).
+/// Read without [`RUNNING`]'s lock: the presenting thread holds it through XeLL's
+/// wait and other threads query this each frame (ported from upstream, GPL-3.0-or-later).
+pub(crate) fn presents() -> bool {
+    CHAIN_PRESENTS.load(Relaxed)
+}
+
+static CHAIN_PRESENTS: AtomicBool = AtomicBool::new(false);
+
 /// The frames shown to each of the title's while XeSS FG generates now (0: not generating).
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
@@ -329,6 +338,7 @@ pub(crate) fn swap_chain(
         "XeSS frame generation: its swap chain presents"
     );
     *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false });
+    CHAIN_PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us.
     unsafe { IDXGISwapChain4::from_raw(chain) }.cast().ok()
@@ -513,7 +523,11 @@ pub(crate) fn after_present() {
     LAST_ENABLED.store(status.is_frame_gen_enabled, Relaxed);
     report();
     if r.enabled && status.frame_gen_result < 0 {
-        tracing::warn!(result = status.frame_gen_result, "XeSS frame generation: generating failed; paused for this frame");
+        static SAID_FAIL: AtomicU64 = AtomicU64::new(0);
+        let n = SAID_FAIL.fetch_add(1, Relaxed);
+        if n < 4 || n.is_multiple_of(256) {
+            tracing::warn!(result = status.frame_gen_result, count = n + 1, "XeSS frame generation: generating failed; paused for this frame");
+        }
         set_enabled(api, r, false);
         return;
     }

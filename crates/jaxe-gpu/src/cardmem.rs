@@ -133,7 +133,7 @@ impl Figures {
 const MARGIN_LEAST: u64 = 256 << 20;
 /// The bounds of [`Figures::reserve`].
 const RESERVE_LEAST: u64 = 256 << 20;
-const RESERVE_MOST: u64 = 384 << 20;
+const RESERVE_MOST: u64 = 512 << 20;
 
 /// How long figures are held when no frame begins (a load).
 const HELD: Duration = Duration::from_millis(50);
@@ -283,15 +283,25 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
 /// memory instead of the PC's (`crate::shadow`): with it the use stays
-/// under four fifths of the budget. Copies are made as the world loads,
-/// before its textures and targets are on the card: the fifth is theirs.
+/// under nine tenths of the budget (four fifths under [`SMALL_BUDGET`]).
+/// Copies are made as the world loads, before its textures and targets are
+/// on the card: the rest is theirs.
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let limit = f.target().min(f.budget / 10 * 9);
-    reserve_placement(&PLACED_SINCE, f.used, limit, bytes)
+    reserve_placement(&PLACED_SINCE, f.used, place_limit(f), bytes)
 }
+
+fn place_limit(f: Figures) -> u64 {
+    let tenths = if f.budget < SMALL_BUDGET { 8 } else { 9 };
+    f.target().min(f.budget / 10 * tenths)
+}
+
+/// Under this budget (8 GB cards) placing past four fifths stalls the card
+/// for seconds. Over it, four fifths left a 16 GB card with desktop apps
+/// open (11.6 GB budget) pushing live copies into PC memory while driving.
+const SMALL_BUDGET: u64 = 9 << 30;
 
 /// Takes `bytes` of the room under `limit` past `used` and what `placed`
 /// holds, in one step: two threads that test and add apart can both take the
@@ -355,8 +365,9 @@ pub(crate) fn share_pool() -> bool {
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
-/// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+/// size: a card of 10 GB has about 9.) Up to 16 GB cards: on an RX 9070 XT sharing held 650 MB less on the card and
+/// 760 MB less in RAM at the same frame rate (37.6 -> 38.4 fps, no fault).
+const SHARE_UNDER: u64 = 17 << 30;
 
 /// The bytes [`may_place`] allowed since the last look at the system.
 static PLACED_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -440,6 +451,25 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn small_cards_place_to_80_percent_large_to_90() {
+        const GIB: u64 = 1 << 30;
+        let f8 = Figures { budget: 7 * GIB, system: 7 * GIB, used: 0 };
+        assert_eq!(f8.reserve(), (7 * GIB) / 16);
+        assert_eq!(place_limit(f8), (7 * GIB) / 10 * 8);
+
+        let f16 = Figures { budget: 15 * GIB, system: 15 * GIB, used: 0 };
+        assert_eq!(f16.reserve(), RESERVE_MOST);
+        assert_eq!(place_limit(f16), (15 * GIB) / 10 * 9);
+        // 16 GB card with ~4 GB taken by desktop apps.
+        let busy16 = Figures { budget: 11_600 << 20, system: 15 * GIB, used: 0 };
+        assert_eq!(place_limit(busy16), (11_600u64 << 20) / 10 * 9);
+        const _: () = {
+            assert!(16 * GIB < SHARE_UNDER);
+            assert!(17 * GIB >= SHARE_UNDER);
+        };
+    }
 
     #[test]
     fn a_look_is_read_with_its_own_room() {

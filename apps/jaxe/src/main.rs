@@ -12,6 +12,7 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
+mod weather;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;

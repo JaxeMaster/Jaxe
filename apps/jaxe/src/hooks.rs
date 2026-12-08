@@ -2064,6 +2064,25 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// Removes the title's per-frame camera turn clamp so motion vectors stay true in
+/// fast turns for upscalers and frame generation (`JAXE_TURN_LIMIT=1` restores
+/// it; ported from SAS 1.4.2, GPL-3.0-or-later).
+pub fn camera_turn_limit(blake3_hex: &str, base: usize) {
+    let Some(l) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.camera_turn_limit.as_ref()) else {
+        tracing::warn!("hook: none for this build (camera turn limit): fast-turn motion vectors stay clamped");
+        return;
+    };
+    if std::env::var_os("JAXE_TURN_LIMIT").is_some_and(|v| v == "1") {
+        tracing::info!("hook: camera turn-rate clamp kept (JAXE_TURN_LIMIT=1)");
+        return;
+    }
+    // SAFETY: exact build image mapped at `base`, before title code runs; `patch` checks `l.old`.
+    match unsafe { jaxe_loader::patch(base + l.rva, l.old, l.new) } {
+        Ok(()) => tracing::info!("hook: motion vectors follow the camera through fast turns (title+{:#x})", l.rva),
+        Err(e) => tracing::warn!("hook: camera turn-rate clamp at title+{:#x} not patched: {e}", l.rva),
+    }
+}
+
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`jaxe_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's

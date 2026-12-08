@@ -36,7 +36,9 @@
 //! otherwise make and release a heap at the boundary, also while the card's
 //! use is past the layer's target, where it stays on a small card. So
 //! memory the reserved buffers give back is the card's again, but for one
-//! heap. A heap's number stays its own while it lives (pieces name it); a released
+//! heap for up to a minute. Low system RAM shortens the wait for RAM-backed heaps
+//! (idle spare release ported from a fork of this layer, GPL-3.0-or-later).
+//! A heap's number stays its own while it lives (pieces name it); a released
 //! one's number is taken by the next heap made. Releasing is safe once every
 //! piece is free: a buffer's piece is given back when the host destroys the
 //! buffer, and a [`Tiles`] only once no tile is mapped to it and no
@@ -105,15 +107,17 @@ struct Pool {
     heaps: Vec<Option<Heap>>,
     /// Said once: no more heaps of this kind can be made.
     refused: bool,
+    /// The one empty spare heap and the timestamp (`now_ms`) when its final piece was returned.
+    spare: Option<(usize, u64)>,
 }
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
 static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
-    Pool { heaps: Vec::new(), refused: false },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
+    Pool { heaps: Vec::new(), refused: false, spare: None },
 ]);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
@@ -160,7 +164,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
                 h.free.insert(at + len, n - len);
             }
             h.free_bytes -= len;
-            return Some((h.heap.clone(), i, at));
+            let heap = h.heap.clone();
+            if pool.spare.is_some_and(|(slot, _)| slot == i) {
+                pool.spare = None;
+            }
+            return Some((heap, i, at));
         }
         if pool.refused {
             return None;
@@ -211,6 +219,7 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let pool = &mut pools[kind as usize];
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
+            RECREATED.fetch_add(1, Ordering::Relaxed);
             pool.heaps[i] = Some(made);
             i
         }
@@ -249,19 +258,83 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
             len += n;
         }
         h.free.insert(at, len);
-        let other_empty = || pool.heaps.iter().enumerate().any(|(i, h)| i != heap && h.as_ref().is_some_and(Heap::empty));
-        if pool.heaps[heap].as_ref().is_some_and(Heap::empty) && other_empty() {
+        if !h.empty() {
+            return;
+        }
+        if pool.spare.is_some() {
             pool.heaps[heap].take()
         } else {
+            pool.spare = Some((heap, crate::host::now_ms()));
             None
         }
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
-        crate::hostmem::heap_of_pieces_gone(place, HEAP);
-        COUNT[3].fetch_add(1, Ordering::Relaxed);
-        drop(h);
+        release(kind, h);
+    }
+}
+
+fn release(kind: usize, heap: Heap) {
+    let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
+    crate::hostmem::heap_of_pieces_gone(place, HEAP);
+    COUNT[3].fetch_add(1, Ordering::Relaxed);
+    drop(heap);
+}
+
+static IDLE_RELEASES: AtomicU64 = AtomicU64::new(0);
+static RECREATED: AtomicU64 = AtomicU64::new(0);
+
+/// New physical buffer heaps installed in slots vacated by a released heap of the same kind.
+#[allow(dead_code)]
+pub(crate) fn recreated() -> u64 {
+    RECREATED.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub(crate) fn idle_releases() -> u64 {
+    IDLE_RELEASES.load(Ordering::Relaxed)
+}
+
+/// Fast non-blocking check called from the submission sweep.
+/// If `POOLS` is busy, returns `true` so the background worker checks on its own thread.
+pub(crate) fn may_have_spare() -> bool {
+    POOLS.try_lock().map_or(true, |pools| pools.iter().any(|pool| pool.spare.is_some()))
+}
+
+const NORMAL_SPARE_MS: u64 = 60_000;
+
+pub(crate) fn ram_spare_ms(available: Option<u64>) -> u64 {
+    let timeouts = if crate::memory_saver::enabled() {
+        [20_000, 5_000, 2_000]
+    } else {
+        [NORMAL_SPARE_MS, 10_000, 2_000]
+    };
+    crate::host::ram_idle_ms(available, timeouts)
+}
+
+/// Releases empty spare heaps whose idle age exceeds their timeout.
+/// RAM-backed heaps (`Upload`, `ReadBack`, `Shared`) scale against available Windows RAM;
+/// `Card` keeps the 60 s timeout. Called from the background pipeline-blobs worker thread.
+pub(crate) fn release_idle(now: u64, available: Option<u64>) {
+    let ram_ms = ram_spare_ms(available);
+    let released = {
+        let mut pools = pools();
+        std::array::from_fn::<_, 4, _>(|kind| {
+            let pool = &mut pools[kind];
+            let (index, since) = pool.spare?;
+            let timeout = if kind == Kind::Card as usize { NORMAL_SPARE_MS } else { ram_ms };
+            if now.saturating_sub(since) < timeout {
+                return None;
+            }
+            pool.spare = None;
+            pool.heaps[index].take()
+        })
+    };
+    for (kind, heap) in released.into_iter().enumerate() {
+        if let Some(heap) = heap {
+            release(kind, heap);
+            IDLE_RELEASES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 

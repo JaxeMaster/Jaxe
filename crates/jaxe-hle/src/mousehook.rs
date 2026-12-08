@@ -1811,25 +1811,17 @@ pub(crate) fn is_radial_wheel_active_with_flags(in_menu: bool, map_active: bool)
     false
 }
 
-/// Returns `true` when the F1 settings overlay is open, or when the title is
-/// in the world (`LOCAL_PLAYER != 0`) and on a pause menu or map.
-/// Never returns `true` during boot, shader precompilation, or initial loading
-/// before a local player exists. Works even when `JAXE_NATIVE_MOUSE=0`.
-pub fn is_pause_menu_open() -> bool {
-    if crate::settings::menu_open() || is_map_active() {
-        return true;
-    }
-    let base = READ_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return false;
-    }
-    // SAFETY: `READ_BASE` is non-zero only after matching the title's executable
-    // 1.0.2.1's prologue; all RVAs lie within its mapped `.data` section.
+/// Checks whether the title is in the world (`LOCAL_PLAYER != 0`) and on a
+/// pause menu, map, or (when `include_frontend` is set) front-end screen.
+unsafe fn title_pause_active(base: usize, include_frontend: bool) -> bool {
+    // SAFETY: caller guarantees `base` is a validated 1.0.2.1 image base.
     unsafe {
         if ((base + LOCAL_PLAYER) as *const u64).read_unaligned() == 0 {
             return false;
         }
-        if *((base + USER_PAUSE) as *const u8) != 0
+        if is_map_active()
+            || (include_frontend && *((base + UI_FRONTEND_ACTIVE) as *const u8) != 0)
+            || *((base + USER_PAUSE) as *const u8) != 0
             || *((base + MENU_PAUSE) as *const u8) != 0
             || *((base + SYS_PAUSE) as *const u8) != 0
             || ((base + EXTRA_PAUSE) as *const u32).read_unaligned() != 0
@@ -1849,6 +1841,37 @@ pub fn is_pause_menu_open() -> bool {
         }
     }
     false
+}
+
+/// Returns `true` when the F1 settings overlay is open, or when the title is
+/// in the world (`LOCAL_PLAYER != 0`) and on a pause menu or map.
+/// Never returns `true` during boot, shader precompilation, or initial loading
+/// before a local player exists. Works even when `JAXE_NATIVE_MOUSE=0`.
+pub fn is_pause_menu_open() -> bool {
+    if crate::settings::menu_open() || is_map_active() {
+        return true;
+    }
+    let base = READ_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: `READ_BASE` is non-zero only after matching the title's executable
+    // 1.0.2.1's prologue; all RVAs lie within its mapped `.data` section.
+    unsafe { title_pause_active(base, false) }
+}
+
+/// Lock-free probe for `jaxe_gpu::pager::set_menu_paused_probe`: whether the
+/// title is in the world (`LOCAL_PLAYER != 0`) and on a pause menu, map, or
+/// front-end screen where world eviction is paused. Safe to call under
+/// `g_xmem_pager_lock`; works even when `JAXE_NATIVE_MOUSE=0`.
+fn paused_for_streaming() -> bool {
+    let base = READ_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: `READ_BASE` is non-zero only after matching the title's executable
+    // 1.0.2.1's prologue; all RVAs lie within its mapped `.data` section.
+    unsafe { title_pause_active(base, true) }
 }
 
 /// Returns `true` when the F1 settings overlay is open, or when the title is on
@@ -2226,6 +2249,7 @@ pub unsafe fn install(base: usize) {
     let known = bytes(base, LOOK_PULL, LOOK_PULL_PROLOGUE.len()) == LOOK_PULL_PROLOGUE;
     if known {
         READ_BASE.store(base, Ordering::Release);
+        crate::pager::set_menu_paused_probe(paused_for_streaming);
     }
     if !gameinput::native_mouse_hooks_wanted() {
         tracing::info!("native mouse aiming disabled (JAXE_MNK=0 or JAXE_NATIVE_MOUSE=0)");

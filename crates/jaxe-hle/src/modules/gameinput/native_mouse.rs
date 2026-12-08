@@ -1842,10 +1842,11 @@ fn fallback_with_bindings(
             .iter()
             .any(|&h| h == vk || same_key(h, vk) || same_key(vk, h))
     };
+    let strip_mod = (driving && !cinematic) || flying;
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, _)| !((driving || flying) && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
+        .filter(|&&(vk, _)| !(strip_mod && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
         .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
     if handbrake_active && b.handbrake.iter().any(|&vk| held(vk)) {
@@ -1860,7 +1861,11 @@ fn fallback_with_bindings(
     }
     let (lt, rt, left_x, up, down) = (axis(0), axis(1), axis(3) - axis(2), axis(5), axis(4));
     let (left_trigger, right_trigger, left_y) = if driving {
-        let pitch = f32::from(u8::from(held(0x10))) - f32::from(u8::from(held(0x11)));
+        let pitch = if cinematic {
+            0.0
+        } else {
+            f32::from(u8::from(held(0x10))) - f32::from(u8::from(held(0x11)))
+        };
         (lt.max(down), rt.max(up), pitch)
     } else if flying {
         (lt.max(f32::from(u8::from(held(0x11)))), rt.max(f32::from(u8::from(held(0x10)))), up - down)
@@ -2286,6 +2291,12 @@ mod tests {
         assert_eq!((brake.left_trigger, brake.buttons & LEFT_STICK), (1.0, 0));
         let nose = fallback_with_bindings(&b, &key(b'W'), VehicleSeat::AircraftPilot, false, false, None);
         assert_eq!((nose.left_y, nose.right_trigger), (1.0, 0.0));
+        // Normal driving: Ctrl leans back on the left stick and does not press B.
+        let drive_ctrl = fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, false, false, None);
+        assert_eq!((drive_ctrl.left_y, drive_ctrl.buttons & B), (-1.0, 0));
+        // Cinematic camera in vehicle: Ctrl sends B (Hold CTRL to enable auto drive), not stick lean.
+        let cine_ctrl = fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, true, false, None);
+        assert_eq!((cine_ctrl.left_y, cine_ctrl.buttons & B), (0.0, B));
     }
 
     #[test]

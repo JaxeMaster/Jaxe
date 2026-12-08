@@ -46,6 +46,7 @@ impl Counter {
     pub(crate) fn swap(&self, v: u64, order: Ordering) -> u64 {
         self.0.swap(v, order)
     }
+    #[allow(dead_code)]
     pub(crate) fn load(&self, order: Ordering) -> u64 {
         self.0.load(order)
     }

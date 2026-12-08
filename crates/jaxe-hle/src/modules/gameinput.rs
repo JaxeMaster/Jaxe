@@ -359,10 +359,10 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 /// the title gets pads at rest and no keys.
 fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::settings as menu;
-    // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
+    // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down. (F7 no longer switches first person: V
+    // reaches it, and a mod menu's F7 (favorite) would switch it too.)
+    const KEYS: [(u8, u32); 10] = [
         (0x79, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),
@@ -862,10 +862,14 @@ impl State {
             }))
         });
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        // Controller only: the title is given no keyboard. Its own keyboard support took the keyboard as the device
-        // in use beside the pad and drove vehicles from it (a car crept forward on RT, a bicycle only reversed).
-        let keys = if mouse::controls_mode() == mouse::ControlsMode::Pad { Vec::new() } else { keys };
-        self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
+        // The title's own keyboard support takes the keyboard as the device in use beside the pad and then drives
+        // vehicles from it (RT did nothing, a car crept forward, a bicycle only reversed). Controller only: never
+        // given; otherwise withheld while the pad is in use, and reconnected with the next key press.
+        static LAST_PAD: AtomicU64 = AtomicU64::new(0);
+        static LAST_KEY: AtomicU64 = AtomicU64::new(0);
+        let pad_pressed = pads.iter().flatten().any(PadState::pressed);
+        let keyboard = keyboard_value(mouse::controls_mode(), any_pad, pad_pressed, now, keys, &LAST_PAD, &LAST_KEY);
+        self.update(devices, KEYBOARD, keyboard, now, &mut events);
         events
     }
 
@@ -1784,5 +1788,71 @@ mod menu_share {
             return 0;
         }
         MENU_BUTTONS
+    }
+}
+
+/// Decides what the title sees on the virtual `KEYBOARD` device for this poll.
+fn keyboard_value(
+    mode: mouse::ControlsMode,
+    any_pad: bool,
+    pad_pressed: bool,
+    now: u64,
+    keys: Vec<KeyState>,
+    last_pad: &AtomicU64,
+    last_key: &AtomicU64,
+) -> Option<Value> {
+    if pad_pressed {
+        last_pad.store(now, Ordering::Relaxed);
+    }
+    if !keys.is_empty() {
+        last_key.store(now, Ordering::Relaxed);
+    }
+    match mode {
+        mouse::ControlsMode::Pad => None,
+        mouse::ControlsMode::Mnk => Some(Value::Keys(keys)),
+        mouse::ControlsMode::Auto => {
+            let pad_in_use = any_pad && last_pad.load(Ordering::Relaxed) > last_key.load(Ordering::Relaxed);
+            (!pad_in_use).then_some(Value::Keys(keys))
+        }
+    }
+}
+
+#[cfg(test)]
+mod keyboard_value_tests {
+    use super::*;
+
+    fn key_a() -> KeyState {
+        KeyState { scan_code: 0x1E, code_point: b'a' as u32, virtual_key: b'A', dead_key: false }
+    }
+
+    #[test]
+    fn pad_mode_never_connects_keyboard() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Pad, true, false, 10, vec![key_a()], &lp, &lk).is_none());
+    }
+
+    #[test]
+    fn mnk_mode_keeps_keyboard_even_when_pad_pressed() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 10, Vec::new(), &lp, &lk).is_some());
+        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 20, vec![key_a()], &lp, &lk).is_some());
+    }
+
+    #[test]
+    fn auto_mode_withholds_keyboard_while_pad_active_and_reconnects_on_key() {
+        let lp = AtomicU64::new(0);
+        let lk = AtomicU64::new(0);
+        // Initially connected.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 10, Vec::new(), &lp, &lk).is_some());
+        // Pad input disconnects keyboard and keeps it disconnected when stick returns to rest.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 20, Vec::new(), &lp, &lk).is_none());
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 30, Vec::new(), &lp, &lk).is_none());
+        // Any key reconnects it, and key release stays connected.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 40, vec![key_a()], &lp, &lk).is_some());
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 50, Vec::new(), &lp, &lk).is_some());
+        // Pressing pad again disconnects it again.
+        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 60, Vec::new(), &lp, &lk).is_none());
     }
 }

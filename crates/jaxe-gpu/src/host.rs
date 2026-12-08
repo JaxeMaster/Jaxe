@@ -61,6 +61,7 @@ thread_local! {
 }
 
 pub(crate) struct Host {
+    pub(crate) dynamic_depth_bias: bool,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
@@ -718,23 +719,65 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
     ok.then_some(m.ullAvailPhys)
 }
 
-/// Effective idle timeout (in milliseconds) for system-RAM caches (loose
-/// shadows), scaled down
-/// when free physical RAM is low. Never returns less than 2,000 ms.
-pub(crate) fn ram_idle_ms(avail_phys: Option<u64>) -> u64 {
+/// Select a cache idle timeout from available physical RAM (`[normal, <4 GiB, <2 GiB]`).
+/// A failed query uses `normal`.
+pub(crate) fn ram_idle_ms(available: Option<u64>, [normal, moderate, high]: [u64; 3]) -> u64 {
     const GIB: u64 = 1024 * 1024 * 1024;
-    const NORMAL_MS: u64 = 10_000;
-    const MODERATE_MS: u64 = 5_000;
-    const HIGH_MS: u64 = 2_000;
-    let Some(avail) = avail_phys else {
-        return NORMAL_MS;
-    };
-    if avail < 2 * GIB {
-        HIGH_MS
-    } else if avail < 4 * GIB {
-        MODERATE_MS
-    } else {
-        NORMAL_MS
+    match available {
+        Some(bytes) if bytes < 2 * GIB => high,
+        Some(bytes) if bytes < 4 * GIB => moderate,
+        _ => normal,
+    }
+}
+
+/// The least free physical RAM, in MiB, for making new host copies on the card
+/// (`JAXE_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off; ported from
+/// upstream, GPL-3.0-or-later).
+fn host_ram_floor_mb() -> u64 {
+    static FLOOR: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| host_ram_floor_from(std::env::var("JAXE_HOST_RAM_FLOOR_MB").ok().as_deref()))
+}
+
+fn host_ram_floor_from(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(768)
+        .min(1 << 26)
+}
+
+fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
+    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+}
+
+/// Whether an optional card-side shadow copy may be made now.
+pub(crate) fn host_ram_ok() -> bool {
+    host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
+}
+
+#[cfg(test)]
+mod host_ram_floor_tests {
+    use super::*;
+
+    #[test]
+    fn the_ram_floor_is_a_megabyte_count_with_a_sane_default() {
+        assert_eq!(host_ram_floor_from(None), 768);
+        assert_eq!(host_ram_floor_from(Some("512")), 512);
+        assert_eq!(host_ram_floor_from(Some(" 0 ")), 0);
+        assert_eq!(host_ram_floor_from(Some("soon")), 768);
+    }
+
+    #[test]
+    fn the_measured_death_state_is_not_room() {
+        assert!(!host_ram_ok_for(Some(147 << 20), 768));
+        assert!(host_ram_ok_for(Some(768 << 20), 768));
+        assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+    }
+
+    #[test]
+    fn unknown_ram_and_a_zero_floor_count_as_room() {
+        assert!(host_ram_ok_for(None, 768));
+        assert!(host_ram_ok_for(Some(0), 0));
+        assert!(host_ram_ok_for(None, 0));
     }
 }
 
@@ -1866,7 +1909,7 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // The high-performance adapter with enhanced barriers (#852).
-        let device = create_host_device()?;
+        let (device, dynamic_depth_bias) = create_host_device()?;
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
         // The runtime's background work (the driver compiling shaders again
@@ -1949,8 +1992,9 @@ fn create() -> windows::core::Result<Host> {
                 "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); RDNA 2 (no byte offset views): heap indices read as one value for the wave (JAXE_HEAP_FIRST_LANE)"
             );
         }
-        tracing::info!("host device: D3D12 device made");
+        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         Ok(Host {
+            dynamic_depth_bias,
             device,
             queues: [queue, compute],
             fences: [fence, compute_fence],
@@ -1980,7 +2024,7 @@ fn create() -> windows::core::Result<Host> {
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
-unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
+unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) = unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) } {
         let mut idx = 0u32;
@@ -2008,14 +2052,14 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
                 .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
-                    Ok(()) => {
+                    Ok(dynamic_depth_bias) => {
                         tracing::info!(
                             adapter = %name,
                             vendor = format_args!("{vendor:#06x}"),
                             vram_mb,
                             "host device: selected high-performance adapter"
                         );
-                        return Ok(dev);
+                        return Ok((dev, dynamic_depth_bias));
                     }
                     Err(e) => {
                         tracing::info!(
@@ -2044,8 +2088,8 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
     let mut device: Option<ID3D12Device> = None;
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| last_err.clone().unwrap_or(e))?;
     let device = device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
-    enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
-    Ok(device)
+    let dynamic_depth_bias = enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
+    Ok((device, dynamic_depth_bias))
 }
 
 /// What the host device must have for the layer's barriers: D3D12 enhanced
@@ -2055,7 +2099,7 @@ unsafe fn create_host_device() -> windows::core::Result<ID3D12Device> {
 /// barriers (`crate::barriers`), and a title texture's host texture is
 /// made in the layout the title names, which `ID3D12Device10` takes. The
 /// error names the missing one; a device without it is no host device.
-fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
+fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
     // SAFETY: writes `options` of the given size.
     let ok = unsafe {
@@ -2077,8 +2121,8 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
              layer requires",
         )
     })?;
-    crate::allocators::closed_list(crate::allocators::DIRECT, device)?
-        .cast::<ID3D12GraphicsCommandList7>()
+    let list = crate::allocators::closed_list(crate::allocators::DIRECT, device)?;
+    list.cast::<ID3D12GraphicsCommandList7>()
         .map(drop)
         .map_err(|e| {
             windows::core::Error::new(
@@ -2086,7 +2130,13 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<()> {
                 "the host device's command lists are no ID3D12GraphicsCommandList7 (D3D12 enhanced barriers), \
                  which the layer requires",
             )
-        })
+        })?;
+    let mut bias = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
+    // SAFETY: the feature query writes the supplied structure of its exact size.
+    let supported = unsafe {
+        device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut bias).cast(), size_of_val(&bias) as u32)
+    };
+    Ok(supported.is_ok() && bias.DynamicDepthBiasSupported.as_bool() && list.cast::<ID3D12GraphicsCommandList9>().is_ok())
 }
 
 /// Places of a list's `held_lately`.
@@ -2103,6 +2153,8 @@ pub(crate) struct HostList {
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
     pub(crate) list7: ID3D12GraphicsCommandList7,
+    /// The same list as `ID3D12GraphicsCommandList9`, for `RSSetDepthBias` on shared shadow PSOs.
+    pub(crate) list9: Option<ID3D12GraphicsCommandList9>,
     /// Work for submission time, in recorded order.
     deferred: Mutex<Deferred>,
     /// Copies the list holds (`Deferred::copies_held`), each at the place
@@ -4712,12 +4764,7 @@ impl ReadSettle {
 /// physical RAM (< 4 GiB free); on plenty of RAM, settle far less often so
 /// periodic full GPU drains do not cause frame-time spikes.
 fn sweep_settle_ms() -> u64 {
-    const GIB: u64 = 1024 * 1024 * 1024;
-    match available_physical_ram() {
-        Some(avail) if avail < 2 * GIB => 5_000,
-        Some(avail) if avail < 4 * GIB => 15_000,
-        _ => 60_000,
-    }
+    ram_idle_ms(available_physical_ram(), [60_000, 15_000, 5_000])
 }
 
 /// What the flights in the air may write ([`Line`]'s `written` and
@@ -6453,6 +6500,7 @@ impl Host {
 
     /// A new list, closed and on no allocator, as one given back is
     /// ([`HostList::release`]): [`HostList::reset`] opens it.
+    #[allow(dead_code)]
     #[track_caller]
     pub(crate) fn new_closed_list(&self) -> windows::core::Result<HostList> {
         self.counted_list(false, crate::allocators::DIRECT)
@@ -6545,10 +6593,12 @@ impl Host {
             #[cfg(feature = "diagnostics")]
             crate::passes::watch(&list);
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
+            let list9 = self.dynamic_depth_bias.then(|| list.cast::<ID3D12GraphicsCommandList9>().ok()).flatten();
             Ok(HostList {
                 list,
                 kind,
                 list7,
+                list9,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
                 scratch: Mutex::default(),
@@ -10631,6 +10681,7 @@ impl HostList {
     /// recording, its prelude's and its list behind's give their
     /// allocators back. It stays closed and holds nothing to run
     /// ([`HostList::released`]) until it is opened again.
+    #[allow(dead_code)]
     pub(crate) fn release(&self) {
         self.clear();
         *self.leases.lock().unwrap_or_else(|e| e.into_inner()) = [None, None, None];
@@ -11626,6 +11677,7 @@ impl HostList {
 
     /// The bytes of scratch chunks the list holds now (after a reset:
     /// none).
+    #[allow(dead_code)]
     pub(crate) fn scratch_kept(&self) -> u64 {
         let scratch = self.scratch.lock().unwrap_or_else(|e| e.into_inner());
         scratch.chunks.iter().map(|c| c.1).sum()
@@ -12760,9 +12812,40 @@ fn wait_card(event: HANDLE, what: &'static str) {
     }
     #[cfg(not(feature = "diagnostics"))]
     {
-        let _ = what;
-        // SAFETY: an event of ours.
-        unsafe { WaitForSingleObject(event, INFINITE) };
+        // Release builds wait in 1 s slices so a removed host device ends immediately with a clear
+        // reason in the log instead of hanging indefinitely (ported from upstream, GPL-3.0-or-later).
+        let started = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            // SAFETY: an event of ours.
+            if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
+                if said {
+                    tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
+                }
+                return;
+            }
+            let Some(host) = host() else {
+                continue;
+            };
+            if !said && started.elapsed() >= std::time::Duration::from_secs(10) {
+                said = true;
+                // SAFETY: plain queries.
+                let done = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+                let sent = [host.signalled[0].load(Ordering::Acquire), host.signalled[1].load(Ordering::Acquire)];
+                tracing::warn!(
+                    what,
+                    graphics_done = done[0],
+                    compute_done = done[1],
+                    graphics_signalled = sent[0],
+                    compute_signalled = sent[1],
+                    "card wait: not ended after 10 s"
+                );
+            }
+            // SAFETY: a plain query.
+            if unsafe { host.device.GetDeviceRemovedReason() }.is_err() {
+                fail(format_args!("host GPU device removed while {what} waited for the card"));
+            }
+        }
     }
 }
 
@@ -14019,6 +14102,28 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            // Intel's swap chain wants the whole HUD-less picture in exact COPY_SOURCE layout, and a
+            // legacy barrier from a layout the texture is not in is undefined on AMD (upstream PR #639).
+            let exact: Vec<[crate::barriers::Texture; 2]> = if whole && crate::xefg::presents() {
+                base.0
+                    .layouts()
+                    .into_iter()
+                    .filter(|&(_, layout)| {
+                        layout != crate::barriers::LAYOUT_COPY_SOURCE
+                            && crate::barriers::holds(layout, crate::barriers::ACCESS_COPY_SOURCE)
+                    })
+                    .map(|(sub, layout)| {
+                        crate::barriers::around(&base.0.texture, sub, layout, crate::barriers::ACCESS_COPY_SOURCE)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !exact.is_empty() {
+                let to_copy_source: Vec<_> = exact.iter().map(|b| b[0]).collect();
+                crate::barriers::record_textures(list, &to_copy_source);
+                unread.extend(exact.into_iter().map(|b| b[1]));
+            }
             // XeSS frame generation: the frame's inputs, with the picture before the interface planes as the HUD-less
             // one (same size as the back buffer only when copied whole; else generation pauses for the frame).
             // Drawn scaled (the first plane smaller than the picture): the back buffer after the first plane is copied
@@ -14287,6 +14392,12 @@ impl Host {
                 tracing::warn!(error = %e, "window: DXGI still handles Alt+Enter (its full-screen state shows nothing)");
             }
             SHOWN_IN.store(hwnd.0 as usize, Ordering::Release);
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(hwnd),
+                crate::display_awake::WM_APP_DISPLAY_AWAKE,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
             // Apply startup display mode (`JAXE_DISPLAY_MODE=borderless|fullscreen|windowed`)
             // asynchronously via PostMessageW to the window thread so we never deadlock the
             // Win32 message loop from the render thread (Issue #31 & Wine PR #23).
@@ -14552,6 +14663,11 @@ impl Host {
                 String::from_utf16_lossy(&d.Description[..end]).trim().to_owned()
             })
             .unwrap_or_default()
+    }
+
+    /// The host GPU adapter's dedicated memory in bytes (0: unknown).
+    pub(crate) fn adapter_memory(&self) -> u64 {
+        self.adapter.as_ref().and_then(|a| unsafe { a.GetDesc1() }.ok()).map_or(0, |d| d.DedicatedVideoMemory as u64)
     }
 
     /// The host GPU adapter's PCI vendor and device ids.
@@ -15179,6 +15295,9 @@ extern "system" fn window_proc(
 const WM_APP_BORDERLESS: u32 = 0x8000 + 0x4C;
 
 pub fn alt_enter(hwnd: *mut std::ffi::c_void, message: u32, wparam: usize, lparam: isize) -> bool {
+    if crate::display_awake::on_window_message(hwnd, message, wparam, SHOWN_IN.load(Ordering::Acquire)) {
+        return true;
+    }
     // The startup display mode (`JAXE_DISPLAY_MODE`): borderless once, on the window's thread.
     if message == WM_APP_BORDERLESS {
         if WINDOWED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
@@ -15413,6 +15532,7 @@ fn pump() {
             DispatchMessageW(&message);
         }
     }
+    crate::display_awake::clear_for_thread();
 }
 
 #[cfg(test)]

@@ -244,12 +244,10 @@ pub fn use_console_timers() {
         ProcessPowerThrottling, SetProcessInformation,
     };
     let desired_100ns = requested_timer_res_100ns();
-    let control = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
-        | if desired_100ns.is_some() {
-            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
-        } else {
-            0
-        };
+    // Always opt out of Windows 11 EcoQoS / execution-speed throttling as well as
+    // timer-resolution throttling (ported from a fork of this layer, GPL-3.0-or-later).
+    let control =
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION | PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         ControlMask: control,

@@ -16,7 +16,7 @@
 //! at the first distance.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const FIRST_PERSON: u32 = 2;
 
@@ -37,10 +37,6 @@ fn epoch() -> Instant {
 fn mode_test() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("JAXE_VIEW_MODE_TEST").is_ok_and(|v| v.trim() == "1"))
-}
-
-fn now_ms() -> u64 {
-    epoch().elapsed().as_millis() as u64 + 1
 }
 
 /// A mode written once at the next selection (`u32::MAX`: none).
@@ -174,7 +170,7 @@ mod tests {
         let _one = fresh();
         let mut mode = 0u32;
         // SAFETY: a u32 of the test's own.
-        let mut select = |m: &mut u32| unsafe {
+        let select = |m: &mut u32| unsafe {
             selecting(m);
             *m
         };

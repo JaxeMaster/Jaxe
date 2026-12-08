@@ -553,8 +553,9 @@ pub(crate) struct State {
     /// ([`State::note_views`]).
     #[cfg(feature = "diagnostics")]
     views: Views,
-    /// What the host list has: pipeline, root signature, heaps.
+    /// What the host list has: pipeline, depth bias, root signature, heaps.
     host_pipeline: usize,
+    host_depth_bias: Option<[f32; 3]>,
     /// Graphics, compute.
     host_roots: [usize; 2],
     /// The root arguments the host list has under those root signatures.
@@ -1364,6 +1365,7 @@ struct Built {
     found: Vec<u64>,
 }
 
+#[allow(dead_code)]
 impl Built {
     /// Check if slot `k` is in the bytes bitset.
     #[inline]
@@ -2651,6 +2653,7 @@ impl State {
             #[cfg(feature = "diagnostics")]
             views,
             host_pipeline,
+            host_depth_bias,
             host_roots,
             sent: _,
             host_heaps,
@@ -2722,6 +2725,7 @@ impl State {
         #[cfg(feature = "diagnostics")]
         views.reuse();
         *host_pipeline = 0;
+        *host_depth_bias = None;
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
         *heap_tables = [(0, [0; 2], 0); 2];
@@ -3238,6 +3242,7 @@ impl State {
     /// pipeline (`crate::rt`): the next dispatch sets the title's again.
     pub(crate) fn host_compute_lost(&mut self) {
         self.host_pipeline = 0;
+        self.host_depth_bias = None;
         self.host_roots[1] = 0;
     }
 
@@ -3271,6 +3276,7 @@ impl State {
     /// signatures and heaps are set by the next bind, the rest here.
     fn set_again(&mut self, list: &HostList) {
         self.host_pipeline = 0;
+        self.host_depth_bias = None;
         self.host_roots = [0; 2];
         self.host_heaps = [0; 2];
         self.input_vertex = None;
@@ -3709,7 +3715,8 @@ impl State {
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).
-        if self.host_pipeline != p.pso.as_raw() as usize {
+        let changed_pipeline = self.host_pipeline != p.pso.as_raw() as usize;
+        if changed_pipeline {
             // SAFETY: an open list and a live pipeline.
             unsafe { l.SetPipelineState(&p.pso) };
             self.host_pipeline = p.pso.as_raw() as usize;
@@ -3732,6 +3739,15 @@ impl State {
                     list.keep(&p.root);
                 }
             }
+        }
+        // Binding a PSO resets its bias; two title variants can also share the bound PSO.
+        if let Some(bias) = p.depth_bias
+            && (changed_pipeline || self.host_depth_bias != Some(bias))
+            && let Some(list9) = list.list9.as_ref()
+        {
+            // SAFETY: the bound PSO was created with dynamic depth bias on this device.
+            unsafe { list9.RSSetDepthBias(bias[0], bias[1], bias[2]) };
+            self.host_depth_bias = Some(bias);
         }
         SC_STATS[0].fetch_add(rec_tsc().wrapping_sub(t_hdr), Ordering::Relaxed);
         for stage in &p.stages {
@@ -5552,6 +5568,7 @@ impl State {
     }
 
     /// Records diagnostics hooks and counters around a mesh dispatch call.
+    #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
     fn record_mesh(&mut self, list: &HostList, x: u32, emit: impl FnOnce()) {
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("mesh {x}"), false));
@@ -5804,7 +5821,7 @@ impl State {
             let slot_entry = self.table_slots[usize::from(compute)]
                 .get(usize::from(slot))
                 .filter(|s| s.table == table);
-            let (described, slot_gen) = slot_entry.map_or((Described::None, 0), |s| (s.described, s.serial));
+            let (described, _slot_gen) = slot_entry.map_or((Described::None, 0), |s| (s.described, s.serial));
             let at = match described {
                 Described::None => {
                     once!(
@@ -6187,7 +6204,7 @@ impl State {
             // Whether a word is another than the list before had there (the
             // draws recorded before read that list where it lies).
             let mut changed = !from_before;
-            let (mut carried, mut next_bytes) = (0u64, 0);
+            let mut carried = 0u64;
             built.found.clear();
             if from_before {
                 built.found.resize(built.words.len().div_ceil(64), 0);
@@ -6203,7 +6220,6 @@ impl State {
                 // their place (the slots of those are in the entries' order).
                 let before = (from_before && record.is_some() && built.records[i] == record).then(|| built.before[i]);
                 let was_bytes = from_before && built.before_has_bytes(k);
-                if was_bytes { next_bytes += 1; }
                 // Carried: a staged view's slot or the null slot, bytes'
                 // place, the place of constants the card reads in place.
                 let carries = |old: u32| match Own::of(old) {
@@ -7552,6 +7568,7 @@ impl State {
             // (A clamp or a check bound its own compute pipeline and root.)
             if !unclamped || checked {
                 self.host_pipeline = 0;
+                self.host_depth_bias = None;
                 self.host_roots[1] = 0;
             }
             // Where the record is in what the execution reads: in the
@@ -7861,6 +7878,7 @@ fn walked(entry: u32, found: &Entry) -> u32 {
         | (found.lasts as u32) << LASTS_SHIFT
 }
 
+#[allow(dead_code)]
 impl Built {
     /// Sets `owed` and `owing` by the entries that are [`OWED`].
     fn owe(&mut self) {

@@ -214,17 +214,22 @@ fn world_on() -> bool {
     *ON.get_or_init(|| std::env::var_os("JAXE_CAPTURE_WORLD").is_some())
 }
 
-/// The first frame that ran 500 draws or more (`JAXE_CAPTURE_WORLD`).
+/// The first present that ran 500 draws or more.
 static WORLD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+pub(crate) fn first_world_frame() -> Option<u64> {
+    let first = WORLD.load(std::sync::atomic::Ordering::Relaxed);
+    (first != u64::MAX).then_some(first)
+}
 
 /// At the present of `frame`: the draws run on the host so far.
 pub(crate) fn frame_drew(frame: u64, drawn: u64) {
     use std::sync::atomic::Ordering::Relaxed;
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let before = LAST.swap(drawn, Relaxed);
-    if world_on()
-        && drawn.saturating_sub(before) >= 500
+    if drawn.saturating_sub(before) >= 500
         && WORLD.compare_exchange(u64::MAX, frame, Relaxed, Relaxed).is_ok()
+        && world_on()
     {
         tracing::debug!(frame, "capture: the first frame of 500 draws or more; frames {} and {} are captured", frame + 2, frame + 6);
         #[cfg(feature = "diagnostics")]

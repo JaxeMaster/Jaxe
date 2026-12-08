@@ -172,6 +172,11 @@ pub const STREAMING_PAUSE: u8 = 1 << 1;
 /// the budget) without a loan each.
 const LOAN_STEP: u64 = 64 << 20;
 
+/// Extra pool budget lent while the title is on a pause menu, the map, or a
+/// front-end screen while in the world (`jaxe_hle::mousehook`), where world
+/// eviction is paused.
+const MENU_LOAN: u64 = 384 << 20;
+
 /// The title's streaming categories, each with a budget of its own.
 const CATEGORIES: usize = 10;
 
@@ -194,10 +199,46 @@ static CEILING_LOOK: AtomicU64 = AtomicU64::new(0);
 /// Loans made since the start ([`Locked::lend`]).
 static LOANS: AtomicU64 = AtomicU64::new(0);
 /// What was said in the streaming pause held now ([`SAID_LENT`],
-/// [`SAID_HELD`]), each once a pause; cleared as it ends.
+/// [`SAID_HELD`], [`SAID_MENU_LENT`]), each once a pause; cleared as it ends.
 static PAUSE_SAID: AtomicU8 = AtomicU8::new(0);
 const SAID_LENT: u8 = 1;
 const SAID_HELD: u8 = 2;
+const SAID_MENU_LENT: u8 = 4;
+
+static MENU_PAUSED: OnceLock<fn() -> bool> = OnceLock::new();
+static MENU_LOOKED: AtomicU64 = AtomicU64::new(0);
+static MENU_LOOKED_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MENU_LOOKED_FROM: OnceLock<std::time::Instant> = OnceLock::new();
+#[cfg(test)]
+static TEST_MENU_PAUSED: AtomicU8 = AtomicU8::new(0);
+
+/// Registers the probe for whether the title is on a pause menu, the map,
+/// or a front-end screen while in the world (`jaxe_hle::mousehook`).
+pub fn set_menu_paused_probe(probe: fn() -> bool) {
+    let _ = MENU_PAUSED.set(probe);
+}
+
+/// Whether the title is on a pause menu or map (asked at most every 200 ms).
+fn menu_paused_now() -> bool {
+    #[cfg(test)]
+    match TEST_MENU_PAUSED.load(Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let Some(probe) = MENU_PAUSED.get() else {
+        return false;
+    };
+    let ms = MENU_LOOKED_FROM.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let last = MENU_LOOKED.load(Relaxed);
+    if last != 0 && ms < last + 200 {
+        return MENU_LOOKED_PAUSED.load(Relaxed);
+    }
+    MENU_LOOKED.store(ms, Relaxed);
+    let paused = probe();
+    MENU_LOOKED_PAUSED.store(paused, Relaxed);
+    paused
+}
 /// Whether a storage read the layer serves, not finished, writes `[at, at +
 /// len)` (`jaxe_hle` dstorage `destination_in_flight`).
 static IN_FLIGHT: OnceLock<fn(usize, usize) -> bool> = OnceLock::new();
@@ -260,10 +301,17 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     let mut asked = ASKED.load(Relaxed) & !0xFFFF;
+    let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
     // Managed (`JAXE_STREAM_AUTO`) with no budget asked: from its floor, the size that streams fastest (a bigger pool
     // cost about 3 fps by itself on a 16 GB card), grown only while the pool is full and the card has room.
     if asked == 0 && auto::on() && own != 0 {
         asked = auto::floor(own & !0xFFFF);
+        let process = crate::cardmem::figures().map_or(0, |f| f.budget);
+        let cap = small_card_cap(physical, process);
+        if cap < asked {
+            tracing::info!(card_mb = physical >> 20, from_mb = asked >> 20, to_mb = cap >> 20, "streamed memory: a card under 10 GB starts the pool at a third of its memory");
+            asked = cap;
+        }
     }
     if asked == 0 {
         return;
@@ -275,7 +323,7 @@ fn lower_budget() {
         }
         OWN.store(own, Relaxed);
         LOWERED.store(asked, Relaxed);
-        auto::start(own, auto::floor(asked));
+        start_management(own, asked, physical);
         return;
     }
     if own == 0 || asked >= own {
@@ -294,7 +342,7 @@ fn lower_budget() {
         // them before a hand-out.
         unsafe {
             c[0] = at.read_volatile();
-            c[1] = ((u128::from(c[0]) * u128::from(asked) / u128::from(own)) as u64) & !0xFFFF;
+            c[1] = scaled(c[0], asked, own);
             at.write_volatile(c[1]);
         }
     }
@@ -305,7 +353,7 @@ fn lower_budget() {
     for (i, c) in categories.iter().enumerate() {
         CATEGORY_OWN[i].store(c[0], Relaxed);
     }
-    auto::start(own, auto::floor(asked));
+    start_management(own, asked, physical);
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB (--stream-budget), its category budgets from {} MB to {} MB",
@@ -314,6 +362,63 @@ fn lower_budget() {
         mb(0),
         mb(1)
     );
+}
+
+fn is_small_card(physical: u64) -> bool {
+    physical != 0 && physical < 10 << 30
+}
+
+fn manage_dynamically(auto_on: bool, physical: u64) -> bool {
+    auto_on && !is_small_card(physical)
+}
+
+fn auto_ceiling(own: u64, floor: u64, physical: u64) -> u64 {
+    let own = own & !0xFFFF;
+    if physical == 0 || physical >= (14 << 30) {
+        return own;
+    }
+    (physical / 3).max(floor).min(own) & !0xFFFF
+}
+
+fn start_management(own: u64, asked: u64, physical: u64) {
+    if manage_dynamically(auto::on(), physical) {
+        let floor = auto::floor(asked);
+        auto::start(own, floor, auto_ceiling(own, floor, physical));
+    } else if is_small_card(physical) && auto::on() {
+        tracing::info!(
+            card_mb = physical >> 20,
+            pool_mb = asked >> 20,
+            "streamed memory: card under 10 GB keeps a fixed pool budget (JAXE_STREAM_AUTO does not grow it)"
+        );
+    }
+}
+
+/// Categories of 64 MiB or less keep the title's budget: on Series S categories 5..8 are
+/// 16, 8, 16 and 1 MiB, and on Series X categories 5..8 are 64, 8, 64 and 1 MiB (while the
+/// five world categories are 80..1855 MiB on both). Lowered with the pool, they starved what
+/// the map and the interface stream, causing a map that never finished loading (found by
+/// upstream, its issue 376), for very little memory saved.
+const SMALL_CATEGORY: u64 = 64 << 20;
+
+/// Category budget `c` in the pool's ratio `to / own`; a small one ([`SMALL_CATEGORY`]) as it is.
+fn scaled(c: u64, to: u64, own: u64) -> u64 {
+    if c <= SMALL_CATEGORY || own == 0 {
+        return c;
+    }
+    ((u128::from(c) * u128::from(to) / u128::from(own)) as u64) & !0xFFFF
+}
+
+/// The most a managed pool starts at on a card with under 10 GiB of its own memory: a third of that or of the
+/// process's card budget, whichever is less (at least a quarter of physical memory up to 1536 MiB, so a transient
+/// low process budget cannot crush an 8 GB card into a mosaic). Unknown or a larger card: no cap. The class is by
+/// the card's physical memory, not the budget, which moves with other programs.
+fn small_card_cap(physical: u64, process: u64) -> u64 {
+    if !is_small_card(physical) {
+        return u64::MAX;
+    }
+    let base = if process == 0 { physical } else { process.min(physical) };
+    let floor = (physical / 4).min(1536 << 20);
+    (base / 3).max(floor).min(physical / 3) & !0xFFFF
 }
 
 /// The title's own category budgets, kept for [`auto`]'s rescaling.
@@ -330,7 +435,8 @@ mod auto {
     use super::*;
 
     pub(super) const STEP: u64 = 256 << 20;
-    pub(super) const HEADROOM: u64 = 1 << 30;
+    pub(super) const HEADROOM: u64 = 2 << 30;
+    pub(super) const GROW_TICKS: u32 = 5;
     const TICK: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub(super) fn on() -> bool {
@@ -376,27 +482,57 @@ mod auto {
     fn rescale(own: u64, to: u64) {
         let t = title();
         for (i, c) in CATEGORY_OWN.iter().enumerate() {
-            let v = ((u128::from(c.load(Relaxed)) * u128::from(to) / u128::from(own)) as u64) & !0xFFFF;
+            let v = scaled(c.load(Relaxed), to, own);
             // SAFETY: the title's category budgets, eight bytes each in its
             // image; an aligned store the title's fit reads whole.
             unsafe { ((t.categories + i * 8) as *mut u64).write_volatile(v) };
         }
     }
 
-    pub(super) fn start(own: u64, floor: u64) {
+    fn in_pause() -> bool {
+        let streaming = TITLE.get().is_some_and(|t| {
+            // SAFETY: the title's pause reasons, a byte in its mapped image.
+            t.pause != 0 && unsafe { (t.pause as *const u8).read_volatile() } & STREAMING_PAUSE != 0
+        });
+        streaming || menu_paused_now()
+    }
+
+    pub(super) fn start(own: u64, floor: u64, ceiling: u64) {
         if !on() || own == 0 {
             return;
         }
-        tracing::info!(own_mb = own >> 20, floor_mb = floor >> 20, start_mb = LOWERED.load(Relaxed) >> 20, "streamed memory: the pool budget follows the card's memory (JAXE_STREAM_AUTO)");
+        tracing::info!(
+            own_mb = own >> 20,
+            floor_mb = floor >> 20,
+            ceiling_mb = ceiling >> 20,
+            start_mb = LOWERED.load(Relaxed) >> 20,
+            "streamed memory: the pool budget follows the card's memory (JAXE_STREAM_AUTO)"
+        );
         let _ = std::thread::Builder::new().name("jaxe-stream-auto".into()).spawn(move || {
+            let mut full_ticks: u32 = 0;
             loop {
                 std::thread::sleep(TICK);
                 let Some(f) = crate::cardmem::figures() else { continue };
                 let now = LOWERED.load(Relaxed);
-                let to = next(now, own, floor, pool_used(), f.used, f.target());
-                if to == now {
+                let candidate = next(now, ceiling, floor, pool_used(), f.used, f.target());
+                let to = if candidate < now {
+                    full_ticks = 0;
+                    candidate
+                } else if candidate > now {
+                    if in_pause() {
+                        full_ticks = 0;
+                        continue;
+                    }
+                    full_ticks += 1;
+                    if full_ticks < GROW_TICKS {
+                        continue;
+                    }
+                    full_ticks = 0;
+                    candidate
+                } else {
+                    full_ticks = 0;
                     continue;
-                }
+                };
                 rescale(own, to);
                 LOWERED.store(to, Relaxed);
                 tracing::info!(
@@ -512,18 +648,22 @@ impl Locked {
         self.0.pause != 0 && unsafe { (self.0.pause as *const u8).read_volatile() } & STREAMING_PAUSE != 0
     }
 
+    /// Whether the title is on a pause menu, map, or front-end screen while in
+    /// the world; never with `JAXE_STREAM_LOAN=0` ([`stream_loan_on`]).
+    fn menu_paused(&self) -> bool {
+        stream_loan_on() && menu_paused_now()
+    }
+
     /// A hand-out of `asked` bytes does not fit under the budget as the
     /// hand-out's settle left it. The budget is settled again first
     /// ([`Locked::settle`]): a look at the card or a change of the pause
     /// since then is taken before anything is decided, and a loan is decided
     /// against the very ceiling that settle held the budget to, never with
     /// the budget over it (review on #2203). Then true where the hand-out fits
-    /// under the budget so settled; in the title's streaming pause, true
-    /// where the budget is raised to fit it ([`loan`]); false (the hand-out
-    /// is refused) outside the pause, where no budget was lowered, with no
-    /// figures of the card, or where it would not fit under the pause's
-    /// ceiling ([`Locked::pause_ceiling`]). The first loan of a pause is
-    /// said, and a pause with no figures to lend by.
+    /// under the budget so settled; in the title's streaming pause or menu/map
+    /// pause, true where the budget is raised to fit it ([`loan`]); false
+    /// (the hand-out is refused) outside those pauses, where no budget was
+    /// lowered, or where it would not fit under the pause's ceiling.
     fn lend(&self, asked: u64) -> bool {
         #[cfg(test)]
         tests::at_lend();
@@ -535,14 +675,26 @@ impl Locked {
             return true;
         }
         let mb = |b: u64| b >> 20;
-        let (ceiling, room) = match pause {
+        let (ceiling, menu, room) = match pause {
             Pause::Off => return false,
-            Pause::Held { ceiling, room } => (ceiling, room),
+            Pause::Streaming { ceiling, room } => (ceiling, false, room),
+            Pause::Menu { ceiling } => (ceiling, true, 0),
         };
         let Some(to) = loan(self.used(), asked, self.budget(), ceiling) else {
             return false;
         };
-        if PAUSE_SAID.fetch_or(SAID_LENT, Relaxed) & SAID_LENT == 0 {
+        if menu {
+            if PAUSE_SAID.fetch_or(SAID_MENU_LENT, Relaxed) & SAID_MENU_LENT == 0 {
+                tracing::info!(
+                    budget_mb = mb(self.budget()),
+                    ceiling_mb = mb(ceiling),
+                    "streamed memory: the title is on a menu or the map with its pool full at {} MB: hand-outs past \
+                     the budget are lent up to {} MB",
+                    mb(self.used()),
+                    mb(ceiling)
+                );
+            }
+        } else if PAUSE_SAID.fetch_or(SAID_LENT, Relaxed) & SAID_LENT == 0 {
             tracing::info!(
                 budget_mb = mb(self.budget()),
                 own_mb = mb(OWN.load(Relaxed)),
@@ -626,6 +778,16 @@ impl Locked {
         let budget = self.budget();
         let mb = |b: u64| b >> 20;
         if !self.streaming_pause() {
+            if self.menu_paused() {
+                CEILING.store(0, Relaxed);
+                let own = OWN.load(Relaxed);
+                let used_up = self.used().saturating_add(0xFFFF) & !0xFFFF;
+                let ceiling = (lowered.saturating_add(MENU_LOAN).min(own) & !0xFFFF).max(used_up);
+                if budget > ceiling {
+                    self.set_budget(repaid(budget, ceiling, self.used()));
+                }
+                return Pause::Menu { ceiling };
+            }
             if CEILING.load(Relaxed) == 0 && budget == lowered && PAUSE_SAID.load(Relaxed) == 0 {
                 return Pause::Off;
             }
@@ -672,19 +834,22 @@ impl Locked {
                 );
             }
         }
-        Pause::Held { ceiling, room }
+        Pause::Streaming { ceiling, room }
     }
 }
 
-/// The title's streaming pause as a settle found it ([`Locked::settle`]):
+/// The title's streaming or menu pause as a settle found it ([`Locked::settle`]):
 /// what a loan is decided by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Pause {
-    /// No budget lowered, or no streaming pause held: nothing is lent.
+    /// No budget lowered, or no streaming/menu pause held: nothing is lent.
     Off,
-    /// The pause held, with the pool's `ceiling` ([`Locked::pause_ceiling`])
+    /// The streaming pause held, with the pool's `ceiling` ([`Locked::pause_ceiling`])
     /// that the budget was held to, and the card's `room` at its look.
-    Held { ceiling: u64, room: u64 },
+    Streaming { ceiling: u64, room: u64 },
+    /// A pause menu or the map held while in the world, lending up to
+    /// [`MENU_LOAN`] past the lowered budget (capped at the title's own).
+    Menu { ceiling: u64 },
 }
 
 /// The budget a hand-out of `asked` bytes raises the pool's to while the
@@ -1522,18 +1687,40 @@ mod tests {
     fn auto_pool_grows_with_room_and_falls_by_the_overshoot() {
         let own = 6236 * MIB;
         let target = 14000 * MIB;
-        // Room: one step up, never past the title's own.
+        // Room: one step up when >= 2 GiB headroom, never past the title's own.
         let floor = 3600 * MIB;
-        // Pool full, card with room: one step up, never past the title's own.
-        assert_eq!(super::auto::next(3600 * MIB, own, floor, 3500 * MIB, 10000 * MIB, target), 3856 * MIB);
-        assert_eq!(super::auto::next(6200 * MIB, own, floor, 6200 * MIB, 10000 * MIB, target), own);
+        // Pool full, card with >= 2 GiB room: one step up, never past the title's own.
+        assert_eq!(super::auto::next(3600 * MIB, own, floor, 3500 * MIB, 11500 * MIB, target), 3856 * MIB);
+        assert_eq!(super::auto::next(6200 * MIB, own, floor, 6200 * MIB, 11500 * MIB, target), own);
         // Room on the card but the pool not full: stays (a bigger pool costs frame rate).
         assert_eq!(super::auto::next(3600 * MIB, own, floor, 2000 * MIB, 10000 * MIB, target), 3600 * MIB);
-        // Near the target: stays.
-        assert_eq!(super::auto::next(4000 * MIB, own, floor, 4000 * MIB, 13500 * MIB, target), 4000 * MIB);
+        // Under 2 GiB headroom: stays (e.g. 1.5 GiB left).
+        assert_eq!(super::auto::next(4000 * MIB, own, floor, 4000 * MIB, 12500 * MIB, target), 4000 * MIB);
         // Over: down by the overshoot and a step, never under the floor.
         assert_eq!(super::auto::next(5000 * MIB, own, floor, 5000 * MIB, 14500 * MIB, target), 4244 * MIB);
         assert_eq!(super::auto::next(3700 * MIB, own, floor, 3700 * MIB, 16000 * MIB, target), floor);
+    }
+
+    #[test]
+    fn small_cards_cap_and_small_categories_keep_their_budget() {
+        assert_eq!(small_card_cap(16 << 30, 15 << 30), u64::MAX);
+        assert_eq!(small_card_cap(0, 8 << 30), u64::MAX);
+        assert_eq!(small_card_cap(8 << 30, 7 << 30), ((7u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(small_card_cap(8 << 30, 0), ((8u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(small_card_cap(8 << 30, 3 << 30), 1536 * MIB);
+        assert!(!manage_dynamically(true, 8 << 30));
+        assert!(manage_dynamically(true, 10 << 30));
+        assert!(manage_dynamically(true, 16 << 30));
+        assert!(manage_dynamically(true, 0));
+        assert!(!manage_dynamically(false, 16 << 30));
+        assert_eq!(scaled(16 * MIB, 2000 * MIB, 6236 * MIB), 16 * MIB);
+        assert_eq!(scaled(64 * MIB, 2366 * MIB, 6236 * MIB), 64 * MIB);
+        assert_eq!(scaled(80 * MIB, 3118 * MIB, 6236 * MIB), 40 * MIB);
+        assert_eq!(scaled(1000 * MIB, 3118 * MIB, 6236 * MIB), 500 * MIB);
+        assert_eq!(auto_ceiling(6236 * MIB, 3600 * MIB, 12 << 30), ((12u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_ceiling(6236 * MIB, 2000 * MIB, 12 << 30), ((12u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(auto_ceiling(3977 * MIB, 2000 * MIB, 12 << 30), 3977 * MIB);
+        assert_eq!(auto_ceiling(6236 * MIB, 3600 * MIB, 16 << 30), 6236 * MIB);
     }
 
     #[test]
@@ -1639,9 +1826,49 @@ mod tests {
         CEILING.store(0, Relaxed);
         LOANS.store(0, Relaxed);
         PAUSE_SAID.store(0, Relaxed);
+        TEST_MENU_PAUSED.store(1, Relaxed);
         unarm_lend();
         crate::cardmem::set_room(Some(4096 * MIB));
         serial
+    }
+
+    #[test]
+    fn menu_pause_lends_up_to_menu_loan_repays_and_yields_to_streaming_pause() {
+        let _serial = title_of_statics(2000 * MIB, 2000 * MIB);
+        let t = Locked::take();
+
+        // While playing: refused.
+        assert!(!t.lend(4 * MIB));
+        assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
+
+        // Menu/map open: lends up to lowered + 384 MiB (capped at OWN = 3977 MiB).
+        TEST_MENU_PAUSED.store(2, Relaxed);
+        assert!(t.lend(4 * MIB));
+        assert_eq!(T_BUDGET.load(Relaxed), 2068 * MIB);
+        T_USED.store(2384 * MIB, Relaxed);
+        // Past lowered + MENU_LOAN: refused.
+        assert!(!t.lend(4 * MIB));
+
+        // Transitioning directly into STREAMING_PAUSE gets the full OWN ceiling.
+        T_PAUSE.store(STREAMING_PAUSE, Relaxed);
+        assert!(t.lend(4 * MIB));
+        assert_eq!(CEILING.load(Relaxed), 3977 * MIB);
+        assert_eq!(T_BUDGET.load(Relaxed), 2452 * MIB);
+        T_USED.store(2400 * MIB, Relaxed);
+
+        // Closing streaming pause while menu stays open steps down to menu ceiling (2400 -> 2400 since > 2384).
+        T_PAUSE.store(0, Relaxed);
+        t.settle();
+        assert_eq!(T_BUDGET.load(Relaxed), 2400 * MIB);
+
+        // Closing menu repays back down to lowered as use falls.
+        TEST_MENU_PAUSED.store(1, Relaxed);
+        T_USED.store(2100 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(T_BUDGET.load(Relaxed), 2100 * MIB);
+        T_USED.store(1900 * MIB, Relaxed);
+        t.settle();
+        assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB);
     }
 
     #[test]

@@ -64,7 +64,7 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'Off'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'Off'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
 }
@@ -179,7 +179,7 @@ $LowGame = @{
 #   in busy streets: 13-18 fps at 8-11k draws on a 6-core).
 # Returns the settings to apply and one line per reason.
 function Get-AutoSettings($hw) {
-    $set = [ordered]@{ FrameGen = 'Off'; AntiLag = 'Off'; Compile = 'Smooth'; CrashFix = 'Auto'; CrashData = 'Off'; Window = 'Borderless'
+    $set = [ordered]@{ FrameGen = 'Off'; AntiLag = 'On'; Compile = 'Smooth'; CrashFix = 'Auto'; CrashData = 'Off'; Window = 'Borderless'
         Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; FrameRate = 'Profile'; FsrVersion = 'Auto'; StreamBudget = 'Auto' }
     $why = @()
     $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
@@ -530,6 +530,75 @@ function Set-ModMenu($on) {
     if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
 }
 
+# VISE (MIT; github.com/letilav0/VISE): the mod menu (F4 or Insert) and a script extender for Luau mods. Fetched once
+# from its release (pinned, hash-checked) into vise\, not shipped. It loads as the xinput1_4.dll proxy beside the exe,
+# so it is in bin\ only while the option is on; its own keyboard layer (vise-mnk) and sample plugin stay out (jaxe maps
+# the keyboard). Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Measured: no frame-time spikes where
+# the menu it replaced had them.
+$ViseUrl = 'https://github.com/letilav0/VISE/releases/download/v0.3.1/VISE-Runner-Bundle-0.3.1-windows-x64.zip'
+$ViseSha = '22FF9FFBA72709A61097597B82C5112A81E2294E123D322492BD9913B0493031'
+$ViseDir = Join-Path $Root 'vise'
+function Get-Vise {
+    if (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll')) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-vise-$(Get-Random)"
+    try {
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        $zip = Join-Path $tmp 'vise.zip'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest $ViseUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 300
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $ViseSha) { throw 'the download is not the expected file' }
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
+        $src = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter 'vise_core.dll') | Select-Object -First 1
+        if (-not $src) { throw 'the zip has no vise_core.dll' }
+        New-Item -ItemType Directory -Force $ViseDir | Out-Null
+        Copy-Item -Path (Join-Path $src.DirectoryName '*') -Destination $ViseDir -Recurse -Force
+        Get-ChildItem -LiteralPath $ViseDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        $true
+    } catch { $false }
+    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+function Set-Vise($on) {
+    $proxy = Join-Path $Bin 'xinput1_4.dll'
+    $core = Join-Path $Bin 'vise_core.dll'
+    if ($on -and (Get-Vise)) {
+        foreach ($f in 'xinput1_4.dll', 'vise_core.dll', 'vise-bundle.json') { Copy-Item -LiteralPath (Join-Path $ViseDir $f) $Bin -Force -ErrorAction SilentlyContinue }
+        if (-not (Test-Path -LiteralPath (Join-Path $Bin 'vise.ini'))) { Copy-Item -LiteralPath (Join-Path $ViseDir 'vise.ini') $Bin -ErrorAction SilentlyContinue }
+        foreach ($d in 'profiles', 'licenses') { & robocopy (Join-Path $ViseDir $d) (Join-Path $Bin $d) /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null }
+        New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
+        foreach ($p in 'vise-luau.asi', 'vise-menu.asi', 'vise-vfs.asi') { Copy-Item -LiteralPath (Join-Path $ViseDir "plugins\$p") (Join-Path $Bin 'plugins') -Force -ErrorAction SilentlyContinue }
+        # Its scripts (not the examples): the player's own in bin\scripts are never overwritten.
+        & robocopy (Join-Path $ViseDir 'scripts') (Join-Path $Bin 'scripts') /E /XD examples /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        # Bundled community Luau mods (vise-scripts\): copied without overwriting player edits.
+        $bundled = Join-Path $Root 'vise-scripts'
+        if (Test-Path -LiteralPath $bundled) {
+            & robocopy $bundled (Join-Path $Bin 'scripts') /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+        }
+        # Ensure EarnedIt's overlay and Luau script watcher are enabled unless the player set them explicitly.
+        $viseIni = Join-Path $Bin 'vise.ini'
+        if (Test-Path -LiteralPath $viseIni) {
+            $iniText = [IO.File]::ReadAllText($viseIni)
+            $changedIni = $false
+            foreach ($pair in @(@('enable_overlay', 'true'), @('enable_luau_watch', 'true'))) {
+                $k = $pair[0]; $val = $pair[1]
+                if ($iniText -notmatch "(?m)^[ \t]*$k[ \t]*=") {
+                    if ($iniText -match '(?m)^\[vise\][ \t]*\r?$') {
+                        $iniText = [regex]::Replace($iniText, '(?m)^(\[vise\][ \t]*\r?\n?)', "`$1$k = $val`r`n", 1)
+                    } else {
+                        $iniText = "[vise]`r`n$k = $val`r`n$iniText"
+                    }
+                    $changedIni = $true
+                }
+            }
+            if ($changedIni) { [IO.File]::WriteAllText($viseIni, $iniText, [Text.UTF8Encoding]::new($false)) }
+        }
+        return $true
+    }
+    # Off (or not available): the proxy and core go, so nothing of it loads; settings and scripts stay.
+    foreach ($f in $proxy, $core) { if ((Test-Path -LiteralPath $f) -and (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll'))) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+    $false
+}
+
 # OptiScaler (GPL-3.0, nightly, shipped in optiscaler\): drives (a) OptiFG -> XeFG with XeLL low latency and MFG
 # Unlocker (3x/4x on any card) and (b) Apex ANR FG V.B20 via FGInput=nvngxfg + FGNvngxReplacement. Loaded as
 # winmm.dll beside the exe only while an OptiScaler pick is on; its ini is written each start with no GPU spoofing
@@ -561,7 +630,7 @@ function Set-OptiScaler($opti) {
             'Upscalers' = @{ Dx12Upscaler = $(if ($opti.Upscaler -eq 'xess') { 'xess' } else { 'ffx' }) }
             'Spoofing' = @{ Dxgi = 'false'; StreamlineSpoofing = 'false' }
             'Libraries' = $libs
-            'Log' = @{ LogToFile = 'true' }
+            'Log' = @{ LogToFile = 'false' }
         }
         if ($opti.Fsr31) { $set['FSR'] = @{ UpscalerIndex = '1' } }
         if ($opti.Mode -eq 'anr') {
@@ -707,7 +776,10 @@ function Start-Game($s, $hw) {
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
-    Set-ModMenu ($s.ModMenu -eq 'On')
+    # The mod menu is VISE now; the old bundled one is taken out (its DLL only where it is the launcher's).
+    Set-ModMenu $false
+    if ($s.ModMenu -eq 'On' -and -not (Set-Vise $true)) { Show-Msg 'The mod menu (VISE) could not be downloaded (offline?). The game starts without it.' | Out-Null }
+    if ($s.ModMenu -ne 'On') { [void](Set-Vise $false) }
     Initialize-Cache
     Install-BundledSave
     $l = Get-Launch $hw $s
@@ -1107,7 +1179,7 @@ $help = @{
     Overlay        = "Shows the F3 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F3 toggles it in the game either way."
     Compile        = "A shader met for the first time while playing.`nSmooth (default): no waits; things can pop in late, a rare one-time effect (face, hair) may look wrong until redone.`nComplete: the game waits for it: nothing missing, but it stutters until every shader is compiled (Tools > Compile Shaders first)."
     Theme          = "The colours of this launcher and of the game's F10 menu and F3 panel.`nPurple: neon night. Red: black and red (the earlier look). The launcher reopens in the new colours."
-    ModMenu        = "Menyoo mod menu (third-party, MIT licence). F7 opens it, Ctrl+F7 reloads its files. Offline single player only.`nOff: not loaded at all (use Off if the game crashes at start). Tools > Mod Menu Update gets its newest version."
+    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 4 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs, Sprint Everywhere toggled with END; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (a free community mod, downloaded once from its author).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
@@ -1128,11 +1200,11 @@ $help = @{
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
-    FirstPerson    = "Start in first-person view (the camera at the character's eyes). F7 or the F10 menu switches it in the game."
+    FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
     Prompts        = "Which button icons the game shows. Auto: PlayStation symbols with a DualSense/DualShock connected, key caps with Mouse and keyboard, else Xbox. Takes effect at the next start."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
-    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: managed while playing: the game's own pool, made smaller only while the card's memory fills, never under 3600 MB in Series X mode (less left the world unloaded) or 2000 MB in Series S mode. Ground or walls loading blurry or late: pick a bigger one. Frame rate halving after some minutes (the card full, spilling into system memory): pick a smaller one."
+    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, managed while playing with 2 GB headroom from the fast size (3600 MB Series X, 2000 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here."
@@ -1168,6 +1240,18 @@ function Set-Seg($p, $v) {
 function Set-Val($key) {
     $c = $boxes[$key]; $items = $choices[$key]; $v = "$($s[$key])"
     $hit = $items | Where-Object { $_ -eq $v } | Select-Object -First 1
+    if ($null -eq $hit -and $key -eq 'StreamBudget') {
+        if ($v -match '^\d+$') {
+            $norm = "$v MB"
+            $hit = $items | Where-Object { $_ -eq $norm } | Select-Object -First 1
+        }
+        if ($null -eq $hit -and $v -match '^(\d+)(?:\s*MB)?$' -and [int]$Matches[1] -gt 0) {
+            $hit = "$($Matches[1]) MB"
+            $last = [math]::Max(0, $items.Count - 1)
+            $choices[$key] = @($items[0..($last - 1)]) + @($hit) + @($items[$last])
+            if ($c -is [Windows.Forms.ComboBox]) { $c.Items.Insert($last, $hit) }
+        }
+    }
     if ($null -eq $hit) { $hit = $items[0] }
     if ($c -is [Windows.Forms.ComboBox]) { $c.SelectedItem = $hit } else { Set-Seg $c $hit }
 }
@@ -1315,7 +1399,7 @@ Add-Choice $pGr 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '50'
 Add-Choice $pGr 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
 Add-Choice $pGr 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
 Add-Choice $pGr 'HDR' 'Hdr' @('Off', 'On')
-Add-Choice $pGr 'Streaming memory' 'StreamBudget' @('Auto', '2000 MB', '2600 MB', '3600 MB', "Game's own (6236 MB)")
+Add-Choice $pGr 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $pGr 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
 
 # ---- Detail ----
@@ -1357,7 +1441,7 @@ Add-Choice $pSy 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $pSy 'F3 overlay at start' 'Overlay' @('Off', 'On')
 Add-Choice $pSy 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $pSy 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
-Add-Choice $pSy 'Mod menu (F7)' 'ModMenu' @('Off', 'On')
+Add-Choice $pSy 'Mod menu (VISE, F4)' 'ModMenu' @('On', 'Off')
 Add-Choice $pSy 'Co-op multiplayer (F6)' 'Coop' @('Off', 'On')
 Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
 Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('On', 'Off')
@@ -1389,13 +1473,14 @@ Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (severa
 }
 Add-Tool $pTo 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." { Read-Form; if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }; $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'The folder that holds your save (SARC... folders inside)' }; if ($fd.ShowDialog() -eq 'OK') { Import-SaveFrom $fd.SelectedPath $false } }
 Add-Tool $pTo 'Import Save' "Pick a zip holding your save (the SARC0000~... folders, at any depth), or the jaxe.exe of another install to copy its save. Your current save is backed up first." { Read-Form; Import-Save }
+Add-Tool $pTo 'Reset All Settings' "Every launcher setting back to its default (the game folder, cache folder and theme stay). In the game, F10 > Controls > Reset puts the game's own settings back too." { if ((Show-Msg 'Put every launcher setting back to its default? (Game folder, cache folder and theme stay.)' 'YesNo' 'Question') -ne 'Yes') { return }; $keepK = 'GameDir', 'CacheDir', 'Shortcut', 'SmoothOnce', 'CrashSeen', 'Theme'; foreach ($k in $Defaults.Keys) { if ($keepK -notcontains $k) { $s[$k] = $Defaults[$k] } }; if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }; if ($xt) { $xt.Text = $s.Extra }; Save-Settings $s; Show-Tier; Show-Msg 'All launcher settings are back to their defaults.' | Out-Null }
 Add-Tool $pTo 'Load Save Preset' "Start from one of the saves shipped with jaxe (saves\presets): two early-story saves, a 70% save or a 100% save. Your save now is backed up first." { Read-Form; Load-SavePreset }
 Add-Tool $pTo 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (System > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
 Add-Tool $pTo 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
 Add-Tool $pTo 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
 Add-Tool $pTo 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool $pTo 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
-Add-Tool $pTo 'Mod Menu Update' "Get the newest Menyoo mod menu from its author's release page. Your menu config stays." { Check-ModMenu }
+Add-Tool $pTo 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
 Add-Tool $pTo 'Export Settings' "Save all launcher settings to a file (to keep them, move them to another PC or share them). The game folder is left out; the shader cache folder too." {
     Read-Form; Save-Settings $s
     $d = New-Object Windows.Forms.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
@@ -1436,16 +1521,16 @@ function Show-Tier {
 }
 
 # ---- help panel ----
-$descPanel = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Height = 104; BackColor = $Card }
-$descTitle = New-Lbl 'Settings help' 32 10 640 22 $Text $fH2
-$descText = New-Lbl 'Move the mouse over a setting to see what it does.' 32 34 656 66 $Muted $fSm
+$descPanel = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Width = 720; Height = 120; BackColor = $Card }
+$descTitle = New-Lbl 'Settings help' 32 10 656 22 $Text $fH2
+$descText = New-Lbl 'Move the mouse over a setting to see what it does.' 32 34 656 80 $Muted $fSm
 $descText.Anchor = 'Top, Left, Right'; $descTitle.Anchor = 'Top, Left, Right'
 $descPanel.Controls.AddRange(@($descTitle, $descText))
 
 # ---- bottom bar ----
-$bar = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Height = 92; BackColor = $Side }
+$bar = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Width = 720; Height = 92; BackColor = $Side }
 $bar.Controls.Add((New-Lbl 'LAUNCH WITH' 32 12 200 16 $Muted (New-Object Drawing.Font('Segoe UI Semibold', 8))))
-$tierl = New-Lbl '' 32 30 640 56 $Text $fSm
+$tierl = New-Lbl '' 32 30 656 56 $Text $fSm
 $tierl.Anchor = 'Top, Left, Right'
 $bar.Controls.Add($tierl)
 $play = New-Object Windows.Forms.Button -Property @{ Text = 'PLAY'; Location = (New-Object Drawing.Point(20, 18)); Size = (New-Object Drawing.Size(160, 56)); FlatStyle = 'Flat'; BackColor = $Peach; ForeColor = $PlayFg; Font = (New-Object Drawing.Font('Segoe UI Semibold', 15)); Cursor = [Windows.Forms.Cursors]::Hand }
