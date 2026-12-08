@@ -16,6 +16,7 @@
 
 mod font;
 pub mod perf;
+pub(crate) mod threads;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

@@ -250,8 +250,8 @@ mod sampler {
         NAME.get_or_init(|| {
             let mut raw = [0u8; 48];
             for (i, leaf) in (0x8000_0002u32..=0x8000_0004).enumerate() {
-                // SAFETY: CPUID leaves of the brand string exist on every x86-64 CPU this runs on.
-                let r = unsafe { std::arch::x86_64::__cpuid(leaf) };
+                // CPUID leaves of the brand string exist on every x86-64 CPU this runs on.
+                let r = std::arch::x86_64::__cpuid(leaf);
                 raw[i * 16..i * 16 + 4].copy_from_slice(&r.eax.to_le_bytes());
                 raw[i * 16 + 4..i * 16 + 8].copy_from_slice(&r.ebx.to_le_bytes());
                 raw[i * 16 + 8..i * 16 + 12].copy_from_slice(&r.ecx.to_le_bytes());
@@ -359,6 +359,36 @@ mod sampler {
             let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
             rows.push(Row { band: Band::Plain, spans });
             rows.push(meter(vec![(share(bytes), c)], None, 2));
+        }
+    }
+
+    /// The panel's CPU rows ([`super::super::threads`]).
+    fn cpu_rows(rows: &mut Vec<Row>) {
+        use super::super::threads;
+        let Some(f) = threads::figures(|| toggles() % 2 == 1) else {
+            rows.push(line("CPU", "-", Tone::Dim));
+            return;
+        };
+        rows.push(line("CPU", format!("{:.0}% of all cores", f.process), Tone::Value));
+        let tone = |percent: f32| if percent >= 90.0 { Tone::Rgb(PINK) } else { Tone::Value };
+        let mut row = |b: &threads::Busy| {
+            rows.push(Row {
+                band: Band::Plain,
+                spans: vec![span(1, cut(&b.name, 26), Tone::Dim), right(format!("{:.0}%", b.percent), tone(b.percent))],
+            });
+        };
+        for b in &f.top {
+            row(b);
+        }
+        if let Some(s) = &f.submitter
+            && !f.top.iter().any(|b| b.id == s.id)
+        {
+            row(s);
+        }
+        // The performance log's marks (Ctrl+F3), once there is one.
+        let marks = crate::perflog::marks();
+        if marks > 0 {
+            rows.push(line("Mark", format!("{marks}"), Tone::Value));
         }
     }
 
@@ -491,6 +521,10 @@ mod sampler {
                     rows.push(line(jaxe_core::i18n::text(key), "-", Tone::Dim));
                 }
             }
+            // The CPU: the process's share of all cores, then its busiest
+            // threads and the submitting one, each in percent of one core
+            // (a thread near 100 % holds the frame up on its own).
+            cpu_rows(&mut rows);
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
             if !busy.is_nan() {

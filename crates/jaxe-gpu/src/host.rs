@@ -158,6 +158,14 @@ type SmallList = (
     Vec<std::sync::Arc<crate::shadow::Shadow>>,
 );
 static SMALL_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
+/// [`SMALL_LISTS`] of compute lists (`crate::queues::hw_compute`): the
+/// title's waits recorded again ahead of a compute list ([`Host::sync_list`]).
+static SMALL_COMPUTE_LISTS: Mutex<Vec<SmallList>> = Mutex::new(Vec::new());
+
+/// The small lists' pool of allocator kind `kind`.
+fn small_pool(kind: usize) -> &'static Mutex<Vec<SmallList>> {
+    if kind == crate::allocators::COMPUTE { &SMALL_COMPUTE_LISTS } else { &SMALL_LISTS }
+}
 
 /// The copy queue's lists ([`Host::copy_send`]), each with the submission
 /// it went ahead of and the lease of the allocator it was recorded from:
@@ -176,9 +184,14 @@ static MIPS_STATS: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomi
 
 /// Keeps `small`, closed and sent ahead of submission `number`, with the
 /// copies it names ([`SMALL_LISTS`]).
-fn keep_small(number: u64, (lease, list): Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
+fn keep_small(number: u64, small: Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
+    keep_small_of(crate::allocators::DIRECT, number, small, held);
+}
+
+/// [`keep_small`] into the pool of allocator kind `kind`.
+fn keep_small_of(kind: usize, number: u64, (lease, list): Small, held: Vec<std::sync::Arc<crate::shadow::Shadow>>) {
     lease.closed();
-    SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner()).push((number, Some(lease), list, held));
+    small_pool(kind).lock().unwrap_or_else(|e| e.into_inner()).push((number, Some(lease), list, held));
 }
 
 /// Keeps `copy`, closed and sent ahead of submission `number` on the copy
@@ -1159,6 +1172,10 @@ pub(crate) fn trail(what: impl FnOnce() -> String) {
 static SUBMITTING: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 fn submitting(phase: u64, lists: usize) {
+    if phase == 1 {
+        // The performance panel names this thread (`crate::overlay::threads`).
+        crate::overlay::threads::submitter_is(thread_id());
+    }
     SUBMITTING[1].store(lists as u64, Ordering::Relaxed);
     SUBMITTING[2].store(now_us(), Ordering::Relaxed);
     SUBMITTING[0].store(phase, Ordering::Relaxed);
@@ -1522,6 +1539,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
     let busy = if ms > 0.0 { (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0) } else { 0.0 };
+    crate::perflog::card(crate::perflog::Card { busy, idle, behind, stood, both, graphics, compute });
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
@@ -1648,6 +1666,25 @@ pub fn on_report(report: fn()) {
 /// What the runtime prints with each report in every build, release too
 /// (`jaxe-hle` gameinput's line).
 static ON_EVERY_REPORT: OnceLock<fn()> = OnceLock::new();
+
+/// Opt-in recording and submission hot-path fast paths (`JAXE_DRAW_FAST=1`,
+/// off by default): calls cached `HostList::list7` directly instead of
+/// per-draw COM `QueryInterface` casts, combines pipeline+root keeps under
+/// one lock, and reuses the per-submission `sent_objects` set.
+#[inline]
+pub(crate) fn draw_fast() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("JAXE_DRAW_FAST").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE")
+        );
+        if on {
+            tracing::info!("gpu: cached list7 calls, paired keeps, and reused submit set enabled (JAXE_DRAW_FAST)");
+        }
+        on
+    })
+}
 
 /// Sets what the runtime prints with each report, in every build.
 pub fn on_every_report(report: fn()) {
@@ -1867,7 +1904,7 @@ fn create() -> windows::core::Result<Host> {
             ..Default::default()
         })?;
         let compute: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
-            Type: crate::queues::COMPUTE_TYPE,
+            Type: crate::queues::compute_type(),
             ..Default::default()
         })?;
         let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
@@ -2059,6 +2096,10 @@ const HELD_LATELY: usize = 8;
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
     pub(crate) list: ID3D12GraphicsCommandList,
+    /// Its allocator kind (`crate::allocators`): a compute list where host
+    /// queue COMPUTE is a compute queue and the list is for it; its
+    /// prelude and list behind are of the same kind.
+    pub(crate) kind: usize,
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
     pub(crate) list7: ID3D12GraphicsCommandList7,
@@ -6395,24 +6436,36 @@ impl Host {
     /// A new list, open for recording on one of this thread's allocators.
     #[track_caller]
     pub(crate) fn new_list(&self) -> windows::core::Result<HostList> {
-        self.counted_list(true)
+        self.counted_list(true, crate::allocators::DIRECT)
+    }
+
+    /// [`Host::new_list`] of allocator kind `kind`.
+    #[track_caller]
+    pub(crate) fn new_list_for(&self, kind: usize) -> windows::core::Result<HostList> {
+        self.counted_list(true, kind)
+    }
+
+    /// [`Host::new_closed_list`] of allocator kind `kind`.
+    #[track_caller]
+    pub(crate) fn new_closed_list_for(&self, kind: usize) -> windows::core::Result<HostList> {
+        self.counted_list(false, kind)
     }
 
     /// A new list, closed and on no allocator, as one given back is
     /// ([`HostList::release`]): [`HostList::reset`] opens it.
     #[track_caller]
     pub(crate) fn new_closed_list(&self) -> windows::core::Result<HostList> {
-        self.counted_list(false)
+        self.counted_list(false, crate::allocators::DIRECT)
     }
 
     #[track_caller]
-    fn counted_list(&self, open: bool) -> windows::core::Result<HostList> {
+    fn counted_list(&self, open: bool, kind: usize) -> windows::core::Result<HostList> {
         crate::made::at("host list", 0);
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         let before = private_bytes();
-        let list = self.make_list(open);
+        let list = self.make_list(open, kind);
         LISTS[0].fetch_add(1, Ordering::Relaxed);
         // (May shrink while a list is made, on another thread's account:
         // added as it is, the sum is what counts.)
@@ -6472,20 +6525,20 @@ impl Host {
     /// [`Host::closed_list`] for a host list's prelude or list behind,
     /// counted as a prelude ([`LISTS`]).
     #[track_caller]
-    fn prelude_list(&self) -> Option<ID3D12GraphicsCommandList> {
+    fn prelude_list(&self, kind: usize) -> Option<ID3D12GraphicsCommandList> {
         LISTS[1].fetch_add(1, Ordering::Relaxed);
-        self.closed_list(crate::allocators::DIRECT)
+        self.closed_list(kind)
     }
 
     /// A host list, open on one of this thread's allocators or closed on
     /// none.
-    fn make_list(&self, open: bool) -> windows::core::Result<HostList> {
+    fn make_list(&self, open: bool, kind: usize) -> windows::core::Result<HostList> {
         let _zone = jaxe_tracy::zone!("host list made");
         let (lease, list) = if open {
-            let (lease, list) = crate::allocators::create(crate::allocators::DIRECT, &self.device)?;
+            let (lease, list) = crate::allocators::create(kind, &self.device)?;
             (Some(lease), list)
         } else {
-            (None, crate::allocators::closed_list(crate::allocators::DIRECT, &self.device)?)
+            (None, crate::allocators::closed_list(kind, &self.device)?)
         };
         {
             let prelude = OnceLock::new();
@@ -6494,6 +6547,7 @@ impl Host {
             let list7 = list.cast::<ID3D12GraphicsCommandList7>()?;
             Ok(HostList {
                 list,
+                kind,
                 list7,
                 deferred: Mutex::default(),
                 held_lately: Default::default(),
@@ -6595,9 +6649,14 @@ impl Host {
     /// submission has finished, or a new one. [`keep_small`] keeps it once
     /// it is closed and sent.
     fn small_list(&self) -> Option<Small> {
+        self.small_list_of(crate::allocators::DIRECT)
+    }
+
+    /// [`Host::small_list`] of allocator kind `kind`.
+    fn small_list_of(&self, kind: usize) -> Option<Small> {
         let finished = FINISHED.load(Ordering::Acquire);
         let kept = {
-            let mut pool = SMALL_LISTS.lock().unwrap_or_else(|e| e.into_inner());
+            let mut pool = small_pool(kind).lock().unwrap_or_else(|e| e.into_inner());
             // Those whose submission has finished give their allocators back.
             for (_, lease, ..) in pool.iter_mut().filter(|(n, ..)| *n <= finished) {
                 *lease = None;
@@ -6606,9 +6665,9 @@ impl Host {
         };
         let list = match kept {
             Some(list) => list,
-            None => self.closed_list(crate::allocators::DIRECT)?,
+            None => self.closed_list(kind)?,
         };
-        match crate::submitzones::host(|| crate::allocators::open(crate::allocators::DIRECT, &list)) {
+        match crate::submitzones::host(|| crate::allocators::open(kind, &list)) {
             Ok(lease) => Some((lease, list)),
             Err(e) => {
                 tracing::warn!(error = %e, "submissions: a list sent ahead of one did not open");
@@ -6623,8 +6682,8 @@ impl Host {
     /// until submission `number` has finished, so that no list is sent
     /// again while it may be on the card. `None` where no list could be
     /// had, the wait not be recorded or the list not be closed.
-    fn sync_list(&self, number: u64) -> Option<ID3D12CommandList> {
-        let (lease, list) = self.small_list()?;
+    fn sync_list(&self, number: u64, kind: usize) -> Option<ID3D12CommandList> {
+        let (lease, list) = self.small_list_of(kind)?;
         crate::cardzones::layer(&list, false, "layer: title's waits for earlier work, recorded again");
         let recorded = crate::barriers::sync_on(&list).is_ok();
         // (A list not sent is not closed for the card's times: they are
@@ -6636,7 +6695,7 @@ impl Host {
         // recorded, as a list kept is.
         let closed = unsafe { list.Close() }.is_ok();
         let out = if recorded && closed { list.cast().ok() } else { None };
-        keep_small(number, (lease, list), Vec::new());
+        keep_small_of(kind, number, (lease, list), Vec::new());
         out
     }
 
@@ -9163,6 +9222,13 @@ impl Host {
         crate::submitzones::host(|| send(&self.queues[crate::queues::GRAPHICS]));
     }
 
+    /// The graphics queue goes behind every copy sent to the copy queue so far, before tile
+    /// mappings of the pieces' buffers, which the copy queue writes (`crate::sparse::send`,
+    /// under the submission lock).
+    pub(crate) fn tiles_behind_copies(&self) {
+        self.behind_copies(crate::queues::GRAPHICS);
+    }
+
     /// A send mapped chunks of the pieces' buffers on the graphics queue
     /// (`crate::sparse::send`, under the submission lock): a fence of
     /// their own is signalled behind them there, for the copy queue
@@ -9757,7 +9823,7 @@ impl Host {
             let repeat = list.repeat();
             if repeat.again
                 && repeat.syncs
-                && let Some(sync) = self.sync_list(this_submission)
+                && let Some(sync) = self.sync_list(this_submission, list.kind)
             {
                 lists.push(Some(sync));
             }
@@ -9843,25 +9909,54 @@ impl Host {
         // console's GPU reads them when the list runs.
         // Each object goes up once a submission however many of its lists used it: every
         // upload lands ahead of all of them and reads the same title memory.
-        let mut sent_objects = std::collections::HashSet::new();
-        for l in runs.iter() {
-            // Diagnostics: the list's uses of textures against the title's
-            // barriers, in the order of submission.
-            #[cfg(feature = "diagnostics")]
-            crate::barriers::submitted(l);
-            let used = l.take_open_uses();
-            for object in used.iter().filter(|o| o.in_class()) {
-                if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
-                    continue;
-                }
-                crate::bufobj::lock_event(object);
-                if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
-                    crate::bufobj::sent_at_submission(object.len as u64);
-                }
+        if draw_fast() {
+            thread_local! {
+                static SENT_OBJECTS: std::cell::RefCell<FastSet<usize>> =
+                    std::cell::RefCell::new(FastSet::default());
             }
-            #[cfg(feature = "diagnostics")]
-            if !used.is_empty() {
-                crate::bufobj::submitting(used);
+            SENT_OBJECTS.with_borrow_mut(|sent_objects| {
+                sent_objects.clear();
+                for l in runs.iter() {
+                    #[cfg(feature = "diagnostics")]
+                    crate::barriers::submitted(l);
+                    let used = l.take_open_uses();
+                    for object in used.iter().filter(|o| o.in_class()) {
+                        if !sent_objects.insert(std::sync::Arc::as_ptr(object) as usize) {
+                            continue;
+                        }
+                        crate::bufobj::lock_event(object);
+                        if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
+                            crate::bufobj::sent_at_submission(object.len as u64);
+                        }
+                    }
+                    #[cfg(feature = "diagnostics")]
+                    if !used.is_empty() {
+                        crate::bufobj::submitting(used);
+                    }
+                }
+                sent_objects.clear();
+            });
+        } else {
+            let mut sent_objects = std::collections::HashSet::new();
+            for l in runs.iter() {
+                // Diagnostics: the list's uses of textures against the title's
+                // barriers, in the order of submission.
+                #[cfg(feature = "diagnostics")]
+                crate::barriers::submitted(l);
+                let used = l.take_open_uses();
+                for object in used.iter().filter(|o| o.in_class()) {
+                    if !sent_objects.insert(std::sync::Arc::as_ptr(object)) {
+                        continue;
+                    }
+                    crate::bufobj::lock_event(object);
+                    if matches!(crate::shadow::object_written(object), crate::bufobj::Closed::Sent) {
+                        crate::bufobj::sent_at_submission(object.len as u64);
+                    }
+                }
+                #[cfg(feature = "diagnostics")]
+                if !used.is_empty() {
+                    crate::bufobj::submitting(used);
+                }
             }
         }
         #[cfg(feature = "diagnostics")]
@@ -10572,7 +10667,7 @@ impl HostList {
     fn open_side(&self, side: usize, list: &ID3D12GraphicsCommandList) -> windows::core::Result<()> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         leases[side] = None;
-        let lease = crate::submitzones::host(|| crate::allocators::open(crate::allocators::DIRECT, list))?;
+        let lease = crate::submitzones::host(|| crate::allocators::open(self.kind, list))?;
         leases[side] = Some(lease);
         Ok(())
     }
@@ -10946,7 +11041,7 @@ impl HostList {
         if fills.is_empty() {
             return None;
         }
-        let Some(list) = self.prelude.get_or_init(|| host().and_then(|h| h.prelude_list())).as_ref() else {
+        let Some(list) = self.prelude.get_or_init(|| host().and_then(|h| h.prelude_list(self.kind))).as_ref() else {
             fail(format_args!("no host list for a prelude"));
         };
         // SAFETY: the prelude's last submission has finished (the list's
@@ -11367,7 +11462,7 @@ impl HostList {
     /// As for the prelude, the list is not executing: a host list is
     /// submitted again only once its last submission has run.
     pub(crate) fn record_behind(&self, record: impl FnOnce(&ID3D12GraphicsCommandList)) -> Option<ID3D12CommandList> {
-        let list = self.behind.get_or_init(|| host().and_then(|h| h.prelude_list())).as_ref()?;
+        let list = self.behind.get_or_init(|| host().and_then(|h| h.prelude_list(self.kind))).as_ref()?;
         // SAFETY: as above; the caller records commands on live objects.
         let recorded = unsafe {
             self.open_side(LEASE_BEHIND, list).and_then(|()| {
@@ -11598,7 +11693,9 @@ impl HostList {
     /// atomics, at least two in a row for every clamp; in mapped memory on
     /// a card of its own each of them crosses the bus.
     fn make_card_budget(&self) -> Option<ID3D12Resource> {
-        self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
+        if !draw_fast() {
+            self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
+        }
         let buffer = host()?.uav_buffer(Pool::Bind, 256)?;
         name(&buffer, || "indirect budget".to_owned());
         Some(buffer)
@@ -11608,15 +11705,33 @@ impl HostList {
     /// copy of the budget: common, written as a copy, then left for
     /// unordered access until the list closes ([`HostList::card_budget_out`]).
     fn zero_card_budget(&self, card: &ID3D12Resource) {
-        let Ok(list2) = self.list.cast::<ID3D12GraphicsCommandList2>() else {
-            return;
-        };
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
         let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
             Dest: at + offset,
             Value: 0,
         });
+        if draw_fast() {
+            // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List2);
+            // the buffer is the list's own and starts in the common state.
+            unsafe {
+                self.list.ResourceBarrier(&[transition(
+                    card,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )]);
+                self.list7.WriteBufferImmediate(zeros.len() as u32, zeros.as_ptr(), None);
+                self.list.ResourceBarrier(&[transition(
+                    card,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                )]);
+            }
+            return;
+        }
+        let Ok(list2) = self.list.cast::<ID3D12GraphicsCommandList2>() else {
+            return;
+        };
         // SAFETY: an open list; the buffer is the list's own and in the
         // common state at the start of every recording.
         unsafe {
@@ -11807,6 +11922,22 @@ impl HostList {
         // every change of pipeline, and one hold keeps them.
         if deferred.kept_ids.insert(object.as_raw() as usize)
             && let Ok(object) = object.cast::<windows::core::IUnknown>()
+        {
+            deferred.kept.push(object);
+        }
+    }
+
+    /// Keeps two objects alive until the list is reset under a single lock
+    /// acquisition, avoiding back-to-back deferred mutex locks on pipeline binds.
+    pub(crate) fn keep_pair(&self, first: &impl Interface, second: &impl Interface) {
+        let mut deferred = self.deferred();
+        if deferred.kept_ids.insert(first.as_raw() as usize)
+            && let Ok(object) = first.cast::<windows::core::IUnknown>()
+        {
+            deferred.kept.push(object);
+        }
+        if deferred.kept_ids.insert(second.as_raw() as usize)
+            && let Ok(object) = second.cast::<windows::core::IUnknown>()
         {
             deferred.kept.push(object);
         }
@@ -12825,6 +12956,7 @@ impl Host {
         match made {
             Ok(()) => buffer.inspect(|b| {
                 crate::hostmem::committed(pool, &heap, b);
+                crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
                 note_buffer("read-back", b, size);
             }),
             Err(e) => {
@@ -12897,6 +13029,7 @@ impl Host {
             Ok(()) => Some((
                 buffer.inspect(|b| {
                     crate::hostmem::committed(pool, &heap, b);
+                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
                     note_buffer("upload", b, size);
                 })?,
                 data.cast(),
@@ -13124,7 +13257,9 @@ impl Meter {
     fn frame(&mut self, hwnd: HWND) {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
-            self.intervals.push((now - before).as_micros().min(u128::from(u32::MAX)) as u32);
+            let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            self.intervals.push(us);
+            crate::perflog::presented(us);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "jaxe_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -13310,6 +13445,19 @@ impl Meter {
         // Over the same frames as the counts above.
         #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
+        crate::perflog::second(&crate::perflog::Second {
+            fps,
+            ms,
+            preparing: cpu,
+            gpu_wait: gpu,
+            copy_ms,
+            copy_mb,
+            back_ms,
+            back_mb,
+            draws,
+            dropped,
+            indirect,
+        });
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
             self.logged = std::time::Instant::now();
             self.intervals_line();
@@ -13876,9 +14024,13 @@ impl Host {
             // Drawn scaled (the first plane smaller than the picture): the back buffer after the first plane is copied
             // into a HUD-less picture of the back buffer's size below, and that is tagged.
             if whole {
-                crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]);
+                if let Some(inputs) = crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                    copy.hold(Box::new(inputs));
+                }
             } else if !crate::xefg::on() {
-                crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATES(0x40 | 0x80), [own.0, own.1]);
+                if let Some(inputs) = crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATES(0x40 | 0x80), [own.0, own.1]) {
+                    copy.hold(Box::new(inputs));
+                }
             }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
@@ -13950,7 +14102,9 @@ impl Host {
                                     crate::xefg::HUDLESS_REST,
                                 )]);
                             }
-                            crate::xefg::tag(list, &hudless, crate::xefg::HUDLESS_REST, [width, height]);
+                            if let Some(inputs) = crate::xefg::tag(list, &hudless, crate::xefg::HUDLESS_REST, [width, height]) {
+                                copy.hold(Box::new(inputs));
+                            }
                         }
                     }
                 } else {
@@ -13965,10 +14119,16 @@ impl Host {
                                     list.ResourceBarrier(&[transition(&hudless, crate::xefg::HUDLESS_REST, D3D12_RESOURCE_STATE_COPY_DEST)]);
                                     list.CopyResource(&hudless, &back);
                                     list.ResourceBarrier(&[transition(&hudless, D3D12_RESOURCE_STATE_COPY_DEST, crate::xefg::HUDLESS_REST)]);
-                                    crate::xefg::tag(list, &hudless, crate::xefg::HUDLESS_REST, [width, height]);
+                                    if let Some(inputs) = crate::xefg::tag(list, &hudless, crate::xefg::HUDLESS_REST, [width, height]) {
+                                        copy.hold(Box::new(inputs));
+                                    }
                                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                                 }
-                                None => crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATES(0x40 | 0x80), [own.0, own.1]),
+                                None => {
+                                    if let Some(inputs) = crate::xefg::tag(list, &base.0.texture, D3D12_RESOURCE_STATES(0x40 | 0x80), [own.0, own.1]) {
+                                        copy.hold(Box::new(inputs));
+                                    }
+                                }
                             }
                         }
                     }
@@ -14394,6 +14554,14 @@ impl Host {
             .unwrap_or_default()
     }
 
+    /// The host GPU adapter's PCI vendor and device ids.
+    pub(crate) fn adapter_ids(&self) -> Option<(u32, u32)> {
+        self.adapter
+            .as_ref()
+            .and_then(|a| unsafe { a.GetDesc1() }.ok())
+            .map(|d| (d.VendorId, d.DeviceId))
+    }
+
     /// Whether the host GPU adapter is an AMD GPU (`VendorId == 0x1002`).
     pub(crate) fn is_amd(&self) -> bool {
         self.adapter
@@ -14521,6 +14689,7 @@ impl Host {
             Ok(()) => Some((
                 buffer.inspect(|b| {
                     crate::hostmem::committed(pool, &heap, b);
+                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Low);
                     note_buffer("shared", b, size);
                 })?,
                 data.cast(),
@@ -14542,14 +14711,11 @@ impl Host {
 
     /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
     /// (unordered access).
-    pub(crate) fn card_mapped_buffer_as(
-        &self,
-        pool: Pool,
-        size: u64,
-        uav: bool,
-    ) -> Option<(ID3D12Resource, *mut u8)> {
+    /// Whether the host device advertises D3D12 GPU upload heaps (CPU-mapped
+    /// card memory over a large BAR), queried once per run.
+    pub(crate) fn gpu_upload_supported(&self) -> bool {
         static SUPPORTED: OnceLock<bool> = OnceLock::new();
-        let supported = *SUPPORTED.get_or_init(|| {
+        *SUPPORTED.get_or_init(|| {
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
             // SAFETY: a plain query into a struct of its size.
             let asked = unsafe {
@@ -14560,8 +14726,16 @@ impl Host {
                 )
             };
             asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
-        });
-        if !supported {
+        })
+    }
+
+    pub(crate) fn card_mapped_buffer_as(
+        &self,
+        pool: Pool,
+        size: u64,
+        uav: bool,
+    ) -> Option<(ID3D12Resource, *mut u8)> {
+        if !self.gpu_upload_supported() {
             return None;
         }
         let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
@@ -14591,6 +14765,7 @@ impl Host {
             Ok(()) => Some((
                 buffer.inspect(|b| {
                     crate::hostmem::committed(pool, &heap, b);
+                    crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
                     note_buffer("mapped in the card's memory", b, size);
                 })?,
                 data.cast(),
@@ -14643,6 +14818,7 @@ impl Host {
         match made {
             Ok(()) => buffer.inspect(|b| {
                 crate::hostmem::committed(pool, &heap, b);
+                crate::residency::set_resource(&self.device, b, crate::residency::Priority::Elevated);
                 note_buffer("unordered access", b, size);
             }),
             Err(e) => {
@@ -14718,13 +14894,25 @@ impl Host {
     /// (`crate::hostmem`).
     #[track_caller]
     pub(crate) fn uav_buffer_in_heap(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, ID3D12Heap)> {
+        self.uav_buffer_in_heap_of(pool, size, D3D12_HEAP_TYPE_DEFAULT)
+    }
+
+    /// [`Host::uav_buffer_in_heap`] in a caller-selected `heap_type`
+    /// (for example `D3D12_HEAP_TYPE_GPU_UPLOAD` for the direct fed heap).
+    #[track_caller]
+    pub(crate) fn uav_buffer_in_heap_of(
+        &self,
+        pool: Pool,
+        size: u64,
+        heap_type: D3D12_HEAP_TYPE,
+    ) -> Option<(ID3D12Resource, ID3D12Heap)> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size.max(1),
             Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
+                Type: heap_type,
                 ..Default::default()
             },
             Alignment: 0,
@@ -14741,6 +14929,7 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
+        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))

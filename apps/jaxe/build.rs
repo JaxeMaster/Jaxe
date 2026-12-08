@@ -31,6 +31,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        // Exports from an executable need no import library: none is
+        // written (link.exe's "Creating library" line, a build warning
+        // where the tools' messages are not in English).
+        println!("cargo:rustc-link-arg-bins=/NOIMPLIB");
+        println!("cargo:rustc-link-arg-bins=/NOEXP");
     }
     replacements();
 }

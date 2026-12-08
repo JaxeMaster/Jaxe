@@ -130,6 +130,12 @@ fn limit() -> usize {
 /// Marks not taken since the last report because their list was full.
 static FULL: AtomicU64 = AtomicU64::new(0);
 
+/// The title's barrier-group calls since the last report, and those of them
+/// right behind another on their list (nothing marked between: one host
+/// `Barrier` call could have stood for both). Bench builds, card times on.
+static BARRIER_CALLS: AtomicU64 = AtomicU64::new(0);
+static BARRIER_IN_ROW: AtomicU64 = AtomicU64::new(0);
+
 /// Frames presented since the last report: what the sums are divided by.
 /// (The frame line's own count is of its last second only, and the line
 /// and the report come every five.)
@@ -267,6 +273,34 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if list.zones.key.load(Ordering::Relaxed) != key {
         marked(&list.list, &list.zones, key, scope, name());
+    }
+}
+
+/// Marks at the title's own commands that are no draw or dispatch (`crate::list`),
+/// so that what they cost the card is not summed into the stretch of the draws
+/// before them: barriers (legacy and groups), copies (buffer regions, whole
+/// resources; not texture regions, whose copies stay in the stretch before them),
+/// resolves, and render target and depth clears. Marks in a row of one kind are
+/// one stretch. Statics: a mark's key is its name's address.
+pub(crate) static TITLE_BARRIERS: &str = "title: barriers";
+pub(crate) static TITLE_COPIES: &str = "title: copies";
+pub(crate) static TITLE_RESOLVES: &str = "title: resolves";
+pub(crate) static TITLE_CLEARS: &str = "title: clears";
+
+/// [`own`] for one of the title marks above: only in a build with the `bench`
+/// feature (the play build has none of them).
+#[inline(always)]
+pub(crate) fn title(list: &HostList, name: &'static str) {
+    if cfg!(feature = "bench") {
+        if std::ptr::eq(name, TITLE_BARRIERS) && on() {
+            let scope = SCOPE.get();
+            let key = ((name.as_ptr() as u64) ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
+            BARRIER_CALLS.fetch_add(1, Ordering::Relaxed);
+            if list.zones.key.load(Ordering::Relaxed) == key {
+                BARRIER_IN_ROW.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        own(list, name);
     }
 }
 
@@ -922,6 +956,14 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     );
+    let (calls, in_row) = (BARRIER_CALLS.swap(0, Ordering::Relaxed), BARRIER_IN_ROW.swap(0, Ordering::Relaxed));
+    if calls > 0 {
+        tracing::info!(
+            "the title's barrier calls (JAXE_CARD_TIMES), per frame over {frames:.0} frames: {:.1}, {:.1} of them right behind another on their list",
+            calls as f64 / frames,
+            in_row as f64 / frames
+        );
+    }
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);

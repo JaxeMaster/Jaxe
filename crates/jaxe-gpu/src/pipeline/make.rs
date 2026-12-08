@@ -1487,9 +1487,67 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
+/// Mesh program at whose `DispatchMesh` AMD's RX 9000 driver loses the device (page fault, 0x887A0006): GPU crash
+/// records with breadcrumbs from RX 9000 cards stopped at it or at [`AMD_MESH_ASKED`] (the gun shop, a party's zoom).
+/// Left out by default on an RX 9000 card ([`amd_leave_out`]). (Ported from a GPL-3.0 fork of this layer.)
+const AMD_MESH_RX9000: &str = "06a8af4c912176a2";
+
+/// The other mesh program such records stopped at (also the hospital scene's crash, -2005270523 = 0x887A0005):
+/// left out on any AMD card by default here, as players' fix for that scene named it.
+const AMD_MESH_ASKED: &str = "4cc64e0e379e2541";
+
+/// Whether an AMD card's PCI device id is an RX 9000 card (RDNA 4: Navi 48 0x7550, Navi 44 0x7590).
+fn amd_rx9000(device_id: u32) -> bool {
+    device_id & 0xff00 == 0x7500
+}
+
+/// The programs `JAXE_AMD_LEAVE_OUT` leaves out on an AMD card: unset or `default`, [`AMD_MESH_ASKED`] on every AMD
+/// card and [`AMD_MESH_RX9000`] too on an RX 9000; `off` (or `0`, `none`), none; else a list of `default` and
+/// 16-digit hashes. A list without `default` replaces it.
+fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
+    let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
+    if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
+        return Vec::new();
+    }
+    let mut list: Vec<String> = Vec::new();
+    for token in value.split(',').map(|t| t.trim().to_ascii_lowercase()) {
+        let adds: Vec<String> = match token.as_str() {
+            // Players' crash logs: of the device removals that name the command the card stopped at, 7 of 10 stopped
+            // at one of these two, on RX 7600 XT, RX 9070 and RX 9070 XT cards alike: both left out on every AMD card.
+            "default" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned()],
+            h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
+            _ => continue,
+        };
+        for add in adds {
+            if !list.contains(&add) {
+                list.push(add);
+            }
+        }
+    }
+    list
+}
+
+/// [`amd_leave_out_list`] for this host: none on a card that is not AMD's.
+fn amd_leave_out() -> &'static [String] {
+    static HASHES: OnceLock<Vec<String>> = OnceLock::new();
+    HASHES.get_or_init(|| match crate::host::host().and_then(|h| h.adapter_ids()) {
+        Some((0x1002, device)) => {
+            let list = amd_leave_out_list(std::env::var("JAXE_AMD_LEAVE_OUT").ok().as_deref(), amd_rx9000(device));
+            if !list.is_empty() {
+                tracing::info!(programs = ?list, "pipelines: AMD driver crash workarounds: these mesh programs are left out (JAXE_AMD_LEAVE_OUT=off draws them)");
+            }
+            list
+        }
+        _ => Vec::new(),
+    })
+}
+
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in JAXE_LEAVE_OUT");
+    }
+    if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
+        return Some("AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)");
     }
     if amd_glass_left_out(shaders) {
         return Some("AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)");

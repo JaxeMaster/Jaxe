@@ -347,10 +347,21 @@ const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
 /// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
 /// Without inputs (no dispatch of the layer's upscaler this frame) generation pauses.
-pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hudless_state: D3D12_RESOURCE_STATES, size: [u32; 2]) {
+///
+/// Returns the depth and motion vector copies tagged: the caller holds them on the list until it has run. Intel's
+/// swap chain records its reads of them into `list` (valid only now), and their other holders may let go of them
+/// before this list runs (a new pair is made when the title's textures change size): without the hold the card
+/// could read freed memory.
+#[must_use]
+pub(crate) fn tag(
+    list: &ID3D12GraphicsCommandList,
+    hudless: &ID3D12Resource,
+    hudless_state: D3D12_RESOURCE_STATES,
+    size: [u32; 2],
+) -> Option<[ID3D12Resource; 2]> {
     let mut running = held();
-    let Some(r) = running.as_mut() else { return };
-    let Some(api) = api() else { return };
+    let r = running.as_mut()?;
+    let api = api()?;
     let id = r.id;
     // SAFETY: a live XeLL context; the frame's sleep, then its markers.
     unsafe {
@@ -363,7 +374,7 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         COUNTS[NO_INPUTS].fetch_add(1, Relaxed);
         set_enabled(api, r, false);
-        return;
+        return None;
     };
     let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
         | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
@@ -374,7 +385,7 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
             tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
         }
         set_enabled(api, r, false);
-        return;
+        return None;
     }
     let tag = |kind: u32, res: &ID3D12Resource, size: [u32; 2], state: D3D12_RESOURCE_STATES| ResourceData {
         kind,
@@ -416,11 +427,13 @@ pub(crate) fn tag(list: &ID3D12GraphicsCommandList, hudless: &ID3D12Resource, hu
             tracing::warn!(code, "XeSS frame generation: a frame could not be tagged; presented as it is (said once)");
         }
         set_enabled(api, r, false);
-        return;
+        // Some may have been tagged (recorded into the list) before the failure.
+        return Some([input.depth, input.vectors]);
     }
     r.tagged = true;
     COUNTS[TAGGED].fetch_add(1, Relaxed);
     set_enabled(api, r, true);
+    Some([input.depth, input.vectors])
 }
 
 /// For the status line ([`report`]): frames tagged, frames without the upscaler's inputs, presents, presents that

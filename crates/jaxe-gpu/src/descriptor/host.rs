@@ -1302,38 +1302,21 @@ impl HostHeap {
     ///
     /// [`dynamic`]: HostHeap::dynamic
     pub(crate) fn release(&self, first: u32, n: u32) {
-        let Some(at) = first.checked_sub(self.dynamic_base) else {
-            return;
-        };
-        let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let end = (at + n).min(self.dynamic) as usize;
-        if let Some(slots) = guard.1.get_mut(at as usize..end) {
-            let given = slots.iter().filter(|taken| **taken).count() as u32;
-            self.free.fetch_add(given, std::sync::atomic::Ordering::Relaxed);
-            self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-            slots.fill(false);
-        }
-        drop(guard);
-        // A list's slots keep nothing (the list holds what they show): what
-        // another user of the slots kept goes here, not when the slot is
-        // next written.
-        let from = (self.dynamic_base + at) as usize;
-        let to = from + end.saturating_sub(at as usize);
-        for idx in from..to.min(self.kept.len()) {
-            if self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed) {
-                let old = self.kept[idx].lock().unwrap_or_else(|e| e.into_inner()).take();
-                self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
-                if let Some(old) = old {
-                    crate::host::retire(old);
-                }
-            }
-        }
+        let target = self as *const Self as usize;
+        self.release_batch(&[(target, first, n)], target);
     }
 
     /// Gives back a batch of `(first, n)` dynamic ranges owned by this heap
-    /// under a single `next` lock, skipping `kept` mutexes via `kept_flag`.
+    /// under a single `next` lock. What another user of the slots kept is
+    /// taken here, not when the slot is next written (a list's slots keep
+    /// nothing: the list holds what they show), and taken while the slots
+    /// still read taken and `next` is held: once they read free another
+    /// taker may get them and keep its own resources there, which a take
+    /// after the lock would retire from under it. Only taken slots are
+    /// emptied. The old resources are retired after the lock.
     pub(crate) fn release_batch(&self, ranges: &[(usize, u32, u32)], target_heap: usize) {
         let mut released_slots = 0u32;
+        let mut old = Vec::new();
         {
             let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
             for &(h, first, n) in ranges {
@@ -1343,11 +1326,21 @@ impl HostHeap {
                 let Some(at) = first.checked_sub(self.dynamic_base) else {
                     continue;
                 };
-                let end = (at + n).min(self.dynamic) as usize;
-                if let Some(slots) = guard.1.get_mut(at as usize..end) {
-                    let given = slots.iter().filter(|taken| **taken).count() as u32;
-                    released_slots += given;
-                    slots.fill(false);
+                let end = at.saturating_add(n).min(self.dynamic) as usize;
+                let Some(slots) = guard.1.get_mut(at as usize..end) else { continue };
+                for (i, taken) in slots.iter_mut().enumerate() {
+                    if !*taken {
+                        continue;
+                    }
+                    *taken = false;
+                    released_slots += 1;
+                    let idx = (self.dynamic_base + at) as usize + i;
+                    if idx < self.kept.len() && self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed) {
+                        if let Some(o) = self.kept[idx].lock().unwrap_or_else(|e| e.into_inner()).take() {
+                            old.push(o);
+                        }
+                        self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
             if released_slots > 0 {
@@ -1355,25 +1348,8 @@ impl HostHeap {
                 self.too_long.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        for &(h, first, n) in ranges {
-            if h != target_heap {
-                continue;
-            }
-            let Some(at) = first.checked_sub(self.dynamic_base) else {
-                continue;
-            };
-            let end = (at + n).min(self.dynamic) as usize;
-            let from = (self.dynamic_base + at) as usize;
-            let to = (from + end.saturating_sub(at as usize)).min(self.kept.len());
-            for idx in from..to {
-                if self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed) {
-                    let old = self.kept[idx].lock().unwrap_or_else(|e| e.into_inner()).take();
-                    self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
-                    if let Some(old) = old {
-                        crate::host::retire(old);
-                    }
-                }
-            }
+        for o in old {
+            crate::host::retire(o);
         }
     }
 
@@ -1917,8 +1893,9 @@ impl HostHeap {
                 None
             } else if let Some(title) = super::structure_address(&view) {
                 // A structure view: the host top level at its address
-                // (`crate::rt`, programs that pick it from the heap).
-                crate::rt::show(handle, title, self.cpu(index)).map(|k| (Some(k), 0))
+                // (`crate::rt`, programs that pick it from the heap), its
+                // shift the mark those programs trace only a slot with.
+                crate::rt::show(handle, title, self.cpu(index)).map(|k| (Some(k), SHIFT_STRUCTURE))
             } else if let Some(found) = judged {
                 // A placed texture of the registry (every such record was
                 // judged above): the texture `crate::texevents::hold` found
@@ -2364,6 +2341,16 @@ impl Shifts {
         Self { card, held }
     }
 }
+
+/// The shift dword of a host view heap slot that shows a host ray-tracing
+/// structure (`crate::rt::show`), and of no other slot: no raw view begins
+/// 0x80 bytes early. The shadow-ray replacements that pick a structure from
+/// the heap by a slot read from a light record trace only a slot with it
+/// (`shaders/replace/trace_shadow_rays.hlsli` `shows_structure`): another
+/// view read as a structure is undefined, and on AMD RDNA 2 the walk
+/// page-faulted or never ended at the world's first frames (a fork of this layer).
+/// No raw read goes through such a slot, so no offset takes it.
+pub(crate) const SHIFT_STRUCTURE: u32 = 0x80;
 
 /// Host slot `index` of the heap whose table is `shifts` (none: no table)
 /// holds a view that begins `shift` bytes early ([`HostHeap::set_shift`]).

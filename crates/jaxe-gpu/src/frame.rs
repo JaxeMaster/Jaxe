@@ -10,7 +10,7 @@
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,22 @@ const ORIGIN: u32 = 0;
 /// frame early).
 const TOKEN_ON_TIMEOUT: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
+
+/// Opt-in skip of `std::thread::sleep(Duration::ZERO)` in [`wait`]
+/// (`JAXE_FRAME_SKIP_ZERO_SLEEP=1`, off by default).
+fn skip_zero_sleep() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("JAXE_FRAME_SKIP_ZERO_SLEEP").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE")
+        );
+        if on {
+            tracing::info!("frame wait: skipping zero-duration sleeps (JAXE_FRAME_SKIP_ZERO_SLEEP)");
+        }
+        on
+    })
+}
 
 struct Clock {
     start: Instant,
@@ -153,11 +169,18 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // Opt-in skip of `Sleep(0)` yields when a wait duration is already zero
+    // (late frames and zero-timeout origin polls).
+    let skip_zero = skip_zero_sleep();
     let hr = if wait > limit {
-        std::thread::sleep(limit);
+        if !skip_zero || !limit.is_zero() {
+            std::thread::sleep(limit);
+        }
         TIMEOUT
     } else {
-        std::thread::sleep(wait);
+        if !skip_zero || !wait.is_zero() {
+            std::thread::sleep(wait);
+        }
         last(kind).fetch_max(tick, Ordering::Relaxed);
         S_OK
     };

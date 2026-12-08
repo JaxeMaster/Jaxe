@@ -64,7 +64,7 @@
 //! Settles and the title's fence waits order the queues on the CPU: what
 //! they wait for has run.
 
-use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_DIRECT};
+use windows::Win32::Graphics::Direct3D12::{D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT};
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
 /// presents and synchronous submissions.
@@ -79,7 +79,33 @@ pub(crate) const COMPUTE: usize = 1;
 /// that type, and no move to or from a state of the graphics stages
 /// (targets, depth, pixel-shader reads) on them. The waits between the
 /// queues are fence waits, which a compute queue takes as they are.
-pub(crate) const COMPUTE_TYPE: D3D12_COMMAND_LIST_TYPE = D3D12_COMMAND_LIST_TYPE_DIRECT;
+pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
+    if hw_compute() { D3D12_COMMAND_LIST_TYPE_COMPUTE } else { D3D12_COMMAND_LIST_TYPE_DIRECT }
+}
+
+/// Host queue [`COMPUTE`] is a compute queue (`D3D12_COMMAND_LIST_TYPE_COMPUTE`),
+/// which the card runs beside the graphics queue, and the title's compute
+/// lists and their preludes are compute lists. The title submits to its
+/// compute queues only with async compute on (its own 5 recording threads:
+/// CPUs with <= 12 logical processors, or `JAXE_SUBRENDER_WORKERS=5`);
+/// there it measured +3.0% fps, 1% lows +1.4% (RX 7900 XTX, 2026-12-08).
+/// `JAXE_ASYNC_COMPUTE=0`: a second direct queue, as before.
+pub(crate) fn hw_compute() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = !one() && std::env::var_os("JAXE_ASYNC_COMPUTE").is_none_or(|v| v != "0");
+        tracing::info!(
+            on,
+            "host queues: the compute queue is a hardware compute queue (off with JAXE_ASYNC_COMPUTE=0)"
+        );
+        on
+    })
+}
+
+/// The allocator kind of host lists for host queue `queue`.
+pub(crate) fn allocator_kind(queue: usize) -> usize {
+    if queue == COMPUTE && hw_compute() { crate::allocators::COMPUTE } else { crate::allocators::DIRECT }
+}
 
 /// The title's queue kind (`D3D12_COMMAND_LIST_TYPE`: 2 compute) as the
 /// host queue its submissions run on.

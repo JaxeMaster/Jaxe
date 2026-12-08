@@ -1,0 +1,245 @@
+//! The performance log: one CSV row a second, `logs\perf-<local time>.csv`
+//! under the working folder (the launcher's install folder), for benches
+//! and for finding what holds a frame up. Off unless `JAXE_PERF_LOG` is `1`
+//! or `on` (the bench's settings turn it on): a play build keeps no work of
+//! it, neither the lock at each present nor the second's thread and memory
+//! readings.
+//!
+//! A row: the second's frames (rate, average and percentiles of the times
+//! between presents), the host's share of a frame (preparing submissions,
+//! waiting for the GPU, copies), draws, the CPU (the process's share of
+//! every core, the three busiest threads and the submitting thread, each in
+//! percent of one core: `crate::overlay::threads`), memory (the process's
+//! private memory resident and committed, the PC's free memory, the card's
+//! memory used and budgeted, the PC memory the card uses), pipelines being
+//! made, shader cache hits and misses so far, and `mark`: how many marks
+//! were dropped so far (Ctrl+F3, [`mark`]), so that a bench run can say
+//! where it began.
+//!
+//! Rows are written whole and flushed, so a run that ends in a crash keeps
+//! every second before it.
+
+use std::io::Write;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Whether the log is on: only in a build with the `bench` feature, and there
+/// only with `JAXE_PERF_LOG=1`. Without the feature every call here is gone.
+pub(crate) fn on() -> bool {
+    if !cfg!(feature = "bench") {
+        return false;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("JAXE_PERF_LOG")
+            .and_then(|v| v.to_str().map(|v| v.trim().to_owned()))
+            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on"))
+    })
+}
+
+static MARKS: AtomicU32 = AtomicU32::new(0);
+
+/// Drops a mark (Ctrl+F3): the rows from the next one on carry the new count.
+pub fn mark() {
+    let n = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
+    tracing::info!(mark = n, "perf log: mark");
+}
+
+/// The marks dropped so far (the performance panel shows the count).
+pub(crate) fn marks() -> u32 {
+    MARKS.load(Ordering::Relaxed)
+}
+
+/// The times between presents (µs) since the last row.
+static PRESENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// A present `us` after the one before.
+pub(crate) fn presented(us: u32) {
+    if on() {
+        PRESENTS.lock().unwrap_or_else(|e| e.into_inner()).push(us);
+    }
+}
+
+/// What the host's second counted (`crate::host`'s frame line): per frame.
+pub(crate) struct Second {
+    pub(crate) fps: f64,
+    pub(crate) ms: f64,
+    pub(crate) preparing: f64,
+    pub(crate) gpu_wait: f64,
+    pub(crate) copy_ms: f64,
+    pub(crate) copy_mb: f64,
+    pub(crate) back_ms: f64,
+    pub(crate) back_mb: f64,
+    pub(crate) draws: f64,
+    pub(crate) dropped: f64,
+    pub(crate) indirect: f64,
+}
+
+/// The card's clock of the second (`crate::host`'s `card_clock_line`), per
+/// frame in ms: the card's busy share by it (percent); how long the card had
+/// nothing of ours queued; of that, while the submitting thread was working
+/// (the card idle behind jaxe; the rest: idle until the title submits); the
+/// submitting thread standing for the card; both queues with work; each
+/// queue standing at a wait for the other.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Card {
+    pub(crate) busy: f64,
+    pub(crate) idle: f64,
+    pub(crate) behind: f64,
+    pub(crate) stood: f64,
+    pub(crate) both: f64,
+    pub(crate) graphics: f64,
+    pub(crate) compute: f64,
+}
+
+static CARD: Mutex<Option<Card>> = Mutex::new(None);
+
+/// The card's clock of the second just counted, for its row.
+pub(crate) fn card(c: Card) {
+    if on() {
+        *CARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+    }
+}
+
+const HEADER: &str = "unix_ms,seconds,mark,fps,frame_ms,present_p50_ms,present_p95_ms,present_p99_ms,present_max_ms,\
+preparing_ms,gpu_wait_ms,copy_ms,copy_mb,copyback_ms,copyback_mb,draws,dropped,indirect,\
+process_cpu_pct,thread1,thread1_pct,thread2,thread2_pct,thread3,thread3_pct,submit_pct,\
+ram_private_mb,ram_commit_mb,pc_free_mb,vram_used_mb,vram_budget_mb,shared_used_mb,\
+pipelines_making,shader_cache_hits,shader_cache_misses,\
+card_busy_pct,card_idle_ms,card_idle_behind_jaxe_ms,card_idle_title_ms,submit_stood_ms,card_both_queues_ms,\
+graphics_waits_compute_ms,compute_waits_graphics_ms";
+
+struct Log {
+    out: std::io::BufWriter<std::fs::File>,
+    started: std::time::Instant,
+}
+
+static LOG: Mutex<Option<Log>> = Mutex::new(None);
+
+/// Writes the second's row (from the presenting thread, once a second).
+pub(crate) fn second(s: &Second) {
+    if !on() {
+        return;
+    }
+    let mut times = std::mem::take(&mut *PRESENTS.lock().unwrap_or_else(|e| e.into_inner()));
+    times.sort_unstable();
+    let at = |q: f64| times.get(((times.len().max(1) - 1) as f64 * q).round() as usize).map_or(0.0, |&t| f64::from(t) / 1000.0);
+    let threads = crate::overlay::threads::figures(|| true);
+    let thread = |i: usize| {
+        threads.as_ref().and_then(|f| f.top.get(i)).map_or((String::new(), 0.0), |b| (b.name.replace(',', ";"), b.percent))
+    };
+    let (t1, t2, t3) = (thread(0), thread(1), thread(2));
+    let submit = threads.as_ref().and_then(|f| f.submitter.as_ref()).map_or(0.0, |b| b.percent);
+    let process = threads.as_ref().map_or(0.0, |f| f.process);
+    let (private, commit) = (crate::host::private_resident(), commit_bytes());
+    let card = crate::host::host().and_then(|h| h.video_memory()).unwrap_or_default();
+    let (hits, misses) = crate::shader_cache::counts();
+    let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if log.is_none() {
+        *log = open();
+    }
+    let Some(log) = log.as_mut() else { return };
+    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let c = CARD.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let clock = format!(
+        ",{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}",
+        c.busy,
+        c.idle,
+        c.behind,
+        (c.idle - c.behind).max(0.0),
+        c.stood,
+        c.both,
+        c.graphics,
+        c.compute
+    );
+    let row = format!(
+        "{unix_ms},{:.1},{},{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{:.1},{:.1},\
+         {process:.1},{},{:.1},{},{:.1},{},{:.1},{submit:.1},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{},{hits},{misses}{clock}\n",
+        log.started.elapsed().as_secs_f64(),
+        MARKS.load(Ordering::Relaxed),
+        s.fps,
+        s.ms,
+        at(0.5),
+        at(0.95),
+        at(0.99),
+        at(1.0),
+        s.preparing,
+        s.gpu_wait,
+        s.copy_ms,
+        s.copy_mb,
+        s.back_ms,
+        s.back_mb,
+        s.draws,
+        s.dropped,
+        s.indirect,
+        t1.0,
+        t1.1,
+        t2.0,
+        t2.1,
+        t3.0,
+        t3.1,
+        mb(private),
+        mb(commit),
+        mb(pc_free()),
+        mb(card[1]),
+        mb(card[0]),
+        mb(card[3]),
+        crate::pipeline::making(),
+    );
+    if log.out.write_all(row.as_bytes()).and_then(|()| log.out.flush()).is_err() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!("perf log: a row could not be written"));
+    }
+}
+
+/// The log's file, its header written; `None` (said once) if it cannot be
+/// made.
+fn open() -> Option<Log> {
+    let folder = std::path::Path::new("logs");
+    let path = if folder.is_dir() { folder.join(file_name()) } else { std::path::PathBuf::from(file_name()) };
+    let made = std::fs::File::create(&path).and_then(|file| {
+        let mut out = std::io::BufWriter::new(file);
+        writeln!(out, "{HEADER}")?;
+        out.flush()?;
+        Ok(out)
+    });
+    match made {
+        Ok(out) => {
+            tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F3 drops a mark)");
+            Some(Log { out, started: std::time::Instant::now() })
+        }
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "perf log: cannot be written");
+            None
+        }
+    }
+}
+
+/// `perf-<yyyyMMdd-HHmmss>.csv`, in local time, as the launcher names its logs.
+fn file_name() -> String {
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: fills the structure.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("perf-{:04}{:02}{:02}-{:02}{:02}{:02}.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// The process's committed private bytes.
+fn commit_bytes() -> u64 {
+    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    // SAFETY: our own process and a sized structure.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
+    if ok { c.PagefileUsage as u64 } else { 0 }
+}
+
+/// The PC's physical memory free.
+fn pc_free() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    if ok { m.ullAvailPhys } else { 0 }
+}

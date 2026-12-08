@@ -50,6 +50,8 @@ windows-sys = { workspace = true, features = [
 diagnostics = ["jaxe-gpu/diagnostics", "jaxe-loader/diagnostics"]
 # NVIDIA's Aftermath (`jaxe-gpu` `aftermath.rs`).
 aftermath = ["jaxe-gpu/aftermath"]
+# The bench's measuring (`jaxe-gpu` `bench`).
+bench = ["jaxe-gpu/bench"]
 
 [lints]
 workspace = true

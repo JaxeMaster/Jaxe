@@ -77,15 +77,15 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     },
     ControlMeta {
         key: "B",
-        label: "Reload / Back (B)",
-        about: "Xbox B: reload weapon, melee/cancel, back in menus.",
-        default_text: "R, Backspace",
+        label: "Crouch / Back (B)",
+        about: "Xbox B: crouch on foot, back in menus.",
+        default_text: "Ctrl, Backspace",
     },
     ControlMeta {
         key: "X",
-        label: "Melee / Action (X)",
-        about: "Xbox X: jump/climb/melee on foot, switch vehicle weapon (X), or hold for Auto Drive in cinematic mode.",
-        default_text: "X",
+        label: "Reload / Melee (X)",
+        about: "Xbox X: reload and melee on foot, switch vehicle weapon, or hold for Auto Drive in cinematic mode.",
+        default_text: "R, X",
     },
     ControlMeta {
         key: "Handbrake",
@@ -114,14 +114,20 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "LS",
         label: "Sprint / Horn (LS)",
-        about: "Left stick click: sprint on foot, horn in vehicles.",
-        default_text: "Shift, Ctrl",
+        about: "Left stick click: sprint on foot, horn in vehicles (Shift or H).",
+        default_text: "Shift, H",
     },
     ControlMeta {
         key: "RS",
         label: "Look behind (RS)",
         about: "Right stick click: look behind you.",
         default_text: "Mouse3, C",
+    },
+    ControlMeta {
+        key: "Camera",
+        label: "Camera distance / first person",
+        about: "Cycles the camera distances, then first person, then back (the layer's own; the controller's View opens the map).",
+        default_text: "V",
     },
     ControlMeta {
         key: "Focus",
@@ -132,38 +138,38 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "Menu",
         label: "Pause menu (Menu)",
-        about: "Xbox Menu button: opens the pause menu and map.",
+        about: "Xbox Menu button: opens the pause menu.",
         default_text: "Esc",
     },
     ControlMeta {
         key: "View",
-        label: "Change camera (View)",
-        about: "Xbox View button: cycle camera distance / first-person view.",
-        default_text: "V",
+        label: "Map (View)",
+        about: "Xbox View button: opens the map.",
+        default_text: "M",
     },
     ControlMeta {
         key: "DpadUp",
-        label: "D-pad Up (Phone)",
+        label: "Phone (D-pad Up)",
         about: "D-pad Up: open phone / menu up.",
-        default_text: "Up",
+        default_text: "Up, 1",
     },
     ControlMeta {
         key: "DpadDown",
         label: "D-pad Down",
         about: "D-pad Down: character/HUD actions / menu down.",
-        default_text: "Down",
+        default_text: "Down, 2",
     },
     ControlMeta {
         key: "DpadLeft",
-        label: "D-pad Left",
-        about: "D-pad Left: context actions / menu left.",
-        default_text: "Left",
+        label: "Radio (D-pad Left)",
+        about: "D-pad Left: radio in vehicles / menu left.",
+        default_text: "Z, Left, 3",
     },
     ControlMeta {
         key: "DpadRight",
         label: "Interact / D-pad Right",
         about: "D-pad Right: interact / context actions / menu right.",
-        default_text: "E, Right",
+        default_text: "E, Right, 4",
     },
     ControlMeta {
         key: "RightStickMouse",
@@ -218,21 +224,22 @@ MoveRight = D
 RT = Mouse1
 LT = Mouse2
 A = Space, Enter
-B = R, Backspace
-X = X
+B = Ctrl, Backspace
+X = R, X
 Handbrake = Space
 Y = F
 LB = Tab
 RB = Q
-LS = Shift, Ctrl
+LS = Shift, H
 RS = Mouse3, C
 Focus = CapsLock, Mouse4
 Menu = Esc
-View = V
-DpadUp = Up
-DpadDown = Down
-DpadLeft = Left
-DpadRight = E, Right
+View = M
+Camera = V
+DpadUp = Up, 1
+DpadDown = Down, 2
+DpadLeft = Z, Left, 3
+DpadRight = E, Right, 4
 RightStickMouse = Alt
 LookUp = I
 LookDown = K
@@ -654,6 +661,8 @@ pub(crate) struct Bindings {
     pub(crate) focus: Vec<u8>,
     /// Modifier key(s) held to steer the analog Right Stick with the mouse.
     pub(crate) right_stick_mouse: Vec<u8>,
+    /// Keys that cycle the camera distances and first person (`crate::firstperson::camera`).
+    pub(crate) camera: Vec<u8>,
 }
 
 impl Default for Bindings {
@@ -670,6 +679,9 @@ impl Bindings {
         }
         if name.eq_ignore_ascii_case("Focus") {
             return self.focus.clone();
+        }
+        if name.eq_ignore_ascii_case("Camera") {
+            return self.camera.clone();
         }
         if name.eq_ignore_ascii_case("RightStickMouse") {
             return self.right_stick_mouse.clone();
@@ -696,6 +708,10 @@ impl Bindings {
         }
         if name.eq_ignore_ascii_case("Focus") {
             self.focus = keys;
+            return true;
+        }
+        if name.eq_ignore_ascii_case("Camera") {
+            self.camera = keys;
             return true;
         }
         if name.eq_ignore_ascii_case("RightStickMouse") {
@@ -818,10 +834,12 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         handbrake: Vec::new(),
         focus: Vec::new(),
         right_stick_mouse: Vec::new(),
+        camera: Vec::new(),
     };
     let mut seen_handbrake = false;
     let mut seen_focus = false;
     let mut seen_right_stick_mouse = false;
+    let mut seen_camera = false;
     let mut seen_look = [false; 4]; // LookLeft, LookRight, LookDown, LookUp
     for (i, line) in file.lines().enumerate() {
         let line = line.split('#').next().unwrap_or("").trim();
@@ -881,6 +899,11 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
             b.handbrake.extend(keys);
             continue;
         }
+        if out.eq_ignore_ascii_case("Camera") {
+            seen_camera = true;
+            b.camera.extend(keys);
+            continue;
+        }
         if out.eq_ignore_ascii_case("Focus") {
             seen_focus = true;
             b.focus.extend(keys);
@@ -915,6 +938,31 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     if !seen_focus {
         b.focus.push(20); // CapsLock
         b.focus.push(5); // Mouse4
+    }
+    // Files from before the Camera key: the controller's View on V opened the map, so V moves to the camera and the
+    // map's View goes to M (where nothing else sat).
+    if !seen_camera {
+        b.camera.push(b'V');
+        let view_bit = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case("View")).map(|(_, bit)| *bit);
+        if let Some(bit) = view_bit {
+            for (vk, bt) in b.buttons.iter_mut() {
+                if *bt == bit && *vk == b'V' {
+                    *vk = b'M';
+                }
+            }
+        }
+        // The old defaults' Ctrl on the left stick click (crouch only in the Classic layout) and R on B: Ctrl crouches
+        // on B and R reloads on X in the title's default layout.
+        let bit_of = |name: &str| BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, bit)| *bit);
+        if let (Some(ls), Some(bb), Some(xb)) = (bit_of("LS"), bit_of("B"), bit_of("X")) {
+            for (vk, bt) in b.buttons.iter_mut() {
+                if *bt == ls && *vk == 0x11 {
+                    *bt = bb;
+                } else if *bt == bb && *vk == b'R' {
+                    *bt = xb;
+                }
+            }
+        }
     }
     if !seen_right_stick_mouse {
         b.right_stick_mouse.push(18); // Alt
@@ -1467,11 +1515,13 @@ mod tests {
         assert_eq!(b2.keys_for("Y"), vec![b'F']);
         assert_eq!(b2.keys_for("RT"), vec![1]);
         assert_eq!(b2.keys_for("A"), vec![32, 13]);
-        assert_eq!(b2.keys_for("LS"), vec![16, 17]);
-        assert_eq!(b2.keys_for("X"), vec![b'X']);
+        assert_eq!(b2.keys_for("LS"), vec![16, b'H']);
+        assert_eq!(b2.keys_for("B"), vec![17, 8]);
+        assert_eq!(b2.keys_for("DpadLeft"), vec![b'Z', 37, b'3']);
+        assert_eq!(b2.keys_for("X"), vec![b'R', b'X']);
         assert_eq!(b2.keys_for("RS"), vec![4, b'C']);
         assert_eq!(b2.keys_for("Focus"), vec![20, 5]);
-        assert_eq!(b2.keys_for("DpadRight"), vec![b'E', 39]);
+        assert_eq!(b2.keys_for("DpadRight"), vec![b'E', 39, b'4']);
         assert_eq!(b2.keys_for("Handbrake"), vec![32]);
         assert_eq!(b2.keys_for("RightStickMouse"), vec![18]);
         assert_eq!(b2.keys_for("LookUp"), vec![b'I']);

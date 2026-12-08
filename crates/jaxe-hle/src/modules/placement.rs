@@ -172,11 +172,61 @@ fn classed_cores() -> Result<Vec<(u8, u64)>, NoCores> {
     Ok(found)
 }
 
+/// Opt-in single-CCD L3 domain pinning on symmetric multi-CCD CPUs
+/// (`JAXE_CCD_SINGLE=1`, off by default).
+fn single_ccd_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("JAXE_CCD_SINGLE").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE")
+        );
+        if on {
+            tracing::info!("thread placement: JAXE_CCD_SINGLE=1; symmetric multi-CCD hosts pin to one L3 domain");
+        }
+        on
+    })
+}
+
+/// Processors under the largest L3 cache(s), restricted to the fastest core
+/// class. When `pin_single` is enabled on symmetric multi-CCD CPUs, picks
+/// the lowest-numbered L3 domain that holds at least [`CONSOLE_PROCESSORS`]
+/// logical processors instead of unioning all equal-sized domains.
+fn largest_cache_mask(caches: &[(u64, u64)], fast: u64, pin_single: bool) -> u64 {
+    let largest = caches
+        .iter()
+        .filter(|(_, mask)| *mask & fast != 0)
+        .map(|(size, _)| *size)
+        .max();
+    let Some(largest) = largest else {
+        return 0;
+    };
+    let mut masks: Vec<u64> = caches
+        .iter()
+        .filter(|(size, mask)| *size == largest && *mask & fast != 0)
+        .map(|(_, mask)| *mask & fast)
+        .collect();
+    masks.sort_unstable();
+    masks.dedup();
+    masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
+    if pin_single
+        && masks.len() > 1
+        && let Some(mask) = masks
+            .iter()
+            .copied()
+            .find(|mask| mask.count_ones() >= CONSOLE_PROCESSORS as u32)
+    {
+        return mask;
+    }
+    masks.into_iter().fold(0, |all, mask| all | mask)
+}
+
 /// The host's better cores, as a mask of their processors: of its cores of
 /// the fastest class, those under the largest third-level cache where the
 /// sizes of those caches differ (a processor with the stacked cache on one
-/// half of its cores), else all of that class. `None` where the host does
-/// not describe its cores or has several processor groups.
+/// half of its cores), or one console-sized L3 domain when `JAXE_CCD_SINGLE=1`
+/// is set on symmetric multi-CCD CPUs; else all of that class. `None` where
+/// the host does not describe its cores or has several processor groups.
 fn better() -> Option<u64> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
@@ -192,8 +242,7 @@ fn better() -> Option<u64> {
         .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
         .filter(|cache| cache.1 & fast != 0)
         .collect();
-    let largest = caches.iter().map(|cache| cache.0).max();
-    let under = caches.iter().filter(|cache| Some(cache.0) == largest).fold(0, |all, cache| all | cache.1);
+    let under = largest_cache_mask(&caches, fast, single_ccd_on());
     Some(if under & fast != 0 { under & fast } else { fast })
 }
 
@@ -226,11 +275,13 @@ fn mode() -> Mode {
 }
 
 /// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// bound to, and has the layer's frame threads bound and optionally raised
+/// as they start ([`frame_thread`]). Called once, before any title code runs.
 pub fn start() {
-    if bound_to().is_some() {
+    if bound_to().is_some() || recording_on() {
         jaxe_gpu::on_frame_thread(frame_thread);
+    }
+    if bound_to().is_some() {
         #[cfg(feature = "diagnostics")]
         jaxe_gpu::on_report(report);
     }
@@ -314,9 +365,36 @@ pub fn title_thread() {
 }
 
 /// [`title_thread`] for a thread of the layer's that does a frame's work
-/// (`jaxe_gpu::on_frame_thread`).
+/// (`jaxe_gpu::on_frame_thread`), also raised to the task workers' priority
+/// when `JAXE_RECORD_PRIORITY=1` is set ([`raise_frame_thread`]).
 fn frame_thread() {
     bind(current_thread(), Side::Layer);
+    raise_frame_thread();
+}
+
+/// Raises the calling layer frame thread (relay, helper, lander, memory value
+/// watcher, shadow refresh workers, texture thread, frame pacer) to
+/// `THREAD_PRIORITY_HIGHEST` when `JAXE_RECORD_PRIORITY=1` is enabled, so
+/// the title's task workers do not preempt the render-to-present chain.
+fn raise_frame_thread() {
+    if !recording_on() {
+        return;
+    }
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    if set(current_thread(), PRIORITY_HIGHEST) == 0 {
+        if RAISED[1].fetch_add(1, Relaxed) == 0 {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "frame threads: the host refused to raise one's priority"
+            );
+        }
+        return;
+    }
+    if RAISED[2].fetch_add(1, Relaxed) == 0 {
+        tracing::info!(
+            "frame threads: raised to the task workers' priority (highest) as each starts (JAXE_RECORD_PRIORITY)"
+        );
+    }
 }
 
 /// The report's line, when threads were bound since the last one.
@@ -463,6 +541,62 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
     }
 }
 
+/// Console processors the title assigns to its command-list recording
+/// threads (processors 8 to 12), apart from its task workers (0 to 7).
+const RECORDING_PROCESSORS: u64 = 0x1F00;
+
+/// `THREAD_PRIORITY_HIGHEST`.
+const PRIORITY_HIGHEST: i32 = 2;
+
+/// Threads raised so far: title recording threads, refused raises, and
+/// layer frame threads.
+static RAISED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Opt-in priority boost for recording threads and layer frame threads
+/// (`JAXE_RECORD_PRIORITY=1`, off by default).
+fn recording_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("JAXE_RECORD_PRIORITY").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "ON" | "true" | "TRUE")
+        );
+        if on {
+            tracing::info!(
+                "recording and frame threads: JAXE_RECORD_PRIORITY=1; raising to task workers' priority (highest)"
+            );
+        }
+        on
+    })
+}
+
+/// Raises a thread placed strictly on the console's recording processors
+/// (8 to 12) to `THREAD_PRIORITY_HIGHEST` when `JAXE_RECORD_PRIORITY=1`.
+/// On the console recording threads and task workers run on disjoint cores so
+/// their Windows priorities never collide; on a PC they share cores and
+/// highest-priority task workers preempt normal-priority recording threads.
+fn recording_priority(thread: *mut c_void, mask: u64) {
+    if !recording_on() || mask == 0 || mask & !RECORDING_PROCESSORS != 0 {
+        return;
+    }
+    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    if set(thread, PRIORITY_HIGHEST) == 0 {
+        if RAISED[1].fetch_add(1, Relaxed) == 0 {
+            tracing::warn!(
+                error = %std::io::Error::last_os_error(),
+                "recording threads: the host refused to raise one's priority"
+            );
+        }
+        return;
+    }
+    if RAISED[0].fetch_add(1, Relaxed) == 0 {
+        tracing::info!(
+            console = listed(mask),
+            "recording threads: raised to the task workers' priority (highest) (JAXE_RECORD_PRIORITY)"
+        );
+    }
+}
+
 /// The title's placement of a thread: not passed on, or translated from the
 /// console's processors to the host's, by the mode (the module's text).
 pub extern "system" fn SetThreadGroupAffinity(
@@ -476,6 +610,7 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
+    recording_priority(thread, asked.mask as u64);
     let placed = if mode() == Mode::Title { placed(asked.mask as u64) } else { Placed::Dropped };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
@@ -509,5 +644,41 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processthreads-*",
         ],
         exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+
+    #[test]
+    fn symmetric_l3_domains_choose_one_when_enabled() {
+        let first = 0xffff;
+        let second = 0xffff_0000;
+        assert_eq!(largest_cache_mask(&[(32, second), (32, first)], first | second, true), first);
+        assert_eq!(largest_cache_mask(&[(32, second), (32, first)], first | second, false), first | second);
+    }
+
+    #[test]
+    fn symmetric_l3_domains_smaller_than_console_keep_union() {
+        let first = 0x0fff;
+        let second = 0x0fff_0000;
+        assert_eq!(largest_cache_mask(&[(32, first), (32, second)], first | second, true), first | second);
+    }
+
+    #[test]
+    fn symmetric_l3_tie_uses_console_processor_threshold() {
+        let fourteen = (1u64 << CONSOLE_PROCESSORS) - 1;
+        let second_fourteen = fourteen << 16;
+        assert_eq!(
+            largest_cache_mask(&[(32, second_fourteen), (32, fourteen)], fourteen | second_fourteen, true),
+            fourteen
+        );
+        let thirteen = (1u64 << (CONSOLE_PROCESSORS - 1)) - 1;
+        let second_thirteen = thirteen << 16;
+        assert_eq!(
+            largest_cache_mask(&[(32, second_thirteen), (32, thirteen)], thirteen | second_thirteen, true),
+            thirteen | second_thirteen
+        );
     }
 }

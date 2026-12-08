@@ -2185,6 +2185,27 @@ struct Span {
     to: std::collections::BTreeMap<u64, u32>,
 }
 
+/// Per host view heap: what each slot's buffer view reads, kept from pass
+/// to pass ([`Picks`]), by the host heap's address. A heap's entry goes
+/// with the heap ([`forget_heap`]): a later heap at the same address would
+/// otherwise take this one's passes, slots, spans and copies (upstream #1836).
+static HEAP_PICKS: std::sync::Mutex<Option<crate::host::FastMap<usize, Picks>>> =
+    std::sync::Mutex::new(None);
+
+/// Drops the per-heap buffer-view cache of a title descriptor heap's host
+/// heap that goes (`crate::descriptor::Heap::drop`).
+pub(crate) fn forget_heap(host: &crate::descriptor::host::HostHeap) {
+    // Taken out under the lock and dropped after it: a large heap's picks
+    // hold tens of thousands of entries, and every recording thread passes
+    // through this lock.
+    let gone = HEAP_PICKS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|kept| kept.remove(&(std::ptr::from_ref(host) as usize)));
+    drop(gone);
+}
+
 impl Picks {
     fn take(&mut self, slot: u32) -> Option<Picked> {
         let was = self.slots.remove(&slot)?;
@@ -3254,6 +3275,11 @@ impl State {
         self.host_heaps = [0; 2];
         self.input_vertex = None;
         self.input_index = None;
+        // A compute list (`crate::queues::hw_compute`) takes none of the
+        // graphics state: the title records no draw on it.
+        if list.kind == crate::allocators::COMPUTE {
+            return;
+        }
         if self.topology_set {
             self.topology_set = false;
             self.set_topology(list, self.topology);
@@ -3692,12 +3718,19 @@ impl State {
                 self.kept_list = list.id();
                 self.kept_ptrs.clear();
             }
-            if self.kept_ptrs.insert(p.pso.as_raw() as usize) {
-                list.keep(&p.pso);
+            let new_pso = self.kept_ptrs.insert(p.pso.as_raw() as usize);
+            let new_root = self.kept_ptrs.insert(root);
+            if crate::host::draw_fast() && new_pso && new_root {
+                list.keep_pair(&p.pso, &p.root);
                 list.used_pipeline(&p.name);
-            }
-            if self.kept_ptrs.insert(root) {
-                list.keep(&p.root);
+            } else {
+                if new_pso {
+                    list.keep(&p.pso);
+                    list.used_pipeline(&p.name);
+                }
+                if new_root {
+                    list.keep(&p.root);
+                }
             }
         }
         SC_STATS[0].fetch_add(rec_tsc().wrapping_sub(t_hdr), Ordering::Relaxed);
@@ -4239,8 +4272,7 @@ impl State {
         // copies of its memory changed (`descriptor::stage::changes_in`).
         // At a heap's first pass, and after more releases or changes than
         // their logs keep, it looks at all of them.
-        static KEPT: std::sync::Mutex<Option<crate::host::FastMap<usize, Picks>>> = std::sync::Mutex::new(None);
-        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
         let picks = kept
             .get_or_insert_with(Default::default)
             .entry(std::ptr::from_ref(host) as usize)
@@ -5496,30 +5528,20 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
         let ran = self.prepare_for(list, false, true)
-            && match list.list.cast::<ID3D12GraphicsCommandList6>() {
-                Ok(l6) => {
-                    #[cfg(feature = "diagnostics")]
-                    list.note_op(|| self.op_text(format!("mesh {x}"), false));
-                    #[cfg(not(feature = "diagnostics"))]
-                    list.note_program(|| self.program_text("mesh"));
-                    #[cfg(feature = "diagnostics")]
-                    self.draw_bytes(list, None);
-                    #[cfg(feature = "diagnostics")]
-                    let cells = self.cells_before(list);
-                    #[cfg(feature = "diagnostics")]
-                    let recorded = self.record_before(list, false, || format!("mesh {x}"));
+            && if crate::host::draw_fast() {
+                self.record_mesh(list, x, || {
+                    // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List6) with everything set.
+                    unsafe { list.list7.DispatchMesh(x, 1, 1) };
+                });
+                true
+            } else if let Ok(l6) = list.list.cast::<ID3D12GraphicsCommandList6>() {
+                self.record_mesh(list, x, || {
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x, 1, 1) };
-                    #[cfg(feature = "diagnostics")]
-                    crate::passrec::after(list, recorded);
-                    #[cfg(feature = "diagnostics")]
-                    self.cells_after(list, cells);
-                    #[cfg(feature = "diagnostics")]
-                    self.note_views(list, false, None);
-                    DRAWN.fetch_add(1, Ordering::Relaxed);
-                    true
-                }
-                Err(_) => false,
+                });
+                true
+            } else {
+                false
             };
         self.queried(list, ran);
         if !ran {
@@ -5527,6 +5549,28 @@ impl State {
             #[cfg(feature = "diagnostics")]
             dropped(self.pipeline);
         }
+    }
+
+    /// Records diagnostics hooks and counters around a mesh dispatch call.
+    fn record_mesh(&mut self, list: &HostList, x: u32, emit: impl FnOnce()) {
+        #[cfg(feature = "diagnostics")]
+        list.note_op(|| self.op_text(format!("mesh {x}"), false));
+        #[cfg(not(feature = "diagnostics"))]
+        list.note_program(|| self.program_text("mesh"));
+        #[cfg(feature = "diagnostics")]
+        self.draw_bytes(list, None);
+        #[cfg(feature = "diagnostics")]
+        let cells = self.cells_before(list);
+        #[cfg(feature = "diagnostics")]
+        let recorded = self.record_before(list, false, || format!("mesh {x}"));
+        emit();
+        #[cfg(feature = "diagnostics")]
+        crate::passrec::after(list, recorded);
+        #[cfg(feature = "diagnostics")]
+        self.cells_after(list, cells);
+        #[cfg(feature = "diagnostics")]
+        self.note_views(list, false, None);
+        DRAWN.fetch_add(1, Ordering::Relaxed);
     }
 
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
@@ -8252,10 +8296,13 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         format!("DEPTH BOUNDS {min}..{max}")
     });
-    if crate::host::host().is_some_and(|h| h.depth_bounds())
-        && let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>()
-    {
-        // SAFETY: an open list on a device that supports depth bounds.
-        unsafe { l1.OMSetDepthBounds(min, max) };
+    if crate::host::host().is_some_and(|h| h.depth_bounds()) {
+        if crate::host::draw_fast() {
+            // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List1) on a device with depth bounds.
+            unsafe { list.list7.OMSetDepthBounds(min, max) };
+        } else if let Ok(l1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
+            // SAFETY: an open list on a device that supports depth bounds.
+            unsafe { l1.OMSetDepthBounds(min, max) };
+        }
     }
 }

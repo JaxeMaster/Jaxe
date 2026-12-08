@@ -21,6 +21,13 @@
 //! RIGHT_SHOULDER, LEFT_STICK, RIGHT_STICK (any case). Each step happens
 //! once, at the first poll at or after its moment; steps due at the same
 //! poll happen in file order. A bad line refuses the whole script.
+//!
+//! `JAXE_INPUT_LIVE=<path>`: the same steps without `<when>`, read while the
+//! title runs from a file another program appends lines to (the bench
+//! driver); each whole new line happens at the next poll after it is seen
+//! (the file is looked at every 50 ms). A bad line is skipped (said in the
+//! log). Works with or without `JAXE_INPUT_SCRIPT`, and needs no focus:
+//! pads are read whatever window is in front.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -178,9 +185,63 @@ struct Scripted {
     releases: Vec<(Instant, u32)>,
     sticks: [Option<(f32, f32)>; 2],
     triggers: [Option<f32>; 2],
+    live: Option<Live>,
+}
+
+/// `JAXE_INPUT_LIVE`'s file: its whole lines taken so far, and when it was
+/// last looked at.
+struct Live {
+    path: std::path::PathBuf,
+    taken: usize,
+    looked: Option<Instant>,
+}
+
+const LIVE_EVERY: Duration = Duration::from_millis(50);
+
+impl Live {
+    /// The steps of the whole lines added since the last look.
+    fn new_steps(&mut self, now: Instant) -> Vec<What> {
+        if self.looked.is_some_and(|at| now.saturating_duration_since(at) < LIVE_EVERY) {
+            return Vec::new();
+        }
+        self.looked = Some(now);
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return Vec::new();
+        };
+        // Only lines ended by a line break: the writer may be in the middle of one.
+        let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
+        let lines: Vec<&str> = whole.lines().collect();
+        let mut out = Vec::new();
+        for line in lines.iter().skip(self.taken) {
+            let line = line.split('#').next().unwrap_or_default();
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words.is_empty() {
+                continue;
+            }
+            match what(&words) {
+                Ok(step) => out.push(step),
+                Err(e) => tracing::warn!("input live: `{}` skipped: {e}", line.trim()),
+            }
+        }
+        self.taken = self.taken.max(lines.len());
+        out
+    }
 }
 
 impl Scripted {
+    fn apply(&mut self, what: What, now: Instant) {
+        match what {
+            What::Press(bit, held) => {
+                self.buttons |= bit;
+                self.releases.push((now + held, bit));
+            }
+            What::Down(bit) => self.buttons |= bit,
+            What::Up(bit) => self.buttons &= !bit,
+            What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
+            What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
+        }
+    }
+
     /// Brings the script up to now: releases first, so a press made in this
     /// poll is seen down by at least one reading.
     fn advance(&mut self) {
@@ -193,6 +254,12 @@ impl Scripted {
             }
             !due
         });
+        if let Some(live) = self.live.as_mut() {
+            for what in live.new_steps(now) {
+                tracing::info!("input live: {what}");
+                self.apply(what, now);
+            }
+        }
         if self.pending.is_empty() {
             return;
         }
@@ -211,16 +278,7 @@ impl Scripted {
                 elapsed.as_secs_f64(),
                 step.what
             );
-            match step.what {
-                What::Press(bit, held) => {
-                    self.buttons |= bit;
-                    self.releases.push((now + held, bit));
-                }
-                What::Down(bit) => self.buttons |= bit,
-                What::Up(bit) => self.buttons &= !bit,
-                What::Stick(s, x, y) => self.sticks[s] = (x != 0.0 || y != 0.0).then_some((x, y)),
-                What::Trigger(s, v) => self.triggers[s] = (v != 0.0).then_some(v),
-            }
+            self.apply(step.what, now);
         }
     }
 
@@ -300,42 +358,76 @@ fn process_start() -> Instant {
     }
 }
 
-/// The host's input, with the script `JAXE_INPUT_SCRIPT` names played on
-/// slot 0; the host's alone when it is unset, unreadable or has a bad line.
+/// The host's input, with the script `JAXE_INPUT_SCRIPT` names and the
+/// lines `JAXE_INPUT_LIVE`'s file gets played on slot 0; the host's alone
+/// when neither is set (or the script is unreadable or has a bad line and
+/// there is no live file).
 pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
-    let Some(path) = std::env::var_os("JAXE_INPUT_SCRIPT").filter(|p| !p.is_empty()) else {
+    let live = std::env::var_os("JAXE_INPUT_LIVE").filter(|p| !p.is_empty()).map(|path| {
+        let path = std::path::PathBuf::from(path);
+        tracing::info!(path = %path.display(), "input live: lines added to this file are played on pad slot 0, which is connected from now on");
+        Live { path, taken: 0, looked: None }
+    });
+    let steps = std::env::var_os("JAXE_INPUT_SCRIPT").filter(|p| !p.is_empty()).and_then(|path| {
+        let path = std::path::PathBuf::from(path);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), %e, "input script: not read, none is played");
+                return None;
+            }
+        };
+        match parse(&text) {
+            Ok(steps) => {
+                tracing::info!(
+                    path = %path.display(),
+                    steps = steps.len(),
+                    "input script: played on pad slot 0, which is connected from now on"
+                );
+                Some(steps)
+            }
+            Err((line, e)) => {
+                tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
+                None
+            }
+        }
+    });
+    if steps.is_none() && live.is_none() {
         return host;
-    };
-    let path = std::path::PathBuf::from(path);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) => {
-            tracing::warn!(path = %path.display(), %e, "input script: not read, none is played");
-            return host;
-        }
-    };
-    match parse(&text) {
-        Ok(steps) => {
-            let started = process_start();
-            tracing::info!(
-                path = %path.display(),
-                steps = steps.len(),
-                process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
-                "input script: played on pad slot 0, which is connected from now on"
-            );
-            Box::new(Scripted {
-                host,
-                started,
-                pending: steps,
-                buttons: 0,
-                releases: Vec::new(),
-                sticks: [None; 2],
-                triggers: [None; 2],
-            })
-        }
-        Err((line, e)) => {
-            tracing::warn!(path = %path.display(), line, "input script: refused, none is played: {e}");
-            host
-        }
+    }
+    let started = process_start();
+    if steps.is_some() {
+        tracing::info!(process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()), "input script: seconds count from the process start");
+    }
+    Box::new(Scripted {
+        host,
+        started,
+        pending: steps.unwrap_or_default(),
+        buttons: 0,
+        releases: Vec::new(),
+        sticks: [None; 2],
+        triggers: [None; 2],
+        live,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_takes_whole_new_lines_once() {
+        let path = std::env::temp_dir().join(format!("jaxe-input-live-{}.txt", std::process::id()));
+        std::fs::write(&path, "press A\nstick r 0.5 0\nbogus line\nstick r 0").unwrap();
+        let mut live = Live { path: path.clone(), taken: 0, looked: None };
+        let t = Instant::now();
+        // The bad line is skipped; the last line has no line break yet.
+        assert_eq!(live.new_steps(t), vec![What::Press(A, PRESS), What::Stick(1, 0.5, 0.0)]);
+        // Too soon: the file is not looked at.
+        std::fs::write(&path, "press A\nstick r 0.5 0\nbogus line\nstick r 0 0\n").unwrap();
+        assert_eq!(live.new_steps(t + Duration::from_millis(10)), vec![]);
+        assert_eq!(live.new_steps(t + LIVE_EVERY), vec![What::Stick(1, 0.0, 0.0)]);
+        assert_eq!(live.new_steps(t + LIVE_EVERY * 2), vec![]);
+        let _ = std::fs::remove_file(&path);
     }
 }

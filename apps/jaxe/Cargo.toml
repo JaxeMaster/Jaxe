@@ -41,6 +41,9 @@ tracy = ["jaxe-tracy/tracy"]
 # NVIDIA's Aftermath on Windows (`jaxe-gpu` `aftermath.rs`, `JAXE_AFTERMATH`): built only
 # when asked for (`--features aftermath`).
 aftermath = ["jaxe-hle/aftermath"]
+# The bench build: the performance log and card-time marks (`jaxe-gpu` `bench`).
+# The play build leaves it out.
+bench = ["jaxe-hle/bench"]
 
 [lints]
 workspace = true

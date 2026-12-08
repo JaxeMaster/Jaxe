@@ -8,6 +8,7 @@
 //! of the stage's list by `crate::draw`, `table_lists`); the title's own
 //! slot keeps the title's format for the programs that read it as floats.
 
+#[cfg(feature = "diagnostics")]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::descriptor::View;
@@ -142,7 +143,9 @@ pub(crate) enum N {
     /// Half places whose view no integer handle serves exactly.
     Unhandled,
 }
+#[cfg(feature = "diagnostics")]
 const COUNTS: usize = 8;
+#[cfg(feature = "diagnostics")]
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 #[inline]

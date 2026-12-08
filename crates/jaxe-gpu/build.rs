@@ -14,4 +14,8 @@ fn main() {
         .file("d3d12ma/shim.cpp")
         .warnings(false)
         .compile("jaxe_d3d12ma");
+    cc::Build::new()
+        .file("d3d12ma/seh_guard.c")
+        .warnings(false)
+        .compile("jaxe_seh_guard");
 }

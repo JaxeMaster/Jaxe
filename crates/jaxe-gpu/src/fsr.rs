@@ -250,10 +250,11 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
                 })
         });
     if version.is_some() {
-        backend.header.next = &mut version_desc.header;
+        // Linked from its end: the override after the version, then the version after the backend.
         if let Some(ref mut ov) = override_desc {
             version_desc.header.next = &mut ov.header;
         }
+        backend.header.next = &mut version_desc.header;
     } else if let Some(ref mut ov) = override_desc {
         backend.header.next = &mut ov.header;
     }

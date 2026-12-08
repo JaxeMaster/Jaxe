@@ -106,6 +106,8 @@ pub fn report_crashes() {
     // SAFETY: registers handlers that only read the exception they are
     // given; the title's own filter, once it sets one, takes the place of
     // ours and calls `report_unhandled` first.
+    // The console instruction setting read here, not first in the handler (which must not take locks).
+    crate::console_insn::read_settings();
     unsafe {
         AddVectoredExceptionHandler(0, Some(handler));
         SetUnhandledExceptionFilter(Some(filter));

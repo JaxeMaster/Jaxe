@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static MFG_LOADED: AtomicBool = AtomicBool::new(false);
 
+#[allow(dead_code)] // for the NVIDIA build (DLSS frame generation)
 pub fn mfg_loaded() -> bool {
     MFG_LOADED.load(Ordering::Relaxed)
 }

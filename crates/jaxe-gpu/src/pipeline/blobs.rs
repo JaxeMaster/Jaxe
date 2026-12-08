@@ -210,6 +210,91 @@ thread_local! {
     static LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
+
+#[repr(C)]
+#[derive(Default)]
+struct SehFault {
+    code: u32,
+    access_kind: u32,
+    address: u64,
+    access_address: u64,
+}
+
+unsafe extern "C" {
+    fn jaxe_seh_call(f: unsafe extern "C" fn(*mut std::ffi::c_void), ctx: *mut std::ffi::c_void, fault: *mut SehFault) -> i32;
+}
+
+/// Whether the host's `Create*PipelineState` runs under an SEH guard
+/// (`JAXE_COMPILER_GUARD`: on or off; on AMD cards by default): a fault of the
+/// driver's shader compiler while a pipeline is made (seen as amdxc64 access
+/// violations) skips that pipeline, logged, instead of ending the game.
+fn compiler_guard() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("JAXE_COMPILER_GUARD").ok().as_deref().map(str::trim) {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => crate::host::host().is_some_and(|h| h.is_amd()),
+    })
+}
+
+/// The module and offset of `address` (`amdxc64.dll+0x861b9f`).
+fn module_offset(address: usize) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    // SAFETY: a query of the module holding `address`; no reference taken.
+    let found = unsafe {
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address as *const u16, &mut module)
+    };
+    if found == 0 {
+        return format!("{address:#x}");
+    }
+    let mut path = [0u16; 260];
+    // SAFETY: a loaded module and the buffer's length.
+    let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
+    let path = String::from_utf16_lossy(&path[..len as usize]);
+    format!("{}+{:#x}", path.rsplit('\\').next().unwrap_or(&path), address.saturating_sub(module as usize))
+}
+
+/// `create` under the compiler guard ([`compiler_guard`]); a caught fault is
+/// an error for the caller, as a refused pipeline is.
+fn guarded<F>(mode: &str, create: F) -> windows::core::Result<ID3D12PipelineState>
+where
+    F: FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+{
+    if !compiler_guard() {
+        return create();
+    }
+    struct Ctx<F> {
+        func: Option<F>,
+        result: Option<windows::core::Result<ID3D12PipelineState>>,
+    }
+    unsafe extern "C" fn trampoline<F: FnOnce() -> windows::core::Result<ID3D12PipelineState>>(raw: *mut std::ffi::c_void) {
+        // SAFETY: `raw` is the `Ctx<F>` on `guarded`'s stack, live for the call.
+        let ctx = unsafe { &mut *raw.cast::<Ctx<F>>() };
+        if let Some(func) = ctx.func.take() {
+            ctx.result = Some(func());
+        }
+    }
+    let mut ctx = Ctx { func: Some(create), result: None };
+    let mut fault = SehFault::default();
+    // SAFETY: the trampoline runs inside the guard's frame, with `ctx` alive.
+    let ok = unsafe { jaxe_seh_call(trampoline::<F>, (&raw mut ctx).cast(), &raw mut fault) };
+    if ok != 0 {
+        return ctx.result.unwrap_or_else(|| Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL)));
+    }
+    tracing::error!(
+        mode,
+        shaders = %label_now(),
+        exception = %format_args!("{:#010x}", fault.code),
+        at = %module_offset(fault.address as usize),
+        access = %format_args!("{:#x}", fault.access_address),
+        "host pipeline: the driver's shader compiler faulted; the pipeline is skipped (JAXE_COMPILER_GUARD)"
+    );
+    Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+}
+
 /// Names the pipeline this thread makes next: its shaders.
 pub(crate) fn label(text: String) {
     LABEL.with(|l| *l.borrow_mut() = text);
@@ -470,7 +555,7 @@ pub(crate) fn pipeline(
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Some(&blob))
+                guarded("load", || create(Some(&blob)))
             };
             match made {
                 Ok(pso) => {
@@ -517,7 +602,7 @@ pub(crate) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(None)?
+        guarded("make", || create(None))?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);

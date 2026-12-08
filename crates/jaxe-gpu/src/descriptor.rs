@@ -365,6 +365,14 @@ impl Drop for Heap {
     fn drop(&mut self) {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         shader_heaps_change(|heaps| heaps.retain(|&(_, _, h)| h != at));
+        // Both caches are keyed by the host heap's address, which a later
+        // heap may be given: they go with this one (upstream #1836). Kept, a
+        // new heap at the address would read this one's passes and slots,
+        // and a stale run base could write past a smaller heap's end.
+        if let Some(Some(host)) = self.host.get() {
+            crate::draw::forget_heap(host);
+            crate::memory::forget_heap(host);
+        }
     }
 }
 
@@ -1278,13 +1286,33 @@ pub(crate) fn writing(handle: u64) -> Writing {
     Writing(stripe)
 }
 
+/// Default spin iterations in [`read_record`] before sleeping 1 ms.
+const DEFAULT_READ_SPINS: u32 = 32;
+
+/// Opt-in spin budget for [`read_record`] (`JAXE_READ_RECORD_SPINS`, default 32).
+/// Raising this (e.g. to 2048) avoids 1 ms kernel sleeps when recording threads
+/// collide briefly with unpreempted descriptor writes in the same stripe.
+fn read_record_spins() -> u32 {
+    static SPINS: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SPINS.get_or_init(|| {
+        let spins = std::env::var("JAXE_READ_RECORD_SPINS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(DEFAULT_READ_SPINS, |n| n.clamp(1, 65_536));
+        if spins != DEFAULT_READ_SPINS {
+            tracing::info!(spins, "descriptor: read_record spin budget set (JAXE_READ_RECORD_SPINS)");
+        }
+        spins
+    })
+}
+
 /// The first `N` words of the record at `handle` (3: tag, index,
 /// generation; 8: a view's whole record), never parts of two writes
 /// ([`Stripe`]).
 pub(crate) fn read_record<const N: usize>(handle: u64) -> [u32; N] {
     use std::sync::atomic::{Ordering, fence};
     let stripe = stripe(handle);
-    let mut spins_left = 32u32;
+    let mut spins_left = read_record_spins();
     #[cfg(feature = "diagnostics")]
     let mut again = false;
     loop {

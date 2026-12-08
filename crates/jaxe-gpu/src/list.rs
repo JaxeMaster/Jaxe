@@ -321,31 +321,40 @@ fn spare_state() -> crate::draw::State {
 }
 
 /// A host list that has run and was given back ([`IDLE`]), if one is kept.
-fn idle_list() -> Option<crate::host::HostList> {
+fn idle_list(kind: usize) -> Option<crate::host::HostList> {
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-    let Idle(list, bytes) = idle.0.pop()?;
+    let at = idle.0.iter().rposition(|Idle(list, _)| list.kind == kind)?;
+    let Idle(list, bytes) = idle.0.swap_remove(at);
     idle.1 -= bytes;
     Some(list)
 }
 
 /// A host list open for recording on one of this thread's allocators (for
 /// the part after a cut): one that has run, or a new one.
-fn fresh_list() -> Option<crate::host::HostList> {
-    match idle_list() {
+fn fresh_list(kind: usize) -> Option<crate::host::HostList> {
+    match idle_list(kind) {
         Some(list) => {
             list.open();
             Some(list)
         }
-        None => crate::host::host().and_then(|h| h.new_list().ok()),
+        None => crate::host::host().and_then(|h| h.new_list_for(kind).ok()),
     }
+}
+
+/// The allocator kind of the host lists of title list `this` (by the
+/// title's queue kind for it).
+fn host_kind(this: This) -> usize {
+    // SAFETY: the title passes one of our lists.
+    let list = unsafe { &*this.cast::<List>() };
+    crate::queues::allocator_kind(crate::queues::for_kind(list.kind))
 }
 
 /// A closed host list on no allocator, for a title list whose host side a
 /// submission takes: the title's next call on its list is a reset, which
 /// opens it on the thread that records ([`reset`]). One that has run, or a
 /// new one.
-fn spare_list() -> Option<crate::host::HostList> {
-    idle_list().or_else(|| crate::host::host().and_then(|h| h.new_closed_list().ok()))
+fn spare_list(kind: usize) -> Option<crate::host::HostList> {
+    idle_list(kind).or_else(|| crate::host::host().and_then(|h| h.new_closed_list_for(kind).ok()))
 }
 
 /// The host sides of lists whose submission has run (submissions are
@@ -730,7 +739,7 @@ fn cut(this: This, wait: ValueWait) {
         list.gate.push(wait);
         return;
     }
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(current.kind) else {
         // shortcut: without a new host list the wait stands before the part
         // it was recorded in.
         static ONCE: std::sync::Once = std::sync::Once::new();
@@ -825,7 +834,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
         return;
     }
     defer_write_on(current, address, what, bytes);
-    let Some(fresh) = fresh_list() else {
+    let Some(fresh) = fresh_list(current.kind) else {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             tracing::warn!(
@@ -919,7 +928,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             }
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(host_kind(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -1014,7 +1023,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
             order.extend_from_slice(places);
             continue;
         }
-        let Some(fresh) = spare_list() else {
+        let Some(fresh) = spare_list(host_kind(this)) else {
             continue;
         };
         // SAFETY: one of our lists, closed and submitted: nothing records
@@ -1129,7 +1138,7 @@ fn new_list(
         pipeline_shadow: [0; 8],
         newer: [0; 256],
         uploads: Default::default(),
-        host: crate::host::host().and_then(|h| match h.new_list() {
+        host: crate::host::host().and_then(|h| match h.new_list_for(crate::queues::allocator_kind(crate::queues::for_kind(kind))) {
             Ok(list) => Some(list),
             Err(e) => {
                 tracing::warn!(error = %e, "command lists: no host command list");
@@ -1296,6 +1305,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
+        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
         let mut host: Vec<Barrier> = barriers
@@ -1462,6 +1472,10 @@ extern "system" fn copy_buffer_region(
 ) {
     let _zone = jaxe_tracy::zone_fine!("list: copy buffer region");
     if let Some(list) = host_list(this)
+        && {
+            crate::cardzones::title(list, crate::cardzones::TITLE_COPIES);
+            true
+        }
         && let Some(to) = buffer_range(dst, dst_offset, len)
         && let Some(from) = buffer_range(src, src_offset, len)
         && !crate::rt::size_copied(list, to as usize, from as usize, len)
@@ -1490,6 +1504,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
     let Some(list) = host_list(this) else {
         return;
     };
+    crate::cardzones::title(list, crate::cardzones::TITLE_COPIES);
     if let (Some(to), Some(from)) = (
         crate::resource::host_resource(dst),
         crate::resource::host_resource(src),
@@ -1922,6 +1937,10 @@ extern "system" fn resolve(
 ) {
     let _zone = jaxe_tracy::zone_fine!("list: resolve");
     if let Some(list) = host_list(this)
+        && {
+            crate::cardzones::title(list, crate::cardzones::TITLE_RESOLVES);
+            true
+        }
         && let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
@@ -1950,6 +1969,25 @@ extern "system" fn resolve(
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(to, dst_sub, from, src_sub, format);
+            } else if crate::host::draw_fast() {
+                // The console clips a larger source to the destination (`list7` inherits List1).
+                let rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: a.Width.min(b.Width) as i32,
+                    bottom: a.Height.min(b.Height) as i32,
+                };
+                list.list7.ResolveSubresourceRegion(
+                    to,
+                    dst_sub,
+                    0,
+                    0,
+                    from,
+                    src_sub,
+                    Some(&rect),
+                    format,
+                    D3D12_RESOLVE_MODE_AVERAGE,
+                );
             } else if let Ok(list1) = list.list.cast::<ID3D12GraphicsCommandList1>() {
                 // The console clips a larger source to the destination.
                 let rect = RECT {
@@ -1994,6 +2032,7 @@ extern "system" fn clear_rtv(
     else {
         return;
     };
+    crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),
@@ -2045,6 +2084,7 @@ extern "system" fn clear_dsv(
     else {
         return;
     };
+    crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
     let (Some(texture), Some(host)) = (
         crate::resource::host_resource(record.resource),
         crate::host::host(),
@@ -2836,6 +2876,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0
         && let Some(list) = host_list(this)
     {
+        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
         let _orders = crate::barriers::title_groups(list, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {

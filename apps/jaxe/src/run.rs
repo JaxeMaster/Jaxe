@@ -260,6 +260,9 @@ pub fn run(
     // hooks (active when `JAXE_MNK != 0` and `JAXE_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { jaxe_hle::mousehook::install(image.base()) };
+    // Waking the title's job workers at its main thread's joins (`JAXE_JOIN_WAKE`, off by default).
+    // SAFETY: as above.
+    unsafe { jaxe_hle::joinwake::install(&hash, image.base()) };
     // Co-op: its natives found in the title's code and its one hook, after every patch of ours (a native entry of
     // ours it meets is refused cleanly by its prologue check). Off, it returns at once.
     jaxe_coop_shell::title_mapped(image.base(), &hash);

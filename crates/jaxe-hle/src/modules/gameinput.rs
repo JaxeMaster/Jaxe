@@ -293,12 +293,8 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off. Shift+2 copies the
-/// current frame (including the F3 overlay) to the Windows clipboard (`jaxe_gpu::screenshot::request`); the `2` key is
-/// swallowed until released so the title does not act on it. F9 does nothing (it was the title's frame reset; players
-/// pressed it by mistake and asked for it gone: each reset made the title's targets again, VRAM and slow frames). The
-/// title is given none of these.
-/// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off. F9 does nothing
+/// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off; with Ctrl held it
+/// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F9 does nothing
 /// (it was the title's frame reset; players pressed it by mistake and asked for it gone: each reset made the title's
 /// targets again, VRAM and slow frames). Shift+2 copies the frame shown, panels included, to the clipboard
 /// (`jaxe_gpu::screenshot`). The title is given none of these keys.
@@ -311,7 +307,12 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = keys.iter().any(|k| k.virtual_key == F3);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
-        jaxe_gpu::overlay::perf::toggle();
+        // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
+        if keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)) {
+            jaxe_gpu::perflog::mark();
+        } else {
+            jaxe_gpu::overlay::perf::toggle();
+        }
     }
     let shift = keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1));
     let two = keys.iter().any(|k| k.virtual_key == TWO);
@@ -819,6 +820,9 @@ impl State {
         // store page's message) held for the title while its store page is closed.
         crate::mousehook::watch_store_page();
         let confirm = crate::mousehook::confirm_wanted();
+        // The camera key (V) cycles the title's camera distances and first person (`crate::firstperson::camera`);
+        // the controller's View is the title's map and stays its own.
+        crate::firstperson::camera(mnk_active && native_mouse::camera_key_held(&keys));
         let confirm_filter = |mut pad: PadState| {
             if confirm {
                 pad.buttons |= A;

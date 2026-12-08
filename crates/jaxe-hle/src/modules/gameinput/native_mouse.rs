@@ -1767,6 +1767,25 @@ fn same_key(bound: u8, held: u8) -> bool {
         )
 }
 
+/// Whether `key` is the key a `bindings.ini` binding `bound` names. A key at one of the
+/// letter places is read by its place only ([`pad_key`]): on AZERTY the key printed Q sits at
+/// the US A place and is A, not also the Q a binding like `RB = Q` names (moving left took
+/// cover too). Other keys by the layout's virtual key, and Shift, Ctrl and Alt either side
+/// ([`same_key`]).
+fn binding_held(bound: u8, key: &KeyState) -> bool {
+    if mnk::LETTER_POSITIONS.iter().any(|(scan, _)| *scan == key.scan_code) {
+        pad_key(key) == bound
+    } else {
+        same_key(bound, key.virtual_key)
+    }
+}
+
+/// Whether a key bound to the camera (`bindings.ini` `Camera`) is held (`crate::firstperson::camera`).
+pub(crate) fn camera_key_held(keys: &[KeyState]) -> bool {
+    let b = mnk::current();
+    b.camera.iter().any(|&vk| keys.iter().any(|k| binding_held(vk, k)))
+}
+
 fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
     if !in_menu || factor >= 1.0 {
         return pad;
@@ -1809,7 +1828,7 @@ fn fallback_with_bindings(
             return wheel_key == Some(vk);
         }
         keys.iter()
-            .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
+            .any(|k| binding_held(vk, k))
     };
     let axis = |i: usize| -> f32 {
         if b.axes[i].iter().any(|&vk| held(vk)) {
@@ -2137,7 +2156,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                         mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
                     } else {
                         keys.iter()
-                            .any(|k| pad_key(k) == vk || same_key(vk, k.virtual_key))
+                            .any(|k| binding_held(vk, k))
                     }
                 });
                 RIGHT_STICK_MOUSE_HELD.store(manual_rs, Ordering::Relaxed);
@@ -2199,6 +2218,17 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn azerty_keys_match_bindings_by_place_only() {
+        let key = |scan_code, vk: u8| KeyState { scan_code, virtual_key: vk, ..Default::default() };
+        // AZERTY: printed Q at the US A place, printed A at the US Q place.
+        assert!(binding_held(b'A', &key(0x1E, b'Q')));
+        assert!(!binding_held(b'Q', &key(0x1E, b'Q')));
+        assert!(binding_held(b'Q', &key(0x10, b'A')));
+        // Shift either side.
+        assert!(binding_held(0x10, &key(0x2A, 0xA0)));
+    }
 
     #[test]
     fn right_stick_mouse_clamps_to_unit_circle_and_resets() {

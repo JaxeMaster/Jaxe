@@ -223,16 +223,36 @@ pub fn title() -> Title {
 /// a desktop process waits in 15.6 ms ticks unless it asks for finer ones,
 /// and Windows 11 drops that request while the window is hidden unless the
 /// process opts out. Process-wide, for the whole run.
+/// Parses `JAXE_TIMER_RES_US` (opt-in sub-millisecond Windows timer tick via
+/// `NtSetTimerResolution`, off by default). Values are clamped to 500..=1000 us.
+fn requested_timer_res_100ns() -> Option<u32> {
+    let raw = std::env::var("JAXE_TIMER_RES_US").ok()?;
+    let us = raw.trim().parse::<u32>().ok()?;
+    if us == 0 {
+        return None;
+    }
+    Some(us.clamp(500, 1000) * 10)
+}
+
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
         PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
         ProcessPowerThrottling, SetProcessInformation,
     };
+    let desired_100ns = requested_timer_res_100ns();
+    let control = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+        | if desired_100ns.is_some() {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        };
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        ControlMask: control,
         StateMask: 0,
     };
     // SAFETY: plain process settings; `keep` outlives the call.
@@ -244,5 +264,22 @@ pub fn use_console_timers() {
             size_of_val(&keep) as u32,
         );
         timeBeginPeriod(1);
+        if let Some(desired) = desired_100ns {
+            type NtSetTimerResolutionFn = unsafe extern "system" fn(u32, u8, *mut u32) -> i32;
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            if !ntdll.is_null()
+                && let Some(proc) = GetProcAddress(ntdll, c"NtSetTimerResolution".as_ptr().cast())
+            {
+                let set_res: NtSetTimerResolutionFn = std::mem::transmute(proc);
+                let mut current = 0u32;
+                let status = set_res(desired, 1, &mut current);
+                tracing::info!(
+                    requested_us = desired / 10,
+                    actual_us = current / 10,
+                    status = format_args!("{status:#x}"),
+                    "timers: NtSetTimerResolution requested (JAXE_TIMER_RES_US)"
+                );
+            }
+        }
     }
 }
