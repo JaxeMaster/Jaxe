@@ -109,7 +109,8 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             Arc::new(Shader {
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
-                container: bytes.to_vec(),
+                // (Depth of field off changes a few programs' bytes: `crate::nodof`.)
+                container: crate::nodof::container(bytes, &full.to_hex()[..16]),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
             })

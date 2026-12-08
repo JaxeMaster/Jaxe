@@ -65,7 +65,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
-    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'
+    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'; DepthOfField = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'
 }
 
@@ -304,10 +304,12 @@ function Get-Launch($hw, $s) {
         $res = if ($h -ge 2160) { 'Game' } elseif ($h -ge 1440) { '1440p' } else { '1080p' }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
-    $uq = & $pick $s.UpscaleQuality 'Native' 'Native'
+    # Low end renders at half size (FSR Performance), as up to 06.13: native at 1080p (07.2-08.1) drew 4x the pixels and
+    # weak cards lost the most there (players: 25-40 fps on 06.13, 17-23 after). High end keeps native (anti-aliasing only).
+    $uq = & $pick $s.UpscaleQuality 'Native' 'Performance'
     # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
     # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
-    if ($s.UpscaleQuality -eq 'Profile' -and $res -notin '1080p', '936p', '720p') { $uq = 'Quality' }
+    if (-not $low -and $s.UpscaleQuality -eq 'Profile' -and $res -notin '1080p', '936p', '720p') { $uq = 'Quality' }
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -401,6 +403,8 @@ function Get-Launch($hw, $s) {
     $e.JAXE_RELEASE = "$(Get-Content -LiteralPath (Join-Path $Root 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     # The darkened screen edges are off by default (the final pass's replacement draws none); On brings the game's back.
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
+    # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
+    if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
     if ($s.Hdr -eq 'On') { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = 200 }
     # Low end: fewer pipeline compile threads beside the game (less CPU and RAM at once).
@@ -1032,6 +1036,7 @@ $help = @{
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     Coop           = "Two-player co-op, experimental. On: in game press F6 for the co-op menu: one player hosts, the other joins with the host's address (same network, or a VPN such as Hamachi or ZeroTier; UDP port 7790 open on the host).`nBoth players need this same version. Its panels show over the game in Borderless or Windowed, not in Fullscreen. Missions are not synced yet."
+    DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F3 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F3 toggles it in the game either way."
@@ -1193,7 +1198,7 @@ $gt.Add_TextChanged({ Update-Folder })
 $pPl.Controls.Add((New-Lbl 'Profile' 32 348 300 24 $Text $fH2))
 $profCards = @(
     @{ K = 'High end'; T = "High end`nSeries X, the game's full detail and ray tracing, 1080p, FSR 4 at native size (sharp, anti-aliasing only), Anti-Lag 2, 60 fps cap. Above 1080p FSR Quality. For 12 GB+ cards and 24 GB+ RAM."; X = 32 }
-    @{ K = 'Low end'; T = "Low end`nSeries S, 1080p, FSR 4 at native size, Anti-Lag 2, 60 fps, lower world detail, shadows and texture memory. For 8 GB cards / 16 GB RAM."; X = 364 }
+    @{ K = 'Low end'; T = "Low end`nSeries S, 1080p, FSR Performance (renders at half size), Anti-Lag 2, 60 fps, lower world detail, shadows and texture memory. For 8 GB cards / 16 GB RAM."; X = 364 }
 )
 $profBtns = @()
 foreach ($pr in $profCards) {
@@ -1260,6 +1265,7 @@ Add-Choice $pDe 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 
 Add-Choice $pDe 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', 'on')
 Add-Choice $pDe 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $pDe 'Vignette' 'Vignette' @('Off', 'On')
+Add-Choice $pDe 'Depth of field' 'DepthOfField' @('Off', 'On')
 Add-Choice $pDe 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.2', '0.4', '0.6', '0.8')
 
 # ---- System ----

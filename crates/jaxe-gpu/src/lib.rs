@@ -99,6 +99,7 @@ pub mod resource;
 pub mod root;
 pub mod rootsize;
 mod rt;
+mod nodof;
 mod sampler;
 pub mod screenshot;
 pub mod shader_cache;
