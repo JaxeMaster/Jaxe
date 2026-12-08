@@ -100,10 +100,61 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
     Ok(api)
 }
 
-/// Whether frame generation is active right now (`dlssfg` or `xefg`): Anti-Lag 2 lacks FG frame-type signals
-/// and conflicts with frame-generation pacing when left running alongside it.
+/// Whether frame generation Anti-Lag 2 cannot follow is active right now: XeSS's (Intel's own swap chain paces
+/// it, and sends the driver no frame types). Ours (`dlssfg`, FSR or DLSS through our pacer) tells the driver each
+/// picture's kind ([`frame_type`]) and where a frame's rendering ends ([`end_of_rendering`]), as AMD's SDK asks.
 fn fg_active() -> bool {
-    crate::dlssfg::generated_each() != 0 || crate::xefg::on()
+    crate::xefg::on()
+}
+
+/// The SDK's `APIData_v2`: 176 bytes, the frame generation signals.
+#[repr(C)]
+struct ApiDataV2 {
+    size: u32,
+    version: u32,
+    flags: u32,
+    frame_index: u64,
+    reserved: [u64; 19],
+}
+const _: () = assert!(size_of::<ApiDataV2>() == 176);
+
+/// `APIData_v2::Flags` bits: signalFgFrameType, isInterpolatedFrame, signalEndOfFrameIdx.
+const FG_FRAME_TYPE: u32 = 1 << 2;
+const INTERPOLATED: u32 = 1 << 3;
+const END_OF_FRAME: u32 = 1 << 5;
+
+/// Which frame generation signals are sent (`JAXE_AL2_FG`: `end`, the default, `type`, `both`, `none`). The frame
+/// type signal from our pacer held every present for 100-200 ms on an RX 9070 XT (driver 26.11): the driver seems to
+/// want it from a swap chain of its own; the end-of-frame mark alone keeps 30 rendered, 60 shown, steady.
+fn signals() -> u32 {
+    static WHICH: OnceLock<u32> = OnceLock::new();
+    *WHICH.get_or_init(|| match std::env::var("JAXE_AL2_FG").unwrap_or_default().trim() {
+        "type" => FG_FRAME_TYPE | INTERPOLATED,
+        "both" => FG_FRAME_TYPE | INTERPOLATED | END_OF_FRAME,
+        "none" => 0,
+        _ => END_OF_FRAME,
+    })
+}
+
+fn signal(flags: u32) {
+    if !wanted() || fg_active() || flags & signals() == 0 {
+        return;
+    }
+    if let Some(api) = api() {
+        let mut data = ApiDataV2 { size: 176, version: 2, flags, frame_index: 0, reserved: [0; 19] };
+        let _ = api.update((&raw mut data).cast());
+    }
+}
+
+/// Frame generation of ours: the title's frame has been rendered (the SDK's `MarkEndOfFrameRendering`).
+pub(crate) fn end_of_rendering() {
+    signal(END_OF_FRAME);
+}
+
+/// Frame generation of ours: the picture presented next is a generated one or the title's own (the SDK's
+/// `SetFrameGenFrameType`), before its present.
+pub(crate) fn frame_type(interpolated: bool) {
+    signal(FG_FRAME_TYPE | if interpolated { INTERPOLATED } else { 0 });
 }
 
 /// For the overlay: asked for, and whether the driver took it.

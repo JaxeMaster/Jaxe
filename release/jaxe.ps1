@@ -382,8 +382,9 @@ function Get-Launch($hw, $s) {
         'Keyboard' { $e.JAXE_PROMPTS = 'keys' } 'PlayStation' { $e.JAXE_PROMPTS = 'playstation' } 'Xbox' { $e.JAXE_PROMPTS = 'xbox' }
         default { if ($s.Controls -eq 'Mouse and keyboard') { $e.JAXE_PROMPTS = 'keys' } }
     }
-    # Anti-Lag 2: not together with frame generation (it needs the generated frames' signals, not given).
-    if ($s.AntiLag -eq 'On' -and $fgPick -eq 'Off') { $e.JAXE_ANTILAG2 = 1 }
+    # Anti-Lag 2: with our FSR frame generation too (it tells the driver each picture's kind and each frame's end,
+    # as AMD's SDK asks); not with XeSS's or OptiScaler's, whose own swap chains send none.
+    if ($s.AntiLag -eq 'On' -and $fgPick -in 'Off', 'FSR 2x') { $e.JAXE_ANTILAG2 = 1 }
     # AMD crash fix (RX 6000 "device removed" seconds into the world; RX 7000/9000 gun shop, diving and shooting range
     # crashes): descriptor heap indices read as one value per wave, and mesh programs declare the counts they really
     # write. Auto = on for RX 6000 only: on an RX 9070 XT it made shadows under bridges flicker with the camera still
@@ -430,7 +431,7 @@ function Get-Launch($hw, $s) {
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
     if ($s.ModMenu -eq 'On') { $sum += ', mod menu' }
     if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
-    elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it does not work with frame generation; pick 60/Uncapped fps and frame gen Off)' }
+    elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it works with frame gen Off or FSR 2x only)' }
     [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti }
 }
 
@@ -1032,7 +1033,7 @@ $help = @{
     UpscaleQuality = "How much FSR or XeSS renders before upscaling: Native = full size (only anti-aliasing, sharpest, slowest), Quality 2/3 of the output, Balanced 0.58, Performance 1/2 (fastest, softer).`nOnly with FSR or XeSS picked."
     FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Insert opens menu). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
-    AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Not used with frame generation: the frame rate '30 game, 60 shown' uses frame generation too, so pick 60 or Uncapped with Frame generation Off for it."
+    AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     Coop           = "Two-player co-op, experimental. On: in game press F6 for the co-op menu: one player hosts, the other joins with the host's address (same network, or a VPN such as Hamachi or ZeroTier; UDP port 7790 open on the host).`nBoth players need this same version. Its panels show over the game in Borderless or Windowed, not in Fullscreen. Missions are not synced yet."
@@ -1473,6 +1474,11 @@ function Ask-CrashUpload {
     $s.CrashSeen = $stamp; Save-Settings $s
     # (An install updated from a build without this asks nothing about crashes from before it.)
     if ($first -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
+    # A normal close or quit is no crash (players were asked after every exit): the newest run log says how it ended.
+    $run = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
+        (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
+        -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
     if ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
     # A 'device removed' crash (the card's driver stopped the game) with the AMD crash fix off on this card: offer it.
     # (Players' 07.2 logs: most crashes on RX 7000/9000 were these; the fix stays opt-in there, as it made shadows

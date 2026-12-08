@@ -995,6 +995,8 @@ impl Presenting {
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown) {
         let Some(pictures) = self.pictures.clone() else { return };
+        // Anti-Lag 2 is told each picture's kind before its present (AMD's SDK for frame generation).
+        crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
@@ -1496,6 +1498,10 @@ pub(crate) fn present(
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.
         return false;
+    }
+    // The title's frame is rendered: Anti-Lag 2's end-of-frame mark (AMD's SDK for frame generation).
+    if generated_each() != 0 {
+        crate::antilag::end_of_rendering();
     }
     let mut presenting = held(&PRESENTING);
     let _zone = jaxe_tracy::zone!("frame generation: present");
