@@ -19,7 +19,16 @@ extern "system" fn create_device(
 ) -> HRESULT {
     jaxe_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
     jaxe_gpu::on_failure(host_gpu_failed);
+    jaxe_gpu::on_hang(host_gpu_hung);
     device::create(adapter, parameters, iid, out)
+}
+
+/// The card has not finished what it was given for 10 s: said in the crash
+/// log, and the run goes on (the card may still finish, or the device be
+/// removed: [`host_gpu_failed`] then). A run that ends by the title's own
+/// crash after it ended at the hung card.
+fn host_gpu_hung(what: &str) {
+    jaxe_loader::log_crash(&format!("jaxe: host GPU not responding: {what}"));
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,

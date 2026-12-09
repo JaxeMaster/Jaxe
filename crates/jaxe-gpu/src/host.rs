@@ -1731,6 +1731,122 @@ pub fn on_failure(report: fn(&str) -> !) {
     let _ = ON_FAILURE.set(report);
 }
 
+/// What the runtime does the first time the card has not finished what it
+/// was given for 10 s (a line in the crash log; the run goes on). A GPU
+/// that stays hung without the device being removed ends the run by the
+/// title's own crash (a write to address 0 in the title's code, 20-30 s
+/// on): without this line its crash log said nothing of the card.
+static ON_HANG: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Sets what a card that has not finished for 10 s does (the runtime's
+/// crash log line).
+pub fn on_hang(report: fn(&str)) {
+    let _ = ON_HANG.set(report);
+}
+
+/// Says the card's hang once a run ([`ON_HANG`]): `what` waited 10 s.
+fn say_hang(host: &Host, what: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if SAID.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    // SAFETY: plain queries.
+    let done = host.fences.each_ref().map(|f| unsafe { f.GetCompletedValue() });
+    let sent = [host.signalled[0].load(Ordering::Acquire), host.signalled[1].load(Ordering::Acquire)];
+    if let Some(report) = ON_HANG.get() {
+        report(&hang_text(what, done, sent, &submitting_now()));
+    }
+}
+
+/// [`say_hang`]'s line: what waited, how far each queue's fence came of
+/// what was signalled on it, and what the submitting thread is doing.
+fn hang_text(what: &str, done: [u64; 2], sent: [u64; 2], submitting: &str) -> String {
+    format!(
+        "{what} has waited 10 s for the card: graphics queue at fence {} of {}, compute queue at {} of {}; {submitting}. \
+         A crash of the title after this line with no host GPU failure line is the title's own end at the hung card",
+        done[0], sent[0], done[1], sent[1]
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn hang_text_says_both_queues() {
+    let text = hang_text("the relay", [10, 4], [12, 4], "the submitting thread is between submissions (of 0 lists) for 10.0 ms");
+    assert!(text.starts_with("the relay has waited 10 s for the card"), "{text}");
+    assert!(text.contains("graphics queue at fence 10 of 12, compute queue at 4 of 4"), "{text}");
+    assert!(text.contains("between submissions"), "{text}");
+}
+
+/// How the host device's making went ([`create`]): the time from the device to
+/// the end of its making (queues, fences, the adapter's identity: a few ms),
+/// and whether it was removed already at the end.
+#[derive(Clone, Copy, Debug)]
+struct DeviceMade {
+    ms: u64,
+    removed: bool,
+}
+
+static DEVICE_MADE: OnceLock<DeviceMade> = OnceLock::new();
+
+/// A making slower than this (ms) is said: 3002 ms on an RX 6600 whose
+/// driver had not come back from a GPU failure of the run before (its
+/// device removed at the first submission, twice), 3-7 ms in every other
+/// run of the players' logs.
+const SLOW_MAKING_MS: u64 = 1000;
+
+/// What a removal of the host device says of the run's start: the device was
+/// removed when it was made, or at the run's first submission (`started`, the
+/// submissions started so far: [`STARTED`]). Neither is this run's work: a
+/// list with nothing of the title's in it does not hang a card in a
+/// millisecond. A driver that has not come back from a GPU failure of an
+/// earlier run does that (two players' starts after one: every start ended
+/// so, minutes apart, until the PC was restarted).
+fn start_note(started: u64, made: Option<DeviceMade>) -> Option<String> {
+    const ADVICE: &str = "the graphics driver has most likely not come back from an earlier GPU failure (the crash \
+                          before this run); restart the PC (or the graphics driver: Windows+Ctrl+Shift+B) before \
+                          starting the game again";
+    let made = made?;
+    if made.removed {
+        return Some(format!(
+            "the host device was removed already when it was made (making it took {} ms), before this run gave the card \
+             any work: {ADVICE}",
+            made.ms
+        ));
+    }
+    if started > 1 {
+        return None;
+    }
+    if made.ms >= SLOW_MAKING_MS {
+        Some(format!(
+            "the host device was removed at this run's first submission, and making it took {} ms (a few ms where the \
+             driver is well): {ADVICE}",
+            made.ms
+        ))
+    } else {
+        Some(format!("the host device was removed at this run's first submission (making it took {} ms)", made.ms))
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn start_note_tells_a_driver_that_has_not_come_back() {
+    let made = |ms, removed| Some(DeviceMade { ms, removed });
+    // Removed when made: whatever was started since.
+    let note = start_note(40, made(5, true)).unwrap();
+    assert!(note.contains("removed already when it was made") && note.contains("restart the PC"), "{note}");
+    // The players' starts after a failure: 3002 ms to make, removed at the first submission.
+    let note = start_note(1, made(3002, false)).unwrap();
+    assert!(note.contains("first submission") && note.contains("3002 ms") && note.contains("restart the PC"), "{note}");
+    // Removed at the first submission after a quick making: said, with no advice.
+    let note = start_note(0, made(4, false)).unwrap();
+    assert!(note.contains("first submission") && !note.contains("restart"), "{note}");
+    // A removal in play says nothing of the start.
+    assert_eq!(start_note(296_883, made(4, false)), None);
+    assert_eq!(start_note(296_883, made(3002, false)), None);
+    // No device made: nothing.
+    assert_eq!(start_note(1, None), None);
+}
+
 /// What the runtime prints with the diagnostics report, after the GPU side's
 /// lines (`jaxe-hle`: the storage module's counts, the settings
 /// manager's update), in the order they were added.
@@ -1808,6 +1924,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
                 text.push_str(&host.removal_data(&[]));
             }
             log_removal_context();
+            // A device removed when it was made, or at the first submission: not this run's work.
+            if let Some(note) = start_note(STARTED.load(Ordering::Relaxed), DEVICE_MADE.get().copied()) {
+                text.push_str(&format!("; {note}"));
+            }
         }
         // JAXE_SHADER_OPT bit 4096: whether the programs the failure names have its form.
         if let Some(note) = crate::minmax_watch::note(&format!("{text} {}", removal_context())) {
@@ -1949,6 +2069,8 @@ fn create() -> windows::core::Result<Host> {
         }
         // The high-performance adapter with enhanced barriers (#852).
         let (device, dynamic_depth_bias) = create_host_device()?;
+        // The rest of the making takes a few ms where the driver is well ([`DeviceMade`]).
+        let making = std::time::Instant::now();
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
         // The runtime's background work (the driver compiling shaders again
@@ -2045,6 +2167,22 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
+        // A driver that has not come back from a GPU failure of an earlier run
+        // gives a device that is removed, or that takes seconds to make and is
+        // removed at the first submission ([`start_note`]).
+        let made = DeviceMade {
+            ms: making.elapsed().as_millis() as u64,
+            removed: device.GetDeviceRemovedReason().is_err(),
+        };
+        let _ = DEVICE_MADE.set(made);
+        if made.removed || made.ms >= SLOW_MAKING_MS {
+            tracing::warn!(
+                ms = made.ms,
+                removed = made.removed,
+                "host device: removed already, or slow to make: the graphics driver may not have come back from an \
+                 earlier GPU failure (restart the PC if the run ends at once)"
+            );
+        }
         Ok(Host {
             dynamic_depth_bias,
             device,
@@ -12858,6 +12996,9 @@ fn wait_card(event: HANDLE, what: &'static str) {
             return;
         }
         tracing::warn!(what, "card wait: not ended after 10 s");
+        if let Some(host) = host() {
+            say_hang(host, what);
+        }
         unfinished_flights();
         wait_long(event, what);
         tracing::warn!(what, ms = started.elapsed().as_millis() as u64, "card wait: ended after all");
@@ -12892,6 +13033,7 @@ fn wait_card(event: HANDLE, what: &'static str) {
                     compute_signalled = sent[1],
                     "card wait: not ended after 10 s"
                 );
+                say_hang(host, what);
             }
             // SAFETY: a plain query.
             if unsafe { host.device.GetDeviceRemovedReason() }.is_err() {
