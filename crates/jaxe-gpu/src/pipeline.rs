@@ -605,6 +605,11 @@ pub(crate) fn making() -> u64 {
     make::waiting()
 }
 
+/// Title threads' waits for pipelines not made yet since the last call (`make::take_waits`).
+pub(crate) fn take_waits() -> [u64; 4] {
+    make::take_waits()
+}
+
 /// Host pipelines, for the performance panel: made (compiled by the
 /// driver) and loaded from the library since the start; being made now (our
 /// translation and the driver's compile), and queued and not made yet.
