@@ -293,9 +293,11 @@ impl Context {
     /// `render` at most, with creation `flags` ([`flags`]).
     ///
     /// None is made on a removed host device. FSR 3.1's frame interpolation
-    /// makes its pipelines at the context's creation and does not look at
-    /// what each pipeline's making returned (`createPipelineStates`,
-    /// FidelityFX SDK 1.1.4): a pipeline the device did not make stays null
+    /// as AMD published it makes its pipelines at the context's creation
+    /// and does not look at what each pipeline's making returned
+    /// (`createPipelineStates`, FidelityFX SDK 1.1.4 and 2.4.0; the library
+    /// shipped here may run FSR 4's frame generation instead, whose source
+    /// is not published): a pipeline the device did not make stays null
     /// in a context made "successfully", and the first preparation hands it
     /// to `SetPipelineState`, which reads through it in the driver (issue #8:
     /// `amdxc64.dll` reading 0x8, called from the preparation's dispatch). A
@@ -401,13 +403,13 @@ impl Context {
             forward: f.forward,
         };
         if !self.dispatched.swap(true, Relaxed) {
-            // The log is written as it goes: a crash in the driver right after this line is a pipeline the context
-            // lacks ([`Context::make`]).
+            // The log is written as it goes, so this line is in it before a crash in the preparation. Issue #8's
+            // was one (a null pipeline handed to the driver, [`Context::make`]); a crash right after this line
+            // may be that again, or anything else that fails in the first preparation.
             tracing::info!(
                 version = %self.provider,
                 render = format_args!("{}x{}", f.render[0], f.render[1]),
-                "FSR frame generation: the context's first preparation (amdxc64.dll failing right after this line: \
-                 one of its pipelines was not made)"
+                "FSR frame generation: the context's first preparation"
             );
         }
         // SAFETY: as above; an open list of ours and live textures.

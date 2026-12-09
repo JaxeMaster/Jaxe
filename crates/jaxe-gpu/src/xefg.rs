@@ -335,8 +335,9 @@ pub(crate) fn swap_chain(
         asked = asked(),
         most = props.max_supported_interpolations + 1,
         multiplier = interpolated + 1,
-        // What it takes of the card besides the swap chain's buffers (its own heaps, made by it: no heap is handed
-        // to it), for the frame rate on cards of 8 GB (issue #7).
+        // Part of what it takes of the card, for the frame rate on cards of 8 GB (issue #7): the heaps it makes
+        // for running its model (no heap is handed to it). Its own back buffers and its history of the inputs
+        // are not in this figure. The picture and the buffer count are what was asked of it, not read back.
         heaps_mb = (props.temp_buffer_heap_size + props.temp_texture_heap_size) >> 20,
         picture = format_args!("{}x{} format {}", desc.Width, desc.Height, desc.Format.0),
         buffers = desc.BufferCount,
