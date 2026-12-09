@@ -2044,7 +2044,10 @@ fn create() -> windows::core::Result<Host> {
                 "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); RDNA 2 (no byte offset views): heap indices read as one value for the wave (JAXE_HEAP_FIRST_LANE)"
             );
         }
-        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
+        tracing::info!(
+            dynamic_depth_bias,
+            "host device: D3D12 device made (shadow pipelines' dynamic depth bias: JAXE_DYNAMIC_DEPTH_BIAS=0 turns it off)"
+        );
         Ok(Host {
             dynamic_depth_bias,
             device,
@@ -2188,7 +2191,37 @@ fn enhanced_barriers(device: &ID3D12Device) -> windows::core::Result<bool> {
     let supported = unsafe {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, (&raw mut bias).cast(), size_of_val(&bias) as u32)
     };
-    Ok(supported.is_ok() && bias.DynamicDepthBiasSupported.as_bool() && list.cast::<ID3D12GraphicsCommandList9>().is_ok())
+    let usable = supported.is_ok() && bias.DynamicDepthBiasSupported.as_bool() && list.cast::<ID3D12GraphicsCommandList9>().is_ok();
+    Ok(usable && dynamic_depth_bias_allowed(std::env::var("JAXE_DYNAMIC_DEPTH_BIAS").ok().as_deref()))
+}
+
+/// Whether `JAXE_DYNAMIC_DEPTH_BIAS` leaves the shadow pipelines' dynamic depth
+/// bias on (`crate::pipeline::host`'s `host_raster`, `RSSetDepthBias` at the
+/// bind): unset or anything but `0`/`off`. With `0` every biased pipeline has
+/// its bias inside, as before v2026.12.08.5, which tells a driver's handling of
+/// the dynamic bias apart from the title's shadows where they look wrong (dark
+/// surfaces and corners on an RX 7900 GRE since that release, issue #6).
+fn dynamic_depth_bias_allowed(value: Option<&str>) -> bool {
+    value.is_none_or(|v| {
+        let v = v.trim();
+        v != "0" && !v.eq_ignore_ascii_case("off")
+    })
+}
+
+#[cfg(test)]
+mod dynamic_depth_bias_tests {
+    use super::dynamic_depth_bias_allowed as allowed;
+
+    #[test]
+    fn on_unless_turned_off() {
+        assert!(allowed(None));
+        assert!(allowed(Some("1")));
+        assert!(allowed(Some("")));
+        assert!(allowed(Some("on")));
+        assert!(!allowed(Some("0")));
+        assert!(!allowed(Some(" 0 ")));
+        assert!(!allowed(Some("OFF")));
+    }
 }
 
 /// Places of a list's `held_lately`.
