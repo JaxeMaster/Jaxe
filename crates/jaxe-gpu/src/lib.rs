@@ -75,6 +75,7 @@ pub mod descriptor;
 pub mod device;
 mod display_awake;
 mod draw;
+mod dropwhy;
 mod perf_flags;
 pub mod dxgi;
 pub mod fence;

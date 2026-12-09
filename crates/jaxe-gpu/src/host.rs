@@ -2851,6 +2851,9 @@ static BUDGET_SPENT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::ato
 /// all.
 static CLAMP_NOTES: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Frames presented since the last drop line (`crate::dropwhy`), over its whole five seconds.
+static PRESENTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Whether each list of a submission runs and is timed on its own, slow
 /// ones logged with their commands (`JAXE_GPU_TIMING`, diagnostics
 /// builds; the commands are noted with `JAXE_D3D12_DRED` on).
@@ -13401,6 +13404,7 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         crate::copystat::presented();
         self.frames += 1;
+        PRESENTED.fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
             self.copy_stats_frames += 1;
@@ -13594,6 +13598,7 @@ impl Meter {
             indirect,
         });
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
+            let window = self.logged.elapsed().as_secs_f64();
             self.logged = std::time::Instant::now();
             self.intervals_line();
             crate::reflex::line();
@@ -13702,6 +13707,8 @@ impl Meter {
                  {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
                 making = crate::pipeline::making(),
             );
+            // Over all five seconds, not the last one only as above (#11).
+            crate::dropwhy::report(window, PRESENTED.swap(0, Ordering::Relaxed));
             {
                 static PREV_TSC: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let tsc_now = {

@@ -35,6 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Shader;
+use crate::dropwhy::Why;
 use super::host::{GraphicsState, HostPipeline};
 
 /// What a host pipeline is made from, and the host pipeline once made.
@@ -1580,17 +1581,53 @@ fn amd_leave_out() -> &'static [String] {
     })
 }
 
-fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+/// Which rule leaves a pipeline out ([`left_out`]), as the drop line counts it.
+fn left_out_by(shaders: &[Arc<Shader>]) -> Option<Why> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
-        return Some("named in JAXE_LEAVE_OUT");
+        return Some(Why::Named);
     }
     if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
-        return Some("AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)");
+        return Some(Why::AmdMesh);
     }
     if amd_glass_left_out(shaders) {
-        return Some("AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)");
+        return Some(Why::AmdGlass);
     }
     None
+}
+
+fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
+    Some(match left_out_by(shaders)? {
+        Why::Named => "named in JAXE_LEAVE_OUT",
+        Why::AmdMesh => "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)",
+        _ => "AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)",
+    })
+}
+
+/// Why a draw or dispatch with `p` found no host pipeline it could use (`crate::dropwhy`, #11). The first draw of
+/// each left-out pipeline that is dropped is said once, with its key and shaders: which of the left-out pipelines
+/// the game draws, and when.
+pub(crate) fn drop_why(p: &Pending) -> Why {
+    match p.made.get() {
+        None => Why::BeingMade,
+        Some(Some(_)) => Why::Other,
+        Some(None) => match left_out_by(&p.shaders) {
+            Some(why) => {
+                static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+                let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+                if !said.contains(&p.key) {
+                    said.push(p.key.clone());
+                    tracing::info!(
+                        pipeline = %p.key,
+                        shaders = ?p.shaders,
+                        reason = left_out(&p.shaders).unwrap_or_default(),
+                        "pipeline: a draw or dispatch with a left-out pipeline dropped (said once per pipeline)"
+                    );
+                }
+                why
+            }
+            None => Why::NotMade,
+        },
+    }
 }
 
 #[cfg(test)]

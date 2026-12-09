@@ -674,6 +674,22 @@ pub(crate) fn is_skipped(this: This) -> bool {
     skipped
 }
 
+/// Why a draw or dispatch with `this` was not run, for the release drop line (`crate::dropwhy`).
+pub(crate) fn drop_why(this: This) -> crate::dropwhy::Why {
+    use crate::dropwhy::Why;
+    if this.is_null() {
+        return Why::Other;
+    }
+    if is_skipped(this) {
+        return Why::Named;
+    }
+    let p = pipeline(this);
+    if p.builder {
+        return Why::Other;
+    }
+    make::drop_why(&p.host)
+}
+
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
 /// for want of a host pipeline (diagnostics).
 #[cfg(feature = "diagnostics")]

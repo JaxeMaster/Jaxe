@@ -2689,8 +2689,12 @@ extern "system" fn execute_indirect(
             if kind != DISPATCH {
                 s.queried(list, ran);
             }
+            if !ran {
+                crate::draw::count_indirect_drop(s);
+            }
         });
     } else {
+        crate::dropwhy::note(crate::dropwhy::Op::Indirect, crate::dropwhy::Why::Other);
         #[cfg(feature = "diagnostics")]
         crate::pipeline::note_why(format!(
             "indirect signature {args:?}: arguments in a buffer {}, count in a buffer {}",
