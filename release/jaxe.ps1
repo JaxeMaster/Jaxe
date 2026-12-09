@@ -562,72 +562,177 @@ function Remove-OldMods {
 # so it is in bin\ only while the option is on; its own keyboard layer (vise-mnk) and sample plugin stay out (jaxe maps
 # the keyboard). Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Measured: no frame-time spikes where
 # the menu it replaced had them.
+# The Play click runs on the window's own thread, so every network step of it runs in a background runspace that the
+# window waits for while it keeps painting, for a set time at most; a fetch that fails, or runs out of time, leaves the
+# installed copy in use, and a new copy only takes the place of vise\ whole, after it is checked.
 $ViseUrl = 'https://github.com/letilav0/VISE/releases/download/v0.3.1/VISE-Runner-Bundle-0.3.1-windows-x64.zip'
 $ViseSha = '22FF9FFBA72709A61097597B82C5112A81E2294E123D322492BD9913B0493031'
 $ViseDir = Join-Path $Root 'vise'
 $ViseRepo = 'letilav0/VISE'
-# Newest VISE, at most once a launcher start: its release's Runner zip, checked against the release's SHA256SUMS.txt.
-# Offline, or nothing newer: what is in vise\ stays (the pinned version above on a first install offline fails).
+# What a copy of VISE needs to be one (the proxy, its core and its menu), and the hours between two looks for a newer one.
+$ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
+$ViseCheckHours = 6
+$script:viseNote = ''
+
+# Runs $work in a background runspace and waits for its last output for $limitS seconds at most, while the window keeps
+# painting (the Play button is off meanwhile, so the click cannot come twice). $null when it failed or ran out of time.
+function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS) {
+    $ps = $null
+    $busy = ($script:play -and $script:play.Enabled)
+    $script:bgBusy = $true
+    try {
+        if ($busy) { $script:play.Enabled = $false }
+        if ($script:f) { $script:f.UseWaitCursor = $true }
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript($work)
+        foreach ($a in $workArgs) { [void]$ps.AddArgument($a) }
+        $async = $ps.BeginInvoke()
+        $t0 = Get-Date
+        while (-not $async.IsCompleted) {
+            if (((Get-Date) - $t0).TotalSeconds -gt $limitS) { [void]$ps.BeginStop($null, $null); $ps = $null; return $null }
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 30
+        }
+        @($ps.EndInvoke($async)) | Select-Object -Last 1
+    } catch { $null }
+    finally {
+        if ($ps) { try { $ps.Dispose() } catch { } }
+        if ($script:f) { $script:f.UseWaitCursor = $false }
+        if ($busy) { $script:play.Enabled = $true }
+        $script:bgBusy = $false
+    }
+}
+# What the background runspace does: downloads a VISE Runner zip (the newest release's, checked against that release's
+# SHA256SUMS.txt, or the pinned one by its hash) into $Tmp and unpacks it. $Have is the installed release's tag (the
+# newest one is only fetched when it differs). The result says what happened, and where the unpacked files are.
+$ViseFetch = {
+    param($Repo, $Have, $Tmp, $PinnedUrl, $PinnedSha)
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $h = @{ 'User-Agent' = 'jaxe-launcher' }
+        New-Item -ItemType Directory -Force $Tmp | Out-Null
+        $zip = Join-Path $Tmp 'vise.zip'
+        if ($Repo) {
+            $r = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 15
+            if ($Have -and $Have -eq $r.tag_name) { return [pscustomobject]@{ State = 'current'; Tag = $r.tag_name } }
+            $zipA = @($r.assets | Where-Object { $_.name -like 'VISE-Runner-Bundle-*-windows-x64.zip' }) | Select-Object -First 1
+            $sumA = @($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1
+            if (-not $zipA -or -not $sumA) { return [pscustomobject]@{ State = 'failed'; Why = "release $($r.tag_name) has no Runner zip with a SHA256SUMS.txt" } }
+            $sums = Join-Path $Tmp 'sums.txt'
+            Invoke-WebRequest $sumA.browser_download_url -OutFile $sums -UseBasicParsing -Headers $h -TimeoutSec 30
+            Invoke-WebRequest $zipA.browser_download_url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 60
+            $want = @(Get-Content -LiteralPath $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($zipA.name))\s*$" } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
+            if (-not $want -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $want.ToUpper()) { return [pscustomobject]@{ State = 'failed'; Why = "release $($r.tag_name): the download does not match its SHA256SUMS.txt" } }
+            $tag = $r.tag_name
+        } else {
+            Invoke-WebRequest $PinnedUrl -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 60
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $PinnedSha) { return [pscustomobject]@{ State = 'failed'; Why = 'the download is not the expected file' } }
+            $tag = ($PinnedUrl -split '/')[-2]
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'x')
+        $src = @(Get-ChildItem -LiteralPath (Join-Path $Tmp 'x') -Recurse -Filter 'vise_core.dll') | Select-Object -First 1
+        if (-not $src) { return [pscustomobject]@{ State = 'failed'; Why = 'the zip has no vise_core.dll' } }
+        [pscustomobject]@{ State = 'new'; Tag = $tag; Src = $src.DirectoryName }
+    } catch { [pscustomobject]@{ State = 'failed'; Why = $_.Exception.Message } }
+}
+# Whether $dir holds a whole copy of VISE (an antivirus tool takes single files out, and a copy can stop halfway).
+function Test-ViseTree($dir) {
+    foreach ($n in $ViseNeed) { if (-not (Test-Path -LiteralPath (Join-Path $dir $n) -PathType Leaf)) { return $false } }
+    $true
+}
+# Puts the unpacked copy in $src in place of vise\ as a whole: it is copied beside vise\ and checked first, so a copy
+# that stops halfway, or an antivirus tool that takes a file out of it, leaves the installed one as it was.
+function Install-ViseTree($src, $tag) {
+    $new = "$ViseDir.new"; $old = "$ViseDir.old"
+    try {
+        foreach ($d in $new, $old) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+        New-Item -ItemType Directory -Force $new | Out-Null
+        Copy-Item -Path (Join-Path $src '*') -Destination $new -Recurse -Force
+        Set-Content -LiteralPath (Join-Path $new 'version.txt') $tag
+        Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        if (-not (Test-ViseTree $new)) { throw 'the copy is not whole (an antivirus tool?)' }
+        if (Test-Path -LiteralPath $ViseDir) { Move-Item -LiteralPath $ViseDir $old }
+        try { Move-Item -LiteralPath $new $ViseDir }
+        catch { if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $ViseDir)) { Move-Item -LiteralPath $old $ViseDir }; throw }
+        Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
+        $true
+    } catch {
+        $script:viseNote += " (install failed: $($_.Exception.Message))"
+        Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue
+        $false
+    }
+}
+# Newest VISE, at most once in $ViseCheckHours (and once a launcher start): its release's Runner zip, checked against the
+# release's SHA256SUMS.txt. Offline, slow, or nothing newer: what is in vise\ stays (the pinned version above on a first
+# install offline fails). What happened is kept in $script:viseNote, for the run's settings file.
 function Update-Vise {
     if ($script:viseChecked) { return }
     $script:viseChecked = $true
+    $stamp = Join-Path $ViseDir 'checked.txt'
+    $have = if (Test-ViseTree $ViseDir) { "$(Get-Content -LiteralPath (Join-Path $ViseDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() } else { $null }
+    $script:viseNote = "VISE $(if ($null -ne $have) { if ($have) { $have } else { 'of an unknown release' } } else { 'not installed' })"
+    if ($null -ne $have -and (Test-Path -LiteralPath $stamp) -and (((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $stamp).LastWriteTimeUtc).TotalHours -lt $ViseCheckHours)) {
+        $script:viseNote += '; newer release looked for less than ' + $ViseCheckHours + ' h ago'
+        return
+    }
     $tmp = Join-Path $env:TEMP "jaxe-vise-$(Get-Random)"
     try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        $h = @{ 'User-Agent' = 'jaxe-launcher' }
-        $r = Invoke-RestMethod "https://api.github.com/repos/$ViseRepo/releases/latest" -Headers $h -TimeoutSec 15
-        $have = "$(Get-Content -LiteralPath (Join-Path $ViseDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
-        if ($have -eq $r.tag_name -and (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll'))) { return }
-        $zipA = @($r.assets | Where-Object { $_.name -like 'VISE-Runner-Bundle-*-windows-x64.zip' }) | Select-Object -First 1
-        $sumA = @($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1
-        if (-not $zipA -or -not $sumA) { return }
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        $zip = Join-Path $tmp 'vise.zip'; $sums = Join-Path $tmp 'sums.txt'
-        Invoke-WebRequest $sumA.browser_download_url -OutFile $sums -UseBasicParsing -Headers $h -TimeoutSec 60
-        Invoke-WebRequest $zipA.browser_download_url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 300
-        $want = @(Get-Content -LiteralPath $sums | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$([regex]::Escape($zipA.name))\s*$" } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
-        if (-not $want -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $want.ToUpper()) { return }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
-        $src = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter 'vise_core.dll') | Select-Object -First 1
-        if (-not $src) { return }
-        New-Item -ItemType Directory -Force $ViseDir | Out-Null
-        Copy-Item -Path (Join-Path $src.DirectoryName '*') -Destination $ViseDir -Recurse -Force
-        Set-Content -LiteralPath (Join-Path $ViseDir 'version.txt') $r.tag_name
-        Get-ChildItem -LiteralPath $ViseDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-    } catch { }
+        # A newer VISE is not worth a long wait (the installed one is used): 45 s at most, the window answering meanwhile.
+        $r = Invoke-Background $ViseFetch @($ViseRepo, $have, $tmp, $null, $null) 45
+        if (-not $r) { $script:viseNote += '; update check: no answer in time, installed copy used' }
+        elseif ($r.State -eq 'current') { $script:viseNote += '; update check: up to date' }
+        elseif ($r.State -eq 'new') {
+            if (Install-ViseTree $r.Src $r.Tag) { $script:viseNote = "VISE $($r.Tag); $(if ($null -eq $have) { 'installed' } else { 'updated from ' + $(if ($have) { $have } else { 'an earlier copy' }) })" }
+            else { $script:viseNote += '; update check: the new copy was not used' }
+        } else { $script:viseNote += "; update check failed: $($r.Why)" }
+        if (Test-Path -LiteralPath $ViseDir) { Set-Content -LiteralPath $stamp (Get-Date -Format o) -ErrorAction SilentlyContinue }
+    } catch { $script:viseNote += "; update check failed: $($_.Exception.Message)" }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Get-Vise {
     Update-Vise
-    if (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll')) { return $true }
+    if (Test-ViseTree $ViseDir) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-vise-$(Get-Random)"
     try {
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        $zip = Join-Path $tmp 'vise.zip'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $ViseUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 300
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $ViseSha) { throw 'the download is not the expected file' }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
-        $src = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter 'vise_core.dll') | Select-Object -First 1
-        if (-not $src) { throw 'the zip has no vise_core.dll' }
-        New-Item -ItemType Directory -Force $ViseDir | Out-Null
-        Copy-Item -Path (Join-Path $src.DirectoryName '*') -Destination $ViseDir -Recurse -Force
-        Get-ChildItem -LiteralPath $ViseDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        $r = Invoke-Background $ViseFetch @($null, $null, $tmp, $ViseUrl, $ViseSha) 100
+        if (-not $r) { $script:viseNote += '; download: no answer in time'; $script:viseWhy = 'its download did not finish in time (offline, or a slow connection?).'; return $false }
+        if ($r.State -ne 'new') { $script:viseNote += "; download failed: $($r.Why)"; $script:viseWhy = "it could not be downloaded ($($r.Why))."; return $false }
+        if (-not (Install-ViseTree $r.Src $r.Tag)) { $script:viseWhy = 'its files could not be put in place (an antivirus tool?).'; return $false }
+        $script:viseNote = "VISE $($r.Tag); installed"
         $true
-    } catch { $false }
+    } catch { $script:viseNote += "; download failed: $($_.Exception.Message)"; $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Set-Vise($on) {
     $proxy = Join-Path $Bin 'xinput1_4.dll'
     $core = Join-Path $Bin 'vise_core.dll'
     if ($on -and (Get-Vise)) {
-        foreach ($f in 'xinput1_4.dll', 'vise_core.dll', 'vise-bundle.json') { Copy-Item -LiteralPath (Join-Path $ViseDir $f) $Bin -Force -ErrorAction SilentlyContinue }
+        # Every file that is VISE's own is copied with its failure kept (a file the previous game still holds, or one an
+        # antivirus tool took out, used to stay behind silently: an old core with a new menu, or a proxy with no core).
+        $bad = @()
+        New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
+        $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
+        foreach ($c in $copies) {
+            $sub = $c[1]
+            $from = if ($sub) { Join-Path (Join-Path $ViseDir $sub) $c[0] } else { Join-Path $ViseDir $c[0] }
+            $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
+            if (-not (Test-Path -LiteralPath $from)) { continue }
+            try {
+                if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
+                if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
+            } catch { $bad += $c[0] }
+        }
+        if ($bad.Count) {
+            # Half of it in bin\ would load at the game's start: the proxy and the core go, so the game starts without VISE.
+            foreach ($p in $proxy, $core) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+            $script:viseWhy = "these files could not be put in bin\ (in use, or taken out by an antivirus tool?): $($bad -join ', ')"
+            $script:viseNote += "; not used: $($script:viseWhy)"
+            return $false
+        }
         if (-not (Test-Path -LiteralPath (Join-Path $Bin 'vise.ini'))) { Copy-Item -LiteralPath (Join-Path $ViseDir 'vise.ini') $Bin -ErrorAction SilentlyContinue }
         foreach ($d in 'profiles', 'licenses') { & robocopy (Join-Path $ViseDir $d) (Join-Path $Bin $d) /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null }
-        New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
-        foreach ($p in 'vise-luau.asi', 'vise-menu.asi', 'vise-vfs.asi') { Copy-Item -LiteralPath (Join-Path $ViseDir "plugins\$p") (Join-Path $Bin 'plugins') -Force -ErrorAction SilentlyContinue }
         # Its scripts (not the examples): the player's own in bin\scripts are never overwritten.
         & robocopy (Join-Path $ViseDir 'scripts') (Join-Path $Bin 'scripts') /E /XD examples /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
         # Bundled community Luau mods (vise-scripts\): copied without overwriting player edits.
@@ -635,29 +740,38 @@ function Set-Vise($on) {
         if (Test-Path -LiteralPath $bundled) {
             & robocopy $bundled (Join-Path $Bin 'scripts') /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
         }
-        # Ensure EarnedIt's overlay and Luau script watcher are enabled unless the player set them explicitly.
+        # Ensure EarnedIt's overlay and Luau script watcher are enabled unless the player set them explicitly. A vise.ini
+        # that cannot be read or written (held by an antivirus tool, say) is left as it is: it must not end the Play click.
         $viseIni = Join-Path $Bin 'vise.ini'
         if (Test-Path -LiteralPath $viseIni) {
-            $iniText = [IO.File]::ReadAllText($viseIni)
-            $changedIni = $false
-            foreach ($pair in @(@('enable_overlay', 'true'), @('enable_luau_watch', 'true'))) {
-                $k = $pair[0]; $val = $pair[1]
-                if ($iniText -notmatch "(?m)^[ \t]*$k[ \t]*=") {
-                    if ($iniText -match '(?m)^\[vise\][ \t]*\r?$') {
-                        $iniText = [regex]::Replace($iniText, '(?m)^(\[vise\][ \t]*\r?\n?)', "`$1$k = $val`r`n", 1)
-                    } else {
-                        $iniText = "[vise]`r`n$k = $val`r`n$iniText"
+            try {
+                $iniText = [IO.File]::ReadAllText($viseIni)
+                $changedIni = $false
+                foreach ($pair in @(@('enable_overlay', 'true'), @('enable_luau_watch', 'true'))) {
+                    $k = $pair[0]; $val = $pair[1]
+                    if ($iniText -notmatch "(?m)^[ \t]*$k[ \t]*=") {
+                        if ($iniText -match '(?m)^\[vise\][ \t]*\r?$') {
+                            $iniText = [regex]::Replace($iniText, '(?m)^(\[vise\][ \t]*\r?\n?)', "`$1$k = $val`r`n", 1)
+                        } else {
+                            $iniText = "[vise]`r`n$k = $val`r`n$iniText"
+                        }
+                        $changedIni = $true
                     }
-                    $changedIni = $true
                 }
-            }
-            if ($changedIni) { [IO.File]::WriteAllText($viseIni, $iniText, [Text.UTF8Encoding]::new($false)) }
+                if ($changedIni) { [IO.File]::WriteAllText($viseIni, $iniText, [Text.UTF8Encoding]::new($false)) }
+            } catch { $script:viseNote += "; vise.ini not changed: $($_.Exception.Message)" }
         }
         return $true
     }
     # Off (or not available): the proxy and core go, so nothing of it loads; settings and scripts stay.
     foreach ($f in $proxy, $core) { if ((Test-Path -LiteralPath $f) -and (Test-Path -LiteralPath (Join-Path $ViseDir 'vise_core.dll'))) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
     $false
+}
+# One line for the run's settings file: which VISE the game was started with (its release, and the first digits of the
+# hash of the core and the menu in bin\), and what the launcher's check for a newer one found.
+function Get-ViseInfo {
+    $h = { param($p) $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } }
+    "vise: $($script:viseNote); in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
 }
 
 # sixm (GPL-3.0; github.com/traidy2222/sixm): online multiplayer with servers and a server browser (F7). It replaces
@@ -908,6 +1022,8 @@ function Get-Anr {
 }
 
 function Start-Game($s, $hw) {
+    # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
+    if ($script:bgBusy) { return }
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
@@ -915,7 +1031,8 @@ function Start-Game($s, $hw) {
     # The mod menu (VISE) and multiplayer (sixm) together crashed at start (VISE recursed until its stack ran out):
     # with multiplayer on the mod menu stays out.
     $viseOn = $s.ModMenu -eq 'On' -and $s.Multiplayer -ne 'On'
-    if ($viseOn -and -not (Set-Vise $true)) { Show-Msg 'The mod menu (VISE) could not be downloaded (offline?). The game starts without it.' | Out-Null }
+    $script:viseWhy = 'it is not available (offline?).'
+    if ($viseOn -and -not (Set-Vise $true)) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     if (-not $viseOn) { [void](Set-Vise $false) }
     if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'Multiplayer needs System > Mods (mods folder) On. The game starts without it.' | Out-Null }
     elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (sixm) could not be downloaded (offline?). The game starts without it.' | Out-Null }
@@ -978,7 +1095,8 @@ function Start-Game($s, $hw) {
     $log = "$Root\logs\run-$stamp.log"
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
-        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) |
+        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
+        @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content "$Root\logs\settings-$stamp.txt"
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
@@ -5181,7 +5299,7 @@ $help = @{
     ShowUltraPill  = "Off (default): keeps Graphics > Console profile to Profile, Series X, and Series S. On: adds a purely visual ★ Ultra PC pill to Console profile (runs the game's native Series X mode under the hood)."
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
-    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
+    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nBoth it and the F10 menu read the arrow keys and Enter: close the mod menu (F4 or Insert) before using F10, or its highlighted entry (a teleport, say) is chosen too.`nOff: not loaded at all."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (a free community mod, downloaded once from its author).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."

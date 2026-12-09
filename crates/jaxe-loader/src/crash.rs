@@ -11,6 +11,7 @@
 //! often states the reason. Panics of ours go to the crash log too.
 
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::{
     EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW, HMODULE,
@@ -125,6 +126,68 @@ const FATAL: [i32; 6] = [
     EXCEPTION_STACK_OVERFLOW,
     EXCEPTION_BREAKPOINT,
 ];
+
+/// Faulting places that are given a full first-chance report only a few times.
+const REPORT_SITES: usize = 32;
+/// Full reports each place gets as it happens; after them only a line at each power of ten.
+const FULL_REPORTS: u32 = 3;
+
+/// How often each faulting address was seen. A mod that probes memory under a handler of its own (a mod menu
+/// scanning the title's pools with guarded reads) can fault hundreds of times in a row, and the handler that takes
+/// each one is not ours; a full report is some 35 lines, each its own write, on the thread that faulted.
+struct Repeats {
+    at: [AtomicUsize; REPORT_SITES],
+    seen: [AtomicU32; REPORT_SITES],
+}
+
+/// What to print of a first-chance exception.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Full,
+    /// Only the count, which has just reached this number.
+    Count(u32),
+    Nothing,
+}
+
+impl Repeats {
+    const fn new() -> Self {
+        Repeats {
+            at: [const { AtomicUsize::new(0) }; REPORT_SITES],
+            seen: [const { AtomicU32::new(0) }; REPORT_SITES],
+        }
+    }
+
+    /// Counts a fault at `at` (no lock, no allocation: the handler runs on any thread, in any state). A full
+    /// table reports everything in full, as before.
+    fn note(&self, at: usize) -> Verdict {
+        for i in 0..REPORT_SITES {
+            let mut have = self.at[i].load(Relaxed);
+            if have == 0 {
+                have = self.at[i].compare_exchange(0, at, Relaxed, Relaxed).map_or_else(|other| other, |_| at);
+            }
+            if have == at {
+                let n = self.seen[i].fetch_add(1, Relaxed).saturating_add(1);
+                return if n <= FULL_REPORTS {
+                    Verdict::Full
+                } else if n >= 10 && is_power_of_ten(n) {
+                    Verdict::Count(n)
+                } else {
+                    Verdict::Nothing
+                };
+            }
+        }
+        Verdict::Full
+    }
+}
+
+fn is_power_of_ten(mut n: u32) -> bool {
+    while n >= 10 && n.is_multiple_of(10) {
+        n /= 10;
+    }
+    n == 1
+}
+
+static REPEATS: Repeats = Repeats::new();
 
 /// Console CPUs are Zen 2: titles use AMD-only instructions Intel CPUs
 /// lack. Does their job instead: `clzero` (`0f 01 fc`) zeroes the 64-byte
@@ -372,9 +435,19 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: as above.
-    if FATAL.contains(&unsafe { (*(*info).ExceptionRecord).ExceptionCode }) {
-        // SAFETY: as above.
-        unsafe { report("first-chance exception", info, false) };
+    // SAFETY: as above.
+    let (code, at) = unsafe { ((*(*info).ExceptionRecord).ExceptionCode, (*(*info).ExceptionRecord).ExceptionAddress as usize) };
+    if FATAL.contains(&code) {
+        match REPEATS.note(at) {
+            // SAFETY: as above.
+            Verdict::Full => unsafe { report("first-chance exception", info, false) },
+            Verdict::Count(n) => eprintln!(
+                "jaxe: first-chance exception {:#010x} at {} again: {n} times so far (the full report is said {FULL_REPORTS} times per place)",
+                code as u32,
+                locate(at)
+            ),
+            Verdict::Nothing => {}
+        }
     }
     EXCEPTION_CONTINUE_SEARCH
 }
@@ -746,6 +819,29 @@ fn memory_at(address: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_first_chance_faults_are_reported_in_full_a_few_times() {
+        let repeats = Repeats::new();
+        let said: Vec<Verdict> = (0..1100).map(|_| repeats.note(0x1000)).collect();
+        assert!(said[..3].iter().all(|v| *v == Verdict::Full));
+        assert_eq!(said[3], Verdict::Nothing);
+        let counts: Vec<u32> = said.iter().filter_map(|v| if let Verdict::Count(n) = v { Some(*n) } else { None }).collect();
+        assert_eq!(counts, [10, 100, 1000]);
+        // Another place has its own count.
+        assert_eq!(repeats.note(0x2000), Verdict::Full);
+    }
+
+    #[test]
+    fn a_full_table_reports_in_full() {
+        let repeats = Repeats::new();
+        for site in 1..=REPORT_SITES {
+            assert_eq!(repeats.note(site * 16), Verdict::Full);
+        }
+        for _ in 0..10 {
+            assert_eq!(repeats.note(0xdead_0000), Verdict::Full);
+        }
+    }
 
     #[repr(C, align(8))]
     struct ThrowStorage([u8; 128]);
