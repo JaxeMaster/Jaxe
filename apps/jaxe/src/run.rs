@@ -196,6 +196,15 @@ pub fn run(
         }
         jaxe_hle::modules::gameinput::install_dualsense_triggers();
     }
+    // Release DualSense adaptive triggers and stop pad rumble if `run` returns
+    // normally or unwinds after startup (ported from larp).
+    struct PadReleaseGuard;
+    impl Drop for PadReleaseGuard {
+        fn drop(&mut self) {
+            jaxe_hle::modules::gameinput::shutdown();
+        }
+    }
+    let _pad_release = PadReleaseGuard;
     // Which processors title threads run on, before anything starts one.
     jaxe_hle::modules::placement::start();
     // The settings file before the hooks that read it.

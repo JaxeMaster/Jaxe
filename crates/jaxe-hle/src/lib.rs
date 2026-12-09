@@ -34,11 +34,13 @@ mod host;
 pub mod modules;
 pub mod iconswap;
 pub mod joinwake;
+pub mod mapmouse;
 pub mod mousehook;
 mod registry;
 pub mod rainrange;
 pub mod runtime;
 pub mod settings;
+pub mod switch;
 
 pub use host::HostPolicy;
 pub use registry::{HleExport, HleModule, registry};
