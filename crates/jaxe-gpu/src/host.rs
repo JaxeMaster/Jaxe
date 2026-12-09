@@ -13323,10 +13323,12 @@ impl Plots {
 /// ([`crate::pipeline::take_waits`]), said only where there were any. Whether a long time between presents in that
 /// line is a pipeline's first use (#12) or something else.
 fn pipeline_waits_line() {
-    let [waits, us, longest_us, compute] = crate::pipeline::take_waits();
-    if waits == 0 {
+    let taken = crate::pipeline::take_waits();
+    // A wait counted on another thread while they are taken can land partly in the next line: all zero is none.
+    if taken == [0; 4] {
         return;
     }
+    let [waits, us, longest_us, compute] = taken;
     tracing::info!(
         "pipelines: title threads waited {waits} times for a pipeline not made yet over these frames ({compute} of \
          them compute), {:.1} ms in all, the longest {:.1} ms; still being made {}",
