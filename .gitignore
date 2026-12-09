@@ -1,2 +1,9 @@
 /target
 **/*.rs.bk
+
+# Local secrets and the report relay's build files
+.env
+.dev.vars
+node_modules/
+.wrangler/
+tools/report-relay/*.local.*
