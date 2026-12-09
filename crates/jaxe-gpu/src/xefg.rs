@@ -335,6 +335,11 @@ pub(crate) fn swap_chain(
         asked = asked(),
         most = props.max_supported_interpolations + 1,
         multiplier = interpolated + 1,
+        // What it takes of the card besides the swap chain's buffers (its own heaps, made by it: no heap is handed
+        // to it), for the frame rate on cards of 8 GB (issue #7).
+        heaps_mb = (props.temp_buffer_heap_size + props.temp_texture_heap_size) >> 20,
+        picture = format_args!("{}x{} format {}", desc.Width, desc.Height, desc.Format.0),
+        buffers = desc.BufferCount,
         "XeSS frame generation: its swap chain presents"
     );
     *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false });
@@ -375,7 +380,9 @@ pub(crate) fn tag(
     let id = r.id;
     // SAFETY: a live XeLL context; the frame's sleep, then its markers.
     unsafe {
+        let slept = crate::host::now_us();
         (api.xell_sleep)(r.xell, id);
+        WAITED[SLEEP].add(crate::host::now_us().saturating_sub(slept));
         for marker in [XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START] {
             (api.xell_marker)(r.xell, id, marker);
         }
@@ -456,6 +463,42 @@ static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static LAST_RESULT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static LAST_ENABLED: AtomicU32 = AtomicU32::new(0);
 
+/// Where the presenting thread waits each frame while XeSS FG runs (issue #7: the frame rate falling with XeSS FG
+/// alone): XeLL's sleep ([`tag`]) and the present call into Intel's swap chain, which paces the generated frames
+/// itself ([`before_present`] to [`after_present`]). With the presents counted beside them, the status line says
+/// whether a fall is time spent waiting there (pacing) or elsewhere (the card).
+const SLEEP: usize = 0;
+const PRESENT: usize = 1;
+static WAITED: [Waited; 2] = [Waited::new(), Waited::new()];
+static PRESENT_CALLED: AtomicU64 = AtomicU64::new(0);
+
+/// Microseconds waited since the last status line: in all, and the longest wait.
+struct Waited {
+    total: AtomicU64,
+    most: AtomicU64,
+}
+
+impl Waited {
+    const fn new() -> Self {
+        Self { total: AtomicU64::new(0), most: AtomicU64::new(0) }
+    }
+
+    fn add(&self, us: u64) {
+        self.total.fetch_add(us, Relaxed);
+        self.most.fetch_max(us, Relaxed);
+    }
+
+    /// The milliseconds waited per present on average and the longest wait, since the last call.
+    fn take(&self, presents: u64) -> (f64, f64) {
+        per_present(self.total.swap(0, Relaxed), self.most.swap(0, Relaxed), presents)
+    }
+}
+
+fn per_present(total_us: u64, most_us: u64, presents: u64) -> (f64, f64) {
+    let ms = |us: f64| (us / 10.0).round() / 100.0;
+    (if presents == 0 { 0.0 } else { ms(total_us as f64 / presents as f64) }, ms(most_us as f64))
+}
+
 /// Every 5 s while XeSS FG runs: what it was given and what it answered, so a "waiting" overlay says why.
 fn report() {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -470,6 +513,8 @@ fn report() {
         _ => *last = Some(now),
     }
     let [tagged, no_inputs, presents, with_generated] = COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
+    let (sleep_ms, sleep_most_ms) = WAITED[SLEEP].take(presents);
+    let (present_ms, present_most_ms) = WAITED[PRESENT].take(presents);
     tracing::info!(
         presents,
         tagged,
@@ -477,7 +522,11 @@ fn report() {
         with_generated,
         last_result = LAST_RESULT.load(Relaxed),
         reported_enabled = LAST_ENABLED.load(Relaxed),
-        "XeSS frame generation: status over the last 5 s"
+        xell_sleep_ms = sleep_ms,
+        xell_sleep_most_ms = sleep_most_ms,
+        present_ms,
+        present_most_ms,
+        "XeSS frame generation: status over the last 5 s (waits: per present on average, and the longest)"
     );
 }
 
@@ -502,12 +551,14 @@ pub(crate) fn before_present() {
         (api.set_present_id)(r.fg, r.id);
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_START);
     }
+    PRESENT_CALLED.store(crate::host::now_us(), Relaxed);
 }
 
 /// Right after the present call: what the present showed.
 pub(crate) fn after_present() {
     let mut running = held();
     let (Some(r), Some(api)) = (running.as_mut(), api()) else { return };
+    WAITED[PRESENT].add(crate::host::now_us().saturating_sub(PRESENT_CALLED.load(Relaxed)));
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
     unsafe {
@@ -584,4 +635,18 @@ pub(crate) fn hudless_like(device: &ID3D12Device, back: &ID3D12Resource) -> Opti
     );
     *slot = Some((made.clone(), desc.Width, desc.Height, desc.Format.0));
     Some(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::per_present;
+
+    #[test]
+    fn waits_are_per_present_in_milliseconds() {
+        // 5 s of 300 presents with 1.5 s in all and a longest wait of 42.345 ms.
+        assert_eq!(per_present(1_500_000, 42_345, 300), (5.0, 42.35));
+        // No present in the window: no average, the longest still said.
+        assert_eq!(per_present(0, 0, 0), (0.0, 0.0));
+        assert_eq!(per_present(9_000, 9_000, 0), (0.0, 9.0));
+    }
 }
