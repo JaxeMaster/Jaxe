@@ -385,20 +385,29 @@ enum Due {
 }
 
 /// Whether the line is due `now` (milliseconds from [`START`]), last
-/// written at `written`: with `debug` lines taken, every [`EVERY`] and at
-/// once as the card's use passes its budget; without, at `info`, at once as
-/// it passes and every [`EVERY_OVER`] while it stays `over`.
-fn due(debug: bool, over: bool, passed: bool, now: u64, written: u64) -> Due {
+/// written at `written` (`None`: not yet): with `debug` lines taken, every
+/// [`EVERY`] and at once as the card's use passes its budget; without, at
+/// `info`, while it is `over`: the first time at once, then every
+/// [`EVERY_OVER`]. A card at its budget goes under and over it every few
+/// seconds (the reclaim of `crate::cardmem` gives heaps back each time), so
+/// passing it again writes no line of its own there.
+fn due(debug: bool, over: bool, passed: bool, now: u64, written: Option<u64>) -> Due {
     if debug {
-        return if passed || now >= written + EVERY.as_millis() as u64 { Due::Debug } else { Due::No };
+        return if passed || now >= written.unwrap_or(0) + EVERY.as_millis() as u64 { Due::Debug } else { Due::No };
     }
-    if over && (passed || now >= written + EVERY_OVER.as_millis() as u64) { Due::Info } else { Due::No }
+    let waited = match written {
+        Some(written) => now >= written + EVERY_OVER.as_millis() as u64,
+        None => true,
+    };
+    if over && waited { Due::Info } else { Due::No }
 }
 
-/// When the line was last written, in milliseconds from [`START`]; whether
-/// the card's use was above its budget at the last look.
+/// When the line was last written, in milliseconds from [`START`]
+/// ([`NEVER`]: not yet); whether the card's use was above its budget at the
+/// last look.
 static START: OnceLock<Instant> = OnceLock::new();
-static WRITTEN: AtomicU64 = AtomicU64::new(0);
+static WRITTEN: AtomicU64 = AtomicU64::new(NEVER);
+const NEVER: u64 = u64::MAX;
 static OVER: AtomicBool = AtomicBool::new(false);
 
 /// Once a second (the frame line's): writes the account's line when it is
@@ -414,7 +423,8 @@ pub(crate) fn second() {
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;
-    let level = due(debug, over, passed, now, WRITTEN.load(Ordering::Relaxed));
+    let written = Some(WRITTEN.load(Ordering::Relaxed)).filter(|&at| at != NEVER);
+    let level = due(debug, over, passed, now, written);
     if level == Due::No {
         return;
     }
@@ -510,15 +520,22 @@ mod tests {
     fn a_release_log_has_the_line_only_while_the_card_is_over_its_budget() {
         let (every, over_every) = (EVERY.as_millis() as u64, EVERY_OVER.as_millis() as u64);
         // Under the budget: never, however long since the last.
-        assert_eq!(due(false, false, false, 10 * over_every, 0), Due::No);
-        // Passing it: at once, whenever the last was.
-        assert_eq!(due(false, true, true, 1_000, 500), Due::Info);
+        assert_eq!(due(false, false, false, 10 * over_every, Some(0)), Due::No);
+        assert_eq!(due(false, false, false, 10 * over_every, None), Due::No);
+        // Over it with no line written yet: at once.
+        assert_eq!(due(false, true, true, 1_000, None), Due::Info);
         // Staying over: once a minute.
-        assert_eq!(due(false, true, false, 1_000 + over_every - 1, 1_000), Due::No);
-        assert_eq!(due(false, true, false, 1_000 + over_every, 1_000), Due::Info);
-        // With `debug` lines taken, as before: every 30 s, over or not.
-        assert_eq!(due(true, false, false, every, 0), Due::Debug);
-        assert_eq!(due(true, false, false, every - 1, 0), Due::No);
-        assert_eq!(due(true, true, true, 1, 0), Due::Debug);
+        assert_eq!(due(false, true, false, 1_000 + over_every - 1, Some(1_000)), Due::No);
+        assert_eq!(due(false, true, false, 1_000 + over_every, Some(1_000)), Due::Info);
+        // Under and over again within the minute (a card at its budget, the
+        // reclaim taking it under every few seconds): no line of its own.
+        assert_eq!(due(false, true, true, 6_000, Some(1_000)), Due::No);
+        assert_eq!(due(false, true, true, 1_000 + over_every, Some(1_000)), Due::Info);
+        // With `debug` lines taken, as before: every 30 s, over or not, and
+        // at once as the use passes the budget.
+        assert_eq!(due(true, false, false, every, None), Due::Debug);
+        assert_eq!(due(true, false, false, every - 1, None), Due::No);
+        assert_eq!(due(true, false, false, 1_000 + every - 1, Some(1_000)), Due::No);
+        assert_eq!(due(true, true, true, 1, None), Due::Debug);
     }
 }

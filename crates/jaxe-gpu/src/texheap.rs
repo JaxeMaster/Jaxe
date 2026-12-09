@@ -24,8 +24,10 @@
 //! has a heap of its own, counted.
 //!
 //! The heaps that hold targets have a target's residency tier, critical
-//! (`crate::residency`); the others keep the default with the streamed
-//! textures in them, for the system to evict first (#9).
+//! (`crate::residency`; the system's default for a heap of targets is in
+//! the same bucket, so this states it rather than raises it); the others
+//! keep the default with the streamed textures in them, for the system to
+//! evict first (#9).
 //!
 //! A texture that takes 128 KiB or less at the default 64 KiB is placed
 //! on 4 KiB instead where the host allows it and it then takes less

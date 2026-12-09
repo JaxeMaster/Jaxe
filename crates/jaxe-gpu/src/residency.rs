@@ -1,13 +1,19 @@
 //! Video memory residency priorities (`ID3D12Device1::SetResidencyPriority`,
 //! upstream #1450).
 //!
-//! Every heap and committed resource starts at `D3D12_RESIDENCY_PRIORITY_NORMAL`.
-//! When the card's memory runs short (8 to 12 GB cards), the system's video
-//! memory manager then treats render targets, depth buffers and the layer's
-//! card heaps like cold streamed textures or upload memory, and may page a
-//! target out to the PC's memory, which every later frame pays for. The
-//! tiers below, all in D3D12's guaranteed range (`LOW` to `HIGH`; `MAXIMUM`
-//! is not guaranteed everywhere):
+//! By the system's own defaults (Microsoft's "Residency" page, "Default
+//! priority algorithm") a heap or committed resource made with flags that
+//! say it is a render target, a depth buffer or written by shaders starts at
+//! `D3D12_RESIDENCY_PRIORITY_HIGH` (plus its size in 10 MB units), and every
+//! other at `D3D12_RESIDENCY_PRIORITY_NORMAL`. A heap that may hold anything
+//! (`D3D12_HEAP_FLAG_NONE`) says no such thing, and a placed resource has no
+//! priority of its own. So when the card's memory runs short (8 to 16 GB
+//! cards), the system's video memory manager treats the targets placed in
+//! such a heap, and the layer's card heaps of buffers, like cold streamed
+//! textures or upload memory, and may page them out to the PC's memory,
+//! which every later frame pays for. The tiers below, all in D3D12's
+//! guaranteed range (`LOW` to `HIGH`; `MAXIMUM` is not guaranteed
+//! everywhere):
 //!
 //! - [`Priority::Critical`] (`HIGH`): committed render targets, depth
 //!   textures and their twins, the sharpening and frame generation surfaces,
@@ -25,13 +31,19 @@
 //!
 //! The priorities only matter when the system must evict: on a card with
 //! room nothing changes but one call at each heap's or resource's making.
-//! A placed resource has no priority of its own; its heap's counts. So the
-//! title's targets placed in heaps took `NORMAL` with the cold textures
-//! until the heaps had the targets' tier (#9: runs on 16 GB and 8 GB cards
-//! whose use went past the budget fell from 25 to 5 and 10 frames a second,
-//! 100 to 190 ms a frame on the GPU, the pause menu too, and stayed there;
-//! on 10 to 16 GB cards the alias pool's targets are in its heaps since its
-//! sharing reached them, `crate::cardmem::share_pool`).
+//! A placed resource has no priority of its own; its heap's counts. What
+//! setting the heaps' tier changes is the alias pool's one heap, on a host
+//! that lets one heap hold every kind (resource heap tier 2: the AMD cards
+//! of #9): it is made with `D3D12_HEAP_FLAG_NONE` and took `NORMAL` with
+//! the cold textures, the title's targets in it. The heaps made for targets
+//! only (the alias pool's on a tier 1 host, `crate::texheap`'s) were in the
+//! system's high bucket already; they are set all the same, so that the
+//! tier does not rest on the default. (#9: runs on a 16 GB and an 8 GB card
+//! at or over the budget fell from about 25 to 5 and from 20 to 10 frames a
+//! second, 35 to 195 ms a frame on the GPU, and stayed there; on 10 to
+//! 16 GB cards the alias pool's targets are in its heaps since its sharing
+//! reached them, `crate::cardmem::share_pool`. That the system moved the
+//! targets is inferred, not measured.)
 //! On by default; `JAXE_RESIDENCY_PRIORITY=0` (or off/false/no) turns it off.
 
 use std::sync::OnceLock;

@@ -428,7 +428,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
         // The title's targets lie here: the system's eviction is to take
-        // cold textures before them (`crate::residency`, #9).
+        // cold textures before them (`crate::residency`, #9). The one heap
+        // of a tier 2 host is the case that matters: made with no flags,
+        // it would start at the default of a heap of cold textures.
         crate::residency::set_heap(&host.device, &heap, crate::residency::for_alias_heap_flags(flags[n].0 as u32));
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;

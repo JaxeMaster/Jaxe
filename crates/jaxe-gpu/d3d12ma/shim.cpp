@@ -24,8 +24,10 @@
 //
 // The heaps of targets have the residency priority the caller gives (`jaxe_gpu::residency`, the
 // tier of a committed target): the pool's are set by the allocator as it makes them, a target's heap
-// of its own here. The other heaps keep the default, with the streamed textures they hold, so the
-// system evicts those before the targets when the card's memory runs short (#9).
+// of its own here. By the system's defaults a heap made for targets only is in its high bucket
+// already, so this states the tier rather than raises it. The other heaps keep the default, with the
+// streamed textures they hold, so the system evicts those before the targets when the card's memory
+// runs short (#9).
 #include "D3D12MemAlloc.h"
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
