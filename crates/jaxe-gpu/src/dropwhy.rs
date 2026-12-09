@@ -3,8 +3,16 @@
 //! own drop counts are per frame over the one second before it, rounded: a draw dropped for a second or less in the
 //! other four seconds of the five never shows there, nor does one dropped in a tenth of the frames of that second.
 //! This line says what the frame line cannot: whether, when a player saw something vanish, the layer dropped a draw
-//! at all, and why (a pipeline being made under smooth compiles, a pipeline left out by a workaround, one that could
-//! not be made, or a draw whose pipeline was there).
+//! at the places the frame line counts, and why (a pipeline being made, a pipeline left out by a workaround, one
+//! that could not be made, or another reason). The counts are of the whole process, not of an object: they say that
+//! something was dropped in those seconds, not what.
+//!
+//! Not counted, here or in the frame line: a dispatch whose pipeline is a graphics one, an indirect mesh dispatch
+//! (`list.rs`, `dispatch_mesh_x`), an indirect execution whose signature has no layout or whose list has no host
+//! list, and the records of an indirect execution that the clamp or its budget left empty (those count as run). A
+//! window with no line rules out the counted places only. And the reason is read after the draw was dropped: a
+//! pipeline that a worker finishes in between is counted as "other", and one that is left out but not yet looked at
+//! by a worker as "being made".
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -22,7 +30,8 @@ pub(crate) enum Op {
 /// Why it was not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Why {
-    /// Its host pipeline was still being made (smooth compiles drop the draw until it is).
+    /// Its host pipeline was still being made: dropped when the frame's wait for pipelines ran out (or at once,
+    /// under smooth compiles).
     BeingMade = 0,
     /// Its pipeline is left out by the AMD driver crash workaround (`JAXE_AMD_LEAVE_OUT`: two mesh programs and the
     /// dive's draw by default).
@@ -33,7 +42,8 @@ pub(crate) enum Why {
     Named = 3,
     /// Its host pipeline could not be made (a translation or the driver refused it).
     NotMade = 4,
-    /// Its host pipeline was there (or none applies): binding, inputs or arguments failed.
+    /// Anything else: no pipeline set, a pipeline of another kind than the call's, a structure builder's, or a host
+    /// pipeline that was there with binding, inputs or arguments that failed.
     Other = 5,
 }
 
@@ -47,7 +57,7 @@ const WHY_NAMES: [&str; WHYS] = [
     "left out by the AMD glass prepass workaround (JAXE_AMD_GLASS_PREPASS)",
     "left out by name (JAXE_LEAVE_OUT, JAXE_SKIP_PIPELINES)",
     "pipeline could not be made",
-    "other (binding, inputs or arguments)",
+    "other (no pipeline of the call's kind, or binding, inputs or arguments)",
 ];
 
 static COUNTS: [[AtomicU64; WHYS]; OPS] = [const { [const { AtomicU64::new(0) }; WHYS] }; OPS];
@@ -55,6 +65,12 @@ static COUNTS: [[AtomicU64; WHYS]; OPS] = [const { [const { AtomicU64::new(0) };
 /// Counts one `op` not run for `why`.
 pub(crate) fn note(op: Op, why: Why) {
     COUNTS[op as usize][why as usize].fetch_add(1, Relaxed);
+}
+
+/// Forgets what was counted so far: the first line's seconds start where the frame lines' do
+/// (`host.rs`, `Meter::new`), not at the process's start.
+pub(crate) fn restart() {
+    let _ = take();
 }
 
 /// The counts since the last call.
@@ -109,7 +125,7 @@ mod tests {
             line(&counts, 5.04, 212).as_deref(),
             Some(
                 "not run by the layer in the last 5.0 s (212 frames), in all: draws 40 (pipeline being made 37, left \
-                 out by the AMD crash workaround (JAXE_AMD_LEAVE_OUT) 3); indirect executions 1 (other (binding, inputs or arguments) 1)"
+                 out by the AMD crash workaround (JAXE_AMD_LEAVE_OUT) 3); indirect executions 1 (other (no pipeline of the call's kind, or binding, inputs or arguments) 1)"
             )
         );
     }

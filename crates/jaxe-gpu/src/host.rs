@@ -13344,6 +13344,9 @@ struct Meter {
 impl Meter {
     fn new() -> Self {
         let now = std::time::Instant::now();
+        // The drop line's first window starts here too, not at the process's start.
+        crate::dropwhy::restart();
+        PRESENTED.store(0, Ordering::Relaxed);
         Meter {
             since: now,
             frames: 0,
