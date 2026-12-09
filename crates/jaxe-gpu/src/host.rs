@@ -11767,14 +11767,16 @@ impl HostList {
                 if spent >= u64::from(crate::indirect::BUDGET) {
                     BUDGET_SPENT[1].fetch_add(1, Ordering::Relaxed);
                     // Said where a player's log shows it, not only at debug: a dispatch the budget left empty
-                    // draws nothing in its frame (issue #5, half the screen flickering black).
+                    // draws nothing in its frame (issue #5, half the screen flickering black). The word is
+                    // at the budget too when the run's records fill it to the last thread, with none left
+                    // out: the line says what the spent budget does, not that a record was left out.
                     static SAID: std::sync::Once = std::sync::Once::new();
                     SAID.call_once(|| {
                         tracing::warn!(
                             budget = crate::indirect::BUDGET,
-                            "indirect: a list's run spent its whole budget; the dispatches after that in it, executed in \
-                             parts, ran empty (said once; the debug frame line counts such runs; JAXE_SPLIT_UNREAD=0 \
-                             executes the programs nothing bounds as made, outside the budget)"
+                            "indirect: a list's run spent its whole budget; a dispatch executed in parts after that \
+                             point in it runs empty (said once a run of the layer; the debug frame line counts such \
+                             runs; JAXE_SPLIT_UNREAD=0 executes the programs nothing bounds as made, outside the budget)"
                         );
                     });
                 }
