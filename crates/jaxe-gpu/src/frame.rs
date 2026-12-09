@@ -82,11 +82,14 @@ pub(crate) extern "system" fn set_interval(
     _period: u32,
     _flags: u32,
 ) -> HRESULT {
-    let interval = match length {
+    let asked = match length {
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    tracing::info!(?interval, "frame interval: asked by the title");
+    // The title makes its interval a whole fraction of the display (60 / 40 rounds to 1: a 40 cap ran at 60, only
+    // 30 worked). The cap asked for (JAXE_FRAME_RATE) is the shortest a frame may take; 0 (no cap) leaves it alone.
+    let interval = cap_interval().map_or(asked, |cap| asked.max(cap));
+    tracing::info!(?asked, ?interval, "frame interval: asked by the title");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
         .iter()
@@ -99,6 +102,35 @@ pub(crate) extern "system" fn set_interval(
         first,
     });
     S_OK
+}
+
+/// The frame time of the cap the player picked (`JAXE_FRAME_RATE`, 1 to 1000 a second); `None` without one or at 0.
+fn cap_interval() -> Option<Duration> {
+    static CAP: OnceLock<Option<Duration>> = OnceLock::new();
+    *CAP.get_or_init(|| cap_from(std::env::var("JAXE_FRAME_RATE").ok().as_deref()))
+}
+
+fn cap_from(v: Option<&str>) -> Option<Duration> {
+    let rate = v?.trim().parse::<u32>().ok().filter(|r| (1..=1000).contains(r))?;
+    Some(Duration::from_secs_f64(1.0 / f64::from(rate)))
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+
+    #[test]
+    fn cap_is_the_shortest_frame() {
+        assert_eq!(cap_from(None), None);
+        assert_eq!(cap_from(Some("0")), None);
+        assert_eq!(cap_from(Some("x")), None);
+        let forty = cap_from(Some("40")).unwrap();
+        assert_eq!(forty, Duration::from_millis(25));
+        // 40 over the title's 60 interval: 25 ms; 30 keeps the title's 33.3 ms.
+        assert_eq!(Duration::from_micros(16_667).max(forty), forty);
+        let thirty = cap_from(Some("30")).unwrap();
+        assert!(thirty.as_micros() == 33_333 && Duration::from_micros(33_333).max(thirty) == thirty);
+    }
 }
 
 /// The clock's interval now (a sixtieth before the title set one).
