@@ -418,6 +418,13 @@ impl Xma {
 /// `m`'s guard for a command of the title's; a diagnostics build keeps the
 /// longest wait for one (the report's line).
 fn lock_for_command<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Only a wait is timed: a clock around a free lock would count the
+    // caller's own preemption between the two readings as a wait.
+    match m.try_lock() {
+        Ok(guard) => return guard,
+        Err(std::sync::TryLockError::Poisoned(e)) => return e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {}
+    }
     let at = Instant::now();
     let guard = lock(m);
     let waited = at.elapsed().as_micros() as u64;
@@ -435,8 +442,8 @@ fn lock_for_command<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// mixer depends on, and a PC runs it beside the title's own threads, the
 /// storage workers and the pipeline workers: the line shows whether it ran
 /// late (a pass that came well after the 2 ms it asked for), whether a
-/// command waited for it, and whether the title emptied a ring it had
-/// input for.
+/// command waited for it, and whether the title came to read a ring that
+/// had nothing decoded in it though its context had input.
 mod health {
     use std::sync::atomic::AtomicU64;
 
@@ -454,8 +461,11 @@ mod health {
     pub(super) static SLOW_PASSES: AtomicU64 = AtomicU64::new(0);
     pub(super) static PASS_MAX_US: AtomicU64 = AtomicU64::new(0);
     pub(super) static READS: AtomicU64 = AtomicU64::new(0);
-    /// Read commands that left a ring empty while its context had input.
-    pub(super) static DRAINED: AtomicU64 = AtomicU64::new(0);
+    /// Read commands that found a ring empty while its context had input:
+    /// nothing was decoded since the read before, which woke the decoder.
+    /// (A read that leaves a ring empty is no sign: titles take all that is
+    /// decoded, the diagnostics report's "drained".)
+    pub(super) static FOUND_EMPTY: AtomicU64 = AtomicU64::new(0);
     pub(super) static LONG_WAITS: AtomicU64 = AtomicU64::new(0);
     pub(super) static WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
     /// Contexts enabled at the decoder's last pass.
@@ -634,6 +644,12 @@ impl Xma {
         // this read block.
         let mut taken = lock_for_command(&self.slots[index as usize].ring);
         let size = context.field(0, 22, 5).max(1);
+        // Empty as the title comes to read (writable, and the write block
+        // at the read block) before the input ran out: the decoder put
+        // nothing in since the last read.
+        let found_empty = context.field(1, 31, 1) == 1
+            && context.field(0, 27, 5) == context.field(9, 0, 5)
+            && context.field(2, 31, 1) == 0;
         // The count is the title's: reduced first, so the sum stays small.
         let read = (context.field(9, 0, 5) + blocks % size) % size;
         context.set_field(9, 0, 5, read);
@@ -643,18 +659,15 @@ impl Xma {
         taken.blocks += blocks as usize;
         taken.takes += 1;
         taken.partial_takes += u32::from(blocks < size);
-        // Empty (writable, and the write block at the read block) before the input ran out.
-        let drained = context.field(1, 31, 1) == 1
-            && context.field(0, 27, 5) == read
-            && context.field(2, 31, 1) == 0;
         health::READS.fetch_add(1, Ordering::Relaxed);
-        if drained {
-            health::DRAINED.fetch_add(1, Ordering::Relaxed);
+        if found_empty {
+            health::FOUND_EMPTY.fetch_add(1, Ordering::Relaxed);
         }
         #[cfg(feature = "diagnostics")]
         {
             count::READS.fetch_add(1, Ordering::Relaxed);
-            if drained {
+            // Empty (writable, and the write block at the read block) before the input ran out.
+            if context.field(1, 31, 1) == 1 && context.field(0, 27, 5) == read && context.field(2, 31, 1) == 0 {
                 count::DRAINED.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -884,40 +897,45 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
 /// How often the decoder's run log line comes (while contexts are enabled).
 const SAY_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The decoder thread's priority, from `JAXE_XMA_PRIORITY`: `normal`, or
-/// `above` (the default) or `highest`. On the console the decoder is
-/// hardware; here it is a thread that fills the rings the title's mixer
-/// takes from, and that holds a context's `voice` lock for a block's
-/// decoding, which a command of the mixer waits for (the locks' text above).
-/// At the priority of the title's other threads and of the storage
-/// workers, which decode textures on every logical processor while a save
-/// loads, it waits its turn for a processor behind them, and the mixer with
-/// it. The pipeline workers run below normal and are no such rival.
+/// The decoder thread's priority, from `JAXE_XMA_PRIORITY`: `normal` (the
+/// default), `above` or `highest`. On the console the decoder is hardware;
+/// here it is a thread that fills the rings the title's mixer takes from.
+/// The mixer's reads never wait for decoding (the locks' text above), but a
+/// decoder that waits its turn for a processor leaves them fewer blocks to
+/// take; whether it ever does is what the run log's line is for
+/// ([`say_health`]). The switch is the test of it: above normal is over
+/// the layer's frame threads and the storage workers and under the title's
+/// task workers. Off by default: no log yet shows the decoder late, and a
+/// pass after a load fills every ring without a rest.
 fn set_decoder_priority() {
-    use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
-        THREAD_PRIORITY_NORMAL,
-    };
-    let (priority, name) = match std::env::var("JAXE_XMA_PRIORITY")
-        .ok()
-        .as_deref()
-        .map(str::trim)
-    {
-        Some("normal" | "off" | "0") => (THREAD_PRIORITY_NORMAL, "normal"),
-        Some("highest" | "high") => (THREAD_PRIORITY_HIGHEST, "highest"),
-        _ => (THREAD_PRIORITY_ABOVE_NORMAL, "above normal"),
-    };
-    if priority == THREAD_PRIORITY_NORMAL {
-        tracing::info!("XMA decoder: thread priority normal (JAXE_XMA_PRIORITY=normal)");
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    let Some((priority, name)) = decoder_priority(std::env::var("JAXE_XMA_PRIORITY").ok().as_deref()) else {
         return;
-    }
+    };
     // SAFETY: a plain call on our own thread.
     if unsafe { SetThreadPriority(GetCurrentThread(), priority) } == 0 {
         tracing::warn!(error = %std::io::Error::last_os_error(), "XMA decoder: the host refused to raise the thread's priority");
     } else {
-        tracing::info!(
-            "XMA decoder: thread priority {name} (JAXE_XMA_PRIORITY: normal, above, highest)"
-        );
+        tracing::info!("XMA decoder: thread priority {name} (JAXE_XMA_PRIORITY: normal, above, highest)");
+    }
+}
+
+/// What `JAXE_XMA_PRIORITY`'s `value` asks for: the priority to set and its
+/// name; `None` leaves the thread as it is (unset, `normal` and the usual
+/// words for off; a value it does not know, said).
+fn decoder_priority(value: Option<&str>) -> Option<(i32, &'static str)> {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    let value = value?.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" | "normal" | "off" | "0" | "false" | "no" => None,
+        "above" | "above_normal" | "above-normal" | "1" | "on" | "true" | "yes" => {
+            Some((THREAD_PRIORITY_ABOVE_NORMAL, "above normal"))
+        }
+        "highest" | "high" => Some((THREAD_PRIORITY_HIGHEST, "highest")),
+        _ => {
+            tracing::warn!(value, "JAXE_XMA_PRIORITY: not normal, above or highest; the decoder's priority is left normal");
+            None
+        }
     }
 }
 
@@ -925,27 +943,49 @@ fn set_decoder_priority() {
 /// one, while contexts are enabled or something late was counted.
 fn say_health() {
     use health::*;
-    let [passes, late, late_max, slow, pass_max, reads, drained, long_waits, wait_max] = [
-        &PASSES, &LATE_PASSES, &LATE_MAX_US, &SLOW_PASSES, &PASS_MAX_US, &READS, &DRAINED, &LONG_WAITS, &WAIT_MAX_US,
+    let [passes, late, late_max, slow, pass_max, reads, found_empty, long_waits, wait_max] = [
+        &PASSES, &LATE_PASSES, &LATE_MAX_US, &SLOW_PASSES, &PASS_MAX_US, &READS, &FOUND_EMPTY, &LONG_WAITS, &WAIT_MAX_US,
     ]
     .map(|n| n.swap(0, Ordering::Relaxed));
     let active = ACTIVE.load(Ordering::Relaxed);
     if passes + reads == 0 {
         return;
     }
+    let ms = |us: u64| us as f64 / 1000.0;
     tracing::info!(
         "XMA decoder, last {}s: {active} contexts enabled; {passes} passes, {late} late (began over {} ms after the last \
-         ended; 2 ms asked; the longest rest {} ms), {slow} slow (over {} ms; the longest {} ms); the title's {reads} \
-         reads, {drained} left a ring empty with input still to decode; {long_waits} commands waited over {} ms \
-         for a context's lock (the longest {} ms)",
+         ended; 2 ms asked; the longest rest {:.1} ms), {slow} slow (over {} ms; the longest {:.1} ms); the title's {reads} \
+         reads, {found_empty} found a ring empty with input still to decode; {long_waits} commands waited over {} ms \
+         for a context's lock (the longest wait {:.1} ms)",
         SAY_EVERY.as_secs(),
         LATE_US / 1000,
-        late_max / 1000,
+        ms(late_max),
         SLOW_US / 1000,
-        pass_max / 1000,
+        ms(pass_max),
         LONG_WAIT_US / 1000,
-        wait_max / 1000,
+        ms(wait_max),
     );
+}
+
+#[cfg(test)]
+mod decoder_priority_tests {
+    use super::decoder_priority;
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+
+    #[test]
+    fn the_decoder_keeps_its_priority_unless_asked() {
+        for off in [None, Some(""), Some("normal"), Some("Normal"), Some(" off "), Some("0"), Some("false"), Some("NO")] {
+            assert_eq!(decoder_priority(off), None, "{off:?}");
+        }
+        // A value it does not know raises nothing.
+        assert_eq!(decoder_priority(Some("realtime")), None);
+        for above in ["above", "Above", " above_normal ", "1", "on"] {
+            assert_eq!(decoder_priority(Some(above)).map(|p| p.0), Some(THREAD_PRIORITY_ABOVE_NORMAL), "{above}");
+        }
+        for highest in ["highest", "HIGH"] {
+            assert_eq!(decoder_priority(Some(highest)).map(|p| p.0), Some(THREAD_PRIORITY_HIGHEST), "{highest}");
+        }
+    }
 }
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
