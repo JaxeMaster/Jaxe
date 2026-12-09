@@ -33,6 +33,7 @@ Needs Node.js and a Cloudflare account (free).
    npx wrangler deploy
    npx wrangler secret put FLUXER_WEBHOOK_URL    (paste the webhook URL)
    npx wrangler secret put IP_SALT               (any long random text)
+   npx wrangler secret put ADMIN_PASSWORD        (for the tester-key page, /admin)
    ```
 
    `deploy` prints the Worker's address, like `https://jaxe-report-relay.<account>.workers.dev`.
@@ -48,16 +49,22 @@ Testers, admins and moderators can get a personal key that lifts the per-address
 an hour and 200 a day per key (`TESTER_PER_HOUR` / `TESTER_PER_DAY`), every report posted in full (also repeats of
 a known crash), outside the channel's daily cap, and marked "from tester <name>" in the channel.
 
-```
-node testers.mjs add <name>      prints a new key once: send it to that person
-node testers.mjs remove <name>   that key stops working at once
-node testers.mjs list
-```
+Keys are managed on the relay's admin page, `https://<the Worker's address>/admin`, from any browser (phone too).
+It asks for the `ADMIN_PASSWORD` secret (10 characters or more; set it with `npx wrangler secret put
+ADMIN_PASSWORD`; without it the page is off). There you can:
 
-The tester enters the key in the launcher under Tools > Tester Key. The Worker only keeps a hash of each key (the
-`TESTER_KEYS` secret); `testers.local.json` (git-ignored, on the PC that manages keys) holds the same name/hash
-pairs to rebuild it. A lost key cannot be shown again: remove the name and add it again. A key is per person, not
-per PC, so a tester can use it on several PCs; a wrong key is refused, so a typo shows up at the first report.
+- add a tester (name, and their Fluxer user ID for your records): a key is made at once;
+- copy a key, or a ready message for the tester with the key and where to enter it;
+- make a new key for someone (the old one stops working at once) or remove them;
+- export the list (name, Fluxer ID, key, date) as CSV or JSON.
+
+The tester enters the key in the launcher under Tools > Tester Key. A key is per person, not per PC, so a tester can
+use it on several PCs; a wrong key is refused, so a typo shows up at the first report.
+
+The keys live in the Worker's Durable Object (Cloudflare stores it encrypted) and only the page shows them. The
+page sends the password with each request (never a cookie), takes calls only from itself, and runs under a strict
+Content-Security-Policy. Wrong passwords: after 10 in an hour from one address that address waits for the hour,
+after 50 from everywhere every login does. To change the password, run `wrangler secret put ADMIN_PASSWORD` again.
 
 ## Cost
 
