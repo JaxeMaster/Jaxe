@@ -418,12 +418,48 @@ impl Xma {
 /// `m`'s guard for a command of the title's; a diagnostics build keeps the
 /// longest wait for one (the report's line).
 fn lock_for_command<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    #[cfg(feature = "diagnostics")]
     let at = Instant::now();
     let guard = lock(m);
+    let waited = at.elapsed().as_micros() as u64;
+    health::WAIT_MAX_US.fetch_max(waited, Ordering::Relaxed);
+    if waited >= health::LONG_WAIT_US {
+        health::LONG_WAITS.fetch_add(1, Ordering::Relaxed);
+    }
     #[cfg(feature = "diagnostics")]
-    count::WAIT_US.fetch_max(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+    count::WAIT_US.fetch_max(waited, Ordering::Relaxed);
     guard
+}
+
+/// What the decoder's run log line counts (every build; [`count`] is the
+/// diagnostics report's). The decoder is a thread of ours that the title's
+/// mixer depends on, and a PC runs it beside the title's own threads, the
+/// storage workers and the pipeline workers: the line shows whether it ran
+/// late (a pass that came well after the 2 ms it asked for), whether a
+/// command waited for it, and whether the title emptied a ring it had
+/// input for.
+mod health {
+    use std::sync::atomic::AtomicU64;
+
+    /// A command's wait for a context's lock that counts as long.
+    pub(super) const LONG_WAIT_US: u64 = 1000;
+    /// A pass that began this long after the last one ended (2 ms asked)
+    /// counts as late.
+    pub(super) const LATE_US: u64 = 10_000;
+    /// A pass this long counts as slow.
+    pub(super) const SLOW_US: u64 = 4000;
+
+    pub(super) static PASSES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LATE_PASSES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LATE_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub(super) static SLOW_PASSES: AtomicU64 = AtomicU64::new(0);
+    pub(super) static PASS_MAX_US: AtomicU64 = AtomicU64::new(0);
+    pub(super) static READS: AtomicU64 = AtomicU64::new(0);
+    /// Read commands that left a ring empty while its context had input.
+    pub(super) static DRAINED: AtomicU64 = AtomicU64::new(0);
+    pub(super) static LONG_WAITS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+    /// Contexts enabled at the decoder's last pass.
+    pub(super) static ACTIVE: AtomicU64 = AtomicU64::new(0);
 }
 
 /// Counts for the diagnostics report's line.
@@ -607,11 +643,18 @@ impl Xma {
         taken.blocks += blocks as usize;
         taken.takes += 1;
         taken.partial_takes += u32::from(blocks < size);
+        // Empty (writable, and the write block at the read block) before the input ran out.
+        let drained = context.field(1, 31, 1) == 1
+            && context.field(0, 27, 5) == read
+            && context.field(2, 31, 1) == 0;
+        health::READS.fetch_add(1, Ordering::Relaxed);
+        if drained {
+            health::DRAINED.fetch_add(1, Ordering::Relaxed);
+        }
         #[cfg(feature = "diagnostics")]
         {
             count::READS.fetch_add(1, Ordering::Relaxed);
-            // Empty (writable, and the write block at the read block) before the input ran out.
-            if context.field(1, 31, 1) == 1 && context.field(0, 27, 5) == read && context.field(2, 31, 1) == 0 {
+            if drained {
                 count::DRAINED.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -649,6 +692,15 @@ impl Xma {
         if took.as_millis() >= 4 {
             tracing::debug!(active, ms = took.as_millis(), "XMA decoding: a slow pass");
         }
+        if active > 0 {
+            let us = took.as_micros() as u64;
+            health::PASSES.fetch_add(1, Ordering::Relaxed);
+            health::PASS_MAX_US.fetch_max(us, Ordering::Relaxed);
+            if us >= health::SLOW_US {
+                health::SLOW_PASSES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        health::ACTIVE.store(u64::from(active), Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
             count::PASS_US.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
@@ -829,6 +881,73 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     true
 }
 
+/// How often the decoder's run log line comes (while contexts are enabled).
+const SAY_EVERY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The decoder thread's priority, from `JAXE_XMA_PRIORITY`: `normal`, or
+/// `above` (the default) or `highest`. On the console the decoder is
+/// hardware; here it is a thread that fills the rings the title's mixer
+/// takes from, and that holds a context's `voice` lock for a block's
+/// decoding, which a command of the mixer waits for (the locks' text above).
+/// At the priority of the title's other threads and of the storage
+/// workers, which decode textures on every logical processor while a save
+/// loads, it waits its turn for a processor behind them, and the mixer with
+/// it. The pipeline workers run below normal and are no such rival.
+fn set_decoder_priority() {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+        THREAD_PRIORITY_NORMAL,
+    };
+    let (priority, name) = match std::env::var("JAXE_XMA_PRIORITY")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("normal" | "off" | "0") => (THREAD_PRIORITY_NORMAL, "normal"),
+        Some("highest" | "high") => (THREAD_PRIORITY_HIGHEST, "highest"),
+        _ => (THREAD_PRIORITY_ABOVE_NORMAL, "above normal"),
+    };
+    if priority == THREAD_PRIORITY_NORMAL {
+        tracing::info!("XMA decoder: thread priority normal (JAXE_XMA_PRIORITY=normal)");
+        return;
+    }
+    // SAFETY: a plain call on our own thread.
+    if unsafe { SetThreadPriority(GetCurrentThread(), priority) } == 0 {
+        tracing::warn!(error = %std::io::Error::last_os_error(), "XMA decoder: the host refused to raise the thread's priority");
+    } else {
+        tracing::info!(
+            "XMA decoder: thread priority {name} (JAXE_XMA_PRIORITY: normal, above, highest)"
+        );
+    }
+}
+
+/// The decoder's line in the run log: what [`health`] counted since the last
+/// one, while contexts are enabled or something late was counted.
+fn say_health() {
+    use health::*;
+    let [passes, late, late_max, slow, pass_max, reads, drained, long_waits, wait_max] = [
+        &PASSES, &LATE_PASSES, &LATE_MAX_US, &SLOW_PASSES, &PASS_MAX_US, &READS, &DRAINED, &LONG_WAITS, &WAIT_MAX_US,
+    ]
+    .map(|n| n.swap(0, Ordering::Relaxed));
+    let active = ACTIVE.load(Ordering::Relaxed);
+    if passes + reads == 0 {
+        return;
+    }
+    tracing::info!(
+        "XMA decoder, last {}s: {active} contexts enabled; {passes} passes, {late} late (began over {} ms after the last \
+         ended; 2 ms asked; the longest rest {} ms), {slow} slow (over {} ms; the longest {} ms); the title's {reads} \
+         reads, {drained} left a ring empty with input still to decode; {long_waits} commands waited over {} ms \
+         for a context's lock (the longest {} ms)",
+        SAY_EVERY.as_secs(),
+        LATE_US / 1000,
+        late_max / 1000,
+        SLOW_US / 1000,
+        pass_max / 1000,
+        LONG_WAIT_US / 1000,
+        wait_max / 1000,
+    );
+}
+
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from.
 fn wake_decoder() {
@@ -840,16 +959,26 @@ fn wake_decoder() {
                 .spawn(|| {
                     #[cfg(feature = "diagnostics")]
                     jaxe_gpu::on_report(count::report);
+                    set_decoder_priority();
                     let mut busy = Vec::new();
+                    let mut said = Instant::now();
                     loop {
-                        let _active = xma().pump(&mut busy);
-                        #[cfg(feature = "diagnostics")]
+                        let active = xma().pump(&mut busy);
                         let rested = Instant::now();
                         // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
                         std::thread::park_timeout(std::time::Duration::from_millis(2));
-                        #[cfg(feature = "diagnostics")]
-                        if _active > 0 {
-                            count::REST_US.fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
+                        if active > 0 {
+                            let us = rested.elapsed().as_micros() as u64;
+                            health::LATE_MAX_US.fetch_max(us, Ordering::Relaxed);
+                            if us >= health::LATE_US {
+                                health::LATE_PASSES.fetch_add(1, Ordering::Relaxed);
+                            }
+                            #[cfg(feature = "diagnostics")]
+                            count::REST_US.fetch_max(us, Ordering::Relaxed);
+                        }
+                        if said.elapsed() >= SAY_EVERY {
+                            said = Instant::now();
+                            say_health();
                         }
                     }
                 })
