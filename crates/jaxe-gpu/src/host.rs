@@ -13320,20 +13320,18 @@ impl Plots {
 }
 
 /// Beside the line of times between presents: the title threads' waits for pipelines not made yet since it
-/// ([`crate::pipeline::take_waits`]), said only where there were any. Whether a long time between presents in that
-/// line is a pipeline's first use (#12) or something else.
+/// ([`crate::pipeline::take_waits`]), said only where there were any. The longest wait is the figure to hold
+/// against that line's longest time (#12): the sum is each thread's own time, and threads wait at once.
 fn pipeline_waits_line() {
-    let taken = crate::pipeline::take_waits();
-    // A wait counted on another thread while they are taken can land partly in the next line: all zero is none.
-    if taken == [0; 4] {
+    let [waits, us, longest_us, compute] = crate::pipeline::take_waits();
+    if waits == 0 {
         return;
     }
-    let [waits, us, longest_us, compute] = taken;
     tracing::info!(
-        "pipelines: title threads waited {waits} times for a pipeline not made yet over these frames ({compute} of \
-         them compute), {:.1} ms in all, the longest {:.1} ms; still being made {}",
-        us as f64 / 1e3,
+        "pipelines: title threads' waits for a pipeline not made yet over these frames: {waits} ({compute} for a \
+         compute pipeline), the longest {:.1} ms, {:.1} ms summed over the threads; not made yet (queued too): {}",
         longest_us as f64 / 1e3,
+        us as f64 / 1e3,
         crate::pipeline::making(),
     );
 }

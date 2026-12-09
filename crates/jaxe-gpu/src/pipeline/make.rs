@@ -330,10 +330,12 @@ pub(crate) fn waiting() -> u64 {
 }
 
 /// Title threads' waits in [`ready`] for a pipeline not made yet, of a millisecond or more, since the last
-/// [`take_waits`]: how many, their milliseconds in all, the longest's, and how many of them were for compute
-/// pipelines. A release log had no line for such a wait (the episode lines are debug), so a long time between
-/// presents could not be told from a pipeline's first use (#12: a hitch at aiming).
-static WAITS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+/// [`take_waits`]: how many, their microseconds in all (each thread's own, so threads that wait at once add up),
+/// the longest's, and how many of them were for compute pipelines. A release log had no line for such a wait
+/// (the episode lines are debug), so a long time between presents could not be told from a pipeline's first use
+/// (#12: a hitch at aiming). Under a lock, taken only for a wait of a millisecond or more and once in five seconds
+/// by the line: the four are of the same waits.
+static WAITS: Mutex<[u64; 4]> = Mutex::new([0; 4]);
 
 /// Counts a wait in [`ready`] when dropped: when it was asked, and whether the pipeline is a compute one.
 struct WaitCounted(Instant, bool);
@@ -347,16 +349,17 @@ impl Drop for WaitCounted {
 /// Counts a wait of `us` in [`WAITS`] if it is a millisecond or more.
 fn note_wait(us: u64, compute: bool) {
     if us >= 1000 {
-        WAITS[0].fetch_add(1, Ordering::Relaxed);
-        WAITS[1].fetch_add(us, Ordering::Relaxed);
-        WAITS[2].fetch_max(us, Ordering::Relaxed);
-        WAITS[3].fetch_add(u64::from(compute), Ordering::Relaxed);
+        let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
+        waits[0] += 1;
+        waits[1] = waits[1].saturating_add(us);
+        waits[2] = waits[2].max(us);
+        waits[3] += u64::from(compute);
     }
 }
 
 /// [`WAITS`] since the last call, cleared: waits, µs in all, the longest in µs, waits for compute pipelines.
 pub(crate) fn take_waits() -> [u64; 4] {
-    [0, 1, 2, 3].map(|i| WAITS[i].swap(0, Ordering::Relaxed))
+    std::mem::take(&mut *WAITS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The host pipeline if it is made (or is made within the frame's budget);
