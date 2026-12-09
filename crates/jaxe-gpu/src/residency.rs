@@ -11,16 +11,27 @@
 //!
 //! - [`Priority::Critical`] (`HIGH`): committed render targets, depth
 //!   textures and their twins, the sharpening and frame generation surfaces,
-//!   and the card heaps of placed buffers.
+//!   the card heaps of placed buffers, and the heaps placed targets lie in:
+//!   the alias pool's heap of targets (or its one heap, where it has one,
+//!   `crate::poolheap`) and the heaps of the targets the title places
+//!   (`crate::texheap`).
 //! - [`Priority::Elevated`] (between `NORMAL` and `HIGH`): textures and
-//!   buffers shaders write, and buffers in the card's memory the CPU maps.
+//!   buffers shaders write, and buffers in the card's memory the CPU maps;
+//!   the alias pool's heaps of other textures and of buffers (what its
+//!   passes write).
 //! - default `NORMAL`, untouched: read-only and streamed textures, so the
 //!   system trims cold textures before hot targets.
 //! - [`Priority::Low`] (`LOW`): upload, read-back and shared system memory.
 //!
 //! The priorities only matter when the system must evict: on a card with
 //! room nothing changes but one call at each heap's or resource's making.
-//! A placed resource has no priority of its own; its heap's counts.
+//! A placed resource has no priority of its own; its heap's counts. So the
+//! title's targets placed in heaps took `NORMAL` with the cold textures
+//! until the heaps had the targets' tier (#9: runs on 16 GB and 8 GB cards
+//! whose use went past the budget fell from 25 to 5 and 10 frames a second,
+//! 100 to 190 ms a frame on the GPU, the pause menu too, and stayed there;
+//! on 10 to 16 GB cards the alias pool's targets are in its heaps since its
+//! sharing reached them, `crate::cardmem::share_pool`).
 //! On by default; `JAXE_RESIDENCY_PRIORITY=0` (or off/false/no) turns it off.
 
 use std::sync::OnceLock;
@@ -88,6 +99,25 @@ pub(crate) fn for_texture_flags(flags: u32) -> Option<Priority> {
     } else {
         None
     }
+}
+
+/// The tier of a heap of the alias pool's host copies (`crate::poolheap`)
+/// by the `D3D12_HEAP_FLAGS` it was made with: its heap of targets, or its
+/// one heap (which holds the targets too), is critical; its heaps of other
+/// textures and of buffers hold what its passes write.
+pub(crate) fn for_alias_heap_flags(flags: u32) -> Priority {
+    // `D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES`: in both `ALLOW_ONLY_BUFFERS`
+    // and `ALLOW_ONLY_NON_RT_DS_TEXTURES`, in neither `ALLOW_ONLY_RT_DS_TEXTURES`
+    // nor `NONE`.
+    const DENY_RT_DS_TEXTURES: u32 = 0x40;
+    if flags & DENY_RT_DS_TEXTURES != 0 { Priority::Elevated } else { Priority::Critical }
+}
+
+/// The raw value of `priority` for a heap made by another's code (D3D12
+/// Memory Allocator's pools, `crate::texheap`), which sets it itself; 0
+/// (no priority set) when the priorities are off or not supported.
+pub(crate) fn raw_for_heaps(priority: Priority) -> i32 {
+    if enabled() && SUPPORTED.load(Ordering::Relaxed) { priority.raw().0 } else { 0 }
 }
 
 /// Sets the priority of a committed resource (never a placed one: set its
@@ -166,6 +196,20 @@ mod tests {
         ]
         .map(|p| p.0 as u32);
         assert!(min < low && low < normal && normal < elevated && elevated < critical && critical < max);
+    }
+
+    #[test]
+    fn alias_heap_tiers() {
+        use super::for_alias_heap_flags;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+            D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
+        };
+        // The heap of targets, and the one heap that holds every kind.
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES.0 as u32), Priority::Critical);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_NONE.0 as u32), Priority::Critical);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES.0 as u32), Priority::Elevated);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS.0 as u32), Priority::Elevated);
     }
 
     #[test]

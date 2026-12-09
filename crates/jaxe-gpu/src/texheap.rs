@@ -23,6 +23,10 @@
 //! same, counted: it is one the title shows. A texture larger than a heap
 //! has a heap of its own, counted.
 //!
+//! The heaps that hold targets have a target's residency tier, critical
+//! (`crate::residency`); the others keep the default with the streamed
+//! textures in them, for the system to evict first (#9).
+//!
 //! A texture that takes 128 KiB or less at the default 64 KiB is placed
 //! on 4 KiB instead where the host allows it and it then takes less
 //! (`d3d12ma/shim.cpp` `on_4k`): the title streams tens of thousands of
@@ -45,7 +49,13 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
-    fn jaxe_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn jaxe_d3d12ma_create(
+        device: *mut c_void,
+        adapter: *mut c_void,
+        block: u64,
+        target_priority: i32,
+        heaps: *mut *mut c_void,
+    ) -> HRESULT;
     fn jaxe_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -85,7 +95,9 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    jaxe_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
+                    let target_priority = crate::residency::raw_for_heaps(crate::residency::Priority::Critical);
+                    jaxe_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, target_priority, &mut allocator)
+                        .ok()?;
                     Ok(Allocator(allocator))
                 })()
             };

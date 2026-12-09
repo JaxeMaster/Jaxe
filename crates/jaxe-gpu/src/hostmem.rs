@@ -368,8 +368,32 @@ fn title_wc_heap_use() -> Option<[u64; 3]> {
     Some([88, 48, 128].map(|at| unsafe { ((allocator + at) as *const u64).read_volatile() }))
 }
 
-/// How often the line is written.
+/// How often the line is written where the log takes `debug` lines.
 const EVERY: Duration = Duration::from_secs(30);
+/// How often it is written at `info` while the card's use stays above its
+/// budget, where the log takes no `debug` lines (a release run's): the
+/// players' logs of #9 had a card at its budget for an hour and frames that
+/// fell to a fifth, and no line of what held the card's memory.
+const EVERY_OVER: Duration = Duration::from_secs(60);
+
+/// When the line is written, and at what level ([`due`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    No,
+    Debug,
+    Info,
+}
+
+/// Whether the line is due `now` (milliseconds from [`START`]), last
+/// written at `written`: with `debug` lines taken, every [`EVERY`] and at
+/// once as the card's use passes its budget; without, at `info`, at once as
+/// it passes and every [`EVERY_OVER`] while it stays `over`.
+fn due(debug: bool, over: bool, passed: bool, now: u64, written: u64) -> Due {
+    if debug {
+        return if passed || now >= written + EVERY.as_millis() as u64 { Due::Debug } else { Due::No };
+    }
+    if over && (passed || now >= written + EVERY_OVER.as_millis() as u64) { Due::Info } else { Due::No }
+}
 
 /// When the line was last written, in milliseconds from [`START`]; whether
 /// the card's use was above its budget at the last look.
@@ -377,27 +401,36 @@ static START: OnceLock<Instant> = OnceLock::new();
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 static OVER: AtomicBool = AtomicBool::new(false);
 
-/// Once a second (the frame line's): writes the account's line every
-/// [`EVERY`], and at once when the card's use first passes its budget.
+/// Once a second (the frame line's): writes the account's line when it is
+/// [`due`].
 pub(crate) fn second() {
-    if !tracing::enabled!(tracing::Level::DEBUG) { return; }
+    let debug = tracing::enabled!(tracing::Level::DEBUG);
+    if !debug && !tracing::enabled!(tracing::Level::INFO) {
+        return;
+    }
     let start = *START.get_or_init(Instant::now);
     let now = start.elapsed().as_millis() as u64;
     let groups = crate::host::host().and_then(|h| h.video_memory_groups());
     let over = groups.is_some_and(|[own, _]| own[1] > own[0]);
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;
-    if !passed && now < WRITTEN.load(Ordering::Relaxed) + EVERY.as_millis() as u64 {
+    let level = due(debug, over, passed, now, WRITTEN.load(Ordering::Relaxed));
+    if level == Due::No {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
-    line(groups, passed);
+    let line = line(groups, passed);
+    if level == Due::Info {
+        tracing::info!("{line}");
+    } else {
+        tracing::debug!("{line}");
+    }
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under
 /// the mip handles' lock (`crate::mips::kept_bytes`): once a line, not by
 /// the panel.
-fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
+fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) -> String {
     let mb = |b: u64| b >> 20;
     let a = now();
     let kept = crate::mips::kept_bytes();
@@ -430,7 +463,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             )
         },
     );
-    tracing::debug!(
+    format!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
          streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
@@ -466,5 +499,26 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             n => format!("; {n} objects not counted (they took no private data)"),
         },
         crate::cardmem::line(&a, kept)
-    );
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Due, EVERY, EVERY_OVER, due};
+
+    #[test]
+    fn a_release_log_has_the_line_only_while_the_card_is_over_its_budget() {
+        let (every, over_every) = (EVERY.as_millis() as u64, EVERY_OVER.as_millis() as u64);
+        // Under the budget: never, however long since the last.
+        assert_eq!(due(false, false, false, 10 * over_every, 0), Due::No);
+        // Passing it: at once, whenever the last was.
+        assert_eq!(due(false, true, true, 1_000, 500), Due::Info);
+        // Staying over: once a minute.
+        assert_eq!(due(false, true, false, 1_000 + over_every - 1, 1_000), Due::No);
+        assert_eq!(due(false, true, false, 1_000 + over_every, 1_000), Due::Info);
+        // With `debug` lines taken, as before: every 30 s, over or not.
+        assert_eq!(due(true, false, false, every, 0), Due::Debug);
+        assert_eq!(due(true, false, false, every - 1, 0), Due::No);
+        assert_eq!(due(true, true, true, 1, 0), Due::Debug);
+    }
 }

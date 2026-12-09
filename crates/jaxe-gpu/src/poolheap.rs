@@ -48,6 +48,10 @@
 //! Sharing is for a card that has no room for a host copy each
 //! (`crate::cardmem::share_pool`); with room, nothing here is used.
 //!
+//! A heap has the residency tier of what lies in it
+//! (`crate::residency::for_alias_heap_flags`): the targets' (or the one
+//! heap) critical, as a committed target is, the others elevated.
+//!
 //! Lock order: [`STATE`] is taken under a texture's own lock
 //! (`crate::resource` `hosted`); a buffer's copy asks for its place with no
 //! lock of `crate::shadow`'s held. Under it only the reservations' lock
@@ -423,6 +427,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+        // The title's targets lie here: the system's eviction is to take
+        // cold textures before them (`crate::residency`, #9).
+        crate::residency::set_heap(&host.device, &heap, crate::residency::for_alias_heap_flags(flags[n].0 as u32));
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);
