@@ -23,12 +23,13 @@ extern "system" fn create_device(
     device::create(adapter, parameters, iid, out)
 }
 
-/// The card has not finished what it was given for 10 s: said in the crash
-/// log, and the run goes on (the card may still finish, or the device be
-/// removed: [`host_gpu_failed`] then). A run that ends by the title's own
-/// crash after it ended at the hung card.
+/// The card has not finished what it was given for 10 s, or has finished
+/// it after all (`what` says which): said in the crash log, and the run
+/// goes on (the card may still finish, or the device be removed:
+/// [`host_gpu_failed`] then). A title that crashes by itself while the
+/// card is not responding has these lines before its crash's.
 fn host_gpu_hung(what: &str) {
-    jaxe_loader::log_crash(&format!("jaxe: host GPU not responding: {what}"));
+    jaxe_loader::log_crash(&format!("jaxe: host GPU {what}"));
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,

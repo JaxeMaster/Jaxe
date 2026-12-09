@@ -115,9 +115,14 @@ fn note_of(text: &str, known: &HashMap<String, u32>, opt: u32, seen: (u64, u64))
     named.sort_unstable();
     named.dedup();
     let with: Vec<String> = named.iter().filter_map(|h| known.get(*h).map(|n| format!("{h} ({n})"))).collect();
+    // The bit off and every other bit as it is: 511 (said here before) also turned the plain legacy multiply on
+    // (256, a bit for measuring that is not exact) and the launcher's 16-bit bits off.
+    let without = opt & !jaxe_shader::emit::OPT_MINMAX_EQUAL;
     if named.is_empty() {
-        "JAXE_SHADER_OPT bit 4096 is on; the failure names no program (crash data off: JAXE_D3D12_DRED=1          names the work in flight). If failures like this stop with JAXE_SHADER_OPT=511, the bit was the cause"
-            .to_owned()
+        format!(
+            "JAXE_SHADER_OPT bit 4096 is on; the failure names no program (crash data off: JAXE_D3D12_DRED=1 names the work in flight). If failures like this stop with JAXE_SHADER_OPT={} (the bit off, every other bit as now), the bit was the cause",
+            without
+        )
     } else if with.is_empty() {
         format!(
             "JAXE_SHADER_OPT bit 4096 is on; none of the {} programs the failure names has its form (of {}              programs known to): not the bit's programs",
@@ -135,14 +140,12 @@ fn note_of(text: &str, known: &HashMap<String, u32>, opt: u32, seen: (u64, u64))
             ),
             _ => String::new(),
         };
-        // The bit off and every other bit as it is: 511 (said here before) also turned the plain legacy
-        // multiply on (256, a bit for measuring that is not exact) and the launcher's 16-bit bits off.
         format!(
             "JAXE_SHADER_OPT bit 4096 is on; {} of the {} programs the failure names have its form (maxima and minima in it): {}{base}. If failures keep naming the same ones, set JAXE_SHADER_OPT={} (the bit off, every other bit as now)",
             with.len(),
             named.len(),
             with.join(", "),
-            opt & !jaxe_shader::emit::OPT_MINMAX_EQUAL
+            without
         )
     }
 }
@@ -160,7 +163,10 @@ mod tests {
         assert!(said.contains("1 of the 2 programs") && said.contains("34defc7404df1a0c (3)"), "{said}");
         let said = note_of("make of x [mesh 94f077dd4f70f816, pixel 783a25aa42135082]", &known, 200_959, (0, 0));
         assert!(said.contains("none of the 2 programs"), "{said}");
-        assert!(note_of("device removed: 0x887A0020", &known, 200_959, (0, 0)).contains("names no program"));
+        let said = note_of("device removed: 0x887A0020", &known, 200_959, (0, 0));
+        assert!(said.contains("names no program"), "{said}");
+        // The value without the bit here too, not 511.
+        assert!(said.contains("JAXE_SHADER_OPT=196863 (the bit off") && !said.contains("=511"), "{said}");
     }
 
     #[test]
