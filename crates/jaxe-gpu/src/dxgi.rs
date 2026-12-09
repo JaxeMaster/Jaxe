@@ -229,7 +229,7 @@ fn parse_resolution(raw: &str) -> Option<(u32, u32)> {
     (w >= 320 && h >= 200).then_some((w, h))
 }
 
-fn display_size() -> (u32, u32) {
+pub(crate) fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
         let size = std::env::var("JAXE_RESOLUTION")

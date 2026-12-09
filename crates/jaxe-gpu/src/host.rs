@@ -11764,7 +11764,7 @@ impl HostList {
                 // copy, as the list's end copied it here).
                 let spent = u64::from(words.read_volatile());
                 BUDGET_SPENT[0].fetch_max(spent, Ordering::Relaxed);
-                if spent >= 1 << 27 {
+                if spent >= 1 << 29 {
                     BUDGET_SPENT[1].fetch_add(1, Ordering::Relaxed);
                 }
                 for (k, note) in CLAMP_NOTES.iter().enumerate() {

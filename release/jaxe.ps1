@@ -65,7 +65,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'Off'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'
+    Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Coop = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
 }
 
@@ -402,9 +402,10 @@ function Get-Launch($hw, $s) {
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
     if ($s.FrameGen -and $s.FrameGen -ne 'Off') { $e.JAXE_EVEN_PACING = 1 }
     if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
-    # Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding) and the
+    # Faster shader translation options (native 16-bit, exact min/max and half rounding; not the plain multiply, bit 256,
+    # whose 0 x infinity NaNs drew blue sparks and black flickering patches) and the
     # graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT. Extra can override either.
-    $e.JAXE_SHADER_OPT = 201215; $e.JAXE_FEED_DIRECT = 1
+    $e.JAXE_SHADER_OPT = 200959; $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -444,7 +445,9 @@ function Get-Launch($hw, $s) {
     $budget = 0
     # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
     # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
-    if ($s.StreamBudget -eq 'Auto') { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    # 10 GB+ cards: Auto is the game's own pool. The managed pool shrank it while the card filled (other programs'
+    # memory counts too), and players saw blurry, late textures and the frame rate halving; with the game's own they did not.
+    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -lt 10) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
@@ -1153,7 +1156,7 @@ $help = @{
     Prompts        = "Which button icons the game shows. Auto: PlayStation symbols with a DualSense/DualShock connected, key caps with Mouse and keyboard, else Xbox. Takes effect at the next start."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
-    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, managed while playing with 2 GB headroom from the fast size (3600 MB Series X, 2000 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
+    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here."
@@ -1390,11 +1393,11 @@ Add-Choice $pSy 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $pSy 'F3 overlay at start' 'Overlay' @('Off', 'On')
 Add-Choice $pSy 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $pSy 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
-Add-Choice $pSy 'Mod menu (VISE, F4)' 'ModMenu' @('On', 'Off')
+Add-Choice $pSy 'Mod menu (VISE, F4)' 'ModMenu' @('Off', 'On')
 Add-Choice $pSy 'Co-op multiplayer (F6)' 'Coop' @('Off', 'On')
 Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
-Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('On', 'Off')
-Add-Choice $pSy 'Mods (mods folder)' 'Mods' @('On', 'Off')
+Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('Off', 'On')
+Add-Choice $pSy 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $pSy 'Crash data' 'CrashData' @('Off', 'On')
 $ey = Add-RowBase $pSy 'Advanced switches' 'Extra'
 $xt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.Extra; Location = (New-Object Drawing.Point(250, ($ey + 8))); Size = (New-Object Drawing.Size(420, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $fSm }
@@ -1500,6 +1503,14 @@ if ($Gradient) {
 $play.Add_Click({
     Read-Form; Save-Settings $s
     if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
+    # An update that changes how shaders are translated makes every pipeline again: offered ahead of play (once),
+    # where the first start after 2026.12.09.1 built them in the game with seconds-long stutters and no word why.
+    $opt = [string](Get-Launch $hw $s).Env.JAXE_SHADER_OPT
+    $had = $s.ShaderOptSeen -or ((Test-Path -LiteralPath $Cache) -and (Get-ChildItem -LiteralPath $Cache -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if ($s.ShaderOptSeen -ne $opt) {
+        $s.ShaderOptSeen = $opt; Save-Settings $s
+        if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
+    }
     Start-Game $s $hw | Out-Null
 })
 

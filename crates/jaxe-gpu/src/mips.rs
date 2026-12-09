@@ -1607,6 +1607,9 @@ struct Store {
     going: VecDeque<(u64, u64, u64)>,
     /// The frame of the last look at the card's memory ([`Store::trim`]).
     looked: u64,
+    /// The most the kept side holds ([`kept_limit`], at the last look; zero
+    /// before one).
+    limit: u64,
 }
 
 impl Store {
@@ -1693,6 +1696,7 @@ impl Store {
         }
         let frame = crate::frame::current();
         if self.looked == frame {
+            self.trim_to_limit(frame);
             return;
         }
         self.looked = frame;
@@ -1701,6 +1705,10 @@ impl Store {
             while self.drop_oldest(frame).is_some() {}
             return;
         };
+        // A ceiling on the kept side by the target, as a fork of this layer (GPL-3.0-or-later): kept up to the
+        // card's target, a session's kept textures filled a 16 GB card where the fork's held near 6 GB.
+        self.limit = kept_limit(f.target(), kept_cap());
+        self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
@@ -1713,6 +1721,14 @@ impl Store {
         while free < asked {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
+        }
+    }
+
+    fn trim_to_limit(&mut self, frame: u64) {
+        while self.limit > 0 && self.kept_bytes > self.limit {
+            if self.drop_oldest(frame).is_none() {
+                break;
+            }
         }
     }
 
@@ -2716,5 +2732,35 @@ pub(crate) fn line(frames: f64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+}
+
+/// The most the kept side holds: `JAXE_KEPT_MIPS_MB` where set, else a twenty-fourth of the card's target,
+/// between 128 and 512 MB.
+fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
+    cap.unwrap_or((target / 24).clamp(128 << 20, 512 << 20))
+}
+
+/// `JAXE_KEPT_MIPS_MB=<n>`: [`kept_limit`] in MiB (0: no ceiling). Read once.
+fn kept_cap() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let cap = std::env::var("JAXE_KEPT_MIPS_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map(|mb| mb.min(1 << 20) << 20);
+        if let Some(bytes) = cap {
+            tracing::info!(mb = bytes >> 20, "kept mip levels: no more kept (JAXE_KEPT_MIPS_MB)");
+        }
+        cap
+    })
+}
+
+#[cfg(test)]
+mod kept_limit_tests {
+    #[test]
+    fn the_kept_ceiling_scales_with_the_target() {
+        use super::kept_limit;
+        assert_eq!(kept_limit(0, None), 128 << 20);
+        assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
+        assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
+        assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
     }
 }

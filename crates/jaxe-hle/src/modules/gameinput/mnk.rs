@@ -1249,6 +1249,11 @@ pub fn prompt_keys() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
             if !matches!(ctrl, C::LeftTrigger | C::RightTrigger) {
                 keys.sort_by_key(|&vk| is_mouse_button(vk));
             }
+            // B (back, phone down, hold for auto drive in the cinematic camera) names a key that is not Ctrl: in a
+            // vehicle Ctrl is the stick's lean and presses no B, so its prompt read "Ctrl" where only Backspace worked.
+            if ctrl == C::B && keys.iter().any(|vk| !matches!(*vk, 0x10 | 0x11 | 0xA0..=0xA3)) {
+                keys.sort_by_key(|&vk| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3));
+            }
             (ctrl, keys)
         })
         .collect()

@@ -177,13 +177,14 @@ pub(crate) fn place(size: u64) -> Option<(ID3D12Heap, u64, Placed)> {
         .place(size, make)
 }
 
-/// `JAXE_OWNED_SLAB=0` (or `off`/`false`/`no`): every such copy committed
-/// on its own, as before (rdna2-hybrid valve for A/B; read once).
+/// Off unless `JAXE_OWNED_SLAB=1` (or `on`/`true`/`yes`): every such copy
+/// committed on its own. On by default it froze and removed the GPU on
+/// RX 7900 XT/XTX, 9070 XT and 7600 cards after the world loaded (read once).
 fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("JAXE_OWNED_SLAB").is_ok_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+        let on = std::env::var("JAXE_OWNED_SLAB").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
         });
         tracing::info!(on, "owned copies: small ones placed in shared heaps (JAXE_OWNED_SLAB)");
         on

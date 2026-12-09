@@ -20,7 +20,7 @@
 //!
 //! When a count buffer is given, threads at or past `min(max, count)` return
 //! immediately without charging the list's budget or reading uninitialized
-//! tail slots. Each list has a budget (2^27 vertex instances or threads,
+//! tail slots. Each list has a budget (2^29 vertex instances or threads,
 //! groups counted as 64 threads, mesh groups as 128): active records past it
 //! run empty, saturating without 32-bit wraparound so a list of thousands of
 //! garbage records cannot run for seconds either.
@@ -64,12 +64,12 @@ RWStructuredBuffer<uint> dst_args : register(u0);
 // The list's work so far (vertex instances, threads): past the budget,
 // records run empty.
 RWStructuredBuffer<uint> budget : register(u1);
-static const uint BUDGET = 1u << 27;
+static const uint BUDGET = 1u << 29;
 // The vertices or indices an instance from which a draw record runs empty.
 static const uint MOST_DRAW = 1u << 23;
 // Groups of one dispatch; more run empty.
 static const uint GROUPS = 1u << 20;
-static const uint SPLIT = 2;
+static const uint SPLIT = 8;
 // Each group charges the budget once: the costs of its records go here,
 // one thread charges their sum, saturating as each record would in lane
 // order, and every thread then reads whether its own record fitted. A
@@ -444,7 +444,7 @@ fn validate_layout(
 
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
-pub(crate) const SPLIT: u32 = 2;
+pub(crate) const SPLIT: u32 = 8;
 pub(crate) const PART: u32 = 65_535;
 pub(crate) const PART_BYTES: u64 = 12;
 
@@ -491,8 +491,9 @@ pub(crate) enum Bound {
     /// The writer adds once per 16x16 tile of the screen (at most 32,640).
     Screen = 2,
     /// No bound is read for it, and nothing read says its record can pass
-    /// the limit (it is not one of [`OVER`]); a diagnostics build checks
-    /// every such record ([`record_check`]).
+    /// the limit (it is not one of [`OVER`]): executed as made below
+    /// [`BIG_RENDER`]; a diagnostics build checks every such record
+    /// ([`record_check`]).
     Unread = 3,
 }
 
@@ -608,7 +609,40 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
         return None;
     }
-    Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
+    match BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)) {
+        Ok(i) => Some(BOUNDED[i].1),
+        // A program nothing read bounds is executed in parts where the
+        // render size passes 1440p by a margin: there its record can pass
+        // PART groups in x, and the groups past it never ran (smeared
+        // textures and black tiles at the bottom of the screen, from about
+        // 4.2M pixels). Below it, as made: parts cost a clamp, a barrier and
+        // eight executions each, 12 % of the frame rate at 1440p.
+        Err(_) if big_render() => None,
+        Err(_) => Some(Bound::Unread),
+    }
+}
+
+/// Render pixels past which [`bounded`] splits programs nothing bounds.
+const BIG_RENDER: u64 = 4_000_000;
+
+/// Whether the render size (the reported display mode times the upscaler's
+/// scale, 1 without one) passes [`BIG_RENDER`]; `JAXE_SPLIT_UNREAD=1`/`0`
+/// forces it. Read once.
+fn big_render() -> bool {
+    static BIG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BIG.get_or_init(|| {
+        let forced = std::env::var("JAXE_SPLIT_UNREAD").ok().map(|v| v.trim() == "1");
+        let (w, h) = crate::dxgi::display_size();
+        let scale = if std::env::var("JAXE_UPSCALER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+            1.0
+        } else {
+            std::env::var("JAXE_UPSCALER_SCALE").ok().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(1.0).clamp(0.1, 1.0)
+        };
+        let pixels = (f64::from(w) * scale) as u64 * (f64::from(h) * scale) as u64;
+        let big = forced.unwrap_or(pixels > BIG_RENDER);
+        tracing::info!(pixels, big, "indirect: dispatches nothing bounds executed in parts at this render size (JAXE_SPLIT_UNREAD)");
+        big
+    })
 }
 
 /// Diagnostics: in `list`, before the execution of the record at `src` of a
@@ -913,7 +947,7 @@ mod clamp_shader_tests {
             }
             // Room for 2,500 -> records 0 & 1 fit (2,000), record 2 overflows (1,000 > 500),
             // record 3 has cost 0 so still passes unchanged.
-            *ov_budget_p.add(0) = (1u32 << 27) - 2_500;
+            *ov_budget_p.add(0) = (1u32 << 29) - 2_500;
         }
 
         // 2. Test compute split (IN_PARTS) for 115,200 groups in x.
@@ -947,7 +981,7 @@ mod clamp_shader_tests {
         // 4. Upper-bound saturation stress test: 64 active draw records each at the
         // max per-record draw cost (vertex_count = 1, instance_count = 1 << 26 -> cost = 2^26).
         // Combined with the source invariant check above, verifies that only the first 2
-        // records (2 * 2^26 == BUDGET == 2^27) pass and records 2..64 are clamped to 0.
+        // records (8 * 2^26 == BUDGET == 2^29) pass and records 8..64 are clamped to 0.
         let (wrap_src, wrap_src_p) = make_shared(4096);
         let (wrap_dst, wrap_dst_p) = make_shared(4096);
         let (wrap_budget, wrap_budget_p) = make_shared(256);
@@ -1052,7 +1086,7 @@ mod clamp_shader_tests {
             assert_eq!((*ov_dst_p.add(4), *ov_dst_p.add(5)), (500, 2));
             assert_eq!((*ov_dst_p.add(8), *ov_dst_p.add(9)), (0, 0));
             assert_eq!((*ov_dst_p.add(12), *ov_dst_p.add(13)), (0, 0));
-            assert_eq!(*ov_budget_p.add(0), 1u32 << 27, "budget should saturate cleanly");
+            assert_eq!(*ov_budget_p.add(0), 1u32 << 29, "budget should saturate cleanly");
             assert_eq!(*ov_budget_p.add(5), 1, "only record 2 overflowed");
             assert_eq!(*ov_budget_p.add(6), 4, "all 4 records counted");
 
@@ -1073,17 +1107,17 @@ mod clamp_shader_tests {
             assert_eq!(*mesh_budget_p.add(5), 1, "1 mesh sentinel record changed");
             assert_eq!(*mesh_budget_p.add(6), 3, "all 3 mesh records counted");
 
-            // Verify Case 4 (64 * 2^26 upper-bound saturation stress test: only records 0 and 1 fit).
+            // Verify Case 4 (64 * 2^26 upper-bound saturation stress test: only records 0..8 fit).
             for i in 0..64usize {
-                let expected = if i < 2 { (1, 1u32 << 26) } else { (0, 0) };
+                let expected = if i < 8 { (1, 1u32 << 26) } else { (0, 0) };
                 assert_eq!(
                     (*wrap_dst_p.add(i * 4), *wrap_dst_p.add(i * 4 + 1)),
                     expected,
                     "record {i} mismatch in 64x2^26 upper-bound saturation test"
                 );
             }
-            assert_eq!(*wrap_budget_p.add(0), 1u32 << 27, "budget must saturate at BUDGET");
-            assert_eq!(*wrap_budget_p.add(5), 62, "records 2..64 (62 records) must be clamped");
+            assert_eq!(*wrap_budget_p.add(0), 1u32 << 29, "budget must saturate at BUDGET");
+            assert_eq!(*wrap_budget_p.add(5), 56, "records 8..64 (56 records) must be clamped");
             assert_eq!(*wrap_budget_p.add(6), 64, "all 64 records counted");
         }
     }

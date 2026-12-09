@@ -2591,6 +2591,41 @@ macro_rules! once {
     }};
 }
 
+/// Whether a list can be built from the list before it: the layout read now names the same entries in the same
+/// order (each its index and class), and the list before holds a record for each.
+fn names_the_same(entries: &[u32], before: &[u32], records: usize) -> bool {
+    const SHAPE: u32 = crate::tablefill::INDEX | 3 << crate::tablefill::CLASS_SHIFT;
+    entries.len() == before.len() && records == entries.len() && entries.iter().zip(before).all(|(e, old)| (e ^ old) & SHAPE == 0)
+}
+
+/// Whether the words of the list before, and the places of their entries, are sized as a whole build sizes them
+/// for a table of `count` slots (a word and a place for each slot, one of each for an empty table).
+fn sized_for(count: u32, words: usize, at: usize) -> bool {
+    words == count.max(1) as usize && at == words
+}
+
+/// Whether the vertex range `[first, first + count)` fits `size` bytes at `stride` bytes a vertex, summed in u64
+/// (in u32 a wrapped range handed the GPU a tiny span for a huge draw).
+fn vertices_fit(first: u32, count: u32, stride: u64, size: u64) -> bool {
+    (u64::from(first) + u64::from(count)).checked_mul(stride).is_some_and(|len| len <= size)
+}
+
+#[cfg(test)]
+mod ported_tests {
+    use super::{names_the_same, sized_for, vertices_fit};
+
+    #[test]
+    fn short_lists_and_wrapped_ranges_are_refused() {
+        let now: Vec<u32> = (0..7).collect();
+        assert!(!names_the_same(&now, &now, 6));
+        assert!(names_the_same(&now, &now, 7));
+        assert!(sized_for(7, 7, 7) && sized_for(0, 1, 1));
+        assert!(!sized_for(7, 6, 6) && !sized_for(7, 7, 6) && !sized_for(0, 0, 0));
+        assert!(!vertices_fit(0xFFFF_FFF0, 0x20, 4, 4096));
+        assert!(vertices_fit(100, 300, 16, 6400));
+    }
+}
+
 fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
     let slot = slot as usize;
     if roots.len() <= slot {
@@ -6184,11 +6219,25 @@ impl State {
             built.entries.clear();
             built.clear_bytes();
             let count = tablefill::entries(described, &mut built.entries)?;
-            const SHAPE: u32 = tablefill::INDEX | 3 << tablefill::CLASS_SHIFT;
+            if from_before
+                && built.entries.len() == built.before.len()
+                && (built.records.len() != built.entries.len() || !sized_for(count, built.words.len(), built.at.len()))
+            {
+                // (A build from such a list wrote a record past the end: "index out of bounds" after ~30 minutes;
+                // from a fork of this layer, GPL-3.0-or-later.)
+                once!(
+                    entries = built.entries.len(),
+                    records = built.records.len(),
+                    words = built.words.len(),
+                    at = built.at.len(),
+                    count,
+                    "descriptor tables: the list before is short of a record, a word or a place for some entry; built whole (said once)"
+                );
+            }
             let from_before = from_before
                 && count == built.count
-                && built.entries.len() == built.before.len()
-                && built.entries.iter().zip(&built.before).all(|(e, old)| (e ^ old) & SHAPE == 0);
+                && names_the_same(&built.entries, &built.before, built.records.len())
+                && sized_for(count, built.words.len(), built.at.len());
             if !from_before {
                 built.words.clear();
                 built.words.resize(count.max(1) as usize, host.title_null());
@@ -7291,7 +7340,7 @@ impl State {
             let from = v.address + u64::from(first) * stride;
             if v.address == 0
                 || stride == 0
-                || u64::from(first + count) * stride > u64::from(v.size)
+                || !vertices_fit(first, count, stride, u64::from(v.size))
                 || crate::shadow::find(from, rects * 3 * stride).is_none()
             {
                 once!(slot, "rectangles: vertices outside their buffer, not drawn");

@@ -434,27 +434,17 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 continue;
             }
             if c.is_ascii() {
-                let glyph = font::glyph(c);
                 let left = look.margin + col * CELL_W + big;
-                // The picture's pixels for one of the glyph's.
+                // The picture's pixels for one of the glyph's: the glyph's coverage depends on the character
+                // and this alone (its corner is a whole pixel), so it is worked out once and kept.
                 let k = look.scale * big as f32;
                 let (x0, y0) = (px(left), px(top));
-                let x1 = px(left + glyph[0].len() as u32 * big).min(width);
+                let x1 = px(left + 2 * font::WIDTH as u32 * big).min(width);
                 let y1 = px(top + GLYPH_H * big).min(height);
+                let shape = glyph_cover(c, k);
                 for y in y0..y1 {
-                    let (v0, v1) = ((y - y0) as f32 / k, (y + 1 - y0) as f32 / k);
                     for x in x0..x1 {
-                        let (u0, u1) = ((x - x0) as f32 / k, (x + 1 - x0) as f32 / k);
-                        let mut cover = 0.0f32;
-                        for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
-                            let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
-                            for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
-                                if glyph[gy][gx] {
-                                    cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
-                                }
-                            }
-                        }
-                        let cover = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
+                        let cover = shape.at((x - x0) as usize, (y - y0) as usize);
                         if cover > 0.0 {
                             let at = (y * width + x) as usize;
                             let under = pixels[at];
@@ -498,6 +488,53 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         height,
         pixels,
     }
+}
+
+/// A glyph's coverage of the picture's pixels at one scale ([`glyph_cover`]), row by row.
+struct Cover {
+    width: usize,
+    cells: Vec<f32>,
+}
+
+impl Cover {
+    fn at(&self, x: usize, y: usize) -> f32 {
+        if x >= self.width { 0.0 } else { self.cells.get(y * self.width + x).copied().unwrap_or(0.0) }
+    }
+}
+
+/// The coverage of ASCII `c`'s smoothed glyph over the pixels from its corner, `k` picture pixels to one of
+/// the glyph's, kept per character and scale: the same sums the drawing made per pixel before.
+fn glyph_cover(c: char, k: f32) -> std::sync::Arc<Cover> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, OnceLock};
+    static SHAPES: OnceLock<Mutex<HashMap<(char, u32), Arc<Cover>>>> = OnceLock::new();
+    let shapes = SHAPES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = shapes.lock().unwrap_or_else(|e| e.into_inner()).get(&(c, k.to_bits())) {
+        return hit.clone();
+    }
+    let glyph = font::glyph(c);
+    let width = (glyph[0].len() as f32 * k).ceil() as usize + 1;
+    let height = (glyph.len() as f32 * k).ceil() as usize + 1;
+    let mut cells = vec![0.0f32; width * height];
+    for y in 0..height {
+        let (v0, v1) = (y as f32 / k, (y + 1) as f32 / k);
+        for x in 0..width {
+            let (u0, u1) = (x as f32 / k, (x + 1) as f32 / k);
+            let mut cover = 0.0f32;
+            for gy in (v0 as usize)..glyph.len().min(v1.ceil() as usize) {
+                let tall = v1.min(gy as f32 + 1.0) - v0.max(gy as f32);
+                for gx in (u0 as usize)..glyph[gy].len().min(u1.ceil() as usize) {
+                    if glyph[gy][gx] {
+                        cover += tall * (u1.min(gx as f32 + 1.0) - u0.max(gx as f32));
+                    }
+                }
+            }
+            cells[y * width + x] = (cover / ((u1 - u0) * (v1 - v0))).clamp(0.0, 1.0);
+        }
+    }
+    let shape = Arc::new(Cover { width, cells });
+    shapes.lock().unwrap_or_else(|e| e.into_inner()).insert((c, k.to_bits()), shape.clone());
+    shape
 }
 
 /// How a back buffer's texel is laid out.

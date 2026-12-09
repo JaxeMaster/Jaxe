@@ -97,7 +97,7 @@ mod sampler {
     const COLUMNS: u16 = 38;
     const GRAPH: usize = COLUMNS as usize * 4;
     /// How often the panel is made anew.
-    const REFRESH: Duration = Duration::from_millis(250);
+    const REFRESH: Duration = Duration::from_millis(500);
     /// The frames the rate and the time are of: the last second's.
     const RATE_OVER_MS: f32 = 1000.0;
     /// The frames the lows and the longest frame are of: the last minute's.
@@ -106,7 +106,7 @@ mod sampler {
     const LOWS_LEAST: usize = 100;
     /// The samples of the presents' count the presented rate is over (the
     /// last second's, at [`REFRESH`]).
-    const PRESENT_SAMPLES: usize = 5;
+    const PRESENT_SAMPLES: usize = 3;
 
     /// What the panel is made from, kept while it shows.
     pub(super) struct Sampler {
@@ -286,7 +286,107 @@ mod sampler {
         format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
     }
 
-    /// The PC's physical memory: (used, total) bytes.
+    /// The PC's memory sticks from the firmware's SMBIOS tables ("4x DDR4 3600 MT/s"), read once, and the
+/// memory's latency once measured on a thread of its own (a pointer chase through 64 MB), None until then.
+fn memory_kind() -> (&'static str, Option<f64>) {
+    static KIND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    static LATENCY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let kind = KIND.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("jaxe ram latency".to_owned())
+            .spawn(|| LATENCY.store(chase_ns().to_bits(), std::sync::atomic::Ordering::Relaxed))
+            .ok();
+        smbios_sticks().unwrap_or_else(|| "RAM".to_owned())
+    });
+    let ns = f64::from_bits(LATENCY.load(std::sync::atomic::Ordering::Relaxed));
+    (kind, (ns > 0.0).then_some(ns))
+}
+
+/// SMBIOS type 17 (memory device) records: count of populated sticks, their type and configured speed.
+fn smbios_sticks() -> Option<String> {
+    use windows_sys::Win32::System::SystemInformation::GetSystemFirmwareTable;
+    const RSMB: u32 = u32::from_be_bytes(*b"RSMB");
+    // SAFETY: a size query, then the table into a buffer of that size.
+    let len = unsafe { GetSystemFirmwareTable(RSMB, 0, std::ptr::null_mut(), 0) };
+    if len < 8 {
+        return None;
+    }
+    let mut buf = vec![0u8; len as usize];
+    if unsafe { GetSystemFirmwareTable(RSMB, 0, buf.as_mut_ptr().cast(), len) } != len {
+        return None;
+    }
+    parse_sticks(&buf[8..])
+}
+
+/// [`smbios_sticks`] on the structure table (after the 8-byte RawSMBIOSData header).
+fn parse_sticks(table: &[u8]) -> Option<String> {
+    let word = |b: &[u8], at: usize| b.get(at..at + 2).map(|w| u16::from_le_bytes([w[0], w[1]]));
+    let (mut count, mut kind, mut speed) = (0u32, 0u8, 0u32);
+    let mut at = 0;
+    while at + 4 <= table.len() {
+        let (ty, size) = (table[at], usize::from(table[at + 1]));
+        if ty == 127 || size < 4 || at + size > table.len() {
+            break;
+        }
+        let s = &table[at..at + size];
+        // Size 0 is an empty slot; 0xFFFF unknown.
+        if ty == 17 && word(s, 0x0C).is_some_and(|z| z != 0 && z != 0xFFFF) {
+            count += 1;
+            kind = s.get(0x12).copied().unwrap_or(kind);
+            let configured = word(s, 0x20).filter(|&v| v != 0 && v != 0xFFFF).map(u32::from);
+            let rated = word(s, 0x15).filter(|&v| v != 0 && v != 0xFFFF).map(u32::from);
+            speed = speed.max(configured.or(rated).unwrap_or(0));
+        }
+        // The strings after the formatted part end with two zero bytes.
+        let mut end = at + size;
+        while end + 1 < table.len() && !(table[end] == 0 && table[end + 1] == 0) {
+            end += 1;
+        }
+        at = end + 2;
+    }
+    let name = match kind {
+        0x12 => "DDR",
+        0x13 => "DDR2",
+        0x18 => "DDR3",
+        0x1A => "DDR4",
+        0x1B => "LPDDR",
+        0x1C => "LPDDR2",
+        0x1D => "LPDDR3",
+        0x1E => "LPDDR4",
+        0x22 => "DDR5",
+        0x23 => "LPDDR5",
+        _ => "RAM",
+    };
+    (count > 0).then(|| if speed > 0 { format!("{count}x {name} {speed} MT/s") } else { format!("{count}x {name}") })
+}
+
+/// Nanoseconds a load takes from main memory: one random cycle through 64 MB (past every cache), the
+/// best of three passes of a million dependent loads.
+fn chase_ns() -> f64 {
+    const N: usize = 16 << 20;
+    let mut next: Vec<u32> = (0..N as u32).collect();
+    // Sattolo's shuffle: one cycle through every slot.
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    for i in (1..N).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        next.swap(i, (seed % i as u64) as usize);
+    }
+    let mut at = 0u32;
+    let mut best = f64::MAX;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        for _ in 0..1_000_000 {
+            at = next[at as usize];
+        }
+        best = best.min(t.elapsed().as_secs_f64() * 1e9 / 1e6);
+    }
+    std::hint::black_box(at);
+    best
+}
+
+/// The PC's physical memory: (used, total) bytes.
     fn system_ram() -> (u64, u64) {
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         // SAFETY: a sized structure filled by the system.
@@ -456,6 +556,14 @@ mod sampler {
                 v
             }});
             rows.push(Row { band: Band::Plain, spans: {
+                let (sticks, latency) = memory_kind();
+                let mut v = vec![span(0, sticks.to_owned(), Tone::Rgb(CYAN))];
+                if let Some(ns) = latency {
+                    v.push(right(format!("{ns:.0} ns"), Tone::Rgb(ORANGE)));
+                }
+                v
+            }});
+            rows.push(Row { band: Band::Plain, spans: {
                 let mut v = vec![span(0, cut(&gpu_name.replace("AMD ", "").replace("NVIDIA ", ""), 18), Tone::Rgb(CYAN))];
                 let vram = groups.map_or(String::new(), |g| format!("  {:.1} GB", gb(g[0][1])));
                 let busy = if busy.is_nan() { String::new() } else { format!("{busy:.0} %") };
@@ -537,7 +645,8 @@ mod sampler {
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
             rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
-            if let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups()) {
+            // The card's memory as asked once above for this refresh.
+            if let Some(g) = groups {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
                 rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
