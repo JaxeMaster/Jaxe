@@ -40,11 +40,12 @@ export const ADMIN_HTML = `<!doctype html>
     <form id="addForm" class="card">
       <h2>Add a tester</h2>
       <div class="grid">
-        <label>Name <input id="addName" required maxlength="32" pattern="[A-Za-z0-9_.\\-]{1,32}" placeholder="corneluu"></label>
+        <label>Name <input id="addName" required maxlength="39" pattern="[A-Za-z0-9_.\\-]{1,32}(#[0-9]{1,6})?" placeholder="Karakus#3549"></label>
         <label>Fluxer ID <input id="addFluxer" inputmode="numeric" maxlength="25" pattern="\\d{5,25}" placeholder="optional"></label>
       </div>
       <button type="submit">Add and make a key</button>
-      <p class="muted small">Names: letters, digits, dot, dash, underscore; no spaces. The Fluxer ID is the person's
+      <p class="muted small">Names: letters, digits, dot, dash, underscore, no spaces, and a Fluxer tag after # if you like (Karakus#3549);
+      you can rename later. The Fluxer ID is the person's
       numeric Fluxer user ID, for your own records (optional).</p>
     </form>
 
@@ -101,7 +102,7 @@ const ERRORS = {
   wrong_password: 'Wrong password.',
   too_many_attempts: 'Too many wrong passwords from this connection: try again in an hour.',
   admin_not_configured: 'The admin page is off: the relay has no ADMIN_PASSWORD (10 characters or more).',
-  bad_name: 'Names are 1 to 32 letters, digits, dots, dashes or underscores (no spaces).',
+  bad_name: 'Names are 1 to 32 letters, digits, dots, dashes or underscores (no spaces), with a Fluxer tag after # if you like (Karakus#3549).',
   bad_fluxer_id: 'A Fluxer ID is a number of 5 to 25 digits (or leave it empty).',
   name_taken: 'That name has a key already.',
   unknown_name: 'That tester is gone (reload the page).',
@@ -191,6 +192,13 @@ function render() {
         }),
         button('Copy key', '', () => copy(t.key, 'Key of ' + t.name)),
         button('Copy message', 'ghost', () => copy(message(t), 'Message for ' + t.name)),
+        button('Rename', 'ghost', async () => {
+          const to = prompt('New name for ' + t.name + ' (a Fluxer tag after # is fine, e.g. Karakus#3549):', t.name);
+          if (to === null || to.trim() === t.name) return;
+          await call('rename', { name: t.name, newName: to.trim() });
+          if (shown.delete(t.name)) shown.add(to.trim());
+          status(t.name + ' is now ' + to.trim() + '. Their key stays the same.', 'ok');
+        }),
         button('New key', 'ghost', async () => {
           if (!confirm('Make a new key for ' + t.name + '? The old one stops working at once.')) return;
           await call('newKey', { name: t.name });

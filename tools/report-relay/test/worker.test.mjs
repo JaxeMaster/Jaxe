@@ -68,6 +68,12 @@ function makeTesters() {
         rows,
         byHash: (h) => [...rows.values()].find((r) => r.hash === h)?.name || '',
         get: (name) => (rows.has(name) ? name : ''),
+        taken: (name, except = '') => [...rows.keys()].some((n) => n !== except && n.toLowerCase() === name.toLowerCase()),
+        rename: (name, newName) => {
+            const row = rows.get(name);
+            rows.delete(name);
+            rows.set(newName, Object.assign(row, { name: newName }));
+        },
         list: () => [...rows.values()].map(({ name, fluxerId, key, created }) => ({ name, fluxerId, key, created })),
         add: (name, fluxerId, key, hash, now) => rows.set(name, { name, fluxerId, key, hash, created: now }),
         update: (name, fluxerId) => (rows.get(name).fluxerId = fluxerId),
@@ -381,4 +387,23 @@ test('admin: wrong passwords from many addresses lock every login for the hour',
     const env = makeEnv();
     for (let i = 0; i < 50; i++) await api(env, { op: 'list' }, { password: 'guess', ip: `10.0.${Math.floor(i / 9)}.${i}` });
     assert.equal((await api(env, { op: 'list' }, { ip: '10.9.9.9' })).body.error, 'too_many_attempts');
+});
+
+test('admin: a tester can be renamed, to a Fluxer tag too, and keeps their key', async () => {
+    const env = makeEnv();
+    let r = await api(env, { op: 'rename', name: 'alice', newName: 'Alice#3549' });
+    assert.equal(r.status, 200);
+    assert.ok(r.body.testers.some((t) => t.name === 'Alice#3549' && t.key === TESTER_KEY));
+    assert.ok(!r.body.testers.some((t) => t.name === 'alice'));
+    // The same key now posts under the new name.
+    assert.equal((await send(env, { meta: crash(), headers: { 'x-jaxe-tester': TESTER_KEY } })).status, 200);
+    assert.match(posts.at(-1).payload.content, /from tester Alice#3549/);
+    // Changing the case of one's own name is fine; another tester's name in any case is taken.
+    assert.equal((await api(env, { op: 'rename', name: 'Alice#3549', newName: 'alice#3549' })).status, 200);
+    assert.equal((await api(env, { op: 'rename', name: 'alice#3549', newName: 'BOB' })).body.error, 'name_taken');
+    assert.equal((await api(env, { op: 'add', name: 'Bob' })).body.error, 'name_taken');
+    assert.equal((await api(env, { op: 'rename', name: 'alice#3549', newName: 'two words' })).body.error, 'bad_name');
+    assert.equal((await api(env, { op: 'rename', name: 'alice#3549', newName: 'x#abc' })).body.error, 'bad_name');
+    assert.equal((await api(env, { op: 'rename', name: 'nobody', newName: 'x' })).body.error, 'unknown_name');
+    assert.equal((await api(env, { op: 'add', name: 'Karakus#3549' })).status, 200);
 });

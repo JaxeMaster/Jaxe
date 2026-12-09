@@ -214,7 +214,8 @@ export function admitReport(store, signature, now, lim, tester = false) {
 // ---- tester keys ----
 // Kept in the Durable Object's table (name, Fluxer ID, key, key hash), managed on the admin page (/admin).
 
-export const TESTER_NAME = /^[\w.-]{1,32}$/;
+// A name: letters, digits, dot, dash, underscore, and a Fluxer tag after '#' if wanted (Karakus#3549).
+export const TESTER_NAME = /^[A-Za-z0-9_.-]{1,32}(#\d{1,6})?$/;
 export const FLUXER_ID = /^(\d{5,25})?$/;
 export const TESTER_KEY = /^jxt_[A-Za-z0-9_-]{16,100}$/;
 
@@ -259,7 +260,7 @@ export function adminAction(store, testers, ask, now) {
         case 'add':
             if (!TESTER_NAME.test(name)) return bad('bad_name');
             if (!FLUXER_ID.test(fluxerId)) return bad('bad_fluxer_id');
-            if (testers.get(name)) return bad('name_taken');
+            if (testers.taken(name)) return bad('name_taken');
             if (testers.byHash(ask.keyHash)) return bad('key_taken');
             testers.add(name, fluxerId, ask.key, ask.keyHash, now);
             return done();
@@ -268,6 +269,15 @@ export function adminAction(store, testers, ask, now) {
             if (!FLUXER_ID.test(fluxerId)) return bad('bad_fluxer_id');
             testers.update(name, fluxerId);
             return done();
+        case 'rename': {
+            const newName = String(a.newName || '');
+            if (!testers.get(name)) return bad('unknown_name');
+            if (!TESTER_NAME.test(newName)) return bad('bad_name');
+            // (Taken by another tester in any letter case; changing the case of one's own name is fine.)
+            if (testers.taken(newName, name)) return bad('name_taken');
+            testers.rename(name, newName);
+            return done();
+        }
         case 'newKey':
             if (!testers.get(name)) return bad('unknown_name');
             testers.setKey(name, ask.key, ask.keyHash);
@@ -318,6 +328,9 @@ export class Limiter {
         this.testers = {
             byHash: (h) => (h ? one('SELECT name FROM testers WHERE key_hash = ?', h)?.name || '' : ''),
             get: (name) => one('SELECT name FROM testers WHERE name = ?', name)?.name || '',
+            taken: (name, except = '') =>
+                Boolean(one('SELECT name FROM testers WHERE name = ? COLLATE NOCASE AND name != ?', name, except)),
+            rename: (name, newName) => sql.exec('UPDATE testers SET name = ? WHERE name = ?', newName, name),
             list: () =>
                 sql
                     .exec('SELECT name, fluxer_id, key, created FROM testers ORDER BY created, name')
@@ -430,7 +443,7 @@ async function admin(request, env, url) {
     const authed = given.length > 0 && (await sha256Hex(given)) === (await sha256Hex(password));
     const ip = request.headers.get('cf-connecting-ip') || 'unknown';
     const ipHash = (await sha256Hex(`${env.IP_SALT || ''}:admin:${ip}`)).slice(0, 24);
-    const ask = { op: 'admin', ipHash, authed, action: { op: action.op, name: action.name, fluxerId: action.fluxerId } };
+    const ask = { op: 'admin', ipHash, authed, action: { op: action.op, name: action.name, newName: action.newName, fluxerId: action.fluxerId } };
     if (authed && (action.op === 'add' || action.op === 'newKey')) {
         // (An admin may set a key of their own choosing when adding: to move keys given out before.)
         ask.key = action.op === 'add' && TESTER_KEY.test(String(action.key || '')) ? String(action.key) : newTesterKey();

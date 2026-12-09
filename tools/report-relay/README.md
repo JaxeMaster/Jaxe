@@ -55,6 +55,7 @@ ADMIN_PASSWORD`; without it the page is off). There you can:
 
 - add a tester (name, and their Fluxer user ID for your records): a key is made at once;
 - copy a key, or a ready message for the tester with the key and where to enter it;
+- rename someone, e.g. to their Fluxer tag (Karakus#3549): their key stays the same;
 - make a new key for someone (the old one stops working at once) or remove them;
 - export the list (name, Fluxer ID, key, date) as CSV or JSON.
 
