@@ -24,8 +24,9 @@ pub(crate) enum Op {
 pub(crate) enum Why {
     /// Its host pipeline was still being made (smooth compiles drop the draw until it is).
     BeingMade = 0,
-    /// Its pipeline is left out by the AMD mesh program workaround (`JAXE_AMD_LEAVE_OUT`).
-    AmdMesh = 1,
+    /// Its pipeline is left out by the AMD driver crash workaround (`JAXE_AMD_LEAVE_OUT`: two mesh programs and the
+    /// dive's draw by default).
+    AmdCrash = 1,
     /// Its pipeline is left out by the AMD breakable-glass prepass workaround (`JAXE_AMD_GLASS_PREPASS`).
     AmdGlass = 2,
     /// Its pipeline is left out by name (`JAXE_LEAVE_OUT`, `JAXE_SKIP_PIPELINES`).
@@ -42,9 +43,9 @@ const WHYS: usize = 6;
 const OP_NAMES: [&str; OPS] = ["draws", "dispatches", "indirect executions"];
 const WHY_NAMES: [&str; WHYS] = [
     "pipeline being made",
-    "left out by the AMD mesh workaround",
-    "left out by the AMD glass prepass workaround",
-    "left out by name",
+    "left out by the AMD crash workaround (JAXE_AMD_LEAVE_OUT)",
+    "left out by the AMD glass prepass workaround (JAXE_AMD_GLASS_PREPASS)",
+    "left out by name (JAXE_LEAVE_OUT, JAXE_SKIP_PIPELINES)",
     "pipeline could not be made",
     "other (binding, inputs or arguments)",
 ];
@@ -102,13 +103,13 @@ mod tests {
     fn totals_by_kind_and_reason_unrounded() {
         let mut counts = [[0; WHYS]; OPS];
         counts[Op::Draw as usize][Why::BeingMade as usize] = 37;
-        counts[Op::Draw as usize][Why::AmdMesh as usize] = 3;
+        counts[Op::Draw as usize][Why::AmdCrash as usize] = 3;
         counts[Op::Indirect as usize][Why::Other as usize] = 1;
         assert_eq!(
             line(&counts, 5.04, 212).as_deref(),
             Some(
                 "not run by the layer in the last 5.0 s (212 frames), in all: draws 40 (pipeline being made 37, left \
-                 out by the AMD mesh workaround 3); indirect executions 1 (other (binding, inputs or arguments) 1)"
+                 out by the AMD crash workaround (JAXE_AMD_LEAVE_OUT) 3); indirect executions 1 (other (binding, inputs or arguments) 1)"
             )
         );
     }

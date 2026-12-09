@@ -61,6 +61,8 @@ pub(crate) struct Pending {
     /// one-time draw unknown to [`Pending::lasting`] can only be lost once
     /// per pipeline, not forever (#335).
     dropped_once: AtomicBool,
+    /// A dropped draw or dispatch with it, left out, was said ([`drop_why`]).
+    left_out_said: AtomicBool,
     /// When a budgeted wait first dropped a draw with it ([`may_drop`]'s window starts there).
     dropped_since: OnceLock<Instant>,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
@@ -88,6 +90,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
+            left_out_said: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: None,
         }
@@ -108,6 +111,7 @@ impl Pending {
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
+            left_out_said: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: Some(base.clone()),
         }
@@ -1587,7 +1591,7 @@ fn left_out_by(shaders: &[Arc<Shader>]) -> Option<Why> {
         return Some(Why::Named);
     }
     if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
-        return Some(Why::AmdMesh);
+        return Some(Why::AmdCrash);
     }
     if amd_glass_left_out(shaders) {
         return Some(Why::AmdGlass);
@@ -1598,7 +1602,7 @@ fn left_out_by(shaders: &[Arc<Shader>]) -> Option<Why> {
 fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     Some(match left_out_by(shaders)? {
         Why::Named => "named in JAXE_LEAVE_OUT",
-        Why::AmdMesh => "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)",
+        Why::AmdCrash => "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)",
         _ => "AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)",
     })
 }
@@ -1612,10 +1616,7 @@ pub(crate) fn drop_why(p: &Pending) -> Why {
         Some(Some(_)) => Why::Other,
         Some(None) => match left_out_by(&p.shaders) {
             Some(why) => {
-                static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
-                let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
-                if !said.contains(&p.key) {
-                    said.push(p.key.clone());
+                if !p.left_out_said.load(Ordering::Relaxed) && !p.left_out_said.swap(true, Ordering::Relaxed) {
                     tracing::info!(
                         pipeline = %p.key,
                         shaders = ?p.shaders,
