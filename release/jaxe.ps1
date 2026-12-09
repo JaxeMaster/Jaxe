@@ -589,7 +589,8 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
         $async = $ps.BeginInvoke()
         $t0 = Get-Date
         while (-not $async.IsCompleted) {
-            if (((Get-Date) - $t0).TotalSeconds -gt $limitS) { [void]$ps.BeginStop($null, $null); $ps = $null; return $null }
+            # Out of time, or the window was closed meanwhile (its closing runs in DoEvents below): the work is given up.
+            if ($script:closing -or ((Get-Date) - $t0).TotalSeconds -gt $limitS) { [void]$ps.BeginStop($null, $null); $ps = $null; return $null }
             [Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 30
         }
@@ -1034,6 +1035,8 @@ function Start-Game($s, $hw) {
     $script:viseWhy = 'it is not available (offline?).'
     if ($viseOn -and -not (Set-Vise $true)) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     if (-not $viseOn) { [void](Set-Vise $false) }
+    # The window was closed while it waited for the mod menu's download: no game is started from a closed launcher.
+    if ($script:closing) { return }
     if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'Multiplayer needs System > Mods (mods folder) On. The game starts without it.' | Out-Null }
     elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (sixm) could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
@@ -7867,6 +7870,7 @@ foreach ($hp in @($pages[1], $pages[2], $pages[3], $pgSearch, $descPanel)) { if 
 $f.Controls.Add($bar)
 $f.Controls.Add($sidebar)
 $f.Add_FormClosing({
+    $script:closing = $true
     # Window size, position and maximized state.
     try {
         $b = if ($f.WindowState -eq 'Normal') { $f.Bounds } else { $f.RestoreBounds }
