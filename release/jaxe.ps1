@@ -6495,7 +6495,7 @@ function Show-FeedbackDialog {
     [void]$d.ShowDialog($f)
     $d.Dispose(); $font.Dispose()
 }
-# Tools > Tester Key: the key a tester got from the developers (testers.mjs in tools\report-relay), kept in
+# Tools > Tester Key: the key a tester got from the developers (the relay's admin page, tools\report-relay), kept in
 # jaxe.ini and sent with every report from this PC.
 function Show-TesterKeyDialog {
     $font = New-Object Drawing.Font('Segoe UI', 9)

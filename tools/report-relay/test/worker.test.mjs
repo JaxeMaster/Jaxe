@@ -4,11 +4,12 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import worker, { admitAddress, admitReport, admitTester, checkZip, parseMeta, parseTesters } from '../src/worker.js';
+import worker, { checkZip, handleAsk, newTesterKey, parseMeta, TESTER_KEY as KEY_FORMAT } from '../src/worker.js';
 
 const lim = { maxZipBytes: 2097152, ipPerHour: 3, ipPerDay: 8, globalPerDay: 300, fullPerSignature: 3, testerPerHour: 30, testerPerDay: 200 };
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const TESTER_KEY = 'jxt_testkey_for_alice';
+const ADMIN_PW = 'correct horse battery';
 
 // A flat zip of named text files (stored, not compressed): what the launcher sends.
 function makeZip(files) {
@@ -61,34 +62,44 @@ const zip = makeZip([
     ['settings.ini', 'k=v\n'],
 ]);
 
+function makeTesters() {
+    const rows = new Map();
+    return {
+        rows,
+        byHash: (h) => [...rows.values()].find((r) => r.hash === h)?.name || '',
+        get: (name) => (rows.has(name) ? name : ''),
+        list: () => [...rows.values()].map(({ name, fluxerId, key, created }) => ({ name, fluxerId, key, created })),
+        add: (name, fluxerId, key, hash, now) => rows.set(name, { name, fluxerId, key, hash, created: now }),
+        update: (name, fluxerId) => (rows.get(name).fluxerId = fluxerId),
+        setKey: (name, key, hash) => Object.assign(rows.get(name), { key, hash }),
+        remove: (name) => rows.delete(name),
+    };
+}
+
 function makeEnv(extra = {}) {
     const map = new Map();
     const store = { get: (k) => map.get(k) || 0, bump: (k) => map.set(k, (map.get(k) || 0) + 1) };
+    const testers = makeTesters();
+    testers.add('alice', '', TESTER_KEY, sha(TESTER_KEY), 1);
+    testers.add('bob', '', 'jxt_other_key_123456', sha('jxt_other_key_123456'), 2);
     return {
         FLUXER_WEBHOOK_URL: 'https://fluxer.test/hook',
         IP_SALT: 's',
-        TESTER_KEYS: `alice:${sha(TESTER_KEY)},bob:${sha('jxt_other')}`,
+        ADMIN_PASSWORD: ADMIN_PW,
         ...extra,
         map,
+        testers,
         LIMITER: {
             idFromName: (n) => n,
             get: () => ({
                 fetch: async (_u, init) => {
-                    const ask = JSON.parse(init.body);
-                    const now = Date.now();
-                    const r =
-                        ask.op === 'address'
-                            ? { ok: admitAddress(store, ask.ipHash, now, ask.limits) }
-                            : ask.op === 'tester'
-                              ? { ok: admitTester(store, ask.name, now, ask.limits) }
-                              : admitReport(store, ask.signature, now, ask.limits, Boolean(ask.tester));
-                    return Response.json(r);
+                    const r = handleAsk(store, testers, JSON.parse(init.body), Date.now());
+                    return Response.json(r.body, { status: r.status });
                 },
             }),
         },
     };
 }
-
 let posts;
 let upstream;
 beforeEach(() => {
@@ -213,12 +224,6 @@ test('a wrong tester key is refused and still counts against the address', async
     assert.equal(posts.length, 0);
 });
 
-test('parseTesters takes only well-formed pairs', () => {
-    const m = parseTesters(`alice:${sha('a')}, bad entry,eve:1234,bob:${sha('b')}`);
-    assert.deepEqual([...m.values()], ['alice', 'bob']);
-    assert.equal(parseTesters(undefined).size, 0);
-});
-
 test('bad uploads are refused and nothing is posted', async () => {
     const env = makeEnv();
     const evil = makeZip([['payload.exe', 'MZ']]);
@@ -277,4 +282,103 @@ test('no address is stored as it is', async () => {
     const env = makeEnv();
     await send(env, { meta: crash(), ip: '7.7.7.7' });
     assert.ok(![...env.map.keys()].some((k) => k.includes('7.7.7.7')));
+});
+
+// ---- the admin page ----
+
+async function api(env, body, { password = ADMIN_PW, origin = 'https://relay.test', ip = '3.3.3.3' } = {}) {
+    const headers = { 'content-type': 'application/json', 'cf-connecting-ip': ip };
+    if (origin) headers.origin = origin;
+    if (password !== null) headers.authorization = `Bearer ${password}`;
+    const res = await worker.fetch(new Request('https://relay.test/admin/api', { method: 'POST', headers, body: JSON.stringify(body) }), env);
+    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
+}
+
+test('the admin page is served with a strict policy', async () => {
+    for (const path of ['/admin', '/admin/app.js', '/admin/app.css']) {
+        const res = await worker.fetch(new Request('https://relay.test' + path), makeEnv());
+        assert.equal(res.status, 200, path);
+        assert.match(res.headers.get('content-security-policy'), /default-src 'none'; script-src 'self'/);
+        assert.equal(res.headers.get('x-frame-options'), 'DENY');
+    }
+    const html = await (await worker.fetch(new Request('https://relay.test/admin'), makeEnv())).text();
+    assert.doesNotMatch(html, /<script>|\son[a-z]+=/i);
+});
+
+test('admin: list, add, update, new key, remove', async () => {
+    const env = makeEnv();
+    let r = await api(env, { op: 'list' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.body.testers.map((t) => t.name), ['alice', 'bob']);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+
+    r = await api(env, { op: 'add', name: 'corneluu', fluxerId: '1234567890123' });
+    assert.equal(r.status, 200);
+    const added = r.body.testers.find((t) => t.name === 'corneluu');
+    assert.match(added.key, KEY_FORMAT);
+    assert.equal(added.fluxerId, '1234567890123');
+    // The new key works for reports at once.
+    assert.equal((await send(env, { meta: crash(), headers: { 'x-jaxe-tester': added.key } })).status, 200);
+    assert.match(posts.at(-1).payload.content, /from tester corneluu/);
+
+    r = await api(env, { op: 'update', name: 'corneluu', fluxerId: '99999' });
+    assert.equal(r.body.testers.find((t) => t.name === 'corneluu').fluxerId, '99999');
+
+    r = await api(env, { op: 'newKey', name: 'corneluu' });
+    const renewed = r.body.testers.find((t) => t.name === 'corneluu').key;
+    assert.notEqual(renewed, added.key);
+    assert.equal((await send(env, { meta: crash(), headers: { 'x-jaxe-tester': added.key }, ip: '4.4.4.4' })).body.error, 'bad_tester_key');
+    assert.equal((await send(env, { meta: crash(), headers: { 'x-jaxe-tester': renewed } })).status, 200);
+
+    r = await api(env, { op: 'remove', name: 'corneluu' });
+    assert.ok(!r.body.testers.some((t) => t.name === 'corneluu'));
+    assert.equal((await send(env, { meta: crash(), headers: { 'x-jaxe-tester': renewed }, ip: '4.4.4.5' })).body.error, 'bad_tester_key');
+});
+
+test('admin: an existing key can be moved in when adding', async () => {
+    const env = makeEnv();
+    const key = 'jxt_6v83sYysWS5kWj0KxMOEXlJL7xcF-3QN';
+    const r = await api(env, { op: 'add', name: 'saka', key });
+    assert.equal(r.body.testers.find((t) => t.name === 'saka').key, key);
+    assert.equal((await api(env, { op: 'add', name: 'other', key })).body.error, 'key_taken');
+    // A malformed key is not taken over: a fresh one is made.
+    const r2 = await api(env, { op: 'add', name: 'x1', key: 'not a key' });
+    assert.match(r2.body.testers.find((t) => t.name === 'x1').key, KEY_FORMAT);
+});
+
+test('admin: input is checked', async () => {
+    const env = makeEnv();
+    assert.equal((await api(env, { op: 'add', name: 'two words' })).body.error, 'bad_name');
+    assert.equal((await api(env, { op: 'add', name: '<b>x</b>' })).body.error, 'bad_name');
+    assert.equal((await api(env, { op: 'add', name: 'x', fluxerId: '12ab' })).body.error, 'bad_fluxer_id');
+    assert.equal((await api(env, { op: 'add', name: 'alice' })).body.error, 'name_taken');
+    assert.equal((await api(env, { op: 'remove', name: 'nobody' })).body.error, 'unknown_name');
+    assert.equal((await api(env, { op: 'drop' })).body.error, 'bad_op');
+});
+
+test('admin: wrong passwords are refused and limited; other sites cannot call', async () => {
+    const env = makeEnv();
+    const codes = [];
+    for (let i = 0; i < 11; i++) codes.push((await api(env, { op: 'list' }, { password: 'guess' + i })).status);
+    assert.deepEqual(codes, [401, 401, 401, 401, 401, 401, 401, 401, 401, 401, 429]);
+    // Locked out for the hour even with the right password; another address is not.
+    assert.equal((await api(env, { op: 'list' })).status, 429);
+    assert.equal((await api(env, { op: 'list' }, { ip: '3.3.3.4' })).status, 200);
+    assert.equal((await api(env, { op: 'list' }, { password: null, ip: '3.3.3.6' })).status, 401);
+    assert.equal((await api(env, { op: 'list' }, { origin: 'https://evil.test', ip: '3.3.3.5' })).status, 403);
+    assert.equal((await api(env, { op: 'list' }, { origin: null, ip: '3.3.3.5' })).status, 403);
+    assert.equal((await api(makeEnv({ ADMIN_PASSWORD: 'short' }), { op: 'list' })).body.error, 'admin_not_configured');
+    assert.equal((await api(makeEnv({ ADMIN_PASSWORD: undefined }), { op: 'list' })).body.error, 'admin_not_configured');
+});
+
+test('new keys are random and well-formed', () => {
+    const keys = new Set(Array.from({ length: 200 }, newTesterKey));
+    assert.equal(keys.size, 200);
+    for (const k of keys) assert.match(k, KEY_FORMAT);
+});
+
+test('admin: wrong passwords from many addresses lock every login for the hour', async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 50; i++) await api(env, { op: 'list' }, { password: 'guess', ip: `10.0.${Math.floor(i / 9)}.${i}` });
+    assert.equal((await api(env, { op: 'list' }, { ip: '10.9.9.9' })).body.error, 'too_many_attempts');
 });

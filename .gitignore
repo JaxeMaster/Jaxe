@@ -6,4 +6,3 @@
 .dev.vars
 node_modules/
 .wrangler/
-tools/report-relay/*.local.*

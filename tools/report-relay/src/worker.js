@@ -3,16 +3,19 @@
 // The launcher is open source, so it can hold no secret: it posts crash reports and feedback here, and only this
 // Worker knows the channel's webhook URL (the FLUXER_WEBHOOK_URL secret). Everything a client sends is untrusted:
 // it is rate limited per address, checked against a fixed schema, cut to size and rendered inside code blocks
-// before anything reaches the channel. Nothing is stored but short-lived counters (addresses only as salted hashes).
+// before anything reaches the channel. Nothing is stored but short-lived counters (addresses only as salted hashes)
+// and the tester keys.
 //
 // POST /v1/report   multipart/form-data
 //   meta   JSON: { kind: "crash" | "feedback", version, gpu, cpu, vram_gb, ram_gb, os, profile, lang,
 //                  signature (16 hex, crash), summary (crash headline), message (the user's words) }
 //   logs   optional .zip of text logs (flat; .log .err .txt .ini entries only)
-//   header X-Jaxe-Tester (optional): a tester key (testers.mjs hands them out). A known key gets the tester
+//   header X-Jaxe-Tester (optional): a tester key (made on the admin page, /admin). A known key gets the tester
 //          limits instead of the address's, every report in full and its tester's name on the message; an
 //          unknown one is refused (bad_tester_key), so a tester notices a mistyped key.
 // Answers JSON: { ok: true, id, duplicate } or { ok: false, error }.
+
+import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from './admin.js';
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
@@ -38,16 +41,6 @@ function limits(env) {
     };
 }
 
-// The TESTER_KEYS secret, "name:sha256-of-key" pairs separated by commas: key hash -> tester name. Only the hashes
-// are kept there, so the secret's value gives nobody a usable key.
-export function parseTesters(raw) {
-    const map = new Map();
-    for (const entry of String(raw || '').split(',')) {
-        const m = /^\s*([\w.-]{1,32}):([0-9a-f]{64})\s*$/.exec(entry);
-        if (m) map.set(m[2], m[1]);
-    }
-    return map;
-}
 
 function json(status, body) {
     return new Response(JSON.stringify(body), {
@@ -218,21 +211,123 @@ export function admitReport(store, signature, now, lim, tester = false) {
     return { action, seen };
 }
 
-// The counters' home: one Durable Object (SQLite-backed, so it runs on the free plan), which handles one request
-// at a time, so a check and its count cannot race.
+// ---- tester keys ----
+// Kept in the Durable Object's table (name, Fluxer ID, key, key hash), managed on the admin page (/admin).
+
+export const TESTER_NAME = /^[\w.-]{1,32}$/;
+export const FLUXER_ID = /^(\d{5,25})?$/;
+export const TESTER_KEY = /^jxt_[A-Za-z0-9_-]{16,100}$/;
+
+export function newTesterKey() {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    return 'jxt_' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+// One tester-key request: the tester's limits for a known key; an unknown key counts against the address (so
+// guessing keys costs the same as sending reports).
+export function admitKey(store, testers, keyHash, ipHash, now, lim) {
+    const name = testers.byHash(keyHash);
+    if (!name) return { ok: admitAddress(store, ipHash, now, lim), known: false };
+    return { ok: admitTester(store, name, now, lim), known: true, name };
+}
+
+// Failed admin logins: 10 an hour per address, then the address waits; 50 an hour from everywhere together,
+// then every login waits for the hour (against guessing from many addresses).
+const ADMIN_FAILS_PER_HOUR = 10;
+const ADMIN_FAILS_PER_HOUR_ALL = 50;
+
+// An admin request, once the Worker checked the password (authed). Answers { status, body }.
+export function adminAction(store, testers, ask, now) {
+    const failKey = `adm:${ask.ipHash}:${Math.floor(now / HOUR_MS)}`;
+    const allKey = `adm:all:${Math.floor(now / HOUR_MS)}`;
+    if (store.get(failKey) >= ADMIN_FAILS_PER_HOUR || store.get(allKey) >= ADMIN_FAILS_PER_HOUR_ALL) {
+        return { status: 429, body: { ok: false, error: 'too_many_attempts' } };
+    }
+    if (!ask.authed) {
+        store.bump(failKey, now + HOUR_MS);
+        store.bump(allKey, now + HOUR_MS);
+        return { status: 401, body: { ok: false, error: 'wrong_password' } };
+    }
+    const done = () => ({ status: 200, body: { ok: true, testers: testers.list() } });
+    const bad = (error) => ({ status: 400, body: { ok: false, error } });
+    const a = ask.action || {};
+    const name = String(a.name || '');
+    const fluxerId = String(a.fluxerId ?? '').trim();
+    switch (a.op) {
+        case 'list':
+            return done();
+        case 'add':
+            if (!TESTER_NAME.test(name)) return bad('bad_name');
+            if (!FLUXER_ID.test(fluxerId)) return bad('bad_fluxer_id');
+            if (testers.get(name)) return bad('name_taken');
+            if (testers.byHash(ask.keyHash)) return bad('key_taken');
+            testers.add(name, fluxerId, ask.key, ask.keyHash, now);
+            return done();
+        case 'update':
+            if (!testers.get(name)) return bad('unknown_name');
+            if (!FLUXER_ID.test(fluxerId)) return bad('bad_fluxer_id');
+            testers.update(name, fluxerId);
+            return done();
+        case 'newKey':
+            if (!testers.get(name)) return bad('unknown_name');
+            testers.setKey(name, ask.key, ask.keyHash);
+            return done();
+        case 'remove':
+            if (!testers.get(name)) return bad('unknown_name');
+            testers.remove(name);
+            return done();
+        default:
+            return bad('bad_op');
+    }
+}
+
+// Everything the Durable Object is asked, over a counter store and a tester table (SQL in the Durable Object,
+// maps in the tests).
+export function handleAsk(store, testers, ask, now) {
+    switch (ask.op) {
+        case 'address':
+            return { status: 200, body: { ok: admitAddress(store, ask.ipHash, now, ask.limits) } };
+        case 'key':
+            return { status: 200, body: admitKey(store, testers, ask.keyHash, ask.ipHash, now, ask.limits) };
+        case 'report':
+            return { status: 200, body: admitReport(store, ask.signature, now, ask.limits, Boolean(ask.tester)) };
+        case 'admin':
+            return adminAction(store, testers, ask, now);
+        default:
+            return { status: 400, body: { ok: false, error: 'bad_op' } };
+    }
+}
+
+// The counters' and testers' home: one Durable Object (SQLite-backed, so it runs on the free plan), which handles
+// one request at a time, so a check and its count cannot race.
 export class Limiter {
     constructor(state) {
-        this.sql = state.storage.sql;
-        this.sql.exec('CREATE TABLE IF NOT EXISTS hits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)');
+        const sql = state.storage.sql;
+        this.sql = sql;
+        sql.exec('CREATE TABLE IF NOT EXISTS hits (k TEXT PRIMARY KEY, n INTEGER NOT NULL, exp INTEGER NOT NULL)');
+        sql.exec(
+            'CREATE TABLE IF NOT EXISTS testers (name TEXT PRIMARY KEY, fluxer_id TEXT NOT NULL, key TEXT NOT NULL, ' +
+                'key_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL)',
+        );
         this.swept = 0;
+        const one = (q, ...args) => sql.exec(q, ...args).toArray()[0];
         this.store = {
-            get: (k) => {
-                const rows = this.sql.exec('SELECT n FROM hits WHERE k = ?', k).toArray();
-                return rows.length ? Number(rows[0].n) : 0;
-            },
-            bump: (k, exp) => {
-                this.sql.exec('INSERT INTO hits (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1', k, exp);
-            },
+            get: (k) => Number(one('SELECT n FROM hits WHERE k = ?', k)?.n || 0),
+            bump: (k, exp) => sql.exec('INSERT INTO hits (k, n, exp) VALUES (?, 1, ?) ON CONFLICT(k) DO UPDATE SET n = n + 1', k, exp),
+        };
+        this.testers = {
+            byHash: (h) => (h ? one('SELECT name FROM testers WHERE key_hash = ?', h)?.name || '' : ''),
+            get: (name) => one('SELECT name FROM testers WHERE name = ?', name)?.name || '',
+            list: () =>
+                sql
+                    .exec('SELECT name, fluxer_id, key, created FROM testers ORDER BY created, name')
+                    .toArray()
+                    .map((r) => ({ name: r.name, fluxerId: r.fluxer_id, key: r.key, created: Number(r.created) })),
+            add: (name, fluxerId, key, hash, now) =>
+                sql.exec('INSERT INTO testers (name, fluxer_id, key, key_hash, created) VALUES (?, ?, ?, ?, ?)', name, fluxerId, key, hash, now),
+            update: (name, fluxerId) => sql.exec('UPDATE testers SET fluxer_id = ? WHERE name = ?', fluxerId, name),
+            setKey: (name, key, hash) => sql.exec('UPDATE testers SET key = ?, key_hash = ? WHERE name = ?', key, hash, name),
+            remove: (name) => sql.exec('DELETE FROM testers WHERE name = ?', name),
         };
     }
 
@@ -243,18 +338,16 @@ export class Limiter {
             this.sql.exec('DELETE FROM hits WHERE exp < ?', now);
             this.swept = now;
         }
-        if (ask.op === 'address') return Response.json({ ok: admitAddress(this.store, ask.ipHash, now, ask.limits) });
-        if (ask.op === 'tester') return Response.json({ ok: admitTester(this.store, ask.name, now, ask.limits) });
-        if (ask.op === 'report') return Response.json(admitReport(this.store, ask.signature, now, ask.limits, Boolean(ask.tester)));
-        return new Response('bad op', { status: 400 });
+        const r = handleAsk(this.store, this.testers, ask, now);
+        return Response.json(r.body, { status: r.status });
     }
 }
 
 async function askLimiter(env, body) {
     const stub = env.LIMITER.get(env.LIMITER.idFromName('global'));
     const res = await stub.fetch('https://limiter/', { method: 'POST', body: JSON.stringify(body) });
-    if (!res.ok) throw new Error(`limiter ${res.status}`);
-    return res.json();
+    if (!res.ok && body.op !== 'admin') throw new Error(`limiter ${res.status}`);
+    return body.op === 'admin' ? { status: res.status, body: await res.json() } : res.json();
 }
 
 // ---- the channel ----
@@ -299,9 +392,62 @@ async function postToChannel(env, content, file, fileName) {
     return res.ok;
 }
 
+// ---- the admin page ----
+// GET /admin serves the page (src/admin.js holds it); the page calls POST /admin/api with the password as a Bearer
+// token on every request (no cookie, so no other site can make a logged-in request). The password is the
+// ADMIN_PASSWORD secret (10 characters or more; with none the page is off). Wrong passwords are limited (adminAction).
+
+const PAGE_HEADERS = {
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'x-frame-options': 'DENY',
+    'content-security-policy':
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; " +
+        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+};
+
+async function admin(request, env, url) {
+    const page = (body, type) => new Response(body, { headers: { ...PAGE_HEADERS, 'content-type': `${type}; charset=utf-8` } });
+    if (request.method === 'GET' && url.pathname === '/admin') return page(ADMIN_HTML, 'text/html');
+    if (request.method === 'GET' && url.pathname === '/admin/app.js') return page(ADMIN_JS, 'text/javascript');
+    if (request.method === 'GET' && url.pathname === '/admin/app.css') return page(ADMIN_CSS, 'text/css');
+    if (url.pathname !== '/admin/api') return fail(404, 'not_found');
+    if (request.method !== 'POST') return fail(405, 'method');
+    // Only the page itself (same origin) may call: a browser always sends Origin with a POST.
+    if (request.headers.get('origin') !== url.origin) return fail(403, 'forbidden');
+    const password = String(env.ADMIN_PASSWORD || '');
+    if (password.length < 10) return fail(503, 'admin_not_configured');
+
+    let action;
+    try {
+        action = await request.json();
+    } catch {
+        return fail(400, 'bad_json');
+    }
+    if (!action || typeof action !== 'object') return fail(400, 'bad_json');
+    const given = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+    const authed = given.length > 0 && (await sha256Hex(given)) === (await sha256Hex(password));
+    const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+    const ipHash = (await sha256Hex(`${env.IP_SALT || ''}:admin:${ip}`)).slice(0, 24);
+    const ask = { op: 'admin', ipHash, authed, action: { op: action.op, name: action.name, fluxerId: action.fluxerId } };
+    if (authed && (action.op === 'add' || action.op === 'newKey')) {
+        // (An admin may set a key of their own choosing when adding: to move keys given out before.)
+        ask.key = action.op === 'add' && TESTER_KEY.test(String(action.key || '')) ? String(action.key) : newTesterKey();
+        ask.keyHash = await sha256Hex(ask.key);
+    }
+    try {
+        const r = await askLimiter(env, ask);
+        return new Response(JSON.stringify(r.body), { status: r.status, headers: { ...PAGE_HEADERS, 'content-type': 'application/json' } });
+    } catch {
+        return fail(503, 'unavailable');
+    }
+}
+
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
+        if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return admin(request, env, url);
         if (url.pathname !== '/v1/report') {
             return url.pathname === '/' ? new Response('jaxe report relay\n') : fail(404, 'not_found');
         }
@@ -320,19 +466,19 @@ export default {
         const ip = request.headers.get('cf-connecting-ip') || 'unknown';
         const day = Math.floor(Date.now() / DAY_MS);
         const ipHash = (await sha256Hex(`${env.IP_SALT || ''}:${day}:${ip}`)).slice(0, 24);
-        const key = (request.headers.get('x-jaxe-tester') || '').trim();
-        const tester = key && key.length <= 128 ? parseTesters(env.TESTER_KEYS).get(await sha256Hex(key)) || '' : '';
+        const key = (request.headers.get('x-jaxe-tester') || '').trim().slice(0, 128);
         let admitted;
         try {
-            admitted = tester
-                ? await askLimiter(env, { op: 'tester', name: tester, limits: lim })
+            admitted = key
+                ? await askLimiter(env, { op: 'key', keyHash: await sha256Hex(key), ipHash, limits: lim })
                 : await askLimiter(env, { op: 'address', ipHash, limits: lim });
         } catch {
             return fail(503, 'unavailable');
         }
         if (!admitted.ok) return fail(429, 'rate_limited');
-        // (Counted against the address first, so guessing keys costs the same as sending reports.)
-        if (key && !tester) return fail(403, 'bad_tester_key');
+        // (An unknown key was counted against the address, so guessing keys costs the same as sending reports.)
+        if (key && !admitted.known) return fail(403, 'bad_tester_key');
+        const tester = admitted.name || '';
 
         let form;
         try {
