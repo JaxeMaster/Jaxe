@@ -11764,8 +11764,19 @@ impl HostList {
                 // copy, as the list's end copied it here).
                 let spent = u64::from(words.read_volatile());
                 BUDGET_SPENT[0].fetch_max(spent, Ordering::Relaxed);
-                if spent >= 1 << 29 {
+                if spent >= u64::from(crate::indirect::BUDGET) {
                     BUDGET_SPENT[1].fetch_add(1, Ordering::Relaxed);
+                    // Said where a player's log shows it, not only at debug: a dispatch the budget left empty
+                    // draws nothing in its frame (issue #5, half the screen flickering black).
+                    static SAID: std::sync::Once = std::sync::Once::new();
+                    SAID.call_once(|| {
+                        tracing::warn!(
+                            budget = crate::indirect::BUDGET,
+                            "indirect: a list's run spent its whole budget; the dispatches after that in it, executed in \
+                             parts, ran empty (said once; the debug frame line counts such runs; JAXE_SPLIT_UNREAD=0 \
+                             executes the programs nothing bounds as made, outside the budget)"
+                        );
+                    });
                 }
                 for (k, note) in CLAMP_NOTES.iter().enumerate() {
                     note.fetch_add(u64::from(words.add(5 + k).read_volatile()), Ordering::Relaxed);
@@ -13444,7 +13455,7 @@ impl Meter {
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame \
              by records clamped for their own draw (alone or replayed); the most of a list's indirect budget one run spent {:.2}%, \
              {full} runs spent all of it (their later records ran empty)",
-            spent as f64 * 100.0 / f64::from(1u32 << 27),
+            spent as f64 * 100.0 / f64::from(crate::indirect::BUDGET),
         );
         {
             let n = CLAMP_NOTES.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);

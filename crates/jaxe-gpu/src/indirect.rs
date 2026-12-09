@@ -442,6 +442,12 @@ fn validate_layout(
     (bytes <= u64::from(u32::MAX)).then_some(bytes)
 }
 
+/// A list's budget (the source's `BUDGET`): the work its clamped records
+/// may ask for, a group counted as 64 threads; the records past it run
+/// empty. The lists' frame line reads the budget spent against it
+/// (`crate::host`).
+pub(crate) const BUDGET: u32 = 1 << 29;
+
 /// The parts [`bound_split`] makes of a dispatch, the most groups of each,
 /// and the bytes between them.
 pub(crate) const SPLIT: u32 = 8;
@@ -1120,5 +1126,20 @@ mod clamp_shader_tests {
             assert_eq!(*wrap_budget_p.add(5), 56, "records 8..64 (56 records) must be clamped");
             assert_eq!(*wrap_budget_p.add(6), 64, "all 64 records counted");
         }
+    }
+}
+
+#[cfg(test)]
+mod constant_tests {
+    use super::{BUDGET, SOURCE, SPLIT};
+
+    #[test]
+    fn the_source_and_the_host_name_the_same_budget_and_parts() {
+        // The frame line read 2^29 against 2^27 (up to 400 %) after the source's budget was raised alone.
+        assert!(BUDGET.is_power_of_two());
+        let budget = format!("static const uint BUDGET = 1u << {};", BUDGET.trailing_zeros());
+        assert!(SOURCE.contains(&budget), "the clamp's source lacks `{budget}`");
+        let split = format!("static const uint SPLIT = {SPLIT};");
+        assert!(SOURCE.contains(&split), "the clamp's source lacks `{split}`");
     }
 }
