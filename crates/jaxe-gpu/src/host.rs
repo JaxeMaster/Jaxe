@@ -2154,19 +2154,6 @@ fn create() -> windows::core::Result<Host> {
                 || options[1] == 0
         };
         jaxe_shader::emit::set_host_rdna2(rdna2);
-        if is_amd {
-            tracing::info!(
-                bvh_fences = jaxe_shader::emit::bvh_fences_enabled(),
-                rdna2,
-                heap_first_lane = jaxe_shader::emit::heap_first_lane(),
-                heap_nonuniform = ?jaxe_shader::emit::heap_nonuniform_programs()
-                    .iter()
-                    .map(|h| format!("{h:016x}"))
-                    .collect::<Vec<_>>(),
-                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); RDNA 2 (no byte offset views): heap indices read as one value for the wave (JAXE_HEAP_FIRST_LANE)"
-            );
-        }
-        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         // A driver that has not come back from a GPU failure of an earlier run
         // gives a device that is removed, or that takes seconds to make and is
         // removed at the first submission ([`start_note`]).
@@ -2183,6 +2170,19 @@ fn create() -> windows::core::Result<Host> {
                  earlier GPU failure (restart the PC if the run ends at once)"
             );
         }
+        if is_amd {
+            tracing::info!(
+                bvh_fences = jaxe_shader::emit::bvh_fences_enabled(),
+                rdna2,
+                heap_first_lane = jaxe_shader::emit::heap_first_lane(),
+                heap_nonuniform = ?jaxe_shader::emit::heap_nonuniform_programs()
+                    .iter()
+                    .map(|h| format!("{h:016x}"))
+                    .collect::<Vec<_>>(),
+                "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); RDNA 2 (no byte offset views): heap indices read as one value for the wave (JAXE_HEAP_FIRST_LANE)"
+            );
+        }
+        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         Ok(Host {
             dynamic_depth_bias,
             device,
