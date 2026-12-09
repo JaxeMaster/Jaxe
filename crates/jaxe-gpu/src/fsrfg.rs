@@ -27,7 +27,7 @@
 //! of its presenting side.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -221,6 +221,15 @@ pub(crate) struct Context {
     pub(crate) provider: String,
     /// The card memory it took, in bytes (0: not said).
     pub(crate) memory: u64,
+    /// Its first preparation has been recorded ([`Context::generate`]'s line in the log).
+    dispatched: AtomicBool,
+}
+
+/// Why the host device was removed, if it was.
+fn removed() -> Option<String> {
+    let host = crate::host::host()?;
+    // SAFETY: a plain query.
+    unsafe { host.device.GetDeviceRemovedReason() }.err().map(|e| format!("{:#010x} {}", e.code().0 as u32, e.message()))
 }
 
 // SAFETY: the runtime's handle, used under [`crate::dlssfg`]'s lock.
@@ -282,8 +291,21 @@ pub(crate) struct Frame<'a> {
 impl Context {
     /// A context for pictures of `size` and `format`, from inputs of
     /// `render` at most, with creation `flags` ([`flags`]).
+    ///
+    /// None is made on a removed host device. FSR 3.1's frame interpolation
+    /// makes its pipelines at the context's creation and does not look at
+    /// what each pipeline's making returned (`createPipelineStates`,
+    /// FidelityFX SDK 1.1.4): a pipeline the device did not make stays null
+    /// in a context made "successfully", and the first preparation hands it
+    /// to `SetPipelineState`, which reads through it in the driver (issue #8:
+    /// `amdxc64.dll` reading 0x8, called from the preparation's dispatch). A
+    /// removed device makes no pipeline: its context is refused here
+    /// instead of that crash.
     pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
+        if let Some(why) = removed() {
+            return Err(format!("the host device was removed ({why}); no context is made on it"));
+        }
         // One creation, with the chain made anew for it: the version of the headers, the
         // pinned version if any (`JAXE_FSR_FG_VERSION`), the backend.
         let create = |pin: Option<u64>| -> Result<(u32, ffx::Context), String> {
@@ -319,7 +341,13 @@ impl Context {
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
         let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { handle, next: AtomicU64::new(0), provider, memory })
+        let context = Context { handle, next: AtomicU64::new(0), provider, memory, dispatched: AtomicBool::new(false) };
+        // Removed while its pipelines were made: some may be missing (above). Dropped here, it is destroyed before
+        // any list of ours names it.
+        if let Some(why) = removed() {
+            return Err(format!("the host device was removed while the context was made ({why}); not used"));
+        }
+        Ok(context)
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
@@ -372,6 +400,16 @@ impl Context {
             right: f.right,
             forward: f.forward,
         };
+        if !self.dispatched.swap(true, Relaxed) {
+            // The log is written as it goes: a crash in the driver right after this line is a pipeline the context
+            // lacks ([`Context::make`]).
+            tracing::info!(
+                version = %self.provider,
+                render = format_args!("{}x{}", f.render[0], f.render[1]),
+                "FSR frame generation: the context's first preparation (amdxc64.dll failing right after this line: \
+                 one of its pipelines was not made)"
+            );
+        }
         // SAFETY: as above; an open list of ours and live textures.
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
         if result != OK {
