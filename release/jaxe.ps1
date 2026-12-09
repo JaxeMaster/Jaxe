@@ -578,11 +578,20 @@ $script:viseNote = ''
 # painting (the Play button is off meanwhile, so the click cannot come twice). $null when it failed or ran out of time.
 function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS) {
     $ps = $null
+    # Nothing is started from a window that is closing (a second wait of one Play, after the first was given up).
+    if ($script:closing) { return $null }
     $busy = ($script:play -and $script:play.Enabled)
     $script:bgBusy = $true
+    # The window's parts are off while it waits, the window itself is not (it can be moved and closed): a tool or the
+    # benchmark clicked meanwhile ran on the settings of the Play that waits (the benchmark wrote its own into them).
+    $off = @()
     try {
         if ($busy) { $script:play.Enabled = $false }
-        if ($script:f) { $script:f.UseWaitCursor = $true }
+        if ($script:f) {
+            $off = @($script:f.Controls | Where-Object { $_.Enabled })
+            foreach ($c in $off) { $c.Enabled = $false }
+            $script:f.UseWaitCursor = $true
+        }
         $ps = [powershell]::Create()
         [void]$ps.AddScript($work)
         foreach ($a in $workArgs) { [void]$ps.AddArgument($a) }
@@ -599,6 +608,7 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
     finally {
         if ($ps) { try { $ps.Dispose() } catch { } }
         if ($script:f) { $script:f.UseWaitCursor = $false }
+        foreach ($c in $off) { try { $c.Enabled = $true } catch { } }
         if ($busy) { $script:play.Enabled = $true }
         $script:bgBusy = $false
     }
@@ -643,20 +653,32 @@ function Test-ViseTree($dir) {
     foreach ($n in $ViseNeed) { if (-not (Test-Path -LiteralPath (Join-Path $dir $n) -PathType Leaf)) { return $false } }
     $true
 }
+# vise\ back from vise.old, where an install stopped between its two renames (vise\ gone, the old copy whole there).
+function Restore-ViseTree {
+    $old = "$ViseDir.old"
+    if ((Test-ViseTree $old) -and -not (Test-Path -LiteralPath $ViseDir)) { try { [IO.Directory]::Move($old, $ViseDir) } catch { } }
+}
 # Puts the unpacked copy in $src in place of vise\ as a whole: it is copied beside vise\ and checked first, so a copy
 # that stops halfway, or an antivirus tool that takes a file out of it, leaves the installed one as it was.
+# The folders are renamed with [IO.Directory]::Move, which renames a folder as one or throws and leaves it as it was.
+# Move-Item does not: where the rename is refused (a file in the folder is open, a console stands in it) it moves the
+# files one by one up to the one that is held, and leaves two halves.
 function Install-ViseTree($src, $tag) {
     $new = "$ViseDir.new"; $old = "$ViseDir.old"
     try {
-        foreach ($d in $new, $old) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
+        Restore-ViseTree
+        if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
+        # (vise.old goes only while vise\ is there: where it could not be put back just now, it is the one copy left)
+        if ((Test-Path -LiteralPath $old) -and (Test-Path -LiteralPath $ViseDir)) { Remove-Item -LiteralPath $old -Recurse -Force }
         New-Item -ItemType Directory -Force $new | Out-Null
         Copy-Item -Path (Join-Path $src '*') -Destination $new -Recurse -Force
         Set-Content -LiteralPath (Join-Path $new 'version.txt') $tag
         Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
         if (-not (Test-ViseTree $new)) { throw 'the copy is not whole (an antivirus tool?)' }
-        if (Test-Path -LiteralPath $ViseDir) { Move-Item -LiteralPath $ViseDir $old }
-        try { Move-Item -LiteralPath $new $ViseDir }
-        catch { if ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath $ViseDir)) { Move-Item -LiteralPath $old $ViseDir }; throw }
+        $had = Test-Path -LiteralPath $ViseDir
+        if ($had) { [IO.Directory]::Move($ViseDir, $old) }
+        try { [IO.Directory]::Move($new, $ViseDir) }
+        catch { if ($had -and -not (Test-Path -LiteralPath $ViseDir)) { [IO.Directory]::Move($old, $ViseDir) }; throw }
         Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
         $true
     } catch {
@@ -693,6 +715,7 @@ function Update-Vise {
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Get-Vise {
+    Restore-ViseTree
     Update-Vise
     if (Test-ViseTree $ViseDir) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-vise-$(Get-Random)"
@@ -771,7 +794,9 @@ function Set-Vise($on) {
 # One line for the run's settings file: which VISE the game was started with (its release, and the first digits of the
 # hash of the core and the menu in bin\), and what the launcher's check for a newer one found.
 function Get-ViseInfo {
-    $h = { param($p) $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } }
+    # (a file that cannot be read, one the previous game or an antivirus tool holds, is said, not thrown: this line is
+    # made while the game is being started)
+    $h = { param($p) try { $x = Get-Sha256 $p; if ($x) { $x.Substring(0, 12) } else { 'missing' } } catch { 'unreadable' } }
     "vise: $($script:viseNote); in bin\: vise_core.dll $(& $h (Join-Path $Bin 'vise_core.dll')), vise-menu.asi $(& $h (Join-Path $Bin 'plugins\vise-menu.asi')); its own log is bin\vise.log"
 }
 
@@ -1033,7 +1058,8 @@ function Start-Game($s, $hw) {
     # with multiplayer on the mod menu stays out.
     $viseOn = $s.ModMenu -eq 'On' -and $s.Multiplayer -ne 'On'
     $script:viseWhy = 'it is not available (offline?).'
-    if ($viseOn -and -not (Set-Vise $true)) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
+    # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
+    if ($viseOn -and -not (Set-Vise $true) -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     if (-not $viseOn) { [void](Set-Vise $false) }
     # The window was closed while it waited for the mod menu's download: no game is started from a closed launcher.
     if ($script:closing) { return }
@@ -5302,7 +5328,7 @@ $help = @{
     ShowUltraPill  = "Off (default): keeps Graphics > Console profile to Profile, Series X, and Series S. On: adds a purely visual ★ Ultra PC pill to Console profile (runs the game's native Series X mode under the hood)."
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
-    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nBoth it and the F10 menu read the arrow keys and Enter: close the mod menu (F4 or Insert) before using F10, or its highlighted entry (a teleport, say) is chosen too.`nOff: not loaded at all."
+    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nWhile the mod menu is open it takes the arrow keys and Enter: close it (F4 or Insert) before using the F10 menu, or what you press there moves and chooses the mod menu's highlighted entry (a teleport, say).`nOff: not loaded at all."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (a free community mod, downloaded once from its author).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."

@@ -132,9 +132,10 @@ const REPORT_SITES: usize = 32;
 /// Full reports each place gets as it happens; after them only a line at each power of ten.
 const FULL_REPORTS: u32 = 3;
 
-/// How often each faulting address was seen. A mod that probes memory under a handler of its own (a mod menu
-/// scanning the title's pools with guarded reads) can fault hundreds of times in a row, and the handler that takes
-/// each one is not ours; a full report is some 35 lines, each its own write, on the thread that faulted.
+/// How often each fault was seen ([`fault_key`]: the same kind at the same instruction, touching the same address).
+/// A mod that probes memory under a handler of its own (a mod menu scanning the title's pools with guarded reads)
+/// can fault hundreds of times in a row, and the handler that takes each one is not ours; a full report is some 35
+/// lines, each its own write, on the thread that faulted.
 struct Repeats {
     at: [AtomicUsize; REPORT_SITES],
     seen: [AtomicU32; REPORT_SITES],
@@ -157,9 +158,12 @@ impl Repeats {
         }
     }
 
-    /// Counts a fault at `at` (no lock, no allocation: the handler runs on any thread, in any state). A full
-    /// table reports everything in full, as before.
+    /// Counts a fault of key `at` ([`fault_key`], never 0: 0 marks a free place) (no lock, no allocation: the
+    /// handler runs on any thread, in any state). A full table reports everything in full, as before.
     fn note(&self, at: usize) -> Verdict {
+        if at == 0 {
+            return Verdict::Full;
+        }
         for i in 0..REPORT_SITES {
             let mut have = self.at[i].load(Relaxed);
             if have == 0 {
@@ -178,6 +182,18 @@ impl Repeats {
         }
         Verdict::Full
     }
+}
+
+/// What makes two faults the same one for [`Repeats`]: the exception's code, the instruction, and of an access
+/// violation the address it touched (`data`; 0 of any other). The instruction alone is not enough: a mod's guarded
+/// probe and a fault of the title's own at the same instruction, on another pointer, are different news, and the
+/// second must not come out as a count of the first. Never 0, and a call through a null pointer (instruction 0) has
+/// a key like any other.
+fn fault_key(code: i32, at: usize, data: usize) -> usize {
+    let mut key = at as u64;
+    key = key.rotate_left(21) ^ u64::from(code as u32).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    key = key.rotate_left(21) ^ (data as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    (key | 1) as usize
 }
 
 fn is_power_of_ten(mut n: u32) -> bool {
@@ -436,13 +452,22 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     }
     // SAFETY: as above.
     // SAFETY: as above.
-    let (code, at) = unsafe { ((*(*info).ExceptionRecord).ExceptionCode, (*(*info).ExceptionRecord).ExceptionAddress as usize) };
+    let (code, at, data) = unsafe {
+        let record = &*(*info).ExceptionRecord;
+        // (an access violation's second parameter is the address it read, wrote or ran)
+        let data = if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 {
+            record.ExceptionInformation[1]
+        } else {
+            0
+        };
+        (record.ExceptionCode, record.ExceptionAddress as usize, data)
+    };
     if FATAL.contains(&code) {
-        match REPEATS.note(at) {
+        match REPEATS.note(fault_key(code, at, data)) {
             // SAFETY: as above.
             Verdict::Full => unsafe { report("first-chance exception", info, false) },
             Verdict::Count(n) => eprintln!(
-                "jaxe: first-chance exception {:#010x} at {} again: {n} times so far (the full report is said {FULL_REPORTS} times per place)",
+                "jaxe: first-chance exception {:#010x} at {} again: {n} times so far (the full report is said {FULL_REPORTS} times for one fault at one place)",
                 code as u32,
                 locate(at)
             ),
@@ -830,6 +855,36 @@ mod tests {
         assert_eq!(counts, [10, 100, 1000]);
         // Another place has its own count.
         assert_eq!(repeats.note(0x2000), Verdict::Full);
+    }
+
+    #[test]
+    fn faults_that_differ_are_counted_apart() {
+        let av = EXCEPTION_ACCESS_VIOLATION;
+        // The same instruction: another address touched, or another kind of fault, is another fault.
+        let probe = fault_key(av, 0x1_4043_7501, usize::MAX);
+        assert_eq!(probe, fault_key(av, 0x1_4043_7501, usize::MAX));
+        assert_ne!(probe, fault_key(av, 0x1_4043_7501, 0x10));
+        assert_ne!(probe, fault_key(EXCEPTION_ILLEGAL_INSTRUCTION, 0x1_4043_7501, 0));
+        assert_ne!(probe, fault_key(av, 0x1_4043_7502, usize::MAX));
+        // A call through a null pointer faults at instruction 0: a key like any other, never the free mark.
+        assert_ne!(fault_key(av, 0, 0), 0);
+        assert_ne!(fault_key(0, 0, 0), 0);
+        let repeats = Repeats::new();
+        for _ in 0..3 {
+            assert_eq!(repeats.note(fault_key(av, 0, 0)), Verdict::Full);
+        }
+        assert_eq!(repeats.note(fault_key(av, 0, 0)), Verdict::Nothing);
+        // ...and it takes no place from the next fault, which is still reported.
+        assert_eq!(repeats.note(fault_key(av, 0x5000, 0x10)), Verdict::Full);
+        // The free mark itself is never counted.
+        for _ in 0..10 {
+            assert_eq!(repeats.note(0), Verdict::Full);
+        }
+        // A mod's probe repeated, then the title's own fault at that instruction on another pointer: in full.
+        for _ in 0..200 {
+            repeats.note(probe);
+        }
+        assert_eq!(repeats.note(fault_key(av, 0x1_4043_7501, 0x28)), Verdict::Full);
     }
 
     #[test]

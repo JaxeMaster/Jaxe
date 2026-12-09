@@ -970,8 +970,8 @@ pub(crate) fn removal_note() -> String {
 }
 
 /// `dump` prints every thread's stack (`jaxe_loader::dump_stacks`); the
-/// stall observer calls it once a run, at its second report of a stall
-/// (`crate::stall`).
+/// stall observer calls it at a stall's first report and once more if the
+/// stall goes on, at most twice a run (`crate::stall`).
 pub fn stacks_at_stall(dump: fn()) {
     crate::stall::stacks_with(dump);
 }
