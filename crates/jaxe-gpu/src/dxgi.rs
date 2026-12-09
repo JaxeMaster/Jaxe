@@ -269,7 +269,7 @@ extern "system" fn modes(
     let mode = Mode {
         width,
         height,
-        refresh: [60, 1],
+        refresh: [display_hz(), 1],
         format: 0,
         scanlines: 1, // progressive
         scaling: 0,
@@ -278,6 +278,21 @@ extern "system" fn modes(
     // SAFETY: checked non-null; room for `count` >= 1 modes.
     unsafe { out.write(mode) };
     S_OK
+}
+
+/// The refresh rate of the reported mode: 60 Hz, as a console on a 60 Hz set.
+/// The bench build takes `JAXE_BENCH_DISPLAY_HZ` (for example 120): with the
+/// frame-rate cap 0 the title paces by this rate, so a 60 Hz mode caps an
+/// "uncapped" bench at 60 fps. Not in the play build.
+fn display_hz() -> u32 {
+    if cfg!(feature = "bench") {
+        if let Some(hz) = std::env::var("JAXE_BENCH_DISPLAY_HZ").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+            if (30..=240).contains(&hz) {
+                return hz;
+            }
+        }
+    }
+    60
 }
 
 /// IUnknown 3, object 4, output 15 (12 as on PC, then 3 console ones).

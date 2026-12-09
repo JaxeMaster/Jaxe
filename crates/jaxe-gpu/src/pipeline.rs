@@ -147,7 +147,9 @@ impl Shader {
             &self.translated,
             || {
                 let zone = jaxe_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
+                crate::minmax_watch::before_translation();
                 let mut done = translate(&self.container, false);
+                crate::minmax_watch::translated(&self.hash);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -279,7 +281,9 @@ impl Shader {
                     return None;
                 }
                 let zone = jaxe_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
+                crate::minmax_watch::before_translation();
                 let done = translate(&self.container, true);
+                crate::minmax_watch::translated(&self.hash);
                 drop(zone);
                 match done {
                     Ok(t) => {

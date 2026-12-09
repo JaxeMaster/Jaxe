@@ -138,6 +138,8 @@ pub(crate) struct Shadow {
     /// write-combined heap's buffers), and at which generation
     /// (`crate::finals`).
     held: crate::finals::Held,
+    /// Its place in a heap shared with other copies (`crate::ownedslab`).
+    slab: Option<crate::ownedslab::Placed>,
 }
 
 /// The host heap a copy's buffer is placed over, whole, and the buffers
@@ -1907,6 +1909,7 @@ impl Shadow {
             uploaded: None,
             readback: None,
             held: Default::default(),
+            slab: None,
         }
     }
 
@@ -1952,9 +1955,21 @@ impl Shadow {
             }
             buffer
         });
+        // Else placed with other copies of 1 MiB or less (`crate::ownedslab`),
+        // in a range never placed before, so still zeroed.
+        let mut slab = None;
+        let pooled = pooled.or_else(|| {
+            let (heap, offset, placed) = crate::ownedslab::place(size)?;
+            let buffer = host()?
+                .owned_title_buffer(size, Some((&heap, offset)))
+                .filter(|buffer| crate::ownedslab::hold(buffer, &heap))?;
+            slab = Some(placed);
+            Some(buffer)
+        });
         let buffer = match pooled {
             Some(buffer) => buffer,
-            None => host()?.owned_title_buffer(size, None)?,
+            None => crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset))))
+                .or_else(|| host()?.owned_title_buffer(size, None))?,
         };
         crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}, the GPU's"));
         // SAFETY: a live buffer.
@@ -1963,6 +1978,7 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.window = window;
         shadow.owned = true;
+        shadow.slab = slab;
         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
@@ -2162,7 +2178,9 @@ impl Shadow {
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
         let size = len.next_multiple_of(1 << 16);
-        let buffer = host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?;
+        // Packed with other small copies where `crate::copyheaps` takes it, else on its own.
+        let buffer = crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size))
+            .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
         crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
         // SAFETY: a live buffer.
         let gpu = unsafe { buffer.GetGPUVirtualAddress() };

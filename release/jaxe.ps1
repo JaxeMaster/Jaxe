@@ -399,7 +399,12 @@ function Get-Launch($hw, $s) {
     elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
     if ($s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
     if ($s.Overlay -eq 'On') { $e.JAXE_PERF_OVERLAY = 1 }
+    # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
+    if ($s.FrameGen -and $s.FrameGen -ne 'Off') { $e.JAXE_EVEN_PACING = 1 }
     if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
+    # Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding) and the
+    # graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT. Extra can override either.
+    $e.JAXE_SHADER_OPT = 201215; $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -444,6 +449,8 @@ function Get-Launch($hw, $s) {
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
+    # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
+    if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
     $sum = "$prof  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
@@ -499,35 +506,23 @@ function Test-Ready($s) {
 
 # A file's SHA-256, or '' where there is none.
 function Get-Sha256($path) { if (Test-Path -LiteralPath $path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash } else { '' } }
-# Menyoo DX12 (MIT, shipped in menyoo\): a dxgi.dll beside the exe with its menyooStuff folder. Put in bin\ only
-# while the option is on, taken out when off, so a menu problem can never keep the game from starting.
-# The dxgi.dll in bin\ is the launcher's only while bin\menyooStuff\jaxe-copy.txt holds its hash (or, from before
-# that file, while it is menyoo\dxgi.dll): a dxgi.dll the player put there (OptiScaler's usual name) is never
-# removed, and one in the way of the menu is kept in bin\yours\ and put back when the menu is off.
-function Set-ModMenu($on) {
-    $src = Join-Path $Root 'menyoo'
+# Old mods taken out of every install (an update only copies files over, so leftovers stay): Menyoo (the old
+# mod menu, it cost frame time) and the Sprint Everywhere script. Menyoo's dxgi.dll in bin\ goes only where it is
+# the launcher's (bin\menyooStuff\jaxe-copy.txt holds its hash, or it matches menyoo\dxgi.dll): a dxgi.dll the
+# player put there (OptiScaler's usual name) stays, and one moved to bin\yours\ for the menu comes back.
+function Remove-OldMods {
     $dll = Join-Path $Bin 'dxgi.dll'
     $mark = Join-Path $Bin 'menyooStuff\jaxe-copy.txt'
-    $yours = Join-Path $Bin 'yours'
     $have = Get-Sha256 $dll
-    $ours = $have -and ($(if (Test-Path -LiteralPath $mark) { (Get-Content -LiteralPath $mark -Raw).Trim() } else { Get-Sha256 (Join-Path $src 'dxgi.dll') }) -eq $have)
-    if ($on -and (Test-Path -LiteralPath (Join-Path $src 'dxgi.dll'))) {
-        if ($have -and -not $ours) {
-            New-Item -ItemType Directory -Force $yours | Out-Null
-            Move-Item -LiteralPath $dll $yours -Force
-        }
-        Copy-Item -LiteralPath (Join-Path $src 'dxgi.dll') $dll -Force
-        # Its folder is copied once: the menu writes its own config, saved outfits and vehicles there.
-        if (-not (Test-Path -LiteralPath (Join-Path $Bin 'menyooStuff'))) { Copy-Item -LiteralPath (Join-Path $src 'menyooStuff') $Bin -Recurse }
-        Set-Content -LiteralPath $mark -Value (Get-Sha256 $dll) -Encoding ASCII
-        return
+    $ref = if (Test-Path -LiteralPath $mark) { (Get-Content -LiteralPath $mark -Raw).Trim() } else { Get-Sha256 (Join-Path $Root 'menyoo\dxgi.dll') }
+    if ($have -and $ref -and $have -eq $ref) {
+        Remove-Item -LiteralPath $dll -Force -ErrorAction SilentlyContinue
+        $kept = Join-Path $Bin 'yours\dxgi.dll'
+        if (Test-Path -LiteralPath $kept) { Move-Item -LiteralPath $kept $Bin -Force -ErrorAction SilentlyContinue }
     }
-    if ($ours) {
-        Remove-Item -LiteralPath $dll -Force
-        $kept = Join-Path $yours 'dxgi.dll'
-        if (Test-Path -LiteralPath $kept) { Move-Item -LiteralPath $kept $Bin -Force }
+    foreach ($old in (Join-Path $Bin 'menyooStuff'), (Join-Path $Root 'menyoo'), (Join-Path $Bin 'scripts\SprintEverywhere.luau'), (Join-Path $Root 'vise-scripts\SprintEverywhere.luau')) {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
 }
 
 # VISE (MIT; github.com/letilav0/VISE): the mod menu (F4 or Insert) and a script extender for Luau mods. Fetched once
@@ -776,8 +771,7 @@ function Start-Game($s, $hw) {
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
-    # The mod menu is VISE now; the old bundled one is taken out (its DLL only where it is the launcher's).
-    Set-ModMenu $false
+    Remove-OldMods
     if ($s.ModMenu -eq 'On' -and -not (Set-Vise $true)) { Show-Msg 'The mod menu (VISE) could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if ($s.ModMenu -ne 'On') { [void](Set-Vise $false) }
     Initialize-Cache
@@ -965,52 +959,6 @@ function Check-Update {
     } else { Show-Msg "You have the latest version ($Version)." | Out-Null }
 }
 
-# Menyoo (the bundled mod menu, MIT): its newest GitHub release, if newer than menyoo\version.txt, replaces the DLL
-# and its data files; the player's own menu config (menyooConfig.ini) is kept.
-$MenuRepo = 'joeplenty/menyoo-dx12'
-function Get-MenuVersion { $v = Join-Path $Root 'menyoo\version.txt'; if (Test-Path -LiteralPath $v) { (Get-Content -LiteralPath $v -Raw).Trim() } else { '' } }
-function Get-MenuLatest {
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        Invoke-RestMethod "https://api.github.com/repos/$MenuRepo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10
-    } catch { $null }
-}
-function Update-ModMenu($r) {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update the mod menu.' 'OK' 'Warning' | Out-Null; return }
-    $asset = @($r.assets | Where-Object { $_.name -like '*Windows-x64.zip' }) | Select-Object -First 1
-    if (-not $asset) { Show-Msg 'That release has no Windows zip. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
-    $tmp = Join-Path $env:TEMP "jaxe-menu-$(Get-Random)"
-    try {
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        $zip = Join-Path $tmp 'menu.zip'
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
-        $dll = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter 'dxgi.dll') | Select-Object -First 1
-        if (-not $dll) { throw 'the zip has no dxgi.dll' }
-        $src = $dll.DirectoryName
-        $dest = Join-Path $Root 'menyoo'
-        New-Item -ItemType Directory -Force $dest | Out-Null
-        foreach ($f in 'dxgi.dll', 'LICENSE', 'README.txt') { if (Test-Path -LiteralPath (Join-Path $src $f)) { Copy-Item -LiteralPath (Join-Path $src $f) $dest -Force } }
-        # The data files, in the shipped copy and in the one the game uses; the player's config stays.
-        foreach ($to in (Join-Path $dest 'menyooStuff'), (Join-Path $Bin 'menyooStuff')) {
-            if ($to -eq (Join-Path $Bin 'menyooStuff') -and -not (Test-Path -LiteralPath $to)) { continue }
-            & robocopy (Join-Path $src 'menyooStuff') $to /E /XF menyooConfig.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-        }
-        if (Test-Path -LiteralPath (Join-Path $Bin 'dxgi.dll')) { Copy-Item -LiteralPath (Join-Path $dest 'dxgi.dll') $Bin -Force }
-        Set-Content -LiteralPath (Join-Path $dest 'version.txt') $r.tag_name
-        Show-Msg "Mod menu updated to $($r.tag_name)." | Out-Null
-    } catch { Show-Msg "Mod menu update failed: $($_.Exception.Message)" 'OK' 'Error' | Out-Null }
-    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
-}
-function Check-ModMenu {
-    $r = Get-MenuLatest
-    if (-not $r) { Show-Msg 'Could not reach the mod menu''s release page.' 'OK' 'Warning' | Out-Null; return }
-    $mine = Get-MenuVersion
-    if ($r.tag_name -eq $mine) { Show-Msg "The mod menu is up to date ($mine)." | Out-Null; return }
-    if ((Show-Msg "Mod menu $($r.tag_name) is out (you have $(if ($mine) { $mine } else { 'none' })). Install it now?" 'YesNo' 'Question') -eq 'Yes') { Update-ModMenu $r }
-}
-
 # A desktop shortcut with jaxe's icon, made once (deleting it is respected: jaxe.ini remembers it was made).
 function New-DesktopShortcut($s) {
     if ($s.Shortcut -eq 'Made') { return }
@@ -1095,10 +1043,11 @@ $hw = Get-Hardware
 $s = Load-Settings
 # Files from a downloaded zip carry Windows' 'from the internet' mark: starting jaxe.exe then asks first, and a
 # cancelled prompt broke Compile Shaders ('operation was canceled by the user'). Our own files only.
-foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'menyoo')) {
+foreach ($d in $Bin, (Join-Path $Root 'optiscaler')) {
     if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
 }
 if ($s.CacheDir) { $Cache = $s.CacheDir }
+if (-not (Get-Process jaxe -ErrorAction SilentlyContinue)) { Remove-OldMods }
 # -Tune <fps>: the tuner without the window (and without its question).
 if ($Tune) { Invoke-Tune $Tune; exit }
 if ($NoGui) { Start-Game $s $hw | Out-Null; exit }
@@ -1179,7 +1128,7 @@ $help = @{
     Overlay        = "Shows the F3 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F3 toggles it in the game either way."
     Compile        = "A shader met for the first time while playing.`nSmooth (default): no waits; things can pop in late, a rare one-time effect (face, hair) may look wrong until redone.`nComplete: the game waits for it: nothing missing, but it stutters until every shader is compiled (Tools > Compile Shaders first)."
     Theme          = "The colours of this launcher and of the game's F10 menu and F3 panel.`nPurple: neon night. Red: black and red (the earlier look). The launcher reopens in the new colours."
-    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 4 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs, Sprint Everywhere toggled with END; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
+    ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F4 or Insert opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt F5 achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (a free community mod, downloaded once from its author).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."

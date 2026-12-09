@@ -13,6 +13,7 @@ pub mod emit;
 pub mod gfx10;
 pub mod io;
 pub mod ir;
+mod key_sources;
 pub mod native;
 pub mod resource;
 pub mod spill;
@@ -45,46 +46,54 @@ pub enum ShaderError {
 /// tables read by the code of `emit::by_hash` and `emit::sites`): each
 /// translation is kept by what of them applies to its program instead
 /// ([`emit::rules_for`]).
+///
+/// A file whose changes leave every translation as it was keeps the
+/// upstream release's text here ([`key_sources`]), so that a translation
+/// cache made by that release stays good.
 pub fn sources() -> &'static [&'static str] {
-    &[
-        include_str!("bvh.rs"),
-        include_str!("dxbc.rs"),
-        include_str!("dxil.rs"),
-        include_str!("emit/alike.rs"),
-        include_str!("emit/bitcode.rs"),
-        include_str!("emit/bitcode/opt.rs"),
-        include_str!("emit/bitcode/pairs.rs"),
-        include_str!("emit/by_hash.rs"),
-        include_str!("emit/container.rs"),
-        include_str!("emit/counted.rs"),
-        include_str!("emit/halves.rs"),
-        include_str!("emit/host.rs"),
-        include_str!("emit/intersect.rs"),
-        include_str!("emit/lower.rs"),
-        include_str!("emit/made.rs"),
-        include_str!("emit/mod.rs"),
-        include_str!("emit/own_bits.rs"),
-        include_str!("emit/rect.rs"),
-        include_str!("emit/rayquery.rs"),
-        include_str!("emit/sampler.rs"),
-        include_str!("emit/shader.rs"),
-        include_str!("emit/sites.rs"),
-        include_str!("emit/threading.rs"),
-        include_str!("emit/validator.rs"),
-        include_str!("emit/wave.rs"),
-        include_str!("gfx10/fields.rs"),
-        include_str!("gfx10/mod.rs"),
-        include_str!("gfx10/opcodes.rs"),
-        include_str!("gfx10/sp3.rs"),
-        include_str!("io.rs"),
-        include_str!("ir.rs"),
-        include_str!("lib.rs"),
-        include_str!("native.rs"),
-        include_str!("resource.rs"),
-        include_str!("spill.rs"),
-        include_str!("structure.rs"),
-    ]
+    static SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(path, text)| key_sources::keyed(path, text)).collect())
 }
+
+/// The translator's own sources ([`sources`]), by path.
+const OWN_SOURCES: &[(&str, &str)] = &[
+    ("bvh.rs", include_str!("bvh.rs")),
+    ("dxbc.rs", include_str!("dxbc.rs")),
+    ("dxil.rs", include_str!("dxil.rs")),
+    ("emit/alike.rs", include_str!("emit/alike.rs")),
+    ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
+    ("emit/bitcode/opt.rs", include_str!("emit/bitcode/opt.rs")),
+    ("emit/bitcode/pairs.rs", include_str!("emit/bitcode/pairs.rs")),
+    ("emit/by_hash.rs", include_str!("emit/by_hash.rs")),
+    ("emit/container.rs", include_str!("emit/container.rs")),
+    ("emit/counted.rs", include_str!("emit/counted.rs")),
+    ("emit/halves.rs", include_str!("emit/halves.rs")),
+    ("emit/host.rs", include_str!("emit/host.rs")),
+    ("emit/intersect.rs", include_str!("emit/intersect.rs")),
+    ("emit/lower.rs", include_str!("emit/lower.rs")),
+    ("emit/made.rs", include_str!("emit/made.rs")),
+    ("emit/mod.rs", include_str!("emit/mod.rs")),
+    ("emit/own_bits.rs", include_str!("emit/own_bits.rs")),
+    ("emit/rect.rs", include_str!("emit/rect.rs")),
+    ("emit/rayquery.rs", include_str!("emit/rayquery.rs")),
+    ("emit/sampler.rs", include_str!("emit/sampler.rs")),
+    ("emit/shader.rs", include_str!("emit/shader.rs")),
+    ("emit/sites.rs", include_str!("emit/sites.rs")),
+    ("emit/threading.rs", include_str!("emit/threading.rs")),
+    ("emit/validator.rs", include_str!("emit/validator.rs")),
+    ("emit/wave.rs", include_str!("emit/wave.rs")),
+    ("gfx10/fields.rs", include_str!("gfx10/fields.rs")),
+    ("gfx10/mod.rs", include_str!("gfx10/mod.rs")),
+    ("gfx10/opcodes.rs", include_str!("gfx10/opcodes.rs")),
+    ("gfx10/sp3.rs", include_str!("gfx10/sp3.rs")),
+    ("io.rs", include_str!("io.rs")),
+    ("ir.rs", include_str!("ir.rs")),
+    ("lib.rs", include_str!("lib.rs")),
+    ("native.rs", include_str!("native.rs")),
+    ("resource.rs", include_str!("resource.rs")),
+    ("spill.rs", include_str!("spill.rs")),
+    ("structure.rs", include_str!("structure.rs")),
+];
 
 /// The switches the translation of a shader reads (`JAXE_...`): part of
 /// what a kept translation was made with.

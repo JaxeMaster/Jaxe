@@ -188,12 +188,173 @@ pub fn loop_report() -> bool {
 ///   which half has a lane (where every lane has one).
 ///   64 one read for one place of a buffer the program cannot change,
 ///   over the blocks above it.
+/// - with the passes, bits that are not passes, each off unless given:
+///   [`OPT_NATIVE_F16`] (128), [`OPT_PLAIN_LEGACY_MUL`] (256),
+///   [`OPT_SCRUBBED_LEGACY_MUL`] (512), [`OPT_MINMAX_CONST`] (1024),
+///   [`OPT_PLAIN_MINMAX`] (2048), [`OPT_MINMAX_EQUAL`] (4096). `0xff`: every
+///   pass and native 16-bit
+///   rounding.
 ///
 /// Part of the translation: the shader cache keys on it (`jaxe-gpu`'s
-/// does).
+/// does), so a run with an extra bit keeps translations of its own.
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *PASSES.get_or_init(|| parse_shader_opt(std::env::var("JAXE_SHADER_OPT").ok().as_deref()))
+    let asked = *PASSES.get_or_init(|| parse_shader_opt(std::env::var("JAXE_SHADER_OPT").ok().as_deref()));
+    // A host device without native 16-bit operations: the rounding on the bits.
+    if HOST_NATIVE_16BIT.load(std::sync::atomic::Ordering::Relaxed) == NO {
+        asked & !OPT_NATIVE_F16
+    } else {
+        asked
+    }
+}
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]): the console's 16-bit float results
+/// rounded to nearest even by the host's own conversion, `fptrunc` to a native
+/// 16-bit `half` (shader model 6.2 16-bit types, `D3D12_OPTIONS4`
+/// `Native16BitShaderOpsSupported`), in place of the rounding on the bits
+/// (`lower` `f16_bits`, some 40 integer instructions a result). The same bits
+/// for every value but a NaN's payload (a NaN either way): the conversion
+/// rounds to nearest even, keeps 16-bit denormals (native 16-bit types never
+/// flush them), and an f32 denormal rounds to a zero of its sign either way.
+/// Rounding toward zero stays on the bits: `fptrunc` has no rounding mode.
+/// Only where the host device runs native 16-bit operations
+/// ([`set_host_native_16bit`]); else the bit is dropped from [`shader_opt`].
+pub const OPT_NATIVE_F16: u32 = 128;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), for measuring, not exact: the
+/// console's legacy multiply (`v_mul_legacy_f32`, `0 × anything = 0`) as the
+/// plain product (`0 × inf` is NaN then), without the compares and select of
+/// its exact form, to tell what that form costs the card.
+pub const OPT_PLAIN_LEGACY_MUL: u32 = 256;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]): the console's legacy multiply
+/// (`0 × anything = 0`) as the plain product where that is not a NaN, else +0
+/// (an ordered compare of the product with itself and a select, in place of a
+/// compare of each source with zero, their or and a select). The legacy rule
+/// for every source without a NaN: a product with a zero source is a NaN only
+/// where the other is an infinity, and that is +0 here as there; a nonzero
+/// product, an infinity among them, is the plain one. Differs where a source is
+/// a NaN and the other is not zero (a NaN there, +0 here: a NaN is never made
+/// where the console has none), and in the sign of a zero product (-0 here
+/// where a zero source and a negative other make one; +0 there).
+/// [`OPT_PLAIN_LEGACY_MUL`] goes first where both are given.
+pub const OPT_SCRUBBED_LEGACY_MUL: u32 = 512;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), exact: the console's float
+/// maximum and minimum (`v_max_f32` and kin, where -0 orders below +0) as the
+/// plain FMax/FMin, without the test for two zeros, where one source is a
+/// constant that is not a zero: two zeros of different signs never meet there,
+/// and FMax/FMin give the same as the console for every other pair (a NaN
+/// source gives the other source on both).
+pub const OPT_MINMAX_CONST: u32 = 1024;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), for measuring, not exact: every
+/// float maximum and minimum as the plain FMax/FMin. Differs only in the sign
+/// of a zero result where the sources are +0 and -0 (either here).
+pub const OPT_PLAIN_MINMAX: u32 = 2048;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), exact: the console's float
+/// maximum and minimum with the two-zeros test asked of the sources as floats
+/// (`a == b`) instead of on their bits. Where they are equal, the result is
+/// their bits joined (and for a maximum, or for a minimum), which is the value
+/// itself, or of +0 and -0 the console's pick (+0 for a maximum, -0 for a
+/// minimum); elsewhere FMax/FMin, which no zero pair reaches. A NaN is equal to
+/// nothing, so it takes FMax/FMin as before. Two operations fewer than the test
+/// on the bits. Where the host's compare flushes f32 denormals, a denormal
+/// equal to a zero gives the zero of the console's pick as read by any float
+/// operation (the bits test left that to FMax/FMin's choice).
+pub const OPT_MINMAX_EQUAL: u32 = 4096;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: an
+/// f16's bits widened to f32 (`legacyF16ToF32`) as a native `half` extended
+/// (`fpext`). Every half is exact in f32 either way; the host's compiler sees
+/// the 16-bit value and may do 16-bit arithmetic where the f32 result is
+/// narrowed again and the f32 operation on halves rounds the same.
+pub const OPT_F16_WIDEN: u32 = 32768;
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: the
+/// native `fptrunc` made to round to nearest even on every host. D3D lets a
+/// host's f32 -> f16 conversion round toward zero, and AMD's does (its
+/// compiler sets the 16-bit rounding to zero for `fptrunc`): one half-ulp off
+/// the console's rounding in about half the results. Here the magnitude is
+/// converted by the host, then raised one step where the rest is over half
+/// the step to the next half, or exactly half and the half is odd. Right for
+/// a conversion toward zero and one to nearest even (which never needs the
+/// step); a half denormal's step is the smallest half; the largest finite
+/// half's next is 65536 (an overflow to nearest is infinity); an infinity or
+/// a NaN takes no step (their rest is a NaN).
+pub const OPT_F16_RNE: u32 = 131072;
+
+/// Whether native 16-bit rounding is corrected to nearest even
+/// ([`OPT_F16_RNE`]).
+pub(crate) fn f16_rne() -> bool {
+    shader_opt() & OPT_F16_RNE != 0
+}
+
+/// A bit of `JAXE_SHADER_OPT` ([`shader_opt`]), with [`OPT_NATIVE_F16`]: the
+/// console's f16 add, subtract and multiply (`v_add_f16`, `v_sub_f16`,
+/// `v_subrev_f16`, `v_mul_f16`) as native `half` operations where MODE rounds
+/// 16-bit results to nearest even and the instruction has no output modifier
+/// or clamp. Exact: an f32 has more than twice an f16's precision plus two
+/// bits, so the f32 operation on two halves rounded once to f16 (the
+/// translation without this bit) is the f16 operation rounded once; f16
+/// denormals are kept by both (native 16-bit types never flush them), and no
+/// f32 result of two halves is an f32 denormal. abs/neg source modifiers act on
+/// the sign bit, as the console's do.
+pub const OPT_F16_OPS: u32 = 65536;
+
+/// Whether f16 add, subtract and multiply are native `half` operations
+/// ([`OPT_F16_OPS`]).
+pub(crate) fn f16_ops() -> bool {
+    shader_opt() & (OPT_F16_OPS | OPT_NATIVE_F16) == OPT_F16_OPS | OPT_NATIVE_F16
+}
+
+thread_local! {
+    /// Maxima and minima made in [`OPT_MINMAX_EQUAL`]'s form on this thread since
+    /// [`take_minmax_equal_made`] last read them.
+    static MINMAX_EQUAL_MADE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The maxima and minima translations on this thread made in [`OPT_MINMAX_EQUAL`]'s
+/// form since the last call: the host names the programs that have them where the
+/// card fails (`jaxe-gpu`'s `minmax_watch`).
+pub fn take_minmax_equal_made() -> u32 {
+    MINMAX_EQUAL_MADE.with(|made| made.replace(0))
+}
+
+/// One maximum or minimum made in [`OPT_MINMAX_EQUAL`]'s form ([`take_minmax_equal_made`]).
+pub(crate) fn count_minmax_equal() {
+    MINMAX_EQUAL_MADE.with(|made| made.set(made.get().saturating_add(1)));
+}
+
+/// The bits of `JAXE_SHADER_OPT` that are not passes.
+const OPT_EXTRA: u32 =
+    OPT_NATIVE_F16
+        | OPT_PLAIN_LEGACY_MUL
+        | OPT_SCRUBBED_LEGACY_MUL
+        | OPT_MINMAX_CONST
+        | OPT_PLAIN_MINMAX
+        | OPT_MINMAX_EQUAL
+        | OPT_F16_WIDEN
+        | OPT_F16_RNE
+        | OPT_F16_OPS;
+
+/// Whether the host device runs native 16-bit operations: not told (the
+/// offline translator: taken as yes), yes, no.
+static HOST_NATIVE_16BIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const NO: u8 = 2;
+
+/// Tells the translator whether the host device runs native 16-bit
+/// operations (`D3D12_OPTIONS4` `Native16BitShaderOpsSupported`), before the
+/// first translation ([`OPT_NATIVE_F16`]).
+pub fn set_host_native_16bit(on: bool) {
+    HOST_NATIVE_16BIT.store(if on { 1 } else { NO }, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether 16-bit float results are rounded by the host's conversion
+/// ([`OPT_NATIVE_F16`]).
+pub(crate) fn native_f16() -> bool {
+    shader_opt() & OPT_NATIVE_F16 != 0
 }
 
 /// `JAXE_SHADER_OPT`'s value; every pass when it is unset or
@@ -205,7 +366,7 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & bitcode::opt::ALL)
+    parsed.map_or(bitcode::opt::ALL, |n| n & (bitcode::opt::ALL | OPT_EXTRA))
 }
 
 /// `JAXE_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
@@ -439,8 +600,9 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
 }
 
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
-/// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
-/// leaving at the kill ([`structure::without_live_quads`]), as before they went on.
+/// quad ([`structure::live_quad_sources`]) and does not translate so is translated with every
+/// lane going on past the kill ([`lower::with_kills_going_on`]), and only if that does not
+/// translate either with them leaving at the kill ([`structure::without_live_quads`]).
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
@@ -450,7 +612,8 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
     match translate_structured(c, native, p) {
         Err(e) if !structure::live_quad_sources(p).is_empty() => {
             FELL_BACK.with(|f| f.set(Some(e)));
-            structure::without_live_quads(|| translate_structured(c, native, p))
+            lower::with_kills_going_on(|| translate_structured(c, native, p))
+                .or_else(|_| structure::without_live_quads(|| translate_structured(c, native, p)))
         }
         r => r,
     }
@@ -1189,4 +1352,21 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod opt_bits_tests {
+    use super::*;
+
+    #[test]
+    fn extra_bits_are_kept_and_off_unless_given() {
+        assert_eq!(parse_shader_opt(None), bitcode::opt::ALL);
+        assert_eq!(parse_shader_opt(Some("0xff")), bitcode::opt::ALL | OPT_NATIVE_F16);
+        assert_eq!(parse_shader_opt(Some("511")), bitcode::opt::ALL | OPT_NATIVE_F16 | OPT_PLAIN_LEGACY_MUL);
+        assert_eq!(parse_shader_opt(Some("767")), bitcode::opt::ALL | OPT_NATIVE_F16 | OPT_SCRUBBED_LEGACY_MUL);
+        assert_eq!(parse_shader_opt(Some("0x1c00")), OPT_MINMAX_CONST | OPT_PLAIN_MINMAX | OPT_MINMAX_EQUAL);
+        // Bits above them are no switch.
+        assert_eq!(parse_shader_opt(Some("0x2000")), 0);
+        assert_eq!(bitcode::opt::ALL & OPT_EXTRA, 0);
+    }
 }

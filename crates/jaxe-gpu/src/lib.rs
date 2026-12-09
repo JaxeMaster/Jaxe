@@ -32,6 +32,8 @@ mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+mod ownedslab;
+mod copyheaps;
 pub mod heapfeed;
 /// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
@@ -42,6 +44,7 @@ pub mod perflog;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
 /// The programs translated with `JAXE_SHADER_OPT` bit 4096, named at a GPU failure.
+mod minmax_watch;
 mod bufobj;
 /// The title's freed view slots, held back from its pool while lists in flight can name them.
 pub mod slotfree;

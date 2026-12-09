@@ -236,11 +236,11 @@ fn half_shift(width: u32) -> u32 {
 /// the whole program there instead (every phi until nothing changes, then every descriptor and
 /// every instruction) made the question grow with the square of the program's size: over half of
 /// all translation time.
-struct Readers {
+pub(super) struct Readers {
     /// The phis a value is an argument of.
-    phis: HashMap<Value, Vec<Value>>,
+    pub(super) phis: HashMap<Value, Vec<Value>>,
     /// The instructions that read a value.
-    insts: HashMap<Value, Vec<Site>>,
+    pub(super) insts: HashMap<Value, Vec<Site>>,
     /// The descriptors built from what a load loads.
     taken: HashMap<Site, HashSet<Site>>,
 }
@@ -273,6 +273,66 @@ impl Readers {
         }
         r
     }
+
+    #[cfg(test)]
+    pub(super) fn from_program(p: &Program) -> Self {
+        let mut r = Readers {
+            phis: HashMap::new(),
+            insts: HashMap::new(),
+            taken: HashMap::new(),
+        };
+        for (b, block) in p.blocks.iter().enumerate() {
+            for phi in &block.phis {
+                for &a in &phi.args {
+                    r.phis.entry(a).or_default().push(phi.value);
+                }
+            }
+            for (i, at) in block.insts.iter().enumerate() {
+                for &(_, v) in &at.reads {
+                    r.insts.entry(v).or_default().push((b, i));
+                }
+            }
+        }
+        r
+    }
+}
+
+pub(super) fn computed_with_readers(p: &Program, readers: &Readers, v: Value, depth: u32) -> bool {
+    let Some(sites) = readers.insts.get(&v) else {
+        return false;
+    };
+    let mut prev = None;
+    for &(b, idx) in sites {
+        if prev == Some((b, idx)) {
+            continue;
+        }
+        prev = Some((b, idx));
+        let i = &p.blocks[b].insts[idx];
+        let name = i.name();
+        let moves = matches!(
+            name,
+            "s_mov_b32"
+                | "s_mov_b64"
+                | "v_mov_b32"
+                | "v_readfirstlane_b32"
+                | "v_readlane_b32"
+                | "v_writelane_b32"
+                | "v_cndmask_b32"
+        );
+        let hit = match &i.fields {
+            Fields::Sop { .. } | Fields::Valu(_) if moves => {
+                depth > 0 && i.writes.iter().any(|w| computed_with_readers(p, readers, w.1, depth - 1))
+            }
+            Fields::Sop { .. } | Fields::Valu(_) => {
+                !(name.starts_with("v_cmp") || name.starts_with("s_cmp"))
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    false
 }
 
 struct Lower<'a> {
@@ -1191,7 +1251,7 @@ fn scalar_made(p: &Program, st: &Structured, all: &[bool], per_lane: &[Value]) -
     // themselves where reached).
     let onward = |from: usize, walls: &[(usize, usize)]| -> Vec<bool> {
         let mut seen = vec![false; n];
-        let mut stack = p.blocks[from].exit.successors();
+        let mut stack = p.blocks[from].exit.successors().to_vec();
         while let Some(x) = stack.pop() {
             if !std::mem::replace(&mut seen[x], true) && !walls.iter().any(|w| w.0 == x) {
                 stack.extend(p.blocks[x].exit.successors());
@@ -2346,6 +2406,21 @@ thread_local! {
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_quad_mask`].
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`with_kills_going_on`].
+    static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with every lane of a pixel program going on past its kills ([`Lower::quad_live`]
+/// taken as true everywhere): no lane asks its quad and none leaves at the kill, the killed
+/// ones run on until the export, which discards them. The lanes that go on keep their quad
+/// partners, so what they sample past the kill has its derivatives (leaving at the kill, they
+/// have not: stepped outlines around alpha-tested foliage against the sky). Ported from a fork
+/// of this layer (GPL-3.0-or-later).
+pub(super) fn with_kills_going_on<R>(f: impl FnOnce() -> R) -> R {
+    let was = KILLS_GO_ON.replace(true);
+    let r = f();
+    KILLS_GO_ON.set(was);
+    r
 }
 
 /// Runs `f` with pixel programs lowered as their quad mask variant
@@ -4325,31 +4400,7 @@ impl<'a> Lower<'a> {
     /// waterfall loop keeps a descriptor's dwords per lane, reads the first
     /// lane's back and compares the lanes' with them.
     fn computed_with(&self, v: Value, depth: u32) -> bool {
-        self.x.p.blocks.iter().flat_map(|b| &b.insts).any(|i| {
-            if !i.reads.iter().any(|r| r.1 == v) {
-                return false;
-            }
-            let name = i.name();
-            let moves = matches!(
-                name,
-                "s_mov_b32"
-                    | "s_mov_b64"
-                    | "v_mov_b32"
-                    | "v_readfirstlane_b32"
-                    | "v_readlane_b32"
-                    | "v_writelane_b32"
-                    | "v_cndmask_b32"
-            );
-            match &i.fields {
-                Fields::Sop { .. } | Fields::Valu(_) if moves => {
-                    depth > 0 && i.writes.iter().any(|w| self.computed_with(w.1, depth - 1))
-                }
-                Fields::Sop { .. } | Fields::Valu(_) => {
-                    !(name.starts_with("v_cmp") || name.starts_with("s_cmp"))
-                }
-                _ => false,
-            }
-        })
+        computed_with_readers(self.x.p, &self.readers, v, depth)
     }
 
     /// The title address (low dword, bits from 32 up) of the buffer view
@@ -4997,6 +5048,25 @@ impl<'a> Lower<'a> {
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
+        let opt = super::shader_opt();
+        if opt & super::OPT_PLAIN_MINMAX != 0 {
+            return r;
+        }
+        if opt & super::OPT_MINMAX_CONST != 0 {
+            let not_zero = |v| self.s.m.float_bits(v).is_some_and(|bits| bits & 0x7FFF_FFFF != 0);
+            if not_zero(a) || not_zero(b) {
+                return r;
+            }
+        }
+        let op = if max { Bin::And } else { Bin::Or };
+        if opt & super::OPT_MINMAX_EQUAL != 0 {
+            super::count_minmax_equal();
+            let same = self.s.m.cmp(c, pred::OEQ, a, b);
+            let (ia, ib) = (self.as_int(a), self.as_int(b));
+            let joined = self.s.m.bin(c, op, ia, ib);
+            let joined = self.as_float(joined);
+            return self.s.m.select(c, same, joined, r);
+        }
         let (ia, ib) = (self.as_int(a), self.as_int(b));
         let either = self.s.m.bin(c, Bin::Or, ia, ib);
         let magnitude = self.s.m.i32(0x7FFF_FFFF);
@@ -5004,7 +5074,6 @@ impl<'a> Lower<'a> {
         let zero = self.s.m.i32(0);
         let zeros = self.s.m.cmp(c, pred::EQ, either, zero);
         // Of two zeros, +0 unless both are -0 (max), -0 unless neither (min).
-        let op = if max { Bin::And } else { Bin::Or };
         let sign = self.s.m.bin(c, op, ia, ib);
         let signed = self.as_float(sign);
         self.s.m.select(c, zeros, signed, r)
@@ -5042,6 +5111,53 @@ impl<'a> Lower<'a> {
     /// zero; a NaN keeps the top of its payload, quieted (as RDNA2 converts).
     fn f16_bits(&mut self, f: V, rtz: bool) -> V {
         let c = self.cur;
+        // To nearest even on a host with native 16-bit operations: its own
+        // conversion (`crate::emit::OPT_NATIVE_F16`).
+        if !rtz && super::native_f16() && super::f16_rne() {
+            let (half, i16t, i32t, f32t) = (self.s.m.half(), self.s.m.int(16), self.s.t.i32, self.s.t.f32);
+            self.s.flags |= flags::NATIVE_16BIT;
+            let x = self.as_int(f);
+            let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+            let (k16, m_abs, m_sign) = (k(self, 16), k(self, 0x7FFF_FFFF), k(self, 0x8000));
+            let t = self.s.m.bin(c, Bin::LShr, x, k16);
+            let sign = self.s.m.bin(c, Bin::And, t, m_sign);
+            let a_bits = self.s.m.bin(c, Bin::And, x, m_abs);
+            let a = self.as_float(a_bits);
+            // The host's conversion of the magnitude, and the half after it.
+            let h = self.s.m.cast(c, Cast::FpTrunc, a, half);
+            let hb = self.s.m.cast(c, Cast::Bitcast, h, i16t);
+            let hz = self.s.m.cast(c, Cast::ZExt, hb, i32t);
+            let back = self.s.m.cast(c, Cast::FpExt, h, f32t);
+            let one = k(self, 1);
+            let h1 = self.s.m.bin(c, Bin::Add, hz, one);
+            let h1b = self.s.m.cast(c, Cast::Trunc, h1, i16t);
+            let h1h = self.s.m.cast(c, Cast::Bitcast, h1b, half);
+            let next = self.s.m.cast(c, Cast::FpExt, h1h, f32t);
+            let top = k(self, 0x7BFF);
+            let at_top = self.s.m.cmp(c, pred::EQ, hz, top);
+            let k65536 = self.s.m.f32(0x4780_0000);
+            let next = self.s.m.select(c, at_top, k65536, next);
+            let rest = self.s.m.bin(c, Bin::Sub, a, back);
+            let gap = self.s.m.bin(c, Bin::Sub, next, back);
+            let k_half = self.s.m.f32(0x3F00_0000);
+            let mid = self.s.m.bin(c, Bin::Mul, gap, k_half);
+            let over = self.s.m.cmp(c, pred::OGT, rest, mid);
+            let tie = self.s.m.cmp(c, pred::OEQ, rest, mid);
+            let low = self.s.m.bin(c, Bin::And, hz, one);
+            let zero = k(self, 0);
+            let odd = self.s.m.cmp(c, pred::NE, low, zero);
+            let tie_odd = self.s.m.bin(c, Bin::And, tie, odd);
+            let up = self.s.m.bin(c, Bin::Or, over, tie_odd);
+            let r = self.s.m.select(c, up, h1, hz);
+            return self.s.m.bin(c, Bin::Or, r, sign);
+        }
+        if !rtz && super::native_f16() {
+            let (half, i16t) = (self.s.m.half(), self.s.m.int(16));
+            let h = self.s.m.cast(c, Cast::FpTrunc, f, half);
+            let bits = self.s.m.cast(c, Cast::Bitcast, h, i16t);
+            self.s.flags |= flags::NATIVE_16BIT;
+            return self.s.m.cast(c, Cast::ZExt, bits, self.s.t.i32);
+        }
         let x = self.as_int(f);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
         let (k13, k16, k31) = (k(self, 13), k(self, 16), k(self, 31));
@@ -5245,7 +5361,16 @@ impl<'a> Lower<'a> {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
+        // Measuring what the exact form costs (`JAXE_SHADER_OPT` 256): the plain product.
+        if super::shader_opt() & super::OPT_PLAIN_LEGACY_MUL != 0 {
+            return m;
+        }
         let zero = self.s.m.f32(0);
+        // `JAXE_SHADER_OPT` 512: the product where it is not a NaN, else +0.
+        if super::shader_opt() & super::OPT_SCRUBBED_LEGACY_MUL != 0 {
+            let ordered = self.s.m.cmp(c, pred::ORD, m, m);
+            return self.s.m.select(c, ordered, m, zero);
+        }
         let az = self.s.m.cmp(c, pred::OEQ, a, zero);
         let bz = self.s.m.cmp(c, pred::OEQ, b, zero);
         let z = self.s.m.bin(c, Bin::Or, az, bz);
@@ -5975,7 +6100,7 @@ impl<'a> Lower<'a> {
         meets.iter().all(|&m| {
             // in a loop of the region: the meeting's block reaches itself
             let mut seen = vec![false; n];
-            let mut stack = p.blocks[m].exit.successors();
+            let mut stack = p.blocks[m].exit.successors().to_vec();
             while let Some(x) = stack.pop() {
                 if x == m {
                     return false;
@@ -6637,6 +6762,13 @@ impl<'a> Lower<'a> {
         let t = self.s.m.bool(true);
         let at = self.def_block.get(&v).copied();
         if !self.s.pixel || at != Some(self.cur_ir) {
+            return Ok(t);
+        }
+        if KILLS_GO_ON.get() {
+            // ([`with_kills_going_on`]: no lane asks its quad)
+            if self.quad_live_on.insert(v) {
+                LIVE_QUADS.with(|n| n.set([n.get()[0], n.get()[1] + 1]));
+            }
             return Ok(t);
         }
         let whole = self.quad_whole.get_or_insert_with(|| quad_blocks(self.x.st));
@@ -11252,6 +11384,28 @@ impl<'a> Lower<'a> {
         Ok(f)
     }
 
+    /// An f16 source as a native `half`, with its abs/neg modifiers on the
+    /// sign bit ([`crate::emit::OPT_F16_OPS`]).
+    fn half_hsrc(&mut self, inst: &Inst, k: usize) -> Result<V, Why> {
+        let Fields::Valu(v) = &inst.fields else {
+            unreachable!()
+        };
+        let mut h = self.half_src(inst, k)?;
+        let c = self.cur;
+        if v.abs >> k & 1 != 0 {
+            let m = self.s.m.i32(0x7FFF);
+            h = self.s.m.bin(c, Bin::And, h, m);
+        }
+        if v.neg >> k & 1 != 0 {
+            let m = self.s.m.i32(0x8000);
+            h = self.s.m.bin(c, Bin::Xor, h, m);
+        }
+        let (half, i16t) = (self.s.m.half(), self.s.m.int(16));
+        let bits = self.s.m.cast(c, Cast::Trunc, h, i16t);
+        self.s.flags |= flags::NATIVE_16BIT;
+        Ok(self.s.m.cast(c, Cast::Bitcast, bits, half))
+    }
+
     /// Writes a 16-bit result (low bits of `x`) into the destination's low
     /// half, or its high half with op_sel bit 3 (or an SDWA WORD_1 select);
     /// the other half is kept (GFX10).
@@ -11397,6 +11551,26 @@ impl<'a> Lower<'a> {
         if name == "v_cvt_f16_f32" {
             let f = self.fsrc(inst, 0)?;
             return float_result(self, f);
+        }
+        if float2.contains(&name)
+            && matches!(name, "v_add_f16" | "v_sub_f16" | "v_subrev_f16" | "v_mul_f16")
+            && v.omod == 0
+            && !v.clamp
+            && self.mode16 != Some(3)
+            && super::f16_ops()
+        {
+            // Native half operations (`crate::emit::OPT_F16_OPS`).
+            let (a, b) = (self.half_hsrc(inst, 0)?, self.half_hsrc(inst, 1)?);
+            let r = match name {
+                "v_add_f16" => self.s.m.bin(c, Bin::Add, a, b),
+                "v_sub_f16" => self.s.m.bin(c, Bin::Sub, a, b),
+                "v_subrev_f16" => self.s.m.bin(c, Bin::Sub, b, a),
+                _ => self.s.m.bin(c, Bin::Mul, a, b),
+            };
+            let i16t = self.s.m.int(16);
+            let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
+            let h = self.s.m.cast(c, Cast::ZExt, bits, i32t);
+            return self.write_half(inst, h, guard);
         }
         if float2.contains(&name) {
             let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
@@ -11691,7 +11865,33 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let f32t = self.s.t.f32;
         let mut halves = Vec::new();
+        // Native half operations (`crate::emit::OPT_F16_OPS`): each half added or
+        // multiplied as a half, rounded once to nearest even as the console's are.
+        let native = matches!(op, "add_f16" | "mul_f16") && !v.clamp && self.mode16 != Some(3) && super::f16_ops();
         for high in [false, true] {
+            if native {
+                let (half, i16t, i32t) = (self.s.m.half(), self.s.m.int(16), self.s.t.i32);
+                let mut xs = Vec::new();
+                for k in 0..2 {
+                    let mut h = self.packed_src(inst, k, high, true)?;
+                    let neg = if high { v.neg_hi } else { v.neg };
+                    if neg >> k & 1 != 0 {
+                        let m = self.s.m.i32(0x8000);
+                        h = self.s.m.bin(c, Bin::Xor, h, m);
+                    }
+                    let bits = self.s.m.cast(c, Cast::Trunc, h, i16t);
+                    xs.push(self.s.m.cast(c, Cast::Bitcast, bits, half));
+                }
+                self.s.flags |= flags::NATIVE_16BIT;
+                let r = if op == "add_f16" {
+                    self.s.m.bin(c, Bin::Add, xs[0], xs[1])
+                } else {
+                    self.s.m.bin(c, Bin::Mul, xs[0], xs[1])
+                };
+                let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
+                halves.push(self.s.m.cast(c, Cast::ZExt, bits, i32t));
+                continue;
+            }
             let mut xs = Vec::new();
             for k in 0..n {
                 let h = self.packed_src(inst, k, high, float)?;

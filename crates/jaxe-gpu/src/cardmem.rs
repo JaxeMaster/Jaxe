@@ -362,6 +362,34 @@ pub(crate) fn share_pool() -> bool {
     })
 }
 
+/// Whether the small host copies are packed into heaps they share
+/// (`crate::copyheaps`): on an AMD card whose budget is under
+/// [`SHARE_UNDER`] ([`packs_on`]), where a committed buffer of 64 KiB takes
+/// 256 KiB. Packing saves memory and nothing else, so other cards make each
+/// copy committed. `JAXE_PACK_COPIES=1` or `0` says it for the run, whatever
+/// the card. Ported from a fork of this layer (GPL-3.0-or-later).
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("JAXE_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+        }),
+    })
+}
+
+/// [`pack_copies`]' rule by the card: an AMD card's, with a budget under
+/// [`SHARE_UNDER`].
+fn packs_on(amd: bool, budget: u64) -> bool {
+    amd && budget < SHARE_UNDER
+}
+
 /// The budget under which the alias pool's host copies share memory
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
@@ -451,6 +479,15 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn copies_are_packed_only_on_an_amd_card_under_the_share_line() {
+        let gb = |n: u64| n << 30;
+        assert!(packs_on(true, gb(6) + (512 << 20)));
+        assert!(packs_on(true, SHARE_UNDER - 1));
+        assert!(!packs_on(true, SHARE_UNDER));
+        assert!(!packs_on(false, gb(6)));
+    }
 
     #[test]
     fn small_cards_place_to_80_percent_large_to_90() {

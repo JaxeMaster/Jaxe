@@ -274,6 +274,33 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     }
 }
 
+/// Releases every empty heap across all buffer pools instead of keeping one
+/// spare per kind (`JAXE_OVERBUDGET_RECLAIM`, the card over its budget).
+/// Ported from a fork of this layer, GPL-3.0-or-later.
+pub(crate) fn trim_empty() -> (usize, u64) {
+    let mut released = Vec::new();
+    {
+        let mut pools = pools();
+        for (kind, pool) in pools.iter_mut().enumerate() {
+            for (i, slot) in pool.heaps.iter_mut().enumerate() {
+                if slot.as_ref().is_some_and(Heap::empty)
+                    && let Some(h) = slot.take()
+                {
+                    if pool.spare.is_some_and(|(s, _)| s == i) {
+                        pool.spare = None;
+                    }
+                    released.push((kind, h));
+                }
+            }
+        }
+    }
+    let count = released.len();
+    for (kind, h) in released {
+        release(kind, h);
+    }
+    (count, count as u64 * HEAP)
+}
+
 fn release(kind: usize, heap: Heap) {
     let place = if kind == Kind::Card as usize { crate::hostmem::Place::Card } else { crate::hostmem::Place::Pc };
     crate::hostmem::heap_of_pieces_gone(place, HEAP);

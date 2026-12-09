@@ -27,6 +27,23 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 
 /// Opt-in skip of `std::thread::sleep(Duration::ZERO)` in [`wait`]
 /// (`JAXE_FRAME_SKIP_ZERO_SLEEP=1`, off by default).
+/// When the last frame began, for even pacing ([`even_pacing`]).
+static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// `JAXE_EVEN_PACING=1`: frames begin at least one interval apart, never
+/// sooner to catch up (see [`wait`]). Off unless set; the launcher sets it
+/// with frame generation. Ported from a fork of this layer (GPL-3.0-or-later).
+fn even_pacing() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_EVEN_PACING").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)");
+        }
+        on
+    })
+}
+
 fn skip_zero_sleep() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -162,7 +179,16 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    if limit >= wait
+    let even = origin && even_pacing() && limit >= clock_interval();
+    if even {
+        // Even pacing: a frame begins one interval after the last one began,
+        // or at once if it is late, but never sooner. On the grid a late frame
+        // is followed by one begun at once to catch up, which frame
+        // generation shows as a judder.
+        let begun = *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        wait = begun.map_or(Duration::ZERO, |b| (b + clock_interval()).saturating_duration_since(now));
+    } else if limit >= wait
         && tick > last(kind).load(Ordering::Relaxed) + 1
     {
         tick -= 1;
@@ -182,6 +208,13 @@ pub(crate) extern "system" fn wait(
             std::thread::sleep(wait);
         }
         last(kind).fetch_max(tick, Ordering::Relaxed);
+        if even {
+            // Kept on the even schedule when on time, moved to now when late.
+            let now = Instant::now();
+            let mut begun = LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
+            let target = begun.map_or(now, |b| b + clock_interval());
+            *begun = Some(if now.saturating_duration_since(target) < Duration::from_millis(2) { target } else { now });
+        }
         S_OK
     };
     #[cfg(feature = "diagnostics")]

@@ -816,6 +816,41 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
+    trim_empty_heaps_over_budget(now);
+}
+
+/// `JAXE_OVERBUDGET_RECLAIM=0` turns it off (on by default; ported from a fork of this layer,
+/// GPL-3.0-or-later): while the card's use is above its budget, the buffer
+/// pools give back every empty heap instead of keeping one spare per kind,
+/// at most every 5 s.
+fn trim_empty_heaps_over_budget(now: u64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = !std::env::var("JAXE_OVERBUDGET_RECLAIM").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+        tracing::info!(on, "card memory: empty buffer-pool heaps given back over the budget (JAXE_OVERBUDGET_RECLAIM)");
+        on
+    });
+    if !on {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else { return };
+    if f.budget == 0 || f.used <= f.budget {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if now < LAST.load(Ordering::Relaxed) + 5_000 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let (heaps, bytes) = crate::heaps::trim_empty();
+    if heaps > 0 {
+        tracing::info!(
+            "card memory: over the budget, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
+            bytes >> 20,
+            f.used >> 20,
+            f.budget >> 20
+        );
+    }
 }
 
 /// At a quiet submission boundary, lets the ended views of the title stop
@@ -1774,6 +1809,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             }
             log_removal_context();
         }
+        // JAXE_SHADER_OPT bit 4096: whether the programs the failure names have its form.
+        if let Some(note) = crate::minmax_watch::note(&format!("{text} {}", removal_context())) {
+            text.push_str(&format!("; {note}"));
+        }
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
             None if host.messages.is_none() => text.push_str(
@@ -1939,6 +1978,19 @@ fn create() -> windows::core::Result<Host> {
             tracing::info!(lanes = max, "host device: shaders translated for waves of this many lanes");
             jaxe_shader::emit::set_host_max_wave(max);
         }
+        // Native 16-bit operations, for the translator's rounding of 16-bit float
+        // results where `JAXE_SHADER_OPT` asks for it (`jaxe_shader::emit::OPT_NATIVE_F16`).
+        let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
+        let native16 = device
+            .CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS4, (&raw mut o4).cast(), size_of_val(&o4) as u32)
+            .is_ok()
+            && o4.Native16BitShaderOpsSupported.as_bool();
+        jaxe_shader::emit::set_host_native_16bit(native16);
+        tracing::info!(
+            native16,
+            asked = jaxe_shader::emit::shader_opt() & jaxe_shader::emit::OPT_NATIVE_F16 != 0,
+            "host device: native 16-bit operations; 16-bit float results rounded by the card where asked (JAXE_SHADER_OPT bit 128)"
+        );
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
@@ -14948,6 +15000,37 @@ impl Host {
     /// with an initial layout keeps copies and shader accesses in the same
     /// barrier model, including when a copy destination becomes a source in
     /// one ExecuteCommandLists scope.
+    /// A heap of `bytes` in the card's memory for buffers only, made zeroed,
+    /// counted in `pool` (`crate::hostmem`) until the host destroys it: for
+    /// buffers placed in it ([`Host::uav_buffer_from`], [`Host::owned_title_buffer`]).
+    #[track_caller]
+    pub(crate) fn buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
+        crate::made::at("card heap", bytes);
+        MADE[4].fetch_add(1, Ordering::Relaxed);
+        MADE[5].fetch_add(bytes, Ordering::Relaxed);
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: bytes.max(1),
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation.
+        let made = unsafe { self.device.CreateHeap(&desc, &mut heap) };
+        match made.as_ref().ok().and(heap) {
+            Some(heap) => {
+                crate::hostmem::heap(pool, &heap);
+                // As the shader-writable buffers placed in it would be, committed.
+                crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+                Some(heap)
+            }
+            None => {
+                tracing::warn!(error = ?made.err(), bytes, "host buffers: no heap in the card's memory for buffers");
+                None
+            }
+        }
+    }
+
     pub(crate) fn owned_title_buffer(
         &self,
         size: u64,
