@@ -5,11 +5,13 @@
 //                                    enters it in the launcher (Tools > Tester Key)
 //   node testers.mjs remove <name>   the key of <name> stops working
 //   node testers.mjs list            the names that have a key
+//   (add/remove need testers.local.json; --fresh after the name starts a new list without it)
 //
 // The Worker only ever sees "name:sha256(key)" pairs (its TESTER_KEYS secret); this script keeps the same pairs
 // in testers.local.json (git-ignored) to rebuild that secret, and never stores a key itself. A lost key cannot be
 // shown again: remove the name and add it again.
-// Needs CLOUDFLARE_API_TOKEN in the environment (the same token as `wrangler deploy`).
+// Needs CLOUDFLARE_API_TOKEN (the same token as `wrangler deploy`): from the environment, or from a .env file in
+// this folder or the repository's root.
 
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -19,6 +21,18 @@ import { dirname, join } from 'node:path';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const store = join(here, 'testers.local.json');
+
+// The token from a .env file (this folder's, else the repository's), when the environment has none.
+if (!process.env.CLOUDFLARE_API_TOKEN) {
+    for (const file of [join(here, '.env'), join(here, '..', '..', '.env')]) {
+        if (!existsSync(file)) continue;
+        const m = /^\s*CLOUDFLARE_API_TOKEN\s*=\s*['"]?([^'"\r\n]+)['"]?\s*$/m.exec(readFileSync(file, 'utf8'));
+        if (m) {
+            process.env.CLOUDFLARE_API_TOKEN = m[1];
+            break;
+        }
+    }
+}
 const load = () => (existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : {});
 const save = (testers) => writeFileSync(store, `${JSON.stringify(testers, null, 2)}\n`);
 
@@ -39,7 +53,15 @@ function upload(testers) {
     }
 }
 
-const [command, name] = process.argv.slice(2);
+const [command, name, flag] = process.argv.slice(2);
+// Without the list, an upload would hold only the new name and every other key would stop working.
+if ((command === 'add' || command === 'remove') && !existsSync(store) && flag !== '--fresh') {
+    console.error(
+        'testers.local.json is not here: keys are managed on the PC that has it (copy it into this folder).\n' +
+            'To start a new list instead, add --fresh: every key given out before stops working.',
+    );
+    process.exit(1);
+}
 const testers = load();
 if (command === 'list') {
     const names = Object.keys(testers);
