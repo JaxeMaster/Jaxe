@@ -1,0 +1,26 @@
+name = "jaxe-report-relay"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+# The counters (rate limits, repeated crashes) live in one SQLite-backed Durable Object: the kind the free plan has.
+[[durable_objects.bindings]]
+name = "LIMITER"
+class_name = "Limiter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Limiter"]
+
+# Secrets, set with `wrangler secret put` (never written here):
+#   FLUXER_WEBHOOK_URL   the channel webhook's full URL
+#   IP_SALT              any long random text; addresses are only kept hashed with it
+#   TESTER_KEYS          set by testers.mjs: name:sha256-of-key pairs
+[vars]
+MAX_ZIP_BYTES = "2097152"     # largest logs zip taken
+IP_PER_HOUR = "3"             # reports per address per hour
+IP_PER_DAY = "8"              # reports per address per day
+GLOBAL_PER_DAY = "300"        # messages posted to the channel per day, all users together
+FULL_PER_SIGNATURE = "3"      # full reports per crash signature per day; later ones only count
+TESTER_PER_HOUR = "30"        # reports per tester key per hour (testers.mjs)
+TESTER_PER_DAY = "200"        # reports per tester key per day

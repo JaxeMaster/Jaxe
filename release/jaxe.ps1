@@ -35,6 +35,11 @@ function Set-Title($dir) {
     [bool]$t
 }
 $Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
+# Where crash reports and feedback are sent: the report relay (tools\report-relay, a Cloudflare Worker that alone
+# holds the chat channel's webhook, so no secret ships in this file). Empty: the feature is off, its setting and
+# button are not shown and nothing is ever sent.
+$ReportUrl = 'https://jaxe-report-relay.jaxe-reports.workers.dev/v1/report'
+if ($env:JAXE_REPORT_URL) { $ReportUrl = $env:JAXE_REPORT_URL }
 function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'jaxe', $buttons, $icon) }
 # The Detail page marks the top quality choice with a star (U+2605); the game and the saved values never see it.
 function Remove-Star($v) { ([string]$v) -replace ('^' + [char]0x2605 + '\s*'), '' }
@@ -67,7 +72,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'Off'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''
+    CrashReports = 'Ask'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
 }
 
@@ -1144,7 +1149,8 @@ function Reset-GameSettings {
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
-function New-LogBundle {
+# For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
+function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
     $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
     if ($TitleId) {
@@ -1157,6 +1163,10 @@ function New-LogBundle {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($f in $files) {
         $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
+        if ($TailChars -gt 0) {
+            $text = Protect-ReportText $text
+            if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
+        }
         [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
     }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
@@ -1172,6 +1182,101 @@ function Save-Logs {
     Move-Item -LiteralPath $zip $dest -Force
     Show-Msg "Logs saved to your desktop:`n$dest`nAttach that zip to your report." | Out-Null
     Start-Process explorer.exe "/select,`"$dest`""
+}
+
+# ---- reports (only with $ReportUrl set) ----
+# Text that leaves the PC: the user name, the PC's name and network addresses (multiplayer peers) are taken out.
+function Protect-ReportText([string]$text) {
+    if ($env:USERNAME -and $env:USERNAME.Length -ge 2) { $text = $text -replace [regex]::Escape($env:USERNAME), 'user' }
+    if ($env:COMPUTERNAME -and $env:COMPUTERNAME.Length -ge 3) { $text = $text -replace [regex]::Escape($env:COMPUTERNAME), 'pc' }
+    $text -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '<ip>'
+}
+# The line that names the last crash (from the newest run's error log, else jaxe's crashes.log) and a short
+# signature of it, the same for every player who hits that crash: the relay counts repeats by it.
+function Get-CrashHeadline {
+    $line = ''
+    $pattern = 'device removed|unhandled exception|panicked'
+    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($err) { $m = Select-String -LiteralPath $err.FullName -Pattern $pattern | Select-Object -First 1; if ($m) { $line = $m.Line } }
+    if (-not $line -and $TitleId) {
+        $m = Select-String -LiteralPath (Join-Path $Root "data\$TitleId\crashes.log") -Pattern $pattern -ErrorAction SilentlyContinue | Select-Object -Last 1
+        if ($m) { $line = $m.Line }
+    }
+    $line = (Protect-ReportText $line).Trim()
+    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    if (-not $line) { return [pscustomobject]@{ Summary = ''; Signature = '' } }
+    # Without what differs from one PC or run to the next: the detail in brackets and pointers.
+    $key = (($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#').ToLowerInvariant()
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
+    [pscustomobject]@{ Summary = $line; Signature = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })) }
+}
+# Sends a crash report or feedback to the relay: this PC's parts, jaxe's version, the crash's headline, the user's
+# words and (with $withLogs) the newest logs and settings as a zip under 2 MB. Returns Ok and, when the relay
+# answered, its error word; it never throws and gives up after 25 seconds.
+function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $true) {
+    $out = [pscustomobject]@{ Ok = $false; Error = 'offline' }
+    if (-not $ReportUrl) { $out.Error = 'off'; return $out }
+    $zip = $null; $client = $null
+    try {
+        $head = if ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        $meta = [ordered]@{
+            kind = $kind; version = [string]$Version; gpu = [string]$hw.Gpu; cpu = [string]$hw.Cpu; vram_gb = [int]$hw.VramGB; ram_gb = [int]$hw.RamGB
+            os = [Environment]::OSVersion.Version.ToString(); profile = [string]$s.Profile; lang = [string]$s.Language
+            signature = $head.Signature; summary = $head.Summary; message = (Protect-ReportText $message)
+        }
+        if ($withLogs) {
+            foreach ($cap in 400000, 120000, 30000) {
+                $zip = New-LogBundle $cap
+                if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
+                Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; $zip = $null
+            }
+        }
+        Add-Type -AssemblyName System.Net.Http
+        $boundary = 'jaxe' + [guid]::NewGuid().ToString('N')
+        $form = New-Object Net.Http.MultipartFormDataContent($boundary)
+        # (.NET puts the boundary in quotes, which not every server reads.)
+        [void]$form.Headers.Remove('Content-Type')
+        [void]$form.Headers.TryAddWithoutValidation('Content-Type', "multipart/form-data; boundary=$boundary")
+        # (Each part's own header is written here for the same reason: .NET leaves the names unquoted.)
+        $part = New-Object Net.Http.StringContent(($meta | ConvertTo-Json -Compress), [Text.Encoding]::UTF8)
+        [void]$part.Headers.TryAddWithoutValidation('Content-Disposition', 'form-data; name="meta"')
+        $form.Add($part)
+        if ($zip) {
+            $part = New-Object Net.Http.ByteArrayContent(, [IO.File]::ReadAllBytes($zip))
+            $part.Headers.ContentType = 'application/zip'
+            [void]$part.Headers.TryAddWithoutValidation('Content-Disposition', 'form-data; name="logs"; filename="logs.zip"')
+            $form.Add($part)
+        }
+        $client = New-Object Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromSeconds(25)
+        $req = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $ReportUrl)
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', "jaxe-launcher/$Version")
+        # A tester's key (Tools > Tester Key): this PC may send more reports, each posted in full.
+        if ($s.TesterKey) { [void]$req.Headers.TryAddWithoutValidation('X-Jaxe-Tester', ([string]$s.TesterKey).Trim()) }
+        $req.Headers.ExpectContinue = $false
+        $req.Content = $form
+        $resp =$client.SendAsync($req).GetAwaiter().GetResult()
+        $body = $null
+        try { $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
+        if ($resp.IsSuccessStatusCode -and $body -and $body.ok) { $out.Ok = $true; $out.Error = '' }
+        elseif ($body -and $body.error) { $out.Error = [string]$body.error }
+        else { $out.Error = "http $([int]$resp.StatusCode)" }
+    } catch { }
+    finally {
+        if ($client) { $client.Dispose() }
+        if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+    }
+    $out
+}
+# What to tell the user after Send-Report.
+function Get-ReportResultText($r) {
+    if ($r.Ok) { return (TL 'msg.reportSent' 'Sent. Thank you!') }
+    switch ($r.Error) {
+        'rate_limited' { TL 'msg.reportRate' 'Not sent: too many reports from this connection. Try again in an hour.' }
+        'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
+        'daily_limit' { TL 'msg.reportBusy' 'Not sent: the developers got very many reports today. Try again tomorrow.' }
+        default { (TL 'msg.reportFail' 'Not sent: the report service could not be reached ({0}). Tools > Save Logs puts the logs on your desktop instead.') -f $r.Error }
+    }
 }
 
 # Compiles every shader pipeline earlier runs met, in a window of its own with progress, without the game (all cores).
@@ -5200,6 +5305,7 @@ $help = @{
     Vignette = "The darkened screen edges. Off by default on every PC; On brings the game's own back."
     D_upscaler_sharpening = "Sharpening after FSR or XeSS. Drag the slider in 10% steps: 0% is off, 100% the strongest. Profile: the profile's own."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
+    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk: asks at the next start after a crash. Always: sends without asking. Never: does not send; the launcher only offers to save the logs to your desktop."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
     FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
@@ -6076,6 +6182,7 @@ Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
 Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('Off', 'On')
 Add-Choice $pSy 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $pSy 'Crash data' 'CrashData' @('Off', 'On')
+if ($ReportUrl) { Add-Choice $pSy 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
 $ey = Add-RowBase $pSy 'Advanced switches' 'Extra'
 $xt = New-Object Windows.Forms.TextBox -Property @{ Anchor = 'Top, Right'; Text = $s.Extra; Location = (New-Object Drawing.Point(268, ($ey + 8))); Size = (New-Object Drawing.Size(420, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $fSm }
 Hook-Help $xt 'Extra'
@@ -6110,6 +6217,10 @@ $pSy.Controls.Add($sySpacer)
 $pTo = New-Page 'Tools' 'Shaders, saves, logs and updates.'
 Add-Tool $pTo 'Compile Shaders' "Compile every shader the game has met, now, using all CPU cores, in a window with progress (a first time takes 10 to 30 minutes). Then the game starts without compiling." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
 Add-Tool $pTo 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
+if ($ReportUrl) { Add-Tool $pTo 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog } }
+if ($ReportUrl) {
+    Add-Tool $pTo 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
+}
 Add-Tool $pTo 'Reset Game Settings' "Put the in-game (F10) settings back to defaults. The launcher's choices stay." { Read-Form; Reset-GameSettings }
 Add-Tool $pTo 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders; Update-Status $true }
 Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
@@ -6358,6 +6469,58 @@ function Add-SwitchToExtra {
 function Set-SwitchColumns {
     if (-not $script:swLv -or $script:swLv.Columns.Count -lt 4) { return }
     $script:swLv.Columns[3].Width = [math]::Max(200, $script:swLv.ClientSize.Width - 410)
+}
+# Tools > Send Feedback: a few lines to the developers through the report relay, the logs with it when ticked.
+function Show-FeedbackDialog {
+    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'fb.title' 'Send feedback'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(520, 372)); BackColor = $Bg; ForeColor = $Text; Font = $font }
+    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
+    $note = New-Object Windows.Forms.Label -Property @{ Text = (TL 'fb.note' "What happened, or what would you like? English if you can. It goes to the developers of this jaxe build with jaxe's version and this PC's graphics card, processor and memory. Do not write anything private: there is no reply."); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(488, 54)); ForeColor = $Muted }
+    $tb = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; AcceptsReturn = $true; ScrollBars = 'Vertical'; MaxLength = 1500; Location = (New-Object Drawing.Point(16, 70)); Size = (New-Object Drawing.Size(488, 196)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
+    $cb = New-Object Windows.Forms.CheckBox -Property @{ Text = (TL 'fb.logs' 'Attach the newest logs and settings (user name, PC name and network addresses taken out)'); Checked = $true; Location = (New-Object Drawing.Point(16, 272)); Size = (New-Object Drawing.Size(488, 40)); ForeColor = $Text }
+    $send = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.send' 'Send'); Location = (New-Object Drawing.Point(296, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Red; ForeColor = [Drawing.Color]::White }
+    $cancel = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.cancel' 'Cancel'); Location = (New-Object Drawing.Point(404, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DialogResult = 'Cancel' }
+    $send.FlatAppearance.BorderSize = 0; $cancel.FlatAppearance.BorderSize = 0
+    $d.CancelButton = $cancel
+    $send.Add_Click({
+        $words = $tb.Text.Trim()
+        if ($words.Length -lt 10) { Show-Msg (TL 'fb.short' 'Write a few words first.') 'OK' 'Warning' | Out-Null; return }
+        $send.Enabled = $false; $d.Cursor = [Windows.Forms.Cursors]::WaitCursor
+        $r = Send-Report 'feedback' $words $cb.Checked
+        $d.Cursor = [Windows.Forms.Cursors]::Default; $send.Enabled = $true
+        Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
+        if ($r.Ok) { $d.Close() }
+    })
+    $d.Controls.AddRange(@($note, $tb, $cb, $send, $cancel))
+    [void]$d.ShowDialog($f)
+    $d.Dispose(); $font.Dispose()
+}
+# Tools > Tester Key: the key a tester got from the developers (testers.mjs in tools\report-relay), kept in
+# jaxe.ini and sent with every report from this PC.
+function Show-TesterKeyDialog {
+    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'tk.title' 'Tester key'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(480, 196)); BackColor = $Bg; ForeColor = $Text; Font = $font }
+    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
+    $state = if ($s.TesterKey) { TL 'tk.set' 'A tester key is set on this PC.' } else { TL 'tk.none' 'No tester key is set on this PC.' }
+    $note = New-Object Windows.Forms.Label -Property @{ Text = ((TL 'tk.note' "Only if the developers gave you one: paste your tester key (it starts with jxt_). Reports from this PC then go with it.") + "`n$state"); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(448, 56)); ForeColor = $Muted }
+    $tb = New-Object Windows.Forms.TextBox -Property @{ Text = [string]$s.TesterKey; MaxLength = 100; Location = (New-Object Drawing.Point(16, 78)); Size = (New-Object Drawing.Size(448, 26)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
+    $msg = New-Object Windows.Forms.Label -Property @{ Text = ''; Location = (New-Object Drawing.Point(16, 108)); Size = (New-Object Drawing.Size(448, 22)); ForeColor = $Red }
+    $btn = { param($label, $x, $back) $b = New-Object Windows.Forms.Button -Property @{ Text = $label; Location = (New-Object Drawing.Point($x, 144)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $back; ForeColor = $Text }; $b.FlatAppearance.BorderSize = 0; $b }
+    $save = & $btn (TL 'tk.save' 'Save') 256 $Red
+    $cancel = & $btn (TL 'tk.cancel' 'Cancel') 364 $Panel
+    $remove = & $btn (TL 'tk.remove' 'Remove') 16 $Panel
+    $save.ForeColor = [Drawing.Color]::White; $cancel.DialogResult = 'Cancel'; $d.CancelButton = $cancel; $d.AcceptButton = $save
+    $remove.Visible = [bool]$s.TesterKey
+    $save.Add_Click({
+        $v = $tb.Text.Trim()
+        if ($v -notmatch '^jxt_[A-Za-z0-9_-]{16,100}$') { $msg.Text = (TL 'tk.bad' 'That is no tester key: it starts with jxt_.'); return }
+        Read-Form; $s.TesterKey = $v; Save-Settings $s; $d.Close()
+        Show-Msg (TL 'tk.saved' 'Tester key saved. Reports from this PC now go with it.') | Out-Null
+    })
+    $remove.Add_Click({ Read-Form; $s.TesterKey = ''; Save-Settings $s; $d.Close(); Show-Msg (TL 'tk.removed' 'Tester key removed.') | Out-Null })
+    $d.Controls.AddRange(@($note, $tb, $msg, $remove, $save, $cancel))
+    [void]$d.ShowDialog($f)
+    $d.Dispose(); $font.Dispose()
 }
 function Show-SwitchesGuide {
     $script:swFont = New-Object Drawing.Font('Segoe UI', 8.5)
@@ -7927,7 +8090,21 @@ function Ask-CrashUpload {
     if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
         (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
         -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
-    if ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    if ($ReportUrl -and $s.CrashReports -eq 'Always') {
+        # Chosen by the user (System > Crash reports): sent without a question, and quietly whether or not it arrives.
+        [void](Send-Report 'crash')
+    }
+    elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
+        $a = Show-Msg (TL 'msg.crashSend' "The game crashed last time.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
+        if ($a -eq 'Yes') {
+            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::WaitCursor
+            $r = Send-Report 'crash'
+            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::Default
+            Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
+        }
+        elseif ($a -eq 'No') { Save-Logs }
+    }
+    elseif ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
     # A 'device removed' crash (the card's driver stopped the game) with the AMD crash fix off on this card: offer it.
     # (Players' 07.2 logs: most crashes on RX 7000/9000 were these; the fix stays opt-in there, as it made shadows
     # under bridges flicker on an RX 9070 XT.)
