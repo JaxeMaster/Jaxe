@@ -2064,16 +2064,17 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
-/// Removes the title's per-frame camera turn clamp so motion vectors stay true in
-/// fast turns for upscalers and frame generation (`JAXE_TURN_LIMIT=1` restores
-/// it; ported from SAS 1.4.2, GPL-3.0-or-later).
+/// `JAXE_TURN_LIMIT=0` removes the title's per-frame camera turn clamp (ported
+/// from SAS 1.4.2, GPL-3.0-or-later). Off by default since 2026.12.10: with it
+/// removed players saw the world smear while driving and turning (tail lights
+/// trailing), which the builds that keep the title's own clamp do not show.
 pub fn camera_turn_limit(blake3_hex: &str, base: usize) {
     let Some(l) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.camera_turn_limit.as_ref()) else {
         tracing::warn!("hook: none for this build (camera turn limit): fast-turn motion vectors stay clamped");
         return;
     };
-    if std::env::var_os("JAXE_TURN_LIMIT").is_some_and(|v| v == "1") {
-        tracing::info!("hook: camera turn-rate clamp kept (JAXE_TURN_LIMIT=1)");
+    if !std::env::var_os("JAXE_TURN_LIMIT").is_some_and(|v| v == "0") {
+        tracing::info!("hook: camera turn-rate clamp kept (the title's own; JAXE_TURN_LIMIT=0 removes it)");
         return;
     }
     // SAFETY: exact build image mapped at `base`, before title code runs; `patch` checks `l.old`.

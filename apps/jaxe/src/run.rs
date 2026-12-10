@@ -196,8 +196,21 @@ pub fn run(
         }
         jaxe_hle::modules::gameinput::install_dualsense_triggers();
     }
+    // Release DualSense adaptive triggers and stop pad rumble if `run` returns
+    // normally or unwinds after startup (ported from the upstream implementation).
+    struct PadReleaseGuard;
+    impl Drop for PadReleaseGuard {
+        fn drop(&mut self) {
+            jaxe_hle::modules::gameinput::shutdown();
+        }
+    }
+    let _pad_release = PadReleaseGuard;
     // Which processors title threads run on, before anything starts one.
     jaxe_hle::modules::placement::start();
+    // Vignette off by default: its values made neutral around the post-processing build (game build 1.0.2.1).
+    jaxe_hle::screenfx::from_env();
+    // SAFETY: the mapped, bound image; no title thread runs yet.
+    unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
     // The settings file before the hooks that read it.
     jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
     if let Some(res) = jaxe_hle::settings::requested_resolution() {

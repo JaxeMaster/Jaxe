@@ -24,7 +24,7 @@
 //! it is handed.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::core::Interface;
@@ -123,6 +123,27 @@ pub fn ready() -> bool {
 
 /// The version the last context made runs, as the runtime names it.
 static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The upscaler version the F10 menu (or the launcher, through the settings file) asks for: "3.1", "4.1"; `None`:
+/// `JAXE_FSR_VERSION`'s, else the newest the runtime offers. Taken by the next context made ([`create`]): the
+/// title makes its context again at its frame reset, which a change asks for ([`asked_version_key`]).
+static ASKED_VERSION: Mutex<Option<String>> = Mutex::new(None);
+static ASKED_VERSION_KEY: AtomicU32 = AtomicU32::new(0);
+
+/// Asks for an upscaler version ("3.1", "4.1"; `None` as without the setting), from any thread.
+pub fn ask_version(version: Option<&str>) {
+    let version = version.map(str::trim).filter(|v| !v.is_empty());
+    // Its digits as a number (3.1 -> 31), for the upscaler's choice ([`crate::dlss`]): a change raises the title's
+    // frame reset, which makes the context again.
+    let key = version.map_or(0, |v| v.chars().filter_map(|c| c.to_digit(10)).take(3).fold(0, |n, d| n * 10 + d));
+    *ASKED_VERSION.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_owned);
+    ASKED_VERSION_KEY.store(key, Relaxed);
+}
+
+/// [`ask_version`]'s choice as a number (0: none), part of what the upscaler takes at the title's frame reset.
+pub(crate) fn asked_version_key() -> u32 {
+    ASKED_VERSION_KEY.load(Relaxed)
+}
 
 /// The FSR version that answers: the one the last context made runs, else
 /// the newest the runtime offers (the one it picks).
@@ -233,8 +254,9 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
     let version = title_version(desc);
     let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
-    let mut override_desc = std::env::var("JAXE_FSR_VERSION")
-        .ok()
+    let asked = ASKED_VERSION.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut override_desc = asked
+        .or_else(|| std::env::var("JAXE_FSR_VERSION").ok())
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .and_then(|want| {
@@ -242,7 +264,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
                 .into_iter()
                 .find(|(_, name)| name == &want || name.starts_with(&format!("{want}.")))
                 .map(|(id, name)| {
-                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version (JAXE_FSR_VERSION)");
+                    tracing::info!(requested = %want, selected = %name, id = format_args!("{id:#x}"), "FSR: overriding upscaler version (settings or JAXE_FSR_VERSION)");
                     ffx::OverrideVersion {
                         header: Header::new(ffx::OVERRIDE_VERSION),
                         version_id: id,

@@ -36,22 +36,114 @@ fn toggles() -> u32 {
     TOGGLES.load(Ordering::Acquire)
 }
 
-/// F3: the full panel, then the frame rate alone, then nothing, and around again. [`TOGGLES`] counts the presses
-/// (the panel's state is its count modulo 3: 0 hidden, 1 full, 2 frame rate only; a sampler is made again at each
+/// The panel's states, [`TOGGLES`] modulo this: 0 hidden, 1 compact, 2 full, 3 frame rate only.
+const STATES: u32 = 4;
+
+/// F9: the compact panel, then the full one, then the frame rate alone, then nothing, and around again.
+/// [`TOGGLES`] counts the presses (the panel's state is its count modulo [`STATES`]; a sampler is made again at each
 /// change of count).
 pub fn toggle() {
     toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
     let _sampler = sampler::lock();
-    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % 3 == 0 {
+    if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % STATES == 0 {
         super::hide_corner();
     }
 }
 
 /// The panel shows the frame rate alone.
 pub(super) fn fps_only() -> bool {
-    TOGGLES.load(Ordering::Acquire) % 3 == 2
+    TOGGLES.load(Ordering::Acquire) % STATES == 3
+}
+
+/// The panel shows its compact form: frame rate, lows, stutters, CPU, GPU with its temperature, memory, errors.
+fn compact() -> bool {
+    TOGGLES.load(Ordering::Acquire) % STATES == 1
+}
+
+/// The panel shows with its CPU figures (compact or full): the thread sampler runs while this holds.
+fn with_cpu() -> bool {
+    matches!(toggles() % STATES, 1 | 2) && on(CPU)
+}
+
+/// What the panel shows now: 0 hidden, 1 compact, 2 full, 3 frame rate only (the F10 menu's HUD tab).
+pub fn state() -> u32 {
+    toggles() % STATES
+}
+
+/// Puts the panel in state `n` ([`state`]'s numbers), as that many presses of F9 would.
+pub fn set_state(n: u32) {
+    toggles();
+    let _sampler = sampler::lock();
+    let t = TOGGLES.load(Ordering::Acquire);
+    let presses = (n % STATES + STATES - t % STATES) % STATES;
+    if presses == 0 {
+        return;
+    }
+    TOGGLES.fetch_add(presses, Ordering::AcqRel);
+    if n % STATES == 0 {
+        super::hide_corner();
+    }
+}
+
+/// The parts of the panel the F10 menu's HUD tab turns on and off, each a bit of [`items`].
+pub const FPS: u32 = 1 << 0;
+pub const FRAME_GRAPH: u32 = 1 << 1;
+pub const LOWS: u32 = 1 << 2;
+pub const STUTTER: u32 = 1 << 3;
+pub const CPU: u32 = 1 << 4;
+pub const GPU: u32 = 1 << 5;
+pub const GPU_TEMP: u32 = 1 << 6;
+pub const RAM: u32 = 1 << 7;
+pub const VRAM: u32 = 1 << 8;
+pub const POOLS: u32 = 1 << 9;
+pub const ERRORS: u32 = 1 << 10;
+pub const SYSTEM: u32 = 1 << 11;
+pub const RENDER: u32 = 1 << 12;
+pub const FRAME_GEN: u32 = 1 << 13;
+pub const PIPELINES: u32 = 1 << 14;
+pub const VERSION: u32 = 1 << 15;
+pub const VRAM_BAR: u32 = 1 << 16;
+pub const ALL_ITEMS: u32 = (1 << 17) - 1;
+
+/// Each part: its key (in hud.ini and the translations' `menu.hud.item.<key>`), its bit, and whether only the
+/// full panel has it. In the HUD tab's order.
+pub const ITEMS: &[(&str, u32, bool)] = &[
+    ("fps", FPS, false),
+    ("graph", FRAME_GRAPH, false),
+    ("lows", LOWS, false),
+    ("stutter", STUTTER, false),
+    ("cpu", CPU, false),
+    ("gpu", GPU, false),
+    ("gpu_temp", GPU_TEMP, false),
+    ("ram", RAM, false),
+    ("vram", VRAM, false),
+    ("vram_bar", VRAM_BAR, false),
+    ("pools", POOLS, true),
+    ("errors", ERRORS, false),
+    ("system", SYSTEM, true),
+    ("render", RENDER, true),
+    ("frame_gen", FRAME_GEN, true),
+    ("pipelines", PIPELINES, true),
+    ("version", VERSION, true),
+];
+
+/// The parts shown, bits of [`ITEMS`]: all until the HUD tab or hud.ini says otherwise.
+static ITEMS_ON: AtomicU32 = AtomicU32::new(ALL_ITEMS);
+
+pub fn items() -> u32 {
+    ITEMS_ON.load(Ordering::Relaxed)
+}
+
+/// The parts shown from the panel's next refresh.
+pub fn set_items(mask: u32) {
+    ITEMS_ON.store(mask & ALL_ITEMS, Ordering::Relaxed);
+}
+
+/// Whether the part `bit` is shown.
+fn on(bit: u32) -> bool {
+    items() & bit != 0
 }
 
 /// Swap chain presents so far, on either path (the title's frames, and
@@ -90,7 +182,9 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use crate::hostmem::{Place, Pool};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, TOGGLES, toggles};
+    use super::{BUSY, COPIED, Ordering, PRESENTS, STATES, TOGGLES, toggles};
+    use super::{CPU, ERRORS, FPS, FRAME_GEN, GPU, GPU_TEMP, FRAME_GRAPH, LOWS, PIPELINES, POOLS, RAM, RENDER, STUTTER, SYSTEM};
+    use super::{VERSION, VRAM, VRAM_BAR, on};
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
@@ -133,12 +227,12 @@ mod sampler {
     /// One of the title's frames reached the host's present (on either
     /// path).
     pub(crate) fn frame() {
-        if toggles() % 3 == 0 {
+        if toggles() % STATES == 0 {
             return;
         }
         let mut held = lock();
         let t = TOGGLES.load(Ordering::Acquire);
-        if t % 3 == 0 {
+        if t % STATES == 0 {
             return;
         }
         let now = Instant::now();
@@ -200,6 +294,60 @@ mod sampler {
         }
     }
 
+    /// The panel as narrow as its rows let it be, at least [`NARROWEST`] columns: what the HUD tab turned off takes
+    /// its room with it, the rows' height and the width the longest left needs. The width only grows while the same
+    /// parts show in the same state (a figure a character shorter at the next refresh does not make it jump), and
+    /// starts again from what is needed when they change. Spans that end at the right edge move with it.
+    fn fit(mut panel: Panel) -> Panel {
+        const NARROWEST: u16 = 16;
+        static WIDEST: Mutex<(u32, u16)> = Mutex::new((u32::MAX, 0));
+        if panel.rows.is_empty() {
+            panel.rows.push(line("F10 > HUD", "", Tone::Dim));
+        }
+        let width = |s: &Span| jaxe_core::i18n::display_width(&s.text) as u16;
+        // A head row's first span is drawn twice as wide; it never stands at the right edge.
+        let at_right = |head: bool, n: usize, s: &Span| !(head && n == 0) && s.column + width(s) == COLUMNS;
+        let mut need = NARROWEST;
+        for row in &panel.rows {
+            let head = row.band == Band::Head;
+            let (mut left, mut right) = (0u16, 0u16);
+            for (n, s) in row.spans.iter().enumerate() {
+                let w = if head && n == 0 { width(s) * 2 } else { width(s) };
+                if at_right(head, n, s) {
+                    right = right.max(w);
+                } else {
+                    left = left.max(s.column + w);
+                }
+            }
+            let gap = if left > 0 && right > 0 { 2 } else { 0 };
+            need = need.max(left + gap + right);
+        }
+        let need = need.min(COLUMNS);
+        let key = super::items() | (TOGGLES.load(Ordering::Acquire) % STATES) << 24;
+        let columns = {
+            let mut widest = WIDEST.lock().unwrap_or_else(|e| e.into_inner());
+            if widest.0 == key {
+                widest.1 = widest.1.max(need);
+            } else {
+                *widest = (key, need);
+            }
+            widest.1
+        };
+        let shift = COLUMNS - columns;
+        if shift > 0 {
+            for row in &mut panel.rows {
+                let head = row.band == Band::Head;
+                for (n, s) in row.spans.iter_mut().enumerate() {
+                    if at_right(head, n, s) {
+                        s.column -= shift;
+                    }
+                }
+            }
+        }
+        panel.columns = columns;
+        panel
+    }
+
     /// A frame time as the rate it makes and itself, in the columns every
     /// such row shares: "<rate> fps  <time> ms", the time with a decimal
     /// under 100 ms.
@@ -238,11 +386,16 @@ mod sampler {
         }
     }
 
-    /// The jaxe F3 panel's colours: names cyan, values orange, the FPS label pink, figures white.
+    /// The jaxe F9 panel's colours: names cyan, values orange, the FPS label pink, figures white.
     const CYAN: [u8; 3] = [120, 220, 230];
     const ORANGE: [u8; 3] = [245, 140, 50];
     const PINK: [u8; 3] = [240, 90, 160];
     const WHITE: [u8; 3] = [236, 236, 238];
+
+    /// The "FPS" mark in the launcher's skin's accent (`super::super::accent`), as the F10 menu's headings.
+    fn fps_mark() -> Tone {
+        Tone::Rgb(super::super::accent())
+    }
 
     /// The CPU's brand name (CPUID), trimmed of core counts.
     fn cpu_name() -> &'static str {
@@ -398,6 +551,99 @@ fn chase_ns() -> f64 {
         (m.ullTotalPhys.saturating_sub(m.ullAvailPhys), m.ullTotalPhys)
     }
 
+    /// The card's temperature (°C) and fan speed (RPM, 0 where the driver gives none), as Windows' graphics kernel
+    /// reports them, what Task Manager shows (`D3DKMTQueryAdapterInfo`, `KMTQAITYPE_ADAPTERPERFDATA`, WDDM 2.4 on);
+    /// None where the driver reports no temperature. Asked once a refresh of the panel.
+    fn gpu_sensors() -> Option<(f32, u32)> {
+        use std::sync::atomic::AtomicU32;
+        /// `D3DKMT_OPENADAPTERFROMLUID`.
+        #[repr(C)]
+        #[allow(dead_code)]
+        struct OpenFromLuid {
+            luid_low: u32,
+            luid_high: i32,
+            adapter: u32,
+        }
+        /// `D3DKMT_QUERYADAPTERINFO`.
+        #[repr(C)]
+        struct Query {
+            adapter: u32,
+            kind: u32,
+            data: *mut std::ffi::c_void,
+            size: u32,
+        }
+        /// `D3DKMT_ADAPTER_PERFDATA`.
+        #[repr(C)]
+        #[allow(dead_code)]
+        #[derive(Default)]
+        struct PerfData {
+            physical_adapter_index: u32,
+            memory_frequency: u64,
+            max_memory_frequency: u64,
+            max_memory_frequency_oc: u64,
+            memory_bandwidth: u64,
+            pcie_bandwidth: u64,
+            fan_rpm: u32,
+            /// Tenths of a percent.
+            power: u32,
+            /// Tenths of a degree Celsius.
+            temperature: u32,
+            power_state_override: u8,
+        }
+        #[link(name = "gdi32", kind = "raw-dylib")]
+        unsafe extern "system" {
+            fn D3DKMTOpenAdapterFromLuid(open: *mut OpenFromLuid) -> i32;
+            fn D3DKMTQueryAdapterInfo(query: *const Query) -> i32;
+        }
+        const KMTQAITYPE_ADAPTERPERFDATA: u32 = 62;
+        /// The card's kernel handle, opened once and kept for the process's life; 0 until opened.
+        static ADAPTER: AtomicU32 = AtomicU32::new(0);
+        let mut adapter = ADAPTER.load(Ordering::Relaxed);
+        if adapter == 0 {
+            let host = crate::host::host()?;
+            // SAFETY: a plain query of the device's adapter.
+            let luid = unsafe { host.device.GetAdapterLuid() };
+            let mut open = OpenFromLuid { luid_low: luid.LowPart, luid_high: luid.HighPart, adapter: 0 };
+            // SAFETY: fills the handle of the adapter with that LUID.
+            if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } < 0 || open.adapter == 0 {
+                return None;
+            }
+            ADAPTER.store(open.adapter, Ordering::Relaxed);
+            adapter = open.adapter;
+        }
+        let mut data = PerfData::default();
+        let query = Query {
+            adapter,
+            kind: KMTQAITYPE_ADAPTERPERFDATA,
+            data: (&raw mut data).cast(),
+            size: size_of::<PerfData>() as u32,
+        };
+        // SAFETY: the adapter's open handle, and a buffer of the size given.
+        let ok = unsafe { D3DKMTQueryAdapterInfo(&query) } >= 0;
+        (ok && data.temperature > 0).then(|| (data.temperature as f32 / 10.0, data.fan_rpm))
+    }
+
+    /// The card's temperature and fan as the panel shows them ("62 °C  1450 RPM"), empty without a reading, and
+    /// their tone: pink from 85 °C (a card nearing its limit), else as a value. One query of [`gpu_sensors`].
+    fn gpu_heat() -> (String, Tone) {
+        match gpu_sensors() {
+            Some((t, rpm)) => {
+                let tone = if t >= 85.0 { Tone::Rgb(PINK) } else { Tone::Value };
+                let text = if rpm > 0 { format!("{t:.0} °C  {rpm} RPM") } else { format!("{t:.0} °C") };
+                (text, tone)
+            }
+            None => (String::new(), Tone::Value),
+        }
+    }
+
+    /// The errors and warnings logged since the start (`jaxe_core::logging::counts`), as a row: pink once there
+    /// is an error.
+    fn errors_row() -> Row {
+        let (errors, warnings) = jaxe_core::logging::counts();
+        let tone = if errors > 0 { Tone::Rgb(PINK) } else { Tone::Value };
+        line("ERRORS", format!("{errors}  WARN {warnings}"), tone)
+    }
+
     /// A name cut to `max` characters.
     fn cut(s: &str, max: usize) -> String {
         s.chars().take(max).collect()
@@ -425,7 +671,9 @@ fn chase_ns() -> f64 {
     /// row for each of these of [`ROW_LEAST`] or more, its name in its
     /// colour and its size, with a bar of its share of the same scale
     /// under it; the smaller ones, whatever they are, in one row.
-    fn memory(rows: &mut Vec<Row>, budget: u64, used: u64) {
+    /// `bar`: the stacked bar of the whole (the HUD tab's VRAM bar, under the VRAM row); `pools`: the rows by pool (its
+    /// VRAM by pool), each part shown on its own.
+    fn memory(rows: &mut Vec<Row>, budget: u64, used: u64, bar: bool, pools: bool) {
         let a = crate::hostmem::now();
         let mut parts: Vec<(&str, u64, [u8; 3])> =
             a.largest(Place::Card).into_iter().map(|(p, bytes)| (p.name(), bytes, colour(p))).collect();
@@ -442,7 +690,12 @@ fn chase_ns() -> f64 {
             spans: Vec::new(),
         };
         let stacked = parts.iter().map(|&(_, bytes, c)| (share(bytes), c)).chain([(share(unnamed), UNNAMED)]).collect();
-        rows.push(meter(stacked, Some(share(budget)), 4));
+        if bar {
+            rows.push(meter(stacked, Some(share(budget)), 4));
+        }
+        if !pools {
+            return;
+        }
         if unnamed > 0 {
             let at = parts.iter().position(|p| p.1 < unnamed).unwrap_or(parts.len());
             parts.insert(at, (jaxe_core::i18n::text("perf.unnamed_vram"), unnamed, UNNAMED));
@@ -465,7 +718,7 @@ fn chase_ns() -> f64 {
     /// The panel's CPU rows ([`super::super::threads`]).
     fn cpu_rows(rows: &mut Vec<Row>) {
         use super::super::threads;
-        let Some(f) = threads::figures(|| toggles() % 2 == 1) else {
+        let Some(f) = threads::figures(super::with_cpu) else {
             rows.push(line("CPU", "-", Tone::Dim));
             return;
         };
@@ -485,7 +738,7 @@ fn chase_ns() -> f64 {
         {
             row(s);
         }
-        // The performance log's marks (Ctrl+F3), once there is one.
+        // The performance log's marks (Ctrl+F9), once there is one.
         let marks = crate::perflog::marks();
         if marks > 0 {
             rows.push(line("Mark", format!("{marks}"), Tone::Value));
@@ -493,6 +746,140 @@ fn chase_ns() -> f64 {
     }
 
     impl Sampler {
+        /// The last minute's stutters: frames longer than twice the minute's median frame and at least 4 ms over
+        /// it (a hitch a player sees, not the spread of a steady rate); their count and their share of the
+        /// minute's frames in percent. None before [`LOWS_LEAST`] frames.
+        fn stutters(&self) -> Option<(usize, f32)> {
+            if self.minute.len() < LOWS_LEAST {
+                return None;
+            }
+            let mut sorted: Vec<f32> = self.minute.iter().copied().collect();
+            sorted.sort_by(f32::total_cmp);
+            let median = sorted[sorted.len() / 2];
+            let over = (2.0 * median).max(median + 4.0);
+            let count = self.minute.iter().filter(|&&ms| ms > over).count();
+            Some((count, count as f32 * 100.0 / self.minute.len() as f32))
+        }
+
+        /// The stutters as a row: "1.2 %  (14)", pink from 1 % of the frames.
+        fn stutter_row(&self) -> Row {
+            match self.stutters() {
+                Some((count, share)) => {
+                    let tone = if share >= 1.0 { Tone::Rgb(PINK) } else { Tone::Value };
+                    line("STUTTER", format!("{share:.1} %  ({count})"), tone)
+                }
+                None => line("STUTTER", "-", Tone::Dim),
+            }
+        }
+
+        /// The compact panel: the frame rate and time, the frames' graph, then a row each for the lows, the
+        /// stutters, the CPU, the GPU (busy share, temperature, fan), the memory and the errors.
+        fn compact_panel(&self, n: u32, sum: f32, shown: Option<f64>) -> Panel {
+            let mut rows = Vec::new();
+            let mean_ms = if n > 0 { sum / n as f32 } else { 0.0 };
+            let mut head = Vec::new();
+            if n > 0 {
+                let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
+                let mut after = rate.chars().count() as u16 * 2 + 1;
+                head.push(span(0, rate, Tone::Rgb(WHITE)));
+                if let Some(shown) = shown {
+                    let shown = format!("({shown:.0})");
+                    let width = shown.chars().count() as u16;
+                    head.push(span(after, shown, Tone::Rgb(GENERATED)));
+                    after += width + 1;
+                }
+                head.push(span(after, "FPS", fps_mark()));
+                head.push(right(format!("{mean_ms:.1} MS"), Tone::Rgb(WHITE)));
+            } else {
+                head.push(span(0, "-", Tone::Dim));
+                head.push(span(3, "FPS", fps_mark()));
+            }
+            if on(FPS) {
+                rows.push(Row { band: Band::Head, spans: head });
+            }
+            // The frames' graph, as the full panel draws it.
+            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
+            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
+            sorted.sort_by(f32::total_cmp);
+            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
+            let top = longest.max(1000.0 / 30.0);
+            let bars = self
+                .times
+                .iter()
+                .map(|&ms| {
+                    let tone = if ms > 1.5 * median { Tone::Rgb(PINK) } else { Tone::Rgb(WHITE) };
+                    ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
+                })
+                .collect();
+            if on(FRAME_GRAPH) {
+                rows.push(Row { band: Band::Bars(bars), spans: Vec::new() });
+            }
+            // The lows of the last minute: the slowest hundredth's and thousandth's mean, as frame rates.
+            let mut slowest: Vec<f32> = self.minute.iter().copied().collect();
+            slowest.sort_by(|a, b| b.total_cmp(a));
+            if on(LOWS) && slowest.len() >= LOWS_LEAST {
+                let low = |share: f32| {
+                    let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
+                    slowest[..k].iter().sum::<f32>() / k as f32
+                };
+                let fps = |ms: f32| 1000.0 / ms.max(0.001);
+                rows.push(line("LOWS 1% / 0.1%", format!("{:.0} / {:.0} fps", fps(low(0.01)), fps(low(0.001))), Tone::Value));
+            } else if on(LOWS) {
+                rows.push(line("LOWS 1% / 0.1%", "-", Tone::Dim));
+            }
+            if on(STUTTER) {
+                rows.push(self.stutter_row());
+            }
+            // CPU: the process's share of all cores.
+            if on(CPU) {
+                match super::super::threads::figures(super::with_cpu) {
+                    Some(f) => rows.push(line("CPU", format!("{:.0} %", f.process), Tone::Value)),
+                    None => rows.push(line("CPU", "-", Tone::Dim)),
+                }
+            }
+            // GPU: its busy share over the last second, its temperature and fan (each as the HUD tab has it).
+            if on(GPU) || on(GPU_TEMP) {
+                let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
+                let busy = if busy.is_nan() { "-".to_owned() } else { format!("{busy:.0} %") };
+                let (heat, heat_tone) = if on(GPU_TEMP) { gpu_heat() } else { (String::new(), Tone::Value) };
+                let gpu = match (on(GPU), heat.is_empty()) {
+                    (true, true) => busy,
+                    (true, false) => format!("{busy}  {heat}"),
+                    (false, true) => "-".to_owned(),
+                    (false, false) => heat,
+                };
+                rows.push(line("GPU", gpu, heat_tone));
+            }
+            // Memory: the process's in the PC's memory, the card's in use of its budget.
+            if on(RAM) || on(VRAM) {
+                let ram = if on(RAM) { format!("RAM {:.1}", gb(crate::host::private_resident())) } else { String::new() };
+                let vram = if on(VRAM) {
+                    crate::host::host()
+                        .and_then(|h| h.video_memory_groups())
+                        .map_or(String::new(), |g| format!("VRAM {:.1}/{:.0} GB", gb(g[0][1]), gb(g[0][0])))
+                } else {
+                    String::new()
+                };
+                let both = match (ram.is_empty(), vram.is_empty()) {
+                    (false, false) => format!("{ram}  {vram}"),
+                    (false, true) => format!("{ram} GB"),
+                    (true, false) => vram,
+                    (true, true) => "-".to_owned(),
+                };
+                rows.push(line("MEM", both, Tone::Value));
+            }
+            // The card's memory as one bar, under the memory row.
+            if on(VRAM_BAR)
+                && let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups())
+            {
+                memory(&mut rows, g[0][0], g[0][1], true, false);
+            }
+            if on(ERRORS) {
+                rows.push(errors_row());
+            }
+            fit(Panel { columns: COLUMNS, rows })
+        }
+
         fn panel(&self) -> Panel {
             // The title's frames: the last second's rate, large, and its
             // frame time; after the rate, in brackets, what the swap chain
@@ -536,8 +923,11 @@ fn chase_ns() -> f64 {
                 let columns = head.iter().map(|s| s.column + s.text.chars().count() as u16 * 2).max().unwrap_or(8);
                 return Panel { columns, rows: vec![Row { band: Band::Head, spans: head }] };
             }
+            if super::compact() {
+                return self.compact_panel(n, sum, shown);
+            }
             let mut rows = Vec::new();
-            // jaxe F3 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
+            // jaxe F9 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
             let host = crate::host::host();
             let groups = host.as_ref().and_then(|h| h.video_memory_groups());
             let gpu_name = host.as_ref().map(|h| h.adapter_name()).unwrap_or_default();
@@ -545,6 +935,7 @@ fn chase_ns() -> f64 {
             let (used, total) = system_ram();
             let mean_ms = if n > 0 { sum / n as f32 } else { 0.0 };
             let fig = |label: &str, value: String| vec![span(0, label, Tone::Dim), right(value, Tone::Rgb(ORANGE))];
+            if on(SYSTEM) {
             rows.push(Row { band: Band::Plain, spans: {
                 let mut v = vec![span(0, cut(cpu_name(), 18), Tone::Rgb(CYAN))];
                 v.push(right(format!("{:.1} GB  {mean_ms:.1} MS", gb(crate::host::private_resident())), Tone::Rgb(ORANGE)));
@@ -571,6 +962,7 @@ fn chase_ns() -> f64 {
                 v
             }});
             rows.push(Row { band: Band::Plain, spans: vec![span(0, "SESSION", Tone::Rgb(CYAN)), right(session(), Tone::Rgb(ORANGE))] });
+            }
             let _ = fig;
             // FPS: the big pink-and-white line.
             head.clear();
@@ -584,13 +976,15 @@ fn chase_ns() -> f64 {
                     head.push(span(after, shown, Tone::Rgb(GENERATED)));
                     after += width + 1;
                 }
-                head.push(span(after, "FPS", Tone::Rgb(PINK)));
+                head.push(span(after, "FPS", fps_mark()));
                 head.push(right(format!("{:.1} MS", mean_ms), Tone::Rgb(WHITE)));
             } else {
                 head.push(span(0, "-", Tone::Dim));
-                head.push(span(3, "FPS", Tone::Rgb(PINK)));
+                head.push(span(3, "FPS", fps_mark()));
             }
-            rows.push(Row { band: Band::Head, spans: head });
+            if on(FPS) {
+                rows.push(Row { band: Band::Head, spans: head });
+            }
             let _ = copied;
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
@@ -607,10 +1001,12 @@ fn chase_ns() -> f64 {
                     ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
                 })
                 .collect();
-            rows.push(Row {
-                band: Band::Bars(bars),
-                spans: Vec::new(),
-            });
+            if on(FRAME_GRAPH) {
+                rows.push(Row {
+                    band: Band::Bars(bars),
+                    spans: Vec::new(),
+                });
+            }
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
             // frames' times (at least one frame), and the longest.
@@ -620,23 +1016,35 @@ fn chase_ns() -> f64 {
                 let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
                 slowest[..k].iter().sum::<f32>() / k as f32
             };
-            if slowest.len() >= LOWS_LEAST {
+            if on(LOWS) && slowest.len() >= LOWS_LEAST {
                 rows.push(line(jaxe_core::i18n::text("perf.1pct_low"), rate_and_time(low(0.01)), Tone::Value));
                 rows.push(line(jaxe_core::i18n::text("perf.01pct_low"), rate_and_time(low(0.001)), Tone::Value));
                 rows.push(line(jaxe_core::i18n::text("perf.longest"), rate_and_time(slowest[0]), Tone::Dim));
-            } else {
+            } else if on(LOWS) {
                 for key in ["perf.1pct_low", "perf.01pct_low", "perf.longest"] {
                     rows.push(line(jaxe_core::i18n::text(key), "-", Tone::Dim));
                 }
             }
+            if on(STUTTER) {
+                rows.push(self.stutter_row());
+            }
             // The CPU: the process's share of all cores, then its busiest
             // threads and the submitting one, each in percent of one core
             // (a thread near 100 % holds the frame up on its own).
-            cpu_rows(&mut rows);
+            if on(CPU) {
+                cpu_rows(&mut rows);
+            }
             // The card's last second, from the frame line.
             let [busy, copied] = [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            if !busy.is_nan() {
+            if on(GPU) && !busy.is_nan() {
                 rows.push(line("GPU", format!("{busy:.0}%  {copied:.0} MB/frame"), Tone::Value));
+            }
+            // The card's temperature and fan, where the driver reports them.
+            if on(GPU_TEMP) {
+                let (heat, heat_tone) = gpu_heat();
+                if !heat.is_empty() {
+                    rows.push(line("GPU TEMP", heat, heat_tone));
+                }
             }
             // Memory: the process's private memory in the PC's physical
             // memory (`crate::host::private_resident`); the card's own memory in
@@ -644,19 +1052,29 @@ fn chase_ns() -> f64 {
             // (`crate::cardmem`) and the budget, then that memory by the
             // layer's pools ([`memory`]); and the PC's memory shared with
             // the card once it is used.
-            rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
+            if on(RAM) {
+                rows.push(line("RAM", format!("{:.1} GB", gb(crate::host::private_resident())), Tone::Value));
+            }
             // The card's memory as asked once above for this refresh.
             if let Some(g) = groups {
                 let over = |group: [u64; 4]| if group[1] > group[0] { Tone::Fixed } else { Tone::Value };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
-                rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
-                memory(&mut rows, g[0][0], g[0][1]);
-                if g[1][1] >= 1 << 29 {
+                if on(VRAM) {
+                    rows.push(line("VRAM", format!("{:.1} / {:.1} / {:.1} GB", gb(g[0][1]), gb(target), gb(g[0][0])), over(g[0])));
+                }
+                if on(VRAM_BAR) || on(POOLS) {
+                    memory(&mut rows, g[0][0], g[0][1], on(VRAM_BAR), on(POOLS));
+                }
+                if on(POOLS) && g[1][1] >= 1 << 29 {
                     rows.push(line(
                         jaxe_core::i18n::text("perf.shared"),
                         format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])),
                         over(g[1]),
                     ));
+                }
+                // A line between the card's memory by pool and the general details under it.
+                if on(POOLS) {
+                    rows.push(Row { band: Band::Rule, spans: Vec::new() });
                 }
             }
             // Host pipelines made and loaded so far; and, while any is being
@@ -671,13 +1089,14 @@ fn chase_ns() -> f64 {
             (false, true) => ("IDLE", Tone::Dim),
             (false, false) => ("OFF", Tone::Dim),
         };
+        let major = |v: &str| v.trim().split('.').next().unwrap_or("?").to_owned();
+        if on(RENDER) {
         if let Some(console) = std::env::var("JAXE_CONSOLE_SHOWN").ok() {
             rows.push(line("PROFILE", console, Tone::Value));
         }
         rows.push(line("RT", rt_line.0, rt_line.1));
         // Upscaler: who upscales and which version runs. The title's own FSR call is answered by AMD's PC
         // runtime too (its version shows), so "GAME" means the title picked it, not that the console's runs.
-        let major = |v: &str| v.trim().split('.').next().unwrap_or("?").to_owned();
         let up = match (crate::dlss::upscaler(), crate::fsr::version()) {
             (crate::dlss::DLSS, _) => ("DLSS".to_owned(), Tone::Rgb(GENERATED)),
             (crate::dlss::XESS, _) => (format!("XESS {}", crate::xess::version().unwrap_or_default()), Tone::Rgb(GENERATED)),
@@ -706,6 +1125,8 @@ fn chase_ns() -> f64 {
             rows.push(line("MODE", format!("{mode} {ratio:.2}x"), Tone::Value));
             rows.push(line("RESOLUTION", format!("{rw}x{rh} > {ow}x{oh}"), Tone::Value));
         }
+        }
+        if on(FRAME_GEN) {
         let each = crate::dlssfg::generated_each();
         let fg = match crate::dlssfg::running() {
             _ if crate::xefg::status().is_some() => {
@@ -733,9 +1154,15 @@ fn chase_ns() -> f64 {
             _ => ("OFF".to_owned(), Tone::Dim),
         };
         rows.push(line("ANTI-LAG 2", al.0, al.1));
+        }
+        if on(ERRORS) {
+            rows.push(errors_row());
+        }
         let [made, loaded, making, waiting] = crate::pipeline::host_counts();
-            rows.push(line(jaxe_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
-            if waiting > 0 {
+            if on(PIPELINES) {
+                rows.push(line(jaxe_core::i18n::text("perf.pipelines"), format!("{}", made + loaded), Tone::Value));
+            }
+            if on(PIPELINES) && waiting > 0 {
                 let queued = waiting.saturating_sub(making);
                 rows.push(line(
                     jaxe_core::i18n::text("perf.compiling"),
@@ -744,10 +1171,14 @@ fn chase_ns() -> f64 {
                 ));
             }
             // The release (the launcher passes version.txt): testers asked which build a screenshot shows.
-            if let Some(v) = std::env::var("JAXE_RELEASE").ok().filter(|v| !v.trim().is_empty()) {
+            if let Some(v) = std::env::var("JAXE_RELEASE").ok().filter(|v| on(VERSION) && !v.trim().is_empty()) {
                 rows.push(Row { band: Band::Plain, spans: vec![span(0, format!("jaxe {}", v.trim()), Tone::Dim)] });
             }
-            Panel { columns: COLUMNS, rows }
+            // No line left at the bottom when nothing the HUD tab keeps comes after it.
+            while rows.last().is_some_and(|r| r.band == Band::Rule) {
+                rows.pop();
+            }
+            fit(Panel { columns: COLUMNS, rows })
         }
     }
 }

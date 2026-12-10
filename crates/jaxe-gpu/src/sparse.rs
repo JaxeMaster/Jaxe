@@ -208,23 +208,15 @@ fn tier(device: &ID3D12Device) -> i32 {
     let asked = unsafe {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
-    let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
-    // `JAXE_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
-    // capture: a replay builds the structures again in buffers it maps itself, and one of a
-    // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
-    // Graphics 2026.4 under Proton; whether the mappings are why is not shown).
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("JAXE_RT_WHOLE").is_some() {
+    let tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
+    TIER.store(tier, Ordering::Relaxed);
+    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && rt_whole() {
         tracing::info!(
             tier,
             "JAXE_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
-             device has tiled resources"
+             device has tiled resources; the buffers of streamed geometry stay reserved from tier 2"
         );
-        tier = 0;
-        TIER.store(tier, Ordering::Relaxed);
-        return tier;
-    }
-    TIER.store(tier, Ordering::Relaxed);
-    if tier < D3D12_TILED_RESOURCES_TIER_1.0 {
+    } else if tier < D3D12_TILED_RESOURCES_TIER_1.0 {
         tracing::warn!(
             tier,
             "no tiled resources on the host device: ray tracing's structure memory and positions' pool and the buffers of \
@@ -238,6 +230,25 @@ fn tier(device: &ID3D12Device) -> i32 {
         );
     }
     tier
+}
+
+/// `JAXE_RT_WHOLE`: ray tracing's buffers ([`Class::Positions`], [`Class::Structures`]) are made
+/// whole whatever the device has. For a frame capture: a replay builds the structures again in
+/// buffers it maps itself, and one of a capture with reserved buffers stopped the card in a
+/// structure build (NVIDIA Nsight Graphics 2026.4 under Proton; whether the mappings are why is
+/// not shown). And as a test where structure builds stop the card (issue 3: RX 6800 XT, two
+/// removals in the builds of a list, no page fault). The buffers of streamed geometry are not
+/// ray tracing's and stay as the tier has them: up to 09.3 the switch made them whole too (four
+/// of 256 MB on a Series S run), which a test of the structures' memory must not change.
+fn rt_whole() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_RT_WHOLE").is_some())
+}
+
+/// Whether a buffer of `class` is a reserved one on a device of tiled resources `tier`, with
+/// `JAXE_RT_WHOLE` ([`rt_whole`]) as `rt_whole`.
+fn reserved_at(class: Class, tier: i32, rt_whole: bool) -> bool {
+    tier >= class.tier() && !(rt_whole && class != Class::Geometry)
 }
 
 /// A buffer of `class` was made whole where a reserved one was asked for (counted).
@@ -278,7 +289,7 @@ impl Sparse {
     /// whole.
     pub(crate) fn new(size: u64, chunk: u64, state: D3D12_RESOURCE_STATES, class: Class) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        if tier(&host.device) < class.tier() || chunk == 0 || !chunk.is_multiple_of(TILE) {
+        if !reserved_at(class, tier(&host.device), rt_whole()) || chunk == 0 || !chunk.is_multiple_of(TILE) {
             return None;
         }
         let width = round_up_to_chunk(size, chunk)?;
@@ -640,6 +651,16 @@ pub(crate) fn counts(class: Class) -> Counts {
     }
 }
 
+/// A class's state for the ray-tracing line of a build without diagnostics (`crate::rt`, whose
+/// report there is only in diagnostics builds): bytes with memory, chunks mapped, spans refused
+/// for want of heap memory, and chunks mapped and unmapped, all since the start (nothing takes
+/// them back to 0 in such a build).
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn totals(class: Class) -> [u64; 5] {
+    let i = class as usize;
+    [&HELD, &MAPPED, &REFUSED, &MAPS, &UNMAPS].map(|a| a[i].load(Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod span_tests {
     use super::{round_up_to_chunk, span_chunks};
@@ -665,5 +686,35 @@ mod span_tests {
     fn overflowing_span_end_saturates_at_buffer_end() {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
+    }
+}
+
+#[cfg(test)]
+mod whole_tests {
+    use super::{Class, reserved_at};
+    use windows::Win32::Graphics::Direct3D12::*;
+
+    #[test]
+    fn rt_whole_makes_only_ray_tracing_buffers_whole() {
+        let t4 = D3D12_TILED_RESOURCES_TIER_4.0;
+        for class in [Class::Positions, Class::Structures, Class::Geometry] {
+            assert!(reserved_at(class, t4, false));
+        }
+        assert!(!reserved_at(Class::Positions, t4, true));
+        assert!(!reserved_at(Class::Structures, t4, true));
+        assert!(reserved_at(Class::Geometry, t4, true));
+    }
+
+    #[test]
+    fn each_class_needs_its_tier() {
+        let (t1, t2) = (D3D12_TILED_RESOURCES_TIER_1.0, D3D12_TILED_RESOURCES_TIER_2.0);
+        assert!(reserved_at(Class::Structures, t1, false));
+        assert!(reserved_at(Class::Positions, t1, false));
+        assert!(!reserved_at(Class::Geometry, t1, false));
+        assert!(reserved_at(Class::Geometry, t2, false));
+        for class in [Class::Positions, Class::Structures, Class::Geometry] {
+            assert!(!reserved_at(class, 0, false));
+            assert!(!reserved_at(class, 0, true));
+        }
     }
 }

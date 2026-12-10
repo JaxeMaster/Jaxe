@@ -149,6 +149,21 @@ pub(crate) fn on() -> bool {
     asked() > 0
 }
 
+/// Generation paused by the settings (the F10 menu's frame generation line set to something else): Intel's swap
+/// chain made at the start stays and presents the title's frames as they are.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// Asks XeSS frame generation to run (`true`) or to pause, from any thread, taken at the next frame. It can run only
+/// where its swap chain was made at the start ([`can_run`]).
+pub fn ask_running(run: bool) {
+    PAUSED.store(!run, Relaxed);
+}
+
+/// XeSS frame generation can run in this run: its swap chain was made at the start (`JAXE_XESS_FG`).
+pub fn can_run() -> bool {
+    presents()
+}
+
 /// Intel's swap chain presents in this run (made at the swap chain's creation).
 /// Read without [`RUNNING`]'s lock: the presenting thread holds it through XeLL's
 /// wait and other threads query this each frame (ported from upstream, GPL-3.0-or-later).
@@ -381,6 +396,10 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
+    if PAUSED.load(Relaxed) {
+        set_enabled(api, r, false);
+        return None;
+    }
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         COUNTS[NO_INPUTS].fetch_add(1, Relaxed);
         set_enabled(api, r, false);

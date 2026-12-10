@@ -1,0 +1,41 @@
+diff --git a/plugins/vise-menu/src/input_nav.hpp b/plugins/vise-menu/src/input_nav.hpp
+index 6d99650..f959b99 100644
+--- a/plugins/vise-menu/src/input_nav.hpp
++++ b/plugins/vise-menu/src/input_nav.hpp
+@@ -124,7 +124,9 @@ public:
+         const bool mod_held = (buttons & mod_mask) != 0u;
+         const bool combo_held = mod_held && ((buttons & key_mask) != 0u);
+ 
+-        if (toggle_.poll(combo_held, now_ms, false)) {
++        // jaxe: no controller combo opens the menu (it fought the game's own D-pad); the keyboard key does.
++        // While the menu is open the pad still navigates.
++        if (false && toggle_.poll(combo_held, now_ms, false)) {
+             out.toggle = true;
+             suppress_until_release_ = true;
+             reset_nav();
+diff --git a/plugins/vise-menu/src/menu_ui.hpp b/plugins/vise-menu/src/menu_ui.hpp
+index be5b734..15f1dd6 100644
+--- a/plugins/vise-menu/src/menu_ui.hpp
++++ b/plugins/vise-menu/src/menu_ui.hpp
+@@ -116,7 +116,7 @@ struct MenuSettings {
+     float width = 0.225f; // Classic GTAVMenuBase 22.5% screen width
+     float ui_scale = 1.0f; // Global UI & HUD scale multiplier (0.85x..1.50x)
+     float menu_opacity = kMenuOpacityDefault; // Panel background opacity (0.80..1.00, default 0.95)
+-    int toggle_vk = 0x73; // VK_F4 (also VK_INSERT accepted as secondary)
++    int toggle_vk = 0x74; // VK_F5 (jaxe: F3/F4 are the multiplayer mod's)
+     bool show_telemetry_hud = false; // Compact corner Telemetry HUD bar (default OFF)
+     bool gamepad_enabled = true;     // Xbox XInput gamepad navigation
+     int gamepad_combo = 0;           // 0 = RB + D-Pad Left, 1 = RB + A, 2 = LB + D-Pad Left
+diff --git a/plugins/vise-menu/src/overlay_d3d11.cpp b/plugins/vise-menu/src/overlay_d3d11.cpp
+index 45d3d22..1a4d468 100644
+--- a/plugins/vise-menu/src/overlay_d3d11.cpp
++++ b/plugins/vise-menu/src/overlay_d3d11.cpp
+@@ -734,7 +734,7 @@ struct InputPoller {
+ 
+         const MenuSettings cfg = ui->settings();
+         const int toggle_vk = cfg.toggle_vk > 0 ? cfg.toggle_vk : VK_F4;
+-        const bool toggle_pressed = vk_down(toggle_vk) || vk_down(VK_INSERT);
++        const bool toggle_pressed = vk_down(toggle_vk); // jaxe: one open key only
+         if (toggle.poll(toggle_pressed, now_ms, false)) {
+             last_input_was_gamepad = false;
+             ui->toggle_open();

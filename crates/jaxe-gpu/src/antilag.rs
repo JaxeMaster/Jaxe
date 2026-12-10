@@ -7,7 +7,7 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 
 use windows::core::{GUID, HRESULT, Interface};
 
@@ -52,20 +52,46 @@ impl Api {
     }
 }
 
+/// The settings' Anti-Lag 2 line (the F10 menu, or the launcher through the settings file): 0 as `JAXE_ANTILAG2`
+/// says, 1 off, 2 on. Taken at the next frame start.
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+/// Asks for Anti-Lag 2 on or off (`None`: as `JAXE_ANTILAG2` says), from any thread.
+pub fn ask(on: Option<bool>) {
+    ASKED.store(
+        match on {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        Relaxed,
+    );
+}
+
 /// Whether Anti-Lag 2 is asked for.
 fn wanted() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1"))
+    match ASKED.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => *ON.get_or_init(|| std::env::var_os("JAXE_ANTILAG2").is_some_and(|v| v == "1")),
+    }
 }
+
+/// The driver was told off ([`frame_start`] after the settings turned Anti-Lag 2 off), and is told on again when
+/// they turn it back on.
+static DRIVER_OFF: AtomicBool = AtomicBool::new(false);
+
+/// The interface, made once on the host device; `None` where the driver has none.
+static API: OnceLock<Option<Api>> = OnceLock::new();
 
 /// The interface, made once on the host device; `None` where the driver has none.
 fn api() -> Option<&'static Api> {
-    static API: OnceLock<Option<Api>> = OnceLock::new();
     API.get_or_init(|| {
         let device = crate::host::host().map(|h| h.device.clone())?;
         let made = create(&device);
         match &made {
-            Ok(_) => tracing::info!("Anti-Lag 2 on (JAXE_ANTILAG2=1)"),
+            Ok(_) => tracing::info!("Anti-Lag 2 on (settings or JAXE_ANTILAG2=1)"),
             Err(why) => tracing::warn!("Anti-Lag 2 asked for, but not there: {why}"),
         }
         made.ok()
@@ -157,6 +183,11 @@ pub(crate) fn frame_type(interpolated: bool) {
     signal(FG_FRAME_TYPE | if interpolated { INTERPOLATED } else { 0 });
 }
 
+/// For the settings menu: [`status`].
+pub fn state() -> (bool, bool, u64) {
+    status()
+}
+
 /// For the overlay: asked for, and whether the driver took it.
 pub(crate) fn status() -> (bool, bool, u64) {
     let want = wanted() && !fg_active();
@@ -170,9 +201,25 @@ static PAUSED_FOR_FG: AtomicBool = AtomicBool::new(false);
 /// At the title's frame start: the SDK's per-frame update (the driver may wait here).
 pub fn frame_start() {
     if !wanted() {
+        // Turned off while the game runs: the driver is told once (the mode the pause for frame generation uses),
+        // where its interface was made.
+        if let Some(api) = API.get().and_then(Option::as_ref)
+            && !DRIVER_OFF.swap(true, Relaxed)
+        {
+            let mut data = ApiDataV1 { size: 32, version: 1, mode: 2, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let _ = api.update((&raw mut data).cast());
+            tracing::info!("Anti-Lag 2 off (settings)");
+        }
         return;
     }
     if let Some(api) = api() {
+        // Turned back on: on again in the driver.
+        if DRIVER_OFF.swap(false, Relaxed) {
+            PAUSED_FOR_FG.store(false, Relaxed);
+            let mut data = ApiDataV1 { size: 32, version: 1, mode: 1, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let _ = api.update((&raw mut data).cast());
+            tracing::info!("Anti-Lag 2 on again (settings)");
+        }
         if fg_active() {
             if !PAUSED_FOR_FG.swap(true, Relaxed) {
                 let mut data = ApiDataV1 { size: 32, version: 1, mode: 2, control: std::ptr::null(), control_len: 0, max_fps: 0 };

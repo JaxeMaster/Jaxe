@@ -88,7 +88,16 @@ pub(crate) extern "system" fn set_interval(
     };
     // The title makes its interval a whole fraction of the display (60 / 40 rounds to 1: a 40 cap ran at 60, only
     // 30 worked). The cap asked for (JAXE_FRAME_RATE) is the shortest a frame may take; 0 (no cap) leaves it alone.
-    let interval = cap_interval().map_or(asked, |cap| asked.max(cap));
+    // 0 (no cap, "Uncapped"): the title's own interval (1/60) would still hold frames to 60, so frames may begin
+    // a millisecond apart: as fast as the PC runs.
+    let interval = match cap_interval() {
+        Cap::None => asked,
+        Cap::Uncapped => UNCAPPED,
+        // The title's fastest (1/60, its cap of 120 rounded to the display) gives way to a faster cap (75, 90, 120
+        // ran at 60); a slower interval it asks for itself (30) stays.
+        Cap::Rate(cap) if asked <= SIXTIETH => cap,
+        Cap::Rate(cap) => asked.max(cap),
+    };
     tracing::info!(?asked, ?interval, "frame interval: asked by the title");
     // A new interval starts from now, after the last tick handed out.
     let first = LAST
@@ -104,15 +113,45 @@ pub(crate) extern "system" fn set_interval(
     S_OK
 }
 
-/// The frame time of the cap the player picked (`JAXE_FRAME_RATE`, 1 to 1000 a second); `None` without one or at 0.
-fn cap_interval() -> Option<Duration> {
-    static CAP: OnceLock<Option<Duration>> = OnceLock::new();
-    *CAP.get_or_init(|| cap_from(std::env::var("JAXE_FRAME_RATE").ok().as_deref()))
+/// The shortest frame interval when uncapped (1000 a second).
+const UNCAPPED: Duration = Duration::from_millis(1);
+
+/// The cap the player picked (the F10 line, the launcher's through the settings file, or `JAXE_FRAME_RATE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cap {
+    /// None set: the title's own interval.
+    None,
+    /// 0: no cap at all.
+    Uncapped,
+    /// 1 to 1000 a second: the shortest a frame may take.
+    Rate(Duration),
 }
 
-fn cap_from(v: Option<&str>) -> Option<Duration> {
-    let rate = v?.trim().parse::<u32>().ok().filter(|r| (1..=1000).contains(r))?;
-    Some(Duration::from_secs_f64(1.0 / f64::from(rate)))
+/// The cap the settings ask for (the F10 menu's frame-rate line, or the launcher's through the settings file), frames
+/// a second, 0 for none; [`AS_SWITCH`] leaves `JAXE_FRAME_RATE`'s. The title asks for its interval again at each
+/// apply of its settings, which a change of the line makes.
+static ASKED_CAP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(AS_SWITCH);
+const AS_SWITCH: u32 = u32::MAX;
+
+/// Asks for a frame-rate cap (frames a second, 0 none; `None`: as `JAXE_FRAME_RATE` says), from any thread.
+pub fn ask_cap(rate: Option<u32>) {
+    ASKED_CAP.store(rate.unwrap_or(AS_SWITCH).min(AS_SWITCH), Ordering::Relaxed);
+}
+
+fn cap_interval() -> Cap {
+    static CAP: OnceLock<Cap> = OnceLock::new();
+    match ASKED_CAP.load(Ordering::Relaxed) {
+        AS_SWITCH => *CAP.get_or_init(|| cap_from(std::env::var("JAXE_FRAME_RATE").ok().as_deref())),
+        rate => cap_from(Some(rate.to_string().as_str())),
+    }
+}
+
+fn cap_from(v: Option<&str>) -> Cap {
+    match v.and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(0) => Cap::Uncapped,
+        Some(r @ 1..=1000) => Cap::Rate(Duration::from_secs_f64(1.0 / f64::from(r))),
+        _ => Cap::None,
+    }
 }
 
 #[cfg(test)]
@@ -121,14 +160,14 @@ mod cap_tests {
 
     #[test]
     fn cap_is_the_shortest_frame() {
-        assert_eq!(cap_from(None), None);
-        assert_eq!(cap_from(Some("0")), None);
-        assert_eq!(cap_from(Some("x")), None);
-        let forty = cap_from(Some("40")).unwrap();
+        assert_eq!(cap_from(None), Cap::None);
+        assert_eq!(cap_from(Some("0")), Cap::Uncapped);
+        assert_eq!(cap_from(Some("x")), Cap::None);
+        let Cap::Rate(forty) = cap_from(Some("40")) else { panic!() };
         assert_eq!(forty, Duration::from_millis(25));
         // 40 over the title's 60 interval: 25 ms; 30 keeps the title's 33.3 ms.
         assert_eq!(Duration::from_micros(16_667).max(forty), forty);
-        let thirty = cap_from(Some("30")).unwrap();
+        let Cap::Rate(thirty) = cap_from(Some("30")) else { panic!() };
         assert!(thirty.as_micros() == 33_333 && Duration::from_micros(33_333).max(thirty) == thirty);
     }
 }

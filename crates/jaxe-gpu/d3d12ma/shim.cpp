@@ -21,6 +21,13 @@
 //
 // The piece is the texture's private data, so it goes back to the allocator when the host destroys
 // the texture, whoever held it last.
+//
+// The heaps of targets have the residency priority the caller gives (`jaxe_gpu::residency`, the
+// tier of a committed target): the pool's are set by the allocator as it makes them, a target's heap
+// of its own here. By the system's defaults a heap made for targets only is in its high bucket
+// already, so this states the tier rather than raises it. The other heaps keep the default, with the
+// streamed textures they hold, so the system evicts those before the targets when the card's memory
+// runs short (#9).
 #include "D3D12MemAlloc.h"
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
@@ -31,14 +38,18 @@ struct Heaps {
     // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
     D3D12MA::Pool* pools[3];
     UINT64 block;
+    // The residency priority of the heaps of targets; 0: none set.
+    D3D12_RESIDENCY_PRIORITY target_priority;
 };
 
 static D3D12_HEAP_FLAGS holds(int target) {
     return target ? D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
 }
 
-// The allocator and its pools of heaps of `block` bytes.
-extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, Heaps** heaps) {
+// The allocator and its pools of heaps of `block` bytes; the heaps of targets with `target_priority`
+// (0: none set).
+extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
+                                          INT32 target_priority, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -47,12 +58,14 @@ extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
     Heaps made = {};
     made.block = block;
+    made.target_priority = (D3D12_RESIDENCY_PRIORITY)target_priority;
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
     for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
         D3D12MA::POOL_DESC pool = {};
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
         pool.BlockSize = block;
+        if (i == 1) pool.ResidencyPriority = made.target_priority;
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
     if (FAILED(hr)) {
@@ -110,6 +123,16 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         own.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
         hr = heaps->allocator->AllocateMemory(&own, info, &piece);
         *how = 2;
+        if (SUCCEEDED(hr) && target && heaps->target_priority != 0) {
+            ID3D12Device1* device1 = nullptr;
+            if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&device1)))) {
+                ID3D12Pageable* heap = piece->GetHeap();
+                D3D12_RESIDENCY_PRIORITY priority = heaps->target_priority;
+                // A hint: a refusal leaves the default.
+                device1->SetResidencyPriority(1, &heap, &priority);
+                device1->Release();
+            }
+        }
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
         in.CustomPool = heaps->pools[on_small ? 2 : target];

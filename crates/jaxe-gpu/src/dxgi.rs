@@ -229,6 +229,18 @@ fn parse_resolution(raw: &str) -> Option<(u32, u32)> {
     (w >= 320 && h >= 200).then_some((w, h))
 }
 
+/// The size the settings file asks for (`resolution`, the F10 menu's and the launcher's), set before the title asks
+/// for its modes ([`ask_display_size`]); it stands in for `JAXE_RESOLUTION` when that is not set.
+static ASKED_SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+
+/// Reports `width` x `height` to the title as its display's mode, as `JAXE_RESOLUTION` does (which wins when set).
+/// Call before the title runs.
+pub fn ask_display_size(width: u32, height: u32) {
+    if width >= 320 && height >= 200 {
+        let _ = ASKED_SIZE.set((width, height));
+    }
+}
+
 pub(crate) fn display_size() -> (u32, u32) {
     static SIZE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
@@ -236,6 +248,7 @@ pub(crate) fn display_size() -> (u32, u32) {
             .ok()
             .as_deref()
             .and_then(parse_resolution)
+            .or_else(|| ASKED_SIZE.get().copied())
             .unwrap_or((3840, 2160));
         tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
         size

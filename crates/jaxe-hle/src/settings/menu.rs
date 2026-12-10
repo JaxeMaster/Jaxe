@@ -4,11 +4,14 @@
 //! gives the buttons held at each of its polls). While it is open, and
 //! until everything is let go after it closes, the title is given no pad
 //! or keyboard input. Drawn by `jaxe_gpu::overlay`.
+//!
+//! Its fourth page, HUD, sets what the F9 panel (`jaxe_gpu::overlay::perf`) shows: its state, and each of its
+//! parts on or off (kept in hud.ini beside the settings file); the panel resizes to what is left.
 
 use std::time::{Duration, Instant};
 
 use jaxe_game::settings::{Page, Target, When};
-use jaxe_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
+use jaxe_gpu::overlay::{self, Band, Panel, Row, Span, Tone, perf};
 
 use crate::modules::gameinput::mnk;
 
@@ -43,10 +46,36 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 3;
+const PAGE_COUNT: usize = 4;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
+const TAB_HUD: usize = 3;
+/// The pages' names in the title row, as translation keys.
+const TAB_NAMES: [&str; PAGE_COUNT] = ["menu.tab.picture", "menu.tab.controls", "menu.tab.untested", "menu.tab.hud"];
+
+/// Rows of the `HUD` tab: the F9 panel's state, each of its parts, and all of them back on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HudRow {
+    Mode,
+    Item(usize),
+    ShowAll,
+}
+
+fn hud_rows() -> Vec<HudRow> {
+    let mut rows = vec![HudRow::Mode];
+    rows.extend((0..perf::ITEMS.len()).map(HudRow::Item));
+    rows.push(HudRow::ShowAll);
+    rows
+}
+
+/// The F9 panel's states in the order the HUD tab offers them (`perf::state`'s numbers) and their names' keys.
+const HUD_MODES: [(u32, &str); 4] = [
+    (1, "menu.hud.mode.compact"),
+    (2, "menu.hud.mode.full"),
+    (3, "menu.hud.mode.fps"),
+    (0, "menu.hud.mode.hidden"),
+];
 
 /// Native mouse sensitivity presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -65,6 +94,7 @@ enum ControlRow {
     Prompts,
     Bind(usize),
     ResetDefaults,
+    Restart,
     Quit,
 }
 
@@ -81,6 +111,7 @@ fn control_rows() -> Vec<ControlRow> {
         rows.push(ControlRow::Bind(i));
     }
     rows.push(ControlRow::ResetDefaults);
+    rows.push(ControlRow::Restart);
     rows.push(ControlRow::Quit);
     rows
 }
@@ -123,9 +154,23 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         _ => return Vec::new(),
     };
     (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == target)
+        .filter(|&i| s.opts[i].def.page == target && !HIDDEN.contains(&s.opts[i].def.key))
+        .filter(|&i| s.opts[i].def.key != "ultrawide" || ultrawide_started())
         .collect()
 }
+
+/// The launcher started the game with the ultrawide mod (`JAXE_ULTRAWIDE_DLL`): only then does the menu list its
+/// size; off in the launcher, the menu gives no way to it.
+fn ultrawide_started() -> bool {
+    std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty())
+}
+
+/// Options the menu does not list: the upscaler (the launcher picks it; `fsr_version`'s off and FSR take its place
+/// in the menu), the two frame generation lines the one `frame_gen` line took the place of, and the borderless switch
+/// `display_mode` took the place of. They still read their switches and the file, as the launcher starts the game
+/// with them; `fsr_version`, `upscaler_mode`, `frame_gen`, `frame_rate`, `display_mode`, `anti_lag`, `resolution` and
+/// `ultrawide` are the menu's, shared with the launcher through the settings file.
+const HIDDEN: &[&str] = &["upscaler", "frame_generation", "frame_generator", "borderless"];
 
 /// Where `pick` stands in an option's picks: the default first.
 fn index(pick: Pick) -> usize {
@@ -413,6 +458,10 @@ fn act_on(s: &mut State, act: u32) {
         act_on_controls(s, act);
         return;
     }
+    if page == TAB_HUD {
+        act_on_hud(s, act);
+        return;
+    }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let Some(&o) = list.get(at) else { return };
@@ -455,7 +504,7 @@ fn act_on(s: &mut State, act: u32) {
 
 fn control_choice_count(row: ControlRow) -> usize {
     match row {
-        ControlRow::Enabled | ControlRow::InvertY | ControlRow::MenuMouse | ControlRow::Quit => 2,
+        ControlRow::Enabled | ControlRow::InvertY | ControlRow::MenuMouse | ControlRow::Quit | ControlRow::Restart => 2,
         ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
         ControlRow::ResetDefaults => 4,
         ControlRow::Sensitivity => SENS_STEPS.len(),
@@ -473,7 +522,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
-        ControlRow::Quit => 0,
+        ControlRow::Quit | ControlRow::Restart => 0,
         ControlRow::Bind(_) => 0,
     }
 }
@@ -493,6 +542,9 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::Prompts => mnk::PromptMode::from_index(idx).as_str().to_owned(),
         ControlRow::Sensitivity => format!("{:.4}", SENS_STEPS[idx.min(SENS_STEPS.len() - 1)]),
         ControlRow::Quit => if idx == 1 { "quit now".to_owned() } else { "cancel".to_owned() },
+        ControlRow::Restart => {
+            jaxe_core::i18n::text(if idx == 1 { "menu.restart.now" } else { "menu.restart.cancel" }).to_owned()
+        }
         ControlRow::ResetDefaults => match idx {
             1 => "Standard".to_owned(),
             2 => "Standard FPS".to_owned(),
@@ -504,6 +556,19 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
 }
 
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
+    if row == ControlRow::Restart {
+        if idx == 1 {
+            match restart_through_launcher() {
+                // The same end as Quit's: the launcher's start waits for this process to be gone.
+                Ok(()) => crate::modules::lifecycle::end_title("restart from the menu", Box::new(|| {})),
+                Err(why) => {
+                    tracing::warn!(why = %why, "menu: the game could not be started again");
+                    s.menu.note = Some(jaxe_core::i18n::format("menu.restart.failed", &[&why]));
+                }
+            }
+        }
+        return;
+    }
     if row == ControlRow::Quit {
         if idx == 1 {
             // The same end as closing the window: the title suspends, compiled pipelines go to disk, the process ends.
@@ -522,7 +587,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         return;
     }
     let res = match row {
-        ControlRow::Quit => return,
+        ControlRow::Quit | ControlRow::Restart => return,
         ControlRow::Enabled => {
             let on = idx != 0;
             mnk::update(|b| b.enabled = on).map(|p| format!("Mouse & keyboard -> {} ({})", if on { "on" } else { "off" }, p.file_name().unwrap_or_default().to_string_lossy()))
@@ -665,6 +730,11 @@ fn change(s: &mut State, o: usize, to: Pick) {
         Ok(()) => format!("written to {}", s.path.display()),
         Err(e) => format!("not written to {} ({e})", s.path.display()),
     };
+    // The frame-rate cap: the layer's own cap follows the title's field at once (the title asks for its interval
+    // again at the apply the change makes).
+    if let Target::Field { at: super::FRAME_RATE_AT, .. } = def.target {
+        jaxe_gpu::frame::ask_cap(to.map(|i| def.choices[i].value.round() as u32));
+    }
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
@@ -782,18 +852,25 @@ fn setting_about(def: &jaxe_game::settings::Setting) -> &str {
 }
 
 fn title_row(page: usize) -> Row {
-    let mut title = vec![span(1, jaxe_core::i18n::text("menu.title"), Tone::Heading)];
-    let mut column = 40;
-    for (i, name) in ["Picture", "Controls", "Untested"].iter().enumerate() {
+    let heading = jaxe_core::i18n::text("menu.title");
+    let mut title = vec![span(1, heading, Tone::Heading)];
+    let names: Vec<String> = TAB_NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let name = jaxe_core::i18n::text(key);
+            if i == page { format!("[{name}]") } else { format!(" {name} ") }
+        })
+        .collect();
+    // The tabs against the right edge, a column apart, after the heading whatever the language's words.
+    let width = |text: &str| jaxe_core::i18n::display_width(text) as u16;
+    let total: u16 = names.iter().map(|t| width(t) + 1).sum();
+    let mut column = COLUMNS.saturating_sub(total + 1).max(width(heading) + 3);
+    for (i, text) in names.into_iter().enumerate() {
         let tone = if i == page { Tone::Value } else { Tone::Dim };
-        let text = if i == page {
-            format!("[{name}]")
-        } else {
-            format!(" {name} ")
-        };
-        let width = jaxe_core::i18n::display_width(&text) as u16 + 2;
+        let next = column + width(&text) + 1;
         title.push(span(column, text, tone));
-        column += width;
+        column = next;
     }
     row(Band::Title, title)
 }
@@ -842,6 +919,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             let m = mnk::CONTROLS[i];
             (m.label, mnk::format_binding(m.key), "rebind", m.about)
         }
+        ControlRow::Restart => (
+            jaxe_core::i18n::text("menu.restart.label"),
+            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            "action",
+            jaxe_core::i18n::text("menu.restart.about"),
+        ),
         ControlRow::Quit => (
             "Quit to desktop",
             "choose...".to_owned(),
@@ -986,6 +1069,10 @@ fn show(s: &State) {
         show_controls(s);
         return;
     }
+    if page == TAB_HUD {
+        show_hud(s);
+        return;
+    }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
@@ -1063,7 +1150,12 @@ fn show(s: &State) {
                     Tone::Later
                 };
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    jaxe_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)])
+                    // Controls > Restart the game takes it up now (the launcher starts the game again).
+                    format!(
+                        "{}  {}",
+                        jaxe_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)]),
+                        jaxe_core::i18n::text("menu.status.restart_hint")
+                    )
                 } else {
                     super::ours_status(o.def.target)
                 };
@@ -1101,4 +1193,248 @@ fn show(s: &State) {
         columns: COLUMNS,
         rows,
     });
+}
+
+/// hud.ini, beside the settings file ([`load_hud`]).
+static HUD_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Reads which of the F9 panel's parts show from hud.ini beside the settings file at `settings`: every part
+/// shows unless the file sets it off. No file, all show.
+pub(super) fn load_hud(settings: &std::path::Path) {
+    let path = settings.with_file_name("hud.ini");
+    let mut mask = perf::ALL_ITEMS;
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some(&(_, bit, _)) = perf::ITEMS.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(key.trim())) else {
+                continue;
+            };
+            match value.trim().to_ascii_lowercase().as_str() {
+                "off" | "0" | "false" | "no" => mask &= !bit,
+                "on" | "1" | "true" | "yes" => mask |= bit,
+                _ => {}
+            }
+        }
+        println!("settings       F9 panel parts from {}", path.display());
+    }
+    perf::set_items(mask);
+    let _ = HUD_FILE.set(path);
+}
+
+/// Writes the F9 panel's parts to hud.ini; the file's name, or why it was not written.
+fn save_hud() -> Result<String, String> {
+    let Some(path) = HUD_FILE.get() else { return Err("hud.ini".to_owned()) };
+    let mask = perf::items();
+    let mut text = String::from("; jaxe: the parts of the F9 panel (F10 > HUD), on or off.\n");
+    for &(key, bit, _) in perf::ITEMS {
+        text.push_str(&format!("{key} = {}\n", if mask & bit != 0 { "on" } else { "off" }));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    super::save(path, &text).map(|()| name).map_err(|e| e.to_string())
+}
+
+/// A HUD part's name and description in the menu's language (`menu.hud.item.<key>.label` / `.about`).
+fn hud_item_text(i: usize, what: &str) -> &'static str {
+    let key = perf::ITEMS[i].0;
+    jaxe_core::i18n::lookup(&format!("menu.hud.item.{key}.{what}")).unwrap_or(key)
+}
+
+fn on_off(on: bool) -> &'static str {
+    jaxe_core::i18n::text(if on { "menu.choice.on" } else { "menu.choice.off" })
+}
+
+/// The note after a HUD change: what changed, and where it was kept.
+fn hud_note(name: &str, value: &str) -> String {
+    match save_hud() {
+        Ok(file) => jaxe_core::i18n::format("menu.hud.note.saved", &[&name, &value, &file]),
+        Err(why) => jaxe_core::i18n::format("menu.hud.note.not_saved", &[&name, &value, &why]),
+    }
+}
+
+fn act_on_hud(s: &mut State, act: u32) {
+    let rows = hud_rows();
+    let at = s.menu.cursor[TAB_HUD].min(rows.len() - 1);
+    let cur = rows[at];
+    s.menu.note = None;
+    if let Some(e) = s.menu.edit {
+        let n = HUD_MODES.len();
+        if act & (UP | LEFT) != 0 {
+            s.menu.edit = Some((e + n - 1) % n);
+        } else if act & (DOWN | RIGHT) != 0 {
+            s.menu.edit = Some((e + 1) % n);
+        } else if act & CONFIRM != 0 {
+            s.menu.edit = None;
+            let (state, key) = HUD_MODES[e % n];
+            perf::set_state(state);
+            let name = jaxe_core::i18n::text("menu.hud.mode.label");
+            s.menu.note = Some(jaxe_core::i18n::format("menu.hud.note.mode", &[&name, &jaxe_core::i18n::text(key)]));
+            println!("settings       menu: F9 panel -> state {state}");
+        } else if act & BACK != 0 {
+            s.menu.edit = None;
+        }
+        return;
+    }
+    if act & UP != 0 {
+        s.menu.cursor[TAB_HUD] = (at + rows.len() - 1) % rows.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[TAB_HUD] = (at + 1) % rows.len();
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = (TAB_HUD + PAGE_COUNT - 1) % PAGE_COUNT;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = (TAB_HUD + 1) % PAGE_COUNT;
+    } else if act & CONFIRM != 0 {
+        match cur {
+            HudRow::Mode => {
+                let now = perf::state();
+                s.menu.edit = Some(HUD_MODES.iter().position(|&(m, _)| m == now).unwrap_or(0));
+            }
+            HudRow::Item(i) => {
+                let bit = perf::ITEMS[i].1;
+                let mask = perf::items() ^ bit;
+                perf::set_items(mask);
+                let note = hud_note(hud_item_text(i, "label"), on_off(mask & bit != 0));
+                println!("settings       menu: F9 panel {} -> {}", perf::ITEMS[i].0, if mask & bit != 0 { "on" } else { "off" });
+                s.menu.note = Some(note);
+            }
+            HudRow::ShowAll => {
+                perf::set_items(perf::ALL_ITEMS);
+                let note = hud_note(jaxe_core::i18n::text("menu.hud.show_all.label"), on_off(true));
+                println!("settings       menu: F9 panel, every part on");
+                s.menu.note = Some(note);
+            }
+        }
+    } else if act & BACK != 0 {
+        close(s);
+        return;
+    }
+    keep_cursor_in_view(s);
+}
+
+fn show_hud(s: &State) {
+    let list = hud_rows();
+    let at = s.menu.cursor[TAB_HUD].min(list.len() - 1);
+    let top = s.menu.top[TAB_HUD];
+    let mask = perf::items();
+    let mut rows = vec![title_row(TAB_HUD)];
+    rows.push(row(
+        Band::Plain,
+        vec![
+            span(1, jaxe_core::i18n::text("menu.hud.about_page"), Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+        ],
+    ));
+    rows.push(rule());
+    for slot in 0..VISIBLE {
+        let Some(&item) = list.get(top + slot) else {
+            rows.push(row(Band::Plain, Vec::new()));
+            continue;
+        };
+        let selected = top + slot == at;
+        let label_tone = if selected { Tone::Heading } else { Tone::Text };
+        let mut spans = Vec::new();
+        match item {
+            HudRow::Mode => {
+                spans.push(span(LABEL_AT, jaxe_core::i18n::text("menu.hud.mode.label"), label_tone));
+                let now = perf::state();
+                let value = match s.menu.edit.filter(|_| selected) {
+                    Some(e) => format!("< {} >", jaxe_core::i18n::text(HUD_MODES[e % HUD_MODES.len()].1)),
+                    None => HUD_MODES
+                        .iter()
+                        .find(|&&(m, _)| m == now)
+                        .map_or_else(String::new, |&(_, key)| jaxe_core::i18n::text(key).to_owned()),
+                };
+                spans.push(span(VALUE_AT, value, Tone::Value));
+                spans.push(span(WHEN_AT, jaxe_core::i18n::text("menu.when.now"), Tone::Now));
+            }
+            HudRow::Item(i) => {
+                let (_, bit, full_only) = perf::ITEMS[i];
+                let shown = mask & bit != 0;
+                spans.push(span(LABEL_AT, hud_item_text(i, "label"), label_tone));
+                spans.push(span(VALUE_AT, on_off(shown), if shown { Tone::Value } else { Tone::Dim }));
+                let (where_key, tone) =
+                    if full_only { ("menu.hud.where.full", Tone::Later) } else { ("menu.hud.where.both", Tone::Now) };
+                spans.push(span(WHEN_AT, jaxe_core::i18n::text(where_key), tone));
+            }
+            HudRow::ShowAll => {
+                spans.push(span(LABEL_AT, jaxe_core::i18n::text("menu.hud.show_all.label"), label_tone));
+                let all = mask == perf::ALL_ITEMS;
+                spans.push(span(VALUE_AT, jaxe_core::i18n::text("menu.hud.show_all.value"), if all { Tone::Dim } else { Tone::Value }));
+            }
+        }
+        rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+    }
+    rows.push(rule());
+    let selected = list[at];
+    let about_text = match selected {
+        HudRow::Mode => jaxe_core::i18n::text("menu.hud.mode.about"),
+        HudRow::Item(i) => hud_item_text(i, "about"),
+        HudRow::ShowAll => jaxe_core::i18n::text("menu.hud.show_all.about"),
+    };
+    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
+    about.resize(ABOUT_ROWS, String::new());
+    for line in about.into_iter().take(ABOUT_ROWS) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
+    }
+    let effect_text = match selected {
+        HudRow::Mode => jaxe_core::i18n::text("menu.hud.mode.effect"),
+        _ => jaxe_core::i18n::text("menu.hud.effect"),
+    };
+    let mut effect = wrap(effect_text, (COLUMNS - 2) as usize);
+    effect.resize(EFFECT_ROWS, String::new());
+    for line in effect.into_iter().take(EFFECT_ROWS) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Now)]));
+    }
+    let status = s.menu.note.clone().unwrap_or_else(|| {
+        HUD_FILE.get().map_or_else(String::new, |p| jaxe_core::i18n::format("menu.hud.file", &[&p.display()]))
+    });
+    let max_status = (COLUMNS - 2) as usize;
+    let status = if jaxe_core::i18n::display_width(&status) > max_status {
+        let tail: Vec<char> = status.chars().rev().take(max_status.saturating_sub(3)).collect();
+        format!("...{}", tail.into_iter().rev().collect::<String>())
+    } else {
+        status
+    };
+    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
+    rows.push(rule());
+    let hints = if s.menu.edit.is_some() {
+        jaxe_core::i18n::text("menu.hints.edit")
+    } else {
+        jaxe_core::i18n::text("menu.hud.hints")
+    };
+    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    overlay::show(Panel { columns: COLUMNS, rows });
+}
+
+/// Starts the launcher again, once this process is gone, to start the game with the settings file as F10 left it
+/// (what takes effect only at a start: the resolution, the ultrawide size): `jaxe.ps1 -NoGui` beside the data folder
+/// the launcher passed (`JAXE_DATA_DIR`), from a hidden PowerShell that waits for this process first. The caller ends
+/// the title after.
+fn restart_through_launcher() -> Result<(), String> {
+    let data = std::env::var_os("JAXE_DATA_DIR").filter(|d| !d.is_empty()).ok_or("not started by the launcher (no JAXE_DATA_DIR)")?;
+    let root = std::path::Path::new(&data).parent().ok_or("no folder above the data folder")?;
+    let script = root.join("jaxe.ps1");
+    if !script.is_file() {
+        return Err(format!("{} is not there", script.display()));
+    }
+    let quoted = script.display().to_string().replace('\'', "''");
+    let command = format!(
+        "Wait-Process -Id {} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; & '{quoted}' -NoGui",
+        std::process::id()
+    );
+    let mut start = std::process::Command::new("powershell.exe");
+    start.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &command]);
+    start.current_dir(root);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP: no console, and not ended with this process's group.
+        start.creation_flags(0x0800_0000 | 0x0000_0200);
+    }
+    start.spawn().map(|_| ()).map_err(|e| e.to_string())?;
+    tracing::info!(script = %script.display(), "menu: restart asked; the launcher starts the game again once this process is gone");
+    Ok(())
 }
