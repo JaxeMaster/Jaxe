@@ -120,8 +120,12 @@ fn name(upscaler: u32) -> &'static str {
 
 /// The upscaler of what is asked or taken.
 fn upscaler_of(taken: u64) -> u32 {
-    (taken >> UPSCALER_SHIFT) as u32
+    ((taken >> UPSCALER_SHIFT) & 0xFF) as u32
 }
+
+/// Where FSR's asked version ([`crate::fsr::asked_version_key`]) lies in what is asked: a change of it alone raises
+/// the title's frame reset too, at which the title makes its upscaler context again with it.
+const FSR_VERSION_SHIFT: u32 = 40;
 
 /// The upscaler asked for, as it can answer: the default is DLSS where it
 /// is ready, else FSR where it is, else the title's own; one asked that is
@@ -135,7 +139,18 @@ fn asked_upscaler() -> u32 {
 }
 
 fn asked_for() -> u64 {
-    u64::from(ASKED_SCALE.load(Relaxed)) | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+    u64::from(ASKED_SCALE.load(Relaxed))
+        | u64::from(asked_upscaler()) << UPSCALER_SHIFT
+        | u64::from(crate::fsr::asked_version_key() & 0xFF_FFFF) << FSR_VERSION_SHIFT
+}
+
+/// The upscaler asked for as it stands ([`ask_upscaler`]'s last, its default as `None`): the settings' FSR line puts
+/// it back when set back to its default.
+pub fn asked_upscaler_now() -> Option<u32> {
+    match ASKED_UPSCALER.load(Relaxed) {
+        DEFAULT => None,
+        u => Some(u),
+    }
 }
 
 /// Asks for an upscaler: [`OWN`], [`DLSS`] or [`FSR`]; `None` (or any other
@@ -836,7 +851,7 @@ static QUERIES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static SIZES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 /// The last upscaler dispatch's render width and height, then output width and height (0: none yet).
-pub(crate) fn sizes() -> [u32; 4] {
+pub fn sizes() -> [u32; 4] {
     SIZES.each_ref().map(|s| s.load(Relaxed))
 }
 /// The jitter passed since the last report: x and y, least and most.

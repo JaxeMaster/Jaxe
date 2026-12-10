@@ -60,6 +60,34 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
     "info"
 };
 
+/// Errors and warnings logged so far, counted by [`Counter`] for the performance panel.
+static ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WARNINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The errors and the warnings logged since the start (those the filter lets through).
+pub fn counts() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (ERRORS.load(Relaxed), WARNINGS.load(Relaxed))
+}
+
+/// Counts each error and warning event it is given; writes nothing.
+struct Counter;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counter {
+    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+        use std::sync::atomic::Ordering::Relaxed;
+        match *event.metadata().level() {
+            tracing::Level::ERROR => {
+                ERRORS.fetch_add(1, Relaxed);
+            }
+            tracing::Level::WARN => {
+                WARNINGS.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn init() {
     let asked = std::env::var("JAXE_LOG").or_else(|_| std::env::var("RUST_LOG")).ok();
     // A filter asked for lifts a release build's cap to debug: its counters' reports (pipelines, blobs) are debug.
@@ -68,6 +96,7 @@ pub fn init() {
     let _ = tracing_subscriber::registry()
         .with(cap)
         .with(filter)
+        .with(Counter)
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)

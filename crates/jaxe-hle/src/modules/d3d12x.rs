@@ -19,13 +19,24 @@ extern "system" fn create_device(
 ) -> HRESULT {
     jaxe_gpu::resource::use_allocator(super::xmem::XMemAlloc, super::xmem::XMemFree);
     jaxe_gpu::on_failure(host_gpu_failed);
+    jaxe_gpu::on_hang(host_gpu_hung);
     device::create(adapter, parameters, iid, out)
+}
+
+/// The card has not finished what it was given for 10 s, or has finished
+/// it after all (`what` says which): said in the crash log, and the run
+/// goes on (the card may still finish, or the device be removed:
+/// [`host_gpu_failed`] then). A title that crashes by itself while the
+/// card is not responding has these lines before its crash's.
+fn host_gpu_hung(what: &str) {
+    jaxe_loader::log_crash(&format!("jaxe: host GPU {what}"));
 }
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,
 /// then the process ends as the console ends a title.
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    super::gameinput::shutdown();
     jaxe_loader::log_crash(&format!("jaxe: host GPU failure: {what}"));
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.

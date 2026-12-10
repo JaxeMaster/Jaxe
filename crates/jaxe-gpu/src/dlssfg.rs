@@ -237,6 +237,48 @@ pub fn ask_generator(which: Option<u32>) {
     );
 }
 
+/// The settings' frame generation line (the F10 menu, or the launcher through the settings file): 0 off, 1 XeSS 2x,
+/// 2 FSR 3.1 2x; from any thread, taken from the next frame. XeSS's and the layer's own never run together (XeSS
+/// takes the upscaler's inputs only while the layer's is off). XeSS runs only where its swap chain was made at the
+/// start (`JAXE_XESS_FG`, [`crate::xefg::can_run`]); FSR runs at once in any run with an upscaler of the layer's.
+pub fn ask_line(choice: u32) {
+    ASKED_LINE.store(choice, Relaxed);
+    match choice {
+        1 => {
+            let _ = ask(0);
+            crate::xefg::ask_running(true);
+        }
+        2 => {
+            crate::xefg::ask_running(false);
+            crate::fsrfg::pin_version(Some("3.1"));
+            ask_generator(Some(2));
+            let _ = ask(1);
+        }
+        _ => {
+            crate::xefg::ask_running(false);
+            let _ = ask(0);
+        }
+    }
+}
+
+/// The frame generation line's last choice ([`ask_line`]); [`NO_LINE`] before any.
+static ASKED_LINE: AtomicU32 = AtomicU32::new(NO_LINE);
+const NO_LINE: u32 = u32::MAX;
+
+/// For the settings menu: how the frame generation line's last choice ([`ask_line`]) stands; empty with nothing to
+/// say.
+pub fn line_status() -> String {
+    match ASKED_LINE.load(Relaxed) {
+        1 if !crate::xefg::can_run() => jaxe_core::i18n::text("status.xess_fg_next_start").to_owned(),
+        1 => match crate::xefg::status() {
+            Some((version, shown)) => format!("XeSS FG {version} {shown}x"),
+            None => jaxe_core::i18n::format("status.fg_next_present", &[&"XeSS"]),
+        },
+        2 => status(),
+        _ => String::new(),
+    }
+}
+
 /// For the settings menu: how frame generation stands against what was
 /// asked for, and which generator generates; empty while none is asked for.
 pub fn status() -> String {

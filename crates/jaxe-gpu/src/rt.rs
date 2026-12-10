@@ -20,7 +20,9 @@
 //!   host structure's (a pass of ours; an instance naming no host structure gets mask 0 and no
 //!   structure, and is counted). An update needs the structure it updates; without one it is
 //!   a full build, counted. Its scratch is the range of the title's scratch buffer the call
-//!   names ([`title_scratch`]);
+//!   names ([`title_scratch`]). The builds of a call run at once where nothing orders them;
+//!   one that reads or writes what an earlier one of the call writes goes behind a barrier
+//!   ([`hazard`]);
 //! - **rehydrate**: a full build from the call's geometry descriptions (the build does not
 //!   read the dehydrated bytes; diagnostics builds count their leaves' opaque bits), with
 //!   scratch of the layer's own (the title gives a rehydrate none);
@@ -2111,6 +2113,8 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
         }
     }
     record(list, jobs, false);
+    #[cfg(not(feature = "diagnostics"))]
+    summary();
 }
 
 /// The scratch the title gave the build of the structure at `dest`: its address `at` in the
@@ -3194,6 +3198,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     }
     // The builds.
     let mut descs = Vec::new();
+    // Each build's level and bytes, beside `descs` ([`hazard`]).
+    let mut shapes: Vec<Shape> = Vec::new();
     // Each build's scratch: the title's (a host address) or a range of the layer's buffer (an
     // offset in it, for a rehydrate).
     let mut scratch_at: Vec<Result<u64, u64>> = Vec::new();
@@ -3295,6 +3301,11 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     scratch_len += need.max(1).next_multiple_of(256);
                 }
             }
+            // (the layer's own scratch is a range of its own for each build: none meets another)
+            let scratch_bytes = match scratch_at.last() {
+                Some(Ok(at)) => Some((*at, need.max(1))),
+                _ => None,
+            };
             // (a range of a slab keeps its size; an update keeps the structure's)
             let size = match &lease {
                 Some(l) => l.len,
@@ -3389,6 +3400,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 k,
                 at,
             ));
+            shapes.push(Shape { top: job.top, dest: (gpu, size.max(1)), scratch: scratch_bytes });
             let counter = match (rehydrate, job.top, updating) {
                 (true, ..) => C_REHYDRATES,
                 (_, true, _) => C_TOPS,
@@ -3475,12 +3487,28 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         passes = true;
     }
     crate::cardzones::own(l, "layer: ray-tracing structure builds");
+    MOST_BUILDS.fetch_max(descs.len() as u64, Ordering::Relaxed);
+    let serial = build_barriers();
     // SAFETY: an open list; the structures, scratch and inputs live while the list holds
     // them; the geometry descriptions live through the calls.
     unsafe {
         // (the post-build buffer's GPU address: a live buffer)
         let post_gpu = post.as_ref().map_or(0, |p| p.resource.GetGPUVirtualAddress());
-        for ((desc, _, slot), at) in descs.iter_mut().zip(&scratch_at) {
+        // The first of the call's builds since the last barrier between them. D3D12 runs builds
+        // with no barrier between them at once: one that reads or writes bytes another of them
+        // writes goes behind a barrier ([`hazard`]), and with `JAXE_RT_BUILD_BARRIERS` every one.
+        let mut since = 0;
+        for (i, ((desc, _, slot), at)) in descs.iter_mut().zip(&scratch_at).enumerate() {
+            if since < i {
+                let met = hazard(&shapes[since..i], &shapes[i]);
+                if let Some(h) = met {
+                    hazard_seen(h);
+                }
+                if met.is_some() || serial {
+                    l4.ResourceBarrier(&[uav_barrier()]);
+                    since = i;
+                }
+            }
             desc.ScratchAccelerationStructureData = match *at {
                 Ok(title) => title,
                 Err(offset) => base + offset,
@@ -3503,6 +3531,183 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     drop(jobs);
     passes
 }
+
+/// A build of a call as [`hazard`] sees it: its level, the bytes it writes (its destination:
+/// for an update also what it reads) and the title's scratch it uses (`None`: the layer's own).
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    top: bool,
+    dest: (u64, u64),
+    scratch: Option<(u64, u64)>,
+}
+
+/// Why a build of a call goes behind the builds of the call before it ([`hazard`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hazard {
+    /// Its destination meets an earlier build's: an update of a structure built just before,
+    /// or a structure built over another one.
+    Dest,
+    /// Its scratch meets an earlier build's.
+    Scratch,
+    /// A top level after bottom levels: its build reads the bottom levels it names.
+    Top,
+    /// A bottom level after a top level: the top level's build reads the bottom levels it
+    /// names, and this one may be one of them, written while it is read.
+    Bottom,
+}
+
+impl Hazard {
+    const ALL: [Hazard; 4] = [Hazard::Dest, Hazard::Scratch, Hazard::Top, Hazard::Bottom];
+
+    fn name(self) -> &'static str {
+        match self {
+            Hazard::Dest => "its destination meets an earlier build's",
+            Hazard::Scratch => "its scratch meets an earlier build's",
+            Hazard::Top => "a top level after bottom levels",
+            Hazard::Bottom => "a bottom level after a top level",
+        }
+    }
+}
+
+/// Whether two byte ranges (start, length) meet.
+fn meets(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.0.saturating_add(b.1) && b.0 < a.0.saturating_add(a.1)
+}
+
+/// Whether the build `next` of a call depends on the builds `before` it with no barrier between
+/// them. D3D12 builds with no barrier between them may run at once, so a build whose inputs are
+/// another's output (a top level over bottom levels; an update of a structure just written) or
+/// whose bytes another writes or reads (its destination, its scratch; a bottom level a top
+/// level before it may name) goes behind a barrier after the other. The two levels are not
+/// matched by the structures a top level names: any change of level since the last barrier
+/// counts, which is one barrier a call where the title builds its bottom levels first.
+/// Whether the console's batched call orders such builds itself was not read; a title call
+/// that holds one is said once ([`hazard_seen`]).
+fn hazard(before: &[Shape], next: &Shape) -> Option<Hazard> {
+    if before.iter().any(|b| meets(b.dest, next.dest)) {
+        return Some(Hazard::Dest);
+    }
+    if let Some(s) = next.scratch
+        && before.iter().filter_map(|b| b.scratch).any(|b| meets(b, s))
+    {
+        return Some(Hazard::Scratch);
+    }
+    if next.top && before.iter().any(|b| !b.top) {
+        return Some(Hazard::Top);
+    }
+    if !next.top && before.iter().any(|b| b.top) {
+        return Some(Hazard::Bottom);
+    }
+    None
+}
+
+/// Barriers put between builds of one call, by [`Hazard`], since the start.
+static HAZARDS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Builds in one call, the most since the start.
+static MOST_BUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// A barrier between builds of one call for `h` (counted; the first of each kind said).
+fn hazard_seen(h: Hazard) {
+    let i = Hazard::ALL.iter().position(|x| *x == h).unwrap_or(0);
+    if HAZARDS[i].fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            why = h.name(),
+            "host ray tracing: a build call of the title has a build that depends on an earlier one of the same call; \
+             a barrier is put between them (the first of each kind said, counted)"
+        );
+    }
+}
+
+/// `JAXE_RT_BUILD_BARRIERS=1`: a barrier between every two builds of a call, so that no two
+/// run at once. A test for the stops of the card in structure builds (issue 3: two on an RX 6800
+/// XT, each in a run of over a hundred builds of one list with no barrier between them, no page
+/// fault): if they go with it, builds running at once are why (on that driver, or by bytes they
+/// share that [`hazard`] does not see). Costs GPU time where the title builds many structures in
+/// a call.
+fn build_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_RT_BUILD_BARRIERS").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
+        if on {
+            tracing::info!("JAXE_RT_BUILD_BARRIERS: a barrier between every two structure builds of a call");
+        }
+        on
+    })
+}
+
+/// The barriers put between builds of one call, by [`Hazard`], since the start.
+fn hazards_said() -> String {
+    let [dest, scratch, top, bottom] = HAZARDS.each_ref().map(|h| h.load(Ordering::Relaxed));
+    format!("dest {dest}, scratch {scratch}, top {top}, bottom {bottom}")
+}
+
+/// Without diagnostics (whose report has the builds per frame): a line about the host
+/// structures every [`SUMMARY_US`] while the title builds, from [`built`], and one when the
+/// host device is removed ([`summary_at_removal`]), so that a player's log of a card stop says
+/// what the builds were (updates, top levels, the most builds in one call, barriers between
+/// them, refusals) and what the structures' reserved memory did (chunks mapped and unmapped).
+/// Counts since the start.
+#[cfg(not(feature = "diagnostics"))]
+fn summary() {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = crate::host::now_us();
+    let last = LAST.load(Ordering::Relaxed);
+    if last != 0 && now < last.saturating_add(SUMMARY_US) {
+        return;
+    }
+    // (the first call starts the clock)
+    if LAST.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() || last == 0 {
+        return;
+    }
+    say_summary("since the start");
+}
+
+/// [`summary`]'s line as the host device is removed (`crate::host::log_removal_context`, once):
+/// the timed line is up to [`SUMMARY_US`] old by then, and a run that stops in its first minute
+/// of builds has none. Nothing where the title built no structure. Reads counters only: no lock
+/// of this module's is taken, whichever thread found the removal.
+#[cfg(not(feature = "diagnostics"))]
+pub(crate) fn summary_at_removal() {
+    if C[C_CALL_BUILDS].load(Ordering::Relaxed) != 0 {
+        say_summary("since the start, at the device's removal");
+    }
+}
+
+#[cfg(not(feature = "diagnostics"))]
+fn say_summary(when: &str) {
+    let c = |i: usize| C[i].load(Ordering::Relaxed);
+    let refused = (C_REFUSED..C_REFUSED + Refusal::ALL.len()).map(c).sum::<u64>()
+        + [C_LARGER, C_UNPLACED, C_SCRATCH_NONE, C_SCRATCH_NOT_OWNED, C_SCRATCH_SHORT, C_SCRATCH_UNALIGNED, C_NO_LIST]
+            .into_iter()
+            .map(c)
+            .sum::<u64>();
+    let [held, mapped, spans_refused, maps, unmaps] = crate::sparse::totals(Class::Structures);
+    tracing::info!(
+        calls = c(C_CALL_BUILDS),
+        builds = c(C_BUILDS),
+        updates = c(C_UPDATES),
+        updates_made_builds = c(C_UPDATE_WITHOUT),
+        tops = c(C_TOPS),
+        rehydrates = c(C_REHYDRATES),
+        copies = c(C_COPIES),
+        most_in_a_call = MOST_BUILDS.load(Ordering::Relaxed),
+        barriers = %hazards_said(),
+        serial = build_barriers(),
+        refused,
+        scratch_short = c(C_SCRATCH_SHORT),
+        no_memory = c(C_NO_MEMORY),
+        tiles = format_args!(
+            "{} MB held, {mapped} chunks mapped, {maps} maps, {unmaps} unmaps, {spans_refused} spans refused",
+            held >> 20
+        ),
+        "host ray tracing, {when}"
+    );
+}
+
+/// Microseconds between two of [`summary`]'s lines.
+#[cfg(not(feature = "diagnostics"))]
+const SUMMARY_US: u64 = 60_000_000;
 
 /// D3D12's (and the title's build descriptions') `ALLOW_COMPACTION` build flag.
 const ALLOW_COMPACTION: u32 = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_ALLOW_COMPACTION.0 as u32;
@@ -4889,6 +5094,13 @@ pub(crate) fn report(frames: f64) {
         lp(L_UNREADABLE),
         lp(L_TAKEN),
     );
+    tracing::debug!(
+        "  host ray tracing, builds of one call (since the start): the most in a call {}; barriers put between \
+         them: {}; a barrier between every two (JAXE_RT_BUILD_BARRIERS) {}",
+        MOST_BUILDS.load(Ordering::Relaxed),
+        hazards_said(),
+        build_barriers(),
+    );
     {
         let (leases, leased, slabs, slab_bytes, own) = slab_counts();
         let mb = |b: u64| b as f64 / (1 << 20) as f64;
@@ -5213,5 +5425,46 @@ mod live_parts_tests {
         let blob = code.expect("compiled DXBC blob");
         // SAFETY: valid COM blob returned by D3DCompile.
         assert!(unsafe { blob.GetBufferSize() } > 0);
+    }
+}
+
+#[cfg(test)]
+mod hazard_tests {
+    use super::{Hazard, Shape, hazard, meets};
+
+    #[test]
+    fn hazard_sees_dependent_builds_of_one_call() {
+        let bottom = |at: u64, scratch: u64| Shape { top: false, dest: (at, 0x100), scratch: Some((scratch, 0x100)) };
+        let a = bottom(0x1000, 0x9000);
+        // Apart in both: none.
+        assert_eq!(hazard(&[a], &bottom(0x1100, 0x9100)), None);
+        // An update (or a build) where an earlier build of the call writes.
+        assert_eq!(hazard(&[a], &bottom(0x1080, 0x9100)), Some(Hazard::Dest));
+        // The same scratch.
+        assert_eq!(hazard(&[a], &bottom(0x2000, 0x9000)), Some(Hazard::Scratch));
+        // The layer's own scratch meets nothing.
+        let own = Shape { scratch: None, ..bottom(0x2000, 0x9000) };
+        assert_eq!(hazard(&[a], &own), None);
+        // A top level after a bottom level; not after top levels alone, nor first.
+        let top = Shape { top: true, dest: (0x3000, 0x100), scratch: Some((0xA000, 0x100)) };
+        assert_eq!(hazard(&[a], &top), Some(Hazard::Top));
+        let other = Shape { top: true, dest: (0x4000, 0x100), scratch: Some((0xB000, 0x100)) };
+        assert_eq!(hazard(&[other], &top), None);
+        assert_eq!(hazard(&[], &top), None);
+        // A bottom level after a top level (which may name it and be reading it); not first.
+        assert_eq!(hazard(&[top], &bottom(0x5000, 0xC000)), Some(Hazard::Bottom));
+        assert_eq!(hazard(&[a, top], &bottom(0x5000, 0xC000)), Some(Hazard::Bottom));
+        assert_eq!(hazard(&[], &bottom(0x5000, 0xC000)), None);
+        // Only the builds since the last barrier are passed: a bottom level before it is not seen.
+        let builds = [a, other, top];
+        assert_eq!(hazard(&builds[1..2], &builds[2]), None);
+    }
+
+    #[test]
+    fn meets_is_half_open_and_does_not_overflow() {
+        assert!(meets((0, 16), (15, 1)));
+        assert!(!meets((0, 16), (16, 1)));
+        assert!(!meets((16, 1), (0, 16)));
+        assert!(meets((u64::MAX - 4, 16), (u64::MAX - 1, 1)));
     }
 }

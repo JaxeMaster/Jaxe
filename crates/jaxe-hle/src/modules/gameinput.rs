@@ -26,20 +26,137 @@ use crate::{HleExport, HleModule};
 
 pub mod mnk;
 pub mod mouse;
+mod haptics;
 mod native_mouse;
 mod playstation;
+mod ps5_trigger;
 mod script;
 mod sdl;
 mod stats;
+#[cfg(any(windows, test))]
+mod touchpad;
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge, or DualShock 4) is connected over HID.
 pub fn playstation_pad_present() -> bool {
     playstation::present()
 }
 
-/// Installs the DualSense adaptive-trigger hook when `JAXE_DS_TRIGGERS=1` is set.
+/// Whether PlayStation capacitive touchpad world-map navigation is on
+/// (ported from upstream; Jaxe has no touchpad map camera, see `crate::mapmouse`).
+#[allow(dead_code)]
+pub(crate) fn playstation_touchpad_map_enabled() -> bool {
+    playstation::touchpad_map_enabled()
+}
+
+/// Stops rumble and releases DualSense adaptive trigger resistance on all open
+/// PlayStation pads before process exit.
+pub fn stop_playstation_rumble() -> bool {
+    #[cfg(windows)]
+    {
+        playstation::stop_rumble()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
+/// dynamic light bar, and USB PadHaptics audio hooks (ported from upstream), and
+/// registers a console control handler so Ctrl+C / console close releases
+/// active triggers cleanly.
 pub fn install_dualsense_triggers() {
-    playstation::install_hook();
+    #[cfg(windows)]
+    {
+        playstation::install_hook();
+        haptics::install();
+        install_console_ctrl_handler();
+    }
+}
+
+/// Updates the DualSense light bar colour live (`None` or `"dynamic"`
+/// returns control to the title's live light bar).
+#[allow(dead_code)]
+pub fn set_dualsense_lightbar(spec: Option<&str>) {
+    playstation::set_live_lightbar(spec);
+}
+
+/// Toggles USB PadHaptics live when the mixer hook is active. Returns
+/// `false` if haptics was disabled at startup and requires a restart.
+#[allow(dead_code)]
+pub fn set_dualsense_haptics(mode: &str) -> bool {
+    #[cfg(windows)]
+    {
+        haptics::set_live_mode(mode)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mode;
+        false
+    }
+}
+
+/// Whether the PadHaptics mixer hook is installed for live toggling.
+#[allow(dead_code)]
+pub fn dualsense_haptics_live() -> bool {
+    #[cfg(windows)]
+    {
+        haptics::is_hooked()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Updates the USB PadHaptics actuator gain live in dB.
+#[allow(dead_code)]
+pub fn set_dualsense_haptics_gain_db(db: f32) {
+    haptics::set_gain_db(db);
+}
+
+/// Updates the DualSense adaptive trigger effect intensity live
+/// (`"strong"`, `"medium"`, `"weak"`, or `"off"`).
+#[allow(dead_code)]
+pub fn set_dualsense_trigger_intensity(spec: &str) {
+    playstation::set_live_trigger_intensity(spec);
+}
+
+/// Releases DualSense adaptive triggers (`0x05`), stops rumble motors on all
+/// connected PlayStation and XInput pads, and stops USB PadHaptics streaming.
+/// Safe to call from any exit path.
+pub fn shutdown() {
+    #[cfg(windows)]
+    {
+        haptics::stop();
+        playstation::stop_rumble();
+        host::stop_xinput_rumble();
+    }
+}
+
+#[cfg(windows)]
+fn install_console_ctrl_handler() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<unsafe extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+    unsafe extern "system" fn on_ctrl(ctrl_type: u32) -> i32 {
+        // CTRL_C_EVENT (0), CTRL_BREAK_EVENT (1), CTRL_CLOSE_EVENT (2).
+        if ctrl_type <= 2 {
+            shutdown();
+        }
+        0 // FALSE: continue to default handler after pads are released.
+    }
+    INSTALLED.call_once(|| {
+        // SAFETY: valid process-lifetime console control handler.
+        unsafe {
+            SetConsoleCtrlHandler(Some(on_ctrl), 1);
+        }
+    });
 }
 
 pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, want_key_prompts};
@@ -293,19 +410,17 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
-/// The performance panel's key, F3 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off; with Ctrl held it
-/// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F9 does nothing
-/// (it was the title's frame reset; players pressed it by mistake and asked for it gone: each reset made the title's
-/// targets again, VRAM and slow frames). Shift+2 copies the frame shown, panels included, to the clipboard
-/// (`jaxe_gpu::screenshot`). The title is given none of these keys.
+/// The performance panel's key, F9 (`jaxe_gpu::overlay::perf`): full panel, frame rate only, off; with Ctrl held it
+/// drops a mark in the performance log instead (`jaxe_gpu::perflog::mark`: where a bench run begins). F3 is left to
+/// the title and to mods (the multiplayer mod uses F3 and F4). Shift+2 copies the frame shown, panels included, to the
+/// clipboard (`jaxe_gpu::screenshot`). The title is given none of these keys.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
-    const F3: u8 = 0x72;
     const TWO: u8 = b'2';
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let held = keys.iter().any(|k| k.virtual_key == F3);
+    let held = keys.iter().any(|k| k.virtual_key == F9);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
         if keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)) {
@@ -324,7 +439,7 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
-    keys.retain(|k| k.virtual_key != F9 && k.virtual_key != F3 && !(swallow_two && k.virtual_key == TWO));
+    keys.retain(|k| k.virtual_key != F9 && !(swallow_two && k.virtual_key == TWO));
     keys
 }
 
@@ -492,7 +607,7 @@ impl Device {
             supported_input: kind(index),
             // Low and high frequency.
             rumble_motors: if index < PADS {
-                if playstation::enabled() { 0xF } else { 0x3 }
+                if playstation::hooks_enabled() { 0xF } else { 0x3 }
             } else {
                 0
             },
@@ -1622,11 +1737,11 @@ mod host {
                 });
             });
             if slot == 0 {
-                self.ps_cache = if super::playstation::mode() == super::playstation::Mode::Off {
-                    Vec::new()
+                if super::playstation::mode() == super::playstation::Mode::Off {
+                    self.ps_cache.clear();
                 } else {
-                    super::playstation::pads()
-                };
+                    super::playstation::pads_into(&mut self.ps_cache);
+                }
             }
             if CONNECTED[slot].load(Ordering::Relaxed) {
                 let mut state = XINPUT_STATE::default();
@@ -1678,6 +1793,21 @@ mod host {
                 unsafe { XInputSetState(slot as u32, &speeds) };
                 stats::set_state(asked.elapsed());
             })
+        }
+    }
+
+    /// Stops motors on any connected XInput pad on exit (idempotent; no-op when
+    /// no XInput slot was marked connected).
+    pub(super) fn stop_xinput_rumble() {
+        let zero = XINPUT_VIBRATION {
+            wLeftMotorSpeed: 0,
+            wRightMotorSpeed: 0,
+        };
+        for (slot, connected) in CONNECTED.iter().enumerate() {
+            if connected.swap(false, Ordering::AcqRel) {
+                // SAFETY: plain struct; an empty slot just fails.
+                unsafe { XInputSetState(slot as u32, &zero) };
+            }
         }
     }
 

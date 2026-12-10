@@ -72,7 +72,10 @@ impl Opt {
             When::Now | When::Reset if !live && self.def.target.in_block() => {
                 When::Start("no hook of the condition of the settings manager's update")
             }
-            When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !jaxe_gpu::dlss::live() => {
+            When::Reset
+                if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::FsrVersion)
+                    && !jaxe_gpu::dlss::live() =>
+            {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
             w => w,
@@ -99,6 +102,9 @@ impl Opt {
                 let ours_label = match self.def.target {
                     Target::Upscaler | Target::FrameGenerator => {
                         jaxe_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
+                    }
+                    Target::FrameGen | Target::Ultrawide | Target::Borderless | Target::AntiLag | Target::FsrVersion => {
+                        jaxe_core::i18n::text("menu.default.as_launched").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
                 };
@@ -232,6 +238,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "4" => Some(3.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        // One of the option's own values, by its text.
+        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag => {
+            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
+        }
         // One of the title's sizes, by its text (`2560x1440`).
         Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
@@ -281,6 +291,39 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
         Target::FrameGenerator => jaxe_gpu::dlssfg::ask_generator(value.map(|v| v as u32)),
+        // Its digits as the value: 31 asks for 3.1, 41 for 4.1; the default leaves JAXE_FSR_VERSION's or the newest.
+        // off: the title's own upscaler; 3.1 or 4.1: FSR at that version; the default: the upscaler the start asked
+        // for (the hidden `upscaler` option above, the launcher's), and FSR's version as JAXE_FSR_VERSION says.
+        Target::FsrVersion => {
+            static STARTED_WITH: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+            let started_with = *STARTED_WITH.get_or_init(jaxe_gpu::dlss::asked_upscaler_now);
+            match value.map(|v| v.round() as u32) {
+                Some(0) => {
+                    jaxe_gpu::fsr::ask_version(None);
+                    jaxe_gpu::dlss::ask_upscaler(Some(jaxe_gpu::dlss::OWN));
+                }
+                Some(v) => {
+                    jaxe_gpu::fsr::ask_version(Some(&format!("{}.{}", v / 10, v % 10)));
+                    jaxe_gpu::dlss::ask_upscaler(Some(jaxe_gpu::dlss::FSR));
+                }
+                None => {
+                    jaxe_gpu::fsr::ask_version(None);
+                    jaxe_gpu::dlss::ask_upscaler(started_with);
+                }
+            }
+        }
+        // The default leaves frame generation as the launcher started it (its own switches).
+        Target::FrameGen => {
+            if let Some(v) = value {
+                jaxe_gpu::dlssfg::ask_line(v.round() as u32);
+            }
+        }
+        // The launcher gives the mod its size at the next start (from the file).
+        Target::Ultrawide => {}
+        Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
+        // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
+        // rates the title rounds to a whole fraction of the display (40, 45, 70, 75).
+        Target::Field { at: FRAME_RATE_AT, .. } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::Language => {
@@ -295,9 +338,20 @@ fn ours(target: Target, value: Option<f64>) {
     }
 }
 
+/// Where the frame-rate cap lies in the title's settings block (`video.frameRateLimit`, the `frame_rate` option).
+const FRAME_RATE_AT: usize = 0x660;
+
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
         return jaxe_core::i18n::language_name(text).unwrap_or(text).to_owned();
+    }
+    // Products' names, as they are written; the frame-rate cap's 0, none.
+    match (target, text) {
+        (Target::Field { at: FRAME_RATE_AT, .. }, "0") => return jaxe_core::i18n::text("menu.choice.uncapped").to_owned(),
+        (Target::FsrVersion, version @ ("3.1" | "4.1")) => return format!("FSR {version}"),
+        (Target::FrameGen, "xess 2x") => return "XeSS 2x".to_owned(),
+        (Target::FrameGen, "fsr 3.1 2x") => return "FSR 3.1 2x".to_owned(),
+        _ => {}
     }
     let key = match text {
         "off" => Some("menu.choice.off"),
@@ -310,6 +364,11 @@ fn display_choice(target: Target, text: &str) -> String {
         "balanced" => Some("menu.choice.balanced"),
         "performance" => Some("menu.choice.performance"),
         "ultra performance" => Some("menu.choice.ultra_performance"),
+        "native" => Some("menu.choice.native"),
+        "windowed" => Some("menu.choice.windowed"),
+        "borderless" => Some("menu.choice.borderless"),
+        "fullscreen" => Some("menu.choice.fullscreen"),
+        "ultra quality" => Some("menu.choice.ultra_quality"),
         "boost" => Some("menu.choice.boost"),
         "full" => Some("menu.choice.full"),
         "1 level down" => Some("menu.choice.1_level_down"),
@@ -326,11 +385,30 @@ fn ours_status(target: Target) -> String {
     match target {
         Target::Reflex => jaxe_gpu::reflex::status(),
         Target::FrameGeneration => jaxe_gpu::dlssfg::status(),
-        Target::Upscaler | Target::UpscalerScale => jaxe_gpu::dlss::status(),
+        Target::Upscaler => jaxe_gpu::dlss::status(),
+        // The render size and the output size of the last upscale, then how the upscaler stands.
+        Target::UpscalerScale => {
+            let [rw, rh, ow, oh] = jaxe_gpu::dlss::sizes();
+            let status = jaxe_gpu::dlss::status();
+            if rw > 0 && ow > 0 {
+                let sizes = jaxe_core::i18n::format("status.render_size", &[&rw, &rh, &ow, &oh]);
+                if status.is_empty() { sizes } else { format!("{sizes}  {status}") }
+            } else {
+                status
+            }
+        }
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
         Target::Borderless => jaxe_gpu::borderless_status(),
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
+        Target::FsrVersion => jaxe_gpu::dlss::status(),
+        Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
+        Target::Ultrawide => String::new(),
+        Target::AntiLag => match jaxe_gpu::antilag::state() {
+            (true, true, _) => jaxe_core::i18n::text("status.antilag_on").to_owned(),
+            (true, false, _) => jaxe_core::i18n::text("status.antilag_missing").to_owned(),
+            _ => String::new(),
+        },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
         Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
             String::new()
@@ -339,10 +417,20 @@ fn ours_status(target: Target) -> String {
 }
 
 /// Writes the file's text, through a new file put in its place.
+/// The launcher reads the file while the game runs (when its window comes back): a moment's lock by it, or by an
+/// antivirus scan, is waited out (a few tries 50 ms apart) rather than losing the change.
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let new = path.with_extension("ini.new");
-    std::fs::write(&new, text)?;
-    std::fs::rename(&new, path)
+    let mut tries = 0;
+    loop {
+        let done = std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, path));
+        tries += 1;
+        match done {
+            Ok(()) => return Ok(()),
+            Err(e) if tries >= 5 => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
 }
 
 /// Reads the settings file at `path`, writing it with its defaults first
@@ -479,6 +567,7 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    menu::load_hud(&path);
     *state() = Some(State {
         path,
         file,
@@ -488,6 +577,13 @@ pub fn load(path: PathBuf) {
         live: false,
         applied: false,
     });
+    // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
+    // mode the title is told, as the switch's was; not under the ultrawide mod, which sizes the output itself.
+    if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_none_or(|p| p.is_empty())
+        && let Some((width, height)) = requested_resolution()
+    {
+        jaxe_gpu::dxgi::ask_display_size(width, height);
+    }
 }
 
 /// The title's settings manager is hooked: its apply always, its update's
@@ -643,6 +739,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FsrVersion
+            | Target::FrameGen
+            | Target::Ultrawide
+            | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::Language => None,
@@ -681,6 +781,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FsrVersion
+            | Target::FrameGen
+            | Target::Ultrawide
+            | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::Language => {}

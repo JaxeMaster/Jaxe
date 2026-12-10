@@ -229,9 +229,10 @@ impl Look {
     }
 }
 
-// jaxe's look, shared by the F10 menu and the F3 panel, as the launcher's: its Theme pick (JAXE_THEME): purple
+// jaxe's look, shared by the F10 menu and the F9 panel, as the launcher's: its Theme pick (JAXE_THEME): purple
 // (purple panels, magenta rim, sunset headings) or red (near-black panels, a red rim and headings).
-// Cyan values, orange figures fixed elsewhere, green "at once" in both.
+// Cyan values, orange figures fixed elsewhere, green "at once" in both. The other skins follow [`palette`].
+#[derive(Clone, Copy)]
 struct Palette {
     background: [u8; 3],
     border: [u8; 3],
@@ -265,12 +266,62 @@ const RED: Palette = Palette {
     dim: [140, 140, 148],
 };
 
+/// A colour from the launcher's "#RRGGBB".
+fn hex(text: &str) -> Option<[u8; 3]> {
+    let t = text.trim().trim_start_matches('#');
+    if t.len() != 6 || !t.is_ascii() {
+        return None;
+    }
+    let byte = |at: usize| u8::from_str_radix(&t[at..at + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+/// `a` moved `part` of the way to `b`.
+fn mix(a: [u8; 3], b: [u8; 3], part: f32) -> [u8; 3] {
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * part).round().clamp(0.0, 255.0) as u8;
+    [m(a[0], b[0]), m(a[1], b[1]), m(a[2], b[2])]
+}
+
+/// The look of any other skin of the launcher, from its accent and background: the accent for the rim and the
+/// headings, the bands and lines the background tinted with it, light text.
+fn derived(accent: [u8; 3], background: [u8; 3]) -> Palette {
+    let text = [236, 236, 240];
+    Palette {
+        background,
+        border: accent,
+        title_band: mix(background, accent, 0.16),
+        selected_band: mix(background, accent, 0.32),
+        rule: mix(background, accent, 0.26),
+        heading: accent,
+        text,
+        dim: mix(text, background, 0.40),
+    }
+}
+
+/// The launcher's skin as it passes it (`JAXE_THEME_ACCENT` and `JAXE_THEME_BG`, each "#RRGGBB"): Purple and Red
+/// keep their drawn palettes, every other skin (Midnight, Santos, Gold, Synth, Slate) its own from its colours.
+/// Without them, `JAXE_THEME` (red or purple) as before.
 fn palette() -> &'static Palette {
-    static PICK: std::sync::OnceLock<&'static Palette> = std::sync::OnceLock::new();
-    PICK.get_or_init(|| match std::env::var("JAXE_THEME").ok().as_deref().map(str::trim) {
-        Some(t) if t.eq_ignore_ascii_case("red") => &RED,
-        _ => &PURPLE,
+    static PICK: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
+    PICK.get_or_init(|| {
+        let skin = std::env::var("JAXE_THEME_ACCENT").ok().and_then(|a| hex(&a));
+        let ground = std::env::var("JAXE_THEME_BG").ok().and_then(|b| hex(&b));
+        let red = || {
+            std::env::var("JAXE_THEME").ok().is_some_and(|t| t.trim().eq_ignore_ascii_case("red"))
+        };
+        match (skin, ground) {
+            (Some([0xFF, 0xA8, 0x46]), Some([0x3A, 0x1A, 0x5C])) => PURPLE,
+            (Some([0xED, 0x1C, 0x24]), Some([0x16, 0x16, 0x19])) => RED,
+            (Some(accent), Some(background)) => derived(accent, background),
+            _ if red() => RED,
+            _ => PURPLE,
+        }
     })
+}
+
+/// The skin's accent (its headings' colour), for a panel's own marks: the F9 panel's "FPS".
+pub(crate) fn accent() -> [u8; 3] {
+    palette().heading
 }
 
 const MARK: [u8; 3] = [236, 236, 238];

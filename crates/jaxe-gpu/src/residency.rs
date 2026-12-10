@@ -1,26 +1,49 @@
 //! Video memory residency priorities (`ID3D12Device1::SetResidencyPriority`,
 //! upstream #1450).
 //!
-//! Every heap and committed resource starts at `D3D12_RESIDENCY_PRIORITY_NORMAL`.
-//! When the card's memory runs short (8 to 12 GB cards), the system's video
-//! memory manager then treats render targets, depth buffers and the layer's
-//! card heaps like cold streamed textures or upload memory, and may page a
-//! target out to the PC's memory, which every later frame pays for. The
-//! tiers below, all in D3D12's guaranteed range (`LOW` to `HIGH`; `MAXIMUM`
-//! is not guaranteed everywhere):
+//! By the system's own defaults (Microsoft's "Residency" page, "Default
+//! priority algorithm") a heap or committed resource made with flags that
+//! say it is a render target, a depth buffer or written by shaders starts at
+//! `D3D12_RESIDENCY_PRIORITY_HIGH` (plus its size in 10 MB units), and every
+//! other at `D3D12_RESIDENCY_PRIORITY_NORMAL`. A heap that may hold anything
+//! (`D3D12_HEAP_FLAG_NONE`) says no such thing, and a placed resource has no
+//! priority of its own. So when the card's memory runs short (8 to 16 GB
+//! cards), the system's video memory manager treats the targets placed in
+//! such a heap, and the layer's card heaps of buffers, like cold streamed
+//! textures or upload memory, and may page them out to the PC's memory,
+//! which every later frame pays for. The tiers below, all in D3D12's
+//! guaranteed range (`LOW` to `HIGH`; `MAXIMUM` is not guaranteed
+//! everywhere):
 //!
 //! - [`Priority::Critical`] (`HIGH`): committed render targets, depth
 //!   textures and their twins, the sharpening and frame generation surfaces,
-//!   and the card heaps of placed buffers.
+//!   the card heaps of placed buffers, and the heaps placed targets lie in:
+//!   the alias pool's heap of targets (or its one heap, where it has one,
+//!   `crate::poolheap`) and the heaps of the targets the title places
+//!   (`crate::texheap`).
 //! - [`Priority::Elevated`] (between `NORMAL` and `HIGH`): textures and
-//!   buffers shaders write, and buffers in the card's memory the CPU maps.
+//!   buffers shaders write, and buffers in the card's memory the CPU maps;
+//!   the alias pool's heaps of other textures and of buffers (what its
+//!   passes write).
 //! - default `NORMAL`, untouched: read-only and streamed textures, so the
 //!   system trims cold textures before hot targets.
 //! - [`Priority::Low`] (`LOW`): upload, read-back and shared system memory.
 //!
 //! The priorities only matter when the system must evict: on a card with
 //! room nothing changes but one call at each heap's or resource's making.
-//! A placed resource has no priority of its own; its heap's counts.
+//! A placed resource has no priority of its own; its heap's counts. What
+//! setting the heaps' tier changes is the alias pool's one heap, on a host
+//! that lets one heap hold every kind (resource heap tier 2: the AMD cards
+//! of #9): it is made with `D3D12_HEAP_FLAG_NONE` and took `NORMAL` with
+//! the cold textures, the title's targets in it. The heaps made for targets
+//! only (the alias pool's on a tier 1 host, `crate::texheap`'s) were in the
+//! system's high bucket already; they are set all the same, so that the
+//! tier does not rest on the default. (#9: runs on a 16 GB and an 8 GB card
+//! at or over the budget fell from about 25 to 5 and from 20 to 10 frames a
+//! second, 35 to 195 ms a frame on the GPU, and stayed there; on 10 to
+//! 16 GB cards the alias pool's targets are in its heaps since its sharing
+//! reached them, `crate::cardmem::share_pool`. That the system moved the
+//! targets is inferred, not measured.)
 //! On by default; `JAXE_RESIDENCY_PRIORITY=0` (or off/false/no) turns it off.
 
 use std::sync::OnceLock;
@@ -88,6 +111,25 @@ pub(crate) fn for_texture_flags(flags: u32) -> Option<Priority> {
     } else {
         None
     }
+}
+
+/// The tier of a heap of the alias pool's host copies (`crate::poolheap`)
+/// by the `D3D12_HEAP_FLAGS` it was made with: its heap of targets, or its
+/// one heap (which holds the targets too), is critical; its heaps of other
+/// textures and of buffers hold what its passes write.
+pub(crate) fn for_alias_heap_flags(flags: u32) -> Priority {
+    // `D3D12_HEAP_FLAG_DENY_RT_DS_TEXTURES`: in both `ALLOW_ONLY_BUFFERS`
+    // and `ALLOW_ONLY_NON_RT_DS_TEXTURES`, in neither `ALLOW_ONLY_RT_DS_TEXTURES`
+    // nor `NONE`.
+    const DENY_RT_DS_TEXTURES: u32 = 0x40;
+    if flags & DENY_RT_DS_TEXTURES != 0 { Priority::Elevated } else { Priority::Critical }
+}
+
+/// The raw value of `priority` for a heap made by another's code (D3D12
+/// Memory Allocator's pools, `crate::texheap`), which sets it itself; 0
+/// (no priority set) when the priorities are off or not supported.
+pub(crate) fn raw_for_heaps(priority: Priority) -> i32 {
+    if enabled() && SUPPORTED.load(Ordering::Relaxed) { priority.raw().0 } else { 0 }
 }
 
 /// Sets the priority of a committed resource (never a placed one: set its
@@ -166,6 +208,20 @@ mod tests {
         ]
         .map(|p| p.0 as u32);
         assert!(min < low && low < normal && normal < elevated && elevated < critical && critical < max);
+    }
+
+    #[test]
+    fn alias_heap_tiers() {
+        use super::for_alias_heap_flags;
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS, D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES,
+            D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
+        };
+        // The heap of targets, and the one heap that holds every kind.
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES.0 as u32), Priority::Critical);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_NONE.0 as u32), Priority::Critical);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES.0 as u32), Priority::Elevated);
+        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS.0 as u32), Priority::Elevated);
     }
 
     #[test]

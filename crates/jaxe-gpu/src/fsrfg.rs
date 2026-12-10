@@ -77,11 +77,26 @@ struct OverrideVersion {
     id: u64,
 }
 
+/// The version the settings' frame generation line pins ("3.1"), over `JAXE_FSR_FG_VERSION`'s; `None`: that one's.
+static LIVE_PIN: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Pins FSR frame generation's version for the contexts made from now ("3.1"; `None`: as `JAXE_FSR_FG_VERSION` says).
+pub fn pin_version(version: Option<&str>) {
+    *LIVE_PIN.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_owned);
+}
+
 /// The version id `JAXE_FSR_FG_VERSION` asks for (`3.1`, `4.0`, `3.1.6`: the first version
 /// the runtime offers whose name holds it), if it names one the card has. `None`: the
 /// runtime picks the newest, as without the switch.
 fn pinned_version() -> Option<(u64, String)> {
     static PINNED: std::sync::OnceLock<Option<(u64, String)>> = std::sync::OnceLock::new();
+    // The F10 menu's frame generation line (FSR 3.1 2x) pins its version for the contexts made after it.
+    if let Some(asked) = LIVE_PIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        let found = ffx::versions(ffx::CREATE_FRAMEGENERATION).into_iter().find(|(_, name)| name.contains(asked.as_str()));
+        if found.is_some() {
+            return found;
+        }
+    }
     PINNED
         .get_or_init(|| {
             let asked = std::env::var("JAXE_FSR_FG_VERSION").ok()?.trim().to_owned();

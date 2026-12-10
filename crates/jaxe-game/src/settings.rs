@@ -49,6 +49,17 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`jaxe_gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    /// The FSR upscaler's version (`jaxe_gpu::fsr::ask_version`), its digits as the value: 31 FSR 3.1, 41 FSR 4.1.
+    /// Taken at the title's frame reset, which a change asks for.
+    FsrVersion,
+    /// The menu's one frame generation line (`jaxe_gpu::dlssfg::ask_line`): 0 off, 1 XeSS 2x, 2 FSR 3.1 2x.
+    FrameGen,
+    /// The community ultrawide mod's size, which the launcher gives it before the start (`JAXE_ULTRAWIDE_DLL`):
+    /// nothing in this run; the launcher takes the file's value at its next start. 0 off, 1 the monitor's, then
+    /// the sizes.
+    Ultrawide,
+    /// AMD Anti-Lag 2 (`jaxe_gpu::antilag::ask`): 0 off, 1 on. Taken at the next frame start.
+    AntiLag,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`jaxe_gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -79,6 +90,10 @@ impl Target {
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
             Target::FrameGenerator => Some("DLSS where the card has it, else FSR"),
+            Target::FsrVersion => Some("auto"),
+            Target::FrameGen => Some("as the launcher started it"),
+            Target::Ultrawide => Some("as the launcher started it"),
+            Target::AntiLag => Some("as the launcher started it"),
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
@@ -98,6 +113,10 @@ impl Target {
             | Target::Borderless
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::FsrVersion
+            | Target::FrameGen
+            | Target::Ultrawide
+            | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::Language => false,
@@ -252,6 +271,25 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("JAXE_RESOLUTION"),
     },
     Setting {
+        key: "ultrawide",
+        page: Page::Picture,
+        label: "Ultrawide",
+        about: "The community ultrawide mod's size (wider picture with its field of view and HUD), or off for 16:9. Listed only when the launcher started the game with it.",
+        target: Target::Ultrawide,
+        choices: &[
+            c("off", 0.0),
+            c("auto", 1.0),
+            c("2560x1080", 2.0),
+            c("3440x1440", 3.0),
+            c("3840x1600", 4.0),
+            c("5120x2160", 5.0),
+            c("3840x1080", 6.0),
+            c("5120x1440", 7.0),
+        ],
+        when: When::Start("the ultrawide mod takes its size once, at start"),
+        env: None,
+    },
+    Setting {
         key: "frame_rate",
         page: Page::Picture,
         label: "Frame-rate cap",
@@ -260,8 +298,21 @@ pub const SETTINGS: &[Setting] = &[
         // target interval and the game timer's least step from it at
         // every apply.
         target: field(0x660, Kind::U32),
-        // 0: no cap (the title then paces by its sync interval, at the display's refresh with 1).
-        choices: &[c("0", 0.0), c("30", 30.0), c("40", 40.0), c("60", 60.0)],
+        // 0: no cap (the title then paces by its sync interval, at the display's refresh with 1). The layer's own
+        // cap (`jaxe_gpu::frame::ask_cap`) follows the line, so the rates that are no whole fraction of the display
+        // (40, 45, 70, 75) hold too.
+        choices: &[
+            c("0", 0.0),
+            c("30", 30.0),
+            c("40", 40.0),
+            c("45", 45.0),
+            c("60", 60.0),
+            c("70", 70.0),
+            c("75", 75.0),
+            c("90", 90.0),
+            c("120", 120.0),
+            c("240", 240.0),
+        ],
         when: When::Now,
         env: Some("JAXE_FRAME_RATE"),
     },
@@ -278,10 +329,12 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "upscaler_mode",
         page: Page::Picture,
-        label: "Upscaler mode",
-        about: "Render size while DLSS or FSR upscales, each side as a part of the output's: quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        label: "Render resolution",
+        about: "Render size while the upscaler works, each side as a part of the output's: native 1.0 (anti-aliasing only), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
         target: Target::UpscalerScale,
         choices: &[
+            c("native", 1.0),
+            c("ultra quality", 0.77),
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
@@ -289,6 +342,17 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("JAXE_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "fsr_version",
+        page: Page::Picture,
+        label: "FSR technology",
+        about: "Which AMD FSR upscales: FSR 3.1 (analytical, any card) or FSR 4.1 (machine learning), or off (the game's own upscaler). Default: as the launcher started it, the newest FSR the driver offers.",
+        target: Target::FsrVersion,
+        // off: the title's own upscaler in place of FSR (`jaxe_gpu::dlss::ask_upscaler`), at the frame reset too.
+        choices: &[c("off", 0.0), c("3.1", 31.0), c("4.1", 41.0)],
+        when: When::Reset,
+        env: None,
     },
     Setting {
         key: "upscaler_sharpening",
@@ -347,6 +411,28 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("JAXE_BORDERLESS"),
     },
     Setting {
+        key: "display_mode",
+        page: Page::Picture,
+        label: "Display mode",
+        about: "A window with its frame, or the picture over the whole monitor (borderless; fullscreen is the same borderless picture, as in the launcher). Switches at once; Alt+Enter too.",
+        // The menu's line for the borderless option above (which the menu does not list): windowed 0, the others
+        // borderless (`jaxe_gpu::host::ask_borderless`). Shared with the launcher's display mode.
+        target: Target::Borderless,
+        choices: &[c("windowed", 0.0), c("borderless", 1.0), c("fullscreen", 2.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "anti_lag",
+        page: Page::Picture,
+        label: "AMD Anti-Lag 2",
+        about: "The driver starts each frame as late as the card can take it, so the pad's moves show sooner. AMD cards; it pauses while XeSS frame generation runs.",
+        target: Target::AntiLag,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
@@ -365,6 +451,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("dlss", 1.0), c("fsr", 2.0)],
         when: When::Now,
         env: Some("JAXE_FRAME_GENERATOR"),
+    },
+    Setting {
+        key: "frame_gen",
+        page: Page::Picture,
+        label: "Frame generation",
+        about: "One picture generated between each two of the title's: Intel XeSS 2x or AMD FSR 3.1 2x, or off. Smoother motion from about 40 real fps. XeSS switches live when the launcher started it; FSR always does.",
+        target: Target::FrameGen,
+        choices: &[c("off", 0.0), c("xess 2x", 1.0), c("fsr 3.1 2x", 2.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "reflex",
