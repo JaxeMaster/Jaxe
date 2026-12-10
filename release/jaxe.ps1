@@ -15,6 +15,7 @@ $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
+$MirrorRepo = 'JaxeMaster/Jaxe'  # GitHub: where updates are checked for and downloaded from
 
 # The title's executable and title ID come from the game folder's own MicrosoftGame.Config, so any title
 # folder the player picks works; nothing title-specific is written here.
@@ -948,31 +949,54 @@ function Get-Sixm([bool]$fresh = $false) {
     $script:sixmChecked = $true
     $tmp = Join-Path $env:TEMP "jaxe-sixm-$(Get-Random)"
     try {
-        New-Item -ItemType Directory -Force $tmp | Out-Null
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        $h = @{ 'User-Agent' = 'jaxe-launcher' }
-        # Windows PowerShell sends a JSON array down the pipe as one object: kept in a variable first.
-        $all = Invoke-RestMethod "https://api.github.com/repos/$SixmRepo/releases?per_page=40" -Headers $h -TimeoutSec 20
-        $rels = @($all | Where-Object { -not $_.prerelease -and -not $_.draft })
-        $client = $rels | Where-Object { $_.assets.name -contains 'sixm.dll' } | Select-Object -First 1
-        $standalone = $rels | Where-Object { $_.assets.name -like 'sixm-standalone-*.zip' } | Select-Object -First 1
-        if (-not $client -or -not $standalone) { throw 'no sixm release found' }
         $haveTag = "$(Get-Content -LiteralPath (Join-Path $SixmDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
-        if ($have -and $haveTag -eq $client.tag_name) { return $true }
-        $a = $standalone.assets | Where-Object { $_.name -like 'sixm-standalone-*.zip' } | Select-Object -First 1
-        $zip = Join-Path $tmp 'standalone.zip'
-        Invoke-WebRequest $a.browser_download_url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 300
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
-        $x = Join-Path $tmp 'x\mods'
-        $c = $client.assets | Where-Object { $_.name -eq 'sixm.dll' } | Select-Object -First 1
-        Invoke-WebRequest $c.browser_download_url -OutFile (Join-Path $x 'sixm\sixm.dll') -UseBasicParsing -Headers $h -TimeoutSec 300
+        # The release lookup and downloads run off the window's thread (done on it, every Play with multiplayer on
+        # froze the launcher until they ended). The result: 'current', the new release's tag, or an error text.
+        $got = Invoke-Background {
+            param($SixmRepo, $have, $haveTag, $tmp)
+            $ErrorActionPreference = 'Stop'
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                New-Item -ItemType Directory -Force $tmp | Out-Null
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                $h = @{ 'User-Agent' = 'jaxe-launcher' }
+                # Windows PowerShell sends a JSON array down the pipe as one object: kept in a variable first.
+                $all = Invoke-RestMethod "https://api.github.com/repos/$SixmRepo/releases?per_page=40" -Headers $h -TimeoutSec 20
+                $rels = @($all | Where-Object { -not $_.prerelease -and -not $_.draft })
+                # Since p11.35 a release carries sixm_host.dll and sixm.dll as files of their own (the standalone zip is
+                # gone), with SHA256SUMS.txt: both come from the newest release that has them, each checked.
+                $client = $rels | Where-Object { ($_.assets.name -contains 'sixm.dll') -and ($_.assets.name -contains 'sixm_host.dll') } | Select-Object -First 1
+                if (-not $client) { return 'error: no sixm release found' }
+                if ($have -and $haveTag -eq $client.tag_name) { return 'current' }
+                $sums = @{}
+                $s = $client.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
+                if ($s) {
+                    $f = Join-Path $tmp 'sums.txt'
+                    Invoke-WebRequest $s.browser_download_url -OutFile $f -UseBasicParsing -Headers $h -TimeoutSec 60
+                    foreach ($l in Get-Content -LiteralPath $f) { if ($l -match '^([0-9a-fA-F]{64})\s+\*?(\S+)$') { $sums[$Matches[2]] = $Matches[1] } }
+                }
+                $x = Join-Path $tmp 'mods'
+                New-Item -ItemType Directory -Force (Join-Path $x 'sixm') | Out-Null
+                foreach ($name in 'sixm_host.dll', 'sixm.dll') {
+                    $a = $client.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
+                    $out = if ($name -eq 'sixm.dll') { Join-Path $x 'sixm\sixm.dll' } else { Join-Path $x $name }
+                    Invoke-WebRequest $a.browser_download_url -OutFile $out -UseBasicParsing -Headers $h -TimeoutSec 300
+                    # A file with a sum must match it; GitHub's own digest is the check when the release lists none for it.
+                    $want = if ($sums[$name]) { $sums[$name] } elseif ("$($a.digest)" -like 'sha256:*') { "$($a.digest)".Substring(7) } else { '' }
+                    if ($want -and (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash -ne $want.ToUpperInvariant()) { return "error: $name does not match its checksum" }
+                }
+                $client.tag_name
+            } catch { "error: $($_.Exception.Message)" }
+        } @($SixmRepo, $have, $haveTag, $tmp) 360
+        if ($got -eq 'current') { return $true }
+        if (-not $got -or "$got".StartsWith('error:')) { return $have }
+        $x = Join-Path $tmp 'mods'
         foreach ($f in $SixmNeed) { if (-not (Test-Path -LiteralPath (Join-Path $x $f))) { throw "the download has no $f" } }
         $to = Join-Path $SixmDir 'mods'
         if (Test-Path -LiteralPath $to) { Remove-Item -LiteralPath $to -Recurse -Force }
         New-Item -ItemType Directory -Force $SixmDir | Out-Null
         Copy-Item -LiteralPath $x $to -Recurse -Force
-        Set-Content -LiteralPath (Join-Path $SixmDir 'version.txt') $client.tag_name
+        Set-Content -LiteralPath (Join-Path $SixmDir 'version.txt') $got
         Get-ChildItem -LiteralPath $SixmDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
         $true
     } catch { $have }
@@ -1492,11 +1516,24 @@ function Install-Update($r) {
     try {
         New-Item -ItemType Directory -Force $tmp | Out-Null
         $zip = Join-Path $tmp $asset.name
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
         $out = Join-Path $tmp 'x'
-        Expand-Archive -LiteralPath $zip -DestinationPath $out
+        # Downloaded and unpacked off the window's thread: done on it, the launcher froze ("not responding") for the
+        # whole ~95 MB download.
+        $got = Invoke-Background {
+            param($Url, $Size, $Zip, $Out)
+            $ErrorActionPreference = 'Stop'
+            $ProgressPreference = 'SilentlyContinue'
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
+                # A download that stopped short is not unpacked over the install.
+                $len = (Get-Item -LiteralPath $Zip).Length
+                if ($Size -gt 0 -and $len -ne $Size) { return "the download is incomplete ($len of $Size bytes)" }
+                Expand-Archive -LiteralPath $Zip -DestinationPath $Out
+                'ok'
+            } catch { "$($_.Exception.Message)" }
+        } @($asset.browser_download_url, [int64]$asset.size, $zip, $out) 900
+        if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'the download took too long or was stopped' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'jaxe.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
         if (-not $src) { throw 'the zip has no launcher' }
         foreach ($item in Get-ChildItem -LiteralPath $src.DirectoryName -Force) {
@@ -1510,8 +1547,14 @@ function Install-Update($r) {
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Check-Update {
-    try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10 }
-    catch { Show-Msg "Could not check for updates: $($_.Exception.Message)" 'OK' 'Warning' | Out-Null; return }
+    # Updates come from the GitHub releases (downloads from git.gtahub.st stalled just before their end, so the update
+    # never finished); git.gtahub.st only when GitHub can't be reached.
+    $h = @{ 'User-Agent' = 'jaxe-launcher' }
+    try { $r = Invoke-RestMethod "https://api.github.com/repos/$MirrorRepo/releases/latest" -Headers $h -TimeoutSec 10 }
+    catch {
+        try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 10 }
+        catch { Show-Msg "Could not check for updates: $($_.Exception.Message)" 'OK' 'Warning' | Out-Null; return }
+    }
     $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
     $latest = if ($asset -and $asset.name -match '^jaxe-v(.+)\.zip$') { $Matches[1] } else { $null }
     if (-not $latest) { Show-Msg 'No release of this build yet.' | Out-Null; return }
@@ -7024,7 +7067,7 @@ function Get-ReleaseNotes {
         }
     }
     try {
-        $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10
+        $r = Invoke-RestMethod "https://api.github.com/repos/$MirrorRepo/releases/latest" -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 10
         $head = "OFFICIAL RELEASE: $(if ($r.name) { $r.name } else { $r.tag_name })"
         if ($r.tag_name -and $r.name -ne $r.tag_name) { $head += "  ($($r.tag_name))" }
         $day = ''; try { if ($r.published_at) { $day = ([datetime]$r.published_at).ToString('yyyy-MM-dd') } } catch { }
