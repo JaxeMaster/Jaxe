@@ -14,6 +14,32 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Windows.Forms;
 namespace jaxeLauncher {
+// Rounded shapes for the owner-painted buttons, pills and cards: compiled, as PowerShell drawing them was most of a tab
+// switch's paint time (a settings page has 40-odd of them).
+public static class RoundDraw {
+    public static GraphicsPath Path(float x, float y, float w, float h, float r) {
+        float d = 2f * Math.Max(1f, Math.Min(r, Math.Min(w, h) / 2f));
+        GraphicsPath gp = new GraphicsPath();
+        gp.AddArc(x, y, d, d, 180f, 90f);
+        gp.AddArc(x + w - d, y, d, d, 270f, 90f);
+        gp.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+        gp.AddArc(x, y + h - d, d, d, 90f, 90f);
+        gp.CloseFigure();
+        return gp;
+    }
+    // Fill and/or border (Color.Empty = none) inside $inset, then the text; the corners must be cleared before.
+    public static void Paint(Graphics g, int ow, int oh, int inset, int radius, Color fill, Color border, Color fg, string text, Font font, int flags, int padL) {
+        int w = ow - 1 - 2 * inset, h = oh - 1 - 2 * inset;
+        if (w > 2 && h > 2) {
+            using (GraphicsPath gp = Path(inset, inset, w, h, radius)) {
+                if (!fill.IsEmpty) using (SolidBrush br = new SolidBrush(fill)) g.FillPath(br, gp);
+                if (!border.IsEmpty) using (Pen pn = new Pen(border, 1f)) g.DrawPath(pn, gp);
+            }
+        }
+        Rectangle rc = new Rectangle(inset + padL, 0, ow - 2 * inset - padL, oh);
+        TextRenderer.DrawText(g, text, font, rc, fg, (TextFormatFlags)flags);
+    }
+}
 public class FlatCombo : ComboBox {
     public static Color Line = Color.Gray, Accent = Color.Orange, Card = Color.Black;
     public bool OnCard = true;
@@ -5453,11 +5479,12 @@ function Set-RightEdges {
         $script:edgeKey = Get-EdgeKey
     } finally { $script:edgeBusy = $false }
 }
-# What the right edges depend on: the size of every page, the UI scale and how many controls each page
-# holds. A tab switch with the same key has nothing to move (laying out every row again took about a second).
+# What the right edges depend on: the width of every page, the UI scale and how many controls each page
+# holds (not the height, which the help bar changes). A tab switch with the same key has nothing to move (laying
+# out every row again took about a second).
 function Get-EdgeKey {
     $k = "$(Get-UiMult)|$($script:searchActive)"
-    foreach ($pg in @($pages) + @($pgSearch)) { if ($pg) { $k += "|$($pg.ClientSize.Width)x$($pg.ClientSize.Height):$($pg.Controls.Count)" } }
+    foreach ($pg in @($pages) + @($pgSearch)) { if ($pg) { $k += "|$($pg.ClientSize.Width):$($pg.Controls.Count)" } }
     $k
 }
 function Set-RowColumns {
@@ -5554,6 +5581,8 @@ function Add-PalmPolys($list, $bx, $by, $ht, $lean) {
 # Synth: retro outrun horizon grid along the bottom, Midnight: micro-dot grid, Red: carbon weave (each about 5% opacity).
 # Slate: none. Each page draws its own slice (translated by its position), so a backdrop is one piece under every page.
 $script:PalmKey = ''
+$script:DecorKey = ''
+$script:DecorBmp = $null
 $script:PalmPolys = $null
 $script:SkyKey = ''
 $script:SkyPolys = $null
@@ -5590,82 +5619,102 @@ function Paint-Decor($g, $hostCtl, $pg) {
     $h = $bgBottom
     $ox = 0; $oy = 0
     if ($pg) { $ox = $pg.Left; $oy = $pg.Top }
-    $st = $g.Save()
-    try {
-        $g.TranslateTransform(-$ox, -$oy)
-        if ($theme -eq 'Gold') {
-            if ($script:GoldBrush) { $g.FillRectangle($script:GoldBrush, 0, 0, $w, $h) }
-        } elseif ($theme -eq 'Purple') {
-            $key = "$w,$h"
-            if ($script:PalmKey -ne $key -or -not $script:PalmPolys) {
-                $list = New-Object Collections.ArrayList
-                $u0 = [math]::Min($h, $w * 0.62)
-                Add-PalmPolys $list ($w - 0.075 * $w) ($h + 6) (0.42 * $u0) (-1)
-                Add-PalmPolys $list ($w - 0.165 * $w) ($h + 6) (0.30 * $u0) 0.7
-                Add-PalmPolys $list ($w - 0.235 * $w) ($h + 6) (0.20 * $u0) (-0.6)
-                $script:PalmPolys = $list; $script:PalmKey = $key
-            }
-            $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-            $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x19, 0x0A, 0x2B))
-            try { foreach ($poly in $script:PalmPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
-        } elseif ($theme -eq 'Santos') {
-            $key = "$w,$h"
-            if ($script:SkyKey -ne $key -or -not $script:SkyPolys) {
-                $list = New-Object Collections.ArrayList
-                $scR = [math]::Min(0.52 * $h, 0.34 * $w) / 100.0
-                $scL = [math]::Min(0.30 * $h, 0.20 * $w) / 100.0
-                foreach ($d in $script:SkyR) {
-                    $pts = @()
-                    for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($w - (100 - $d[$i]) * $scR), [single]($h + 2 - $d[$i + 1] * $scR)) }
-                    [void]$list.Add([Drawing.PointF[]]$pts)
-                }
-                foreach ($d in $script:SkyL) {
-                    $pts = @()
-                    for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($d[$i] * $scL), [single]($h + 2 - $d[$i + 1] * $scL)) }
-                    [void]$list.Add([Drawing.PointF[]]$pts)
-                }
-                $script:SkyPolys = $list; $script:SkyKey = $key
-            }
-            $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-            $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x0D, 0x13, 0x11))
-            try { foreach ($poly in $script:SkyPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
-        } elseif ($theme -eq 'Synth') {
-            $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-            $pen = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 236, 72, 153), 1)
-            try {
-                $hy = [single]($h * 0.70); $cx = [single]($w / 2.0); $sp = $w / 9.0
-                $g.DrawLine($pen, [single]0, $hy, [single]$w, $hy)
-                for ($k = 1; $k -le 8; $k++) {
-                    $t = [math]::Pow($k / 8.0, 2)
-                    $yy = [single]($hy + $t * ($h - $hy))
-                    $g.DrawLine($pen, [single]0, $yy, [single]$w, $yy)
-                }
-                for ($i = -12; $i -le 12; $i++) { $g.DrawLine($pen, $cx, $hy, [single]($cx + $i * $sp), [single]$h) }
-            } finally { $pen.Dispose() }
-        } elseif ($theme -eq 'Midnight') {
-            if (-not $script:TileMid) {
-                $tb = New-Object Drawing.Bitmap(24, 24, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-                $tg = [Drawing.Graphics]::FromImage($tb)
-                try { $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(14, 56, 189, 248)); $tg.FillRectangle($tbr, 11, 11, 2, 2); $tbr.Dispose() } finally { $tg.Dispose() }
-                $script:TileMid = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
-            }
-            $g.FillRectangle($script:TileMid, 0, 0, $w, $h)
-        } elseif ($theme -eq 'Red') {
-            if (-not $script:TileRed) {
-                $tb = New-Object Drawing.Bitmap(8, 8, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-                $tg = [Drawing.Graphics]::FromImage($tb)
-                try {
-                    $tp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 237, 28, 36), 1)
-                    $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(7, 237, 28, 36))
-                    $tg.FillRectangle($tbr, 0, 0, 4, 4); $tg.FillRectangle($tbr, 4, 4, 4, 4)
-                    $tg.DrawLine($tp, 0, 8, 8, 0); $tg.DrawLine($tp, -1, 1, 1, -1); $tg.DrawLine($tp, 7, 9, 9, 7)
-                    $tp.Dispose(); $tbr.Dispose()
-                } finally { $tg.Dispose() }
-                $script:TileRed = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
-            }
-            $g.FillRectangle($script:TileRed, 0, 0, $w, $h)
+    # The backdrop is drawn once per theme and size into a bitmap; a paint copies only the part it needs. Every
+    # transparent label and rounded control repaints what is behind it, so drawing the palms / skyline shape by shape
+    # each time made a tab switch run this 30 to 70 times.
+    $key = "$theme,$w,$h"
+    if ($script:DecorKey -ne $key -or -not $script:DecorBmp) {
+        if ($script:DecorBmp) { try { $script:DecorBmp.Dispose() } catch { } }
+        $script:DecorBmp = $null; $script:DecorKey = ''
+        $bmp = New-Object Drawing.Bitmap($w, $h, [Drawing.Imaging.PixelFormat]::Format32bppPArgb)
+        $lg = [Drawing.Graphics]::FromImage($bmp)
+        try { Draw-DecorLayer $lg $theme $w $h } finally { $lg.Dispose() }
+        $script:DecorBmp = $bmp; $script:DecorKey = $key
+    }
+    # Clip bounds in this graphics' coordinates (the page's, or the control's); the bitmap is in page-area ones.
+    $cb = $g.VisibleClipBounds
+    $sx = [int][math]::Floor($cb.X) + $ox; $sy = [int][math]::Floor($cb.Y) + $oy
+    $cw = [int][math]::Ceiling($cb.Width) + 1; $ch = [int][math]::Ceiling($cb.Height) + 1
+    if ($sx -lt 0) { $cw += $sx; $sx = 0 }
+    if ($sy -lt 0) { $ch += $sy; $sy = 0 }
+    $cw = [math]::Min($cw, $w - $sx); $ch = [math]::Min($ch, $h - $sy)
+    if ($cw -le 0 -or $ch -le 0) { return }
+    $g.DrawImage($script:DecorBmp, (New-Object Drawing.Rectangle(($sx - $ox), ($sy - $oy), $cw, $ch)), (New-Object Drawing.Rectangle($sx, $sy, $cw, $ch)), [Drawing.GraphicsUnit]::Pixel)
+}
+# The theme's backdrop itself, in page-area coordinates (0,0 = the page area's top left), $w x $h.
+function Draw-DecorLayer($g, $theme, $w, $h) {
+    if ($theme -eq 'Gold') {
+        if ($script:GoldBrush) { $g.FillRectangle($script:GoldBrush, 0, 0, $w, $h) }
+    } elseif ($theme -eq 'Purple') {
+        $key = "$w,$h"
+        if ($script:PalmKey -ne $key -or -not $script:PalmPolys) {
+            $list = New-Object Collections.ArrayList
+            $u0 = [math]::Min($h, $w * 0.62)
+            Add-PalmPolys $list ($w - 0.075 * $w) ($h + 6) (0.42 * $u0) (-1)
+            Add-PalmPolys $list ($w - 0.165 * $w) ($h + 6) (0.30 * $u0) 0.7
+            Add-PalmPolys $list ($w - 0.235 * $w) ($h + 6) (0.20 * $u0) (-0.6)
+            $script:PalmPolys = $list; $script:PalmKey = $key
         }
-    } finally { $g.Restore($st) }
+        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x19, 0x0A, 0x2B))
+        try { foreach ($poly in $script:PalmPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
+    } elseif ($theme -eq 'Santos') {
+        $key = "$w,$h"
+        if ($script:SkyKey -ne $key -or -not $script:SkyPolys) {
+            $list = New-Object Collections.ArrayList
+            $scR = [math]::Min(0.52 * $h, 0.34 * $w) / 100.0
+            $scL = [math]::Min(0.30 * $h, 0.20 * $w) / 100.0
+            foreach ($d in $script:SkyR) {
+                $pts = @()
+                for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($w - (100 - $d[$i]) * $scR), [single]($h + 2 - $d[$i + 1] * $scR)) }
+                [void]$list.Add([Drawing.PointF[]]$pts)
+            }
+            foreach ($d in $script:SkyL) {
+                $pts = @()
+                for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($d[$i] * $scL), [single]($h + 2 - $d[$i + 1] * $scL)) }
+                [void]$list.Add([Drawing.PointF[]]$pts)
+            }
+            $script:SkyPolys = $list; $script:SkyKey = $key
+        }
+        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x0D, 0x13, 0x11))
+        try { foreach ($poly in $script:SkyPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
+    } elseif ($theme -eq 'Synth') {
+        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $pen = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 236, 72, 153), 1)
+        try {
+            $hy = [single]($h * 0.70); $cx = [single]($w / 2.0); $sp = $w / 9.0
+            $g.DrawLine($pen, [single]0, $hy, [single]$w, $hy)
+            for ($k = 1; $k -le 8; $k++) {
+                $t = [math]::Pow($k / 8.0, 2)
+                $yy = [single]($hy + $t * ($h - $hy))
+                $g.DrawLine($pen, [single]0, $yy, [single]$w, $yy)
+            }
+            for ($i = -12; $i -le 12; $i++) { $g.DrawLine($pen, $cx, $hy, [single]($cx + $i * $sp), [single]$h) }
+        } finally { $pen.Dispose() }
+    } elseif ($theme -eq 'Midnight') {
+        if (-not $script:TileMid) {
+            $tb = New-Object Drawing.Bitmap(24, 24, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $tg = [Drawing.Graphics]::FromImage($tb)
+            try { $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(14, 56, 189, 248)); $tg.FillRectangle($tbr, 11, 11, 2, 2); $tbr.Dispose() } finally { $tg.Dispose() }
+            $script:TileMid = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
+        }
+        $g.FillRectangle($script:TileMid, 0, 0, $w, $h)
+    } elseif ($theme -eq 'Red') {
+        if (-not $script:TileRed) {
+            $tb = New-Object Drawing.Bitmap(8, 8, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+            $tg = [Drawing.Graphics]::FromImage($tb)
+            try {
+                $tp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 237, 28, 36), 1)
+                $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(7, 237, 28, 36))
+                $tg.FillRectangle($tbr, 0, 0, 4, 4); $tg.FillRectangle($tbr, 4, 4, 4, 4)
+                $tg.DrawLine($tp, 0, 8, 8, 0); $tg.DrawLine($tp, -1, 1, 1, -1); $tg.DrawLine($tp, 7, 9, 9, 7)
+                $tp.Dispose(); $tbr.Dispose()
+            } finally { $tg.Dispose() }
+            $script:TileRed = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
+        }
+        $g.FillRectangle($script:TileRed, 0, 0, $w, $h)
+    }
 }
 # Hooks every page: double buffering, re-aligning the value controls whenever the client size changes (a scrollbar
 # appearing), and the theme backdrops (Santos wallpaper, Purple palms, Gold pattern). A scroll, mouse-wheel turn or resize
@@ -5675,10 +5724,15 @@ function Set-NoHScroll($p) {
     try { $p.AutoScroll = $true; $p.HorizontalScroll.Maximum = 0; $p.HorizontalScroll.Visible = $false } catch { }
     $p.Add_ClientSizeChanged({ try { $this.HorizontalScroll.Maximum = 0; $this.HorizontalScroll.Visible = $false } catch { } })
 }
+$script:pgEdgeW = @{}
 function Add-PageHooks($pg) {
     Set-NoHScroll $pg
     [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($pg, $true, $null)
-    $pg.Add_ClientSizeChanged({ Set-RightEdges })
+    # Right edges follow the width only: the help bar showing or hiding changes just the height, and laying every
+    # row out again then took the first Graphics visit a quarter of a second.
+    $pg.Add_ClientSizeChanged({
+        if ($script:pgEdgeW[$this] -ne $this.ClientSize.Width) { $script:pgEdgeW[$this] = $this.ClientSize.Width; Set-RightEdges }
+    })
     $pg.Add_Paint({ param($o, $ev) Paint-Decor $ev.Graphics $o.Parent $o })
     $pg.Add_Resize({ $this.Invalidate($true) })
     $pg.Add_Scroll({ $this.Invalidate($true) })
@@ -6217,7 +6271,8 @@ function Clear-Behind($g, $o, $fallback) {
             try { $g.TranslateTransform(-$dx, -$dy); Paint-Decor $g $pagesHost $p } finally { $g.Restore($st) }
             return
         }
-        if ($p.BackColor.A -eq 255 -and $p.BackColor.ToArgb() -ne $Bg.ToArgb()) { break }
+        # $script:Bg: callers such as Paint-Round have a local $bg, which a plain $Bg would read (names ignore case).
+        if ($p.BackColor.A -eq 255 -and $p.BackColor.ToArgb() -ne $script:Bg.ToArgb()) { break }
         $c = $p
     }
     $g.Clear($fallback)
@@ -6233,16 +6288,7 @@ $cardPaint = { param($o, $ev)
 function Add-CardBorder($ctl) { Set-DB $ctl; $ctl.Add_Paint($cardPaint); $ctl.Add_Resize({ $this.Invalidate() }) }
 # 1 px outline in the line colour that turns accent-coloured under the mouse.
 # ---- Rounded look: every button, pill and setting row is painted as a rounded shape in the current theme. ----
-function New-RoundPath($x, $y, $w, $h, $r) {
-    $d = [single](2 * [math]::Max(1, [math]::Min($r, [math]::Min($w, $h) / 2)))
-    $gp = New-Object Drawing.Drawing2D.GraphicsPath
-    $gp.AddArc([single]$x, [single]$y, $d, $d, [single]180, [single]90)
-    $gp.AddArc([single]($x + $w - $d), [single]$y, $d, $d, [single]270, [single]90)
-    $gp.AddArc([single]($x + $w - $d), [single]($y + $h - $d), $d, $d, [single]0, [single]90)
-    $gp.AddArc([single]$x, [single]($y + $h - $d), $d, $d, [single]90, [single]90)
-    $gp.CloseFigure()
-    $gp
-}
+function New-RoundPath($x, $y, $w, $h, $r) { [jaxeLauncher.RoundDraw]::Path([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) }
 function Set-DB($c) { [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null) }
 function Test-Hot($o) { try { $o.ClientRectangle.Contains($o.PointToClient([Windows.Forms.Cursor]::Position)) } catch { $false } }
 # Clears with the parent's colour (the corners), then a rounded fill/border and the text. $inset leaves a gap round it.
@@ -6250,15 +6296,8 @@ function Paint-Round($g, $o, $fill, $border, $fg, $inset = 0, $flags = 'Horizont
     $g.SmoothingMode = 'AntiAlias'
     $bg = if ($o.Parent -and $o.Parent.BackColor.A -eq 255) { $o.Parent.BackColor } else { $Card }
     Clear-Behind $g $o $bg
-    $w = $o.Width - 1 - 2 * $inset; $h = $o.Height - 1 - 2 * $inset
-    if ($w -gt 2 -and $h -gt 2) {
-        $gp = New-RoundPath $inset $inset $w $h ([int](8 * (Get-UiMult)))
-        if ($fill) { $br = New-Object Drawing.SolidBrush($fill); $g.FillPath($br, $gp); $br.Dispose() }
-        if ($border) { $pn = New-Object Drawing.Pen($border, 1); $g.DrawPath($pn, $gp); $pn.Dispose() }
-        $gp.Dispose()
-    }
-    $r = New-Object Drawing.Rectangle(($inset + $padL), 0, ($o.Width - 2 * $inset - $padL), $o.Height)
-    [Windows.Forms.TextRenderer]::DrawText($g, $o.Text, $o.Font, $r, $fg, [Windows.Forms.TextFormatFlags]$flags)
+    $none = [Drawing.Color]::Empty
+    [jaxeLauncher.RoundDraw]::Paint($g, $o.Width, $o.Height, [int]$inset, [int](8 * (Get-UiMult)), $(if ($fill) { $fill } else { $none }), $(if ($border) { $border } else { $none }), $(if ($fg) { $fg } else { $o.ForeColor }), [string]$o.Text, $o.Font, [int][Windows.Forms.TextFormatFlags]$flags, [int]$padL)
 }
 $script:hotInvalidate = { $this.Invalidate() }
 # A plain button (Reset tab, slots, Detect, Tune, Open Game Folder...): card fill, line border, accent border on hover.
@@ -6310,11 +6349,16 @@ function Set-RoundPaint($c, $paint) {
 $script:rowCardPaint = { param($o, $ev)
     $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
     $m = Get-UiMult; $rh = [int](40 * $m)
+    # Only the cards in the area being painted: each transparent label and button on the page repaints the page
+    # behind it, so drawing every row's card each time ran the whole loop some 70 times per tab switch.
+    $clipT = $ev.ClipRectangle.Top; $clipB = $ev.ClipRectangle.Bottom
     $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
     try {
         foreach ($key in @($rowLabels.Keys)) {
             $l = $rowLabels[$key]
             if (-not $l -or $l.Parent -ne $o -or -not $l.Visible) { continue }
+            $cardY = $l.Top - [int](7 * $m)
+            if ($cardY -ge $clipB -or ($cardY + $rh + 1) -le $clipT) { continue }
             $rec = $rowRec[$key]; if (-not $rec) { continue }
             $right = $l.Right
             foreach ($c in $rec.Ctrls) { if ($c.Parent -eq $o -and $c.Height -gt 2 -and $c.Right -gt $right) { $right = $c.Right } }
@@ -8907,7 +8951,11 @@ for ($i = 0; $i -lt $navNames.Count; $i++) {
     $nb = New-Object Windows.Forms.Button -Property @{ Text = (T ('nav.' + $navNames[$i])); Tag = $i; Location = (New-Object Drawing.Point(0, (146 + 44 * $i))); Size = (New-Object Drawing.Size(200, 44)); FlatStyle = 'Flat'; BackColor = $Side; ForeColor = $Muted; Font = $fBase; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
     $nb.Padding = New-Object Windows.Forms.Padding(24, 0, 0, 0)
     $nb.FlatAppearance.BorderSize = 0; $nb.FlatAppearance.MouseOverBackColor = $Hover
-    $nb.Add_Click({ Select-Page $this.Tag })
+    # A tab opens on the press, as browser tabs do (a click's release comes some 100 ms later, longer than the switch
+    # itself now takes); Click stays for the keyboard (Enter / Space) and is skipped after a mouse press.
+    $nb.Add_MouseDown({ param($o, $e) if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { $script:navByMouse = $true; Select-Page $o.Tag } })
+    $nb.Add_MouseUp({ $script:navByMouse = $false })
+    $nb.Add_Click({ if ($script:navByMouse) { return }; Select-Page $this.Tag })
     Set-RoundPaint $nb $script:navPaint
     $sidebar.Controls.Add($nb); [void]$navBtns.Add($nb)
 }
@@ -8915,23 +8963,30 @@ $accent.BringToFront()
 function Select-Page($i) {
     # Picking a tab ends a running search (the typed text goes; the tab asked for opens).
     if ($script:searchActive) { Stop-GlobalSearch $false; Reset-GlobalSearchBox; $script:edgeKey = '' }
-    # Nothing is drawn until the new page is shown and its controls are at their right edges; then it appears in one
-    # repaint. (Shown first, the page's controls visibly slid into place a moment later.)
+    # The tab's own highlight first, drawn at once, so the press shows within a frame.
+    foreach ($nb in $navBtns) {
+        $on = ($nb.Tag -eq $i)
+        $fc = if ($on) { $White } else { $Muted }; $bc = if ($on) { $NavOn } else { $Side }
+        if ($nb.ForeColor -ne $fc -or $nb.BackColor -ne $bc) { $nb.ForeColor = $fc; $nb.BackColor = $bc; $nb.Update() }
+    }
+    $accent.Top = $script:navTop + $script:navH * $i; $accent.Update()
+    # Nothing else is drawn until the new page is shown and its controls are at their right edges; then it appears in
+    # one repaint. (Shown first, the page's controls visibly slid into place a moment later.)
     $spLock = $f -and $f.IsHandleCreated -and $f.Visible
     if ($spLock) { [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 0, 0) }  # WM_SETREDRAW off
     try {
         for ($j = 0; $j -lt $pages.Count; $j++) { $pages[$j].Visible = ($j -eq $i) }
-        foreach ($nb in $navBtns) {
-            $on = ($nb.Tag -eq $i)
-            $nb.ForeColor = if ($on) { $White } else { $Muted }
-            $nb.BackColor = if ($on) { $NavOn } else { $Side }
-        }
-        $accent.Top = $script:navTop + $script:navH * $i
         if ($pFx -and $pages[$i] -eq $pFx) { Update-FixRows }
         if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = ($i -in 1, 2, 3) }
         if ($script:edgeKey -ne (Get-EdgeKey)) { Set-RightEdges }
     } finally {
-        if ($spLock) { [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 1, 0); $f.Refresh() }
+        if ($spLock) {
+            [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 1, 0)
+            # Only what a tab switch changes is repainted: the page area and the help bar (the whole window's
+            # sidebar, bottom bar and PLAY button were repainted every time; the tab buttons are done above).
+            $pagesHost.Invalidate($true); $descPanel.Invalidate($true)
+            $f.Update()
+        }
     }
 }
 
@@ -9089,6 +9144,9 @@ function Apply-Language {
 }
 
 foreach ($rp in @($pages[1], $pages[2], $pages[3], $pgSearch)) { if ($rp) { Set-DB $rp; $rp.Add_Paint($script:rowCardPaint); $rp.Add_Scroll({ $this.Invalidate() }) } }
+# A row's label sits inside its card: painted solid in the card's colour it no longer makes the page redraw the
+# backdrop and every card behind it (20 to 25 labels a page, each a full page repaint on a tab switch).
+foreach ($rl in @($rowLabels.Values)) { if ($rl) { $rl.BackColor = $Card } }
 $descPanel.BackColor = $Bg; Set-DB $descPanel
 $descPanel.Add_Paint({ param($o, $ev)
     $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $m = Get-UiMult
@@ -9142,6 +9200,28 @@ if ($wp -and $null -ne $wp.WinW -and $null -ne $wp.WinH -and $null -ne $wp.WinX 
 }
 Apply-ScaledLayout
 $f.Add_Shown({ Apply-ScaledLayout })
+# After the window is up, each page is made ready in the background, one per tick: its controls get their window
+# handles and it is drawn once off screen (fonts, text and pictures cached). A page's first visit otherwise did all
+# that on the click, up to a third of a second.
+$script:warmQueue = New-Object Collections.Queue
+$script:warmTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 120 }
+$script:warmTimer.Add_Tick({
+    if ($script:warmQueue.Count -eq 0) { $script:warmTimer.Stop(); return }
+    $root = $script:warmQueue.Dequeue()
+    $walk = $null
+    $walk = { param($c) if (-not $c.IsHandleCreated) { [void]$c.Handle }; foreach ($ch in $c.Controls) { & $walk $ch } }
+    try { & $walk $root } catch { }
+    try {
+        if ($root.Width -gt 0 -and $root.Height -gt 0) {
+            $wb = New-Object Drawing.Bitmap($root.Width, $root.Height)
+            try { $root.DrawToBitmap($wb, (New-Object Drawing.Rectangle(0, 0, $root.Width, $root.Height))) } finally { $wb.Dispose() }
+        }
+    } catch { }
+})
+$f.Add_Shown({
+    foreach ($wr in @($descPanel) + @($pages) + @($pgSearch)) { if ($wr) { $script:warmQueue.Enqueue($wr) } }
+    $script:warmTimer.Start()
+})
 # After a crash (jaxe's crashes.log or the game's own crash report newer than the last one asked about), the
 # launcher offers to save the logs zip to the desktop at its next start: players rarely find a logs button.
 function Ask-CrashUpload {
