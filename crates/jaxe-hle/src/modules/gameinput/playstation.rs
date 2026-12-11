@@ -389,6 +389,11 @@ pub(super) fn set_live_trigger_intensity(spec: &str) {
     LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
 }
 
+/// Gives the trigger effect intensity back to `JAXE_DS_TRIGGER_STRENGTH` (no live override).
+pub(super) fn clear_live_trigger_intensity() {
+    LIVE_TRIGGER_INTENSITY.store(0xFF, std::sync::atomic::Ordering::Release);
+}
+
 /// The effects to send: the title's own effects (from the hook) when it
 /// built any this frame, otherwise the trigger levels GameInput's
 /// `SetRumble` carries, scaled by the active [`trigger_intensity`].
@@ -1834,6 +1839,7 @@ mod host {
                 pulse_update = Some(None);
                 Some(None)
             } else {
+                super::super::padcfg::ps_report(kind == Sony::DualSense, report, bluetooth);
                 parse(kind, report, bluetooth).map(|mut state| {
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets =

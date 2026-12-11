@@ -105,7 +105,8 @@ pub const FRAME_GEN: u32 = 1 << 13;
 pub const PIPELINES: u32 = 1 << 14;
 pub const VERSION: u32 = 1 << 15;
 pub const VRAM_BAR: u32 = 1 << 16;
-pub const ALL_ITEMS: u32 = (1 << 17) - 1;
+pub const PAD: u32 = 1 << 17;
+pub const ALL_ITEMS: u32 = (1 << 18) - 1;
 
 /// Each part: its key (in hud.ini and the translations' `menu.hud.item.<key>`), its bit, and whether only the
 /// full panel has it. In the HUD tab's order.
@@ -122,6 +123,7 @@ pub const ITEMS: &[(&str, u32, bool)] = &[
     ("vram_bar", VRAM_BAR, false),
     ("pools", POOLS, true),
     ("errors", ERRORS, false),
+    ("pad", PAD, false),
     ("system", SYSTEM, true),
     ("render", RENDER, true),
     ("frame_gen", FRAME_GEN, true),
@@ -139,6 +141,47 @@ pub fn items() -> u32 {
 /// The parts shown from the panel's next refresh.
 pub fn set_items(mask: u32) {
     ITEMS_ON.store(mask & ALL_ITEMS, Ordering::Relaxed);
+}
+
+/// The pad and its battery for the PAD line (`jaxe_hle`'s F10 > Pad watch, every few seconds): `MAX` for no pad; else
+/// the percent in the low byte (255: the pad does not say), the power above it (1 battery, 2 charging, 3 full,
+/// 4 wired), the kind above that (1 Xbox, 2 PlayStation, 3 other) and 1 << 16 for a level XInput only guesses.
+static PAD_STATE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+pub fn set_pad(value: u32) {
+    PAD_STATE.store(value, Ordering::Relaxed);
+}
+
+/// The PAD line's text and tone; `None` with no pad.
+fn pad_line(v: u32) -> Option<(String, super::Tone)> {
+    use super::Tone;
+    if v == u32::MAX {
+        return None;
+    }
+    let kind = match (v >> 12) & 0xF {
+        1 => "XBOX",
+        2 => "PS",
+        _ => "PAD",
+    };
+    let percent = v & 0xFF;
+    let power = (v >> 8) & 0xF;
+    let mut text = kind.to_owned();
+    if percent <= 100 {
+        text.push_str(&format!(" {}{percent}%", if v & 1 << 16 != 0 { "~" } else { "" }));
+    }
+    match power {
+        2 => text.push_str(" CHG"),
+        3 => text.push_str(" FULL"),
+        4 => text.push_str(" WIRED"),
+        _ => {}
+    }
+    let tone = match (percent, power) {
+        (0..=15, 1) => Tone::Rgb([235, 96, 96]),
+        (16..=30, 1) => Tone::Later,
+        (_, 2 | 3 | 4) => Tone::Rgb([132, 204, 148]),
+        _ => Tone::Value,
+    };
+    Some((text, tone))
 }
 
 /// Whether the part `bit` is shown.
@@ -184,7 +227,7 @@ mod sampler {
     use crate::hostmem::{Place, Pool};
     use super::{BUSY, COPIED, Ordering, PRESENTS, STATES, TOGGLES, toggles};
     use super::{CPU, ERRORS, FPS, FRAME_GEN, GPU, GPU_TEMP, FRAME_GRAPH, LOWS, PIPELINES, POOLS, RAM, RENDER, STUTTER, SYSTEM};
-    use super::{VERSION, VRAM, VRAM_BAR, on};
+    use super::{PAD, PAD_STATE, VERSION, VRAM, VRAM_BAR, on, pad_line};
 
     /// The panel's width in characters. The graph has a bar for each three
     /// pixels of it before scaling ([`GRAPH`] frames).
@@ -1154,6 +1197,9 @@ fn chase_ns() -> f64 {
             _ => ("OFF".to_owned(), Tone::Dim),
         };
         rows.push(line("ANTI-LAG 2", al.0, al.1));
+        }
+        if on(PAD) && let Some((text, tone)) = pad_line(PAD_STATE.load(Ordering::Relaxed)) {
+            rows.push(line("PAD", text, tone));
         }
         if on(ERRORS) {
             rows.push(errors_row());

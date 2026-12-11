@@ -886,8 +886,23 @@ impl Read {
                 self.twins.push((false, at, twin, r.sub));
             }
         }
+        // The title's SyncAfter NONE ("not accessed after this barrier in the same
+        // ExecuteCommandLists scope", true of the console's list) is not true where the
+        // host sends several of its lists in one call and a later one uses the texture
+        // again: D3D12 debug layer error 1417, hundreds of thousands a session. ALL in
+        // its place, which allows any later use behind the transition.
+        // The same of its SyncBefore NONE ("not accessed before this barrier in the same
+        // scope"): an earlier host list of the same call may have used the texture (1417,
+        // "has been accessed before"). ALL in its place too: a wait, nothing more. Not of a
+        // depth texture with unordered access (a twin's, its layout mapped by `side`): there
+        // the debug layer then loses the entry's layout change and finds the title's later
+        // copies in DEPTH_STENCIL_WRITE (error 1334). A plain depth texture takes it.
+        // `JAXE_BARRIERS_TITLE_SYNC_NONE=1`: the title's as it is (up to 14.0.7).
+        let keep = title_sync_none();
+        let before_sync = if before.2 == SYNC_NONE && !keep && !depth_unordered { SYNC_ALL } else { before.2 };
+        let after_sync = if after.2 == SYNC_NONE && !keep { SYNC_ALL } else { after.2 };
         self.textures.push(Texture {
-            sync: [before.2, after.2],
+            sync: [before_sync, after_sync],
             access: [before.1, after.1],
             layout: [before.0, after.0],
             resource: copy.texture.as_raw(),
@@ -1799,4 +1814,17 @@ mod tests {
         r.coalesce_globals();
         assert_eq!(r.kept, vec![a, b]);
     }
+}
+
+/// `JAXE_BARRIERS_TITLE_SYNC_NONE=1`: a title texture barrier's SyncBefore / SyncAfter NONE is passed as
+/// the title gives it, not made ALL (error 1417, `Read::texture`).
+fn title_sync_none() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_BARRIERS_TITLE_SYNC_NONE").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if on {
+            tracing::info!("JAXE_BARRIERS_TITLE_SYNC_NONE: the title's texture barriers keep their SyncBefore / SyncAfter NONE");
+        }
+        on
+    })
 }
