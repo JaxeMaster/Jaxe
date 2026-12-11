@@ -197,14 +197,16 @@ function Load-Settings {
     if ($s.SmoothOnce -notin '3', '4', '5') { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
     # Once more for the new defaults: frame generation off, and the profile's picture (FSR 4/3.1 at
     # native size, anti-aliasing only, instead of the game's own upscaler, which looked blurry).
-    if ($s.SmoothOnce -ne '4') {
+    # Each step runs once: SmoothOnce only grows (3, 4, 5). Comparing with -ne made both steps run again on every
+    # start (5 is not 4), which put these settings back to the profile's each time the launcher opened.
+    if ([int]$s.SmoothOnce -lt 4) {
         $s.FrameGen = 'Off'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.Resolution = 'Profile'
         $s.SmoothOnce = '4'
         if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
     }
     # 2026.12.11: every profile at the monitor's size, FSR 4.1 Native, no frame generation, Anti-Lag 2, HDR when
     # Windows has it on.
-    if ($s.SmoothOnce -ne '5') {
+    if ([int]$s.SmoothOnce -lt 5) {
         $s.FrameGen = 'Off'; $s.AntiLag = 'On'; $s.Hdr = 'Auto'; $s.Console = 'Profile'; $s.Vignette = 'Off'; $s.DepthOfField = 'Off'
         $s.Resolution = 'Profile'; $s.D_motion_blur = 'Profile'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.FsrVersion = 'Auto'
         $s.SmoothOnce = '5'
