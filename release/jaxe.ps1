@@ -5424,6 +5424,7 @@ function Set-ControlEdge($c) {
     } else { $c.Width = $cw }
     $c.Left = (Get-RightEdge $c) - $c.Width
 }
+$script:edgeKey = ''
 function Set-RightEdges {
     if ($script:edgeBusy) { $script:edgeAgain = $true; return }
     $script:edgeBusy = $true
@@ -5449,7 +5450,15 @@ function Set-RightEdges {
             }
         } while ($script:edgeAgain -and $tries -lt 3)
         Set-RowColumns
+        $script:edgeKey = Get-EdgeKey
     } finally { $script:edgeBusy = $false }
+}
+# What the right edges depend on: the size of every page, the UI scale and how many controls each page
+# holds. A tab switch with the same key has nothing to move (laying out every row again took about a second).
+function Get-EdgeKey {
+    $k = "$(Get-UiMult)|$($script:searchActive)"
+    foreach ($pg in @($pages) + @($pgSearch)) { if ($pg) { $k += "|$($pg.ClientSize.Width)x$($pg.ClientSize.Height):$($pg.Controls.Count)" } }
+    $k
 }
 function Set-RowColumns {
     if (-not $pages -or $pages.Count -lt 4 -or -not $pageRows) { return }
@@ -6195,10 +6204,28 @@ function Set-Desc($key) {
     }
 }
 function Hook-Help($ctl, $key) { $ctl.AccessibleDescription = $key; $ctl.Add_MouseEnter({ Set-Desc $this.AccessibleDescription }); $ctl.Add_MouseLeave({ Start-HelpHide }) }
+# What is behind a rounded control, for its corners. On a page, the page's backdrop (the theme's palms, skyline, grid
+# or weave, drawn by Paint-Decor) for that spot; under another solid parent, that parent's colour. Clearing the
+# corners to the page colour left a dark box round every rounded button and card where a backdrop shows.
+function Clear-Behind($g, $o, $fallback) {
+    $dx = 0; $dy = 0; $c = $o
+    while ($c -and $c.Parent) {
+        $p = $c.Parent; $dx += $c.Left; $dy += $c.Top
+        if ($p.Parent -and $p.Parent -eq $pagesHost) {
+            $g.Clear($p.BackColor)
+            $st = $g.Save()
+            try { $g.TranslateTransform(-$dx, -$dy); Paint-Decor $g $pagesHost $p } finally { $g.Restore($st) }
+            return
+        }
+        if ($p.BackColor.A -eq 255 -and $p.BackColor.ToArgb() -ne $Bg.ToArgb()) { break }
+        $c = $p
+    }
+    $g.Clear($fallback)
+}
 # A crisp 1 px border in the theme's line colour around a card.
 $cardPaint = { param($o, $ev)
     $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
-    $g.Clear($(if ($o.Parent) { $o.Parent.BackColor } else { $Bg }))
+    Clear-Behind $g $o $(if ($o.Parent) { $o.Parent.BackColor } else { $Bg })
     $gp = New-RoundPath 0 0 ($o.Width - 1) ($o.Height - 1) ([int](12 * (Get-UiMult)))
     $br = New-Object Drawing.SolidBrush($o.BackColor); $pn = New-Object Drawing.Pen($Line, 1)
     $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
@@ -6222,7 +6249,7 @@ function Test-Hot($o) { try { $o.ClientRectangle.Contains($o.PointToClient([Wind
 function Paint-Round($g, $o, $fill, $border, $fg, $inset = 0, $flags = 'HorizontalCenter, VerticalCenter, EndEllipsis', $padL = 0) {
     $g.SmoothingMode = 'AntiAlias'
     $bg = if ($o.Parent -and $o.Parent.BackColor.A -eq 255) { $o.Parent.BackColor } else { $Card }
-    $g.Clear($bg)
+    Clear-Behind $g $o $bg
     $w = $o.Width - 1 - 2 * $inset; $h = $o.Height - 1 - 2 * $inset
     if ($w -gt 2 -and $h -gt 2) {
         $gp = New-RoundPath $inset $inset $w $h ([int](8 * (Get-UiMult)))
@@ -6463,6 +6490,7 @@ $pagesHost.Controls.Add($pgSearch)
 # The bottom bar (launch summary) slims as the window widens but never below what its text needs; the help panel
 # has a fixed height (see Fit-DescPanel).
 $script:layoutT = 0.0
+$script:scaledFor = ''
 function Set-BarHeight {
     $t = $script:layoutT
     $um = Get-UiMult
@@ -6490,6 +6518,7 @@ function Apply-ScaledLayout {
     $hostH = $pagesHost.ClientSize.Height
     if ($descPanel.Visible -and (Test-AutoHideHelp)) { $hostH += $descPanel.Height }
     if ($hostW -lt 400 -or $hostH -lt 200) { return }
+    $script:scaledFor = "$hostW|$(if ($f) { $f.WindowState })"
 
     $t = [math]::Max(0.0, [math]::Min(1.0, ($hostW - 720.0) / 600.0))
     $scale = 1.0 + (0.20 * $t)
@@ -6526,8 +6555,12 @@ $pagesHost.Add_Resize({
     $hostH = $pagesHost.ClientSize.Height
     if ($hostW -le 0 -or $hostH -le 0) { return }
     if ($descPanel.Visible -and (Test-AutoHideHelp)) { $hostH += $descPanel.Height }
-    # Maximize / restore from the title bar fires no ResizeEnd: lay everything out at once.
-    if ($f -and $f.WindowState -ne 'Normal') { Apply-ScaledLayout; return }
+    # Maximize / restore from the title bar fires no ResizeEnd: lay everything out at once. That is when the window
+    # state changed since the last full layout (restoring was missed before: the pages hidden then kept the maximized
+    # size, the Play page's right column ran past the window), or maximized at a new width. The help bar showing or
+    # hiding on a tab switch changes just the height: the full layout (every page and font) then took a maximized
+    # window a second or two per tab.
+    if ($f -and (($script:scaledFor -and $script:scaledFor -notlike "*|$($f.WindowState)") -or ($f.WindowState -ne 'Normal' -and $script:scaledFor -ne "$hostW|$($f.WindowState)"))) { Apply-ScaledLayout; return }
     # During a border drag only the visible page is recentred (smooth); ResizeEnd does the full layout.
     $w = [math]::Min($hostW, 1400)
     $x = [math]::Max(0, [int](($hostW - $w) / 2))
@@ -6846,7 +6879,7 @@ foreach ($pr in $profCards) {
     Set-DB $b; $b.Add_MouseEnter($script:hotInvalidate); $b.Add_MouseLeave($script:hotInvalidate)
     $b.Add_Paint({
         param($o, $ev)
-        $g0 = $ev.Graphics; $g0.SmoothingMode = 'AntiAlias'; $g0.Clear($o.Parent.BackColor)
+        $g0 = $ev.Graphics; $g0.SmoothingMode = 'AntiAlias'; Clear-Behind $g0 $o $o.Parent.BackColor
         $pick = $o.FlatAppearance.BorderColor.ToArgb() -eq $Red.ToArgb()
         $gp = New-RoundPath 1 1 ($o.Width - 3) ($o.Height - 3) ([int](12 * (Get-UiMult)))
         $br = New-Object Drawing.SolidBrush($(if (Test-Hot $o) { $Panel } else { $Card })); $g0.FillPath($br, $gp); $br.Dispose()
@@ -8881,17 +8914,25 @@ for ($i = 0; $i -lt $navNames.Count; $i++) {
 $accent.BringToFront()
 function Select-Page($i) {
     # Picking a tab ends a running search (the typed text goes; the tab asked for opens).
-    if ($script:searchActive) { Stop-GlobalSearch $false; Reset-GlobalSearchBox }
-    for ($j = 0; $j -lt $pages.Count; $j++) { $pages[$j].Visible = ($j -eq $i) }
-    foreach ($nb in $navBtns) {
-        $on = ($nb.Tag -eq $i)
-        $nb.ForeColor = if ($on) { $White } else { $Muted }
-        $nb.BackColor = if ($on) { $NavOn } else { $Side }
+    if ($script:searchActive) { Stop-GlobalSearch $false; Reset-GlobalSearchBox; $script:edgeKey = '' }
+    # Nothing is drawn until the new page is shown and its controls are at their right edges; then it appears in one
+    # repaint. (Shown first, the page's controls visibly slid into place a moment later.)
+    $spLock = $f -and $f.IsHandleCreated -and $f.Visible
+    if ($spLock) { [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 0, 0) }  # WM_SETREDRAW off
+    try {
+        for ($j = 0; $j -lt $pages.Count; $j++) { $pages[$j].Visible = ($j -eq $i) }
+        foreach ($nb in $navBtns) {
+            $on = ($nb.Tag -eq $i)
+            $nb.ForeColor = if ($on) { $White } else { $Muted }
+            $nb.BackColor = if ($on) { $NavOn } else { $Side }
+        }
+        $accent.Top = $script:navTop + $script:navH * $i
+        if ($pFx -and $pages[$i] -eq $pFx) { Update-FixRows }
+        if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = ($i -in 1, 2, 3) }
+        if ($script:edgeKey -ne (Get-EdgeKey)) { Set-RightEdges }
+    } finally {
+        if ($spLock) { [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 1, 0); $f.Refresh() }
     }
-    $accent.Top = $script:navTop + $script:navH * $i
-    if ($pFx -and $pages[$i] -eq $pFx) { Update-FixRows }
-    if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = ($i -in 1, 2, 3) }
-    Set-RightEdges
 }
 
 # ---- form ----
