@@ -1745,6 +1745,9 @@ function Install-Update($r) {
             if ($keep -contains $item.Name -and (Test-Path -LiteralPath (Join-Path $Root $item.Name))) { continue }
             Copy-Item -LiteralPath $item.FullName -Destination $Root -Recurse -Force
         }
+        # version.txt says the release just installed, whatever the zip held: jaxe-v2026.12.11.2.zip shipped the
+        # previous one's (2026.12.11.1), so the launcher showed the old version and offered the same update again.
+        if ($asset.name -match '^jaxe-v(.+)\.zip$') { Set-Content -LiteralPath (Join-Path $Root 'version.txt') $Matches[1] -Encoding ASCII }
         Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
         Start-Process -FilePath (Join-Path $Root 'jaxe Launcher.cmd') -WorkingDirectory $Root
         if ($f) { $f.Close() }
@@ -7011,8 +7014,15 @@ function Show-SwitchesGuide {
     $swStk.GameDir = $s.GameDir
     $swStockEnv = Get-SwitchEnv $swStk
     $swAct = Get-SwitchEnv $s
-    # A switch the launcher never sets shows the stock default below instead of '(not set)'.
-    $script:swFallback = @{ JAXE_OWNED_SLAB = '0' }
+    # A switch the launcher leaves out shows what jaxe.exe does without it (its reading of each, in the Rust sources)
+    # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add. JAXE_D3D12_DRED is left out:
+    # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
+    $script:swFallback = @{
+        JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_MNK = '1'
+        JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '0'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
+        JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
+        JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'
+    }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
     if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
