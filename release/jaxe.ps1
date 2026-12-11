@@ -14,32 +14,6 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Windows.Forms;
 namespace jaxeLauncher {
-// Rounded shapes for the owner-painted buttons, pills and cards: compiled, as PowerShell drawing them was most of a tab
-// switch's paint time (a settings page has 40-odd of them).
-public static class RoundDraw {
-    public static GraphicsPath Path(float x, float y, float w, float h, float r) {
-        float d = 2f * Math.Max(1f, Math.Min(r, Math.Min(w, h) / 2f));
-        GraphicsPath gp = new GraphicsPath();
-        gp.AddArc(x, y, d, d, 180f, 90f);
-        gp.AddArc(x + w - d, y, d, d, 270f, 90f);
-        gp.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
-        gp.AddArc(x, y + h - d, d, d, 90f, 90f);
-        gp.CloseFigure();
-        return gp;
-    }
-    // Fill and/or border (Color.Empty = none) inside $inset, then the text; the corners must be cleared before.
-    public static void Paint(Graphics g, int ow, int oh, int inset, int radius, Color fill, Color border, Color fg, string text, Font font, int flags, int padL) {
-        int w = ow - 1 - 2 * inset, h = oh - 1 - 2 * inset;
-        if (w > 2 && h > 2) {
-            using (GraphicsPath gp = Path(inset, inset, w, h, radius)) {
-                if (!fill.IsEmpty) using (SolidBrush br = new SolidBrush(fill)) g.FillPath(br, gp);
-                if (!border.IsEmpty) using (Pen pn = new Pen(border, 1f)) g.DrawPath(pn, gp);
-            }
-        }
-        Rectangle rc = new Rectangle(inset + padL, 0, ow - 2 * inset - padL, oh);
-        TextRenderer.DrawText(g, text, font, rc, fg, (TextFormatFlags)flags);
-    }
-}
 public class FlatCombo : ComboBox {
     public static Color Line = Color.Gray, Accent = Color.Orange, Card = Color.Black;
     public bool OnCard = true;
@@ -5211,830 +5185,12 @@ function TL($key, $en) {
     if ($d -and $d.ContainsKey($key) -and -not [string]::IsNullOrEmpty([string]$d[$key])) { return [string]$d[$key] }
     return [string]$en
 }
-# Every control whose text follows the language: Apply-Language re-reads each through T. $en (when given) is the English
-# text, filed under $key unless English already has it; $prefix is kept in front (the gear of Switches); $prop is Text
-# unless another property carries the text.
-$script:trList = New-Object Collections.ArrayList
-function Reg-T($ctl, $key, $en = $null, $prefix = '', $prop = 'Text') {
-    if ($null -ne $en -and -not $script:i18n['English'].ContainsKey($key)) { $script:i18n['English'][$key] = [string]$en }
-    $ctl.$prop = $prefix + (T $key)
-    [void]$script:trList.Add([pscustomobject]@{ C = $ctl; K = $key; Pre = [string]$prefix; Prop = [string]$prop })
-}
 
-# ---- look ----
-# Theme (System > Theme; the game's F10 menu and F9 panel follow it through JAXE_THEME).
-# Purple: deep purple night, neon magenta, sunset orange and peach. Red: near-black with red.
-# Midnight: slate navy with electric cyan. Santos: graphite with emerald green. Gold: obsidian with luxury gold.
-# Synth: outrun midnight plum with neon rose-magenta (Red, Santos and Gold give the game's menus the dark look).
-$ThemeAtStart = if ($s.Theme -in 'Purple', 'Red', 'Midnight', 'Santos', 'Gold', 'Synth', 'Slate') { $s.Theme } else { 'Purple' }
-# Theme palettes: one reusable function so a theme pick repaints the open launcher (see Switch-Theme).
-$script:PalPrev = $null
-function Set-ThemePalette($name) {
-    if ($name -notin 'Purple', 'Red', 'Midnight', 'Santos', 'Gold', 'Synth', 'Slate') { $name = 'Purple' }
-    # Remember the outgoing palette so Switch-Theme can map every old colour to its new one.
-    if ($null -ne $script:Bg) {
-        $script:PalPrev = [ordered]@{ Bg = $script:Bg; Side = $script:Side; Card = $script:Card; Panel = $script:Panel; Line = $script:Line; Text = $script:Text
-            Muted = $script:Muted; Red = $script:Red; Hover = $script:Hover; Sunset = $script:Sunset; Peach = $script:Peach }
-    }
-    $script:CurTheme = $name
-    $script:Gradient = $false
-    # Sunset gradient colours (PLAY and the band across the top; a player's design): used by Purple only.
-    $script:SunPurple = [Drawing.Color]::FromArgb(0x7B, 0x20, 0x8F)
-    $script:SunCoralPink = [Drawing.Color]::FromArgb(0xF3, 0x6A, 0x78)
-    $script:SunCoral = [Drawing.Color]::FromArgb(0xF8, 0x75, 0x72)
-    $script:SunOrange = [Drawing.Color]::FromArgb(0xFF, 0x9B, 0x55)
-    $script:SunYellow = [Drawing.Color]::FromArgb(0xFF, 0xB4, 0x58)
-    if ($name -eq 'Red') {
-        $script:Red    = [Drawing.Color]::FromArgb(237, 28, 36)
-        $script:Bg     = [Drawing.Color]::FromArgb(22, 22, 25)
-        $script:Side   = [Drawing.Color]::FromArgb(14, 14, 16)
-        $script:Card   = [Drawing.Color]::FromArgb(31, 31, 35)
-        $script:Panel  = [Drawing.Color]::FromArgb(42, 42, 47)
-        $script:Line   = [Drawing.Color]::FromArgb(50, 50, 55)
-        $script:Text   = [Drawing.Color]::FromArgb(232, 232, 234)
-        $script:Muted  = [Drawing.Color]::FromArgb(140, 140, 148)
-        $script:Sunset = [Drawing.Color]::FromArgb(237, 28, 36)
-        $script:Peach  = [Drawing.Color]::FromArgb(237, 28, 36)
-        $script:Hover  = [Drawing.Color]::FromArgb(26, 26, 30)
-        $script:NavOn  = [Drawing.Color]::FromArgb(30, 24, 26)
-        $script:PlayFg    = [Drawing.Color]::White
-        $script:PlayHover = [Drawing.Color]::FromArgb(255, 64, 70)
-    } elseif ($name -eq 'Midnight') {
-        $script:Red    = [Drawing.Color]::FromArgb(56, 189, 248)
-        $script:Bg     = [Drawing.Color]::FromArgb(19, 26, 36)
-        $script:Side   = [Drawing.Color]::FromArgb(12, 17, 26)
-        $script:Card   = [Drawing.Color]::FromArgb(27, 36, 49)
-        $script:Panel  = [Drawing.Color]::FromArgb(37, 49, 66)
-        $script:Line   = [Drawing.Color]::FromArgb(51, 67, 89)
-        $script:Text   = [Drawing.Color]::FromArgb(232, 240, 248)
-        $script:Muted  = [Drawing.Color]::FromArgb(148, 168, 192)
-        $script:Sunset = [Drawing.Color]::FromArgb(56, 189, 248)
-        $script:Peach  = [Drawing.Color]::FromArgb(56, 189, 248)
-        $script:Hover  = [Drawing.Color]::FromArgb(21, 29, 41)
-        $script:NavOn  = [Drawing.Color]::FromArgb(27, 36, 49)
-        $script:PlayFg    = $script:Side
-        $script:PlayHover = [Drawing.Color]::FromArgb(105, 210, 255)
-        $script:Gradient = $false
-    } elseif ($name -eq 'Santos') {
-        $script:Red    = [Drawing.Color]::FromArgb(52, 211, 153)
-        $script:Bg     = [Drawing.Color]::FromArgb(22, 27, 25)
-        $script:Side   = [Drawing.Color]::FromArgb(14, 18, 16)
-        $script:Card   = [Drawing.Color]::FromArgb(30, 38, 35)
-        $script:Panel  = [Drawing.Color]::FromArgb(40, 50, 46)
-        $script:Line   = [Drawing.Color]::FromArgb(55, 68, 63)
-        $script:Text   = [Drawing.Color]::FromArgb(234, 242, 238)
-        $script:Muted  = [Drawing.Color]::FromArgb(152, 170, 162)
-        $script:Sunset = [Drawing.Color]::FromArgb(52, 211, 153)
-        $script:Peach  = [Drawing.Color]::FromArgb(52, 211, 153)
-        $script:Hover  = [Drawing.Color]::FromArgb(24, 31, 28)
-        $script:NavOn  = [Drawing.Color]::FromArgb(30, 38, 35)
-        $script:PlayFg    = $script:Side
-        $script:PlayHover = [Drawing.Color]::FromArgb(90, 228, 175)
-        $script:Gradient = $false
-    } elseif ($name -eq 'Gold') {
-        $script:Red    = [Drawing.Color]::FromArgb(234, 179, 8)
-        $script:Bg     = [Drawing.Color]::FromArgb(18, 18, 22)
-        $script:Side   = [Drawing.Color]::FromArgb(12, 12, 15)
-        $script:Card   = [Drawing.Color]::FromArgb(26, 26, 32)
-        $script:Panel  = [Drawing.Color]::FromArgb(36, 36, 44)
-        $script:Line   = [Drawing.Color]::FromArgb(52, 52, 62)
-        $script:Text   = [Drawing.Color]::FromArgb(244, 242, 236)
-        $script:Muted  = [Drawing.Color]::FromArgb(165, 160, 148)
-        $script:Sunset = [Drawing.Color]::FromArgb(234, 179, 8)
-        $script:Peach  = [Drawing.Color]::FromArgb(234, 179, 8)
-        $script:Hover  = [Drawing.Color]::FromArgb(22, 22, 27)
-        $script:NavOn  = [Drawing.Color]::FromArgb(28, 28, 35)
-        $script:PlayFg    = $script:Side
-        $script:PlayHover = [Drawing.Color]::FromArgb(250, 204, 21)
-        $script:Gradient = $false
-    } elseif ($name -eq 'Synth') {
-        $script:Red    = [Drawing.Color]::FromArgb(236, 72, 153)
-        $script:Bg     = [Drawing.Color]::FromArgb(24, 14, 38)
-        $script:Side   = [Drawing.Color]::FromArgb(15, 9, 25)
-        $script:Card   = [Drawing.Color]::FromArgb(34, 20, 52)
-        $script:Panel  = [Drawing.Color]::FromArgb(46, 28, 68)
-        $script:Line   = [Drawing.Color]::FromArgb(64, 40, 92)
-        $script:Text   = [Drawing.Color]::FromArgb(248, 238, 252)
-        $script:Muted  = [Drawing.Color]::FromArgb(180, 156, 204)
-        $script:Sunset = [Drawing.Color]::FromArgb(244, 114, 182)
-        $script:Peach  = [Drawing.Color]::FromArgb(236, 72, 153)
-        $script:Hover  = [Drawing.Color]::FromArgb(28, 16, 44)
-        $script:NavOn  = [Drawing.Color]::FromArgb(36, 21, 56)
-        $script:PlayFg    = [Drawing.Color]::White
-        $script:PlayHover = [Drawing.Color]::FromArgb(244, 114, 182)
-        $script:Gradient = $false
-    } elseif ($name -eq 'Slate') {
-        $script:Red    = [Drawing.Color]::FromArgb(203, 213, 225)
-        $script:Bg     = [Drawing.Color]::FromArgb(28, 29, 33)
-        $script:Side   = [Drawing.Color]::FromArgb(20, 21, 24)
-        $script:Card   = [Drawing.Color]::FromArgb(37, 39, 44)
-        $script:Panel  = [Drawing.Color]::FromArgb(48, 51, 58)
-        $script:Line   = [Drawing.Color]::FromArgb(66, 70, 79)
-        $script:Text   = [Drawing.Color]::FromArgb(238, 240, 244)
-        $script:Muted  = [Drawing.Color]::FromArgb(156, 162, 173)
-        $script:Sunset = [Drawing.Color]::FromArgb(203, 213, 225)
-        $script:Peach  = [Drawing.Color]::FromArgb(203, 213, 225)
-        $script:Hover  = [Drawing.Color]::FromArgb(32, 34, 39)
-        $script:NavOn  = [Drawing.Color]::FromArgb(39, 42, 48)
-        $script:PlayFg    = $script:Side
-        $script:PlayHover = [Drawing.Color]::FromArgb(226, 232, 240)
-        $script:Gradient = $false
-    } else {
-        $script:Red    = [Drawing.Color]::FromArgb(255, 168, 70)
-        $script:Bg     = [Drawing.Color]::FromArgb(58, 26, 92)
-        $script:Side   = [Drawing.Color]::FromArgb(38, 16, 64)
-        $script:Card   = [Drawing.Color]::FromArgb(70, 32, 110)
-        $script:Panel  = [Drawing.Color]::FromArgb(88, 42, 132)
-        $script:Line   = [Drawing.Color]::FromArgb(104, 56, 150)
-        $script:Text   = [Drawing.Color]::FromArgb(246, 238, 250)
-        $script:Muted  = [Drawing.Color]::FromArgb(196, 172, 214)
-        $script:Sunset = [Drawing.Color]::FromArgb(255, 176, 84)
-        $script:Peach  = [Drawing.Color]::FromArgb(255, 150, 110)
-        $script:Hover  = [Drawing.Color]::FromArgb(52, 24, 84)
-        $script:NavOn  = [Drawing.Color]::FromArgb(70, 32, 110)
-        $script:PlayFg    = $script:Side
-        $script:PlayHover = $script:Sunset
-        $script:Gradient = $true
-    }
-    foreach ($bn in 'brPanel', 'brRed') {
-        $ob = Get-Variable -Name $bn -Scope Script -ValueOnly -ErrorAction SilentlyContinue
-        if ($ob) { try { $ob.Dispose() } catch { } }
-    }
-    $script:brPanel = New-Object Drawing.SolidBrush $script:Panel
-    $script:brRed   = New-Object Drawing.SolidBrush $script:Red
-    [jaxeLauncher.FlatCombo]::Line = $script:Line; [jaxeLauncher.FlatCombo]::Accent = $script:Red; [jaxeLauncher.FlatCombo]::Card = $script:Card
-}
-Set-ThemePalette $ThemeAtStart
-# Gold watermark: a 160x160 transparent tile (faint warm gold, original diamond lattice), decoded once and kept as a
-# TextureBrush that Paint-Decor tiles behind the cards while the Gold theme is active.
-$GoldTileB64 = @'
-iVBORw0KGgoAAAANSUhEUgAAAKAAAACgCAYAAACLz2ctAAALM0lEQVR42u1d23LiyBJMta6AzZzz/59x/mrfxhijC4jzQPVuBQuouhGesDozQmHHjiS8UlLV
-denK7K//Nf8FkAEYAOxwH/8BcJo4BwByAL8AHAF8gFgCSgDvADoA+4lzCwBbOa+7c84aQAPg7IR8eHAy1L+XANzEeSchXyFkJH4+jvJeK8P7P8rRTHDpDCBz
-Yvk+AfQTN27lotrwB7fys+a7WwTOQppMSGh5/7kYoXtG6hNA78Sl9rCZ4cxo1QYAoxDQ8f0tAn2AARoM5w4APq3kWAN4kz9iH/iNKfnuFoFRSJMb3ql//5Mu
-2xkCiq348y8xm2fjH+z9fMN3txj4pVVjPHfSZbsJl7uVc3bqw0PXDjmDkUUFI0fhRm60mE0MAVcSdvtUyhARtv+S+3ey6CSWAZ8tsQYj7kEw8i8COiHeSi7e
-CZND4Mmbidve850tNhjJjMHoCg+Shvr3N7npLsLqOQAbsX6jEG/g+8JSUzKNWMHOYAXXwo/xngVsZL03Rrpcn/0u5Rvym+RLwg3XRot5N3ApxF2WwtRDQJQL
-deO1/H6Qg1g2TmJgSuHQcSIY6cVaXvMrc3KTvazXQsiXictey4fsSD5awTs4iLetrr2mE3fZIc7lVvJN+KDLTTIYsdaHT3LUirRbvwYMTZH4i/MnImViOVYw
-pD7sA92NXPvhAl3uRo4zLlWRL76D5K1gSDByFrL69Ny5MH5QLszNZcG5Z3KZuAowyoll2NmTTp9nIWAlVi97IlImsOj6cCXZkMFoMWEl4N+dqxMdrgSSb1Yt
-7yWbEVELdqoLxrfhk3zE7A3I7kEXTOEjlYlEI0H0YvkaQ334IQF9I4HTkQqfL4Hp+nAf04Ds1M83IeBJrF7L50ogvDLShFY0Sgk2coli9kwsE4irD/vdkIV1
-2eb7/3Jc0iusahDP4BAYjDSOjQQE5k3JjLjkBR8FI76qtnZsJCC+ef+wb2SpARwdXS7xwmAke9DIcgCwK/i8CMxfH+6EbIV410wC3VpV1XprLZggYqxgLcco
-673iViMLCUi8uj7sR7rcnKzFuS3Eq5tVMyHefmpbJkFg5gaFUY6jZV8wQeBFHdOIHU5EEC8FCUiQgAQJSBAkIEECEgQJSJCABEECEiQgQZCABAlIECQgQQIS
-xKxgO9Zrv9wbXPZEnLjzkAT87ue6wT/CfiMus7g5Z4cEfDm0bMWXkFDvECO4BnwJtGyFn6HdInJoDy0gEYL8auvhp9rwr3eI5ZytTQs4N2o10LPFZdTJ+OTQ
-HhKQgFVJfiO/7x/IVgxKoiDjY6MLnsPlrsWtWmQrtMJkadktRgtI4IFshVcG7XAZbXd61QRRWkACVzO0V8rldi9SmCQBibti3Cch3zFyWkDpZ+PxsZKAFpRC
-PicW7/DETEU9QfSLlRGuAWGoalzLVoxPThBtJRJmSoYERIgYdzvjvJQzCUgXbGkkeIVsxSj3tShMkoAJNxK0L9RD9gqTNQlI4GqG8SjE6yMj5bNcP04EI0ch
-YdL1YRLw8gzW92YYB9zjTU0EPRrWjJ1cV6Ws0eLYSIB3pQy6iyBfg0tl5IxL0+lgrHboYCQjAdN0ub6R4DNCGVRHyp3qgunkuRZGhUkXqjBJAuLHNxK8X4lx
-9xH32Ir7vCbvIERcBQg9N1wDIpmqxpuSDYipRtRiOf0+j9OdZPPaIGGffH3YJdZI8H4lGxDqcjdydHfIdz2cuw7okqlpAdlIYGm5/zJEuKOQsDZEuIOqDx9S
-0+5zCXzBtqoJ9COCfBWAX/KsQpTkW7mmCqgPV6ALXlw91zcSfEas99Zyj15cbgh5/WakJkBPoyYBsSjt2lGlO0Kfy1bIc4gkr7eChbhwi8vOUwsMXQJyUVlg
-mqMUl5vjeSV5n2xuAlIyKxJwOQjdjeYrI0dV1ZhDQdxS7dD7hx0JuCwJeWdc4Gdqv8doOLcW65bPlGZpU1sLukRUG0NychaX6cRSbiRQ2T54liexbjXrw2kS
-0DeAFsb67GAgix82dJYjm1i7tcYAQ1vskgTEosSTQ9zg1J6NLPBZ9gH14aT2D6dCQD8ksjL8P/tm0cbgqjNFxs5ALEuA4V22JX1DAv6wYMRabZhymSdccoOD
-HJ+GXGMbsBkpmWDEJabebSXAYDh3wCVPaG3nKuULkBs/f5TPdyTgsoKR3LDA9xazmukZ6ZLePtBilyQgFpeSaQKCkerJ5ldf0gutR3cBVRQS8IfABxilsT47
-PEGAUuUHYze2n+XvzElALC4lUwW0VBWRza9HXFq4hgjy/lLzaE4k4DKDkcwYDKwCnue7nN+K5Ruf6Nz+Mq4ZwY5o/LiUTCNWsDNYQcv+Dr03eBdh9XTn9ijE
-G5iGYWWkNwQufm/wGOlyrzu3f6cysiPVyQghu9F8s6jfs3G+sVGpEkt5iGhc1fNoDkhsSkLKkxFCrODhRktXcbU3+OuJje3jDM2vJOAPDEas9eGTHPWVNgjE
-XfaRLrcSS/yR6pSs1GfDhNaHfaBh2RuMCWGb/IlImQRckBVEYLNoFZke0Rvbz8ptg/MB04UOMKamlZ7VNIUhoiT3Jj9jR8CRgFhufbiSaHQwWkwEbmzfiAWM
-jZRJQCy7Pqx3o40za8k1ynp2fNxcA35HA6je2O5HwJF8JODkno1mht1opZJv7SLn0ZCASK8+3M/QALq6IWzD9R4JCLx4N5qTKHclLvdjRmEbBiFIpz58VPuH
-jwEud43XCdvQAiaEQ2Aw4rXkcrl2R/KRgHgyJTMahhllaixHso0EJOCf2T/sGwm85u8udbktEvB1wUhmaCRgSY1BCOauD3dqANFwpSXnqxo9HxUJ+EorWOMf
-8cLNk1pyBAkYXR8ulbDNno+Ga8DvblbVwjYELSC+s0FhlIO1XBIQf7JjmqALJkhAgiABCRKQIEhAggQkCBKQIAEJggQkSECCIAEJEpAgSECCBCQIxLdjedmA
-QQ31JohvIWAh5MuVbsVvcM4J8Q0E1LIBX0JCvUOMIF6yBtSyAX6GcYvEJOSJP2MBr2cYf6oZJ3qHWM4ticTcFvB6t//HjQE7h1Qk5InvJ+BGft8/kA0YlERB
-xsdGzIAMwNq6218rTJbcLUY8idxPm3ABA3YYjBBzoFIztPsiILcXojBJELgzQ3ullnxdETEtoFSz8QgiVIz7JOQ7ImIygp4g+sXKCAHbDO2NkLDDJaMyxjYj
-nMUKZkzJELDP0NayFeOz3TBeNZIEJBAgxt3ONZxolGDEojBJIMnq2sYqW1E8qTBZk4DEnUaW1qKHXNyIVM5y4TgRjByFhKwPE3qG9ij86UOaEbwUvZ8IejRI
-TXVyXUWNjORd7jp2hrYTs7kVy/dbXGoTGIywPpwmaolyvTJosGyFE/Z2qgumk/9eGBUm3ZMKk8TPdbm+keUzQhk0A/Dmblw8CBFXAULPrA8jqUaC9ysx7j7i
-Hr8AVMWNi32yeW2QsGd9GMlVNd6UbEVMNawWy3kC8OEmhnPXAV0yTExj8Y0E71eyFaEudyPH30ryxYNkcy+kmopwB1UfPlCuFMk0EsT0/4nVbC2luFb+vQqo
-D1d8X4tLsWxVE/JHBPkqWe+5W0ryziBX1QToadANL6+e6xsJPiPWe2u5R49Liu8YOpqjlW9Bjun6cC/nUfwGi9FOHlW6LdRtb8V4HR6R1xmTzU1ASmbFd4cl
-yZVlgWm2UlxuDoOSvDMqiFuqHXr/MIceLQOhuyF9ZeSoqmqmUlxuSLNUAVaQa8HluOHOGIxCkXRvyIZkAGpfits+IOFJGM36cLpuOCQnbFmy+TXixskFU36+
-NQYY+hvD+vAy4BuQi4D+gCkD5Nv4zv8HcKxyXNOtc6YAAAAASUVORK5CYII=
-'@
-$script:GoldBrush = $null
-try {
-    $tileBytes = [Convert]::FromBase64String(($GoldTileB64 -replace '\s', ''))
-    $tileMs = New-Object IO.MemoryStream (, $tileBytes)
-    $tileImg = [Drawing.Image]::FromStream($tileMs)
-    $script:GoldTile = New-Object Drawing.Bitmap($tileImg)
-    $tileImg.Dispose(); $tileMs.Dispose()
-    $script:GoldBrush = New-Object Drawing.TextureBrush($script:GoldTile, [Drawing.Drawing2D.WrapMode]::Tile)
-} catch { $script:GoldBrush = $null }
-$Green  = [Drawing.Color]::FromArgb(88, 200, 124)
-$Amber  = [Drawing.Color]::FromArgb(242, 184, 64)
-$White  = [Drawing.Color]::White
-$Bullet = ([string][char]0x2022) + ' '
-$Star = ([string][char]0x2605) + ' '
-$fBase = New-Object Drawing.Font('Segoe UI', 10)
-$fSm   = New-Object Drawing.Font('Segoe UI', 9.5)
-$fH1   = New-Object Drawing.Font('Segoe UI Semibold', 18)
-$fH2   = New-Object Drawing.Font('Segoe UI Semibold', 11)
-$script:uiScale = 1.0
-$script:lastPageW = 720
-# ---- one right edge for every value control; the Santos wallpaper ----
-# Value controls (drop-downs, segmented bars, sliders, the Advanced switches box) and the Reset tab / ? Controls / Switches
-# buttons are placed from their own page's client width (scrollbar included) with the same 32 px margin and no Anchor:
-# an Anchor taken before a page's vertical scrollbar appeared left some rows 12-17 px further right than the rest.
-$script:ctrlW = 420
-$script:edgeBusy = $false
-$script:edgeAgain = $false
-function Get-RightEdge($ctl) {
-    $par = $ctl.Parent
-    if ($par) { return ($par.ClientSize.Width - 32) }
-    $script:lastPageW - 32
-}
-function Set-ControlEdge($c) {
-    if (-not $c -or -not $c.Parent) { return }
-    $cw = $script:ctrlW; $sc = $script:uiScale
-    if ($c.Anchor -ne [Windows.Forms.AnchorStyles]'Top, Left') { $c.Anchor = [Windows.Forms.AnchorStyles]'Top, Left' }
-    if ($c.Name -eq 'jaxeSlider') {
-        $c.Size = New-Object Drawing.Size($cw, [int](32 * $sc))
-        $sbw = [int](68 * (Get-UiMult)); foreach ($b in $c.Controls) { $b.Size = New-Object Drawing.Size($sbw, $c.Height) }
-    } elseif ($c -is [Windows.Forms.Panel]) {
-        $cnt = [math]::Max(1, $c.Controls.Count)
-        $bw = [int]([math]::Min($cw, [int](105 * $sc * $cnt)) / $cnt)
-        $c.Size = New-Object Drawing.Size(($bw * $cnt), [int](32 * $sc))
-        $i = 0
-        foreach ($b in $c.Controls) { $b.Location = New-Object Drawing.Point(($i * $bw), 0); $b.Size = New-Object Drawing.Size($bw, $c.Height); $i++ }
-    } else { $c.Width = $cw }
-    $c.Left = (Get-RightEdge $c) - $c.Width
-}
-$script:edgeKey = ''
-function Set-RightEdges {
-    if ($script:edgeBusy) { $script:edgeAgain = $true; return }
-    $script:edgeBusy = $true
-    try {
-        $tries = 0
-        do {
-            $script:edgeAgain = $false
-            $tries++
-            if ($boxes) { foreach ($c in @($boxes.Values)) { Set-ControlEdge $c } }
-            if ($xt) { Set-ControlEdge $xt }
-            foreach ($rb in @($resetBtns)) { if ($rb -and $rb.Parent) { $rb.Anchor = [Windows.Forms.AnchorStyles]'Top, Left'; $rb.Left = (Get-RightEdge $rb) - $rb.Width } }
-            if ($ctlBtn -and $ctlBtn.Parent) { $ctlBtn.Anchor = [Windows.Forms.AnchorStyles]'Top, Left'; $ctlBtn.Left = (Get-RightEdge $ctlBtn) - $resetBtns[0].Width - 8 - $ctlBtn.Width }
-            if ($swBtn -and $swBtn.Parent) { $swBtn.Anchor = [Windows.Forms.AnchorStyles]'Top, Left'; $swBtn.Left = (Get-RightEdge $swBtn) - $resetBtns[0].Width - 8 - $ctlBtn.Width - 8 - $swBtn.Width }
-            # The divider lines of Graphics, Detail, System and the search page end at the same edge as the controls.
-            if ($pages -and $pages.Count -ge 4) {
-                foreach ($pg in @($pages[1], $pages[2], $pages[3], $pgSearch)) {
-                    if (-not $pg) { continue }
-                    foreach ($ln in $pg.Controls) { if ($ln -is [Windows.Forms.Panel] -and $ln.Height -le 2 -and $ln.Left -eq 32) { $ln.Width = [math]::Max(100, $pg.ClientSize.Width - 64) } }
-                }
-            }
-            foreach ($ec in (@($boxes.Values) + @($xt))) {
-                if ($ec -and $ec.Parent -and (($ec.Left + $ec.Width) -ne (Get-RightEdge $ec))) { $script:edgeAgain = $true; break }
-            }
-        } while ($script:edgeAgain -and $tries -lt 3)
-        Set-RowColumns
-        $script:edgeKey = Get-EdgeKey
-    } finally { $script:edgeBusy = $false }
-}
-# What the right edges depend on: the width of every page, the UI scale and how many controls each page
-# holds (not the height, which the help bar changes). A tab switch with the same key has nothing to move (laying
-# out every row again took about a second).
-function Get-EdgeKey {
-    $k = "$(Get-UiMult)|$($script:searchActive)"
-    foreach ($pg in @($pages) + @($pgSearch)) { if ($pg) { $k += "|$($pg.ClientSize.Width):$($pg.Controls.Count)" } }
-    $k
-}
-function Set-RowColumns {
-    if (-not $pages -or $pages.Count -lt 4 -or -not $pageRows) { return }
-    $um = Get-UiMult
-    foreach ($pi in 1, 2, 3) {
-        if (-not $pageRows.ContainsKey($pi)) { continue }
-        $pg = $pages[$pi]
-        # Rows the search has moved out are placed by the search page.
-        $recs = @($pageRows[$pi] | Where-Object { $_.Ctrls.Count -and $_.Ctrls[0].Parent -eq $pg })
-        if (-not $recs.Count) { continue }
-        $W = $pg.ClientSize.Width
-        $gap = [int](32 * $um)
-        $colW = [int](($W - 64 - $gap) / 2)
-        $two = $colW -ge [int](400 * $um)
-        $labW = if ($two) { [int]($colW * 0.36) } else { $script:labelW }
-        $avail = $colW - $labW - 8
-        $half = if ($two) { [int][math]::Ceiling($recs.Count / 2) } else { $recs.Count }
-        $rowH = [int](44 * $um)
-        $y0 = [int]$recs[0].Y0
-        $pg.SuspendLayout()
-        try {
-            for ($k = 0; $k -lt $recs.Count; $k++) {
-                $rec = $recs[$k]
-                $col = [int]($k -ge $half)
-                $top = if ($two) { $y0 + ($k - $col * $half) * $rowH } else { [int]$rec.Y0 }
-                $x = 32 + $col * ($colW + $gap)
-                for ($i = 0; $i -lt $rec.Ctrls.Count; $i++) {
-                    $c = $rec.Ctrls[$i]
-                    $c.Top = $top + $rec.Offs[$i]
-                    # Controls centred in the row card and no taller than it (pills grew past its border).
-                    if ($c -ne $rowLabels[$rec.Key] -and $c.Height -gt 2) {
-                        $mh = [int](34 * $um)
-                        if ($c -is [Windows.Forms.Panel] -and $c.Height -gt $mh) { $c.Height = $mh; foreach ($b in $c.Controls) { $b.Height = $mh } }
-                        $c.Top = $top + [int](22 * $um) - [int]($c.Height / 2)
-                    }
-                    if ($c -eq $rowLabels[$rec.Key]) { $c.Left = $x; if ($labW) { $c.Width = $labW } }
-                    elseif ($c -is [Windows.Forms.Panel] -and $c.Height -le 2) { $c.Left = $x; $c.Width = $(if ($two) { $colW } else { $W - 64 }) }
-                    elseif ($two) {
-                        if (($c -is [Windows.Forms.ComboBox] -or $c -is [Windows.Forms.TextBox] -or $c.Name -eq 'jaxeSlider') -and $c.Width -gt $avail) { $c.Width = $avail; $c.Invalidate() }
-                        elseif ($c -is [Windows.Forms.Panel] -and $c.Width -gt $avail -and $c.Controls.Count) {
-                            $bw = [int][math]::Floor($avail / $c.Controls.Count); $b0 = 0
-                            foreach ($b in $c.Controls) { $b.Left = $b0; $b.Width = $bw; $b0 += $bw }
-                            $c.Width = $bw * $c.Controls.Count
-                        }
-                        $c.Left = $x + $colW - $c.Width
-                    }
-                }
-            }
-        } finally { $pg.ResumeLayout($false); $pg.Invalidate() }
-        # System's bottom spacer follows the last row (in two columns the page ends far above its one-column spot).
-        if ($pi -eq 3 -and $sySpacer) {
-            $last = $recs[$(if ($two) { $half - 1 } else { $recs.Count - 1 })]
-            $sySpacer.Top = [int]$last.Ctrls[0].Top + $rowH
-        }
-    }
-}
-# A curved ribbon as one polygon: the trunk (tapering) or a palm frond (pointed leaf), from a quadratic curve.
-function New-Ribbon($x0, $y0, $cx, $cy, $x1, $y1, $n, $kind, $wa, $wb) {
-    $lf = @(); $rt = @()
-    for ($i = 0; $i -le $n; $i++) {
-        $t = $i / $n; $u = 1 - $t
-        $px = $u * $u * $x0 + 2 * $u * $t * $cx + $t * $t * $x1
-        $py = $u * $u * $y0 + 2 * $u * $t * $cy + $t * $t * $y1
-        $dx = 2 * $u * ($cx - $x0) + 2 * $t * ($x1 - $cx)
-        $dy = 2 * $u * ($cy - $y0) + 2 * $t * ($y1 - $cy)
-        $dl = [math]::Sqrt($dx * $dx + $dy * $dy); if ($dl -lt 0.001) { $dl = 1 }
-        $nx = -$dy / $dl; $ny = $dx / $dl
-        $wd = if ($kind -eq 'trunk') { $wa + ($wb - $wa) * $t } else { $wa * [math]::Sin([math]::PI * $t) * (1 - 0.35 * $t) }
-        $lf += [Drawing.PointF]::new([single]($px + $nx * $wd), [single]($py + $ny * $wd))
-        $rt += [Drawing.PointF]::new([single]($px - $nx * $wd), [single]($py - $ny * $wd))
-    }
-    [array]::Reverse($rt)
-    , [Drawing.PointF[]](@($lf) + @($rt))
-}
-# One palm (trunk, crown, nine fronds) as separate polygons, base at ($bx, $by), $ht tall, $lean > 0 leans the crown right.
-function Add-PalmPolys($list, $bx, $by, $ht, $lean) {
-    $kx = $bx + $lean * $ht * 0.22; $ky = $by - $ht
-    $qx = $bx - $lean * $ht * 0.10; $qy = $by - $ht * 0.5
-    [void]$list.Add((New-Ribbon $bx $by $qx $qy $kx $ky 14 'trunk' ($ht * 0.034) ($ht * 0.017)))
-    $cr = $ht * 0.035; $pts = @()
-    for ($i = 0; $i -lt 12; $i++) { $an = $i * [math]::PI / 6; $pts += [Drawing.PointF]::new([single]($kx + $cr * [math]::Cos($an)), [single]($ky + $cr * [math]::Sin($an))) }
-    [void]$list.Add([Drawing.PointF[]]$pts)
-    foreach ($a in @(-190, -165, -140, -115, -90, -65, -40, -15, 10)) {
-        $rad = $a * [math]::PI / 180; $cs = [math]::Cos($rad); $sn = [math]::Sin($rad)
-        $fl = $ht * (0.40 + 0.06 * [math]::Abs($cs))
-        $ex = $kx + $fl * $cs; $ey = $ky + $fl * $sn + $fl * 0.38 * [math]::Abs($cs)
-        $fx = $kx + $fl * 0.55 * $cs; $fy = $ky + $fl * 0.55 * $sn - $fl * 0.20
-        [void]$list.Add((New-Ribbon $kx $ky $fx $fy $ex $ey 10 'leaf' ($ht * 0.05) 0))
-    }
-}
-# Theme decor, all vector or tiled so text stays crisp. Purple: dark-violet palms (bottom right). Gold: tiled watermark.
-# Santos: Los Santos downtown skyline silhouettes (#0D1311), big cluster bottom right, small one bottom left.
-# Synth: retro outrun horizon grid along the bottom, Midnight: micro-dot grid, Red: carbon weave (each about 5% opacity).
-# Slate: none. Each page draws its own slice (translated by its position), so a backdrop is one piece under every page.
-$script:PalmKey = ''
-$script:DecorKey = ''
-$script:DecorBmp = $null
-$script:PalmPolys = $null
-$script:SkyKey = ''
-$script:SkyPolys = $null
-$script:TileMid = $null
-$script:TileRed = $null
-# Skyline design grid: x 0..100, y 0..100 up from the ground (Maze Bank Tower with its crown, an Aon-style slanted tower,
-# the 777 Tower with antenna, and lower blocks around them).
-$script:SkyR = @(
-    @(0,0, 0,28, 6,28, 6,34, 14,34, 14,0),
-    @(12,0, 12,70, 16,76, 26,84, 26,0),
-    @(28,0, 28,86, 31,86, 31,92, 33,92, 33,98, 34,98, 34,100, 36,100, 36,98, 37,98, 37,92, 39,92, 39,86, 42,86, 42,0),
-    @(44,0, 44,60, 47,60, 47,66, 51,66, 51,72, 54,72, 54,0),
-    @(52.5,72, 52.5,82, 53.5,82, 53.5,72),
-    @(54,0, 54,40, 64,40, 64,46, 72,46, 72,0),
-    @(70,0, 70,30, 82,30, 82,24, 100,24, 100,0),
-    @(60,0, 60,54, 64,54, 64,0)
-)
-$script:SkyL = @(
-    @(0,0, 0,45, 8,45, 8,52, 20,52, 20,0),
-    @(18,0, 18,70, 22,70, 22,76, 30,76, 30,0),
-    @(28,0, 28,38, 44,38, 44,0),
-    @(40,0, 40,56, 44,56, 44,62, 54,62, 54,0),
-    @(52,0, 52,30, 70,30, 70,0)
-)
-function Paint-Decor($g, $hostCtl, $pg) {
-    $theme = $script:CurTheme
-    if ($theme -eq 'Slate' -or -not $hostCtl) { return }
-    $w = $hostCtl.ClientSize.Width; $h = $hostCtl.ClientSize.Height
-    if ($w -le 0 -or $h -le 0) { return }
-    # Fixed bottom anchor: the form height above the launch bar, so palms / skylines / grids / watermarks never move when
-    # the help bar (descPanel) rises over the page.
-    $bgBottom = $h
-    if ($f -and $bar) { $bgBottom = [math]::Max($h, [int]($f.ClientSize.Height - $bar.Height - $hostCtl.Top)) }
-    $h = $bgBottom
-    $ox = 0; $oy = 0
-    if ($pg) { $ox = $pg.Left; $oy = $pg.Top }
-    # The backdrop is drawn once per theme and size into a bitmap; a paint copies only the part it needs. Every
-    # transparent label and rounded control repaints what is behind it, so drawing the palms / skyline shape by shape
-    # each time made a tab switch run this 30 to 70 times.
-    $key = "$theme,$w,$h"
-    if ($script:DecorKey -ne $key -or -not $script:DecorBmp) {
-        if ($script:DecorBmp) { try { $script:DecorBmp.Dispose() } catch { } }
-        $script:DecorBmp = $null; $script:DecorKey = ''
-        $bmp = New-Object Drawing.Bitmap($w, $h, [Drawing.Imaging.PixelFormat]::Format32bppPArgb)
-        $lg = [Drawing.Graphics]::FromImage($bmp)
-        try { Draw-DecorLayer $lg $theme $w $h } finally { $lg.Dispose() }
-        $script:DecorBmp = $bmp; $script:DecorKey = $key
-    }
-    # Clip bounds in this graphics' coordinates (the page's, or the control's); the bitmap is in page-area ones.
-    $cb = $g.VisibleClipBounds
-    $sx = [int][math]::Floor($cb.X) + $ox; $sy = [int][math]::Floor($cb.Y) + $oy
-    $cw = [int][math]::Ceiling($cb.Width) + 1; $ch = [int][math]::Ceiling($cb.Height) + 1
-    if ($sx -lt 0) { $cw += $sx; $sx = 0 }
-    if ($sy -lt 0) { $ch += $sy; $sy = 0 }
-    $cw = [math]::Min($cw, $w - $sx); $ch = [math]::Min($ch, $h - $sy)
-    if ($cw -le 0 -or $ch -le 0) { return }
-    $g.DrawImage($script:DecorBmp, (New-Object Drawing.Rectangle(($sx - $ox), ($sy - $oy), $cw, $ch)), (New-Object Drawing.Rectangle($sx, $sy, $cw, $ch)), [Drawing.GraphicsUnit]::Pixel)
-}
-# The theme's backdrop itself, in page-area coordinates (0,0 = the page area's top left), $w x $h.
-function Draw-DecorLayer($g, $theme, $w, $h) {
-    if ($theme -eq 'Gold') {
-        if ($script:GoldBrush) { $g.FillRectangle($script:GoldBrush, 0, 0, $w, $h) }
-    } elseif ($theme -eq 'Purple') {
-        $key = "$w,$h"
-        if ($script:PalmKey -ne $key -or -not $script:PalmPolys) {
-            $list = New-Object Collections.ArrayList
-            $u0 = [math]::Min($h, $w * 0.62)
-            Add-PalmPolys $list ($w - 0.075 * $w) ($h + 6) (0.42 * $u0) (-1)
-            Add-PalmPolys $list ($w - 0.165 * $w) ($h + 6) (0.30 * $u0) 0.7
-            Add-PalmPolys $list ($w - 0.235 * $w) ($h + 6) (0.20 * $u0) (-0.6)
-            $script:PalmPolys = $list; $script:PalmKey = $key
-        }
-        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x19, 0x0A, 0x2B))
-        try { foreach ($poly in $script:PalmPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
-    } elseif ($theme -eq 'Santos') {
-        $key = "$w,$h"
-        if ($script:SkyKey -ne $key -or -not $script:SkyPolys) {
-            $list = New-Object Collections.ArrayList
-            $scR = [math]::Min(0.52 * $h, 0.34 * $w) / 100.0
-            $scL = [math]::Min(0.30 * $h, 0.20 * $w) / 100.0
-            foreach ($d in $script:SkyR) {
-                $pts = @()
-                for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($w - (100 - $d[$i]) * $scR), [single]($h + 2 - $d[$i + 1] * $scR)) }
-                [void]$list.Add([Drawing.PointF[]]$pts)
-            }
-            foreach ($d in $script:SkyL) {
-                $pts = @()
-                for ($i = 0; $i -lt $d.Count; $i += 2) { $pts += [Drawing.PointF]::new([single]($d[$i] * $scL), [single]($h + 2 - $d[$i + 1] * $scL)) }
-                [void]$list.Add([Drawing.PointF[]]$pts)
-            }
-            $script:SkyPolys = $list; $script:SkyKey = $key
-        }
-        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $br = New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(0x0D, 0x13, 0x11))
-        try { foreach ($poly in $script:SkyPolys) { $g.FillPolygon($br, $poly) } } finally { $br.Dispose() }
-    } elseif ($theme -eq 'Synth') {
-        $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
-        $pen = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 236, 72, 153), 1)
-        try {
-            $hy = [single]($h * 0.70); $cx = [single]($w / 2.0); $sp = $w / 9.0
-            $g.DrawLine($pen, [single]0, $hy, [single]$w, $hy)
-            for ($k = 1; $k -le 8; $k++) {
-                $t = [math]::Pow($k / 8.0, 2)
-                $yy = [single]($hy + $t * ($h - $hy))
-                $g.DrawLine($pen, [single]0, $yy, [single]$w, $yy)
-            }
-            for ($i = -12; $i -le 12; $i++) { $g.DrawLine($pen, $cx, $hy, [single]($cx + $i * $sp), [single]$h) }
-        } finally { $pen.Dispose() }
-    } elseif ($theme -eq 'Midnight') {
-        if (-not $script:TileMid) {
-            $tb = New-Object Drawing.Bitmap(24, 24, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-            $tg = [Drawing.Graphics]::FromImage($tb)
-            try { $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(14, 56, 189, 248)); $tg.FillRectangle($tbr, 11, 11, 2, 2); $tbr.Dispose() } finally { $tg.Dispose() }
-            $script:TileMid = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
-        }
-        $g.FillRectangle($script:TileMid, 0, 0, $w, $h)
-    } elseif ($theme -eq 'Red') {
-        if (-not $script:TileRed) {
-            $tb = New-Object Drawing.Bitmap(8, 8, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
-            $tg = [Drawing.Graphics]::FromImage($tb)
-            try {
-                $tp = New-Object Drawing.Pen([Drawing.Color]::FromArgb(13, 237, 28, 36), 1)
-                $tbr = New-Object Drawing.SolidBrush([Drawing.Color]::FromArgb(7, 237, 28, 36))
-                $tg.FillRectangle($tbr, 0, 0, 4, 4); $tg.FillRectangle($tbr, 4, 4, 4, 4)
-                $tg.DrawLine($tp, 0, 8, 8, 0); $tg.DrawLine($tp, -1, 1, 1, -1); $tg.DrawLine($tp, 7, 9, 9, 7)
-                $tp.Dispose(); $tbr.Dispose()
-            } finally { $tg.Dispose() }
-            $script:TileRed = New-Object Drawing.TextureBrush($tb, [Drawing.Drawing2D.WrapMode]::Tile)
-        }
-        $g.FillRectangle($script:TileRed, 0, 0, $w, $h)
-    }
-}
-# Hooks every page: double buffering, re-aligning the value controls whenever the client size changes (a scrollbar
-# appearing), and the theme backdrops (Santos wallpaper, Purple palms, Gold pattern). A scroll, mouse-wheel turn or resize
-# repaints the page whole, so a backdrop never smears or tiles while the rows scroll over it.
-# Pages never scroll sideways: only vertically (a horizontal bar appeared whenever rows were wider than the page minus its scrollbar).
-function Set-NoHScroll($p) {
-    try { $p.AutoScroll = $true; $p.HorizontalScroll.Maximum = 0; $p.HorizontalScroll.Visible = $false } catch { }
-    $p.Add_ClientSizeChanged({ try { $this.HorizontalScroll.Maximum = 0; $this.HorizontalScroll.Visible = $false } catch { } })
-}
-$script:pgEdgeW = @{}
-function Add-PageHooks($pg) {
-    Set-NoHScroll $pg
-    [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($pg, $true, $null)
-    # Right edges follow the width only: the help bar showing or hiding changes just the height, and laying every
-    # row out again then took the first Graphics visit a quarter of a second.
-    $pg.Add_ClientSizeChanged({
-        if ($script:pgEdgeW[$this] -ne $this.ClientSize.Width) { $script:pgEdgeW[$this] = $this.ClientSize.Width; Set-RightEdges }
-    })
-    $pg.Add_Paint({ param($o, $ev) Paint-Decor $ev.Graphics $o.Parent $o })
-    $pg.Add_Resize({ $this.Invalidate($true) })
-    $pg.Add_Scroll({ $this.Invalidate($true) })
-    $pg.Add_MouseWheel({ $this.Invalidate($true) })
-}
-# ---- UI scale (System > UI scale): one multiplier on top of the window-width scale ----
-$script:rowScaleApplied = 1.0
-$script:rsBase = @{}
-$script:toolRows = New-Object Collections.ArrayList
-$script:navTop = 146; $script:navH = 44
-$script:sbMult = 0.0
-function Get-UiMult {
-    switch ([string]$s.UiScale) { '75%' { 0.75 } '85%' { 0.85 } '115%' { 1.15 } '125%' { 1.25 } '150%' { 1.5 } default { 1.0 } }
-}
-$script:uiMultApplied = Get-UiMult
-$script:uiScaleTimer = $null
-function Get-RsBase($rsCtl) {
-    if (-not $script:rsBase.ContainsKey($rsCtl)) { $script:rsBase[$rsCtl] = @{ T = $rsCtl.Top; H = $rsCtl.Height; L = $rsCtl.Left; W = $rsCtl.Width } }
-    $script:rsBase[$rsCtl]
-}
-# $what: any of T (top), H (height), L (left), W (width), each scaled from the control's own first-seen value.
-function Set-RsCtl($rsCtl, $rs, $what) {
-    $rsB = Get-RsBase $rsCtl
-    if ($what.Contains('T')) { $rsCtl.Top = [int]($rsB.T * $rs) }
-    if ($what.Contains('H')) { $rsCtl.Height = [int]($rsB.H * $rs) }
-    if ($what.Contains('L')) { $rsCtl.Left = [int]($rsB.L * $rs) }
-    if ($what.Contains('W')) { $rsCtl.Width = [int]($rsB.W * $rs) }
-}
-# Sidebar, search box, nav tabs, PLAY button, help panel heights and the minimum window size follow the multiplier.
-function Set-SidebarScale($m, [switch]$Force) {
-    if (-not $sidebar -or -not $navBtns -or $navBtns.Count -lt 6 -or -not $f) { return }
-    if (-not $Force -and $script:sbMult -eq $m) { return }
-    $script:sbMult = $m
-    $sbW = [int](200 * $m)
-    if ($sidebar.Width -ne $sbW) { $sidebar.Width = $sbW }
-    $script:navTop = [int](146 * $m); $script:navH = [int](44 * $m)
-    $nbF = New-Object Drawing.Font('Segoe UI', [single](10 * $m))
-    $nbPad = [int](24 * $m)
-    for ($i = 0; $i -lt $navBtns.Count; $i++) {
-        $nb = $navBtns[$i]
-        $nb.SetBounds(0, ($script:navTop + $script:navH * $i), $sbW, $script:navH)
-        $nb.Font = $nbF
-        $nb.Padding = New-Object Windows.Forms.Padding($nbPad, 0, 0, 0)
-    }
-    $accW = [int][math]::Max(3, [math]::Round(4 * $m))
-    $accent.Size = New-Object Drawing.Size($accW, $script:navH)
-    $ai = Get-CurPageIdx
-    if ($ai -ge 0) { $accent.Top = $script:navTop + $script:navH * $ai }
-    $gx = [int](18 * $m)
-    $gsp.SetBounds($gx, [int](92 * $m), ($sbW - 2 * $gx), [int](28 * $m))
-    $sf = New-Object Drawing.Font('Segoe UI', [single](9.5 * $m))
-    $gtb.Font = $sf; $gph.Font = $sf; $gcl.Font = $sf
-    $gtb.SetBounds([int](8 * $m), [int](5 * $m), ($gsp.Width - [int](38 * $m)), [int](20 * $m))
-    $gph.SetBounds([int](8 * $m), [int](5 * $m), ($gsp.Width - [int](40 * $m)), [int](18 * $m))
-    $gcl.SetBounds(($gsp.Width - [int](26 * $m)), [int](2 * $m), [int](24 * $m), [int](24 * $m))
-    foreach ($sbC in @($sidebar.Controls)) {
-        if ($sbC -isnot [Windows.Forms.Label]) { continue }
-        if ($sbC.Text -eq '+') { continue }
-        if ($sbC.Text -eq 'jaxe') {
-            $sbC.Font = New-Object Drawing.Font('Segoe UI Semibold', [single](24 * $m))
-            $bw0 = $sbC.GetPreferredSize([Drawing.Size]::Empty).Width
-            $sbC.SetBounds([int](22 * $m), [int](16 * $m), [int]($bw0), [int](44 * $m))
-            if ($plusLbl) {
-                $plusLbl.Font = New-Object Drawing.Font('Segoe UI', [single](24 * $m), [Drawing.FontStyle]::Bold)
-                $pw0 = $plusLbl.GetPreferredSize([Drawing.Size]::Empty).Width
-                $plusLbl.SetBounds(($sbC.Right - 4), $sbC.Top, [int]($pw0), $sbC.Height)
-            }
-        } else {
-            $sbC.SetBounds([int](25 * $m), [int](62 * $m), [int](160 * $m), [int](20 * $m))
-            $sbC.Font = New-Object Drawing.Font('Segoe UI', [single](8.5 * $m))
-        }
-    }
-    $plX = [int](20 * $m)
-    $play.Left = $plX; $play.Width = $sbW - 2 * $plX
-    if ($Gradient) { $play.Font = New-Object Drawing.Font('Segoe UI Black', [single](13.5 * $m)) }
-    else { $play.Font = New-Object Drawing.Font('Segoe UI Semibold', [single](12.5 * $m)) }
-    $launchLbl.Top = [int](12 * $m); $launchLbl.Height = [int](16 * $m); $launchLbl.Width = [int](200 * $m)
-    $launchLbl.Font = New-Object Drawing.Font('Segoe UI Semibold', [single](8 * $m))
-    $script:DescH = [int](116 * $m); $script:DescHMax = [int](96 * $m); $script:DescHCap = [int](248 * $m)
-    $wa = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    $extra = [math]::Max(0.0, $m - 1.0)
-    $mw = [math]::Max(936, [math]::Min([int](936 + 200 * $extra), $wa.Width))
-    $mh = [math]::Max(723, [math]::Min([int](723 * (1 + 0.5 * $extra)), $wa.Height))
-    if ($f.MinimumSize.Width -ne $mw -or $f.MinimumSize.Height -ne $mh) { $f.MinimumSize = New-Object Drawing.Size($mw, $mh) }
-}
-# Row heights, page titles, cards and Tools rows (everything laid out from fixed pixel values) follow the multiplier.
-function Set-RowScale($rs) {
-    if ([math]::Abs($rs - $script:rowScaleApplied) -lt 0.001) { return }
-    $script:rowScaleApplied = $rs
-    $rsFt = New-Object Drawing.Font('Segoe UI Semibold', [single](18 * $rs))
-    $rsFs = New-Object Drawing.Font('Segoe UI', [single](9.5 * $rs))
-    $rsFh = New-Object Drawing.Font('Segoe UI Semibold', [single](11 * $rs))
-    foreach ($rsPi in @($pageRows.Keys)) {
-        $rsPg = $pages[$rsPi]
-        foreach ($rsRec in $pageRows[$rsPi]) {
-            if (-not $rsRec.PSObject.Properties['BaseY0']) {
-                Add-Member -InputObject $rsRec -NotePropertyName BaseY0 -NotePropertyValue ([int]$rsRec.Y0)
-                Add-Member -InputObject $rsRec -NotePropertyName BaseOffs -NotePropertyValue ([int[]]@($rsRec.Offs))
-            }
-            $rsRec.Y0 = [int]($rsRec.BaseY0 * $rs)
-            for ($rsI = 0; $rsI -lt $rsRec.Ctrls.Count; $rsI++) {
-                $rsRec.Offs[$rsI] = [int]($rsRec.BaseOffs[$rsI] * $rs)
-                $rsC = $rsRec.Ctrls[$rsI]
-                if ($rsC.Parent -eq $rsPg) { $rsC.Top = $rsRec.Y0 + $rsRec.Offs[$rsI] }
-                if ($rsC -is [Windows.Forms.Label]) { $rsC.Height = [int](24 * $rs) }
-            }
-        }
-    }
-    foreach ($rsPg in (@($pages) + @($pgSearch))) {
-        if ($rsPg.Controls.Count -lt 2) { continue }
-        $rsT = $rsPg.Controls[0]; $rsS = $rsPg.Controls[1]
-        Set-RsCtl $rsT $rs 'TH'; $rsT.Font = $rsFt
-        Set-RsCtl $rsS $rs 'TH'; $rsS.Font = $rsFs
-    }
-    Set-RsCtl $searchNone $rs 'T'; $searchNone.Font = $rsFs
-    Set-RsCtl $hwCard $rs 'TH'
-    $rsK = 0
-    foreach ($rsC in @($hwCard.Controls)) { Set-RsCtl $rsC $rs 'TH'; $rsC.Font = $(if ($rsK -eq 0) { $rsFh } else { $rsFs }); $rsK++ }
-    Set-RsCtl $fCard $rs 'TH'
-    Set-RsCtl $lblGameFolder $rs 'TH'; $lblGameFolder.Font = $rsFh
-    Set-RsCtl $gt $rs 'T'; $gt.Font = $rsFs
-    Set-RsCtl $gb $rs 'THW'; $gb.Font = $rsFs
-    Set-RsCtl $folderStatus $rs 'TH'; $folderStatus.Font = $rsFs
-    Set-RsCtl $lblProfile $rs 'TH'; $lblProfile.Font = $rsFh
-    Set-RsCtl $profNote $rs 'H'; $profNote.Font = $rsFs
-    Set-RsCtl $tuneLbl $rs 'H'; $tuneLbl.Font = $rsFs
-    foreach ($rsC in @($autoBtn, $tuneBtn)) { Set-RsCtl $rsC $rs 'H'; $rsC.Font = $rsFs }
-    $tuneBox.Font = $rsFs
-    foreach ($rsC in @($slotBtns)) { Set-RsCtl $rsC $rs 'H'; $rsC.Font = $rsFs }
-    Set-RsCtl $logBar $rs 'THW'
-    $rsK = 0
-    foreach ($rsC in @($logToggle)) { $rsC.SetBounds([int](160 * $rsK * $rs), 0, [int](160 * $rs), [int](30 * $rs)); $rsC.Font = $rsFs; $rsK++ }
-    Set-RsCtl $logCard $rs 'T'
-    foreach ($rsTr in $script:toolRows) {
-        $rsY = [int]$rsTr[3]
-        $rsTr[0].SetBounds(32, [int](($rsY + 8) * $rs), [int](176 * $rs), [int](44 * $rs)); $rsTr[0].Font = $rsFs
-        $rsTr[1].Top = [int](($rsY + 4) * $rs); $rsTr[1].Height = [int](64 * $rs); $rsTr[1].Left = 32 + [int](176 * $rs) + 16; $rsTr[1].Font = $rsFs
-        $rsTr[2].Top = [int](($rsY + 73) * $rs)
-    }
-    Set-RsCtl $toSpacer $rs 'T'; Set-RsCtl $sySpacer $rs 'T'
-}
-# A pick in System > UI scale re-lays the launcher out (deferred a moment so the open drop-down is not re-laid mid-click).
-function Sync-UiScale {
-    if (-not $f) { return }
-    if ([math]::Abs((Get-UiMult) - $script:uiMultApplied) -lt 0.001) { return }
-    if (-not $script:uiScaleTimer) {
-        $script:uiScaleTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 60 }
-        $script:uiScaleTimer.Add_Tick({
-            $script:uiScaleTimer.Stop()
-            $script:uiMultApplied = Get-UiMult
-            $script:lastPageW = -999
-            Apply-ScaledLayout
-            Set-RightEdges
-            Show-Tier
-            $f.Invalidate($true)
-        })
-    }
-    $script:uiScaleTimer.Stop(); $script:uiScaleTimer.Start()
-}
-function Update-UiFonts($scale, $pageW = 720) {
-    $uiMult = Get-UiMult
-    $scale = $scale * $uiMult
-    if ([math]::Abs($scale - $script:uiScale) -lt 0.03 -and [math]::Abs($pageW - $script:lastPageW) -lt 4 -and [math]::Abs($uiMult - $script:rowScaleApplied) -lt 0.001) { Set-RightEdges; return }
-    Set-RowScale $uiMult
-    $script:uiScale = $scale
-    $script:lastPageW = $pageW
-    $script:fBase = New-Object Drawing.Font('Segoe UI', [single](10 * $scale))
-    $script:fSm   = New-Object Drawing.Font('Segoe UI', [single](9.5 * $scale))
-    $script:fH1   = New-Object Drawing.Font('Segoe UI Semibold', [single](18 * $scale))
-    $script:fH2   = New-Object Drawing.Font('Segoe UI Semibold', [single](11 * $scale))
-
-    $t = [math]::Max(0.0, [math]::Min(1.0, ($pageW - 720.0) / 280.0))
-    $rightEdge = $pageW - 32
-    $innerW = $pageW - 64
-    # Labels and controls always fit inside the page (scrollbar and a small gap included): nothing overflows the right edge.
-    $labelW = [int](210 * $scale)
-    $ctrlW = [int]((420 + (120 * $t)) * $uiMult)
-    $availW = $innerW - 17 - 8
-    if ($ctrlW + $labelW -gt $availW) { $ctrlW = [math]::Max(170, $availW - $labelW) }
-    if ($ctrlW + $labelW -gt $availW) { $labelW = [math]::Max(90, $availW - $ctrlW) }
-    $script:ctrlW = $ctrlW; $script:labelW = $labelW
-    $script:sliderTrackL = [int](80 * $uiMult); $script:sliderValW = [int](72 * $uiMult)
-
-    # One right edge: every drop-down, slider and text box gets the same width ($ctrlW) and every control (pills too)
-    # ends on the Reset tab button's right edge (the page's visible width minus 32; Get-RightEdge).
-    foreach ($c in (@($boxes.Values) + @($xt))) {
-        if (-not $c -or -not $c.Parent) { continue }
-        if ($c -is [Windows.Forms.ComboBox] -or $c -is [Windows.Forms.TextBox] -or $c.Name -eq 'jaxeSlider') { $c.Width = $ctrlW }
-        $c.Left = (Get-RightEdge $c) - $c.Width   # own Width, never $ctrlW: 2-button pills end flush too
-    }
-
-    foreach ($l in $rowLabels.Values) {
-        $l.Font = $script:fBase
-        $l.Width = $labelW
-    }
-    foreach ($c in $boxes.Values) {
-        $c.Font = $script:fSm
-        if ($c.Name -eq 'jaxeSlider') {
-            foreach ($b in $c.Controls) { $b.Font = $script:fSm }
-            $c.Invalidate()
-        } elseif ($c -is [Windows.Forms.ComboBox]) {
-            $c.ItemHeight = [int](24 * $scale)
-        } else {
-            foreach ($b in $c.Controls) { $b.Font = $script:fSm }
-        }
-    }
-    if ($xt) { $xt.Font = $script:fSm }
-
-    if ($pages -and $pages.Count -ge 6) {
-        # Play page: every row follows the page's real client width (a vertical scrollbar takes 17 px of it), margins 32 px.
-        $pInner = $innerW
-        if ($pPl -and $pPl.ClientSize.Width -gt 300) { $pInner = [math]::Min($innerW, $pPl.ClientSize.Width - 64) }
-        if ($hwCard) {
-            $hwCard.Width = $pInner
-            foreach ($sub in $hwCard.Controls) { if ($sub -is [Windows.Forms.Label]) { $sub.Width = $pInner - 32 } }
-        }
-        if ($fCard -and $gt -and $gb) {
-            $fCard.Width = $pInner
-            $gb.Left = $pInner - $gb.Width - 16
-            $gt.Width = $gb.Left - $gt.Left - 12
-            if ($folderStatus) { $folderStatus.Width = $pInner - 32 }
-            Layout-FolderCard
-        }
-        $gap = 16
-        $colW = [int](($pInner - $gap) / 2)
-        $colR = 32 + $colW + $gap
-        # Profile cards, a 2+1 grid: High End and Low End side by side (112 px, 12 px gap), the Ultra banner full width
-        # below them (76 px, 8 px gap); both scale with the font scale. The rows below follow the banner's bottom edge.
-        $cardBottom = $null
-        if ($profBtns -and $profBtns.Count -ge 4) {
-            # Series cards, 2 x 2.
-            $cardH = [int](94 * $scale)
-            $pgap = 12; $rgap = 8
-            $pcw = [int](($pInner - $pgap) / 2)
-            $rowTop = if ($lblProfile) { $lblProfile.Bottom + 4 } else { $profBtns[0].Top }
-            $rightW = (32 + $pInner) - (32 + $pcw + $pgap)
-            $profBtns[0].SetBounds(32, $rowTop, $pcw, $cardH)
-            $profBtns[1].SetBounds((32 + $pcw + $pgap), $rowTop, $rightW, $cardH)
-            $profBtns[2].SetBounds(32, ($rowTop + $cardH + $rgap), $pcw, $cardH)
-            $profBtns[3].SetBounds((32 + $pcw + $pgap), ($rowTop + $cardH + $rgap), $rightW, $cardH)
-            foreach ($pb in $profBtns) { $pb.Invalidate() }
-            $cardBottom = $profBtns[3].Bottom
-        }
-        if ($profNote) { $profNote.Width = $pInner; if ($cardBottom) { $profNote.Top = $cardBottom + [int](96 * $uiMult) } }
-        if ($autoBtn) { $autoBtn.Width = $colW; if ($cardBottom) { $autoBtn.Top = $cardBottom + [int](124 * $uiMult) } }
-        if ($pageBtn -and $autoBtn) { $pageBtn.Width = $colW; $pageBtn.Top = $autoBtn.Bottom + [int](8 * $uiMult) }
-        if ($tuneBox -and $tuneBtn) {
-            $tuneBox.Left = $colR
-            $tuneBtn.Left = $tuneBox.Left + $tuneBox.Width + 8
-            $tuneBtn.Width = (32 + $pInner) - $tuneBtn.Left
-            if ($cardBottom) { $tuneBtn.Top = $cardBottom + [int](124 * $uiMult); $tuneBox.Top = $cardBottom + [int](130 * $uiMult) }
-        }
-        if ($tuneLbl) { $tuneLbl.Left = $colR; $tuneLbl.Width = $colW; if ($cardBottom) { $tuneLbl.Top = $cardBottom + [int](164 * $uiMult) } }
-        if ($plSpacer -and $tuneLbl) { $plSpacer.Top = [math]::Max($tuneLbl.Bottom, $(if ($pageBtn) { $pageBtn.Bottom } else { 0 })) + [int](28 * $uiMult) }
-
-        if ($resetBtns) { foreach ($rb in $resetBtns) { $rb.Font = $script:fSm; $rb.SetBounds($rb.Left, [int](22 * $uiMult), [int](96 * $uiMult), [int](26 * $uiMult)) } }
-        if ($ctlBtn) { $ctlBtn.Font = $script:fSm; $ctlBtn.SetBounds($ctlBtn.Left, [int](21 * $uiMult), [int](96 * $uiMult), [int](28 * $uiMult)) }
-        if ($swBtn) { $swBtn.Font = $script:fSm; $swBtn.SetBounds($swBtn.Left, [int](21 * $uiMult), [int](108 * $uiMult), [int](28 * $uiMult)) }
-        # Profile slot buttons: two rows of four evenly scaled buttons (Slot 1/2, then Slot 3/4) across the page width.
-        if ($slotBtns) {
-            $sgap = 8; $sbw = [int](($pInner - (3 * $sgap)) / 4)
-            for ($k = 0; $k -lt $slotBtns.Count; $k++) {
-                $slotBtns[$k].Font = $script:fSm; $slotBtns[$k].TextAlign = 'MiddleCenter'; $slotBtns[$k].Padding = New-Object Windows.Forms.Padding(0)
-                $slotBtns[$k].Left = 32 + (($k % 4) * ($sbw + $sgap)); $slotBtns[$k].Width = $sbw
-                if ($cardBottom) { $slotBtns[$k].Top = $cardBottom + [int](10 * $uiMult) + ([math]::Floor($k / 4) * [int](44 * $uiMult)) }
-            }
-        }
-        # Quick-open buttons on the Game folder card (right of the title, above Browse...).
-        if ($openGame -and $openSaves) {
-            foreach ($ob in $openGame, $openSaves) { $ob.Font = $script:fSm; $ob.Height = [math]::Min(30, [int](26 * $scale)); $ob.Top = 7 }
-            $openSaves.Width = [int](142 * $scale); $openSaves.Left = $pInner - 16 - $openSaves.Width
-            $openGame.Width = [int](140 * $scale); $openGame.Left = $openSaves.Left - 8 - $openGame.Width
-        }
-
-        # Tools page: description labels and divider lines stretch to the right margin.
-        foreach ($c in $pages[4].Controls) {
-            if ($c -is [Windows.Forms.Label] -and $c.Left -ge [int](190 * [math]::Min(1.0, $uiMult))) { $c.Width = [math]::Max(200, $rightEdge - $c.Left) }
-            elseif ($c -is [Windows.Forms.Panel] -and $c.Height -le 2 -and $c.Left -eq 32) { $c.Width = $innerW }
-        }
-        foreach ($idx in 1, 2, 3) {
-            foreach ($c in $pages[$idx].Controls) {
-                if ($c -is [Windows.Forms.Panel] -and $c.Height -le 2 -and $c.Left -eq 32) { $c.Width = $innerW }
-            }
-        }
-        foreach ($c in $pgSearch.Controls) {
-            if ($c -is [Windows.Forms.Panel] -and $c.Height -le 2 -and $c.Left -eq 32) { $c.Width = $innerW }
-        }
-        if ($logCard -and $logText) {
-            $logCard.Width = $innerW
-            $logCard.Height = [math]::Max(320, $pagesHost.ClientSize.Height - 160)
-            $logText.Width = $innerW - 36
-            $logText.Height = $logCard.Height - 32
-            $logText.Font = $script:fBase
-        }
-    }
-
-    $descTitle.Font = $script:fH2
-    $descText.Font  = $script:fSm
-    if ($null -ne $script:descPageX) { Set-DescBounds $script:descPageX $pageW }
-    $tierl.Font     = $script:fSm
-    Set-RightEdges
-}
+# =====================================================================================================================
+# The launcher window (WPF). The logic above reaches it only through these names: $s (the settings), $boxes and
+# $choices, Read-Form, Set-Val, Show-Tier, Show-Msg, $play (.Enabled) and $f (.Hide/.Show/.Close/.UseWaitCursor).
+# Colours are DynamicResources (Set-UiTheme), texts go through T / TL and Reg-T, so theme and language switch live.
+# =====================================================================================================================
 
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
@@ -6098,1571 +5254,6 @@ $help = @{
 # Help texts: the English ones live in $i18n; this copy is the live one (Apply-Language refreshes it).
 foreach ($hk in @($help.Keys)) { $i18n['English']["help.$hk"] = [string]$help[$hk] }
 foreach ($hk in @($help.Keys)) { $help[$hk] = T "help.$hk" }
-$boxes = @{}; $choices = @{}; $labels = @{}; $rowLabels = @{}; $keyPage = @{}
-# Row registry for the live search (page index -> rows in their original order) and the search boxes.
-$pageRows = @{}; $rowRec = @{}; $noMatch = @{}
-$searchBoxes = New-Object Collections.ArrayList
-$pages = New-Object Collections.ArrayList
-$navBtns = New-Object Collections.ArrayList
-$script:ready = $false
-$script:ultraPillApplied = $null
-function Sync-UltraPill {
-    if (-not $boxes -or -not $boxes.ContainsKey('Console') -or -not $boxes.ContainsKey('ShowUltraPill')) { return }
-    $want = ([string](Get-Val $boxes['ShowUltraPill']) -eq 'On')
-    if ($script:ultraPillApplied -eq $want) { return }
-    $script:ultraPillApplied = $want
-    $c = $boxes['Console']
-    $starU = [string][char]0x2605 + ' Ultra PC'
-    $cur = Remove-Star (Get-Val $c)
-    if (-not $want -and $cur -eq 'Ultra PC') { $cur = 'Profile'; $s.Console = 'Profile' }
-    $items = if ($want) { @('Profile', $starU, 'Series X', 'Series S') } else { @('Profile', 'Series X', 'Series S') }
-    $choices['Console'] = $items
-    $c.SuspendLayout()
-    try {
-        $c.Controls.Clear()
-        $w = [math]::Min(420, 105 * $items.Count); $bw = [int]($w / $items.Count)
-        $c.Size = New-Object Drawing.Size($w, $c.Height)
-        $i = 0
-        foreach ($it in $items) {
-            $b = New-Object Windows.Forms.Button -Property @{ Text = $it; Tag = $it; Location = (New-Object Drawing.Point(($i * $bw), 0)); Size = (New-Object Drawing.Size($bw, $c.Height)); FlatStyle = 'Flat'; ForeColor = $Muted; BackColor = $Panel; Font = $script:fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-            $b.FlatAppearance.BorderSize = 0
-            $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
-            Hook-Help $b 'Console'
-            if (Get-Command Set-RoundPaint -ErrorAction SilentlyContinue) { Set-RoundPaint $b $script:segPaint }
-            $c.Controls.Add($b); $i++
-        }
-    } finally { $c.ResumeLayout($true) }
-    $s.Console = $cur
-    Set-Val 'Console'
-    Set-ControlEdge $c
-}
-function Show-Tier { }
-
-# ---- small builders ----
-function New-Lbl($caption, $x, $y, $w, $h, $color = $Text, $font = $null) {
-    $l = New-Object Windows.Forms.Label -Property @{ Text = $caption; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($w, $h)); ForeColor = $color; BackColor = [Drawing.Color]::Transparent; UseMnemonic = $false }
-    if ($font) { $l.Font = $font }
-    $l
-}
-$script:descExtra = 0
-# The help panel has a FIXED height ($script:DescH, $script:DescHMax when maximized; set in Apply-ScaledLayout): resizing
-# a Dock = 'Bottom' panel on every hover made WinForms lay out the whole active page again (the twitch on tall tooltips).
-$script:DescH = 116; $script:DescHMax = 96; $script:DescHCap = 248; $script:descGrowing = $false
-# Title and text follow the centred page: Left = page x + 32, Width = page width - 64 (the page cards' own margins).
-function Set-DescBounds($x, $w) {
-    if (-not $descTitle -or -not $descText) { return }
-    $script:descPageX = $x; $script:descPageW = $w
-    foreach ($dc in $descTitle, $descText) { $dc.Anchor = [Windows.Forms.AnchorStyles]'Top, Left' }
-    $descTitle.Left = $x + 32; $descText.Left = $x + 32
-    $descTitle.Width = [math]::Max(200, $w - 64); $descText.Width = [math]::Max(200, $w - 64)
-}
-function Fit-DescPanel {
-    try {
-        if ($null -ne $script:descPageX) { Set-DescBounds $script:descPageX $script:descPageW }
-        else { $descTitle.Width = [math]::Max(200, $descPanel.ClientSize.Width - 64); $descText.Width = $descTitle.Width }
-        $descText.Height = [math]::Max(20, [int]($descPanel.Height - $descText.Top - 2))
-    } catch { }
-}
-# Dynamic help-panel height: measures the tooltip text and grows the panel (up to $script:DescHCap) so a tall tooltip is
-# never cut off, then shrinks back to the base height (116 px, 96 px maximized). One layout pass, flagged so the host's
-# Resize handler does not re-lay-out the pages (they stay put; the panel rises over them).
-function Set-DescHeight {
-    if (-not $descPanel -or -not $descText) { return }
-    try {
-        $dh = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
-        $th = [math]::Max(20, [int]($dh - $descText.Top - 2))
-        if ($descText.Height -ne $th) { $descText.Height = $th }
-        $base = $script:fSm; if (-not $base) { return }
-        $font = $base
-        if ($descText.Text) {
-            $tw = [math]::Max(200, [int]$descText.Width)
-            $pt = [single]$base.Size
-            while ($pt -gt 7.5) {
-                $sz = [Windows.Forms.TextRenderer]::MeasureText($descText.Text, $font, (New-Object Drawing.Size($tw, 4000)), [Windows.Forms.TextFormatFlags]'WordBreak')
-                if ($sz.Height -le $th) { break }
-                $pt = [single]($pt - 0.5)
-                $font = New-Object Drawing.Font($base.FontFamily, $pt)
-            }
-        }
-        if (-not $descText.Font.Equals($font)) { $descText.Font = $font }
-    } catch { }
-}
-# ---- Auto-hide help bar (System > Auto-hide help bar; Off keeps the bar on the settings tabs as always) ----
-# On: the bar is hidden until the mouse is over a setting row. While it is shown, an 80 ms timer checks the cursor against
-# the bounding rectangle of the active tab's setting rows (label left edge to the right edge, first row top to last row
-# bottom): inside it (separator lines between rows included) or with a drop-down open the bar stays; the moment the
-# cursor is outside it, in the empty margins or the sidebar, the bar hides.
-$script:helpHideTimer = New-Object Windows.Forms.Timer
-$script:helpHideTimer.Interval = 80
-function Test-AutoHideHelp {
-    try { return ($boxes.ContainsKey('AutoHideHelp') -and [string](Get-Val $boxes['AutoHideHelp']) -eq 'On') } catch { return $false }
-}
-function Get-CurPageIdx {
-    for ($j = 0; $j -lt $pages.Count; $j++) { if ($pages[$j].Visible) { return $j } }
-    -1
-}
-function Set-DescPanelVisible($v) {
-    if ($descPanel.Visible -eq $v) { return }
-    $script:descGrowing = $true   # the host's Resize handler must not re-lay-out the pages for this
-    try { $descPanel.Visible = $v } finally { $script:descGrowing = $false }
-    if ($v) { if (Test-AutoHideHelp) { $script:helpHideTimer.Start() } } else { $script:helpHideTimer.Stop() }
-}
-function Hide-DescNow { $script:helpHideTimer.Stop(); Set-DescPanelVisible $false }
-# True while the cursor is inside the setting-row block of the active tab (or a drop-down is open).
-function Test-CursorInRowBlock {
-    foreach ($dc in @($boxes.Values)) { if ($dc -is [Windows.Forms.ComboBox] -and $dc.DroppedDown) { return $true } }
-    $pgi = Get-CurPageIdx
-    $pgA = if ($script:searchActive) { $pgSearch } elseif ($pgi -in 1, 2, 3) { $pages[$pgi] } else { $null }
-    if (-not $pgA) { return $false }
-    $pt = $pgA.PointToClient([Windows.Forms.Cursor]::Position)
-    $bl = [int]::MaxValue; $bt = [int]::MaxValue; $bb = [int]::MinValue; $br = 0
-    foreach ($rl in @($rowLabels.Values)) {
-        if (-not $rl -or $rl.Parent -ne $pgA -or -not $rl.Visible) { continue }
-        $bl = [math]::Min($bl, $rl.Left); $bt = [math]::Min($bt, ($rl.Top - 9)); $bb = [math]::Max($bb, ($rl.Top + 35))
-        $br = [math]::Max($br, (Get-RightEdge $rl))
-    }
-    if ($bl -eq [int]::MaxValue) { return $false }
-    ($pt.X -ge $bl -and $pt.X -le $br -and $pt.Y -ge $bt -and $pt.Y -le $bb)
-}
-function Start-HelpHide {
-    if ($descPanel.Visible -and (Test-AutoHideHelp) -and -not $script:helpHideTimer.Enabled) { $script:helpHideTimer.Start() }
-}
-$script:helpHideTimer.Add_Tick({
-    if (-not $descPanel.Visible -or -not (Test-AutoHideHelp)) { $script:helpHideTimer.Stop(); return }
-    if (Test-CursorInRowBlock) { return }
-    $script:helpHideTimer.Stop(); Set-DescPanelVisible $false
-})
-function Show-DescAuto {
-    if (-not ($script:searchActive -or ((Get-CurPageIdx) -in 1, 2, 3))) { return }
-    Set-DescPanelVisible $true
-    Start-HelpHide
-}
-# Called when the setting changes: apply the new mode at once and re-fit the pages to the host's height.
-$script:autoHideApplied = ([string]$s.AutoHideHelp -eq 'On')
-function Sync-AutoHideHelp {
-    $on = Test-AutoHideHelp
-    if ($script:autoHideApplied -eq $on) { return }
-    $script:autoHideApplied = $on
-    if (-not $f) { return }
-    if ($on) { Hide-DescNow } else { $descPanel.Visible = ($script:searchActive -or ((Get-CurPageIdx) -in 1, 2, 3)) }
-    Apply-ScaledLayout
-}
-function Set-Desc($key) {
-    if ($key -and $labels.ContainsKey($key)) {
-        $descPanel.SuspendLayout()
-        try {
-            $descTitle.Text = $labels[$key]; $descText.Text = if ($help[$key]) { $help[$key] } else { '' }
-        } finally { $descPanel.ResumeLayout($false) }
-        Set-DescHeight
-        if (Test-AutoHideHelp) { Show-DescAuto }
-    }
-}
-function Hook-Help($ctl, $key) { $ctl.AccessibleDescription = $key; $ctl.Add_MouseEnter({ Set-Desc $this.AccessibleDescription }); $ctl.Add_MouseLeave({ Start-HelpHide }) }
-# What is behind a rounded control, for its corners. On a page, the page's backdrop (the theme's palms, skyline, grid
-# or weave, drawn by Paint-Decor) for that spot; under another solid parent, that parent's colour. Clearing the
-# corners to the page colour left a dark box round every rounded button and card where a backdrop shows.
-function Clear-Behind($g, $o, $fallback) {
-    $dx = 0; $dy = 0; $c = $o
-    while ($c -and $c.Parent) {
-        $p = $c.Parent; $dx += $c.Left; $dy += $c.Top
-        if ($p.Parent -and $p.Parent -eq $pagesHost) {
-            $g.Clear($p.BackColor)
-            $st = $g.Save()
-            try { $g.TranslateTransform(-$dx, -$dy); Paint-Decor $g $pagesHost $p } finally { $g.Restore($st) }
-            return
-        }
-        # $script:Bg: callers such as Paint-Round have a local $bg, which a plain $Bg would read (names ignore case).
-        if ($p.BackColor.A -eq 255 -and $p.BackColor.ToArgb() -ne $script:Bg.ToArgb()) { break }
-        $c = $p
-    }
-    $g.Clear($fallback)
-}
-# A crisp 1 px border in the theme's line colour around a card.
-$cardPaint = { param($o, $ev)
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
-    Clear-Behind $g $o $(if ($o.Parent) { $o.Parent.BackColor } else { $Bg })
-    $gp = New-RoundPath 0 0 ($o.Width - 1) ($o.Height - 1) ([int](12 * (Get-UiMult)))
-    $br = New-Object Drawing.SolidBrush($o.BackColor); $pn = New-Object Drawing.Pen($Line, 1)
-    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
-}
-function Add-CardBorder($ctl) { Set-DB $ctl; $ctl.Add_Paint($cardPaint); $ctl.Add_Resize({ $this.Invalidate() }) }
-# 1 px outline in the line colour that turns accent-coloured under the mouse.
-# ---- Rounded look: every button, pill and setting row is painted as a rounded shape in the current theme. ----
-function New-RoundPath($x, $y, $w, $h, $r) { [jaxeLauncher.RoundDraw]::Path([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) }
-function Set-DB($c) { [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null) }
-function Test-Hot($o) { try { $o.ClientRectangle.Contains($o.PointToClient([Windows.Forms.Cursor]::Position)) } catch { $false } }
-# Clears with the parent's colour (the corners), then a rounded fill/border and the text. $inset leaves a gap round it.
-function Paint-Round($g, $o, $fill, $border, $fg, $inset = 0, $flags = 'HorizontalCenter, VerticalCenter, EndEllipsis', $padL = 0) {
-    $g.SmoothingMode = 'AntiAlias'
-    $bg = if ($o.Parent -and $o.Parent.BackColor.A -eq 255) { $o.Parent.BackColor } else { $Card }
-    Clear-Behind $g $o $bg
-    $none = [Drawing.Color]::Empty
-    [jaxeLauncher.RoundDraw]::Paint($g, $o.Width, $o.Height, [int]$inset, [int](8 * (Get-UiMult)), $(if ($fill) { $fill } else { $none }), $(if ($border) { $border } else { $none }), $(if ($fg) { $fg } else { $o.ForeColor }), [string]$o.Text, $o.Font, [int][Windows.Forms.TextFormatFlags]$flags, [int]$padL)
-}
-$script:hotInvalidate = { $this.Invalidate() }
-# A plain button (Reset tab, slots, Detect, Tune, Open Game Folder...): card fill, line border, accent border on hover.
-$script:btnPaint = { param($o, $ev)
-    $hot = $o.Enabled -and (Test-Hot $o)
-    $base = if ($o.BackColor.A -eq 255) { $o.BackColor } else { $Card }
-    Paint-Round $ev.Graphics $o $(if ($hot) { $Panel } elseif ($o.Enabled) { $base } else { $null }) $(if ($hot) { $Red } elseif ($o.Enabled) { $Line } else { $Panel }) $(if ($o.Enabled) { $Text } else { $Muted })
-}
-# One choice of a pill row: only the picked one is filled; the others are text on the row's card, a soft fill on hover.
-$script:segPaint = { param($o, $ev)
-    $on = $o.Parent -and ([string]$o.Tag -eq [string]$o.Parent.Tag)
-    if ($o.Parent -and $o.Parent.BackColor.ToArgb() -ne $Card.ToArgb()) { $o.Parent.BackColor = $Card }
-    $fill = if ($on) { $Red } elseif (Test-Hot $o) { $Panel } else { $null }
-    Paint-Round $ev.Graphics $o $fill $null $(if ($on) { $PlayFg } else { $Muted }) 2
-}
-# A tool button (Tools tab): panel fill, accent fill on hover.
-$script:toolPaint = { param($o, $ev)
-    $hot = Test-Hot $o
-    Paint-Round $ev.Graphics $o $(if ($hot) { $Red } else { $Panel }) $null $(if ($hot) { $PlayFg } else { $Text }) 0 'HorizontalCenter, VerticalCenter, WordBreak'
-}
-# A sidebar tab: the open one a rounded card with an accent border, a soft fill on hover.
-$script:navPaint = { param($o, $ev)
-    $on = $o.BackColor.ToArgb() -eq $NavOn.ToArgb() -and $NavOn.ToArgb() -ne $Side.ToArgb()
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.Clear($Side)
-    $m = Get-UiMult; $ix = [int](10 * $m); $iy = [int](3 * $m)
-    $fill = if ($on) { $Card } elseif (Test-Hot $o) { $Hover } else { $null }
-    $gp = New-RoundPath $ix $iy ($o.Width - 2 * $ix - 1) ($o.Height - 2 * $iy - 1) ([int](10 * $m))
-    if ($fill) { $br = New-Object Drawing.SolidBrush($fill); $g.FillPath($br, $gp); $br.Dispose() }
-    if ($on) { $pn = New-Object Drawing.Pen($Red, 1); $g.DrawPath($pn, $gp); $pn.Dispose() }
-    $gp.Dispose()
-    $name = $o.Text; $cnt = $null
-    if ($name -match '^(.*)\s\((\d+)\)$') { $name = $Matches[1]; $cnt = $Matches[2] }
-    $r = New-Object Drawing.Rectangle(($ix + [int](16 * $m)), 0, ($o.Width - 2 * $ix - [int](52 * $m)), $o.Height)
-    [Windows.Forms.TextRenderer]::DrawText($g, $name, $o.Font, $r, $o.ForeColor, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
-    if ($cnt) {
-        $bd = [int](22 * $m); $bx = $o.Width - $ix - [int](10 * $m) - $bd; $by = [int](($o.Height - $bd) / 2)
-        $bp = New-RoundPath $bx $by $bd $bd ($bd / 2)
-        $bb = New-Object Drawing.SolidBrush($(if ($on) { $Red } else { $Panel })); $g.FillPath($bb, $bp); $bb.Dispose(); $bp.Dispose()
-        [Windows.Forms.TextRenderer]::DrawText($g, $cnt, $script:fSm, (New-Object Drawing.Rectangle($bx, $by, $bd, $bd)), $(if ($on) { $PlayFg } else { $Text }), [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPadding')
-    }
-}
-$script:roundDone = New-Object 'Collections.Generic.HashSet[object]'
-function Set-RoundPaint($c, $paint) {
-    if (-not $script:roundDone.Add($c)) { return }
-    Set-DB $c
-    $c.Add_Paint($paint); $c.Add_MouseEnter($script:hotInvalidate); $c.Add_MouseLeave($script:hotInvalidate)
-}
-# Each setting row of Graphics, Detail, System and the search page sits on its own rounded card.
-$script:rowCardPaint = { param($o, $ev)
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
-    $m = Get-UiMult; $rh = [int](40 * $m)
-    # Only the cards in the area being painted: each transparent label and button on the page repaints the page
-    # behind it, so drawing every row's card each time ran the whole loop some 70 times per tab switch.
-    $clipT = $ev.ClipRectangle.Top; $clipB = $ev.ClipRectangle.Bottom
-    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
-    try {
-        foreach ($key in @($rowLabels.Keys)) {
-            $l = $rowLabels[$key]
-            if (-not $l -or $l.Parent -ne $o -or -not $l.Visible) { continue }
-            $cardY = $l.Top - [int](7 * $m)
-            if ($cardY -ge $clipB -or ($cardY + $rh + 1) -le $clipT) { continue }
-            $rec = $rowRec[$key]; if (-not $rec) { continue }
-            $right = $l.Right
-            foreach ($c in $rec.Ctrls) { if ($c.Parent -eq $o -and $c.Height -gt 2 -and $c.Right -gt $right) { $right = $c.Right } }
-            $x = $l.Left - [int](12 * $m); $y = $l.Top - [int](7 * $m)
-            $gp = New-RoundPath $x $y ($right - $x + [int](8 * $m)) $rh ([int](10 * $m))
-            $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $gp.Dispose()
-            foreach ($c in $rec.Ctrls) {
-                if ($c -is [Windows.Forms.TextBox] -and $c.Parent -eq $o) {
-                    $fh = [int](32 * $m); $fy = $c.Top + [int](($c.Height - $fh) / 2)
-                    $fp = New-RoundPath ($c.Left - [int](10 * $m)) $fy ($c.Width + [int](20 * $m)) $fh ([int](8 * $m))
-                    $fb = New-Object Drawing.SolidBrush($c.BackColor); $g.FillPath($fb, $fp); $fb.Dispose()
-                    $fpn = New-Object Drawing.Pen($(if ($c.Focused) { $Red } else { $Line }), 1); $g.DrawPath($fpn, $fp); $fpn.Dispose(); $fp.Dispose()
-                }
-            }
-        }
-    } finally { $br.Dispose(); $pn.Dispose() }
-}
-function Set-HoverBorder($btn) {
-    $btn.FlatAppearance.BorderSize = 1; $btn.FlatAppearance.BorderColor = $Line
-    $btn.Add_MouseEnter({ $this.FlatAppearance.BorderColor = $Red }); $btn.Add_MouseLeave({ $this.FlatAppearance.BorderColor = $Line })
-    Set-RoundPaint $btn $script:btnPaint
-}
-# ---- Theme-matched sliders (Detail > Sharpening, Exposure): a custom-painted track, no legacy TrackBar. ----
-# The value lives in the panel's Tag like a segmented pill's ('Profile' or one of the steps), so Get-Val, Set-Val,
-# Reset tab, Export/Import, profile slots, modified dots and the global search treat it like any other row.
-$sliderSteps = @{}; $sliderLast = @{}
-$script:sliderTrackL = 80; $script:sliderValW = 72
-function Get-SliderText($key, $v) {
-    if ($v -eq 'Profile') { return 'Profile' }
-    if ($v -eq 'off') { return '0% (Off)' }
-    $d = 0.0
-    if (-not [double]::TryParse([string]$v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return [string]$v }
-    if ($key -eq 'D_exposure') { return ($d.ToString('+0.00;-0.00;0.00', [Globalization.CultureInfo]::InvariantCulture) + ' EV') }
-    ([string][math]::Round($d * 100)) + '%'
-}
-function Set-Slider($c, $v) {
-    $c.Tag = [string]$v
-    $key = $c.AccessibleDescription
-    if ($v -ne 'Profile') { $ix = [array]::IndexOf($sliderSteps[$key], [string]$v); if ($ix -ge 0) { $sliderLast[$key] = $ix } }
-    $on = ($v -eq 'Profile')
-    foreach ($b in $c.Controls) {
-        $b.BackColor = if ($on) { $Red } else { $Line }
-        $b.ForeColor = if ($on) { $PlayFg } else { $Muted }
-        $b.FlatAppearance.MouseOverBackColor = if ($on) { $Red } else { $Panel }
-    }
-    $c.Invalidate()
-}
-function New-Slider($key, $steps, $x, $y) {
-    $c = New-Object Windows.Forms.Panel -Property @{ Name = 'jaxeSlider'; Tag = 'Profile'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($script:ctrlW, 32)); BackColor = $Card; Anchor = 'Top, Left'; Cursor = [Windows.Forms.Cursors]::Hand }
-    [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null)
-    $c.AccessibleDescription = $key
-    $c.Width = $script:ctrlW; $c.Left = [math]::Max(0, ($script:lastPageW - 32) - $c.Width)
-    $sliderSteps[$key] = @($steps)
-    $sliderLast[$key] = if ($key -eq 'D_exposure') { [math]::Max(0, [array]::IndexOf(@($steps), '0.0')) } else { 0 }
-    $pb = New-Object Windows.Forms.Button -Property @{ Text = 'Profile'; Location = (New-Object Drawing.Point(0, 0)); Size = (New-Object Drawing.Size(68, 32)); FlatStyle = 'Flat'; BackColor = $Red; ForeColor = $PlayFg; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; TabStop = $false }
-    $pb.FlatAppearance.BorderSize = 0
-    $pb.AccessibleDescription = $key
-    $pb.Add_Click({
-        $sl = $this.Parent; $k = $sl.AccessibleDescription
-        if ([string]$sl.Tag -eq 'Profile') { Set-Slider $sl $sliderSteps[$k][$sliderLast[$k]] } else { Set-Slider $sl 'Profile' }
-        Show-Tier
-    })
-    $c.Controls.Add($pb)
-    $pick = {
-        param($o, $e)
-        if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }
-        $k = $o.AccessibleDescription; $st = $sliderSteps[$k]
-        $trL = $script:sliderTrackL; $trR = $o.Width - $script:sliderValW
-        $frac = [math]::Max(0.0, [math]::Min(1.0, ($e.X - $trL) / [double]([math]::Max(1, $trR - $trL))))
-        $val = [string]$st[[int][math]::Round($frac * ($st.Count - 1))]
-        if ([string]$o.Tag -ne $val) { Set-Slider $o $val; Show-Tier }
-    }
-    $c.Add_MouseDown($pick); $c.Add_MouseMove($pick)
-    $c.Add_Paint({
-        param($o, $ev)
-        $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
-        $k = $o.AccessibleDescription; $st = $sliderSteps[$k]; $v = [string]$o.Tag
-        $isProf = ($v -eq 'Profile')
-        $trL = $script:sliderTrackL; $trR = $o.Width - $script:sliderValW; $cy = [int]($o.Height / 2)
-        $ix = if ($isProf) { $sliderLast[$k] } else { [array]::IndexOf($st, $v) }
-        if ($ix -lt 0) { $ix = 0 }
-        $tx = $trL + [int](($trR - $trL) * $ix / [double][math]::Max(1, $st.Count - 1))
-        $brLine = New-Object Drawing.SolidBrush $Line; $brFill = New-Object Drawing.SolidBrush $(if ($isProf) { $Muted } else { $Red })
-        $pen = New-Object Drawing.Pen($Line, 1)
-        try {
-            for ($q = 0; $q -lt $st.Count; $q++) { $qx = $trL + [int](($trR - $trL) * $q / [double][math]::Max(1, $st.Count - 1)); $g.DrawLine($pen, $qx, ($cy + 6), $qx, ($cy + 9)) }
-            $g.FillRectangle($brLine, $trL, ($cy - 3), ($trR - $trL), 6)
-            if (-not $isProf) { $g.FillRectangle($brFill, $trL, ($cy - 3), ($tx - $trL), 6) }
-            $g.FillEllipse($brFill, ($tx - 8), ($cy - 8), 16, 16)
-        } finally { $brLine.Dispose(); $brFill.Dispose(); $pen.Dispose() }
-        $rect = New-Object Drawing.Rectangle(($trR + 6), 0, ($o.Width - $trR - 8), $o.Height)
-        [Windows.Forms.TextRenderer]::DrawText($g, (Get-SliderText $k $v), $script:fSm, $rect, $(if ($isProf) { $Muted } else { $Text }), [Windows.Forms.TextFormatFlags]'Right, VerticalCenter, NoPadding')
-    })
-    $c
-}
-function Get-Val($c) { if ($c -is [Windows.Forms.ComboBox]) { [string]$c.SelectedItem } else { [string]$c.Tag } }
-function Set-Seg($p, $v) {
-    $p.Tag = $v
-    foreach ($b in $p.Controls) {
-        $on = ($b.Tag -eq $v)
-        $b.BackColor = if ($on) { $Red } else { $Panel }
-        $b.ForeColor = if ($on) { $PlayFg } else { $Muted }
-        $b.FlatAppearance.MouseOverBackColor = if ($on) { $Red } else { $Line }
-        $b.Invalidate()
-    }
-}
-function Set-Val($key) {
-    $c = $boxes[$key]; $items = $choices[$key]; $v = "$($s[$key])"; if ($key -eq 'Language') { $v = Get-LangLabel $v }
-    $hit = $items | Where-Object { $_ -eq $v } | Select-Object -First 1
-    if ($null -eq $hit) { $hit = $items | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) } | Select-Object -First 1 }
-    if ($null -eq $hit -and $key -eq 'StreamBudget') {
-        if ($v -match '^\d+$') {
-            $norm = "$v MB"
-            $hit = $items | Where-Object { $_ -eq $norm } | Select-Object -First 1
-        }
-        if ($null -eq $hit -and $v -match '^(\d+)(?:\s*MB)?$' -and [int]$Matches[1] -gt 0) {
-            $hit = "$($Matches[1]) MB"
-            $last = [math]::Max(0, $items.Count - 1)
-            $choices[$key] = @($items[0..($last - 1)]) + @($hit) + @($items[$last])
-            if ($c -is [Windows.Forms.ComboBox]) { $c.Items.Insert($last, $hit) }
-        }
-    }
-    if ($null -eq $hit) { $hit = $items[0] }
-    if ($c -is [Windows.Forms.ComboBox]) { $c.SelectedItem = $hit } elseif ($c.Name -eq 'jaxeSlider') { Set-Slider $c $hit } else { Set-Seg $c $hit }
-}
-function New-Segment($items, $x, $y) {
-    $w = [math]::Min(420, 105 * $items.Count); $bw = [int]($w / $items.Count)
-    $p = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($w, 32)); BackColor = $Card }
-    $i = 0
-    foreach ($it in $items) {
-        $b = New-Object Windows.Forms.Button -Property @{ Text = $it; Tag = $it; Location = (New-Object Drawing.Point(($i * $bw), 0)); Size = (New-Object Drawing.Size($bw, 32)); FlatStyle = 'Flat'; ForeColor = $Muted; BackColor = $Panel; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-        $b.FlatAppearance.BorderSize = 0
-        $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
-        Set-RoundPaint $b $script:segPaint
-        $p.Controls.Add($b); $i++
-    }
-    $p
-}
-function New-Combo($items, $x, $y) {
-    $c = New-Object jaxeLauncher.FlatCombo -Property @{ DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size(420, 28)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DrawMode = 'OwnerDrawFixed'; ItemHeight = 24; Font = $fSm }
-    $c.Items.AddRange([object[]]$items)
-    $c.Add_DrawItem({
-        param($sender, $e)
-        if ($e.Index -lt 0) { return }
-        $edit = ($e.State -band [Windows.Forms.DrawItemState]::ComboBoxEdit) -ne 0
-        $sel = (($e.State -band [Windows.Forms.DrawItemState]::Selected) -ne 0) -and -not $edit
-        $e.Graphics.FillRectangle($(if ($sel) { $brRed } else { $brPanel }), $e.Bounds)
-        $r = New-Object Drawing.Rectangle(($e.Bounds.X + 8), $e.Bounds.Y, ($e.Bounds.Width - 8), $e.Bounds.Height)
-        $col = if ($sel) { $PlayFg } elseif ($sender.Enabled) { $Text } else { $Muted }
-        [Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$sender.Items[$e.Index], $sender.Font, $r, $col, [Windows.Forms.TextFormatFlags]::VerticalCenter)
-    })
-    $c.Add_SelectedIndexChanged({ Show-Tier })
-    $c
-}
-
-# ---- pages ----
-$pagesHost = New-Object Windows.Forms.Panel -Property @{ Dock = 'Fill'; BackColor = $Bg }
-$pagesHost.Add_Paint({ param($o, $ev) Paint-Decor $ev.Graphics $o $null })
-$pagesHost.Add_Resize({ $this.Invalidate() })
-# The global search results page (not one of the six tabs): the matching rows' real controls move in while searching.
-$pgSearch = New-Object Windows.Forms.Panel -Property @{ Dock = 'None'; AutoScroll = $true; BackColor = $Bg; Visible = $false; Size = (New-Object Drawing.Size(720, 480)) }
-Add-PageHooks $pgSearch
-$searchTitle = New-Lbl 'Search results' 30 16 400 36 $Text $fH1; Reg-T $searchTitle 'search.title'
-$pgSearch.Controls.Add($searchTitle)
-$searchSub = New-Lbl '' 33 54 620 22 $Muted $fSm
-$searchNone = New-Lbl 'No settings match your search.' 32 100 620 24 $Muted $fSm
-Reg-T $searchNone 'search.none'
-$searchNone.Visible = $false
-$pgSearch.Controls.AddRange(@($searchSub, $searchNone))
-$pagesHost.Controls.Add($pgSearch)
-# Pages are capped at 1000 px and centred; fonts scale up to 1.20x and the bottom bars slim as the window widens
-# (t = 0 at the default 720 px content width, 1 at 1320 px and more).
-# The bottom bar (launch summary) slims as the window widens but never below what its text needs; the help panel
-# has a fixed height (see Fit-DescPanel).
-$script:layoutT = 0.0
-$script:scaledFor = ''
-function Set-BarHeight {
-    $t = $script:layoutT
-    $um = Get-UiMult
-    $slim = [int]((92 - (30 * $t)) * $um)
-    $playH = [int]((56 - (16 * $t)) * $um)
-    $tierl.Top = [int]((30 - (6 * $t)) * $um)
-    $tierl.Width = [math]::Max(200, $bar.ClientSize.Width - 64)
-    $need = 0
-    try { $need = [Windows.Forms.TextRenderer]::MeasureText($tierl.Text, $tierl.Font, (New-Object Drawing.Size($tierl.Width, 4000)), [Windows.Forms.TextFormatFlags]'WordBreak, NoPadding').Height } catch { }
-    $barH = [math]::Min([int](120 * $um), [math]::Max($slim, [int]($tierl.Top + $need + 10)))
-    if ($bar.Height -ne $barH) { $bar.Height = $barH }
-    if ($playHost.Height -ne $barH) { $playHost.Height = $barH }
-    $play.Height = $playH
-    $play.Top = [int](($barH - $playH) / 2)
-    $tierl.Height = [int]($barH - $tierl.Top - 6)
-}
-function Apply-ScaledLayout {
-    Set-SidebarScale (Get-UiMult)
-    $script:descGrowing = $true
-    try {
-        $dh0 = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
-        if ($descPanel.Height -ne $dh0) { $descPanel.Height = $dh0 }
-    } finally { $script:descGrowing = $false }
-    $hostW = $pagesHost.ClientSize.Width
-    $hostH = $pagesHost.ClientSize.Height
-    if ($descPanel.Visible -and (Test-AutoHideHelp)) { $hostH += $descPanel.Height }
-    if ($hostW -lt 400 -or $hostH -lt 200) { return }
-    $script:scaledFor = "$hostW|$(if ($f) { $f.WindowState })"
-
-    $t = [math]::Max(0.0, [math]::Min(1.0, ($hostW - 720.0) / 600.0))
-    $scale = 1.0 + (0.20 * $t)
-    $script:layoutT = $t
-
-    $w = [math]::Min($hostW, 1400)
-    $x = [math]::Max(0, [int](($hostW - $w) / 2))
-
-    $dh = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
-    if ($descPanel.Height -ne $dh) { $descPanel.Height = $dh }
-    $descTitle.Top = [int](6 * (Get-UiMult)); $descTitle.Height = [int](30 * (Get-UiMult))
-    $descText.Top = [int](40 * (Get-UiMult))
-    Set-DescBounds $x $w
-    $descText.Height = [int]($dh - $descText.Top - 2)
-
-    foreach ($pg in (@($pages) + @($pgSearch))) {
-        $pg.Dock = 'None'
-        $pg.Bounds = New-Object Drawing.Rectangle($x, 0, $w, $hostH)
-    }
-    Update-UiFonts $scale $w
-    Set-BarHeight
-    Fit-DescPanel
-    Set-DescHeight
-    if ($logCard -and $logText) {
-        $logCard.Width = $w - 64
-        $logCard.Height = [math]::Max(320, $hostH - 160)
-        $logText.Width = $logCard.Width - 36
-        $logText.Height = $logCard.Height - 32
-    }
-}
-$pagesHost.Add_Resize({
-    if ($script:descGrowing) { return }
-    $hostW = $pagesHost.ClientSize.Width
-    $hostH = $pagesHost.ClientSize.Height
-    if ($hostW -le 0 -or $hostH -le 0) { return }
-    if ($descPanel.Visible -and (Test-AutoHideHelp)) { $hostH += $descPanel.Height }
-    # Maximize / restore from the title bar fires no ResizeEnd: lay everything out at once. That is when the window
-    # state changed since the last full layout (restoring was missed before: the pages hidden then kept the maximized
-    # size, the Play page's right column ran past the window), or maximized at a new width. The help bar showing or
-    # hiding on a tab switch changes just the height: the full layout (every page and font) then took a maximized
-    # window a second or two per tab.
-    if ($f -and (($script:scaledFor -and $script:scaledFor -notlike "*|$($f.WindowState)") -or ($f.WindowState -ne 'Normal' -and $script:scaledFor -ne "$hostW|$($f.WindowState)"))) { Apply-ScaledLayout; return }
-    # During a border drag only the visible page is recentred (smooth); ResizeEnd does the full layout.
-    $w = [math]::Min($hostW, 1400)
-    $x = [math]::Max(0, [int](($hostW - $w) / 2))
-    Set-DescBounds $x $w
-    foreach ($pg in (@($pages) + @($pgSearch))) {
-        if ($pg.Visible) {
-            $pg.Dock = 'None'
-            $pg.Bounds = New-Object Drawing.Rectangle($x, 0, $w, $hostH)
-            break
-        }
-    }
-})
-function New-Page($title, $sub, $start = 84) {
-    $p = New-Object Windows.Forms.Panel -Property @{ Dock = 'Fill'; AutoScroll = $true; BackColor = $Bg; Visible = $false; Tag = $start; Size = (New-Object Drawing.Size(720, 480)) }
-    Add-PageHooks $p
-    $tl = New-Lbl $title 30 16 400 36 $Text $fH1; Reg-T $tl "page.$title.title" $title
-    $sl = New-Lbl $sub 33 54 620 22 $Muted $fSm; Reg-T $sl "page.$title.sub" $sub
-    $p.Controls.Add($tl); $p.Controls.Add($sl)
-    [void]$pages.Add($p); $pagesHost.Controls.Add($p)
-    $p
-}
-# Every row's controls are registered with their offset from the row's top, so the live search can hide
-# a row and move the rest up by changing Top only.
-function Add-RowCtrl($key, $ctl) {
-    $rec = $rowRec[$key]
-    [void]$rec.Ctrls.Add($ctl); [void]$rec.Offs.Add([int]($ctl.Top - $rec.Y0))
-}
-function Add-RowBase($pg, $label, $key) {
-    $script:i18n['English']["lbl.$key"] = [string]$label; $label = T "lbl.$key"
-    $y = [int]$pg.Tag; $pg.Tag = $y + 44
-    $l = New-Lbl $label 32 ($y + 9) 210 24 $Text $fBase
-    Hook-Help $l $key
-    $ln = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, ($y + 43))); Size = (New-Object Drawing.Size(656, 0)); BackColor = $Line; Anchor = 'Top, Left, Right' }
-    $pg.Controls.AddRange(@($l, $ln))
-    $labels[$key] = $label; $rowLabels[$key] = $l
-    $rec = [pscustomobject]@{ Key = $key; Y0 = $y; Ctrls = (New-Object Collections.ArrayList); Offs = (New-Object Collections.ArrayList) }
-    $rowRec[$key] = $rec
-    Add-RowCtrl $key $l; Add-RowCtrl $key $ln
-    $pi = $pages.IndexOf($pg)
-    if (-not $pageRows.ContainsKey($pi)) { $pageRows[$pi] = New-Object Collections.ArrayList }
-    [void]$pageRows[$pi].Add($rec)
-    $y
-}
-function Add-Choice($pg, $label, $key, $items, [switch]$Combo) {
-    $y = Add-RowBase $pg $label $key
-    $short = -not ($items | Where-Object { $_.Length -gt 12 })
-    if ($items.Count -le 4 -and $short -and -not $Combo) {
-        $c = New-Segment $items 250 ($y + 6)
-        $c.Location = New-Object Drawing.Point(($pg.ClientSize.Width - 32 - $c.Width), ($y + 6))
-        $c.Anchor = 'Top, Left'
-        foreach ($b in $c.Controls) { Hook-Help $b $key }
-    }
-    else {
-        $c = New-Combo $items 268 ($y + 7)
-        $c.Anchor = 'Top, Left'
-        $c.Width = $script:ctrlW; $c.Left = $pg.ClientSize.Width - 32 - $c.Width
-        $c.Add_GotFocus({ Set-Desc $this.AccessibleDescription })
-    }
-    Hook-Help $c $key
-    $pg.Controls.Add($c)
-    $boxes[$key] = $c; $choices[$key] = $items; $keyPage[$key] = $pg
-    Add-RowCtrl $key $c
-    Set-ControlEdge $c
-    $c.Left = (Get-RightEdge $c) - $c.Width
-    Set-Val $key
-}
-function Add-Slider($pg, $label, $key, $items) {
-    $y = Add-RowBase $pg $label $key
-    $c = New-Slider $key @($items | Where-Object { $_ -ne 'Profile' }) 268 ($y + 6)
-    foreach ($b in $c.Controls) { Hook-Help $b $key }
-    Hook-Help $c $key
-    $pg.Controls.Add($c)
-    $boxes[$key] = $c; $choices[$key] = $items; $keyPage[$key] = $pg
-    Add-RowCtrl $key $c
-    Set-ControlEdge $c
-    $c.Left = (Get-RightEdge $c) - $c.Width
-    Set-Val $key
-}
-function Add-Tool($pg, $caption, $desc, $action) {
-    $y = [int]$pg.Tag; $pg.Tag = $y + 76
-    $b = New-Object Windows.Forms.Button -Property @{ Text = $caption; Location = (New-Object Drawing.Point(32, ($y + 8))); Size = (New-Object Drawing.Size(176, 44)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-    $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $Red
-    Set-RoundPaint $b $script:toolPaint
-    $b.Add_Click($action)
-    Reg-T $b "tool.$caption" $caption
-    $d = New-Lbl $desc 224 ($y + 4) 464 64 $Muted $fSm
-    Reg-T $d "tooldesc.$caption" $desc
-    $d.Anchor = 'Top, Left, Right'
-    $ln = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, ($y + 73))); Size = (New-Object Drawing.Size(656, 1)); BackColor = $Line; Anchor = 'Top, Left, Right' }
-    $pg.Controls.AddRange(@($b, $d, $ln))
-    [void]$script:toolRows.Add(@($b, $d, $ln, $y))
-}
-
-# Global search (sidebar, above the tabs): every setting of Graphics, Detail and System is matched by its label or help
-# text (every typed word must be in it). The matching rows' real controls move into the Search page, tagged
-# [Graphics] / [Detail] / [System], and go back to their own tab when the search ends: what you change there is live.
-$script:searchActive = $false; $script:searchBusy = $false; $script:searchPrev = 0
-$script:searchMoved = New-Object Collections.ArrayList
-$script:searchTags = New-Object Collections.ArrayList
-$searchTagNames = @{ 1 = 'Graphics'; 2 = 'Detail'; 3 = 'System' }
-$fTag = New-Object Drawing.Font('Segoe UI Semibold', 8)
-function Restore-SearchRows {
-    foreach ($rec in $script:searchMoved) {
-        $pg = $keyPage[$rec.Key]
-        for ($i = 0; $i -lt $rec.Ctrls.Count; $i++) {
-            $c = $rec.Ctrls[$i]
-            $pg.Controls.Add($c); $c.Top = $rec.Y0 + $rec.Offs[$i]; $c.Visible = $true
-        }
-    }
-    $script:searchMoved.Clear()
-    foreach ($tl in $script:searchTags) { $pgSearch.Controls.Remove($tl); $tl.Dispose() }
-    $script:searchTags.Clear()
-}
-function Stop-GlobalSearch($restore) {
-    if (-not $script:searchActive) { return }
-    $script:searchActive = $false
-    $pgSearch.SuspendLayout()
-    try { Restore-SearchRows; $pgSearch.Visible = $false } finally { $pgSearch.ResumeLayout($true) }
-    $searchNone.Visible = $false; $searchSub.Text = ''
-    $accent.Visible = $true
-    if ($restore) { Select-Page $script:searchPrev }
-}
-# Empties the box without its TextChanged handler acting (used when a tab is picked while searching).
-function Reset-GlobalSearchBox {
-    $script:searchBusy = $true
-    try { $gtb.Text = '' } finally { $script:searchBusy = $false }
-}
-function Update-GlobalSearch($query) {
-    $q = "$query".Trim()
-    if (-not $q) { Stop-GlobalSearch $true; return }
-    [void][jaxeLauncher.Win32]::SendMessage($pagesHost.Handle, 0x000B, 0, 0)
-    $pgSearch.SuspendLayout()
-    try {
-        if (-not $script:searchActive) {
-            $cur = 0
-            for ($j = 0; $j -lt $pages.Count; $j++) { if ($pages[$j].Visible) { $cur = $j; break } }
-            $script:searchPrev = $cur; $script:searchActive = $true
-            foreach ($pg in $pages) { $pg.Visible = $false }
-            foreach ($nb in $navBtns) { $nb.ForeColor = $Muted; $nb.BackColor = $Side }
-            $accent.Visible = $false
-            if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = $true }
-            $pgSearch.Visible = $true; $pgSearch.BringToFront()
-        }
-        Restore-SearchRows
-        $pgSearch.AutoScrollPosition = New-Object Drawing.Point(0, 0)
-        $words = @($q.ToLower() -split '\s+' | Where-Object { $_ })
-        $n = 0
-        foreach ($pi in 1, 2, 3) {
-            if (-not $pageRows.ContainsKey($pi)) { continue }
-            foreach ($rec in $pageRows[$pi]) {
-                $hay = ("$($labels[$rec.Key]) $($help[$rec.Key])").ToLower()
-                $hit = $true
-                foreach ($wd in $words) { if (-not $hay.Contains($wd)) { $hit = $false; break } }
-                if (-not $hit) { continue }
-                $ny = [int](96 * $script:rowScaleApplied) + ([int](50 * $script:rowScaleApplied) * $n); $n++
-                $tl = New-Lbl ('[' + (T ('nav.' + $searchTagNames[$pi])) + ']') 32 ($ny + 1) 210 14 $Red $fTag
-                $pgSearch.Controls.Add($tl); [void]$script:searchTags.Add($tl)
-                for ($i = 0; $i -lt $rec.Ctrls.Count; $i++) {
-                    $c = $rec.Ctrls[$i]
-                    $pgSearch.Controls.Add($c); $c.Top = $ny + [int](5 * $script:rowScaleApplied) + $rec.Offs[$i]; $c.Visible = $true
-                }
-                [void]$script:searchMoved.Add($rec)
-            }
-        }
-        $searchNone.Visible = ($n -eq 0)
-        Set-RightEdges
-        $searchSub.Text = if ($n -eq 0) { '' } else { (T $(if ($n -eq 1) { 'search.found.one' } else { 'search.found.many' })) -f $n }
-    } finally {
-        $pgSearch.ResumeLayout($true)
-        [void][jaxeLauncher.Win32]::SendMessage($pagesHost.Handle, 0x000B, 1, 0)
-        $pagesHost.Invalidate($true)
-    }
-}
-
-# ---- Play ----
-$pPl = New-Page 'Play' 'Your PC, the game folder and the profile.'
-$script:playVs = $false; $script:playRelayout = $false
-$pPl.Add_ClientSizeChanged({
-    if (-not $script:ready -or $script:playRelayout -or -not $script:lastPageW) { return }
-    $vsNow = [bool]$this.VerticalScroll.Visible
-    if ($vsNow -eq $script:playVs) { return }
-    $script:playVs = $vsNow; $script:playRelayout = $true
-    try { $pw0 = $script:lastPageW; $script:lastPageW = -999; Update-UiFonts $script:uiScale $pw0 } catch { } finally { $script:playRelayout = $false }
-})
-$vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { 'VRAM unknown' }
-$hwCard = New-Object Windows.Forms.Panel -Property @{ Anchor = 'Top, Left, Right'; Location = (New-Object Drawing.Point(32, 80)); Size = (New-Object Drawing.Size(656, 102)); BackColor = $Card }
-$hwCard.Controls.Add((New-Lbl $hw.Gpu 16 8 620 26 $Text $fH2))
-$hwCard.Controls.Add((New-Lbl "$($hw.Gen)   |   $vramText   |   $($hw.RamGB) GB RAM   |   $($hw.Threads) threads" 16 36 620 22 $Text $fSm))
-$hwCard.Controls.Add((New-Lbl $hw.Cpu 16 58 620 22 $Muted $fSm))
-# Status line: shader cache size (measured in the background so the window never waits) and active mods.
-$cacheLbl = New-Lbl '' 16 80 620 20 $Muted $fSm
-$hwCard.Controls.Add($cacheLbl)
-Add-CardBorder $hwCard
-$pPl.Controls.Add($hwCard)
-$script:cacheText = 'measuring...'; $script:cacheAsync = $null; $script:cachePs = $null; $script:cacheStamp = $null
-# Mods that load: .dll / .asi in mods\ (unless Mods is Off) and .luau scripts in bin\scripts\ (only with the mod menu On).
-function Get-ModCount {
-    $dll = 0; $lua = 0
-    if ($s.Mods -ne 'Off') { $dll = @(Get-ChildItem -LiteralPath (Join-Path $Root 'mods') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi' }).Count }
-    if ($s.ModMenu -eq 'On') { $lua = @(Get-ChildItem -LiteralPath (Join-Path $Bin 'scripts') -Recurse -File -Filter '*.luau' -ErrorAction SilentlyContinue).Count }
-    [pscustomobject]@{ Dll = $dll; Luau = $lua }
-}
-function Set-StatusLine {
-    $m = Get-ModCount
-    $off = @()
-    if ($s.Mods -eq 'Off') { $off += 'mods folder off' }
-    if ($s.ModMenu -ne 'On') { $off += 'mod menu off' }
-    $tail = if ($off.Count) { '   [' + ($off -join ', ') + ']' } else { '' }
-    $cacheLbl.Text = "Shader cache: $($script:cacheText)   |   Active mods: $($m.Dll + $m.Luau) ($($m.Dll) in mods\, $($m.Luau) scripts)$tail"
-}
-$cacheTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 300 }
-$cacheTimer.Add_Tick({
-    if (-not $script:cacheAsync -or -not $script:cacheAsync.IsCompleted) { return }
-    $this.Stop()
-    try { $r = @($script:cachePs.EndInvoke($script:cacheAsync)); $bytes = [double]($r | Select-Object -Last 1); $script:cacheText = ('{0:N2} GB' -f ($bytes / 1GB)) } catch { $script:cacheText = 'unknown' }
-    try { $script:cachePs.Dispose() } catch { }
-    $script:cachePs = $null; $script:cacheAsync = $null; $script:cacheStamp = Get-Date
-    Set-StatusLine
-})
-# Measures the cache folder in a background runspace (the folder can hold thousands of files); the timer picks the
-# result up. Without $force it measures at most every 20 s (the launcher is activated often).
-function Update-Status($force) {
-    if ($script:cacheAsync) { return }
-    if (-not $force -and $script:cacheStamp -and ((Get-Date) - $script:cacheStamp).TotalSeconds -lt 20) { return }
-    try {
-        $ps = [powershell]::Create()
-        [void]$ps.AddScript({ param($dir) $t = 0L; try { if (Test-Path -LiteralPath $dir) { foreach ($fi in (New-Object IO.DirectoryInfo $dir).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $t += $fi.Length } } } catch { }; $t }).AddArgument($Cache)
-        $script:cachePs = $ps; $script:cacheAsync = $ps.BeginInvoke()
-        $cacheTimer.Start()
-    } catch { $script:cacheText = 'unknown'; Set-StatusLine }
-}
-
-$fCard = New-Object Windows.Forms.Panel -Property @{ Anchor = 'Top, Left, Right'; Location = (New-Object Drawing.Point(32, 190)); Size = (New-Object Drawing.Size(656, 122)); BackColor = $Card }
-$lblGameFolder = New-Lbl 'Game folder' 16 10 300 24 $Text $fH2; Reg-T $lblGameFolder 'play.gameFolder'
-$fCard.Controls.Add($lblGameFolder)
-$gt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.GameDir; Location = (New-Object Drawing.Point(16, 44)); Size = (New-Object Drawing.Size(524, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'None'; Font = $fSm }
-$gb = New-Object Windows.Forms.Button -Property @{ Text = 'Browse...'; Location = (New-Object Drawing.Point(548, 42)); Size = (New-Object Drawing.Size(92, 30)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-$gb.FlatAppearance.BorderSize = 0; $gb.FlatAppearance.MouseOverBackColor = $Red
-Reg-T $gb 'play.browse'
-$gb.Add_Click({ $d = New-Object Windows.Forms.FolderBrowserDialog; if ($d.ShowDialog() -eq 'OK') { $gt.Text = $d.SelectedPath } })
-$folderStatus = New-Lbl '' 16 82 624 34 $Muted $fSm
-$fCard.Controls.AddRange(@($gt, $gb, $folderStatus))
-# Quick-open buttons (right of the card title, above Browse... and clear of the status line).
-function New-OpenBtn($caption, $x, $w) {
-    $ob = New-Object Windows.Forms.Button -Property @{ Text = $caption; Location = (New-Object Drawing.Point($x, 6)); Size = (New-Object Drawing.Size($w, 26)); Anchor = 'Top, Right'; FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; TabStop = $false }
-    $ob.FlatAppearance.BorderSize = 0; $ob.FlatAppearance.MouseOverBackColor = $Red
-    $ob
-}
-$openGame = New-OpenBtn 'Open Game Folder' 350 140
-$openSaves = New-OpenBtn 'Open Saves/Data' 498 142
-$openBtns = @($openGame, $openSaves)
-Reg-T $openGame 'play.openGame'; Reg-T $openSaves 'play.openSaves'
-$openGame.Add_Click({
-    Read-Form
-    $dir = $s.GameDir
-    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { Start-Process -FilePath $dir }
-    else { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null }
-})
-$openSaves.Add_Click({
-    Read-Form
-    if (-not (Set-Title $s.GameDir) -or -not $TitleId) { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null; return }
-    $dir = Join-Path $Root "data\$TitleId"
-    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Show-Msg "There is no save or data folder yet ($dir). The game makes it the first time it runs." | Out-Null; return }
-    Start-Process -FilePath $dir
-})
-$fCard.Controls.AddRange($openBtns)
-Add-CardBorder $fCard
-function Layout-FolderCard {
-    if (-not $fCard -or -not $gt -or -not $gb -or -not $lblGameFolder) { return }
-    $m = Get-UiMult; $W = $fCard.ClientSize.Width; $pad = [int](16 * $m); $h = [int](34 * $m)
-    $y = $lblGameFolder.Bottom + [int](8 * $m)
-    foreach ($c in @($gb, $openGame, $openSaves)) { $c.Anchor = [Windows.Forms.AnchorStyles]'Top, Left' }
-    $gb.SetBounds(($W - $pad - [int](110 * $m)), $y, [int](110 * $m), $h)
-    $fx = $pad; $fw = $gb.Left - [int](10 * $m) - $fx
-    $script:gtField = New-Object Drawing.Rectangle($fx, $y, $fw, $h)
-    $gt.Left = $fx + [int](12 * $m); $gt.Width = [math]::Max(40, $fw - [int](24 * $m)); $gt.Top = $y + [int](($h - $gt.Height) / 2)
-    if ($folderStatus) { $folderStatus.SetBounds($pad, ($y + $h + [int](6 * $m)), ($W - 2 * $pad), [int](24 * $m)) }
-    $x = $W - $pad
-    foreach ($ob in @($openSaves, $openGame)) { $ob.Height = [int](30 * $m); $ob.Top = [int](8 * $m); $x -= $ob.Width; $ob.Left = $x; $x -= [int](8 * $m) }
-    $fCard.Invalidate()
-}
-$fCard.Add_Paint({ param($o, $ev)
-    if (-not $script:gtField) { return }
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $r = $script:gtField
-    $gp = New-RoundPath $r.X $r.Y ($r.Width - 1) ($r.Height - 1) ([int](8 * (Get-UiMult)))
-    $br = New-Object Drawing.SolidBrush($gt.BackColor); $pn = New-Object Drawing.Pen($(if ($gt.Focused) { $Red } else { $Line }), 1)
-    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
-})
-$gt.Add_GotFocus({ $fCard.Invalidate() }); $gt.Add_LostFocus({ $fCard.Invalidate() })
-$fCard.Add_Resize({ Layout-FolderCard })
-$pPl.Controls.Add($fCard)
-function Update-Folder {
-    $t = Read-TitleInfo $gt.Text.Trim()
-    if ($t) { $folderStatus.ForeColor = $Green; $folderStatus.Text = "Found: $($t.Exe)   (title ID $($t.TitleId))" }
-    else { $folderStatus.ForeColor = $Amber; $folderStatus.Text = "No MicrosoftGame.Config in this folder. Pick the folder that holds it and the game's .exe." }
-}
-$gt.Add_TextChanged({ Update-Folder })
-
-# The three profiles, as cards (High End and Low End side by side, the Ultra banner below): the one in use is outlined in red. Auto (nothing picked yet) follows the PC.
-$lblProfile = New-Lbl 'Profile' 32 318 300 24 $Text $fH2; Reg-T $lblProfile 'play.profile'
-$pPl.Controls.Add($lblProfile)
-$mySeries = Get-Series $hw
-$you = ' ' + [string][char]0x2014 + ' your card'
-$profCards = @(
-    @{ K = 'RX 9000'; T = "RX 9000$(if ($mySeries -eq 'RX 9000') { $you })`nFSR 4, Series X detail, FSR Quality, 60 fps, Anti-Lag 2. Lighter settings by itself on cards under 12 GB or PCs under 24 GB RAM." }
-    @{ K = 'RX 7000'; T = "RX 7000$(if ($mySeries -eq 'RX 7000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 crash and water-colour fixes. Lighter settings by itself on small cards." }
-    @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
-    @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
-)
-$profBtns = @()
-foreach ($pr in $profCards) {
-    $b = New-Object Windows.Forms.Button -Property @{ Text = ''; AccessibleName = $pr.T; Tag = $pr.K; Location = (New-Object Drawing.Point(32, 332)); Size = (New-Object Drawing.Size(322, 94)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
-    $b.Padding = New-Object Windows.Forms.Padding(14, 0, 8, 0)
-    Reg-T $b ("play.prof." + $pr.K) $pr.T '' 'AccessibleName'
-    # Header (accent, semibold) and description are drawn by hand so the title pops.
-    Set-DB $b; $b.Add_MouseEnter($script:hotInvalidate); $b.Add_MouseLeave($script:hotInvalidate)
-    $b.Add_Paint({
-        param($o, $ev)
-        $g0 = $ev.Graphics; $g0.SmoothingMode = 'AntiAlias'; Clear-Behind $g0 $o $o.Parent.BackColor
-        $pick = $o.FlatAppearance.BorderColor.ToArgb() -eq $Red.ToArgb()
-        $gp = New-RoundPath 1 1 ($o.Width - 3) ($o.Height - 3) ([int](12 * (Get-UiMult)))
-        $br = New-Object Drawing.SolidBrush($(if (Test-Hot $o) { $Panel } else { $Card })); $g0.FillPath($br, $gp); $br.Dispose()
-        $pn = New-Object Drawing.Pen($(if ($pick) { $Red } else { $Line }), $(if ($pick) { 2 } else { 1 })); $g0.DrawPath($pn, $gp); $pn.Dispose(); $gp.Dispose()
-        $parts = ([string]$o.AccessibleName) -split "`n", 2
-        $w = [math]::Max(40, $o.Width - 26)
-        $psc = [math]::Max(1.0, [double]$script:uiScale)
-        $ptc = $Red
-        $pth = [int](28 * $psc); $pbt = [int](36 * $psc)
-        [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $parts[0], $script:fH2, (New-Object Drawing.Rectangle(14, 4, $w, $pth)), $ptc, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding, EndEllipsis, NoPrefix')
-        [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $parts[1], $script:fSm, (New-Object Drawing.Rectangle(14, $pbt, $w, [math]::Max(20, $o.Height - $pbt - 8))), $Text, [Windows.Forms.TextFormatFlags]'Left, Top, WordBreak, NoPadding, NoPrefix')
-    })
-    $b.FlatAppearance.BorderSize = 2; $b.FlatAppearance.MouseOverBackColor = $Panel
-    # Picking a profile puts every per-setting choice back to 'Profile', so the profile's own values apply.
-    $b.Add_Click({
-        $s.Profile = $this.Tag
-        foreach ($k in @($boxes.Keys)) { if ($choices[$k] -contains 'Profile') { $s[$k] = 'Profile'; Set-Val $k } }
-        Show-Tier
-    })
-    $pPl.Controls.Add($b); $profBtns += $b
-}
-# ---- Profile slots: Slot 1 to Slot 4 keep all of the launcher's choices in profiles.json beside this file ----
-$ProfFile = Join-Path $Root 'profiles.json'
-$slotDot = ' ' + [string][char]0x2022
-function Get-ProfileSlots {
-    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null }
-    try {
-        if (Test-Path -LiteralPath $ProfFile) {
-            $o = Get-Content -LiteralPath $ProfFile -Raw | ConvertFrom-Json
-            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
-        }
-    } catch { }
-    $slots
-}
-function Update-SlotButtons {
-    $slots = Get-ProfileSlots
-    foreach ($sb in $slotBtns) {
-        $tg = [string]$sb.Tag; $num = $tg.Substring($tg.Length - 1)
-        $slotLbl = $(if ([int]$num -ge 3) { T ('slot.' + $tg.Substring(0, 4).ToLower() + $num) } else { "$(T ('slot.' + $tg.Substring(0, 4))) $(T 'slot.word') $num" })
-        $sb.Text = $(if ($slots["Slot$num"]) { ([string][char]0x2022) + ' ' + $slotLbl + $slotDot } else { $slotLbl })
-    }
-}
-function Save-ProfileSlot($num) {
-    Read-Form
-    $set = [ordered]@{}
-    foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
-    $slots = Get-ProfileSlots
-    $all = [ordered]@{}
-    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
-    $extra = (@(($xt.Text -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
-    $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
-    try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
-    catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
-    Update-SlotButtons
-    $profNote.Text = (TL 'msg.slotSaved' 'Saved the current choices to Slot {0}.') -f $num
-}
-function Restore-ProfileSlot($num) {
-    $slot = (Get-ProfileSlots)["Slot$num"]
-    if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
-    $script:ready = $false
-    try {
-        foreach ($prop in $slot.Settings.PSObject.Properties) {
-            $k = $prop.Name; $v = [string]$prop.Value
-            if ($k -eq 'Theme' -or $k -eq 'Language' -or $k -eq 'AutoHideHelp' -or -not $choices.Contains($k)) { continue }
-            $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
-            if ($ok) { $s[$k] = $v; Set-Val $k }
-        }
-        if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
-        $xt.Text = (@(("$($slot.Extra)" -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
-    } finally { $script:ready = $true }
-    Read-Form; Save-Settings $s; Show-Tier
-    $profNote.Text = (TL 'msg.slotLoaded' 'Loaded Slot {0}.') -f $num
-}
-$slotBtns = @()
-$slotDefs = @(@('Load', 1), @('Save', 1), @('Load', 3), @('Save', 3), @('Load', 2), @('Save', 2), @('Load', 4), @('Save', 4))
-for ($k = 0; $k -lt $slotDefs.Count; $k++) {
-    $sb = New-Object Windows.Forms.Button -Property @{ Text = "$($slotDefs[$k][0]) Slot $($slotDefs[$k][1])"; Tag = "$($slotDefs[$k][0])$($slotDefs[$k][1])"; Location = (New-Object Drawing.Point((32 + (($k % 4) * 166)), (556 + ([math]::Floor($k / 4) * 44)))); Size = (New-Object Drawing.Size(158, 34)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-    $sb.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $sb
-    $sb.TextAlign = 'MiddleCenter'; $sb.Padding = New-Object Windows.Forms.Padding(0); $sb.UseCompatibleTextRendering = $false
-    $sb.Add_Click({
-        $tg = [string]$this.Tag; $num = [int]$tg.Substring($tg.Length - 1)
-        if ($tg.StartsWith('Load')) { Restore-ProfileSlot $num } else { Save-ProfileSlot $num }
-    })
-    $pPl.Controls.Add($sb); $slotBtns += $sb
-}
-Update-SlotButtons
-$profNote = New-Lbl '' 32 634 656 22 $Muted $fSm
-$pPl.Controls.Add($profNote)
-$autoBtn = New-Object Windows.Forms.Button -Property @{ Text = 'Detect best settings for this PC'; Location = (New-Object Drawing.Point(32, 662)); Size = (New-Object Drawing.Size(324, 36)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-$autoBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $autoBtn
-Reg-T $autoBtn 'play.detect'
-$autoBtn.Add_Click({
-    $a = Get-AutoSettings $hw
-    foreach ($k in @($boxes.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-    foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
-    foreach ($k in @($boxes.Keys)) { Set-Val $k }
-    Save-Settings $s; Show-Tier
-    Show-Msg ("Set for this PC ($($hw.Gpu), $($hw.VramGB) GB, $($hw.RamGB) GB RAM, $($hw.Threads) threads):`n`n- " + ($a.Why -join "`n- ")) | Out-Null
-})
-$pPl.Controls.Add($autoBtn)
-# A fixed 32 GB page file on the Windows drive: the game commits far more than 16 GB RAM holds, and a small or
-# growing page file ends in "out of memory" crashes and stalls while Windows grows it. Needs admin and a restart.
-function Set-Pagefile32 {
-    $want = 32768
-    $drive = $env:SystemDrive
-    $cur = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$drive*" })
-    $auto = (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
-    if (-not $auto -and $cur.Count -and $cur[0].InitialSize -ge $want) { Show-Msg "The page file on $drive is already set to $($cur[0].InitialSize) MB. Nothing to change." | Out-Null; return }
-    $free = [math]::Floor((Get-PSDrive $drive.TrimEnd(':')).Free / 1GB)
-    if ($free -lt 40) { Show-Msg "$drive has $free GB free; a 32 GB page file needs about 40 GB free. Free some space first." 'OK' 'Warning' | Out-Null; return }
-    if ((Show-Msg "Set a fixed 32 GB page file on $drive?`n`nWindows asks for admin rights, and the change takes effect after a restart. It uses 32 GB of disk space." 'YesNo' 'Question') -ne 'Yes') { return }
-    $cmd = @"
-`$cs = Get-CimInstance Win32_ComputerSystem
-if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$false } }
-`$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
-if (-not `$pf) { `$pf = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = '$drive\pagefile.sys' } }
-Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
-"@
-    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
-    try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -EncodedCommand $enc" }
-    catch { Show-Msg 'The page file was not changed (admin rights were refused).' 'OK' 'Warning' | Out-Null; return }
-    $now = @(Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "$drive*" })
-    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
-    else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
-}
-$pageBtn = New-Object Windows.Forms.Button -Property @{ Text = 'Set 32 GB page file (fewer crashes)'; Location = (New-Object Drawing.Point(32, 706)); Size = (New-Object Drawing.Size(324, 36)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm }
-$pageBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $pageBtn
-$pageBtn.Add_Click({ Set-Pagefile32 })
-$pPl.Controls.Add($pageBtn)
-$tuneBox = New-Object jaxeLauncher.FlatCombo -Property @{ OnCard = $false;  DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point(372, 668)); Size = (New-Object Drawing.Size(70, 24)); Font = $fSm; BackColor = $Card; ForeColor = $Text; FlatStyle = 'Flat' }
-[void]$tuneBox.Items.AddRange(@('30', '40', '45', '50', '60', '75', '90', '120')); $tuneBox.SelectedItem = '60'
-$tuneBtn = New-Object Windows.Forms.Button -Property @{ Text = 'Tune for this fps (runs the game)'; Location = (New-Object Drawing.Point(450, 662)); Size = (New-Object Drawing.Size(238, 36)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-$tuneBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $tuneBtn
-Reg-T $tuneBtn 'play.tune'
-$tuneBtn.Add_Click({ Read-Form; Invoke-Tune ([int]$tuneBox.SelectedItem) })
-$tuneLbl = New-Lbl 'Tune runs a benchmark: the game restarts several times by itself (up to 25 min).' 372 702 330 52 $Muted $fSm
-$tuneLbl.AutoSize = $false; $tuneLbl.AutoEllipsis = $false
-Reg-T $tuneLbl 'play.tuneNote'
-$pPl.Controls.Add($tuneLbl)
-$pPl.Controls.AddRange(@($tuneBox, $tuneBtn))
-# Invisible spacer so AutoScroll keeps bottom padding under Detect / Tune on Play (clear of the LAUNCH WITH bar).
-$plSpacer = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(0, 782)); Size = (New-Object Drawing.Size(10, 28)); BackColor = $Bg }
-$pPl.Controls.Add($plSpacer)
-
-# ---- Graphics ----
-$pGr = New-Page 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 92
-Add-Choice $pGr 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
-Add-Choice $pGr 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
-Add-Choice $pGr 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
-Add-Choice $pGr 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
-Add-Choice $pGr 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
-Add-Choice $pGr 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
-Add-Choice $pGr 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
-Add-Choice $pGr 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
-Add-Choice $pGr 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
-Add-Choice $pGr 'HDR' 'Hdr' @('Auto', 'Off', 'On')
-Add-Choice $pGr 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
-Add-Choice $pGr 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
-
-# ---- Detail ----
-$pDe = New-Page 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 92
-Add-Choice $pDe 'Textures' 'D_texture_detail' @('Profile', ($Star + 'full'), '1 level down', '2 levels down')
-Add-Choice $pDe 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'World detail (LOD)' 'D_lod_scale' @('Profile', '0.5', '0.75', '1', ($Star + '1.5'))
-Add-Choice $pDe 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($Star + '1.5'))
-Add-Choice $pDe 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
-Add-Choice $pDe 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
-Add-Choice $pDe 'Volumetrics (fog, clouds)' 'D_volumetrics_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'Particles' 'D_particle_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'Hair' 'D_hair_gpu_memory_budget' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high')
-Add-Choice $pDe 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', ($Star + 'on'))
-Add-Choice $pDe 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
-Add-Choice $pDe 'Vignette' 'Vignette' @('Off', 'On')
-Add-Choice $pDe 'Depth of field' 'DepthOfField' @('Off', 'On')
-Add-Slider $pDe 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
-Add-Slider $pDe 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
-
-# ---- System ----
-$pSy = New-Page 'System' 'Window, controls and advanced switches.' 92
-Add-Choice $pSy 'Theme' 'Theme' @('Purple', 'Red', 'Midnight', 'Santos', 'Gold', 'Synth', 'Slate')
-# A theme pick repaints the open launcher at once (Switch-Theme): no restart.
-# The drop-down's SelectionChangeCommitted fires only for the player's own pick, not for Import Settings / Reset.
-$boxes['Theme'].Add_SelectionChangeCommitted({
-    if ([string]$this.SelectedItem -eq $script:CurTheme) { return }
-    Read-Form; Save-Settings $s
-    Switch-Theme ([string]$this.SelectedItem)
-})
-Add-Choice $pSy 'Language' 'Language' @($LangShow.Values | ForEach-Object { [string]$_ }) -Combo
-# A language pick re-texts the open launcher at once (Apply-Language): no restart.
-# SelectionChangeCommitted fires only for the player's own pick, not for Import Settings / Reset.
-$boxes['Language'].Add_SelectionChangeCommitted({
-    $langKey = ([string]$this.SelectedItem -replace '\s*\([^)]+\)$', '')
-    if ($langKey -eq (Get-LangKey $s.Language)) { return }
-    Read-Form; Save-Settings $s
-    Apply-Language
-})
-Add-Choice $pSy 'UI scale' 'UiScale' @('Auto', '75%', '85%', '100%', '115%', '125%', '150%')
-Add-Choice $pSy 'Auto-hide help bar' 'AutoHideHelp' @('Off', 'On')
-Add-Choice $pSy 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
-Add-Choice $pSy 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
-Add-Choice $pSy 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only')
-Add-Choice $pSy 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
-Add-Choice $pSy 'First-person view' 'FirstPerson' @('Off', 'On')
-Add-Choice $pSy 'F9 overlay at start' 'Overlay' @('Off', 'On')
-Add-Choice $pSy 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
-Add-Choice $pSy 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
-Add-Choice $pSy 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
-Add-Choice $pSy 'Mod menu (VISE, F5)' 'ModMenu' @('Off', 'On')
-Add-Choice $pSy 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
-Add-Choice $pSy 'Multiplayer (sixm, F7)' 'Multiplayer' @('Off', 'On')
-Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
-Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('Off', 'On')
-Add-Choice $pSy 'Mods (mods folder)' 'Mods' @('Off', 'On')
-Add-Choice $pSy 'Crash data' 'CrashData' @('Off', 'On')
-Add-Choice $pSy 'Debug mode' 'DebugMode' @('Off', 'On')
-if ($ReportUrl) { Add-Choice $pSy 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
-$ey = Add-RowBase $pSy 'Advanced switches' 'Extra'
-$xt = New-Object Windows.Forms.TextBox -Property @{ Anchor = 'Top, Right'; Text = $s.Extra; Location = (New-Object Drawing.Point(268, ($ey + 8))); Size = (New-Object Drawing.Size(420, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $fSm }
-Hook-Help $xt 'Extra'
-$xt.BorderStyle = 'None'; $xt.Add_GotFocus({ $pSy.Invalidate() }); $xt.Add_LostFocus({ $pSy.Invalidate() })
-$xt.Add_TextChanged({ Show-Tier })
-# Suggestions for the first switch only: once a ';' or a space is typed the drop-down turns off, so chaining
-# switches (KEY=value;KEY=value) never overwrites an earlier one.
-$xtSuggest = New-Object Windows.Forms.AutoCompleteStringCollection
-$xtSuggest.AddRange([string[]]@('JAXE_FRAME_RATE=60', 'JAXE_FRAME_RATE=90', 'JAXE_FRAME_RATE=120', 'JAXE_UPSCALER_SCALE=0.77', 'JAXE_UPSCALER_SCALE=0.6667',
-    'JAXE_STREAM_FLOOR_MB=', 'JAXE_SHADER_OPT=', 'JAXE_FEED_DIRECT=', 'JAXE_FEED_DIRECT=0', 'JAXE_ANTILAG2=1', 'JAXE_PERF_OVERLAY=1', 'JAXE_NO_MODS=1',
-    'JAXE_HDR=1', 'JAXE_FIRST_PERSON=on', 'JAXE_COOP=standby', 'JAXE_CARD_BUDGET_MB='))
-$xt.AutoCompleteCustomSource = $xtSuggest
-$xt.AutoCompleteSource = 'CustomSource'
-function Set-XtAutoComplete {
-    $xtWant = if ($xt.Text -match '[;\s]') { 'None' } else { 'SuggestAppend' }
-    if ([string]$xt.AutoCompleteMode -ne $xtWant) {
-        $xtCaret = $xt.SelectionStart
-        $xt.AutoCompleteMode = $xtWant
-        try { $xt.SelectionStart = [math]::Min($xtCaret, $xt.TextLength) } catch { }
-    }
-}
-Set-XtAutoComplete
-$xt.Add_TextChanged({ Set-XtAutoComplete })
-$pSy.Controls.Add($xt)
-Add-RowCtrl 'Extra' $xt
-Set-ControlEdge $xt
-$keyPage['Extra'] = $pSy
-# Invisible spacer so AutoScroll keeps full bottom padding under Advanced switches (as on Tools).
-$sySpacer = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(0, ($pSy.Tag + 28))); Size = (New-Object Drawing.Size(10, 28)); BackColor = $Bg }
-$pSy.Controls.Add($sySpacer)
-
-# ---- Tools ----
-$pTo = New-Page 'Tools' 'Shaders, saves, logs and updates.'
-Add-Tool $pTo 'Compile Shaders' "Compile every shader the game has met, now, using all CPU cores, in a window with progress (a first time takes 10 to 30 minutes). Then the game starts without compiling." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
-Add-Tool $pTo 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
-if ($ReportUrl) { Add-Tool $pTo 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog } }
-if ($ReportUrl) {
-    Add-Tool $pTo 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
-}
-Add-Tool $pTo 'Reset Game Settings' "Put the in-game (F10) settings back to defaults. The launcher's choices stay." { Read-Form; Reset-GameSettings }
-Add-Tool $pTo 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders; Update-Status $true }
-Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
-    Read-Form
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
-    $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = "Folder for the shader cache (now: $Cache)"; ShowNewFolderButton = $true }
-    if ($fd.ShowDialog() -ne 'OK') { return }
-    $new = Join-Path $fd.SelectedPath 'jaxe-cache'
-    if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
-    if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
-    else { New-Item -ItemType Directory -Force $new | Out-Null }
-    $script:Cache = $new; $s.CacheDir = $new; Save-Settings $s
-    Show-Msg "The shader cache is now in $new." | Out-Null
-    Update-Status $true
-}
-Add-Tool $pTo 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." { Read-Form; if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }; $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = 'The folder that holds your save (SARC... folders inside)' }; if ($fd.ShowDialog() -eq 'OK') { Import-SaveFrom $fd.SelectedPath $false } }
-Add-Tool $pTo 'Import Save' "Pick a zip holding your save (the SARC0000~... folders, at any depth), or the jaxe.exe of another install to copy its save. Your current save is backed up first." { Read-Form; Import-Save }
-Add-Tool $pTo 'Reset All Settings' "Every launcher setting back to its default (the game folder, cache folder and theme stay). In the game, F10 > Controls > Reset puts the game's own settings back too." { if ((Show-Msg (TL 'msg.resetAll' 'Put every launcher setting back to its default? (Game folder, cache folder and theme stay.)') 'YesNo' 'Question') -ne 'Yes') { return }; $keepK = 'GameDir', 'CacheDir', 'Shortcut', 'SmoothOnce', 'CrashSeen', 'Theme', 'Language', 'ShaderOptSeen'; foreach ($k in $Defaults.Keys) { if ($keepK -notcontains $k) { $s[$k] = $Defaults[$k] } }; if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }; if ($xt) { $xt.Text = $s.Extra }; Save-Settings $s; Show-Tier; Show-Msg (TL 'msg.resetAllDone' 'All launcher settings are back to their defaults.') | Out-Null }
-Add-Tool $pTo 'Load Save Preset' "Start from one of the saves shipped with jaxe (saves\presets): two early-story saves, a 70% save or a 100% save. Your save now is backed up first." { Read-Form; Load-SavePreset }
-Add-Tool $pTo 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (System > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
-Add-Tool $pTo 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
-Add-Tool $pTo 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
-Add-Tool $pTo 'Copy Launch Info' "Copies your detected GPU/VRAM, active profile, resolution, upscaler, and JAXE_* switches to the clipboard for troubleshooting." {
-    Read-Form
-    try {
-        $liL = Get-Launch $hw $s
-        $liRows = New-Object Collections.ArrayList
-        [void]$liRows.Add('jaxe launch info (' + (Get-Date -Format 's') + ')')
-        [void]$liRows.Add('GPU: ' + [string]$hw.Gpu + ' (' + [string]$hw.Gen + ')')
-        [void]$liRows.Add('VRAM: ' + [string]$hw.VramGB + ' GB')
-        [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
-        [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
-        [void]$liRows.Add('Resolution: ' + [string]$s.Resolution)
-        [void]$liRows.Add('Upscaler: ' + [string]$s.Upscaler + ', quality: ' + [string]$s.UpscaleQuality)
-        [void]$liRows.Add('Frame rate: ' + [string]$s.FrameRate + ', frame generation: ' + [string]$s.FrameGen)
-        [void]$liRows.Add('Launch summary: ' + [string]$liL.Summary)
-        [void]$liRows.Add('JAXE_* switches:')
-        foreach ($liE in $liL.Env.GetEnumerator()) { if ([string]$liE.Key -like 'JAXE_*') { [void]$liRows.Add('  ' + [string]$liE.Key + '=' + [string]$liE.Value) } }
-        if ([string]$s.Extra) { [void]$liRows.Add('Advanced switches: ' + [string]$s.Extra) }
-        [Windows.Forms.Clipboard]::SetText(($liRows -join "`r`n"))
-        Show-Msg (T 'msg.launchInfoCopied') | Out-Null
-    } catch { Show-Msg ('Could not copy launch info: ' + $_.Exception.Message) 'OK' 'Warning' | Out-Null }
-}
-Add-Tool $pTo 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
-Add-Tool $pTo 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
-Add-Tool $pTo 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
-Add-Tool $pTo 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
-Add-Tool $pTo 'Export Settings' "Save all launcher settings to a file (to keep them, move them to another PC or share them). The game folder is left out; the shader cache folder too." {
-    Read-Form; Save-Settings $s
-    $d = New-Object Windows.Forms.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
-    if ($d.ShowDialog() -ne 'OK') { return }
-    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
-    Show-Msg "Settings saved to $($d.FileName)." | Out-Null
-}
-Add-Tool $pTo 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
-    $d = New-Object Windows.Forms.OpenFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini;*.ini)|*.jaxe.ini;*.ini' }
-    if ($d.ShowDialog() -ne 'OK') { return }
-    $n = 0
-    # (Not $line: PowerShell names are case-blind, and the colour $Line that Set-Seg reads would be this line.)
-    foreach ($entry in Get-Content -LiteralPath $d.FileName) {
-        # Only settings with a fixed list of choices, and only values from that list: a shared file can't carry
-        # Advanced switches (some name a DLL or a path to load) or anything else free-form.
-        if ($entry -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1]) -and $Matches[1] -ne 'CrashReports') { $ik = $Matches[1]; $iv = $Matches[2]; $ip = @($choices[$ik] | Where-Object { $_ -eq $iv -or (Remove-Star $_) -eq (Remove-Star $iv) }) | Select-Object -First 1; if ($null -ne $ip) { $s[$ik] = $ip; $n++ } }
-    }
-    if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
-    foreach ($k in @($boxes.Keys)) { Set-Val $k }
-    Save-Settings $s; Apply-Language
-    Show-Msg "$n settings loaded." | Out-Null
-}
-Add-Tool $pTo 'Update Multiplayer' "Get the newest sixm (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
-Add-Tool $pTo 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
-Add-Tool $pTo 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
-Add-Tool $pTo 'Start Benchmark Preset' "Start the game once with the fixed benchmark settings (Series X, 1080p, FSR native, 60 fps, no frame generation, low detail extras, no mod menus), to compare builds and PCs. Your own settings stay as they are. Shortcut: jaxe.ps1 -NoGui -Benchmark." { Start-Benchmark $s $hw | Out-Null }
-Add-Tool $pTo 'Check Updates' "Look for a newer release. Your settings, saves, shader cache and logs stay." { Check-Update }
-# Invisible spacer so AutoScroll keeps full bottom padding: the last tools scroll clear of the LAUNCH WITH bar.
-$toSpacer = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(0, ($pTo.Tag + 28))); Size = (New-Object Drawing.Size(10, 28)); BackColor = $Bg }
-$pTo.Controls.Add($toSpacer)
-
-# ---- Reset tab (Graphics, Detail, System) ----
-function Reset-Tab($pg) {
-    if ((Show-Msg (TL 'msg.resetTab' 'Reset all settings on this tab back to defaults?') 'YesNo' 'Question') -ne 'Yes') { return }
-    $script:ready = $false
-    try {
-        foreach ($k in @($boxes.Keys)) {
-            if ($k -eq 'Theme' -or $k -eq 'Language' -or $keyPage[$k] -ne $pg) { continue }
-            $s[$k] = if ($choices[$k] -contains 'Profile') { 'Profile' } else { $Defaults[$k] }
-            Set-Val $k
-        }
-        if ($keyPage['Extra'] -eq $pg) { $s.Extra = ''; $xt.Text = '' }
-    } finally { $script:ready = $true }
-    Read-Form; Save-Settings $s; Show-Tier
-}
-# ---- ? Controls: the keyboard and mouse layout and the hotkeys, in a theme-matched dialog ----
-function Measure-GuideRows($rows, $w) {
-    foreach ($r in $rows) {
-        $h = [Windows.Forms.TextRenderer]::MeasureText($r.A, $script:gdFont, (New-Object Drawing.Size($w, 1000)), [Windows.Forms.TextFormatFlags]'WordBreak, NoPadding').Height
-        $r.H = [math]::Max([int](15 * $script:gdScale), $h + 2)
-    }
-}
-function New-GuideCard($title, $pairs, $x, $y, $w) {
-    $keyW = 144; $actW = $w - 14 - $keyW - 10
-    $rows = @($pairs | ForEach-Object { [pscustomobject]@{ K = (TL ('g.' + $_[0]) ([string]$_[0])); A = (TL ('g.' + $_[1]) ([string]$_[1])); H = 15 } })
-    Measure-GuideRows $rows $actW
-    $sum = 0; foreach ($r in $rows) { $sum += $r.H }
-    $p = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($w, ($sum + 36))); BackColor = $Card }
-    $p.Tag = [pscustomobject]@{ Title = (TL ('g.' + $title) ([string]$title)); Rows = $rows; KeyW = $keyW; ActW = $actW }
-    Add-CardBorder $p
-    $p.Add_Paint({
-        param($o, $ev)
-        $d = $o.Tag; $g = $ev.Graphics
-        [Windows.Forms.TextRenderer]::DrawText($g, $d.Title, $script:gdHead, (New-Object Drawing.Rectangle(14, 7, ($o.Width - 28), 26)), $Red, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding')
-        $yy = 31
-        foreach ($r in $d.Rows) {
-            [Windows.Forms.TextRenderer]::DrawText($g, $r.K, $script:gdBold, (New-Object Drawing.Rectangle(14, $yy, $d.KeyW, $r.H)), $Text, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding, EndEllipsis')
-            [Windows.Forms.TextRenderer]::DrawText($g, $r.A, $script:gdFont, (New-Object Drawing.Rectangle((14 + $d.KeyW + 10), $yy, $d.ActW, $r.H)), $Muted, [Windows.Forms.TextFormatFlags]'Left, Top, WordBreak, NoPadding')
-            $yy += $r.H
-        }
-    })
-    $p
-}
-# Lays the two columns out for the dialog's current size: 50 / 50 with a 16 px gap, fonts up to 1.25x with the window,
-# and the spare height shared out as row spacing so the cards reach down to the footer.
-function Set-GuideLayout($gdForm) {
-    if (-not $script:gdCols) { return }
-    $gdW = $gdForm.ClientSize.Width; $gdH = $gdForm.ClientSize.Height
-    if ($gdW -le 0 -or $gdH -le 0) { return }
-    $gdS = [math]::Round([math]::Max(1.0, [math]::Min(1.25, [math]::Min($gdW / 880.0, $gdH / 670.0))), 2)
-    if ([math]::Abs($gdS - $script:gdScale) -ge 0.04) {
-        $gdOld = @($script:gdFont, $script:gdBold, $script:gdHead)
-        $script:gdScale = $gdS
-        $script:gdFont = New-Object Drawing.Font('Segoe UI', [single](8.5 * $gdS))
-        $script:gdBold = New-Object Drawing.Font('Segoe UI Semibold', [single](8.5 * $gdS))
-        $script:gdHead = New-Object Drawing.Font('Segoe UI Semibold', [single](10 * $gdS))
-        $script:gdNote.Font = $script:gdFont
-        foreach ($gdF in $gdOld) { try { $gdF.Dispose() } catch { } }
-    }
-    $script:gdNote.Height = [int](34 * $gdS)
-    $gdTop = 16 + $script:gdNote.Height
-    $gdFoot = $gdH - 12 - 32 - 10
-    $gdColW = [int](($gdW - 32 - 16) / 2)
-    $gdKeyW = [int](144 * $gdS)
-    for ($gdI = 0; $gdI -lt 2; $gdI++) {
-        $gdX = if ($gdI -eq 0) { 16 } else { 16 + $gdColW + 16 }
-        $gdCards = @($script:gdCols[$gdI])
-        $gdNat = 0; $gdRowN = 0
-        foreach ($gdC in $gdCards) {
-            $gdT = $gdC.Tag
-            $gdT.KeyW = $gdKeyW; $gdT.ActW = $gdColW - 14 - $gdKeyW - 10
-            Measure-GuideRows $gdT.Rows $gdT.ActW
-            foreach ($gdR in $gdT.Rows) { $gdNat += $gdR.H; $gdRowN++ }
-            $gdNat += 36 + 8
-        }
-        $gdAvail = $gdFoot - $gdTop - $gdNat + 8
-        $gdPad = if ($gdAvail -gt 0 -and $gdRowN -gt 0) { [math]::Min(8, [int][math]::Floor($gdAvail / $gdRowN)) } else { 0 }
-        $gdY = $gdTop
-        foreach ($gdC in $gdCards) {
-            $gdT = $gdC.Tag; $gdSum = 0
-            foreach ($gdR in $gdT.Rows) { $gdR.H += $gdPad; $gdSum += $gdR.H }
-            $gdC.SetBounds($gdX, $gdY, $gdColW, ($gdSum + 36))
-            $gdC.Invalidate()
-            $gdY = $gdC.Bottom + 8
-        }
-    }
-}
-function Show-ControlsGuide {
-    $script:gdFont = New-Object Drawing.Font('Segoe UI', 8.5)
-    $script:gdBold = New-Object Drawing.Font('Segoe UI Semibold', 8.5)
-    $script:gdHead = New-Object Drawing.Font('Segoe UI Semibold', 10)
-    $script:gdScale = 1.0
-    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'ctl.title' 'Controls - keyboard, mouse and hotkeys'); FormBorderStyle = 'Sizable'; MaximizeBox = $true; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; MinimumSize = (New-Object Drawing.Size(780, 620)); ClientSize = (New-Object Drawing.Size(880, 670)); BackColor = $Bg; ForeColor = $Text; Font = $fBase; KeyPreview = $true }
-    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
-    $note = New-Lbl (TL 'ctl.note' 'Default layout (v2026.12.09.2) for controller layout 1/3. Rebind live in-game via F10 -> Controls (F10 -> Controls -> Reset restores defaults) or edit bin\bindings.ini (comma-separated keys).') 16 10 848 34 $Muted $script:gdFont
-    $note.AutoSize = $false; $note.Anchor = 'Top, Left, Right'; $script:gdNote = $note
-    $d.Controls.Add($note)
-    $cw = 416; $lx = 16; $rx = 448
-    $foot = @(
-        @('W A S D / Mouse', 'Move / Look'), @('Left / Right Mouse', 'Shoot / Aim'), @('Shift', 'Sprint'), @('Space', 'Jump / Climb'),
-        @('Ctrl', 'Crouch / Stealth'), @('R (or X)', 'Reload / Melee'), @('Q', 'Cover'), @('E', 'Interact / Talk'), @('F', 'Enter vehicle'),
-        @('Tab (hold)', 'Weapon wheel'), @('C / Middle Mouse', 'Look behind'), @('Caps Lock / Mouse 4', 'Focus / Special (LS + RS)'),
-        @('V', 'Camera: Near -> Far -> First Person -> Near'))
-    $veh = @(
-        @('W / S / A D', 'Gas / Brake-Reverse / Steer'), @('Space', 'Handbrake'), @('F', 'Leave vehicle'), @('H', 'Horn'),
-        @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
-        @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W A S D stick, Shift throttle, Ctrl brake'))
-    $every = @(
-        @('Esc / M', 'Pause menu / Map'), @('Up Arrow / 1', 'Phone'), @('Down Arrow / 2', 'D-pad down'), @('Right Arrow / E / 4', 'D-pad right'),
-        @('Enter / Backspace', 'Accept / Back'), @('Alt (hold)', 'Mouse moves the right stick (lockpicking, carjacking, fishing)'), @('I J K L', 'Right stick by keys'))
-    $jk = @(
-        @('F10', 'In-game settings and key rebinding'), @('F9', 'Performance panel (Full -> FPS only -> Off)'),
-        @('Shift + 2', 'Copy the current frame (panel included) to the clipboard'), @('F7', 'First-person toggle (also the mod menu when enabled)'),
-        @('F11', 'Mouse capture toggle'), @('F6', 'Co-op menu (when enabled)'), @('Alt + Enter', 'Fullscreen / Window'))
-    $lk = @(
-        @('1-6', 'Switch tabs'), @('Ctrl + Tab', 'Cycle tabs'), @('F5 / Ctrl + Enter', 'Launch (PLAY - F5)'), @('Esc', 'Clear search / Close'))
-    $c1 = New-GuideCard 'On foot' $foot $lx 50 $cw
-    $c2 = New-GuideCard 'In a vehicle' $veh $lx ($c1.Bottom + 8) $cw
-    $c3 = New-GuideCard 'Everywhere' $every $rx 50 $cw
-    $c4 = New-GuideCard 'jaxe keys' $jk $rx ($c3.Bottom + 8) $cw
-    $c5 = New-GuideCard 'Launcher hotkeys' $lk $rx ($c4.Bottom + 8) $cw
-    $d.Controls.AddRange(@($c1, $c2, $c3, $c4, $c5))
-    $script:gdCols = @(@($c1, $c2), @($c3, $c4, $c5))
-    $gdDb = [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance')
-    foreach ($gdCtl in $d, $c1, $c2, $c3, $c4, $c5) { $gdDb.SetValue($gdCtl, $true, $null) }
-    $close = New-Object Windows.Forms.Button -Property @{ Text = (TL 'ui.close' 'Close'); Size = (New-Object Drawing.Size(100, 32)); Location = (New-Object Drawing.Point(764, 626)); Anchor = 'Bottom, Right'; FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; DialogResult = 'Cancel' }
-    $close.FlatAppearance.MouseOverBackColor = $Red; Set-HoverBorder $close
-    $open = New-Object Windows.Forms.Button -Property @{ Text = (TL 'ctl.open' 'Open bindings.ini'); Size = (New-Object Drawing.Size(156, 32)); Location = (New-Object Drawing.Point(600, 626)); Anchor = 'Bottom, Right'; FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-    $open.FlatAppearance.MouseOverBackColor = $Red; Set-HoverBorder $open
-    $open.Add_Click({
-        $bp = Join-Path $Bin 'bindings.ini'
-        if (Test-Path -LiteralPath $bp) { Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$bp`"" }
-        else { Show-Msg (TL 'ctl.noBindings' "bindings.ini has not been made yet. It appears in the bin folder once you change a key in the game (F10 > Controls) or after the game's first start with this version.") | Out-Null }
-    })
-    $d.Controls.AddRange(@($open, $close))
-    $d.CancelButton = $close
-    $d.Add_Resize({ Set-GuideLayout $this })
-    $d.Add_Shown({ Set-GuideLayout $this })
-    Set-GuideLayout $d
-    $d.Add_Shown({ try { $v = 1; foreach ($a in 20, 19) { [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($this.Handle, $a, [ref]$v, 4) } } catch { } })
-    try { [void]$d.ShowDialog($f) } finally {
-        $d.Dispose()
-        foreach ($gn in 'gdFont', 'gdBold', 'gdHead') { try { (Get-Variable -Name $gn -Scope Script).Value.Dispose() } catch { } }
-        foreach ($gn in 'gdCols', 'gdNote', 'gdScale') { Remove-Variable -Name $gn -Scope Script -ErrorAction SilentlyContinue }
-    }
-}
-# ---- ? Switches: every JAXE_ switch the launcher knows, its stock default and the value the next launch sets ----
-function Get-SwitchEnv($swSettings) {
-    try { (Get-Launch $hw $swSettings).Env } catch { [ordered]@{} }
-}
-function Update-SwitchActive {
-    Read-Form
-    $swAct = Get-SwitchEnv $s
-    foreach ($swIt in $script:swLv.Items) {
-        $swN = [string]$swIt.Tag.Name
-        $swIt.SubItems[2].Text = if ($swAct.Contains($swN)) { [string]$swAct[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
-    }
-    $script:swLv.Invalidate()
-}
-function Add-SwitchToExtra {
-    $swPick = $script:swLv.SelectedItems
-    if ($swPick.Count -eq 0) { $script:swStatus.Text = (TL 'sw.pickFirst' 'Pick a switch in the list first.'); return }
-    $swName = [string]$swPick[0].Tag.Name
-    $swNew = $script:swVal.Text.Trim()
-    if ($swNew -match ';') { $script:swStatus.Text = (TL 'sw.semi' 'A value cannot contain a semicolon.'); return }
-    # An earlier entry of the same switch is replaced; the others stay (entries are separated by ';').
-    $swKeep = @(([string]$xt.Text -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch ('^' + [regex]::Escape($swName) + '=') })
-    $xt.Text = (@($swKeep) + "$swName=$swNew") -join ';'
-    Update-SwitchActive
-    $script:swStatus.Text = (TL 'sw.added' 'Added {0}={1} to Advanced switches.') -f $swName, $swNew
-}
-# The last column takes whatever width the first three leave (185 + 105 + 115 and a little slack).
-function Set-SwitchColumns {
-    if (-not $script:swLv -or $script:swLv.Columns.Count -lt 4) { return }
-    $script:swLv.Columns[3].Width = [math]::Max(200, $script:swLv.ClientSize.Width - 410)
-}
-# Tools > Send Feedback: a few lines to the developers through the report relay, the logs with it when ticked.
-function Show-FeedbackDialog {
-    $font = New-Object Drawing.Font('Segoe UI', 9)
-    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'fb.title' 'Send feedback'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(520, 372)); BackColor = $Bg; ForeColor = $Text; Font = $font }
-    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
-    $note = New-Object Windows.Forms.Label -Property @{ Text = (TL 'fb.note' "What happened, or what would you like? English if you can. It goes to the developers of this jaxe build with jaxe's version and this PC's graphics card, processor and memory. Do not write anything private: there is no reply."); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(488, 54)); ForeColor = $Muted }
-    $tb = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; AcceptsReturn = $true; ScrollBars = 'Vertical'; MaxLength = 1500; Location = (New-Object Drawing.Point(16, 70)); Size = (New-Object Drawing.Size(488, 196)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
-    $cb = New-Object Windows.Forms.CheckBox -Property @{ Text = (TL 'fb.logs' 'Attach the newest logs and settings (user name, PC name and network addresses taken out)'); Checked = $true; Location = (New-Object Drawing.Point(16, 272)); Size = (New-Object Drawing.Size(488, 40)); ForeColor = $Text }
-    $send = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.send' 'Send'); Location = (New-Object Drawing.Point(296, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Red; ForeColor = [Drawing.Color]::White }
-    $cancel = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.cancel' 'Cancel'); Location = (New-Object Drawing.Point(404, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DialogResult = 'Cancel' }
-    $send.FlatAppearance.BorderSize = 0; $cancel.FlatAppearance.BorderSize = 0
-    $d.CancelButton = $cancel
-    $send.Add_Click({
-        $words = $tb.Text.Trim()
-        if ($words.Length -lt 10) { Show-Msg (TL 'fb.short' 'Write a few words first.') 'OK' 'Warning' | Out-Null; return }
-        $send.Enabled = $false; $d.Cursor = [Windows.Forms.Cursors]::WaitCursor
-        $r = Send-Report 'feedback' $words $cb.Checked
-        $d.Cursor = [Windows.Forms.Cursors]::Default; $send.Enabled = $true
-        Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
-        if ($r.Ok) { $d.Close() }
-    })
-    $d.Controls.AddRange(@($note, $tb, $cb, $send, $cancel))
-    [void]$d.ShowDialog($f)
-    $d.Dispose(); $font.Dispose()
-}
-# Tools > Tester Key: the key a tester got from the developers (the relay's admin page, tools\report-relay), kept in
-# jaxe.ini and sent with every report from this PC.
-function Show-TesterKeyDialog {
-    $font = New-Object Drawing.Font('Segoe UI', 9)
-    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'tk.title' 'Tester key'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(480, 196)); BackColor = $Bg; ForeColor = $Text; Font = $font }
-    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
-    $state = if ($s.TesterKey) { TL 'tk.set' 'A tester key is set on this PC.' } else { TL 'tk.none' 'No tester key is set on this PC.' }
-    $note = New-Object Windows.Forms.Label -Property @{ Text = ((TL 'tk.note' "Only if the developers gave you one: paste your tester key (it starts with jxt_). Reports from this PC then go with it.") + "`n$state"); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(448, 56)); ForeColor = $Muted }
-    $tb = New-Object Windows.Forms.TextBox -Property @{ Text = [string]$s.TesterKey; MaxLength = 100; Location = (New-Object Drawing.Point(16, 78)); Size = (New-Object Drawing.Size(448, 26)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
-    $msg = New-Object Windows.Forms.Label -Property @{ Text = ''; Location = (New-Object Drawing.Point(16, 108)); Size = (New-Object Drawing.Size(448, 22)); ForeColor = $Red }
-    $btn = { param($label, $x, $back) $b = New-Object Windows.Forms.Button -Property @{ Text = $label; Location = (New-Object Drawing.Point($x, 144)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $back; ForeColor = $Text }; $b.FlatAppearance.BorderSize = 0; $b }
-    $save = & $btn (TL 'tk.save' 'Save') 256 $Red
-    $cancel = & $btn (TL 'tk.cancel' 'Cancel') 364 $Panel
-    $remove = & $btn (TL 'tk.remove' 'Remove') 16 $Panel
-    $save.ForeColor = [Drawing.Color]::White; $cancel.DialogResult = 'Cancel'; $d.CancelButton = $cancel; $d.AcceptButton = $save
-    $remove.Visible = [bool]$s.TesterKey
-    $save.Add_Click({
-        $v = $tb.Text.Trim()
-        if ($v -notmatch '^jxt_[A-Za-z0-9_-]{16,100}$') { $msg.Text = (TL 'tk.bad' 'That is no tester key: it starts with jxt_.'); return }
-        Read-Form; $s.TesterKey = $v; Save-Settings $s; $d.Close()
-        Show-Msg (TL 'tk.saved' 'Tester key saved. Reports from this PC now go with it.') | Out-Null
-    })
-    $remove.Add_Click({ Read-Form; $s.TesterKey = ''; Save-Settings $s; $d.Close(); Show-Msg (TL 'tk.removed' 'Tester key removed.') | Out-Null })
-    $d.Controls.AddRange(@($note, $tb, $msg, $remove, $save, $cancel))
-    [void]$d.ShowDialog($f)
-    $d.Dispose(); $font.Dispose()
-}
-function Show-SwitchesGuide {
-    $script:swFont = New-Object Drawing.Font('Segoe UI', 8.5)
-    $script:swBold = New-Object Drawing.Font('Segoe UI Semibold', 8.5)
-    Read-Form
-    $swStk = [ordered]@{}; foreach ($swK in $Defaults.Keys) { $swStk[$swK] = $Defaults[$swK] }
-    $swStk.GameDir = $s.GameDir
-    $script:swStockEnv = Get-SwitchEnv $swStk
-    $swAct = Get-SwitchEnv $s
-    # A switch the launcher never sets shows the stock default below instead of '(not set)'.
-    $script:swFallback = @{ JAXE_OWNED_SLAB = '0' }
-    # Rows that apply to this PC's graphics card are drawn in the accent colour.
-    $swHwSet = @{}
-    if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
-    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA4') { $swHwSet['JAXE_HEAP_FIRST_LANE'] = $true; $swHwSet['JAXE_MESH_COUNTS'] = $true }
-    if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
-    # Name, an example value, what it does (the values and effects are the ones the launcher itself sets).
-    $swRows = @(
-        ,@('JAXE_FRAME_RATE', '60', 'Frame-rate cap. 0 = uncapped; 30 runs the game at its own 30 so frame generation can show 60. Higher caps cost GPU time.')
-        ,@('JAXE_RESOLUTION', '2560x1440', 'Size the picture and HUD render at (WxH). Unset = the game''s own size (4K on Series X). Lower is faster.')
-        ,@('JAXE_UPSCALER', 'fsr', 'Our upscaler: fsr, xess or off. Frame generation needs fsr or xess.')
-        ,@('JAXE_UPSCALER_SCALE', '0.6667', 'Render scale: 1.0 native, 0.77 Ultra Quality, 0.6667 Quality, 0.58 Balanced, 0.5 Performance, 0.3333 Ultra Performance. Lower = faster, softer.')
-        ,@('JAXE_FSR_VERSION', '3.1', 'Forces the FSR version (upscaler and frame generation). Unset = the newest the driver offers.')
-        ,@('JAXE_FRAME_GENERATION', '2x', 'Frame generation multiplier, used with JAXE_FRAME_GENERATOR. Smoother motion, not faster game speed; use from about 40 real fps.')
-        ,@('JAXE_FRAME_GENERATOR', 'fsr', 'Which frame generator: fsr or dlss (Apex ANR FG goes through dlss).')
-        ,@('JAXE_FSR_FG_VERSION', '3.1', 'FSR frame-generation version; 3.1 is used on cards other than the RX 9000 series.')
-        ,@('JAXE_XESS_FG', '2', 'XeSS frame generation count (2, 3 or 4).')
-        ,@('JAXE_ANTILAG2', '1', 'AMD Anti-Lag 2: less input lag. Works with FSR 2x frame generation or none; not with XeSS or OptiScaler frame generation.')
-        ,@('JAXE_REFLEX', 'off', 'Reflex switch. The launcher sets it off for Apex ANR FG (through OptiScaler it held every frame about 200 ms).')
-        ,@('JAXE_EVEN_PACING', '1', 'Begins frames evenly with frame generation, so a frame begun early to catch up does not show as judder.')
-        ,@('JAXE_DISPLAY_MODE', 'borderless', 'Window mode: borderless, fullscreen or windowed.')
-        ,@('JAXE_BORDERLESS', '1', '1 forces borderless over the game''s own setting; 0 for Windowed. Alt+Enter still switches in game.')
-        ,@('JAXE_BORDERLESS_SHORT', '1', 'Window 1 px short (the No Signal fix for 240Hz+ DSC monitors). A little less smooth; the taskbar can show.')
-        ,@('JAXE_NO_TEARING', '1', 'No-tearing mode used with the No Signal fix: keeps Windows composing the screen.')
-        ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
-        ,@('JAXE_MNK', '0', '0 turns the native mouse and keyboard off (Controller only).')
-        ,@('JAXE_PROMPTS', 'keys', 'Button icons: keys, playstation or xbox.')
-        ,@('JAXE_FIRST_PERSON', 'on', 'Turns the first-person view on (F7 toggles it in game).')
-        ,@('JAXE_HDR', '1', 'HDR10 output. Needs Windows HDR on for the monitor, else the picture stays SDR.')
-        ,@('JAXE_HDR_PAPER_WHITE', '200', 'Brightness of SDR menus and HUD in nits while HDR is on.')
-        ,@('JAXE_STREAM_AUTO', '1', 'The game manages the streamed-memory pool by the card''s memory, down to JAXE_STREAM_FLOOR_MB only while the card fills.')
-        ,@('JAXE_STREAM_FLOOR_MB', '3600', 'Floor of that automatic pool (3600 Series X, 2000 Series S). Too low leaves ground and trees missing.')
-        ,@('JAXE_CARD_BUDGET_MB', '7000', 'Testing: runs the game as if the card''s memory budget were this many MB (an 8 GB card''s is about 7000).')
-        ,@('JAXE_SHADER_OPT', '200959', 'Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding). A change may rebuild shaders once.')
-        ,@('JAXE_FEED_DIRECT', '1', 'Graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT.')
-        ,@('JAXE_PIPELINE_SMOOTH', '1', 'Smooth shader compiles in play (Compile: Smooth): pipelines met for the first time stall the frame less.')
-        ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
-        ,@('JAXE_LOAD_RESET', '0', '0 turns off the automatic frame reset after loads (the launcher sets it on cards under 12 GB).')
-        ,@('JAXE_HEAP_FIRST_LANE', '1', 'AMD crash fix, part 1: descriptor heap indices read as one value per wave. 0 forces it off.')
-        ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
-        ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
-        ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
-        ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
-        ,@('JAXE_NO_MODS', '1', '1 loads no mods from the mods folder.')
-        ,@('JAXE_OWNED_ADDONS', '0', '0 = Standard edition: no Ultimate upgrade or add-on pack content.')
-        ,@('JAXE_COOP', 'standby', 'Two-player co-op (experimental) loaded and waiting; host or join with F6, LAN or VPN.')
-        ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')
-        ,@('JAXE_DOF', 'on', 'Keeps the title''s depth of field (off by default); a few programs translate again once.')
-        ,@('JAXE_THEME', 'red', 'Dark look for the game''s F9 / F10 overlays (set by the Red, Santos and Gold themes).')
-    )
-    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'sw.title' 'Switches - JAXE_ reference'); FormBorderStyle = 'Sizable'; MaximizeBox = $true; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; MinimumSize = (New-Object Drawing.Size(880, 600)); ClientSize = (New-Object Drawing.Size(1020, 702)); BackColor = $Bg; ForeColor = $Text; Font = $fBase; KeyPreview = $true }
-    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
-    $swNote = New-Lbl (TL 'sw.note' "Advanced switches are KEY=value pairs separated by ';' (JAXE_ names only), applied last over everything else. Stock = what the launcher sets with every choice at its default; Active = what the next launch sets with your choices (a different value shows in the accent colour). Pick a row, edit the value, then Insert Switch.") 16 10 988 48 $Muted $script:swFont
-    $swNote.AutoSize = $false; $swNote.Anchor = 'Top, Left, Right'
-    $d.Controls.Add($swNote)
-    $script:swLv = New-Object Windows.Forms.ListView -Property @{ View = 'Details'; FullRowSelect = $true; HideSelection = $false; MultiSelect = $false; OwnerDraw = $true; BorderStyle = 'None'; BackColor = $Card; ForeColor = $Text; Font = $script:swFont; HeaderStyle = 'Nonclickable'; Location = (New-Object Drawing.Point(16, 64)); Size = (New-Object Drawing.Size(988, 440)); Anchor = 'Top, Bottom, Left, Right'; TabStop = $true }
-    $swIl = New-Object Windows.Forms.ImageList
-    $swIl.ImageSize = New-Object Drawing.Size(1, 22)
-    $script:swLv.SmallImageList = $swIl
-    [void]$script:swLv.Columns.Add((TL 'sw.colName' 'Switch Name'), 185)
-    [void]$script:swLv.Columns.Add((TL 'sw.colStock' 'Stock Default'), 105)
-    [void]$script:swLv.Columns.Add((TL 'sw.colActive' 'Current Active Value'), 115)
-    [void]$script:swLv.Columns.Add((TL 'sw.colDesc' 'What It Does / Performance Impact'), 578)
-    foreach ($swR in $swRows) {
-        $swN = [string]$swR[0]
-        $swDescT = TL ('sw.' + $swN) ([string]$swR[2])
-        $swIt = New-Object Windows.Forms.ListViewItem -ArgumentList $swN
-        $swS = if ($script:swStockEnv.Contains($swN)) { [string]$script:swStockEnv[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
-        $swA = if ($swAct.Contains($swN)) { [string]$swAct[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
-        [void]$swIt.SubItems.Add($swS); [void]$swIt.SubItems.Add($swA); [void]$swIt.SubItems.Add($swDescT)
-        $swIt.Tag = [pscustomobject]@{ Name = $swN; Example = [string]$swR[1]; Desc = $swDescT; Hw = [bool]$swHwSet.ContainsKey($swN) }
-        [void]$script:swLv.Items.Add($swIt)
-    }
-    $script:swLv.Add_DrawColumnHeader({
-        param($o, $ev)
-        $ev.Graphics.FillRectangle($script:brPanel, $ev.Bounds)
-        [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $ev.Header.Text, $script:swBold, (New-Object Drawing.Rectangle(($ev.Bounds.X + 6), $ev.Bounds.Y, ($ev.Bounds.Width - 8), $ev.Bounds.Height)), $Text, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding, EndEllipsis')
-    })
-    $script:swLv.Add_DrawItem({ param($o, $ev) $ev.DrawDefault = $false })
-    $script:swLv.Add_DrawSubItem({
-        param($o, $ev)
-        $swSel = $ev.Item.Selected
-        $swBr = New-Object Drawing.SolidBrush $(if ($swSel) { $Red } else { $Card })
-        try { $ev.Graphics.FillRectangle($swBr, $ev.Bounds) } finally { $swBr.Dispose() }
-        $swCol = $Muted; $swFnt = $script:swFont
-        if ($ev.ColumnIndex -eq 0) { $swCol = if ($ev.Item.Tag.Hw) { $Red } else { $Text }; $swFnt = $script:swBold }
-        elseif ($ev.ColumnIndex -eq 2) {
-            $swFnt = $script:swBold
-            $swCol = if ($ev.SubItem.Text -ne $ev.Item.SubItems[1].Text) { $Red } else { $Text }
-        }
-        if ($swSel) { $swCol = $PlayFg }
-        [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $ev.SubItem.Text, $swFnt, (New-Object Drawing.Rectangle(($ev.Bounds.X + 6), $ev.Bounds.Y, ($ev.Bounds.Width - 8), $ev.Bounds.Height)), $swCol, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, NoPadding, EndEllipsis')
-        if (-not $swSel) {
-            $swPen = New-Object Drawing.Pen($Line, 1)
-            try { $ev.Graphics.DrawLine($swPen, $ev.Bounds.X, ($ev.Bounds.Bottom - 1), $ev.Bounds.Right, ($ev.Bounds.Bottom - 1)) } finally { $swPen.Dispose() }
-        }
-    })
-    $d.Controls.Add($script:swLv)
-    Set-SwitchColumns
-    $script:swLv.Add_Resize({ Set-SwitchColumns })
-    $d.Add_Shown({ Set-SwitchColumns })
-    $swCard = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(16, 512)); Size = (New-Object Drawing.Size(988, 64)); Anchor = 'Bottom, Left, Right'; BackColor = $Card }
-    Add-CardBorder $swCard
-    $script:swDesc = New-Lbl (TL 'sw.pick' 'Pick a switch above to see what it does.') 12 8 964 48 $Text $script:swFont
-    $script:swDesc.AutoSize = $false; $script:swDesc.Anchor = 'Top, Bottom, Left, Right'
-    $swCard.Controls.Add($script:swDesc)
-    $d.Controls.Add($swCard)
-    $swValLbl = New-Lbl (TL 'sw.value' 'Value') 16 597 44 20 $Muted $script:swFont
-    $swValLbl.Anchor = 'Bottom, Left'
-    $d.Controls.Add($swValLbl)
-    $script:swVal = New-Object Windows.Forms.TextBox -Property @{ Location = (New-Object Drawing.Point(64, 592)); Size = (New-Object Drawing.Size(260, 26)); Anchor = 'Bottom, Left'; BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $script:swFont }
-    $d.Controls.Add($script:swVal)
-    $swIns = New-Object Windows.Forms.Button -Property @{ Text = (TL 'sw.insert' 'Insert Switch'); Size = (New-Object Drawing.Size(130, 30)); Location = (New-Object Drawing.Point(336, 590)); Anchor = 'Bottom, Left'; FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-    $swIns.FlatAppearance.MouseOverBackColor = $Red; Set-HoverBorder $swIns
-    $swIns.Add_Click({ Add-SwitchToExtra })
-    $d.Controls.Add($swIns)
-    $script:swStatus = New-Lbl (TL 'sw.status' 'Double-click a row, or press Insert Switch, to add it to Advanced switches.') 16 643 876 20 $Muted $script:swFont
-    $script:swStatus.AutoSize = $false; $script:swStatus.AutoEllipsis = $true; $script:swStatus.Anchor = 'Bottom, Left, Right'
-    $d.Controls.Add($script:swStatus)
-    $swVrTxt = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { (TL 'sw.vramUnknown' 'VRAM unknown') }
-    $swGenTxt = if ($hw.Gen) { [string]$hw.Gen } else { (TL 'sw.genUnknown' 'unknown generation') }
-    $swHwTxt = if ($swHwSet.Count -gt 0) { (TL 'sw.hwYes' 'Switches in the accent colour apply to your hardware: {0} ({1}, {2}).') -f @($hw.Gpu, $swGenTxt, $swVrTxt) } else { (TL 'sw.hwNo' 'No GPU-specific switches apply to your hardware: {0} ({1}, {2}).') -f @($hw.Gpu, $swGenTxt, $swVrTxt) }
-    $swHwNote = New-Lbl $swHwTxt 16 668 988 18 $Muted $script:swFont
-    $swHwNote.AutoSize = $false; $swHwNote.AutoEllipsis = $true; $swHwNote.Anchor = 'Bottom, Left, Right'
-    $d.Controls.Add($swHwNote)
-    $script:swLv.Add_SelectedIndexChanged({
-        if ($script:swLv.SelectedItems.Count -eq 0) { return }
-        $swT = $script:swLv.SelectedItems[0].Tag
-        $swNow = $script:swLv.SelectedItems[0].SubItems[2].Text
-        $script:swDesc.Text = $swT.Name + '  -  ' + $swT.Desc
-        $script:swVal.Text = if ($swNow -ne '(not set)') { $swNow } else { $swT.Example }
-    })
-    $script:swLv.Add_DoubleClick({ Add-SwitchToExtra })
-    $swClose = New-Object Windows.Forms.Button -Property @{ Text = (TL 'ui.close' 'Close'); Size = (New-Object Drawing.Size(100, 32)); Location = (New-Object Drawing.Point(904, 636)); Anchor = 'Bottom, Right'; FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; DialogResult = 'Cancel' }
-    $swClose.FlatAppearance.MouseOverBackColor = $Red; Set-HoverBorder $swClose
-    $d.Controls.Add($swClose)
-    $d.CancelButton = $swClose
-    $d.Add_Shown({ try { $v = 1; foreach ($a in 20, 19) { [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($this.Handle, $a, [ref]$v, 4) } } catch { } })
-    try { [void]$d.ShowDialog($f) } finally {
-        $d.Dispose()
-        foreach ($swVn in 'swFont', 'swBold') { try { (Get-Variable -Name $swVn -Scope Script).Value.Dispose() } catch { } }
-        foreach ($swVn in 'swLv', 'swVal', 'swDesc', 'swStatus', 'swStockEnv', 'swFallback') { Remove-Variable -Name $swVn -Scope Script -ErrorAction SilentlyContinue }
-    }
-}
-$resetBtns = @()
-foreach ($rp in $pGr, $pDe, $pSy) {
-    $rb = New-Object Windows.Forms.Button -Property @{ Text = 'Reset tab'; Size = (New-Object Drawing.Size(96, 26)); Location = (New-Object Drawing.Point(592, 22)); Anchor = 'Top, Right'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Muted; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; Tag = $rp }
-    $rb.FlatAppearance.BorderSize = 1; $rb.FlatAppearance.BorderColor = $Line; $rb.FlatAppearance.MouseOverBackColor = $Panel
-    $rb.Add_Click({ Reset-Tab $this.Tag })
-    Reg-T $rb 'btn.resetTab'
-    $rp.Controls.Add($rb); $resetBtns += $rb
-}
-$ctlBtn = New-Object Windows.Forms.Button -Property @{ Text = '? Controls'; Size = (New-Object Drawing.Size(96, 28)); Location = (New-Object Drawing.Point(488, 21)); Anchor = 'Top, Right'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; TabStop = $false }
-$ctlBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $ctlBtn
-Reg-T $ctlBtn 'btn.controls'
-$ctlBtn.Add_Click({ Show-ControlsGuide })
-$pSy.Controls.Add($ctlBtn)
-$swBtn = New-Object Windows.Forms.Button -Property @{ Text = (([string][char]0x2699) + ' Switches'); Size = (New-Object Drawing.Size(108, 28)); Location = (New-Object Drawing.Point(372, 21)); Anchor = 'Top, Right'; FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; TabStop = $false }
-$swBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $swBtn
-Reg-T $swBtn 'btn.switches' $null (([string][char]0x2699) + ' ')
-$swBtn.Add_Click({ Show-SwitchesGuide })
-$pSy.Controls.Add($swBtn)
-
-# ---- Changelog ----
-$pgLog = New-Page 'Changelog' 'Custom launcher upgrades compared to stock jaxe'
-$logCard = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, 126)); Size = (New-Object Drawing.Size(656, 442)); BackColor = $Card; Anchor = 'Top, Left, Right' }
-$logText = New-Object Windows.Forms.TextBox -Property @{ Location = (New-Object Drawing.Point(18, 16)); Size = (New-Object Drawing.Size(620, 448)); Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; BorderStyle = 'None'; BackColor = $Card; ForeColor = $Text; Font = $fBase; TabStop = $false }
 $script:logMods = (@'
 CUSTOM LAUNCHER EDITION (VS. STOCK JAXE)
 ------------------------------------------------------------
@@ -7708,6 +5299,12 @@ CUSTOM LAUNCHER EDITION (VS. STOCK JAXE)
 8. Dual-View Changelog & Tools Polish
    - Toggle between Launcher Mods and Official Release notes (local or fetched from the project repo with offline fallback).
    - Wider 176 x 42 Tools buttons so long labels never clip, plus full bottom scroll padding clear of the launch bar.
+
+9. Redesigned launcher window
+   - A new window built from scratch (WPF): its own title bar with settings search (Ctrl+F), a sidebar with the number of changed settings on each tab, and a launch bar with the PLAY button that shows what the next start uses.
+   - Play: a banner that says whether the game folder is set, this PC's graphics card, memory and processor, the four profile cards, Detect / Tune / page file cards and four saved-setup slots.
+   - Graphics, Detail and System: settings in sections, each with a one-line hint and a mark when it differs from the default; toggles, segmented pickers, lists and sliders. The help panel beside them shows the full help, the current and default value and Back to default.
+   - Seven redrawn themes and the language apply live; dialogs and message boxes follow the theme; a working card shows while files download; Tools and Fixes are grouped cards; animations follow Windows' Animation effects setting.
 '@ -replace '\{STAR\}', [string][char]0x2605 -replace '\{NTILDE\}', [string][char]0xF1 -replace '\{LANGS\}', (@($LangShow.Keys) -join ', ') -replace "`r?`n", "`r`n")
 $script:logModsEn = $script:logMods
 function Get-LogMods {
@@ -7715,17 +5312,6 @@ function Get-LogMods {
     if ($lt -eq $script:logModsEn) { return $lt }
     return ($lt -replace "`r?`n", "`r`n")
 }
-$script:logMode = 'mods'
-$logText.Text = (Get-LogMods)
-# Clip box: the textbox is one scrollbar-width wider than the box, so its native (white) bar falls outside; a themed bar replaces it.
-$logClip = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(18, 16)); Size = (New-Object Drawing.Size(604, 448)); BackColor = $Card }
-$logText.Location = New-Object Drawing.Point(0, 0)
-$logClip.Controls.Add($logText)
-$logCard.Controls.Add($logClip)
-Add-CardBorder $logCard
-$pgLog.Controls.Add($logCard)
-
-# Changelog views: Launcher Mods (default) and Official Release (read once, then kept in memory).
 $script:relText = $null
 function Get-ReleaseNotes {
     if ($script:relText) { return $script:relText }
@@ -8479,376 +6065,2359 @@ function Get-ReleaseDisplay {
     if ("$raw" -match '^OFFICIAL RELEASE: ' -and "$raw" -notmatch 'jaxe v2026\.12\.09\.[12]\b') { return ($raw + "`r`n`r`n------------------------------------------------------------`r`n`r`n" + $stack) }
     return $stack
 }
-function Set-LogView($mode) {
-    $script:logMode = $mode
-    foreach ($lb in $logToggle) {
-        $on = ($lb.Tag -eq $mode)
-        $lb.BackColor = if ($on) { $Red } else { $Panel }
-        $lb.ForeColor = if ($on) { $PlayFg } else { $Muted }
-        $lb.FlatAppearance.MouseOverBackColor = if ($on) { $Red } else { $Line }
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace jaxeUi {
+public static class Native {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
+    static readonly uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+    public static bool Ours() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p == me; }
+    public static void Key(byte vk, bool shift) {
+        uint ext = (vk >= 0x21 && vk <= 0x28) ? 1u : 0u;
+        if (shift) keybd_event(0x10, 0, 0, UIntPtr.Zero);
+        keybd_event(vk, 0, ext, UIntPtr.Zero);
+        keybd_event(vk, 0, ext | 2u, UIntPtr.Zero);
+        if (shift) keybd_event(0x10, 0, 2, UIntPtr.Zero);
     }
-    if ($mode -eq 'mods') { $logText.Text = (Get-LogMods) }
-    else {
-        if (-not $script:relText) { $logText.Text = 'Loading the official release notes...'; $logText.Refresh(); $f.UseWaitCursor = $true }
-        try { $logText.Text = Get-ReleaseDisplay } finally { $f.UseWaitCursor = $false }
+}
+// XInput: the buttons of the controller in use (the left stick folded into the d-pad bits), or -1 with none.
+public static class Pad {
+    [StructLayout(LayoutKind.Sequential)] public struct XState { public uint Packet; public ushort Buttons; public byte LT; public byte RT; public short LX; public short LY; public short RX; public short RY; }
+    [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern uint Get14(uint i, out XState s);
+    [DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")] static extern uint Get91(uint i, out XState s);
+    static int lib = 0, pad = -1, nextScan = 0;
+    public static int RY;
+    static bool One(int i, out XState s) {
+        s = new XState();
+        if (lib == 2) return false;
+        try { return (lib == 0 ? Get14((uint)i, out s) : Get91((uint)i, out s)) == 0; }
+        catch (DllNotFoundException) { lib++; return One(i, out s); }
+        catch (EntryPointNotFoundException) { lib++; return One(i, out s); }
     }
-    $logText.SelectionStart = 0; $logText.SelectionLength = 0
+    public static int Read() {
+        XState s = new XState();
+        if (pad < 0 || !One(pad, out s)) {
+            pad = -1; RY = 0;
+            int now = Environment.TickCount;
+            if (now - nextScan < 0) return -1;
+            nextScan = now + 1000;
+            for (int i = 0; i < 4 && pad < 0; i++) if (One(i, out s)) pad = i;
+            if (pad < 0) return -1;
+        }
+        int b = s.Buttons;
+        if (s.LY > 16000) b |= 1;
+        if (s.LY < -16000) b |= 2;
+        if (s.LX < -16000) b |= 4;
+        if (s.LX > 16000) b |= 8;
+        RY = s.RY;
+        return b;
+    }
 }
-$logBar = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, 84)); Size = (New-Object Drawing.Size(320, 30)); BackColor = $Panel }
-$logToggle = @()
-foreach ($ld in @(@('Launcher Mods', 'mods', 0), @('Official Release', 'release', 160))) {
-    $lb = New-Object Windows.Forms.Button -Property @{ Text = $ld[0]; Tag = $ld[1]; Location = (New-Object Drawing.Point($ld[2], 0)); Size = (New-Object Drawing.Size(160, 30)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Muted; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; TabStop = $false }
-    $lb.FlatAppearance.BorderSize = 0
-    $lb.Add_Click({ Set-LogView $this.Tag })
-    $logBar.Controls.Add($lb); $logToggle += $lb
+// The Windows folder picker (the Explorer-style one, not the old tree).
+[ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")] class FileOpenDialogCo { }
+[ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellItem {
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out IShellItem ppsi);
+    void GetDisplayName(uint sigdn, [MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void GetAttributes(uint mask, out uint attribs);
+    void Compare(IShellItem psi, uint hint, out int order);
 }
-$pgLog.Controls.Add($logBar)
-Set-LogView 'mods'
+[ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileOpenDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint c, IntPtr spec);
+    void SetFileTypeIndex(uint i);
+    void GetFileTypeIndex(out uint i);
+    void Advise(IntPtr sink, out uint cookie);
+    void Unadvise(uint cookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint fos);
+    void SetDefaultFolder(IShellItem psi);
+    void SetFolder(IShellItem psi);
+    void GetFolder(out IShellItem psi);
+    void GetCurrentSelection(out IShellItem psi);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string text);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string label);
+    void GetResult(out IShellItem psi);
+}
+public static class FolderPicker {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHCreateItemFromParsingName(string path, IntPtr pbc, [MarshalAs(UnmanagedType.LPStruct)] Guid riid, out IShellItem item);
+    public static string Pick(IntPtr owner, string title, string start) {
+        IFileOpenDialog dlg = (IFileOpenDialog)new FileOpenDialogCo();
+        try {
+            uint o; dlg.GetOptions(out o);
+            dlg.SetOptions(o | 0x20u | 0x40u | 0x800u);
+            if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+            if (!string.IsNullOrEmpty(start) && System.IO.Directory.Exists(start)) {
+                try { IShellItem si; SHCreateItemFromParsingName(start, IntPtr.Zero, typeof(IShellItem).GUID, out si); dlg.SetFolder(si); } catch { }
+            }
+            if (dlg.Show(owner) != 0) return null;
+            IShellItem res; dlg.GetResult(out res);
+            string path; res.GetDisplayName(0x80058000u, out path);
+            return path;
+        } finally { Marshal.ReleaseComObject(dlg); }
+    }
+}
+}
+'@
 
+# ---- the application and its look ----
+$script:uiApp = [Windows.Application]::Current
+if (-not $script:uiApp) { $script:uiApp = New-Object Windows.Application }
+$script:uiApp.ShutdownMode = 'OnExplicitShutdown'
+$script:uiSetting = $false
+$script:uiNoAnim = -not [Windows.SystemParameters]::ClientAreaAnimation   # Windows' 'Animation effects' off
+$script:uiDpCache = @{}
+$script:uiCtlW = 380
+$Star = ([string][char]0x2605) + ' '
+foreach ($uiSeed in @(@('search.none', 'No settings match your search.'), @('search.title', 'Search results'))) {
+    if (-not $i18n['English'].ContainsKey($uiSeed[0])) { $i18n['English'][$uiSeed[0]] = $uiSeed[1] }
+}
 
-# ---- Themed dark scrollbars (Changelog, Tools): 8 px rounded bar, Line track, Muted thumb, accent on hover/drag ----
-function New-RoundRect($x, $y, $w, $h) {
-    $dd = [single]([math]::Min($w, $h))
-    $gp = New-Object Drawing.Drawing2D.GraphicsPath
-    $gp.AddArc([single]$x, [single]$y, $dd, $dd, [single]180, [single]90)
-    $gp.AddArc([single]($x + $w - $dd), [single]$y, $dd, $dd, [single]270, [single]90)
-    $gp.AddArc([single]($x + $w - $dd), [single]($y + $h - $dd), $dd, $dd, [single]0, [single]90)
-    $gp.AddArc([single]$x, [single]($y + $h - $dd), $dd, $dd, [single]90, [single]90)
-    $gp.CloseFigure()
-    $gp
+# Control styles. Colours are DynamicResources, so a theme pick repaints every window at once.
+$uiStylesXaml = @'
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <FontFamily x:Key="Icons">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+  <FontFamily x:Key="Display">Segoe UI Variable Display, Segoe UI</FontFamily>
+  <FontFamily x:Key="Mono">Cascadia Mono, Consolas</FontFamily>
+
+  <Style x:Key="FocusRing">
+    <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+      <Border Margin="-3" CornerRadius="12" BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}" SnapsToDevicePixels="True"/>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="ScrollThumb" TargetType="Thumb">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+      <Border x:Name="T" CornerRadius="4" Margin="3,2" Background="{DynamicResource Line2Brush}"/>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="T" Property="Background" Value="{DynamicResource FaintBrush}"/></Trigger>
+        <Trigger Property="IsDragging" Value="True"><Setter TargetName="T" Property="Background" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="ScrollPage" TargetType="RepeatButton">
+    <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+    <Setter Property="Width" Value="12"/><Setter Property="MinWidth" Value="12"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+      <Track x:Name="PART_Track" IsDirectionReversed="True">
+        <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageUpCommand"/></Track.DecreaseRepeatButton>
+        <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageDownCommand"/></Track.IncreaseRepeatButton>
+        <Track.Thumb><Thumb Style="{StaticResource ScrollThumb}"/></Track.Thumb>
+      </Track>
+    </ControlTemplate></Setter.Value></Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto"/><Setter Property="MinWidth" Value="0"/><Setter Property="Height" Value="12"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+          <Track x:Name="PART_Track">
+            <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageLeftCommand"/></Track.DecreaseRepeatButton>
+            <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageRightCommand"/></Track.IncreaseRepeatButton>
+            <Track.Thumb><Thumb Style="{StaticResource ScrollThumb}"/></Track.Thumb>
+          </Track>
+        </ControlTemplate></Setter.Value></Setter>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style TargetType="ToolTip">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+      <Border Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="10" Padding="12,9" MaxWidth="420">
+        <ContentPresenter TextElement.Foreground="{DynamicResource TextBrush}" TextElement.FontSize="12.5">
+          <ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></ContentPresenter.Resources>
+        </ContentPresenter>
+      </Border>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Btn" TargetType="Button">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource Surface2Brush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="Padding" Value="16,0"/>
+    <Setter Property="MinHeight" Value="38"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="HorizontalContentAlignment" Value="Center"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="BtnGhost" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+    <Setter Property="Padding" Value="12,0"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+        <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="BtnAccent" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Grid x:Name="G" RenderTransformOrigin="0.5,0.5">
+        <Border CornerRadius="10" Background="{DynamicResource AccentGradBrush}"/>
+        <Border x:Name="Hi" CornerRadius="10" Background="White" Opacity="0"/>
+        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hi" Property="Opacity" Value="0.14"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="G" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Pill" TargetType="Button" BasedOn="{StaticResource Btn}">
+    <Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="12,0"/><Setter Property="FontSize" Value="12"/>
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+  </Style>
+  <Style x:Key="PillOn" TargetType="Button" BasedOn="{StaticResource BtnAccent}">
+    <Setter Property="MinHeight" Value="30"/><Setter Property="Padding" Value="12,0"/><Setter Property="FontSize" Value="12"/>
+  </Style>
+  <Style x:Key="WinBtn" TargetType="Button">
+    <Setter Property="Width" Value="48"/><Setter Property="Height" Value="40"/>
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+    <Setter Property="FontFamily" Value="{StaticResource Icons}"/><Setter Property="FontSize" Value="10.5"/>
+    <Setter Property="IsTabStop" Value="False"/><Setter Property="Focusable" Value="False"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="WinClose" TargetType="Button" BasedOn="{StaticResource WinBtn}">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Bd" Background="Transparent"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#E81123"/><Setter Property="Foreground" Value="White"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="PlayBtn" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Grid x:Name="G" RenderTransformOrigin="0.5,0.5" MinWidth="236" Height="62">
+        <Border CornerRadius="16" Background="{DynamicResource AccentGradBrush}"/>
+        <Border CornerRadius="16" BorderThickness="1" BorderBrush="#30FFFFFF">
+          <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2EFFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="0.55"/></LinearGradientBrush></Border.Background>
+        </Border>
+        <Border x:Name="Hi" CornerRadius="16" Background="White" Opacity="0"/>
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="28,0" RecognizesAccessKey="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hi" Property="Opacity" Value="0.12"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="G" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.975" ScaleY="0.975"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="G" Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Nav" TargetType="RadioButton">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+    <Setter Property="Height" Value="44"/>
+    <Setter Property="Margin" Value="14,2,14,2"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+      <Grid Background="Transparent">
+        <Border x:Name="Bg" CornerRadius="11" Background="Transparent"/>
+        <Border x:Name="Bar" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-14,0,0,0" Background="{DynamicResource AccentGradVBrush}" Opacity="0"/>
+        <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bar" Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="PCard" TargetType="RadioButton">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
+      <Grid>
+        <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
+        <Border x:Name="Sel" CornerRadius="16" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" Opacity="0"/>
+        <ContentPresenter Margin="20,18,20,18" RecognizesAccessKey="False"/>
+        <Border x:Name="Chk" Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0" Background="{DynamicResource AccentGradBrush}" Opacity="0">
+          <TextBlock Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Sel" Property="Opacity" Value="1"/><Setter TargetName="Chk" Property="Opacity" Value="1"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="TCard" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,16" RenderTransformOrigin="0.5,0.5">
+        <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Top" RecognizesAccessKey="False"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.985" ScaleY="0.985"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Card" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+    <Setter Property="BorderThickness" Value="1"/>
+    <Setter Property="CornerRadius" Value="16"/>
+  </Style>
+  <Style x:Key="RowBd" TargetType="Border">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+    <Setter Property="Padding" Value="22,14,18,14"/>
+    <Setter Property="MinHeight" Value="70"/>
+    <Style.Triggers>
+      <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource RowHoverBrush}"/></Trigger>
+    </Style.Triggers>
+  </Style>
+  <Style x:Key="Keycap" TargetType="Border">
+    <Setter Property="Background" Value="{DynamicResource Surface3Brush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource Line2Brush}"/>
+    <Setter Property="BorderThickness" Value="1,1,1,2"/>
+    <Setter Property="CornerRadius" Value="6"/>
+    <Setter Property="Padding" Value="7,2"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+  </Style>
+
+  <Style TargetType="TextBox">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource Surface2Brush}"/>
+    <Setter Property="BorderBrush" Value="{DynamicResource LineBrush}"/>
+    <Setter Property="Padding" Value="12,0"/>
+    <Setter Property="MinHeight" Value="38"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10">
+        <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Focusable="False" HorizontalScrollBarVisibility="Hidden"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="BareText" TargetType="TextBox">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="CaretBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalContentAlignment" Value="Center"/>
+    <Setter Property="FontSize" Value="13.5"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+      <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Check" TargetType="CheckBox">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+      <Grid Background="Transparent">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Border x:Name="Box" Width="20" Height="20" CornerRadius="6" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" VerticalAlignment="Top" Margin="0,1,0,0">
+          <TextBlock x:Name="Mark" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Opacity="0"/>
+        </Border>
+        <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Mark" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="Toggle" TargetType="CheckBox">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+      <StackPanel Orientation="Horizontal" Background="Transparent">
+        <TextBlock x:Name="Lbl" Text="Off" VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource MutedBrush}"/>
+        <Grid Width="50" Height="28">
+          <Border x:Name="Track" CornerRadius="14" Background="{DynamicResource Surface3Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1"/>
+          <Border x:Name="Fill" CornerRadius="14" Background="{DynamicResource AccentGradBrush}" Opacity="0"/>
+          <Ellipse x:Name="Knob" Width="20" Height="20" HorizontalAlignment="Left" Margin="4,0,0,0" Fill="{DynamicResource MutedBrush}">
+            <Ellipse.RenderTransform><TranslateTransform X="0"/></Ellipse.RenderTransform>
+          </Ellipse>
+        </Grid>
+      </StackPanel>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True">
+          <Setter TargetName="Lbl" Property="Text" Value="On"/>
+          <Setter TargetName="Lbl" Property="Foreground" Value="{DynamicResource TextBrush}"/>
+          <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource AccentFgBrush}"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard>
+            <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="22" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="Fill" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"/>
+          </Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard>
+            <DoubleAnimation Storyboard.TargetName="Knob" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="0" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+            <DoubleAnimation Storyboard.TargetName="Fill" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.18"/>
+          </Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="SegItem" TargetType="ListBoxItem">
+    <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FontSize" Value="12.5"/>
+    <Setter Property="FontWeight" Value="SemiBold"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+      <Border x:Name="Bd" CornerRadius="8" Background="Transparent" Padding="6,0" MinHeight="32" Margin="1,0">
+        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Seg" TargetType="ListBox">
+    <Setter Property="ItemContainerStyle" Value="{StaticResource SegItem}"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></Setter.Value></Setter>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
+      <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="11" Padding="3">
+        <ItemsPresenter/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="SwatchItem" TargetType="ListBoxItem">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+      <Border x:Name="Bd" Width="36" Height="36" CornerRadius="18" Margin="3,0" BorderThickness="2" BorderBrush="Transparent" Padding="3">
+        <ContentPresenter/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Swatches" TargetType="ListBox">
+    <Setter Property="ItemContainerStyle" Value="{StaticResource SwatchItem}"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></Setter.Value></Setter>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox"><ItemsPresenter/></ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style TargetType="ComboBoxItem">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+      <Border x:Name="Bd" CornerRadius="8" Padding="12,8" Background="Transparent">
+        <ContentPresenter RecognizesAccessKey="False"/>
+      </Border>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="Height" Value="40"/>
+    <Setter Property="FontSize" Value="13"/>
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="MaxDropDownHeight" Value="340"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+      <Grid>
+        <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="11"/>
+        <ContentPresenter x:Name="Sel" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="14,0,40,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+        <TextBlock x:Name="Chev" Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"/>
+        <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+          <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"/></ControlTemplate></ToggleButton.Template>
+        </ToggleButton>
+        <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade" VerticalOffset="2">
+          <Grid Margin="0,4,14,14" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="12" Padding="5" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+              <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="0.5" Color="Black"/></Border.Effect>
+              <ScrollViewer CanContentScroll="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+              </ScrollViewer>
+            </Border>
+          </Grid>
+        </Popup>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/><Setter TargetName="Chev" Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+        <Trigger Property="IsDropDownOpen" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/><Setter TargetName="Chev" Property="Foreground" Value="{DynamicResource AccentBrush}"/></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.4"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
+  <Style x:Key="SldFill" TargetType="RepeatButton">
+    <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+      <Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{DynamicResource AccentGradBrush}" VerticalAlignment="Center"/></Grid>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="SldRest" TargetType="RepeatButton">
+    <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+      <Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{DynamicResource Surface3Brush}" VerticalAlignment="Center"/></Grid>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="SldThumb" TargetType="Thumb">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+      <Grid Width="20" Height="20" Background="Transparent">
+        <Ellipse x:Name="E" Fill="{DynamicResource TextBrush}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="4"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="E" Property="StrokeThickness" Value="5"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Sld" TargetType="Slider">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Slider">
+      <Grid Height="30" Background="Transparent">
+        <Track x:Name="PART_Track">
+          <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource SldFill}" Command="Slider.DecreaseLarge"/></Track.DecreaseRepeatButton>
+          <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource SldRest}" Command="Slider.IncreaseLarge"/></Track.IncreaseRepeatButton>
+          <Track.Thumb><Thumb Style="{StaticResource SldThumb}"/></Track.Thumb>
+        </Track>
+      </Grid>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+</ResourceDictionary>
+'@
+$script:uiApp.Resources.MergedDictionaries.Add([Windows.Markup.XamlReader]::Parse($uiStylesXaml))
+function Sty([string]$name) { $script:uiApp.Resources[$name] }
+
+# ---- themes ----
+# Seven themes keep the names the game's F10 / F9 look follows (JAXE_THEME): the window's colours are new.
+# Order: Bg, Side, Surface, Surface2, Surface3, Line, Line2, Text, Muted, Faint, Accent, Accent2, AccentFg.
+$script:uiThemes = [ordered]@{
+    Purple   = @('#0D0915', '#110B1B', '#181024', '#20162F', '#2A1E3C', '#2A2040', '#3D2F57', '#F5F0FC', '#A99DC0', '#6F6585', '#FFA35C', '#FF4D8D', '#1B0B10')
+    Red      = @('#0A0A0C', '#0E0E11', '#151519', '#1C1C21', '#25252C', '#26262D', '#37373F', '#F4F4F6', '#9C9CA7', '#62626C', '#FF4D4D', '#D3132A', '#FFFFFF')
+    Midnight = @('#070C14', '#09101A', '#0F1825', '#15202F', '#1C2A3D', '#1D2A3C', '#2B3C54', '#EAF2FA', '#90A5BD', '#5A6D84', '#3CC8FF', '#3B82F6', '#04101F')
+    Santos   = @('#08100D', '#0A1310', '#101C17', '#15241E', '#1C2F27', '#1C2C25', '#2A4136', '#ECF5F0', '#95AEA1', '#5D7368', '#4BE3A6', '#10B981', '#03150E')
+    Gold     = @('#0B0A08', '#0F0D0A', '#16130F', '#1E1A14', '#28221A', '#2A241B', '#3D3528', '#F7F2E8', '#B0A690', '#726A58', '#F4CB60', '#D4961C', '#1A1204')
+    Synth    = @('#0E0818', '#120A1F', '#1A0F2C', '#221438', '#2D1B48', '#2E1F48', '#44306B', '#FBF0FF', '#B8A2D2', '#776590', '#F15BB5', '#9B5DE5', '#FFFFFF')
+    Slate    = @('#0F1012', '#121316', '#18191D', '#1F2125', '#282A30', '#2A2C32', '#3B3E46', '#F0F2F5', '#9EA4AF', '#686E79', '#E2E8F0', '#8C9BB0', '#0E1013')
 }
-function Get-DarkThumb($o) {
-    $d = $o.Tag; $i = & $d.Getter
-    $y0 = 2; $th = [math]::Max(10, $o.Height - 4)
-    $total = [math]::Max(1, [int]$i.Total); $page = [math]::Max(1, [int]$i.Page)
-    $maxPos = $total - $page
-    $r = @{ Y0 = $y0; TrackH = $th; MaxPos = $maxPos; Pos = [int]$i.Pos; Page = $page; Has = ($maxPos -gt 0); ThumbH = $th; ThumbY = $y0 }
-    if ($r.Has) {
-        $r.ThumbH = [int][math]::Min($th, [math]::Max(28, $th * $page / $total))
-        $r.ThumbY = $y0 + [int](($th - $r.ThumbH) * [math]::Min($maxPos, [math]::Max(0, $r.Pos)) / $maxPos)
+function ConvertTo-UiColor([string]$hex, [int]$alpha = 255) {
+    $c = [Windows.Media.ColorConverter]::ConvertFromString($hex)
+    [Windows.Media.Color]::FromArgb([byte]$alpha, $c.R, $c.G, $c.B)
+}
+function New-UiBrush([string]$hex, [int]$alpha = 255) {
+    $b = New-Object Windows.Media.SolidColorBrush -ArgumentList (ConvertTo-UiColor $hex $alpha)
+    $b.Freeze(); $b
+}
+function New-UiGradient($stops, [double]$x0, [double]$y0, [double]$x1, [double]$y1) {
+    $g = New-Object Windows.Media.LinearGradientBrush
+    $g.StartPoint = New-Object Windows.Point($x0, $y0); $g.EndPoint = New-Object Windows.Point($x1, $y1)
+    foreach ($st in $stops) { $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList $st[0], ([double]$st[1]))) }
+    $g.Freeze(); $g
+}
+function New-UiGlow($color, [double]$cx, [double]$cy, [double]$rx, [double]$ry) {
+    $g = New-Object Windows.Media.RadialGradientBrush
+    $g.Center = New-Object Windows.Point($cx, $cy); $g.GradientOrigin = $g.Center; $g.RadiusX = $rx; $g.RadiusY = $ry
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList $color, 0.0))
+    $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList ([Windows.Media.Color]::FromArgb(0, $color.R, $color.G, $color.B)), 1.0))
+    $g.Freeze(); $g
+}
+function Set-UiTheme([string]$name) {
+    if (-not $script:uiThemes.Contains($name)) { $name = 'Purple' }
+    $p = $script:uiThemes[$name]; $r = $script:uiApp.Resources
+    $roles = 'Bg', 'Side', 'Surface', 'Surface2', 'Surface3', 'Line', 'Line2', 'Text', 'Muted', 'Faint', 'Accent', 'Accent2', 'AccentFg'
+    for ($i = 0; $i -lt $roles.Count; $i++) { $r[$roles[$i] + 'Brush'] = [Windows.Media.Brush](New-UiBrush $p[$i]) }
+    $acc = ConvertTo-UiColor $p[10]; $acc2 = ConvertTo-UiColor $p[11]
+    $r['AccentColor'] = [Windows.Media.Color]$acc
+    $r['AccentSoftBrush'] = [Windows.Media.Brush](New-UiBrush $p[10] 0x26)
+    $r['AccentFaintBrush'] = [Windows.Media.Brush](New-UiBrush $p[10] 0x12)
+    $r['RowHoverBrush'] = [Windows.Media.Brush](New-UiBrush $p[7] 0x08)
+    $r['AccentGradBrush'] = [Windows.Media.Brush](New-UiGradient @(@($acc2, 0), @($acc, 1)) 0 0.5 1 0.5)
+    $r['AccentGradVBrush'] = [Windows.Media.Brush](New-UiGradient @(@($acc, 0), @($acc2, 1)) 0.5 0 0.5 1)
+    $r['GlowBrush'] = [Windows.Media.Brush](New-UiGlow (ConvertTo-UiColor $p[10] 0x24) 0.95 -0.05 0.7 0.85)
+    $r['Glow2Brush'] = [Windows.Media.Brush](New-UiGlow (ConvertTo-UiColor $p[11] 0x16) 0.02 1.05 0.6 0.7)
+    $r['HeroBrush'] = [Windows.Media.Brush](New-UiGradient @(@((ConvertTo-UiColor $p[11] 0x3A), 0), @((ConvertTo-UiColor $p[10] 0x1C), 0.5), @((ConvertTo-UiColor $p[10] 0x00), 1)) 0 0 1 1)
+    $r['GoodBrush'] = [Windows.Media.Brush](New-UiBrush '#4ADE80'); $r['GoodSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#4ADE80' 0x22)
+    $r['WarnBrush'] = [Windows.Media.Brush](New-UiBrush '#FBBF24'); $r['WarnSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#FBBF24' 0x22)
+    $r['BadBrush'] = [Windows.Media.Brush](New-UiBrush '#F87171'); $r['BadSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#F87171' 0x22)
+    $script:CurTheme = $name
+    if ($script:uiPlayGlow) { $script:uiPlayGlow.Color = $acc }
+}
+Set-UiTheme $(if ($s.Theme -in $script:uiThemes.Keys) { [string]$s.Theme } else { 'Purple' })
+
+# ---- small builders ----
+# A colour role (DynamicResource) on any element's property: Res $el 'Foreground' 'MutedBrush'.
+function Res($el, [string]$prop, [string]$key) {
+    $ck = $el.GetType().FullName + '|' + $prop
+    $dp = $script:uiDpCache[$ck]
+    if (-not $dp) {
+        $fi = $el.GetType().GetField($prop + 'Property', [Reflection.BindingFlags]'Public,Static,FlattenHierarchy')
+        $dp = $fi.GetValue($null); $script:uiDpCache[$ck] = $dp
     }
-    $r
+    $el.SetResourceReference($dp, $key)
 }
-function New-DarkBar($getter, $setter, $step, $width, $back) {
-    $b = New-Object Windows.Forms.Panel -Property @{ Width = $width; BackColor = $back; TabStop = $false }
-    [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($b, $true, $null)
-    $b.Tag = @{ Getter = $getter; Setter = $setter; Step = $step; Hot = $false; Drag = $false; Off = 0; Last = '' }
-    $b.Add_Paint({
-        param($o, $ev)
-        $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
-        $g.Clear($o.BackColor)
-        $d = $o.Tag; $m = Get-DarkThumb $o
-        $tw = 8; $tx = ($o.Width - $tw) / 2
-        $trk = New-RoundRect $tx 2 $tw ($o.Height - 4)
-        $brT = New-Object Drawing.SolidBrush $Line
-        try { $g.FillPath($brT, $trk) } finally { $brT.Dispose(); $trk.Dispose() }
-        if ($m.Has) {
-            $col = if ($d.Hot -or $d.Drag) { $Red } else { $Muted }
-            $thp = New-RoundRect $tx $m.ThumbY $tw $m.ThumbH
-            $brH = New-Object Drawing.SolidBrush $col
-            try { $g.FillPath($brH, $thp) } finally { $brH.Dispose(); $thp.Dispose() }
-        }
-    })
-    $b.Add_MouseDown({
-        param($o, $e)
-        if ($e.Button -ne 'Left') { return }
-        $d = $o.Tag; $m = Get-DarkThumb $o
-        if (-not $m.Has) { return }
-        if ($e.Y -ge $m.ThumbY -and $e.Y -le ($m.ThumbY + $m.ThumbH)) { $d.Drag = $true; $d.Off = $e.Y - $m.ThumbY }
-        else {
-            $np = if ($e.Y -lt $m.ThumbY) { $m.Pos - $m.Page } else { $m.Pos + $m.Page }
-            & $d.Setter ([int][math]::Max(0, [math]::Min($m.MaxPos, $np)))
-        }
-        $o.Invalidate()
-    })
-    $b.Add_MouseMove({
-        param($o, $e)
-        $d = $o.Tag; $m = Get-DarkThumb $o
-        if ($d.Drag -and $m.Has) {
-            $room = [math]::Max(1, $m.TrackH - $m.ThumbH)
-            $np = [int][math]::Round(($e.Y - $d.Off - $m.Y0) * $m.MaxPos / $room)
-            $np = [int][math]::Max(0, [math]::Min($m.MaxPos, $np))
-            if ($np -ne $m.Pos) { & $d.Setter $np }
-            $o.Invalidate(); return
-        }
-        $hot = ($m.Has -and $e.Y -ge $m.ThumbY -and $e.Y -le ($m.ThumbY + $m.ThumbH))
-        if ($hot -ne $d.Hot) { $d.Hot = $hot; $o.Invalidate() }
-    })
-    $b.Add_MouseUp({ param($o, $e) $o.Tag.Drag = $false; $o.Invalidate() })
-    $b.Add_MouseLeave({ param($o, $e) $o.Tag.Hot = $false; $o.Invalidate() })
-    $b.Add_MouseWheel({
-        param($o, $e)
-        $d = $o.Tag; $m = Get-DarkThumb $o
-        if (-not $m.Has) { return }
-        $np = $m.Pos - [math]::Sign($e.Delta) * $d.Step
-        & $d.Setter ([int][math]::Max(0, [math]::Min($m.MaxPos, $np)))
-        $o.Invalidate()
-    })
+function New-Tb([string]$text, [double]$size = 13.5, [string]$fg = 'TextBrush', [string]$weight = 'Normal', [switch]$Wrap) {
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $text; $t.FontSize = $size; $t.FontWeight = [Windows.FontWeights]::$weight
+    if ($Wrap) { $t.TextWrapping = 'Wrap' }
+    if ($fg) { Res $t 'Foreground' $fg }
+    $t
+}
+function New-Glyph([string]$code, [double]$size = 16, [string]$fg = 'TextBrush') {
+    $t = New-Tb ([string][char][Convert]::ToInt32($code, 16)) $size $fg
+    $t.FontFamily = Sty 'Icons'; $t.VerticalAlignment = 'Center'
+    $t
+}
+function New-Stack([string]$orient = 'Vertical') { $p = New-Object Windows.Controls.StackPanel; $p.Orientation = $orient; $p }
+function Add-Kids($panel, $kids) { foreach ($k in @($kids)) { if ($null -ne $k) { [void]$panel.Children.Add($k) } }; $panel }
+function New-Grid([string[]]$cols = @(), [string[]]$rows = @()) {
+    $g = New-Object Windows.Controls.Grid
+    foreach ($c in $cols) { $cd = New-Object Windows.Controls.ColumnDefinition; $cd.Width = ConvertTo-GridLength $c; $g.ColumnDefinitions.Add($cd) }
+    foreach ($r in $rows) { $rd = New-Object Windows.Controls.RowDefinition; $rd.Height = ConvertTo-GridLength $r; $g.RowDefinitions.Add($rd) }
+    $g
+}
+function ConvertTo-GridLength([string]$v) {
+    if ($v -eq 'Auto') { return [Windows.GridLength]::Auto }
+    if ($v.EndsWith('*')) { $n = $v.TrimEnd('*'); return New-Object Windows.GridLength -ArgumentList ($(if ($n) { [double]$n } else { 1.0 })), ([Windows.GridUnitType]::Star) }
+    New-Object Windows.GridLength -ArgumentList ([double]$v)
+}
+function Set-Cell($el, [int]$col = 0, [int]$row = 0, [int]$colSpan = 1) {
+    [Windows.Controls.Grid]::SetColumn($el, $col); [Windows.Controls.Grid]::SetRow($el, $row)
+    if ($colSpan -gt 1) { [Windows.Controls.Grid]::SetColumnSpan($el, $colSpan) }
+    $el
+}
+function New-Card([string]$pad = '24,22') { $b = New-Object Windows.Controls.Border; $b.Style = Sty 'Card'; $b.Padding = $pad; $b }
+# A button with an optional glyph; its text block is kept on the button as .Label (for Reg-T).
+function New-Btn([string]$text, [string]$style = 'Btn', [string]$glyph = '') {
+    $b = New-Object Windows.Controls.Button
+    $b.Style = Sty $style
+    $sp = New-Stack 'Horizontal'
+    if ($glyph) { $gl = New-Glyph $glyph 13 ''; $gl.Margin = '0,0,9,0'; [void]$sp.Children.Add($gl) }
+    $tb = New-Object Windows.Controls.TextBlock; $tb.Text = $text; $tb.VerticalAlignment = 'Center'
+    [void]$sp.Children.Add($tb)
+    $b.Content = $sp
+    $b | Add-Member -NotePropertyName Label -NotePropertyValue $tb
     $b
 }
-# Scroll state of the Changelog textbox (native units: lines) and of the Tools page (pixels).
-$dsLogInfo = {
-    $si = [int[]]@(28, 0x17, 0, 0, 0, 0, 0)
-    $ok = $false
-    try { if ($logText.IsHandleCreated) { $ok = [jaxeLauncher.Ux]::GetScrollInfo($logText.Handle, 1, $si) } } catch { }
-    if (-not $ok) { return @{ Pos = 0; Total = 1; Page = 1 } }
-    @{ Pos = ($si[5] - $si[2]); Total = ($si[3] - $si[2] + 1); Page = [int]$si[4] }
+function New-Chip([string]$text, [string]$bg = 'Surface2Brush', [string]$fg = 'MutedBrush', [string]$glyph = '') {
+    $b = New-Object Windows.Controls.Border
+    $b.CornerRadius = 8; $b.Padding = '9,3'; $b.Margin = '0,0,8,8'
+    Res $b 'Background' $bg
+    $sp = New-Stack 'Horizontal'
+    if ($glyph) { $g = New-Glyph $glyph 11 $fg; $g.Margin = '0,0,6,0'; [void]$sp.Children.Add($g) }
+    $t = New-Tb $text 12 $fg 'SemiBold'
+    [void]$sp.Children.Add($t)
+    $b.Child = $sp
+    $b | Add-Member -NotePropertyName Label -NotePropertyValue $t
+    $b
 }
-$dsLogSet = {
-    param($v)
-    $cur = (& $dsLogInfo).Pos
-    $delta = [int]$v - $cur
-    if ($delta -ne 0) { [void][jaxeLauncher.Win32]::SendMessage($logText.Handle, 0xB6, 0, $delta) }
+function New-Keycap([string]$text) {
+    $b = New-Object Windows.Controls.Border; $b.Style = Sty 'Keycap'
+    $t = New-Tb $text 11.5 'TextBrush' 'SemiBold'; $t.FontFamily = Sty 'Mono'
+    $b.Child = $t; $b
 }
-$dsToolsInfo = {
-    $vs = $pTo.VerticalScroll
-    @{ Pos = [int](-$pTo.AutoScrollPosition.Y); Total = ([int]$vs.Maximum + 1); Page = [int]$vs.LargeChange }
-}
-$dsToolsSet = {
-    param($v)
-    $pTo.AutoScrollPosition = New-Object Drawing.Point(0, [int]$v)
-    $pTo.Invalidate($true)
-}
-$script:logFix = $false
-function Set-LogLayout {
-    if ($script:logFix -or -not $logCard) { return }
-    $script:logFix = $true
-    try {
-        $sbw = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
-        $cw = [math]::Max(100, $logCard.Width - 52); $ch = [math]::Max(60, $logCard.Height - 32)
-        $logClip.SetBounds(18, 16, $cw, $ch)
-        $logText.SetBounds(0, 0, ($cw + $sbw), $ch)
-        $dsLogBar.SetBounds(($logCard.Width - 30), 16, 12, $ch)
-    } finally { $script:logFix = $false }
-}
-$dsLogBar = New-DarkBar $dsLogInfo $dsLogSet 3 12 $Card
-$logCard.Controls.Add($dsLogBar)
-$logText.Add_SizeChanged({ Set-LogLayout })
-$logCard.Add_Resize({ Set-LogLayout })
-Set-LogLayout
-# Tools: a bar-wide cover over the page's native scrollbar, drawn as the themed bar.
-$dsToolsBar = New-DarkBar $dsToolsInfo $dsToolsSet 60 ([Windows.Forms.SystemInformation]::VerticalScrollBarWidth) $Bg
-$dsToolsBar.Visible = $false
-$pagesHost.Controls.Add($dsToolsBar)
-function Sync-DarkBars {
-    if (-not $dsToolsBar -or -not $pTo) { return }
-    $sbw = [Windows.Forms.SystemInformation]::VerticalScrollBarWidth
-    $want = ($pTo.Visible -and $pTo.VerticalScroll.Visible)
-    if ($want) {
-        $nb = New-Object Drawing.Rectangle(($pTo.Left + $pTo.Width - $sbw), $pTo.Top, $sbw, $pTo.Height)
-        if ($dsToolsBar.Bounds -ne $nb) { $dsToolsBar.Bounds = $nb }
-    }
-    if ($dsToolsBar.Visible -ne $want) { $dsToolsBar.Visible = $want; if ($want) { $dsToolsBar.BringToFront() } }
-    foreach ($db in $dsToolsBar, $dsLogBar) {
-        if ($db.Visible) {
-            $dm = & $db.Tag.Getter
-            $sig = "$($dm.Pos)/$($dm.Total)/$($dm.Page)/$($db.Height)"
-            if ($sig -ne $db.Tag.Last) { $db.Tag.Last = $sig; $db.Invalidate() }
-        }
-    }
-}
-function Update-DarkBarTheme {
-    if ($logClip) { $logClip.BackColor = $Card }
-    if ($dsLogBar) { $dsLogBar.BackColor = $Card; $dsLogBar.Invalidate() }
-    if ($dsToolsBar) { $dsToolsBar.BackColor = $Bg; $dsToolsBar.Invalidate() }
-}
-$pTo.Add_Resize({ Sync-DarkBars })
-$pTo.Add_Move({ Sync-DarkBars })
-$pTo.Add_VisibleChanged({ Sync-DarkBars })
-$pTo.Add_ClientSizeChanged({ Sync-DarkBars })
-$script:dsTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 60 }
-$script:dsTimer.Add_Tick({ try { Sync-DarkBars } catch { } })
-$script:dsTimer.Start()
-# Dark explorer theme on the native scrollbars (the covered/clipped ones stay hidden either way).
-foreach ($dsC in $logText, $pTo) {
-    $dsC.Add_HandleCreated({ try { [void][jaxeLauncher.Ux]::SetWindowTheme($this.Handle, 'DarkMode_Explorer', $null) } catch { } })
-    if ($dsC.IsHandleCreated) { try { [void][jaxeLauncher.Ux]::SetWindowTheme($dsC.Handle, 'DarkMode_Explorer', $null) } catch { } }
+function New-Eyebrow([string]$text) {
+    $t = New-Tb $text.ToUpper() 11.5 'FaintBrush' 'Bold'
+    $t.Margin = '4,0,0,10'; $t
 }
 
-# ---- live summary ----
+# Every element whose text follows the language: Apply-Language reads each again through T. $en (when given) is the
+# English text, filed under $key unless English already has it; $prefix stays in front; $prop is the text's property.
+$script:trList = New-Object Collections.ArrayList
+function Reg-T($ctl, $key, $en = $null, $prefix = '', $prop = 'Text', [scriptblock]$Fx = $null) {
+    if ($null -ne $en -and -not $script:i18n['English'].ContainsKey($key)) { $script:i18n['English'][$key] = [string]$en }
+    $v = $prefix + (T $key); if ($Fx) { $v = & $Fx $v }
+    $ctl.$prop = $v
+    [void]$script:trList.Add([pscustomobject]@{ C = $ctl; K = $key; Pre = [string]$prefix; Prop = [string]$prop; Fx = $Fx })
+}
+
+# A folder from the Explorer-style picker ($null when cancelled).
+function Select-Folder([string]$title, [string]$start = '') {
+    $h = [IntPtr]::Zero
+    try { $ow = Get-UiOwner; if ($ow) { $h = (New-Object Windows.Interop.WindowInteropHelper $ow).Handle } } catch { }
+    try { return [jaxeUi.FolderPicker]::Pick($h, $title, $start) }
+    catch {
+        $fd = New-Object Windows.Forms.FolderBrowserDialog -Property @{ Description = $title; ShowNewFolderButton = $true }
+        if ($fd.ShowDialog() -eq 'OK') { return $fd.SelectedPath }
+        return $null
+    }
+}
+function Show-FileDialog($dlgF) {
+    $ow = Get-UiOwner
+    $r = if ($ow) { $dlgF.ShowDialog($ow) } else { $dlgF.ShowDialog() }
+    [bool]$r
+}
+# The window a dialog belongs to: the one in front, else the main window while it shows.
+function Get-UiOwner {
+    try {
+        foreach ($w in [Windows.Application]::Current.Windows) { if ($w.IsActive -and $w.IsVisible) { return $w } }
+        if ($script:uiWin -and $script:uiWin.IsVisible) { return $script:uiWin }
+    } catch { }
+    $null
+}
+
+
+# ---- dialogs: one frame for all of them (title bar, body, button row), themed like the window ----
+function New-UiDialog([string]$title, [double]$width, [double]$height = 0, [switch]$Resizable) {
+    $w = New-Object Windows.Window
+    $w.Title = $title; $w.Width = $width
+    if ($height -gt 0) { $w.Height = $height } else { $w.SizeToContent = 'Height' }
+    $w.ResizeMode = $(if ($Resizable) { 'CanResize' } else { 'NoResize' })
+    $w.ShowInTaskbar = $false
+    $w.UseLayoutRounding = $true
+    $w.FontFamily = New-Object Windows.Media.FontFamily 'Segoe UI Variable Text, Segoe UI'
+    $w.FontSize = 13.5
+    [Windows.Media.TextOptions]::SetTextFormattingMode($w, 'Ideal')
+    Res $w 'Background' 'BgBrush'; Res $w 'Foreground' 'TextBrush'
+    if ($script:uiIcon) { $w.Icon = $script:uiIcon }
+    $ch = New-Object Windows.Shell.WindowChrome
+    $ch.CaptionHeight = 54; $ch.GlassFrameThickness = New-Object Windows.Thickness 0; $ch.UseAeroCaptionButtons = $false
+    $ch.ResizeBorderThickness = New-Object Windows.Thickness $(if ($Resizable) { 6 } else { 0 })
+    [Windows.Shell.WindowChrome]::SetWindowChrome($w, $ch)
+    $ow = Get-UiOwner
+    if ($ow) { $w.Owner = $ow; $w.WindowStartupLocation = 'CenterOwner' } else { $w.WindowStartupLocation = 'CenterScreen' }
+    $frame = New-Object Windows.Controls.Border
+    $frame.BorderThickness = 1; Res $frame 'BorderBrush' 'Line2Brush'; Res $frame 'Background' 'BgBrush'
+    $g = New-Grid @('*') @('54', '*', 'Auto')
+    $glow = New-Object Windows.Shapes.Rectangle; $glow.IsHitTestVisible = $false; Res $glow 'Fill' 'GlowBrush'
+    [Windows.Controls.Grid]::SetRowSpan($glow, 3); [void]$g.Children.Add($glow)
+    $head = New-Grid @('*', 'Auto')
+    $tt = New-Tb $title 15 'TextBrush' 'SemiBold'; $tt.FontFamily = Sty 'Display'; $tt.VerticalAlignment = 'Center'; $tt.Margin = '24,0,0,0'
+    $tt.TextTrimming = 'CharacterEllipsis'
+    $x = New-Object Windows.Controls.Button; $x.Style = Sty 'WinClose'; $x.Content = [string][char]0xE8BB; $x.VerticalAlignment = 'Top'
+    [Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($x, $true)
+    $x.Add_Click({ [Windows.Window]::GetWindow($this).Close() })
+    [void]$head.Children.Add($tt); [void]$head.Children.Add((Set-Cell $x 1))
+    [void]$g.Children.Add($head)
+    $body = New-Object Windows.Controls.Grid; $body.Margin = '24,4,24,0'
+    [void]$g.Children.Add((Set-Cell $body 0 1))
+    $foot = New-Stack 'Horizontal'; $foot.HorizontalAlignment = 'Right'; $foot.Margin = '24,20,24,22'
+    [void]$g.Children.Add((Set-Cell $foot 0 2))
+    $frame.Child = $g
+    if ($script:uiScaleNow -and $script:uiScaleNow -ne 1.0) { $frame.LayoutTransform = New-Object Windows.Media.ScaleTransform -ArgumentList $script:uiScaleNow, $script:uiScaleNow }
+    $w.Content = $frame
+    $w.Add_PreviewKeyDown({ param($snd, $ev) if ($ev.Key -eq 'Escape' -and -not $ev.Handled) { $ev.Handled = $true; $snd.Close() } })
+    [pscustomobject]@{ Win = $w; Body = $body; Foot = $foot }
+}
+function Add-DialogButton($dlg, [string]$text, [string]$style = 'Btn', [scriptblock]$onClick = $null, [string]$glyph = '') {
+    $b = New-Btn $text $style $glyph
+    $b.MinWidth = 104; $b.Margin = '10,0,0,0'
+    if ($onClick) { $b.Add_Click($onClick) }
+    [void]$dlg.Foot.Children.Add($b)
+    $b
+}
+
+# Message boxes: the logic's own Show-Msg calls, in the window's look. Returns the same answers as Windows'
+# MessageBox ('OK', 'Yes', 'No', 'Cancel'). Before the window exists it is Windows' own box.
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
+    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show([string]$text, 'jaxe', $buttons, $icon) }
+    $set = @{ 'OK' = @('OK'); 'OKCancel' = @('OK', 'Cancel'); 'YesNo' = @('Yes', 'No'); 'YesNoCancel' = @('Yes', 'No', 'Cancel'); 'RetryCancel' = @('Retry', 'Cancel'); 'AbortRetryIgnore' = @('Abort', 'Retry', 'Ignore') }["$buttons"]
+    if (-not $set) { $set = @('OK') }
+    $look = @{ Information = @('E946', 'AccentBrush', 'AccentSoftBrush'); Question = @('E9CE', 'AccentBrush', 'AccentSoftBrush'); Warning = @('E7BA', 'WarnBrush', 'WarnSoftBrush'); Error = @('EA39', 'BadBrush', 'BadSoftBrush') }["$icon"]
+    if (-not $look) { $look = @('E946', 'AccentBrush', 'AccentSoftBrush') }
+    $dlg = New-UiDialog 'jaxe' 540
+    $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
+    $row = New-Grid @('Auto', '*')
+    $badge = New-Object Windows.Controls.Border; $badge.Width = 44; $badge.Height = 44; $badge.CornerRadius = 13; $badge.VerticalAlignment = 'Top'
+    Res $badge 'Background' $look[2]; $badge.Child = (New-Glyph $look[0] 19 $look[1]); $badge.Child.HorizontalAlignment = 'Center'
+    $msg = New-Tb ([string]$text) 14 'TextBrush' -Wrap; $msg.LineHeight = 21
+    $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.6
+    $sv.Content = $msg; $sv.Margin = '18,2,0,0'
+    [void]$row.Children.Add($badge); [void]$row.Children.Add((Set-Cell $sv 1))
+    [void]$dlg.Body.Children.Add($row)
+    $first = $true
+    foreach ($bn in $set) {
+        $b = Add-DialogButton $dlg (TL ('ui.btn.' + $bn) $bn) $(if ($first) { 'BtnAccent' } else { 'Btn' }) { $w = [Windows.Window]::GetWindow($this); $w.Tag = [string]$this.Tag; $w.Close() }
+        $b.Tag = $bn
+        if ($first) { $b.IsDefault = $true; $fb = $b }
+        $first = $false
+    }
+    $dlg.Win.Tag = $null
+    $dlg.Win.Add_ContentRendered({ try { [void]$this.Activate() } catch { } })
+    [void]$fb.Focus()
+    $cur = [Windows.Input.Mouse]::OverrideCursor; [Windows.Input.Mouse]::OverrideCursor = $null
+    try { [void]$dlg.Win.ShowDialog() } finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
+    $res = [string]$dlg.Win.Tag
+    if (-not $res) { $res = if ($set -contains 'Cancel') { 'Cancel' } elseif ($set -contains 'No') { 'No' } else { 'OK' } }
+    [Windows.Forms.DialogResult]$res
+}
+
+# ---- ? Controls: the keyboard and mouse layout and the hotkeys ----
+function New-GuideCard([string]$title, $pairs) {
+    $card = New-Card '20,18'; $card.Margin = '0,0,0,14'
+    $sp = New-Stack
+    $h = New-Tb (TL ('g.' + $title) $title) 13 'AccentBrush' 'Bold'; $h.Margin = '0,0,0,12'
+    [void]$sp.Children.Add($h)
+    foreach ($pr in $pairs) {
+        $r = New-Grid @('170', '*'); $r.Margin = '0,0,0,9'
+        $kc = New-Keycap (TL ('g.' + $pr[0]) ([string]$pr[0])); $kc.HorizontalAlignment = 'Left'; $kc.VerticalAlignment = 'Top'
+        $kc.Child.TextWrapping = 'Wrap'; $kc.MaxWidth = 160
+        $a = New-Tb (TL ('g.' + $pr[1]) ([string]$pr[1])) 13 'MutedBrush' -Wrap; $a.Margin = '12,2,0,0'
+        [void]$r.Children.Add($kc); [void]$r.Children.Add((Set-Cell $a 1))
+        [void]$sp.Children.Add($r)
+    }
+    $card.Child = $sp
+    $card
+}
+function Show-ControlsGuide {
+    $dlg = New-UiDialog (TL 'ctl.title' 'Controls - keyboard, mouse and hotkeys') 980 760 -Resizable
+    $dlg.Win.MinWidth = 760; $dlg.Win.MinHeight = 560
+    $foot = @(
+        @('W A S D / Mouse', 'Move / Look'), @('Left / Right Mouse', 'Shoot / Aim'), @('Shift', 'Sprint'), @('Space', 'Jump / Climb'),
+        @('Ctrl', 'Crouch / Stealth'), @('R (or X)', 'Reload / Melee'), @('Q', 'Cover'), @('E', 'Interact / Talk'), @('F', 'Enter vehicle'),
+        @('Tab (hold)', 'Weapon wheel'), @('C / Middle Mouse', 'Look behind'), @('Caps Lock / Mouse 4', 'Focus / Special (LS + RS)'),
+        @('V', 'Camera: Near -> Far -> First Person -> Near'))
+    $veh = @(
+        @('W / S / A D', 'Gas / Brake-Reverse / Steer'), @('Space', 'Handbrake'), @('F', 'Leave vehicle'), @('H', 'Horn'),
+        @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
+        @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W A S D stick, Shift throttle, Ctrl brake'))
+    $every = @(
+        @('Esc / M', 'Pause menu / Map'), @('Up Arrow / 1', 'Phone'), @('Down Arrow / 2', 'D-pad down'), @('Right Arrow / E / 4', 'D-pad right'),
+        @('Enter / Backspace', 'Accept / Back'), @('Alt (hold)', 'Mouse moves the right stick (lockpicking, carjacking, fishing)'), @('I J K L', 'Right stick by keys'))
+    $jk = @(
+        @('F10', 'In-game settings and key rebinding'), @('F9', 'Performance panel (Full -> FPS only -> Off)'),
+        @('Shift + 2', 'Copy the current frame (panel included) to the clipboard'), @('F7', 'First-person toggle (also the mod menu when enabled)'),
+        @('F11', 'Mouse capture toggle'), @('F6', 'Co-op menu (when enabled)'), @('Alt + Enter', 'Fullscreen / Window'))
+    $lk = @(
+        @('1-7', 'Switch tabs'), @('Ctrl + Tab', 'Cycle tabs'), @('F5 / Ctrl + Enter', 'Launch (PLAY - F5)'), @('Ctrl + F', 'Search settings'), @('Esc', 'Clear search / Close'))
+    $outer = New-Grid @('*') @('Auto', '*')
+    $note = New-Tb (TL 'ctl.note' 'Default layout (v2026.12.09.2) for controller layout 1/3. Rebind live in-game via F10 -> Controls (F10 -> Controls -> Reset restores defaults) or edit bin\bindings.ini (comma-separated keys).') 13 'MutedBrush' -Wrap
+    $note.Margin = '0,0,0,16'
+    [void]$outer.Children.Add($note)
+    $cols = New-Grid @('*', '16', '*')
+    $c1 = Add-Kids (New-Stack) @((New-GuideCard 'On foot' $foot), (New-GuideCard 'In a vehicle' $veh))
+    $c2 = Add-Kids (New-Stack) @((New-GuideCard 'Everywhere' $every), (New-GuideCard 'jaxe keys' $jk), (New-GuideCard 'Launcher hotkeys' $lk))
+    [void]$cols.Children.Add($c1); [void]$cols.Children.Add((Set-Cell $c2 2))
+    $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $cols; $sv.Padding = '0,0,6,0'
+    [void]$outer.Children.Add((Set-Cell $sv 0 1))
+    [void]$dlg.Body.Children.Add($outer)
+    [void](Add-DialogButton $dlg (TL 'ctl.open' 'Open bindings.ini') 'Btn' {
+        $bp = Join-Path $Bin 'bindings.ini'
+        if (Test-Path -LiteralPath $bp) { Start-Process -FilePath 'notepad.exe' -ArgumentList "`"$bp`"" }
+        else { Show-Msg (TL 'ctl.noBindings' "bindings.ini has not been made yet. It appears in the bin folder once you change a key in the game (F10 > Controls) or after the game's first start with this version.") | Out-Null }
+    } 'E70F')
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'BtnAccent' { [Windows.Window]::GetWindow($this).Close() })
+    [void]$dlg.Win.ShowDialog()
+}
+
+# ---- Switches: every JAXE_ switch the launcher knows, its stock default and the value the next launch sets ----
+function Get-SwitchEnv($swSettings) {
+    try { (Get-Launch $hw $swSettings).Env } catch { [ordered]@{} }
+}
+function Update-SwitchActive {
+    Read-Form
+    $swAct = Get-SwitchEnv $s
+    foreach ($swR in $script:swRowsUi) {
+        $swN = $swR.Name
+        $swR.Active = if ($swAct.Contains($swN)) { [string]$swAct[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
+        $swR.ActiveTb.Text = $swR.Active
+        Res $swR.ActiveTb 'Foreground' $(if ($swR.Active -ne $swR.Stock) { 'AccentBrush' } else { 'TextBrush' })
+    }
+}
+function Select-SwitchRow($swR) {
+    foreach ($o in $script:swRowsUi) { if ($o -eq $swR) { Res $o.Border 'Background' 'AccentSoftBrush' } else { $o.Border.Background = [Windows.Media.Brushes]::Transparent } }
+    $script:swSel = $swR
+    $script:swDescTitle.Text = $swR.Name
+    $script:swDesc.Text = $swR.Desc
+    $script:swVal.Text = if ($swR.Active -ne '(not set)') { $swR.Active } else { $swR.Example }
+}
+function Add-SwitchToExtra {
+    if (-not $script:swSel) { $script:swStatus.Text = (TL 'sw.pickFirst' 'Pick a switch in the list first.'); return }
+    $swName = $script:swSel.Name
+    $swNew = $script:swVal.Text.Trim()
+    if ($swNew -match ';') { $script:swStatus.Text = (TL 'sw.semi' 'A value cannot contain a semicolon.'); return }
+    # An earlier entry of the same switch is replaced; the others stay (entries are separated by ';').
+    $swKeep = @(([string]$xt.Text -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch ('^' + [regex]::Escape($swName) + '=') })
+    $xt.Text = (@($swKeep) + "$swName=$swNew") -join ';'
+    Update-SwitchActive
+    $script:swStatus.Text = (TL 'sw.added' 'Added {0}={1} to Advanced switches.') -f $swName, $swNew
+}
+function Show-SwitchesGuide {
+    Read-Form
+    $swStk = [ordered]@{}; foreach ($swK in $Defaults.Keys) { $swStk[$swK] = $Defaults[$swK] }
+    $swStk.GameDir = $s.GameDir
+    $swStockEnv = Get-SwitchEnv $swStk
+    $swAct = Get-SwitchEnv $s
+    # A switch the launcher never sets shows the stock default below instead of '(not set)'.
+    $script:swFallback = @{ JAXE_OWNED_SLAB = '0' }
+    # Rows that apply to this PC's graphics card are drawn in the accent colour.
+    $swHwSet = @{}
+    if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
+    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA4') { $swHwSet['JAXE_HEAP_FIRST_LANE'] = $true; $swHwSet['JAXE_MESH_COUNTS'] = $true }
+    if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
+    # Name, an example value, what it does (the values and effects are the ones the launcher itself sets).
+    $swRows = @(
+        ,@('JAXE_FRAME_RATE', '60', 'Frame-rate cap. 0 = uncapped; 30 runs the game at its own 30 so frame generation can show 60. Higher caps cost GPU time.')
+        ,@('JAXE_RESOLUTION', '2560x1440', 'Size the picture and HUD render at (WxH). Unset = the game''s own size (4K on Series X). Lower is faster.')
+        ,@('JAXE_UPSCALER', 'fsr', 'Our upscaler: fsr, xess or off. Frame generation needs fsr or xess.')
+        ,@('JAXE_UPSCALER_SCALE', '0.6667', 'Render scale: 1.0 native, 0.77 Ultra Quality, 0.6667 Quality, 0.58 Balanced, 0.5 Performance, 0.3333 Ultra Performance. Lower = faster, softer.')
+        ,@('JAXE_FSR_VERSION', '3.1', 'Forces the FSR version (upscaler and frame generation). Unset = the newest the driver offers.')
+        ,@('JAXE_FRAME_GENERATION', '2x', 'Frame generation multiplier, used with JAXE_FRAME_GENERATOR. Smoother motion, not faster game speed; use from about 40 real fps.')
+        ,@('JAXE_FRAME_GENERATOR', 'fsr', 'Which frame generator: fsr or dlss (Apex ANR FG goes through dlss).')
+        ,@('JAXE_FSR_FG_VERSION', '3.1', 'FSR frame-generation version; 3.1 is used on cards other than the RX 9000 series.')
+        ,@('JAXE_XESS_FG', '2', 'XeSS frame generation count (2, 3 or 4).')
+        ,@('JAXE_ANTILAG2', '1', 'AMD Anti-Lag 2: less input lag. Works with FSR 2x frame generation or none; not with XeSS or OptiScaler frame generation.')
+        ,@('JAXE_REFLEX', 'off', 'Reflex switch. The launcher sets it off for Apex ANR FG (through OptiScaler it held every frame about 200 ms).')
+        ,@('JAXE_EVEN_PACING', '1', 'Begins frames evenly with frame generation, so a frame begun early to catch up does not show as judder.')
+        ,@('JAXE_DISPLAY_MODE', 'borderless', 'Window mode: borderless, fullscreen or windowed.')
+        ,@('JAXE_BORDERLESS', '1', '1 forces borderless over the game''s own setting; 0 for Windowed. Alt+Enter still switches in game.')
+        ,@('JAXE_BORDERLESS_SHORT', '1', 'Window 1 px short (the No Signal fix for 240Hz+ DSC monitors). A little less smooth; the taskbar can show.')
+        ,@('JAXE_NO_TEARING', '1', 'No-tearing mode used with the No Signal fix: keeps Windows composing the screen.')
+        ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
+        ,@('JAXE_MNK', '0', '0 turns the native mouse and keyboard off (Controller only).')
+        ,@('JAXE_PROMPTS', 'keys', 'Button icons: keys, playstation or xbox.')
+        ,@('JAXE_FIRST_PERSON', 'on', 'Turns the first-person view on (F7 toggles it in game).')
+        ,@('JAXE_HDR', '1', 'HDR10 output. Needs Windows HDR on for the monitor, else the picture stays SDR.')
+        ,@('JAXE_HDR_PAPER_WHITE', '200', 'Brightness of SDR menus and HUD in nits while HDR is on.')
+        ,@('JAXE_STREAM_AUTO', '1', 'The game manages the streamed-memory pool by the card''s memory, down to JAXE_STREAM_FLOOR_MB only while the card fills.')
+        ,@('JAXE_STREAM_FLOOR_MB', '3600', 'Floor of that automatic pool (3600 Series X, 2000 Series S). Too low leaves ground and trees missing.')
+        ,@('JAXE_CARD_BUDGET_MB', '7000', 'Testing: runs the game as if the card''s memory budget were this many MB (an 8 GB card''s is about 7000).')
+        ,@('JAXE_SHADER_OPT', '200959', 'Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding). A change may rebuild shaders once.')
+        ,@('JAXE_FEED_DIRECT', '1', 'Graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT.')
+        ,@('JAXE_PIPELINE_SMOOTH', '1', 'Smooth shader compiles in play (Compile: Smooth): pipelines met for the first time stall the frame less.')
+        ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
+        ,@('JAXE_LOAD_RESET', '0', '0 turns off the automatic frame reset after loads (the launcher sets it on cards under 12 GB).')
+        ,@('JAXE_HEAP_FIRST_LANE', '1', 'AMD crash fix, part 1: descriptor heap indices read as one value per wave. 0 forces it off.')
+        ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
+        ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
+        ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
+        ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
+        ,@('JAXE_NO_MODS', '1', '1 loads no mods from the mods folder.')
+        ,@('JAXE_OWNED_ADDONS', '0', '0 = Standard edition: no Ultimate upgrade or add-on pack content.')
+        ,@('JAXE_COOP', 'standby', 'Two-player co-op (experimental) loaded and waiting; host or join with F6, LAN or VPN.')
+        ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')
+        ,@('JAXE_DOF', 'on', 'Keeps the title''s depth of field (off by default); a few programs translate again once.')
+        ,@('JAXE_THEME', 'red', 'Dark look for the game''s F9 / F10 overlays (set by the Red, Santos and Gold themes).')
+    )
+    $dlg = New-UiDialog (TL 'sw.title' 'Switches - JAXE_ reference') 1120 800 -Resizable
+    $dlg.Win.MinWidth = 900; $dlg.Win.MinHeight = 600
+    $outer = New-Grid @('*') @('Auto', '*', 'Auto')
+    $note = New-Tb (TL 'sw.note' "Advanced switches are KEY=value pairs separated by ';' (JAXE_ names only), applied last over everything else. Stock = what the launcher sets with every choice at its default; Active = what the next launch sets with your choices (a different value shows in the accent colour). Pick a row, edit the value, then Insert Switch.") 13 'MutedBrush' -Wrap
+    $note.Margin = '0,0,0,14'
+    [void]$outer.Children.Add($note)
+    # The table: a header and one row per switch.
+    $tbl = New-Card '0'
+    $tg = New-Grid @('*') @('Auto', '*')
+    $colW = @('230', '120', '150', '*')
+    $hdr = New-Grid $colW; $hdr.Margin = '18,12,18,10'
+    $hi = 0
+    foreach ($ht in @((TL 'sw.colName' 'Switch Name'), (TL 'sw.colStock' 'Stock Default'), (TL 'sw.colActive' 'Current Active Value'), (TL 'sw.colDesc' 'What It Does / Performance Impact'))) {
+        $t = New-Tb $ht.ToUpper() 11 'FaintBrush' 'Bold'; [void]$hdr.Children.Add((Set-Cell $t $hi)); $hi++
+    }
+    [void]$tg.Children.Add($hdr)
+    $list = New-Stack; $list.Margin = '6,0,6,8'
+    $script:swRowsUi = New-Object Collections.ArrayList
+    foreach ($swR in $swRows) {
+        $swN = [string]$swR[0]
+        $rec = [pscustomobject]@{ Name = $swN; Example = [string]$swR[1]; Desc = (TL ('sw.' + $swN) ([string]$swR[2])); Hw = [bool]$swHwSet.ContainsKey($swN); Stock = ''; Active = ''; Border = $null; ActiveTb = $null }
+        $rec.Stock = if ($swStockEnv.Contains($swN)) { [string]$swStockEnv[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
+        $rec.Active = if ($swAct.Contains($swN)) { [string]$swAct[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
+        $bd = New-Object Windows.Controls.Border; $bd.CornerRadius = 10; $bd.Padding = '12,9'; $bd.Cursor = 'Hand'; $bd.Background = [Windows.Media.Brushes]::Transparent
+        $rg = New-Grid $colW
+        $n = New-Tb $swN 12.5 $(if ($rec.Hw) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'; $n.FontFamily = Sty 'Mono'; $n.TextTrimming = 'CharacterEllipsis'
+        $st = New-Tb $rec.Stock 12.5 'MutedBrush'; $st.FontFamily = Sty 'Mono'; $st.TextTrimming = 'CharacterEllipsis'
+        $ac = New-Tb $rec.Active 12.5 $(if ($rec.Active -ne $rec.Stock) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'; $ac.FontFamily = Sty 'Mono'; $ac.TextTrimming = 'CharacterEllipsis'
+        $ds = New-Tb $rec.Desc 12.5 'MutedBrush'; $ds.TextTrimming = 'CharacterEllipsis'; $ds.ToolTip = $rec.Desc
+        foreach ($el in @($n, $st, $ac)) { $el.Margin = '0,0,12,0' }
+        [void]$rg.Children.Add($n); [void]$rg.Children.Add((Set-Cell $st 1)); [void]$rg.Children.Add((Set-Cell $ac 2)); [void]$rg.Children.Add((Set-Cell $ds 3))
+        $bd.Child = $rg
+        $rec.Border = $bd; $rec.ActiveTb = $ac
+        $bd.Tag = $rec
+        $bd.Add_MouseLeftButtonDown({ param($snd, $ev) Select-SwitchRow $snd.Tag; if ($ev.ClickCount -ge 2) { Add-SwitchToExtra } })
+        $bd.Add_MouseEnter({ if ($script:swSel -ne $this.Tag) { Res $this 'Background' 'Surface2Brush' } })
+        $bd.Add_MouseLeave({ if ($script:swSel -ne $this.Tag) { $this.Background = [Windows.Media.Brushes]::Transparent } })
+        [void]$list.Children.Add($bd)
+        [void]$script:swRowsUi.Add($rec)
+    }
+    $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.Content = $list
+    [void]$tg.Children.Add((Set-Cell $sv 0 1))
+    $tbl.Child = $tg
+    [void]$outer.Children.Add((Set-Cell $tbl 0 1))
+    # Below the table: what the picked switch does, its value and Insert.
+    $bottom = New-Stack; $bottom.Margin = '0,14,0,0'
+    $dc = New-Card '18,14'
+    $dsp = New-Stack
+    $script:swDescTitle = New-Tb '' 13 'AccentBrush' 'Bold'; $script:swDescTitle.FontFamily = Sty 'Mono'
+    $script:swDesc = New-Tb (TL 'sw.pick' 'Pick a switch above to see what it does.') 13 'TextBrush' -Wrap; $script:swDesc.Margin = '0,4,0,0'
+    [void](Add-Kids $dsp @($script:swDescTitle, $script:swDesc)); $dc.Child = $dsp
+    [void]$bottom.Children.Add($dc)
+    $vr = New-Grid @('Auto', '320', 'Auto', '*'); $vr.Margin = '0,14,0,0'
+    $vl = New-Tb (TL 'sw.value' 'Value') 13 'MutedBrush' 'SemiBold'; $vl.VerticalAlignment = 'Center'; $vl.Margin = '0,0,12,0'
+    $script:swVal = New-Object Windows.Controls.TextBox; $script:swVal.FontFamily = Sty 'Mono'
+    $ins = New-Btn (TL 'sw.insert' 'Insert Switch') 'BtnAccent' 'E710'; $ins.Margin = '10,0,0,0'
+    $ins.Add_Click({ Add-SwitchToExtra })
+    $script:swStatus = New-Tb (TL 'sw.status' 'Double-click a row, or press Insert Switch, to add it to Advanced switches.') 12.5 'MutedBrush'
+    $script:swStatus.VerticalAlignment = 'Center'; $script:swStatus.Margin = '16,0,0,0'; $script:swStatus.TextTrimming = 'CharacterEllipsis'
+    [void]$vr.Children.Add($vl); [void]$vr.Children.Add((Set-Cell $script:swVal 1)); [void]$vr.Children.Add((Set-Cell $ins 2)); [void]$vr.Children.Add((Set-Cell $script:swStatus 3))
+    [void]$bottom.Children.Add($vr)
+    $swVrTxt = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { (TL 'sw.vramUnknown' 'VRAM unknown') }
+    $swGenTxt = if ($hw.Gen) { [string]$hw.Gen } else { (TL 'sw.genUnknown' 'unknown generation') }
+    $swHwTxt = if ($swHwSet.Count -gt 0) { (TL 'sw.hwYes' 'Switches in the accent colour apply to your hardware: {0} ({1}, {2}).') -f @($hw.Gpu, $swGenTxt, $swVrTxt) } else { (TL 'sw.hwNo' 'No GPU-specific switches apply to your hardware: {0} ({1}, {2}).') -f @($hw.Gpu, $swGenTxt, $swVrTxt) }
+    $hwn = New-Tb $swHwTxt 12.5 'FaintBrush' -Wrap; $hwn.Margin = '0,12,0,0'
+    [void]$bottom.Children.Add($hwn)
+    [void]$outer.Children.Add((Set-Cell $bottom 0 2))
+    [void]$dlg.Body.Children.Add($outer)
+    $script:swSel = $null
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    try { [void]$dlg.Win.ShowDialog() } finally {
+        foreach ($swVn in 'swRowsUi', 'swVal', 'swDesc', 'swDescTitle', 'swStatus', 'swFallback', 'swSel') { Remove-Variable -Name $swVn -Scope Script -ErrorAction SilentlyContinue }
+    }
+}
+
+# Tools > Send Feedback: a few lines to the developers through the report relay, the logs with it when ticked.
+function Show-FeedbackDialog {
+    $dlg = New-UiDialog (TL 'fb.title' 'Send feedback') 600
+    $sp = New-Stack
+    $note = New-Tb (TL 'fb.note' "What happened, or what would you like? English if you can. It goes to the developers of this jaxe build with jaxe's version and this PC's graphics card, processor and memory. Do not write anything private: there is no reply.") 13 'MutedBrush' -Wrap
+    $tb = New-Object Windows.Controls.TextBox
+    $tb.AcceptsReturn = $true; $tb.TextWrapping = 'Wrap'; $tb.MaxLength = 1500; $tb.Height = 200; $tb.Margin = '0,14,0,0'
+    $tb.VerticalContentAlignment = 'Top'; $tb.Padding = '12,10'; $tb.VerticalScrollBarVisibility = 'Auto'
+    $cb = New-Object Windows.Controls.CheckBox; $cb.Style = Sty 'Check'; $cb.IsChecked = $true; $cb.Margin = '0,14,0,0'
+    $cb.Content = (New-Tb (TL 'fb.logs' 'Attach the newest logs and settings (user name, PC name and network addresses taken out)') 13 'TextBrush' -Wrap)
+    [void](Add-Kids $sp @($note, $tb, $cb))
+    [void]$dlg.Body.Children.Add($sp)
+    $dlg.Win.Tag = @{ Tb = $tb; Cb = $cb }
+    [void](Add-DialogButton $dlg (TL 'fb.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    $send = Add-DialogButton $dlg (TL 'fb.send' 'Send') 'BtnAccent' {
+        $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
+        $words = $parts.Tb.Text.Trim()
+        if ($words.Length -lt 10) { Show-Msg (TL 'fb.short' 'Write a few words first.') 'OK' 'Warning' | Out-Null; return }
+        $this.IsEnabled = $false; [Windows.Input.Mouse]::OverrideCursor = [Windows.Input.Cursors]::Wait
+        try { $r = Send-Report 'feedback' $words ([bool]$parts.Cb.IsChecked) } finally { [Windows.Input.Mouse]::OverrideCursor = $null; $this.IsEnabled = $true }
+        Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
+        if ($r.Ok) { $w.Close() }
+    } 'E724'
+    $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Tb.Focus() })
+    [void]$dlg.Win.ShowDialog()
+}
+# Tools > Tester Key: the key a tester got from the developers, kept in jaxe.ini and sent with every report from this PC.
+function Show-TesterKeyDialog {
+    $dlg = New-UiDialog (TL 'tk.title' 'Tester key') 540
+    $sp = New-Stack
+    $state = if ($s.TesterKey) { TL 'tk.set' 'A tester key is set on this PC.' } else { TL 'tk.none' 'No tester key is set on this PC.' }
+    $note = New-Tb (TL 'tk.note' "Only if the developers gave you one: paste your tester key (it starts with jxt_). Reports from this PC then go with it.") 13 'MutedBrush' -Wrap
+    $stt = New-Chip $state $(if ($s.TesterKey) { 'GoodSoftBrush' } else { 'Surface2Brush' }) $(if ($s.TesterKey) { 'GoodBrush' } else { 'MutedBrush' }); $stt.Margin = '0,12,0,0'; $stt.HorizontalAlignment = 'Left'
+    $tb = New-Object Windows.Controls.TextBox; $tb.Text = [string]$s.TesterKey; $tb.MaxLength = 100; $tb.Margin = '0,14,0,0'; $tb.FontFamily = Sty 'Mono'
+    $msg = New-Tb '' 12.5 'BadBrush'; $msg.Margin = '0,8,0,0'
+    [void](Add-Kids $sp @($note, $stt, $tb, $msg))
+    [void]$dlg.Body.Children.Add($sp)
+    $dlg.Win.Tag = @{ Tb = $tb; Msg = $msg }
+    if ($s.TesterKey) {
+        $rm = Add-DialogButton $dlg (TL 'tk.remove' 'Remove') 'BtnGhost' { $w = [Windows.Window]::GetWindow($this); Read-Form; $s.TesterKey = ''; Save-Settings $s; $w.Close(); Show-Msg (TL 'tk.removed' 'Tester key removed.') | Out-Null } 'E74D'
+    }
+    [void](Add-DialogButton $dlg (TL 'tk.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    $sv = Add-DialogButton $dlg (TL 'tk.save' 'Save') 'BtnAccent' {
+        $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
+        $v = $parts.Tb.Text.Trim()
+        if ($v -notmatch '^jxt_[A-Za-z0-9_-]{16,100}$') { $parts.Msg.Text = (TL 'tk.bad' 'That is no tester key: it starts with jxt_.'); return }
+        Read-Form; $s.TesterKey = $v; Save-Settings $s; $w.Close()
+        Show-Msg (TL 'tk.saved' 'Tester key saved. Reports from this PC now go with it.') | Out-Null
+    }
+    $sv.IsDefault = $true
+    $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Tb.Focus() })
+    [void]$dlg.Win.ShowDialog()
+}
+
+
+# ---- the main window: sidebar, title bar with search, pages, the help inspector and the launch dock ----
+$uiWinXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="jaxe+" Width="1440" Height="920" MinWidth="1020" MinHeight="660" WindowStartupLocation="Manual"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Ideal"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="13.5"
+        Background="{DynamicResource BgBrush}" Foreground="{DynamicResource TextBrush}">
+  <WindowChrome.WindowChrome>
+    <WindowChrome CaptionHeight="60" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+  </WindowChrome.WindowChrome>
+  <Grid x:Name="Frame" Background="{DynamicResource BgBrush}">
+   <Grid x:Name="Root">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="252"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid.RowDefinitions><RowDefinition Height="60"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+    <Rectangle Grid.Column="1" Grid.RowSpan="3" IsHitTestVisible="False" Fill="{DynamicResource GlowBrush}"/>
+    <Rectangle Grid.Column="1" Grid.RowSpan="3" IsHitTestVisible="False" Fill="{DynamicResource Glow2Brush}"/>
+
+    <!-- sidebar -->
+    <Border Grid.RowSpan="3" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
+      <DockPanel LastChildFill="True">
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="26,15,0,22" Height="32">
+          <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource AccentGradBrush}">
+            <Grid>
+              <Border CornerRadius="10"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#33FFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="0.6"/></LinearGradientBrush></Border.Background></Border>
+              <TextBlock Text="j" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/>
+            </Grid>
+          </Border>
+          <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="Bold" Margin="1,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+        </StackPanel>
+        <Border DockPanel.Dock="Bottom" Margin="16,0,16,18" Padding="16,12,10,12" CornerRadius="14" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+          <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="VerLabel" Text="VERSION" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource FaintBrush}"/>
+              <TextBlock x:Name="VerText" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" Foreground="{DynamicResource TextBrush}" FontFamily="{StaticResource Mono}"/>
+            </StackPanel>
+            <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="34" Padding="10,0" VerticalAlignment="Center">
+              <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="14"/>
+            </Button>
+          </Grid>
+        </Border>
+        <StackPanel x:Name="NavHost" Margin="0,0,0,0"/>
+      </DockPanel>
+    </Border>
+
+    <!-- title bar: search and the window buttons -->
+    <Grid Grid.Column="1" Grid.Row="0">
+      <Border x:Name="SearchBox" WindowChrome.IsHitTestVisibleInChrome="True" Width="460" Height="40" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="44,6,0,0"
+              CornerRadius="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" FontSize="14" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <TextBlock x:Name="SearchPh" Grid.Column="1" Text="Search settings..." FontSize="13.5" Foreground="{DynamicResource FaintBrush}" VerticalAlignment="Center" IsHitTestVisible="False"/>
+          <TextBox x:Name="SearchText" Grid.Column="1" Style="{StaticResource BareText}"/>
+          <Border x:Name="SearchKey" Grid.Column="2" Style="{StaticResource Keycap}" Margin="0,0,10,0">
+            <TextBlock Text="Ctrl F" FontSize="11" FontWeight="SemiBold" FontFamily="{StaticResource Mono}" Foreground="{DynamicResource MutedBrush}"/>
+          </Border>
+          <Button x:Name="SearchClear" Grid.Column="2" Style="{StaticResource BtnGhost}" MinHeight="30" Padding="10,0" Margin="0,0,4,0" Visibility="Collapsed">
+            <TextBlock Text="&#xE711;" FontFamily="{StaticResource Icons}" FontSize="11"/>
+          </Button>
+        </Grid>
+      </Border>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Top" WindowChrome.IsHitTestVisibleInChrome="True">
+        <Button x:Name="BtnMin" Style="{StaticResource WinBtn}" Content="&#xE921;"/>
+        <Button x:Name="BtnMax" Style="{StaticResource WinBtn}" Content="&#xE922;"/>
+        <Button x:Name="BtnClose" Style="{StaticResource WinClose}" Content="&#xE8BB;"/>
+      </StackPanel>
+    </Grid>
+
+    <!-- pages and the inspector -->
+    <Grid x:Name="Body" Grid.Column="1" Grid.Row="1">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspCol" Width="360"/></Grid.ColumnDefinitions>
+      <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
+        <StackPanel x:Name="PagesHost" Margin="44,14,34,36" MaxWidth="1120"/>
+      </ScrollViewer>
+      <Border x:Name="Insp" Grid.Column="1" Margin="0,14,26,22" CornerRadius="18" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+        <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+          <StackPanel x:Name="InspBody" Margin="26,24,24,24"/>
+        </ScrollViewer>
+      </Border>
+      <Border x:Name="Toast" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Padding="16,11,20,11" CornerRadius="14"
+              Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
+        <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="8" Direction="270" Opacity="0.45" Color="Black"/></Border.Effect>
+        <StackPanel Orientation="Horizontal">
+          <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource AccentGradBrush}" Margin="0,0,12,0">
+            <TextBlock x:Name="ToastGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Border>
+          <TextBlock x:Name="ToastText" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+        </StackPanel>
+      </Border>
+      <Grid x:Name="Busy" Grid.ColumnSpan="2" Visibility="Collapsed">
+        <Rectangle Fill="{DynamicResource BgBrush}" Opacity="0.78"/>
+        <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="18" Padding="28,22,34,22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1">
+          <StackPanel Orientation="Horizontal">
+            <Grid Width="34" Height="34">
+              <Ellipse Stroke="{DynamicResource Surface3Brush}" StrokeThickness="3.5"/>
+              <Ellipse x:Name="Spin" Stroke="{DynamicResource AccentBrush}" StrokeThickness="3.5" StrokeDashArray="7 30" StrokeDashCap="Round" RenderTransformOrigin="0.5,0.5">
+                <Ellipse.RenderTransform><RotateTransform x:Name="SpinRot"/></Ellipse.RenderTransform>
+              </Ellipse>
+            </Grid>
+            <StackPanel Margin="18,0,0,0" VerticalAlignment="Center">
+              <TextBlock x:Name="BusyTitle" Text="Working..." FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+              <TextBlock x:Name="BusySub" Text="Getting files ready. This can take a moment." FontSize="12.5" Margin="0,3,0,0" Foreground="{DynamicResource MutedBrush}"/>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- launch dock -->
+    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,0,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="14" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
+          <TextBlock x:Name="DockGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{DynamicResource GoodBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <StackPanel Grid.Column="1" Margin="16,0,22,0" VerticalAlignment="Center">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="DockEyebrow" Text="LAUNCH WITH" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
+            <Border x:Name="TweakChip" Margin="10,0,0,0" CornerRadius="7" Padding="8,1,8,2" Background="{DynamicResource AccentSoftBrush}" Visibility="Collapsed" Cursor="Hand">
+              <TextBlock x:Name="TweakText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+            </Border>
+          </StackPanel>
+          <TextBlock x:Name="DockSummary" Margin="0,5,0,0" TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" FontSize="13.5" Foreground="{DynamicResource MutedBrush}"/>
+        </StackPanel>
+        <Button x:Name="PlayBtn" Grid.Column="2" Style="{StaticResource PlayBtn}">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
+            <TextBlock x:Name="PlayText" Text="PLAY" FontFamily="{StaticResource Display}" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
+            <Grid Margin="16,0,0,0" VerticalAlignment="Center">
+              <Border CornerRadius="6" Background="{DynamicResource AccentFgBrush}" Opacity="0.16"/>
+              <TextBlock Text="F5" FontFamily="{StaticResource Mono}" FontSize="11" FontWeight="Bold" Margin="7,2"/>
+            </Grid>
+          </StackPanel>
+        </Button>
+      </Grid>
+    </Border>
+   </Grid>
+  </Grid>
+</Window>
+'@
+$script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
+foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
+    'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayText') {
+    Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
+}
+$f = $script:uiWin
+$script:uiWin.Title = "jaxe+ $Version".Trim()
+$uiVerText.Text = $(if ($Version) { $Version } else { 'unknown' })
+Reg-T $uiVerLabel 'ui.version' 'VERSION'
+$uiUpdBtn.ToolTip = (TL 'tool.Check Updates' 'Check Updates')
+$uiUpdBtn.Add_Click({ Check-Update })
+$ico = Join-Path $Root 'jaxe.ico'
+$script:uiIcon = $null
+if (Test-Path -LiteralPath $ico) { try { $script:uiIcon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $ico)); $script:uiWin.Icon = $script:uiIcon } catch { } }
+
+# The logic turns the Play button and the window's wait cursor on and off while it works (Invoke-Background):
+# the same two properties here, on the new Play button and on the window (with a "working" card over the pages).
+$play = $uiPlayBtn
+$play | Add-Member -MemberType ScriptProperty -Name Enabled -Value { $this.IsEnabled } -SecondValue { param($v) $this.IsEnabled = [bool]$v }
+$script:uiWin | Add-Member -MemberType ScriptProperty -Name UseWaitCursor -Value { [bool]$script:uiBusyOn } -SecondValue { param($v) Set-UiBusy ([bool]$v) }
+$script:uiBusyOn = $false
+function Set-UiBusy([bool]$on, [string]$title = '', $sub = $null) {
+    $script:uiBusyOn = $on
+    if ($on) {
+        $uiBusyTitle.Text = $(if ($title) { $title } else { TL 'ui.busy' 'Working...' })
+        $uiBusySub.Text = $(if ($null -ne $sub) { [string]$sub } else { TL 'ui.busySub' 'Getting files ready. This can take a moment.' })
+        $uiBusySub.Visibility = $(if ($uiBusySub.Text) { 'Visible' } else { 'Collapsed' })
+        $uiBusy.Visibility = 'Visible'
+        $a = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 0.0, 360.0, (New-Object Windows.Duration ([TimeSpan]::FromSeconds(0.9)))
+        $a.RepeatBehavior = [Windows.Media.Animation.RepeatBehavior]::Forever
+        $uiSpinRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $a)
+        [Windows.Input.Mouse]::OverrideCursor = [Windows.Input.Cursors]::AppStarting
+    } else {
+        $uiBusy.Visibility = 'Collapsed'
+        $uiSpinRot.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $null)
+        [Windows.Input.Mouse]::OverrideCursor = $null
+    }
+}
+# Paints the window now (for a message shown before a long step on this thread).
+function Update-UiNow { try { $script:uiWin.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background) } catch { } }
+
+# Glow under Play in the accent colour.
+$script:uiPlayGlow = New-Object Windows.Media.Effects.DropShadowEffect
+$script:uiPlayGlow.BlurRadius = 30; $script:uiPlayGlow.ShadowDepth = 0; $script:uiPlayGlow.Opacity = 0.5
+$script:uiPlayGlow.Color = $script:uiApp.Resources['AccentColor']
+$uiPlayBtn.Effect = $script:uiPlayGlow
+Reg-T $uiPlayText 'btn.play' $null '' 'Text' { param($v) ($v -replace ('\s*[-' + [char]0x2013 + ']\s*F5\s*$'), '').Trim().ToUpper() }
+Reg-T $uiDockEyebrow 'footer.launchWith'
+Reg-T $uiSearchPh 'search.placeholder'
+
+# Window buttons; when maximized the frame stays inside the screen.
+$uiBtnMin.Add_Click({ $script:uiWin.WindowState = 'Minimized' })
+$uiBtnMax.Add_Click({ $script:uiWin.WindowState = $(if ($script:uiWin.WindowState -eq 'Maximized') { 'Normal' } else { 'Maximized' }) })
+$uiBtnClose.Add_Click({ $script:uiWin.Close() })
+$script:uiWin.Add_StateChanged({
+    $mx = ($script:uiWin.WindowState -eq 'Maximized')
+    $uiBtnMax.Content = [string][char]$(if ($mx) { 0xE923 } else { 0xE922 })
+    if ($mx) {
+        # A maximized window overhangs the screen by its frame thickness on every side.
+        $nc = [Windows.SystemParameters]::WindowNonClientFrameThickness
+        $uiFrame.Margin = New-Object Windows.Thickness ([math]::Max(7, $nc.Left))
+    } else { $uiFrame.Margin = New-Object Windows.Thickness 0 }
+})
+$script:uiWin.Add_SourceInitialized({
+    try {
+        $h = (New-Object Windows.Interop.WindowInteropHelper $script:uiWin).Handle
+        $v = 2; [void][jaxeUi.Native]::DwmSetWindowAttribute($h, 33, [ref]$v, 4)   # rounded corners (Windows 11)
+        $v = 1; [void][jaxeUi.Native]::DwmSetWindowAttribute($h, 20, [ref]$v, 4)   # dark system menu
+    } catch { }
+})
+
+# ---- toast: a short note at the bottom of the pages ----
+$script:uiToastTimer = New-Object Windows.Threading.DispatcherTimer
+$script:uiToastTimer.Interval = [TimeSpan]::FromSeconds(3.4)
+$script:uiToastTimer.Add_Tick({
+    $script:uiToastTimer.Stop()
+    $a = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 0.0, (New-Object Windows.Duration ([TimeSpan]::FromMilliseconds(220)))
+    $a.Add_Completed({ $uiToast.Visibility = 'Collapsed' })
+    $uiToast.BeginAnimation([Windows.UIElement]::OpacityProperty, $a)
+})
+function Show-Toast([string]$text, [string]$glyph = 'E73E') {
+    $uiToastText.Text = $text
+    $uiToastGlyph.Text = [string][char][Convert]::ToInt32($glyph, 16)
+    $uiToast.Visibility = 'Visible'
+    $tt = New-Object Windows.Media.TranslateTransform 0, 12
+    $uiToast.RenderTransform = $tt
+    $d = New-Object Windows.Duration ([TimeSpan]::FromMilliseconds(240))
+    $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'
+    $a1 = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 0.0, 1.0, $d; $a1.EasingFunction = $e
+    $a2 = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 12.0, 0.0, $d; $a2.EasingFunction = $e
+    $uiToast.BeginAnimation([Windows.UIElement]::OpacityProperty, $a1)
+    $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a2)
+    $script:uiToastTimer.Stop(); $script:uiToastTimer.Start()
+}
+function Start-PageAnim($el) {
+    if ($script:uiNoAnim) { $el.Opacity = 1; $el.RenderTransform = $null; return }
+    $tt = New-Object Windows.Media.TranslateTransform 0, 16
+    $el.RenderTransform = $tt
+    $d = New-Object Windows.Duration ([TimeSpan]::FromMilliseconds(280))
+    $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'
+    $a1 = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 0.0, 1.0, $d; $a1.EasingFunction = $e
+    $a2 = New-Object Windows.Media.Animation.DoubleAnimation -ArgumentList 16.0, 0.0, $d; $a2.EasingFunction = $e
+    $el.BeginAnimation([Windows.UIElement]::OpacityProperty, $a1)
+    $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a2)
+}
+
+# ---- pages and navigation ----
+# Display order; the keys are the pages' English names (their texts: nav.<key>, page.<key>.title / .sub).
+$script:uiPages = New-Object Collections.ArrayList
+$script:uiCurPage = 0
+$script:searchActive = $false
+function New-UiPage([string]$key, [string]$sub, [string]$glyph, [bool]$settings = $false) {
+    $panel = New-Stack; $panel.Visibility = 'Collapsed'
+    $head = New-Grid @('*', 'Auto'); $head.Margin = '0,8,0,26'
+    $hs = New-Stack
+    $tl = New-Tb $key 32 'TextBrush' 'SemiBold'; $tl.FontFamily = Sty 'Display'
+    Reg-T $tl "page.$key.title" $key
+    $sl = New-Tb $sub 14.5 'MutedBrush' -Wrap; $sl.Margin = '1,6,0,0'
+    Reg-T $sl "page.$key.sub" $sub
+    [void](Add-Kids $hs @($tl, $sl))
+    $acts = New-Stack 'Horizontal'; $acts.VerticalAlignment = 'Bottom'
+    [void]$head.Children.Add($hs); [void]$head.Children.Add((Set-Cell $acts 1))
+    # While searching, each settings page shows only a small tag above its hits.
+    $sh = New-Stack 'Horizontal'; $sh.Margin = '4,6,0,12'; $sh.Visibility = 'Collapsed'
+    $shg = New-Glyph $glyph 13 'AccentBrush'; $shg.Margin = '0,0,10,0'
+    $sht = New-Tb (T "nav.$key") 12 'AccentBrush' 'Bold'
+    [void](Add-Kids $sh @($shg, $sht))
+    $bodyP = New-Stack
+    [void](Add-Kids $panel @($head, $sh, $bodyP))
+    [void]$uiPagesHost.Children.Add($panel)
+    $pg = [pscustomobject]@{ Key = $key; Glyph = $glyph; Settings = $settings; Panel = $panel; Head = $head; Acts = $acts; SearchHead = $sh; SearchTitle = $sht; Body = $bodyP; Sections = (New-Object Collections.ArrayList); Nav = $null; Badge = $null; BadgeText = $null; NavIcon = $null; NavText = $null; Index = $script:uiPages.Count }
+    [void]$script:uiPages.Add($pg)
+    New-NavItem $pg
+    $pg
+}
+function New-NavItem($pg) {
+    $rb = New-Object Windows.Controls.RadioButton
+    $rb.Style = Sty 'Nav'; $rb.GroupName = 'jaxeNav'; $rb.Tag = $pg.Index
+    $g = New-Grid @('34', '*', 'Auto')
+    $ic = New-Glyph $pg.Glyph 16 ''
+    $tx = New-Object Windows.Controls.TextBlock; $tx.VerticalAlignment = 'Center'; $tx.FontWeight = 'SemiBold'
+    $tx.Text = T ('nav.' + $pg.Key)
+    $bd = New-Object Windows.Controls.Border; $bd.CornerRadius = 9; $bd.Padding = '7,1,7,2'; $bd.MinWidth = 22; $bd.Visibility = 'Collapsed'; $bd.VerticalAlignment = 'Center'
+    Res $bd 'Background' 'AccentSoftBrush'
+    $bt = New-Tb '' 11 'AccentBrush' 'Bold'; $bt.HorizontalAlignment = 'Center'; $bd.Child = $bt
+    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $tx 1)); [void]$g.Children.Add((Set-Cell $bd 2))
+    $rb.Content = $g
+    $rb.Add_Checked({ if (-not $script:uiSetting) { Select-Page ([int]$this.Tag) } })
+    [void]$uiNavHost.Children.Add($rb)
+    $pg.Nav = $rb; $pg.Badge = $bd; $pg.BadgeText = $bt; $pg.NavIcon = $ic; $pg.NavText = $tx
+    $hk = $pg.Index + 1
+    $rb.ToolTip = "$(T ('nav.' + $pg.Key))  ($hk)"
+}
+function Select-Page($i) {
+    $i = [int]$i
+    if ($i -lt 0 -or $i -ge $script:uiPages.Count) { return }
+    # Picking a page ends a running search (the typed text goes; the page asked for opens).
+    if ($script:searchActive) { Stop-GlobalSearch $false; Reset-GlobalSearchBox }
+    $script:uiCurPage = $i
+    $prev = $script:uiSetting; $script:uiSetting = $true
+    try {
+        foreach ($pg in $script:uiPages) {
+            $on = ($pg.Index -eq $i)
+            $pg.Panel.Visibility = $(if ($on) { 'Visible' } else { 'Collapsed' })
+            if ($pg.Nav.IsChecked -ne $on) { $pg.Nav.IsChecked = $on }
+            Res $pg.NavIcon 'Foreground' $(if ($on) { 'AccentBrush' } else { 'FaintBrush' })
+        }
+    } finally { $script:uiSetting = $prev }
+    $pg = $script:uiPages[$i]
+    $uiScroll.ScrollToTop()
+    Start-PageAnim $pg.Panel
+    if ($pg.Key -eq 'Fixes') { Update-FixRows }
+    if ($pg.Key -eq 'Changelog' -and -not $script:uiLogShown) { Set-LogView $script:logMode }
+    Clear-Desc
+    Update-InspectorVisibility
+}
+function Get-PageByKey([string]$key) { foreach ($pg in $script:uiPages) { if ($pg.Key -eq $key) { return $pg } }; $null }
+
+# ---- sections and setting rows ----
+function New-UiSection($pg, [string]$title) {
+    $wrap = New-Stack; $wrap.Margin = '0,0,0,26'
+    $h = New-Eyebrow (TL ('sec.' + $title) $title)
+    Reg-T $h ('sec.' + $title) $title '' 'Text' { param($v) $v.ToUpper() }
+    $card = New-Card '0'
+    $rows = New-Stack
+    $card.Child = $rows
+    [void](Add-Kids $wrap @($h, $card))
+    [void]$pg.Body.Children.Add($wrap)
+    $sec = [pscustomobject]@{ Page = $pg; Title = $title; Wrap = $wrap; Head = $h; Card = $card; Rows = $rows; Items = (New-Object Collections.ArrayList) }
+    [void]$pg.Sections.Add($sec)
+    $sec
+}
+# The short line under a setting's name: the first sentence of its help.
+function Get-HelpHint([string]$key) {
+    $h = [string]$help[$key]
+    if (-not $h) { return '' }
+    $ln = ($h -split "`n")[0].Trim()
+    $m = [regex]::Match($ln, '^(.+?[.!?])(\s|$)')
+    if ($m.Success -and $m.Groups[1].Value.Length -ge 16) { $ln = $m.Groups[1].Value }
+    $ln
+}
+$script:uiRows = @{}
+$boxes = @{}; $choices = @{}; $labels = @{}; $keyPage = @{}
+function New-UiRow($sec, [string]$label, [string]$key) {
+    $script:i18n['English']["lbl.$key"] = [string]$label
+    $label = T "lbl.$key"
+    $labels[$key] = $label
+    $bd = New-Object Windows.Controls.Border; $bd.Style = Sty 'RowBd'
+    if ($sec.Items.Count -gt 0) { $bd.BorderThickness = '0,1,0,0' }
+    $g = New-Grid @('*', 'Auto')
+    $left = New-Stack; $left.VerticalAlignment = 'Center'; $left.Margin = '0,0,28,0'
+    $top = New-Stack 'Horizontal'
+    $dot = New-Object Windows.Shapes.Ellipse; $dot.Width = 7; $dot.Height = 7; $dot.Margin = '0,1,10,0'; $dot.VerticalAlignment = 'Center'; $dot.Visibility = 'Collapsed'
+    Res $dot 'Fill' 'AccentBrush'
+    $dot.ToolTip = (TL 'ui.changed' 'Changed from the default')
+    $lt = New-Tb $label 14.5 'TextBrush' 'SemiBold'
+    [void](Add-Kids $top @($dot, $lt))
+    $hint = New-Tb (Get-HelpHint $key) 12.5 'MutedBrush'; $hint.Margin = '0,4,0,0'; $hint.TextTrimming = 'CharacterEllipsis'
+    if (-not $hint.Text) { $hint.Visibility = 'Collapsed' }
+    [void](Add-Kids $left @($top, $hint))
+    [void]$g.Children.Add($left)
+    $bd.Child = $g
+    $bd.Tag = $key
+    $bd.Add_MouseEnter({ Set-Desc ([string]$this.Tag) })
+    $bd.Add_IsKeyboardFocusWithinChanged({ if ($this.IsKeyboardFocusWithin) { Set-Desc ([string]$this.Tag) } })
+    [void]$sec.Rows.Children.Add($bd)
+    $rec = [pscustomobject]@{ Key = $key; Page = $sec.Page; Sec = $sec; Border = $bd; Grid = $g; Label = $lt; Hint = $hint; Dot = $dot; Ctl = $null; Kind = ''; Steps = $null; Last = 0; State = ''; Slider = $null; ProfBtn = $null; ValText = $null }
+    [void]$sec.Items.Add($rec)
+    $script:uiRows[$key] = $rec
+    $keyPage[$key] = $sec.Page.Key
+    $rec
+}
+function Add-RowControl($rec, $el) {
+    $el.VerticalAlignment = 'Center'
+    [void]$rec.Grid.Children.Add((Set-Cell $el 1))
+}
+function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, [switch]$Swatch) {
+    $rec = New-UiRow $sec $label $key
+    $items = @($items | ForEach-Object { [string]$_ })
+    $isToggle = ($items.Count -eq 2 -and ((@($items | Sort-Object) -join '|') -eq 'Off|On'))
+    $short = -not ($items | Where-Object { $_.Length -gt 12 })
+    $tiny = -not ($items | Where-Object { $_.Length -gt 8 })
+    if ($Swatch) {
+        $rec.Kind = 'swatch'
+        $c = New-Object Windows.Controls.ListBox; $c.Style = Sty 'Swatches'
+        foreach ($it in $items) {
+            $p = $script:uiThemes[$it]
+            $li = New-Object Windows.Controls.ListBoxItem; $li.Tag = $it; $li.ToolTip = $it
+            $sg = New-Object Windows.Controls.Grid
+            $e1 = New-Object Windows.Shapes.Ellipse; $e1.Fill = New-UiBrush $p[2]; $e1.StrokeThickness = 1; $e1.Stroke = New-UiBrush $p[6]
+            $e2 = New-Object Windows.Shapes.Ellipse; $e2.Width = 14; $e2.Height = 14
+            $e2.Fill = New-UiGradient @(@((ConvertTo-UiColor $p[11]), 0), @((ConvertTo-UiColor $p[10]), 1)) 0 0 1 1
+            [void](Add-Kids $sg @($e1, $e2))
+            $li.Content = $sg
+            [void]$c.Items.Add($li)
+        }
+        $c.Add_SelectionChanged({ param($snd, $ev) if ($snd.SelectedIndex -lt 0) { return }; $r = $script:uiRows[[string]$snd.Tag]; $r.ValText.Text = [string]$snd.SelectedItem.Tag; Invoke-RowChanged ([string]$snd.Tag) })
+        $vt = New-Tb '' 13 'MutedBrush' 'SemiBold'; $vt.VerticalAlignment = 'Center'; $vt.Margin = '0,0,12,0'; $vt.MinWidth = 64; $vt.TextAlignment = 'Right'
+        $rec.ValText = $vt
+        $wrapP = Add-Kids (New-Stack 'Horizontal') @($vt, $c)
+        Add-RowControl $rec $wrapP
+    } elseif ($isToggle -and -not $Combo) {
+        $rec.Kind = 'toggle'
+        $c = New-Object Windows.Controls.CheckBox; $c.Style = Sty 'Toggle'; $c.HorizontalAlignment = 'Right'
+        $c.Add_Checked({ Invoke-RowChanged ([string]$this.Tag) }); $c.Add_Unchecked({ Invoke-RowChanged ([string]$this.Tag) })
+        $c.Add_PreviewKeyDown({ param($snd, $ev)
+            if ($ev.Key -eq 'Left') { $snd.IsChecked = $false; $ev.Handled = $true }
+            elseif ($ev.Key -eq 'Right') { $snd.IsChecked = $true; $ev.Handled = $true } })
+        Add-RowControl $rec $c
+    } elseif (-not $Combo -and (($items.Count -le 4 -and $short) -or ($items.Count -eq 5 -and $tiny))) {
+        $rec.Kind = 'seg'
+        $c = New-Object Windows.Controls.ListBox; $c.Style = Sty 'Seg'
+        foreach ($it in $items) { [void]$c.Items.Add($it) }
+        $c.Width = [math]::Min($script:uiCtlW, [math]::Max(190, 96 * $items.Count)); $c.HorizontalAlignment = 'Right'
+        $c.Add_SelectionChanged({ param($snd, $ev)
+            if ($snd.SelectedIndex -lt 0) { if (-not $script:uiSetting) { Set-Val ([string]$snd.Tag) }; return }
+            Invoke-RowChanged ([string]$snd.Tag) })
+        Add-RowControl $rec $c
+    } else {
+        $rec.Kind = 'combo'
+        $c = New-Object Windows.Controls.ComboBox; $c.Width = $script:uiCtlW; $c.HorizontalAlignment = 'Right'
+        foreach ($it in $items) { [void]$c.Items.Add($it) }
+        $c.Add_SelectionChanged({ param($snd, $ev) if ($snd.SelectedIndex -ge 0) { Invoke-RowChanged ([string]$snd.Tag) } })
+        Add-RowControl $rec $c
+    }
+    $c.Tag = $key
+    $rec.Ctl = $c
+    $boxes[$key] = $c; $choices[$key] = $items
+    Set-Val $key
+}
+function Get-SliderText($key, $v) {
+    if ($v -eq 'Profile') { return 'Profile' }
+    if ($v -eq 'off') { return '0% (Off)' }
+    $d = 0.0
+    if (-not [double]::TryParse([string]$v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return [string]$v }
+    if ($key -eq 'D_exposure') { return ($d.ToString('+0.00;-0.00;0.00', [Globalization.CultureInfo]::InvariantCulture) + ' EV') }
+    ([string][math]::Round($d * 100)) + '%'
+}
+function Add-Slider($sec, [string]$label, [string]$key, $items) {
+    $rec = New-UiRow $sec $label $key
+    $items = @($items | ForEach-Object { [string]$_ })
+    $rec.Kind = 'slider'
+    $rec.Steps = @($items | Where-Object { $_ -ne 'Profile' })
+    $rec.Last = if ($key -eq 'D_exposure') { [math]::Max(0, [array]::IndexOf($rec.Steps, '0.0')) } else { 0 }
+    $g = New-Grid @('Auto', '*', '84'); $g.Width = $script:uiCtlW
+    $pb = New-Btn 'Profile' 'Pill'; $pb.Tag = $key; $pb.Margin = '0,0,14,0'
+    $pb.Add_Click({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) } else { Set-SliderState $r 'Profile' }; Invoke-RowChanged $r.Key })
+    $sl = New-Object Windows.Controls.Slider; $sl.Style = Sty 'Sld'
+    $sl.Minimum = 0; $sl.Maximum = [math]::Max(1, $rec.Steps.Count - 1); $sl.TickFrequency = 1; $sl.IsSnapToTickEnabled = $true; $sl.IsMoveToPointEnabled = $true
+    $sl.SmallChange = 1; $sl.LargeChange = 1; $sl.Tag = $key; $sl.VerticalAlignment = 'Center'
+    $sl.Add_ValueChanged({ if ($script:uiSetting) { return }; $r = $script:uiRows[[string]$this.Tag]; Set-SliderState $r ([string]$r.Steps[[int][math]::Round($this.Value)]); Invoke-RowChanged $r.Key })
+    # A click on the slider while it follows the profile takes it off the profile, at the last value.
+    $sl.Add_PreviewMouseLeftButtonDown({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]); Invoke-RowChanged $r.Key } })
+    $vt = New-Tb '' 13 'TextBrush' 'SemiBold'; $vt.TextAlignment = 'Right'; $vt.VerticalAlignment = 'Center'; $vt.FontFamily = Sty 'Mono'
+    [void]$g.Children.Add($pb); [void]$g.Children.Add((Set-Cell $sl 1)); [void]$g.Children.Add((Set-Cell $vt 2))
+    $rec.Slider = $sl; $rec.ProfBtn = $pb; $rec.ValText = $vt; $rec.Ctl = $sl
+    Add-RowControl $rec $g
+    $boxes[$key] = $sl; $choices[$key] = $items
+    Set-Val $key
+}
+function Set-SliderState($rec, [string]$v) {
+    $rec.State = $v
+    $prev = $script:uiSetting; $script:uiSetting = $true
+    try {
+        if ($v -ne 'Profile') { $ix = [array]::IndexOf($rec.Steps, $v); if ($ix -ge 0) { $rec.Last = $ix } }
+        $rec.Slider.Value = $rec.Last
+    } finally { $script:uiSetting = $prev }
+    $prof = ($v -eq 'Profile')
+    $rec.Slider.Opacity = $(if ($prof) { 0.4 } else { 1.0 })
+    $rec.ProfBtn.Style = Sty $(if ($prof) { 'PillOn' } else { 'Pill' })
+    $rec.ValText.Text = Get-SliderText $rec.Key $v
+    Res $rec.ValText 'Foreground' $(if ($prof) { 'MutedBrush' } else { 'TextBrush' })
+}
+# What a value control holds now.
+function Get-Val($c) {
+    $rec = $script:uiRows[[string]$c.Tag]
+    if (-not $rec) { return '' }
+    switch ($rec.Kind) {
+        'toggle' { if ($c.IsChecked) { return 'On' } else { return 'Off' } }
+        'slider' { return [string]$rec.State }
+        'swatch' { if ($c.SelectedItem) { return [string]$c.SelectedItem.Tag } else { return [string]$s[$rec.Key] } }
+        default { if ($null -ne $c.SelectedItem) { return [string]$c.SelectedItem } else { return [string]$s[$rec.Key] } }
+    }
+}
+# Puts $s[$key] into its control (a value not in the list: the first one).
+function Set-Val($key) {
+    $c = $boxes[$key]; $rec = $script:uiRows[$key]
+    if (-not $c -or -not $rec) { return }
+    $items = @($choices[$key]); $v = "$($s[$key])"; if ($key -eq 'Language') { $v = Get-LangLabel $v }
+    $hit = $items | Where-Object { $_ -eq $v } | Select-Object -First 1
+    if ($null -eq $hit) { $hit = $items | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) } | Select-Object -First 1 }
+    if ($null -eq $hit -and $key -eq 'StreamBudget') {
+        if ($v -match '^\d+$') {
+            $norm = "$v MB"
+            $hit = $items | Where-Object { $_ -eq $norm } | Select-Object -First 1
+        }
+        if ($null -eq $hit -and $v -match '^(\d+)(?:\s*MB)?$' -and [int]$Matches[1] -gt 0) {
+            $hit = "$($Matches[1]) MB"
+            $last = [math]::Max(0, $items.Count - 1)
+            $choices[$key] = @($items[0..($last - 1)]) + @($hit) + @($items[$last])
+            if ($rec.Kind -eq 'combo') { $c.Items.Insert($last, $hit) }
+        }
+    }
+    if ($null -eq $hit) { $hit = $items[0] }
+    $prev = $script:uiSetting; $script:uiSetting = $true
+    try {
+        switch ($rec.Kind) {
+            'toggle' { $c.IsChecked = ([string]$hit -eq 'On') }
+            'slider' { Set-SliderState $rec ([string]$hit) }
+            'swatch' { foreach ($li in $c.Items) { if ([string]$li.Tag -eq [string]$hit) { $c.SelectedItem = $li } }; $rec.ValText.Text = [string]$hit }
+            default { $c.SelectedItem = [string]$hit }
+        }
+    } finally { $script:uiSetting = $prev }
+}
+# Every control's value into $s.
 function Read-Form {
-    foreach ($k in $boxes.Keys) { $s[$k] = Get-Val $boxes[$k] }
-    if ($s.Contains('Console')) { $s['Console'] = Remove-Star $s['Console'] }   # the star is display-only: stored as 'Ultra PC'
-    $s.GameDir = $gt.Text.Trim(); $s.Extra = $xt.Text.Trim()
+    foreach ($k in @($boxes.Keys)) { $s[$k] = Get-Val $boxes[$k] }
+    if ($s.Contains('Console')) { $s['Console'] = Remove-Star $s['Console'] }   # the star is display-only
+    if ($gt) { $s.GameDir = $gt.Text.Trim() }
+    if ($xt) { $s.Extra = $xt.Text.Trim() }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
 }
-$script:ultraPillApplied = $null
-function Sync-UltraPill {
-    if (-not $boxes -or -not $boxes.ContainsKey('Console') -or -not $boxes.ContainsKey('ShowUltraPill')) { return }
-    $want = ([string](Get-Val $boxes['ShowUltraPill']) -eq 'On')
-    if ($script:ultraPillApplied -eq $want) { return }
-    $script:ultraPillApplied = $want
-    $c = $boxes['Console']
-    $starU = [string][char]0x2605 + ' Ultra PC'
-    $cur = Remove-Star (Get-Val $c)
-    if (-not $want -and $cur -eq 'Ultra PC') { $cur = 'Profile'; $s.Console = 'Profile' }
-    $items = if ($want) { @('Profile', $starU, 'Series X', 'Series S') } else { @('Profile', 'Series X', 'Series S') }
-    $choices['Console'] = $items
-    $c.SuspendLayout()
-    try {
-        $c.Controls.Clear()
-        $w = [math]::Min(420, 105 * $items.Count); $bw = [int]($w / $items.Count)
-        $c.Size = New-Object Drawing.Size($w, $c.Height)
-        $i = 0
-        foreach ($it in $items) {
-            $b = New-Object Windows.Forms.Button -Property @{ Text = $it; Tag = $it; Location = (New-Object Drawing.Point(($i * $bw), 0)); Size = (New-Object Drawing.Size($bw, $c.Height)); FlatStyle = 'Flat'; ForeColor = $Muted; BackColor = $Panel; Font = $script:fSm; Cursor = [Windows.Forms.Cursors]::Hand }
-            $b.FlatAppearance.BorderSize = 0
-            $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
-            Hook-Help $b 'Console'
-            if (Get-Command Set-RoundPaint -ErrorAction SilentlyContinue) { Set-RoundPaint $b $script:segPaint }
-            $c.Controls.Add($b); $i++
-        }
-    } finally { $c.ResumeLayout($true) }
-    $s.Console = $cur
-    Set-Val 'Console'
-    Set-ControlEdge $c
+# A value changed by the player (not by the code putting values in).
+function Invoke-RowChanged([string]$key) {
+    if ($script:uiSetting -or -not $script:ready) { return }
+    if ($key -eq 'Theme') {
+        $nm = Get-Val $boxes['Theme']
+        if ($nm -and $nm -ne $script:CurTheme) { Read-Form; Save-Settings $s; Switch-Theme $nm }
+        return
+    }
+    if ($key -eq 'Language') {
+        $lk = Get-LangKey (Get-Val $boxes['Language'])
+        if ($lk -ne (Get-LangKey $s.Language)) { Read-Form; Save-Settings $s; Apply-Language }
+        return
+    }
+    Show-Tier
+    if ($script:uiDescKey -eq $key) { Set-Desc $key }
 }
-function Show-Tier {
-    if (-not $script:ready) { return }
-    Read-Form
-    Sync-AutoHideHelp
-    Sync-UltraPill
-    Sync-UiScale
-    $prof = Get-SeriesProfile $hw $s
-    foreach ($b in $profBtns) { $b.FlatAppearance.BorderColor = if ($b.Tag -eq $prof) { $Red } else { $Line } }
-    $profNote.Text = if ((Get-Profile $hw $s) -eq 'Low end') { "This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop)." } else { '' }
-    $boxes['UpscaleQuality'].Enabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
-    $launchSummary = (Get-Launch $hw $s).Summary
+# The value a setting goes back to: 'Profile' where it has it, else the launcher's default.
+function Get-BaseVal([string]$key) {
+    if ($key -eq 'Extra') { return '' }
+    if (@($choices[$key]) -contains 'Profile') { return 'Profile' }
+    [string]$Defaults[$key]
+}
+
+
+# =============================== Play ===============================
+$pPl = New-UiPage 'Play' 'Your PC, the game folder and the profile.' 'E768'
+$pPlBody = $pPl.Body
+
+# Hero: whether the game is ready, and this PC.
+$uiHero = New-Object Windows.Controls.Border
+$uiHero.CornerRadius = 22; $uiHero.BorderThickness = 1; $uiHero.Margin = '0,0,0,26'; $uiHero.ClipToBounds = $true
+Res $uiHero 'Background' 'SurfaceBrush'; Res $uiHero 'BorderBrush' 'LineBrush'
+$heroG = New-Grid @('*')
+$heroFill = New-Object Windows.Shapes.Rectangle; Res $heroFill 'Fill' 'HeroBrush'; $heroFill.RadiusX = 22; $heroFill.RadiusY = 22
+$heroMark = New-Glyph 'E7FC' 210 'TextBrush'; $heroMark.Opacity = 0.035; $heroMark.HorizontalAlignment = 'Right'; $heroMark.VerticalAlignment = 'Bottom'; $heroMark.Margin = '0,0,-26,-58'
+$heroIn = New-Grid @('*', 'Auto') @('Auto', 'Auto'); $heroIn.Margin = '34,30,34,30'
+$heroL = New-Stack; $heroL.VerticalAlignment = 'Center'; $heroL.Margin = '0,0,30,0'
+$uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.HorizontalAlignment = 'Left'; $uiHeroState.Margin = '0,0,0,14'
+$uiHeroTitle = New-Tb '' 34 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextWrapping = 'Wrap'
+$uiHeroSub = New-Tb '' 14.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '0,8,0,0'; $uiHeroSub.MaxWidth = 520; $uiHeroSub.HorizontalAlignment = 'Left'
+$uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.HorizontalAlignment = 'Left'; $uiHeroGo.Margin = '0,20,0,0'; $uiHeroGo.MinHeight = 42
+$uiHeroGo.Add_Click({ Invoke-BrowseGame })
+[void](Add-Kids $heroL @($uiHeroState, $uiHeroTitle, $uiHeroSub, $uiHeroGo))
+# This PC, on the right.
+$heroR = New-Object Windows.Controls.Border; $heroR.CornerRadius = 16; $heroR.Padding = '20,18'; $heroR.Width = 380; $heroR.BorderThickness = 1; $heroR.VerticalAlignment = 'Center'
+Res $heroR 'Background' 'Surface2Brush'; Res $heroR 'BorderBrush' 'LineBrush'
+$hwS = New-Stack
+$hwHead = New-Stack 'Horizontal'
+$hwIc = New-Object Windows.Controls.Border; $hwIc.Width = 34; $hwIc.Height = 34; $hwIc.CornerRadius = 10; Res $hwIc 'Background' 'AccentSoftBrush'
+$hwIc.Child = New-Glyph 'E7F4' 15 'AccentBrush'; $hwIc.Child.HorizontalAlignment = 'Center'
+$hwNm = New-Stack; $hwNm.Margin = '12,0,0,0'; $hwNm.VerticalAlignment = 'Center'
+$hwT1 = New-Tb (TL 'ui.thisPc' 'THIS PC') 10.5 'FaintBrush' 'Bold'
+$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 290
+[void](Add-Kids $hwNm @($hwT1, $hwT2)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
+$hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
+$vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { 'VRAM unknown' }
+foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { [void]$hwChips.Children.Add((New-Chip $ct 'Surface3Brush' 'TextBrush')) } }
+$hwCpu = New-Tb ([string]$hw.Cpu) 12.5 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.Margin = '2,0,0,0'
+$hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,14,0,12'; Res $hwSep 'Background' 'LineBrush'
+$uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
+[void](Add-Kids $hwS @($hwHead, $hwChips, $hwCpu, $hwSep, $uiCacheLbl))
+$heroR.Child = $hwS
+[void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
+[void](Add-Kids $heroG @($heroFill, $heroMark, $heroIn))
+$uiHero.Child = $heroG
+[void]$pPlBody.Children.Add($uiHero)
+
+# Narrow windows: the PC card goes under the text.
+$uiHero.Add_SizeChanged({
+    $narrow = ($this.ActualWidth -lt 820)
+    if ($narrow) { [Windows.Controls.Grid]::SetColumn($heroR, 0); [Windows.Controls.Grid]::SetRow($heroR, 1); $heroR.Margin = '0,24,0,0'; $heroR.HorizontalAlignment = 'Stretch'; $heroR.Width = [double]::NaN }
+    else { [Windows.Controls.Grid]::SetColumn($heroR, 1); [Windows.Controls.Grid]::SetRow($heroR, 0); $heroR.Margin = '0'; $heroR.Width = 380 }
+})
+
+# Shader cache size (measured in the background so the window never waits) and active mods.
+$script:cacheText = 'measuring...'; $script:cacheAsync = $null; $script:cachePs = $null; $script:cacheStamp = $null
+# Mods that load: .dll / .asi in mods\ (unless Mods is Off) and .luau scripts in bin\scripts\ (only with the mod menu On).
+function Get-ModCount {
+    $dll = 0; $lua = 0
+    if ($s.Mods -ne 'Off') { $dll = @(Get-ChildItem -LiteralPath (Join-Path $Root 'mods') -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi' }).Count }
+    if ($s.ModMenu -eq 'On') { $lua = @(Get-ChildItem -LiteralPath (Join-Path $Bin 'scripts') -Recurse -File -Filter '*.luau' -ErrorAction SilentlyContinue).Count }
+    [pscustomobject]@{ Dll = $dll; Luau = $lua }
+}
+function Set-StatusLine {
+    $m = Get-ModCount
+    $off = @()
+    if ($s.Mods -eq 'Off') { $off += 'mods folder off' }
+    if ($s.ModMenu -ne 'On') { $off += 'mod menu off' }
+    $tail = if ($off.Count) { '  (' + ($off -join ', ') + ')' } else { '' }
+    $uiCacheLbl.Text = "Shader cache  $($script:cacheText)`nActive mods  $($m.Dll + $m.Luau)  ($($m.Dll) in mods\, $($m.Luau) scripts)$tail"
+}
+$cacheTimer = New-Object Windows.Threading.DispatcherTimer
+$cacheTimer.Interval = [TimeSpan]::FromMilliseconds(300)
+$cacheTimer.Add_Tick({
+    if (-not $script:cacheAsync -or -not $script:cacheAsync.IsCompleted) { return }
+    $cacheTimer.Stop()
+    try { $r = @($script:cachePs.EndInvoke($script:cacheAsync)); $bytes = [double]($r | Select-Object -Last 1); $script:cacheText = ('{0:N2} GB' -f ($bytes / 1GB)) } catch { $script:cacheText = 'unknown' }
+    try { $script:cachePs.Dispose() } catch { }
+    $script:cachePs = $null; $script:cacheAsync = $null; $script:cacheStamp = Get-Date
     Set-StatusLine
-
-    # Settings changed from their default: dotted, tinted row label; counts on the sidebar tabs.
-    $markCol = if ($Gradient) { $Sunset } else { $Amber }
-    $modCount = @(0, 0, 0, 0, 0, 0)
-    foreach ($key in @($keyPage.Keys)) {
-        if ($key -eq 'Theme' -or $key -eq 'Language') { continue }
-        if ($key -eq 'Extra') { $cur = $xt.Text.Trim(); $base = '' }
-        else {
-            if (-not $boxes.ContainsKey($key)) { continue }
-            $cur = Get-Val $boxes[$key]
-            $base = if ($choices[$key] -contains 'Profile') { 'Profile' } else { [string]$Defaults[$key] }
-        }
-        $lbl = $rowLabels[$key]
-        if (-not $lbl) { continue }
-        $isMod = ($cur -ne $base)
-        $want = if ($isMod) { $Bullet + $labels[$key] } else { $labels[$key] }
-        if ($lbl.Text -ne $want) { $lbl.Text = $want }
-        $lbl.ForeColor = if ($isMod) { $markCol } else { $Text }
-        if ($isMod) { $pi = $pages.IndexOf($keyPage[$key]); if ($pi -ge 0) { $modCount[$pi]++ } }
-    }
-    for ($j = 1; $j -le 3; $j++) {
-        $navT = T ('nav.' + $navNames[$j])
-        $want = if ($modCount[$j] -gt 0) { "$navT ($($modCount[$j]))" } else { $navT }
-        if ($navBtns[$j].Text -ne $want) { $navBtns[$j].Text = $want }
-    }
-    # Launch bar: a compact badge when anything differs from the defaults.
-    $tot = $modCount[1] + $modCount[2] + $modCount[3]
-    $twk = if ($tot -ne 1) { T 'footer.tweaks' } else { T 'footer.tweak' }
-    $badge = if ($tot -gt 0) { "[$tot $twk]  " } else { '' }
-    $tierl.Text = $badge + $launchSummary
-    Set-BarHeight
+})
+# Measures the cache folder in a background runspace (the folder can hold thousands of files); the timer picks the
+# result up. Without $force it measures at most every 20 s (the launcher is activated often).
+function Update-Status($force) {
+    if ($script:cacheAsync) { return }
+    if (-not $force -and $script:cacheStamp -and ((Get-Date) - $script:cacheStamp).TotalSeconds -lt 20) { return }
+    try {
+        $ps = [powershell]::Create()
+        [void]$ps.AddScript({ param($dir) $t = 0L; try { if (Test-Path -LiteralPath $dir) { foreach ($fi in (New-Object IO.DirectoryInfo $dir).EnumerateFiles('*', [IO.SearchOption]::AllDirectories)) { $t += $fi.Length } } } catch { }; $t }).AddArgument($Cache)
+        $script:cachePs = $ps; $script:cacheAsync = $ps.BeginInvoke()
+        $cacheTimer.Start()
+    } catch { $script:cacheText = 'unknown'; Set-StatusLine }
 }
 
-# ---- help panel ----
-$descPanel = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Width = 720; Height = 116; BackColor = $Card }
-$descTitle = New-Lbl 'Settings help' 32 6 656 30 $Text $fH2
-$descText = New-Lbl 'Move the mouse over a setting to see what it does.' 32 40 656 138 $Muted $fSm
-$descText.Anchor = 'Top, Left, Right'; $descTitle.Anchor = 'Top, Left, Right'
-$descText.AutoSize = $false; $descText.AutoEllipsis = $true; $descTitle.AutoSize = $false; $descTitle.AutoEllipsis = $false
-$descPanel.Controls.AddRange(@($descTitle, $descText))
-
-# ---- bottom bar ----
-$bar = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Width = 720; Height = 92; BackColor = $Side }
-$launchLbl = New-Lbl 'LAUNCH WITH' 32 12 200 16 $Muted (New-Object Drawing.Font('Segoe UI Semibold', 8))
-Reg-T $launchLbl 'footer.launchWith'
-$bar.Controls.Add($launchLbl)
-$tierl = New-Lbl '' 32 30 656 56 $Text $fSm
-$tierl.Anchor = 'Top, Left, Right'; $tierl.AutoSize = $false; $tierl.AutoEllipsis = $false
-$bar.Controls.Add($tierl)
-$play = New-Object Windows.Forms.Button -Property @{ Text = 'PLAY - F5'; Location = (New-Object Drawing.Point(20, 18)); Size = (New-Object Drawing.Size(160, 56)); FlatStyle = 'Flat'; BackColor = $Peach; ForeColor = $PlayFg; Font = (New-Object Drawing.Font('Segoe UI Semibold', 12.5)); Cursor = [Windows.Forms.Cursors]::Hand }
-$play.FlatAppearance.BorderSize = 0; $play.FlatAppearance.MouseOverBackColor = $PlayHover
-Reg-T $play 'btn.play'
-if ($Gradient) { $play.Font = New-Object Drawing.Font('Segoe UI Black', 13.5) }
-# Sunset gradient PLAY (Purple theme only): coral pink to warm yellow; toward magenta under the mouse.
-Set-DB $play
-$play.Add_Paint({ param($o, $ev)
-        $r = $o.ClientRectangle; if ($r.Width -le 0 -or $r.Height -le 0) { return }
-        $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.Clear($Side)
-        $gp = New-RoundPath 0 0 ($r.Width - 1) ($r.Height - 1) ([int](12 * (Get-UiMult)))
-        if ($Gradient) {
-            $cs = if ($o.Tag) { @($Red, $SunCoralPink, $SunOrange) } else { @($SunCoralPink, $SunOrange, $SunYellow) }
-            $br = New-Object Drawing.Drawing2D.LinearGradientBrush($r, $cs[0], $cs[2], [single]0)
-            $blend = New-Object Drawing.Drawing2D.ColorBlend(3); $blend.Colors = [Drawing.Color[]]$cs; $blend.Positions = [single[]]@(0, 0.5, 1)
-            $br.InterpolationColors = $blend
-        } else { $br = New-Object Drawing.SolidBrush($(if ($o.Tag) { $PlayHover } else { $Peach })) }
-        $g.FillPath($br, $gp); $br.Dispose(); $gp.Dispose()
-        [Windows.Forms.TextRenderer]::DrawText($g, $o.Text, $o.Font, $r, $(if ($Gradient) { $Bg } else { $PlayFg }), [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPadding')
-    })
-$play.Add_MouseEnter({ $this.Tag = $true; $this.Invalidate() }); $play.Add_MouseLeave({ $this.Tag = $null; $this.Invalidate() })
-$play.Add_Click({
-    Read-Form; Save-Settings $s
-    if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
-    $opt = [string](Get-Launch $hw $s).Env.JAXE_SHADER_OPT
-    $had = $s.ShaderOptSeen -or ((Test-Path -LiteralPath $Cache) -and (Get-ChildItem -LiteralPath $Cache -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1))
-    if ($s.ShaderOptSeen -ne $opt) {
-        $s.ShaderOptSeen = $opt; Save-Settings $s
-        if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
+# Game folder.
+$fCard = New-Card '24,20'; $fCard.Margin = '0,0,0,26'
+$fS = New-Stack
+$fHead = New-Grid @('*', 'Auto')
+$fHl = New-Stack 'Horizontal'
+$fHg = New-Glyph 'E8B7' 16 'AccentBrush'; $fHg.Margin = '0,0,12,0'
+$lblGameFolder = New-Tb 'Game folder' 16 'TextBrush' 'SemiBold'; Reg-T $lblGameFolder 'play.gameFolder'
+[void](Add-Kids $fHl @($fHg, $lblGameFolder))
+$fHr = New-Stack 'Horizontal'
+$openGame = New-Btn 'Open Game Folder' 'BtnGhost' 'E8A7'; $openGame.MinHeight = 32; Reg-T $openGame.Label 'play.openGame'
+$openSaves = New-Btn 'Open Saves/Data' 'BtnGhost' 'E8A7'; $openSaves.MinHeight = 32; $openSaves.Margin = '6,0,0,0'; Reg-T $openSaves.Label 'play.openSaves'
+[void](Add-Kids $fHr @($openGame, $openSaves))
+[void]$fHead.Children.Add($fHl); [void]$fHead.Children.Add((Set-Cell $fHr 1))
+$fRow = New-Grid @('*', 'Auto'); $fRow.Margin = '0,16,0,0'
+$gt = New-Object Windows.Controls.TextBox; $gt.Text = $s.GameDir; $gt.MinHeight = 42; $gt.FontFamily = Sty 'Mono'; $gt.FontSize = 12.5
+$gb = New-Btn 'Browse...' 'Btn' 'E838'; $gb.MinHeight = 42; $gb.Margin = '10,0,0,0'; Reg-T $gb.Label 'play.browse'
+[void]$fRow.Children.Add($gt); [void]$fRow.Children.Add((Set-Cell $gb 1))
+$fSt = New-Stack 'Horizontal'; $fSt.Margin = '2,12,0,0'
+$uiFolderGlyph = New-Glyph 'E73E' 13 'GoodBrush'; $uiFolderGlyph.Margin = '0,0,9,0'
+$folderStatus = New-Tb '' 13 'GoodBrush' -Wrap
+[void](Add-Kids $fSt @($uiFolderGlyph, $folderStatus))
+[void](Add-Kids $fS @($fHead, $fRow, $fSt))
+$fCard.Child = $fS
+[void]$pPlBody.Children.Add($fCard)
+function Invoke-BrowseGame {
+    $start = $gt.Text.Trim(); if (-not $start) { $start = Split-Path $Root }
+    $p = Select-Folder (TL 'ui.pickGame' "Pick the game's folder (the one with MicrosoftGame.Config)") $start
+    if ($p) { $gt.Text = $p; Read-Form; Save-Settings $s }
+}
+$gb.Add_Click({ Invoke-BrowseGame })
+$openGame.Add_Click({
+    Read-Form
+    $dir = $s.GameDir
+    if ($dir -and (Test-Path -LiteralPath $dir -PathType Container)) { Start-Process -FilePath $dir }
+    else { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null }
+})
+$openSaves.Add_Click({
+    Read-Form
+    if (-not (Set-Title $s.GameDir) -or -not $TitleId) { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null; return }
+    $dir = Join-Path $Root "data\$TitleId"
+    if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Show-Msg "There is no save or data folder yet ($dir). The game makes it the first time it runs." | Out-Null; return }
+    Start-Process -FilePath $dir
+})
+$script:uiFolderOk = $false
+function Update-Folder {
+    $t = Read-TitleInfo $gt.Text.Trim()
+    $script:uiFolderOk = [bool]$t
+    if ($t) {
+        $folderStatus.Text = "Found: $($t.Exe)   (title ID $($t.TitleId))"
+        Res $folderStatus 'Foreground' 'GoodBrush'; Res $uiFolderGlyph 'Foreground' 'GoodBrush'; $uiFolderGlyph.Text = [string][char]0xE73E
+        $uiHeroTitle.Text = TL 'ui.ready' 'Ready to play'
+        $uiHeroSub.Text = (TL 'ui.readySub' '{0} is set up. Pick a profile below, fine-tune anything you like, then press Play.') -f $t.Exe
+        $uiHeroState.Label.Text = (TL 'ui.readyChip' 'READY'); Res $uiHeroState 'Background' 'GoodSoftBrush'; Res $uiHeroState.Label 'Foreground' 'GoodBrush'
+        $uiHeroState.Child.Children[0].Text = [string][char]0xE73E; Res $uiHeroState.Child.Children[0] 'Foreground' 'GoodBrush'
+        $uiHeroGo.Visibility = 'Collapsed'
+    } else {
+        $folderStatus.Text = "No MicrosoftGame.Config in this folder. Pick the folder that holds it and the game's .exe."
+        Res $folderStatus 'Foreground' 'WarnBrush'; Res $uiFolderGlyph 'Foreground' 'WarnBrush'; $uiFolderGlyph.Text = [string][char]0xE7BA
+        $uiHeroTitle.Text = TL 'ui.setup' 'Choose your game folder'
+        $uiHeroSub.Text = TL 'ui.setupSub' "Point jaxe at your own copy of the game: the folder that holds MicrosoftGame.Config and the game's .exe. Everything else is set up for you."
+        $uiHeroState.Label.Text = (TL 'ui.setupChip' 'SETUP NEEDED'); Res $uiHeroState 'Background' 'WarnSoftBrush'; Res $uiHeroState.Label 'Foreground' 'WarnBrush'
+        $uiHeroState.Child.Children[0].Text = [string][char]0xE7BA; Res $uiHeroState.Child.Children[0] 'Foreground' 'WarnBrush'
+        $uiHeroGo.Visibility = 'Visible'
     }
-    Start-Game $s $hw | Out-Null
-})
+    Update-PlayState
+}
+$gt.Add_TextChanged({ Update-Folder })
 
-# ---- sidebar ----
-$sidebar = New-Object Windows.Forms.Panel -Property @{ Dock = 'Left'; Width = 200; BackColor = $Side }
-$playHost = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Height = 92; BackColor = $Side }
-$playHost.Controls.Add($play)
-$sidebar.Controls.Add($playHost)
-# The "+" next to the brand: the theme's secondary accent (Sunset), or Text on themes where Sunset equals the accent.
-function Get-PlusColor { if ($Sunset.ToArgb() -eq $Red.ToArgb()) { $Text } else { $Sunset } }
-$brandLbl = New-Lbl 'jaxe' 22 16 160 44 $Red (New-Object Drawing.Font('Segoe UI Semibold', 24))
-$plusLbl = New-Lbl '+' 90 16 40 44 (Get-PlusColor) (New-Object Drawing.Font('Segoe UI', 24, [Drawing.FontStyle]::Bold))
-$sidebar.Controls.Add($brandLbl)
-$sidebar.Controls.Add($plusLbl)
-$sidebar.Controls.Add((New-Lbl $(if ($Version) { $Version } else { 'version unknown' }) 25 62 160 20 $Muted (New-Object Drawing.Font('Segoe UI', 8.5))))
-# Global search box above the tabs (see Update-GlobalSearch); suggests setting names as you type.
-$gsp = New-Object Windows.Forms.Panel -Property @{ Size = (New-Object Drawing.Size(164, 28)); Location = (New-Object Drawing.Point(18, 92)); BackColor = $Panel }
-$gtb = New-Object Windows.Forms.TextBox -Property @{ Name = 'jaxeSearch'; Location = (New-Object Drawing.Point(8, 5)); Size = (New-Object Drawing.Size(126, 20)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'None'; Font = $fSm }
-$acs = New-Object Windows.Forms.AutoCompleteStringCollection
-$acs.AddRange([string[]]@($labels.Values | Sort-Object -Unique))
-$gtb.AutoCompleteCustomSource = $acs
-$gtb.AutoCompleteSource = 'CustomSource'
-$gtb.AutoCompleteMode = 'None'
-$gph = New-Lbl 'Search settings...' 8 5 124 18 $Muted $fSm
-$gph.Name = 'jaxePh'; $gph.BackColor = $Panel
-Reg-T $gph 'search.placeholder'
-$gcl = New-Object Windows.Forms.Button -Property @{ Name = 'jaxeClear'; Text = [string][char]0xD7; Location = (New-Object Drawing.Point(138, 2)); Size = (New-Object Drawing.Size(24, 24)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Muted; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand; Visible = $false; TabStop = $false }
-$gcl.FlatAppearance.BorderSize = 0; $gcl.FlatAppearance.MouseOverBackColor = $Line
-$script:searchTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 110 }
-$script:searchTimer.Add_Tick({
-    $script:searchTimer.Stop()
-    if (-not $script:searchBusy) { Update-GlobalSearch $gtb.Text }
-})
-$gtb.Add_TextChanged({
-    $box = $this.Parent
-    $has = ($this.Text.Length -gt 0)
-    $box.Controls['jaxeClear'].Visible = $has
-    $box.Controls['jaxePh'].Visible = (-not $has -and -not $this.Focused)
-    if ($script:searchBusy) { return }
-    $script:searchTimer.Stop()
-    if (-not $this.Text.Trim()) { Stop-GlobalSearch $true; return }
-    $script:searchTimer.Start()
-})
-$gtb.Add_GotFocus({ $this.Parent.Controls['jaxePh'].Visible = $false })
-$gtb.Add_LostFocus({ $this.Parent.Controls['jaxePh'].Visible = ($this.Text.Length -eq 0) })
-$gph.Add_Click({ [void]$gtb.Focus() })
-$gcl.Add_Click({ $gtb.Text = ''; [void]$gtb.Focus() })
-$gsp.Controls.AddRange(@($gtb, $gph, $gcl))
-Add-CardBorder $gsp
-$sidebar.Controls.Add($gsp)
-$accent = New-Object Windows.Forms.Panel -Property @{ Size = (New-Object Drawing.Size(4, 44)); BackColor = $Red; Location = (New-Object Drawing.Point(0, 146)) }
-$sidebar.Controls.Add($accent)
-$accent.Add_Paint({ param($o, $ev) $ev.Graphics.Clear($Side) })  # the open tab's own border marks it now
+# Profiles: one card per graphics card series; the one in use is marked. Auto (nothing picked yet) follows the PC.
+$profHead = New-Grid @('*', 'Auto'); $profHead.Margin = '0,0,0,0'
+$lblProfile = New-Eyebrow 'Profile'; Reg-T $lblProfile 'play.profile' $null '' 'Text' { param($v) $v.ToUpper() }
+[void]$profHead.Children.Add($lblProfile)
+[void]$pPlBody.Children.Add($profHead)
+$mySeries = Get-Series $hw
+$you = ' ' + [string][char]0x2014 + ' your card'
+$profCards = @(
+    @{ K = 'RX 9000'; T = "RX 9000$(if ($mySeries -eq 'RX 9000') { $you })`nFSR 4, Series X detail, FSR Quality, 60 fps, Anti-Lag 2. Lighter settings by itself on cards under 12 GB or PCs under 24 GB RAM." }
+    @{ K = 'RX 7000'; T = "RX 7000$(if ($mySeries -eq 'RX 7000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 crash and water-colour fixes. Lighter settings by itself on small cards." }
+    @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
+    @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
+)
+$uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 2; $uiProfGrid.Margin = '-7,0,-7,0'
+$script:uiProfCards = @()
+foreach ($pr in $profCards) {
+    $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '7'
+    $cs = New-Stack
+    $top = New-Stack 'Horizontal'
+    $nm = New-Tb '' 17 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
+    [void]$top.Children.Add($nm)
+    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '12,2,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
+    $ds = New-Tb '' 13 'MutedBrush' -Wrap; $ds.Margin = '0,8,36,0'; $ds.LineHeight = 19
+    [void](Add-Kids $cs @($top, $ds))
+    $rb.Content = $cs
+    # The card's text (translated as one string 'name`ndescription'): the name on top, the rest under it.
+    $holder = [pscustomobject]@{ Text = '' }
+    Reg-T $holder ('play.prof.' + $pr.K) $pr.T '' 'Text'
+    $rb | Add-Member -NotePropertyName TextHolder -NotePropertyValue $holder
+    $rb | Add-Member -NotePropertyName NameTb -NotePropertyValue $nm
+    $rb | Add-Member -NotePropertyName DescTb -NotePropertyValue $ds
+    $rb.Add_Checked({
+        if ($script:uiSetting -or -not $script:ready) { return }
+        # Picking a profile puts every per-setting choice back to 'Profile', so the profile's own values apply.
+        $s.Profile = $this.Tag
+        foreach ($k in @($boxes.Keys)) { if (@($choices[$k]) -contains 'Profile') { $s[$k] = 'Profile'; Set-Val $k } }
+        Show-Tier
+        Show-Toast ((TL 'ui.profPicked' 'Profile: {0}') -f $this.NameTb.Text)
+    })
+    [void]$uiProfGrid.Children.Add($rb)
+    $script:uiProfCards += $rb
+}
+function Update-ProfCardTexts {
+    foreach ($rb in $script:uiProfCards) {
+        $parts = ([string]$rb.TextHolder.Text) -split "`n", 2
+        $rb.NameTb.Text = ($parts[0] -split [string][char]0x2014)[0].Trim()
+        $rb.DescTb.Text = $(if ($parts.Count -gt 1) { $parts[1] } else { '' })
+    }
+}
+Update-ProfCardTexts
+[void]$pPlBody.Children.Add($uiProfGrid)
+$profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 12; $profNote.Padding = '14,10'; $profNote.Margin = '0,10,0,0'; $profNote.Visibility = 'Collapsed'
+Res $profNote 'Background' 'WarnSoftBrush'
+$pnS = New-Stack 'Horizontal'; $pnG = New-Glyph 'E946' 13 'WarnBrush'; $pnG.Margin = '0,0,10,0'
+$uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
+[void](Add-Kids $pnS @($pnG, $uiProfNoteText)); $profNote.Child = $pnS
+[void]$pPlBody.Children.Add($profNote)
+$script:uiProfNote = $profNote
 
-# ---- Fixes: common problems, each with Apply and Reset (switches go into System > Advanced switches) ----
-$pFx = New-Page 'Fixes' 'Common problems and their fixes. Apply one at a time; Reset takes it back out.'
+# Quick setup: detect, tune, page file.
+$qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup'); $qsHead.Margin = '4,30,0,10'
+[void]$pPlBody.Children.Add($qsHead)
+$qsGrid = New-Object Windows.Controls.Primitives.UniformGrid; $qsGrid.Columns = 3; $qsGrid.Margin = '-7,0,-7,0'
+function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
+    $c = New-Card '20,18'; $c.Margin = '7'
+    $g = New-Grid @('*') @('Auto', 'Auto', '*', 'Auto')
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 38; $ic.Height = 38; $ic.CornerRadius = 11; $ic.HorizontalAlignment = 'Left'
+    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 16 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
+    $t = New-Tb $title 15 'TextBrush' 'SemiBold' -Wrap; $t.Margin = '0,14,0,0'
+    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,6,0,16'; $d.LineHeight = 18
+    $slot = New-Object Windows.Controls.ContentControl; $slot.Focusable = $false
+    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $t 0 1)); [void]$g.Children.Add((Set-Cell $d 0 2)); [void]$g.Children.Add((Set-Cell $slot 0 3))
+    $c.Child = $g
+    $c | Add-Member -NotePropertyName Slot -NotePropertyValue $slot
+    $c | Add-Member -NotePropertyName TitleTb -NotePropertyValue $t
+    $c | Add-Member -NotePropertyName DescTb -NotePropertyValue $d
+    $c
+}
+$acDetect = New-ActionCard 'E9D9' (T 'play.detect') (TL 'ui.detectDesc' "Reads this PC's graphics card, memory and processor and picks the profile, resolution, upscaler and frame-rate cap that suit it.")
+Reg-T $acDetect.TitleTb 'play.detect'
+$autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'; $autoBtn.HorizontalAlignment = 'Left'
+$autoBtn.Add_Click({
+    $a = Get-AutoSettings $hw
+    foreach ($k in @($boxes.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
+    foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
+    foreach ($k in @($boxes.Keys)) { Set-Val $k }
+    Save-Settings $s; Show-Tier
+    Show-Msg ("Set for this PC ($($hw.Gpu), $($hw.VramGB) GB, $($hw.RamGB) GB RAM, $($hw.Threads) threads):`n`n- " + ($a.Why -join "`n- ")) | Out-Null
+})
+$acDetect.Slot.Content = $autoBtn
+$acTune = New-ActionCard 'E916' (T 'play.tune') (T 'play.tuneNote')
+Reg-T $acTune.TitleTb 'play.tune'; Reg-T $acTune.DescTb 'play.tuneNote'
+$tuneRow = New-Stack 'Horizontal'
+$tuneBox = New-Object Windows.Controls.ComboBox; $tuneBox.Width = 92
+foreach ($fp in '30', '40', '45', '50', '60', '75', '90', '120') { [void]$tuneBox.Items.Add($fp) }
+$tuneBox.SelectedItem = '60'; $tuneBox.ToolTip = 'fps'
+$tuneBtn = New-Btn (TL 'ui.tuneBtn' 'Run tune') 'Btn' 'E768'; $tuneBtn.Margin = '10,0,0,0'
+$tuneBtn.Add_Click({ Read-Form; Invoke-Tune ([int]$tuneBox.SelectedItem) })
+[void](Add-Kids $tuneRow @($tuneBox, $tuneBtn))
+$acTune.Slot.Content = $tuneRow
+# A fixed 32 GB page file on the Windows drive: the game commits far more than 16 GB RAM holds, and a small or
+# growing page file ends in "out of memory" crashes and stalls while Windows grows it. Needs admin and a restart.
+function Set-Pagefile32 {
+    $want = 32768
+    $drive = $env:SystemDrive
+    $cur = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$drive*" })
+    $auto = (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
+    if (-not $auto -and $cur.Count -and $cur[0].InitialSize -ge $want) { Show-Msg "The page file on $drive is already set to $($cur[0].InitialSize) MB. Nothing to change." | Out-Null; return }
+    $free = [math]::Floor((Get-PSDrive $drive.TrimEnd(':')).Free / 1GB)
+    if ($free -lt 40) { Show-Msg "$drive has $free GB free; a 32 GB page file needs about 40 GB free. Free some space first." 'OK' 'Warning' | Out-Null; return }
+    if ((Show-Msg "Set a fixed 32 GB page file on $drive?`n`nWindows asks for admin rights, and the change takes effect after a restart. It uses 32 GB of disk space." 'YesNo' 'Question') -ne 'Yes') { return }
+    $cmd = @"
+`$cs = Get-CimInstance Win32_ComputerSystem
+if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$false } }
+`$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
+if (-not `$pf) { `$pf = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = '$drive\pagefile.sys' } }
+Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+"@
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -EncodedCommand $enc" }
+    catch { Show-Msg 'The page file was not changed (admin rights were refused).' 'OK' 'Warning' | Out-Null; return }
+    $now = @(Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "$drive*" })
+    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
+    else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
+}
+$acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "A fixed page file on the Windows drive stops the out-of-memory crashes and stalls 16 GB PCs get. Needs admin rights and a restart.")
+$pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'; $pageBtn.HorizontalAlignment = 'Left'
+$pageBtn.Add_Click({ Set-Pagefile32 })
+$acPage.Slot.Content = $pageBtn
+[void](Add-Kids $qsGrid @($acDetect, $acTune, $acPage))
+[void]$pPlBody.Children.Add($qsGrid)
+
+# ---- Profile slots: Slot 1 to Slot 4 keep all of the launcher's choices in profiles.json beside this file ----
+$ProfFile = Join-Path $Root 'profiles.json'
+$slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups'); $slHead.Margin = '4,30,0,10'
+[void]$pPlBody.Children.Add($slHead)
+$slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 4; $slGrid.Margin = '-7,0,-7,0'
+function Get-ProfileSlots {
+    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null }
+    try {
+        if (Test-Path -LiteralPath $ProfFile) {
+            $o = Get-Content -LiteralPath $ProfFile -Raw | ConvertFrom-Json
+            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
+        }
+    } catch { }
+    $slots
+}
+$script:uiSlots = @()
+for ($k = 1; $k -le 4; $k++) {
+    $c = New-Card '18,16'; $c.Margin = '7'
+    $cs = New-Stack
+    $top = New-Grid @('*', 'Auto')
+    $nm = New-Tb '' 15 'TextBrush' 'SemiBold'
+    $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'
+    [void]$top.Children.Add($nm); [void]$top.Children.Add((Set-Cell $dotE 1))
+    $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,4,0,14'; $st.TextTrimming = 'CharacterEllipsis'
+    $bt = New-Grid @('*', '8', '*')
+    $lb = New-Btn 'Load' 'Btn' 'E896'; $lb.MinHeight = 34; $lb.Padding = '8,0'; $lb.Tag = $k
+    $sb = New-Btn 'Save' 'Btn' 'E74E'; $sb.MinHeight = 34; $sb.Padding = '8,0'; $sb.Tag = $k
+    Reg-T $lb.Label 'slot.Load'; Reg-T $sb.Label 'slot.Save'
+    $lb.Add_Click({ Restore-ProfileSlot ([int]$this.Tag) }); $sb.Add_Click({ Save-ProfileSlot ([int]$this.Tag) })
+    [void]$bt.Children.Add($lb); [void]$bt.Children.Add((Set-Cell $sb 2))
+    [void](Add-Kids $cs @($top, $st, $bt))
+    $c.Child = $cs
+    [void]$slGrid.Children.Add($c)
+    $script:uiSlots += [pscustomobject]@{ Num = $k; Name = $nm; Dot = $dotE; State = $st; Load = $lb; Save = $sb }
+}
+[void]$pPlBody.Children.Add($slGrid)
+$uiSlotNote = New-Tb '' 13 'MutedBrush'; $uiSlotNote.Margin = '4,10,0,0'
+[void]$pPlBody.Children.Add($uiSlotNote)
+function Update-SlotButtons {
+    $slots = Get-ProfileSlots
+    foreach ($u in $script:uiSlots) {
+        $sl = $slots["Slot$($u.Num)"]
+        $u.Name.Text = "$(T 'slot.word') $($u.Num)"
+        if ($sl) {
+            $when = ''; try { $when = ([datetime]$sl.Saved).ToString('yyyy-MM-dd  HH:mm') } catch { }
+            $u.State.Text = $(if ($when) { (TL 'ui.slotSaved' 'Saved {0}') -f $when } else { TL 'ui.slotFull' 'Saved' })
+            $u.State.ToolTip = "$($sl.Profile)"
+            Res $u.Dot 'Fill' 'AccentBrush'; $u.Load.IsEnabled = $true
+        } else {
+            $u.State.Text = TL 'ui.slotEmpty' 'Empty'
+            $u.State.ToolTip = $null
+            Res $u.Dot 'Fill' 'Surface3Brush'; $u.Load.IsEnabled = $false
+        }
+    }
+}
+function Save-ProfileSlot($num) {
+    Read-Form
+    $set = [ordered]@{}
+    foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    $slots = Get-ProfileSlots
+    $all = [ordered]@{}
+    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
+    $extra = (@(($xt.Text -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+    $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
+    try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
+    catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
+    Update-SlotButtons
+    $uiSlotNote.Text = (TL 'msg.slotSaved' 'Saved the current choices to Slot {0}.') -f $num
+    Show-Toast $uiSlotNote.Text 'E74E'
+}
+function Restore-ProfileSlot($num) {
+    $slot = (Get-ProfileSlots)["Slot$num"]
+    if (-not $slot) { Show-Msg ((TL 'msg.slotEmpty' 'Slot {0} is empty. Set things up the way you like, then click Save Slot {0} first.') -f $num) | Out-Null; return }
+    $script:ready = $false
+    try {
+        foreach ($prop in $slot.Settings.PSObject.Properties) {
+            $k = $prop.Name; $v = [string]$prop.Value
+            if ($k -eq 'Theme' -or $k -eq 'Language' -or $k -eq 'AutoHideHelp' -or -not $choices.Contains($k)) { continue }
+            $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
+            if ($ok) { $s[$k] = $v; Set-Val $k }
+        }
+        if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
+        $xt.Text = (@(("$($slot.Extra)" -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+    } finally { $script:ready = $true }
+    Read-Form; Save-Settings $s; Show-Tier
+    $uiSlotNote.Text = (TL 'msg.slotLoaded' 'Loaded Slot {0}.') -f $num
+    Show-Toast $uiSlotNote.Text 'E896'
+}
+
+# =============================== Graphics, Detail, System ===============================
+$pGr = New-UiPage 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 'E7F4' $true
+$sec = New-UiSection $pGr 'Picture'
+Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
+Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
+Add-Choice $sec 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
+Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
+$sec = New-UiSection $pGr 'Upscaling'
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
+Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
+Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
+$sec = New-UiSection $pGr 'Frame rate'
+Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
+Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
+Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
+$sec = New-UiSection $pGr 'Memory and stability'
+Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
+Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
+
+$pDe = New-UiPage 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 'E790' $true
+$sec = New-UiSection $pDe 'Textures and world'
+Add-Choice $sec 'Textures' 'D_texture_detail' @('Profile', ($Star + 'full'), '1 level down', '2 levels down')
+Add-Choice $sec 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'World detail (LOD)' 'D_lod_scale' @('Profile', '0.5', '0.75', '1', ($Star + '1.5'))
+Add-Choice $sec 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($Star + '1.5'))
+Add-Choice $sec 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
+$sec = New-UiSection $pDe 'Lighting and shadows'
+Add-Choice $sec 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
+Add-Choice $sec 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', ($Star + 'on'))
+$sec = New-UiSection $pDe 'Effects'
+Add-Choice $sec 'Volumetrics (fog, clouds)' 'D_volumetrics_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Particles' 'D_particle_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Hair' 'D_hair_gpu_memory_budget' @('Profile', 'low', 'medium', 'high')
+$sec = New-UiSection $pDe 'Camera and picture'
+Add-Choice $sec 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
+Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
+Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
+Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
+Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
+
+$pSy = New-UiPage 'System' 'Window, controls and advanced switches.' 'E713' $true
+$sec = New-UiSection $pSy 'Launcher'
+Add-Choice $sec 'Theme' 'Theme' @($script:uiThemes.Keys) -Swatch
+Add-Choice $sec 'Language' 'Language' @($LangShow.Values | ForEach-Object { [string]$_ }) -Combo
+Add-Choice $sec 'UI scale' 'UiScale' @('Auto', '75%', '85%', '100%', '115%', '125%', '150%')
+Add-Choice $sec 'Auto-hide help bar' 'AutoHideHelp' @('Off', 'On')
+$sec = New-UiSection $pSy 'Game window and input'
+Add-Choice $sec 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
+Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only')
+Add-Choice $sec 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
+Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
+Add-Choice $sec 'F9 overlay at start' 'Overlay' @('Off', 'On')
+Add-Choice $sec 'Intro videos' 'Intro' @('Skip', 'Play')
+$sec = New-UiSection $pSy 'Shaders'
+Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
+Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
+Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
+$sec = New-UiSection $pSy 'Mods and content'
+Add-Choice $sec 'Mod menu (VISE, F5)' 'ModMenu' @('Off', 'On')
+Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Multiplayer (sixm, F7)' 'Multiplayer' @('Off', 'On')
+Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
+Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
+Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
+$sec = New-UiSection $pSy 'Diagnostics'
+Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'On')
+Add-Choice $sec 'Debug mode' 'DebugMode' @('Off', 'On')
+if ($ReportUrl) { Add-Choice $sec 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
+# Advanced switches: free text (KEY=value;KEY=value), with the Switches reference one click away.
+$exRec = New-UiRow $sec 'Advanced switches' 'Extra'
+$exRec.Kind = 'text'
+$exP = New-Stack 'Horizontal'
+$xt = New-Object Windows.Controls.TextBox; $xt.Text = $s.Extra; $xt.Width = $script:uiCtlW - 52; $xt.FontFamily = Sty 'Mono'; $xt.FontSize = 12.5; $xt.Tag = 'Extra'
+$xt.ToolTip = 'KEY=value;KEY=value'
+$xtBtn = New-Object Windows.Controls.Button; $xtBtn.Style = Sty 'Btn'; $xtBtn.Width = 42; $xtBtn.Padding = '0'; $xtBtn.Margin = '10,0,0,0'
+$xtBtn.Content = New-Glyph 'E8FD' 14 ''; $xtBtn.ToolTip = (T 'btn.switches')
+$xtBtn.Add_Click({ Show-SwitchesGuide })
+[void](Add-Kids $exP @($xt, $xtBtn))
+Add-RowControl $exRec $exP
+$exRec.Ctl = $xt
+$xt.Add_TextChanged({ if (-not $script:uiSetting -and $script:ready) { Show-Tier } })
+
+# Reset tab (Graphics, Detail, System), and on System the Controls and Switches references.
+function Reset-Tab($pg) {
+    if ((Show-Msg (TL 'msg.resetTab' 'Reset all settings on this tab back to defaults?') 'YesNo' 'Question') -ne 'Yes') { return }
+    $script:ready = $false
+    try {
+        foreach ($k in @($boxes.Keys)) {
+            if ($k -eq 'Theme' -or $k -eq 'Language' -or $keyPage[$k] -ne $pg.Key) { continue }
+            $s[$k] = if (@($choices[$k]) -contains 'Profile') { 'Profile' } else { $Defaults[$k] }
+            Set-Val $k
+        }
+        if ($keyPage['Extra'] -eq $pg.Key) { $s.Extra = ''; $xt.Text = '' }
+    } finally { $script:ready = $true }
+    Read-Form; Save-Settings $s; Show-Tier
+    Show-Toast ((TL 'ui.tabReset' '{0} is back to its defaults.') -f (T ('nav.' + $pg.Key))) 'E777'
+}
+foreach ($rp in $pGr, $pDe, $pSy) {
+    $rb = New-Btn 'Reset tab' 'BtnGhost' 'E777'; $rb.Tag = $rp.Key; Reg-T $rb.Label 'btn.resetTab'
+    $rb.Add_Click({ Reset-Tab (Get-PageByKey ([string]$this.Tag)) })
+    [void]$rp.Acts.Children.Add($rb)
+}
+$ctlBtn = New-Btn 'Controls' 'Btn' 'E765'; $ctlBtn.Margin = '0,0,8,0'
+Reg-T $ctlBtn.Label 'btn.controls' $null '' 'Text' { param($v) ($v -replace '^\?\s*', '') }
+$ctlBtn.Add_Click({ Show-ControlsGuide })
+$swBtn = New-Btn 'Switches' 'Btn' 'E8FD'; $swBtn.Margin = '0,0,8,0'; Reg-T $swBtn.Label 'btn.switches'
+$swBtn.Add_Click({ Show-SwitchesGuide })
+$pSy.Acts.Children.Insert(0, $ctlBtn); $pSy.Acts.Children.Insert(1, $swBtn)
+
+
+# =============================== Tools ===============================
+$pTo = New-UiPage 'Tools' 'Shaders, saves, logs and updates.' 'E90F'
+$script:uiToolGrids = New-Object Collections.ArrayList
+$script:uiToolGroups = @{}
+function Get-ToolGroup([string]$name) {
+    if ($script:uiToolGroups.ContainsKey($name)) { return $script:uiToolGroups[$name] }
+    $h = New-Eyebrow $name; Reg-T $h ('sec.' + $name) $name '' 'Text' { param($v) $v.ToUpper() }
+    $grid = New-Object Windows.Controls.Primitives.UniformGrid; $grid.Columns = 2; $grid.Margin = '-7,0,-7,22'
+    [void](Add-Kids $pTo.Body @($h, $grid))
+    [void]$script:uiToolGrids.Add($grid)
+    $script:uiToolGroups[$name] = $grid
+    $grid
+}
+function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$desc, [scriptblock]$action) {
+    $grid = Get-ToolGroup $group
+    $b = New-Object Windows.Controls.Button; $b.Style = Sty 'TCard'; $b.Margin = '7'; $b.Tag = $action
+    $g = New-Grid @('Auto', '*', 'Auto')
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 40; $ic.Height = 40; $ic.CornerRadius = 12; $ic.VerticalAlignment = 'Top'
+    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 16 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
+    $tx = New-Stack; $tx.Margin = '16,0,10,0'
+    $t = New-Tb $caption 14.5 'TextBrush' 'SemiBold' -Wrap; Reg-T $t "tool.$caption" $caption
+    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,5,0,0'; $d.LineHeight = 18; Reg-T $d "tooldesc.$caption" $desc
+    [void](Add-Kids $tx @($t, $d))
+    $ch = New-Glyph 'E76C' 11 'FaintBrush'; $ch.VerticalAlignment = 'Top'; $ch.Margin = '0,4,0,0'
+    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $tx 1)); [void]$g.Children.Add((Set-Cell $ch 2))
+    $b.Content = $g
+    $b.Add_Click({ & $this.Tag })
+    [void]$grid.Children.Add($b)
+}
+Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Compile every shader the game has met, now, using all CPU cores, in a window with progress (a first time takes 10 to 30 minutes). Then the game starts without compiling." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
+Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders; Update-Status $true }
+Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
+    Read-Form
+    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    $picked = Select-Folder "Folder for the shader cache (now: $Cache)"
+    if (-not $picked) { return }
+    $new = Join-Path $picked 'jaxe-cache'
+    if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
+    if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
+    else { New-Item -ItemType Directory -Force $new | Out-Null }
+    $script:Cache = $new; $s.CacheDir = $new; Save-Settings $s
+    Show-Msg "The shader cache is now in $new." | Out-Null
+    Update-Status $true
+}
+Add-Tool 'Saves' 'E8B5' 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." {
+    Read-Form
+    if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
+    $picked = Select-Folder 'The folder that holds your save (SARC... folders inside)'
+    if ($picked) { Import-SaveFrom $picked $false }
+}
+Add-Tool 'Saves' 'E7B8' 'Import Save' "Pick a zip holding your save (the SARC0000~... folders, at any depth), or the jaxe.exe of another install to copy its save. Your current save is backed up first." { Read-Form; Import-Save }
+Add-Tool 'Saves' 'E728' 'Load Save Preset' "Start from one of the saves shipped with jaxe (saves\presets): two early-story saves, a 70% save or a 100% save. Your save now is backed up first." { Read-Form; Load-SavePreset }
+Add-Tool 'Saves' 'E7A7' 'Reset Game Settings' "Put the in-game (F10) settings back to defaults. The launcher's choices stay." { Read-Form; Reset-GameSettings }
+Add-Tool 'Settings' 'EDE1' 'Export Settings' "Save all launcher settings to a file (to keep them, move them to another PC or share them). The game folder is left out; the shader cache folder too." {
+    Read-Form; Save-Settings $s
+    $d = New-Object Microsoft.Win32.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
+    if (-not (Show-FileDialog $d)) { return }
+    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
+    Show-Msg "Settings saved to $($d.FileName)." | Out-Null
+}
+Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
+    $d = New-Object Microsoft.Win32.OpenFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini;*.ini)|*.jaxe.ini;*.ini' }
+    if (-not (Show-FileDialog $d)) { return }
+    $n = 0
+    foreach ($entry in Get-Content -LiteralPath $d.FileName) {
+        # Only settings with a fixed list of choices, and only values from that list: a shared file can't carry
+        # Advanced switches (some name a DLL or a path to load) or anything else free-form.
+        if ($entry -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1]) -and $Matches[1] -ne 'CrashReports') { $ik = $Matches[1]; $iv = $Matches[2]; $ip = @($choices[$ik] | Where-Object { $_ -eq $iv -or (Remove-Star $_) -eq (Remove-Star $iv) }) | Select-Object -First 1; if ($null -ne $ip) { $s[$ik] = $ip; $n++ } }
+    }
+    if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
+    $script:ready = $false
+    try { foreach ($k in @($boxes.Keys)) { Set-Val $k } } finally { $script:ready = $true }
+    Save-Settings $s
+    if ([string]$s.Theme -ne $script:CurTheme) { Switch-Theme ([string]$s.Theme) }
+    Apply-Language
+    Show-Msg "$n settings loaded." | Out-Null
+}
+Add-Tool 'Settings' 'E72C' 'Reset All Settings' "Every launcher setting back to its default (the game folder, cache folder and theme stay). In the game, F10 > Controls > Reset puts the game's own settings back too." {
+    if ((Show-Msg (TL 'msg.resetAll' 'Put every launcher setting back to its default? (Game folder, cache folder and theme stay.)') 'YesNo' 'Question') -ne 'Yes') { return }
+    $keepK = 'GameDir', 'CacheDir', 'Shortcut', 'SmoothOnce', 'CrashSeen', 'Theme', 'Language', 'ShaderOptSeen'
+    foreach ($k in $Defaults.Keys) { if ($keepK -notcontains $k) { $s[$k] = $Defaults[$k] } }
+    $script:ready = $false
+    try { if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }; if ($xt) { $xt.Text = $s.Extra } } finally { $script:ready = $true }
+    Save-Settings $s; Show-Tier
+    Show-Msg (TL 'msg.resetAllDone' 'All launcher settings are back to their defaults.') | Out-Null
+}
+Add-Tool 'Settings' 'EC4A' 'Start Benchmark Preset' "Start the game once with the fixed benchmark settings (Series X, 1080p, FSR native, 60 fps, no frame generation, low detail extras, no mod menus), to compare builds and PCs. Your own settings stay as they are. Shortcut: jaxe.ps1 -NoGui -Benchmark." { Start-Benchmark $s $hw | Out-Null }
+Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, active profile, resolution, upscaler, and JAXE_* switches to the clipboard for troubleshooting." {
+    Read-Form
+    try {
+        $liL = Get-Launch $hw $s
+        $liRows = New-Object Collections.ArrayList
+        [void]$liRows.Add('jaxe launch info (' + (Get-Date -Format 's') + ')')
+        [void]$liRows.Add('GPU: ' + [string]$hw.Gpu + ' (' + [string]$hw.Gen + ')')
+        [void]$liRows.Add('VRAM: ' + [string]$hw.VramGB + ' GB')
+        [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
+        [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
+        [void]$liRows.Add('Resolution: ' + [string]$s.Resolution)
+        [void]$liRows.Add('Upscaler: ' + [string]$s.Upscaler + ', quality: ' + [string]$s.UpscaleQuality)
+        [void]$liRows.Add('Frame rate: ' + [string]$s.FrameRate + ', frame generation: ' + [string]$s.FrameGen)
+        [void]$liRows.Add('Launch summary: ' + [string]$liL.Summary)
+        [void]$liRows.Add('JAXE_* switches:')
+        foreach ($liE in $liL.Env.GetEnumerator()) { if ([string]$liE.Key -like 'JAXE_*') { [void]$liRows.Add('  ' + [string]$liE.Key + '=' + [string]$liE.Value) } }
+        if ([string]$s.Extra) { [void]$liRows.Add('Advanced switches: ' + [string]$s.Extra) }
+        [Windows.Clipboard]::SetText(($liRows -join "`r`n"))
+        Show-Toast (T 'msg.launchInfoCopied') 'E8C8'
+    } catch { Show-Msg ('Could not copy launch info: ' + $_.Exception.Message) 'OK' 'Warning' | Out-Null }
+}
+Add-Tool 'Mods and add-ons' 'E8B7' 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (System > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
+Add-Tool 'Mods and add-ons' 'E943' 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
+Add-Tool 'Mods and add-ons' 'E896' 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest sixm (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
+Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
+Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
+Add-Tool 'Mods and add-ons' 'E7FC' 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
+Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
+Add-Tool 'Diagnostics and support' 'E8A5' 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
+if ($ReportUrl) {
+    Add-Tool 'Diagnostics and support' 'ED15' 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog }
+    Add-Tool 'Diagnostics and support' 'E8D7' 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
+}
+Add-Tool 'Diagnostics and support' 'E895' 'Check Updates' "Look for a newer release. Your settings, saves, shader cache and logs stay." { Check-Update }
+
+# =============================== Changelog ===============================
+$pgLog = New-UiPage 'Changelog' 'Custom launcher upgrades compared to stock jaxe' 'E81C'
+$logBar = New-Object Windows.Controls.Border; $logBar.CornerRadius = 12; $logBar.Padding = '4'; $logBar.HorizontalAlignment = 'Left'; $logBar.Margin = '0,0,0,18'; $logBar.BorderThickness = 1
+Res $logBar 'Background' 'SurfaceBrush'; Res $logBar 'BorderBrush' 'LineBrush'
+$logBarP = New-Stack 'Horizontal'; $logBar.Child = $logBarP
+$script:logToggle = @()
+foreach ($ld in @(@('Launcher Mods', 'mods'), @('Official Release', 'release'))) {
+    $lb = New-Btn (TL ('ui.log.' + $ld[1]) $ld[0]) 'Pill'; $lb.Tag = $ld[1]; $lb.MinWidth = 150; $lb.MinHeight = 34; $lb.BorderThickness = 0; $lb.Background = [Windows.Media.Brushes]::Transparent
+    $lb.Add_Click({ Set-LogView ([string]$this.Tag) })
+    [void]$logBarP.Children.Add($lb); $script:logToggle += $lb
+}
+$logCard = New-Card '32,28'
+$script:uiLogDoc = New-Stack
+$logCard.Child = $script:uiLogDoc
+[void](Add-Kids $pgLog.Body @($logBar, $logCard))
+$script:logMode = 'mods'; $script:uiLogShown = $false
+# Plain text notes in the card: headings, numbered sections, bullets and paragraphs.
+function Show-LogText([string]$text) {
+    $doc = $script:uiLogDoc; $doc.Children.Clear()
+    $first = $true
+    foreach ($raw in ($text -split "`r?`n")) {
+        $ln = $raw.TrimEnd()
+        if (-not $ln.Trim()) { continue }
+        if ($ln -match '^\s*[-=_]{6,}\s*$') { continue }
+        $t = $null
+        if ($first -and $ln -cmatch '^[^a-z]{6,}$') {
+            $t = New-Tb $ln.Trim() 22 'TextBrush' 'SemiBold' -Wrap; $t.FontFamily = Sty 'Display'; $t.Margin = '0,0,0,8'
+        } elseif ($ln -match '^\s*#{1,6}\s+(.*)$') {
+            $t = New-Tb $Matches[1] 17 'TextBrush' 'SemiBold' -Wrap; $t.Margin = '0,22,0,8'
+        } elseif ($ln -match '^(\d+)\.\s+(.*)$') {
+            $sp = New-Stack 'Horizontal'; $sp.Margin = '0,24,0,10'
+            $nb = New-Object Windows.Controls.Border; $nb.Width = 28; $nb.Height = 28; $nb.CornerRadius = 9; Res $nb 'Background' 'AccentSoftBrush'
+            $nt = New-Tb $Matches[1] 13 'AccentBrush' 'Bold'; $nt.HorizontalAlignment = 'Center'; $nt.VerticalAlignment = 'Center'; $nb.Child = $nt
+            $ht = New-Tb $Matches[2] 17 'TextBrush' 'SemiBold' -Wrap; $ht.Margin = '12,0,0,0'; $ht.VerticalAlignment = 'Center'
+            [void](Add-Kids $sp @($nb, $ht)); $t = $sp
+        } elseif ($ln -match '^\s*[-*•]\s+(.*)$') {
+            $ind = ($ln.Length - $ln.TrimStart().Length)
+            $g = New-Grid @('22', '*'); $g.Margin = New-Object Windows.Thickness (([math]::Min(3, [math]::Floor($ind / 3))) * 6), 0, 0, 7
+            $dot = New-Object Windows.Shapes.Ellipse; $dot.Width = 5; $dot.Height = 5; $dot.VerticalAlignment = 'Top'; $dot.Margin = '6,8,0,0'; Res $dot 'Fill' 'AccentBrush'
+            $bt = New-Tb $Matches[1] 13.5 'MutedBrush' -Wrap; $bt.LineHeight = 21
+            [void]$g.Children.Add($dot); [void]$g.Children.Add((Set-Cell $bt 1)); $t = $g
+        } else {
+            $t = New-Tb $ln.Trim() 13.5 'MutedBrush' -Wrap; $t.LineHeight = 21; $t.Margin = '0,0,0,8'
+        }
+        $first = $false
+        [void]$doc.Children.Add($t)
+    }
+}
+function Set-LogView($mode) {
+    $script:logMode = $mode; $script:uiLogShown = $true
+    foreach ($lb in $script:logToggle) {
+        $on = ([string]$lb.Tag -eq $mode)
+        $lb.Style = Sty $(if ($on) { 'PillOn' } else { 'Pill' })
+        if (-not $on) { $lb.Background = [Windows.Media.Brushes]::Transparent; $lb.BorderThickness = 0 }
+    }
+    if ($mode -eq 'mods') { Show-LogText (Get-LogMods) }
+    else {
+        if (-not $script:relText) { Set-UiBusy $true (TL 'ui.loadingNotes' 'Loading the official release notes...') ''; Update-UiNow }
+        try { Show-LogText (Get-ReleaseDisplay) } finally { if ($script:uiBusyOn) { Set-UiBusy $false } }
+    }
+}
+
+# =============================== Fixes ===============================
+$pFx = New-UiPage 'Fixes' 'Common problems and their fixes. Apply one at a time; Reset takes it back out.' 'EBE8'
 # The switches in the Advanced switches box as an ordered list of 'KEY=value'.
 function Get-ExtraItems { @(([string]$xt.Text -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 function Set-ExtraItems($fxItems) { $xt.Text = (@($fxItems) -join ';'); Read-Form; Save-Settings $s; Show-Tier }
@@ -8891,15 +8460,15 @@ function Remove-ExtraSwitch($fxK, $fxV) {
 function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; Save-Settings $s; Show-Tier }
 # Each fix: switches (KEY=value) or launcher settings (Key -> on value / reset value).
 $FixList = @(
-    @{ T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
-    @{ T = 'Crashes: AMD crash fix for every AMD card'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
-    @{ T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
-    @{ T = 'Coloured tint on water edges or grass at night'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
-    @{ T = 'Dark moving blocks on water'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
-    @{ T = 'Crash while shaders are built (amdxc64 in the crash)'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
-    @{ T = 'Ground or trees missing / textures low on 8 GB cards'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
-    @{ T = 'A mod may cause the problem'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
-    @{ T = 'Report a crash: keep crash data'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
+    @{ T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; G = 'E7BA'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
+    @{ T = 'Crashes: AMD crash fix for every AMD card'; G = 'E7BA'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
+    @{ T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; G = 'E916'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
+    @{ T = 'Coloured tint on water edges or grass at night'; G = 'E790'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
+    @{ T = 'Dark moving blocks on water'; G = 'E790'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
+    @{ T = 'Crash while shaders are built (amdxc64 in the crash)'; G = 'E945'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
+    @{ T = 'Ground or trees missing / textures low on 8 GB cards'; G = 'E7F4'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
+    @{ T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
+    @{ T = 'Report a crash: keep crash data'; G = 'EBE8'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
 )
 function Test-Fix($fxF) {
     if ($fxF.Sw) { foreach ($fxK in $fxF.Sw.Keys) { if (-not (Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false } }; return $true }
@@ -8909,321 +8478,457 @@ $script:fixRows = @()
 function Update-FixRows {
     foreach ($fxR in $script:fixRows) {
         $fxOn = Test-Fix $fxR.Fix
-        $fxR.State.Text = if ($fxOn) { 'Applied' } else { 'Not applied' }
-        $fxR.State.ForeColor = if ($fxOn) { $Green } else { $Muted }
-        $fxR.Reset.Enabled = $fxOn; $fxR.Apply.Enabled = -not $fxOn
-        $fxR.Reset.Invalidate(); $fxR.Apply.Invalidate()
+        $fxR.State.Label.Text = $(if ($fxOn) { TL 'ui.fixOn' 'Applied' } else { TL 'ui.fixOff' 'Not applied' })
+        Res $fxR.State 'Background' $(if ($fxOn) { 'GoodSoftBrush' } else { 'Surface2Brush' })
+        Res $fxR.State.Label 'Foreground' $(if ($fxOn) { 'GoodBrush' } else { 'MutedBrush' })
+        $fxR.Apply.Visibility = $(if ($fxOn) { 'Collapsed' } else { 'Visible' })
+        $fxR.Reset.Visibility = $(if ($fxOn) { 'Visible' } else { 'Collapsed' })
+        Res $fxR.Card 'BorderBrush' $(if ($fxOn) { 'AccentBrush' } else { 'LineBrush' })
     }
 }
-$fxY = 92
 foreach ($fxItem in $FixList) {
-    $fxCard = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, $fxY)); Size = (New-Object Drawing.Size(656, 96)); BackColor = $Card; Anchor = 'Top, Left, Right' }
-    Add-CardBorder $fxCard
-    $fxTl = New-Lbl $fxItem.T 16 10 440 24 $Red $fH2; $fxTl.Anchor = 'Top, Left, Right'; $fxTl.AutoEllipsis = $true
-    $fxDl = New-Lbl $fxItem.D 16 36 440 54 $Text $fSm; $fxDl.Anchor = 'Top, Left, Right'; $fxDl.AutoEllipsis = $true
-    $fxSt = New-Lbl '' 470 12 170 20 $Muted $fSm; $fxSt.Anchor = 'Top, Right'; $fxSt.TextAlign = 'MiddleRight'
-    $fxAb = New-Object Windows.Forms.Button -Property @{ Text = 'Apply'; Location = (New-Object Drawing.Point(470, 46)); Size = (New-Object Drawing.Size(82, 34)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Anchor = 'Top, Right'; Tag = $fxItem }
-    $fxRb = New-Object Windows.Forms.Button -Property @{ Text = 'Reset'; Location = (New-Object Drawing.Point(558, 46)); Size = (New-Object Drawing.Size(82, 34)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Anchor = 'Top, Right'; Tag = $fxItem }
-    Set-HoverBorder $fxAb; Set-HoverBorder $fxRb
+    $fxCard = New-Card '20,18'; $fxCard.Margin = '0,0,0,12'
+    $fxG = New-Grid @('Auto', '*', 'Auto')
+    $fxIc = New-Object Windows.Controls.Border; $fxIc.Width = 40; $fxIc.Height = 40; $fxIc.CornerRadius = 12; $fxIc.VerticalAlignment = 'Top'
+    Res $fxIc 'Background' 'AccentSoftBrush'; $fxIc.Child = New-Glyph $fxItem.G 16 'AccentBrush'; $fxIc.Child.HorizontalAlignment = 'Center'
+    $fxTx = New-Stack; $fxTx.Margin = '16,0,24,0'
+    $fxTl = New-Tb $fxItem.T 15 'TextBrush' 'SemiBold' -Wrap
+    $fxDl = New-Tb $fxItem.D 13 'MutedBrush' -Wrap; $fxDl.Margin = '0,6,0,0'; $fxDl.LineHeight = 19
+    [void](Add-Kids $fxTx @($fxTl, $fxDl))
+    $fxR = New-Stack; $fxR.VerticalAlignment = 'Center'; $fxR.MinWidth = 128
+    $fxSt = New-Chip '' 'Surface2Brush' 'MutedBrush'; $fxSt.HorizontalAlignment = 'Right'; $fxSt.Margin = '0,0,0,12'
+    $fxAb = New-Btn (TL 'ui.apply' 'Apply') 'BtnAccent' 'E73E'; $fxAb.Tag = $fxItem; $fxAb.HorizontalAlignment = 'Right'
+    $fxRb = New-Btn (TL 'ui.reset' 'Reset') 'Btn' 'E777'; $fxRb.Tag = $fxItem; $fxRb.HorizontalAlignment = 'Right'
     $fxAb.Add_Click({
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Add-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][0] } }
-        Update-FixRows
+        Update-FixRows; Show-Toast (TL 'ui.fixApplied' 'Fix applied.')
     })
     $fxRb.Add_Click({
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Remove-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][1] } }
-        Update-FixRows
+        Update-FixRows; Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777'
     })
-    $fxCard.Controls.AddRange(@($fxTl, $fxDl, $fxSt, $fxAb, $fxRb))
-    $pFx.Controls.Add($fxCard)
+    [void](Add-Kids $fxR @($fxSt, $fxAb, $fxRb))
+    [void]$fxG.Children.Add($fxIc); [void]$fxG.Children.Add((Set-Cell $fxTx 1)); [void]$fxG.Children.Add((Set-Cell $fxR 2))
+    $fxCard.Child = $fxG
+    [void]$pFx.Body.Children.Add($fxCard)
     $script:fixRows += [pscustomobject]@{ Fix = $fxItem; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
-    $fxY += 106
 }
-$fxSpacer = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(0, ($fxY + 8))); Size = (New-Object Drawing.Size(10, 28)); BackColor = $Bg }
-$pFx.Controls.Add($fxSpacer)
-# Cards follow the page width (anchors keep the rest in place).
-$pFx.Add_ClientSizeChanged({ foreach ($fxR in $script:fixRows) { $fxR.Card.Width = [math]::Max(400, $this.ClientSize.Width - 64) } })
 $xt.Add_TextChanged({ if ($script:fixRows) { Update-FixRows } })
-Update-FixRows
-$navNames = 'Play', 'Graphics', 'Detail', 'System', 'Tools', 'Changelog', 'Fixes'
-for ($i = 0; $i -lt $navNames.Count; $i++) {
-    $nb = New-Object Windows.Forms.Button -Property @{ Text = (T ('nav.' + $navNames[$i])); Tag = $i; Location = (New-Object Drawing.Point(0, (146 + 44 * $i))); Size = (New-Object Drawing.Size(200, 44)); FlatStyle = 'Flat'; BackColor = $Side; ForeColor = $Muted; Font = $fBase; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
-    $nb.Padding = New-Object Windows.Forms.Padding(24, 0, 0, 0)
-    $nb.FlatAppearance.BorderSize = 0; $nb.FlatAppearance.MouseOverBackColor = $Hover
-    # A tab opens on the press, as browser tabs do (a click's release comes some 100 ms later, longer than the switch
-    # itself now takes); Click stays for the keyboard (Enter / Space) and is skipped after a mouse press.
-    $nb.Add_MouseDown({ param($o, $e) if ($e.Button -eq [Windows.Forms.MouseButtons]::Left) { $script:navByMouse = $true; Select-Page $o.Tag } })
-    $nb.Add_MouseUp({ $script:navByMouse = $false })
-    $nb.Add_Click({ if ($script:navByMouse) { return }; Select-Page $this.Tag })
-    Set-RoundPaint $nb $script:navPaint
-    $sidebar.Controls.Add($nb); [void]$navBtns.Add($nb)
-}
-$accent.BringToFront()
-function Select-Page($i) {
-    # Picking a tab ends a running search (the typed text goes; the tab asked for opens).
-    if ($script:searchActive) { Stop-GlobalSearch $false; Reset-GlobalSearchBox; $script:edgeKey = '' }
-    # The tab's own highlight first, drawn at once, so the press shows within a frame.
-    foreach ($nb in $navBtns) {
-        $on = ($nb.Tag -eq $i)
-        $fc = if ($on) { $White } else { $Muted }; $bc = if ($on) { $NavOn } else { $Side }
-        if ($nb.ForeColor -ne $fc -or $nb.BackColor -ne $bc) { $nb.ForeColor = $fc; $nb.BackColor = $bc; $nb.Update() }
-    }
-    $accent.Top = $script:navTop + $script:navH * $i; $accent.Update()
-    # Nothing else is drawn until the new page is shown and its controls are at their right edges; then it appears in
-    # one repaint. (Shown first, the page's controls visibly slid into place a moment later.)
-    $spLock = $f -and $f.IsHandleCreated -and $f.Visible
-    if ($spLock) { [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 0, 0) }  # WM_SETREDRAW off
-    try {
-        for ($j = 0; $j -lt $pages.Count; $j++) { $pages[$j].Visible = ($j -eq $i) }
-        if ($pFx -and $pages[$i] -eq $pFx) { Update-FixRows }
-        if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = ($i -in 1, 2, 3) }
-        if ($script:edgeKey -ne (Get-EdgeKey)) { Set-RightEdges }
-    } finally {
-        if ($spLock) {
-            [void][jaxeLauncher.Win32]::SendMessage($f.Handle, 0x000B, 1, 0)
-            # Only what a tab switch changes is repainted: the page area and the help bar (the whole window's
-            # sidebar, bottom bar and PLAY button were repainted every time; the tab buttons are done above).
-            $pagesHost.Invalidate($true); $descPanel.Invalidate($true)
-            $f.Update()
-        }
+
+# =============================== search ===============================
+# Every setting of Graphics, Detail and System is matched by its name or help text (every typed word must be in it).
+# The pages show only the matching rows, each under its page's name; what you change there is live.
+$uiSearchHead = New-Stack; $uiSearchHead.Margin = '0,8,0,22'; $uiSearchHead.Visibility = 'Collapsed'
+$uiSearchTitle = New-Tb 'Search results' 32 'TextBrush' 'SemiBold'; $uiSearchTitle.FontFamily = Sty 'Display'; Reg-T $uiSearchTitle 'search.title' 'Search results'
+$uiSearchSub = New-Tb '' 14.5 'MutedBrush' -Wrap; $uiSearchSub.Margin = '1,6,0,0'
+[void](Add-Kids $uiSearchHead @($uiSearchTitle, $uiSearchSub))
+$uiPagesHost.Children.Insert(0, $uiSearchHead)
+$script:searchPrev = 0; $script:searchBusy = $false
+function Update-RowLines($sec) {
+    $firstRow = $true
+    foreach ($r in $sec.Items) {
+        if ($r.Border.Visibility -ne 'Visible') { continue }
+        $r.Border.BorderThickness = $(if ($firstRow) { '0' } else { '0,1,0,0' }); $firstRow = $false
     }
 }
-
-# ---- form ----
-$f = New-Object Windows.Forms.Form -Property @{ Text = "jaxe+ $Version".Trim(); ClientSize = (New-Object Drawing.Size(920, 684)); FormBorderStyle = 'Sizable'; MaximizeBox = $true; MinimumSize = (New-Object Drawing.Size(936, 723)); BackColor = $Bg; ForeColor = $Text; Font = $fBase }
-$prop = [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance')
-$prop.SetValue($f, $true, $null)
-$prop.SetValue($pagesHost, $true, $null)
-$f.Add_ResizeEnd({ Apply-ScaledLayout })
-$ico = Join-Path $Root 'jaxe.ico'
-if (Test-Path -LiteralPath $ico) { $f.Icon = New-Object Drawing.Icon($ico) }
-New-DesktopShortcut $s
-$f.Controls.Add($pagesHost)
-$f.Controls.Add($descPanel)
-foreach ($hp in @($pages[1], $pages[2], $pages[3], $pgSearch, $descPanel)) { if ($hp) { $hp.Add_MouseLeave({ Start-HelpHide }) } }
-$f.Controls.Add($bar)
-$f.Controls.Add($sidebar)
-$f.Add_FormClosing({
-    $script:closing = $true
-    # Window size, position and maximized state.
-    try {
-        $b = if ($f.WindowState -eq 'Normal') { $f.Bounds } else { $f.RestoreBounds }
-        [ordered]@{ WinX = $b.X; WinY = $b.Y; WinW = $b.Width; WinH = $b.Height; WinMax = ($f.WindowState -eq 'Maximized') } |
-            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Root 'winpos.json') -Encoding UTF8
-    } catch { }
-    try { Read-Form; Save-Settings $s } catch { }
-})
-# Accent line across the top: the sunset gradient on Purple (purple, magenta, coral pink, coral, orange, warm yellow),
-# a solid accent line on the other themes. Always visible, so the layout never shifts between themes.
-$band = New-Object Windows.Forms.Panel -Property @{ Dock = 'Top'; Height = 5; BackColor = $Red; Visible = $true }
-$band.Add_Paint({ param($o, $ev)
-    $r = $o.ClientRectangle; if ($r.Width -le 0 -or $r.Height -le 0) { return }
-    if (-not $Gradient) { $ev.Graphics.FillRectangle($script:brRed, $r); return }
-    $br = New-Object Drawing.Drawing2D.LinearGradientBrush($r, $SunPurple, $SunYellow, [single]0)
-    $blend = New-Object Drawing.Drawing2D.ColorBlend(6)
-    $blend.Colors = [Drawing.Color[]]@($SunPurple, $Red, $SunCoralPink, $SunCoral, $SunOrange, $SunYellow); $blend.Positions = [single[]]@(0, 0.2, 0.4, 0.6, 0.8, 1)
-    $br.InterpolationColors = $blend; $ev.Graphics.FillRectangle($br, $r); $br.Dispose()
-})
-$band.Add_Resize({ $this.Invalidate() })
-$f.Controls.Add($band)
-# Windows 11, dark themes: title bar tinted to the theme with light text (older Windows ignores these).
-function Set-TitleBarTheme {
-    try {
-        $v = 1; foreach ($a in 20, 19) { [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($f.Handle, $a, [ref]$v, 4) }
-        $tb = @{ Purple = @(0x400A22, 0xECF4FF); Midnight = @(0x1A110C, 0xF8F0E8); Santos = @(0x10120E, 0xEEF2EA)
-                 Gold = @(0x0F0C0C, 0xECF2F4); Synth = @(0x19090F, 0xFCEEF8); Red = @(-1, -1); Slate = @(0x181514, 0xF4F0EE) }[$script:CurTheme]
-        if ($tb) {
-            $cap = [int]$tb[0]; [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($f.Handle, 35, [ref]$cap, 4)
-            $txt = [int]$tb[1]; [void][jaxeLauncher.Dwm]::DwmSetWindowAttribute($f.Handle, 36, [ref]$txt, 4)
-        }
-    } catch { }
+function Stop-GlobalSearch($restore) {
+    if (-not $script:searchActive) { return }
+    $script:searchActive = $false
+    $uiSearchHead.Visibility = 'Collapsed'
+    foreach ($pg in $script:uiPages) {
+        $pg.Head.Visibility = 'Visible'; $pg.SearchHead.Visibility = 'Collapsed'
+        foreach ($sec in $pg.Sections) { $sec.Wrap.Visibility = 'Visible'; foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }; Update-RowLines $sec }
+    }
+    if ($restore) { Select-Page $script:searchPrev }
 }
-$f.Add_Shown({ Set-TitleBarTheme })
+function Reset-GlobalSearchBox {
+    $script:searchBusy = $true
+    try { $uiSearchText.Text = '' } finally { $script:searchBusy = $false }
+}
+function Update-GlobalSearch($query) {
+    $q = "$query".Trim()
+    if (-not $q) { Stop-GlobalSearch $true; return }
+    if (-not $script:searchActive) {
+        $script:searchPrev = $script:uiCurPage; $script:searchActive = $true
+        $prev = $script:uiSetting; $script:uiSetting = $true
+        try { foreach ($pg in $script:uiPages) { $pg.Nav.IsChecked = $false; Res $pg.NavIcon 'Foreground' 'FaintBrush' } } finally { $script:uiSetting = $prev }
+        $uiSearchHead.Visibility = 'Visible'
+        Start-PageAnim $uiPagesHost
+    }
+    $words = @($q.ToLower() -split '\s+' | Where-Object { $_ })
+    $n = 0
+    foreach ($pg in $script:uiPages) {
+        $pgHits = 0
+        $pg.Head.Visibility = 'Collapsed'
+        foreach ($sec in $pg.Sections) {
+            $secHits = 0
+            foreach ($r in $sec.Items) {
+                $hay = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
+                $hit = $true
+                foreach ($wd in $words) { if (-not $hay.Contains($wd)) { $hit = $false; break } }
+                $r.Border.Visibility = $(if ($hit) { 'Visible' } else { 'Collapsed' })
+                if ($hit) { $secHits++ }
+            }
+            $sec.Wrap.Visibility = $(if ($secHits) { 'Visible' } else { 'Collapsed' })
+            Update-RowLines $sec
+            $pgHits += $secHits
+        }
+        $show = ($pg.Settings -and $pgHits -gt 0)
+        $pg.Panel.Visibility = $(if ($show) { 'Visible' } else { 'Collapsed' })
+        $pg.SearchHead.Visibility = $(if ($show) { 'Visible' } else { 'Collapsed' })
+        $pg.SearchTitle.Text = (T ('nav.' + $pg.Key)).ToUpper() + "   $pgHits"
+        $pg.Panel.Opacity = 1; $pg.Panel.RenderTransform = $null
+        $n += $pgHits
+    }
+    $uiSearchSub.Text = if ($n -eq 0) { T 'search.none' } else { (T $(if ($n -eq 1) { 'search.found.one' } else { 'search.found.many' })) -f $n }
+    $uiScroll.ScrollToTop()
+    Clear-Desc
+    Update-InspectorVisibility
+}
+$script:searchTimer = New-Object Windows.Threading.DispatcherTimer
+$script:searchTimer.Interval = [TimeSpan]::FromMilliseconds(120)
+$script:searchTimer.Add_Tick({ $script:searchTimer.Stop(); if (-not $script:searchBusy) { Update-GlobalSearch $uiSearchText.Text } })
+function Update-SearchChrome {
+    $has = ($uiSearchText.Text.Length -gt 0)
+    $uiSearchPh.Visibility = $(if ($has) { 'Collapsed' } else { 'Visible' })
+    $uiSearchClear.Visibility = $(if ($has) { 'Visible' } else { 'Collapsed' })
+    $uiSearchKey.Visibility = $(if ($has -or $uiSearchText.IsKeyboardFocused) { 'Collapsed' } else { 'Visible' })
+    Res $uiSearchBox 'BorderBrush' $(if ($uiSearchText.IsKeyboardFocused) { 'AccentBrush' } else { 'LineBrush' })
+}
+$uiSearchText.Add_TextChanged({
+    Update-SearchChrome
+    if ($script:searchBusy) { return }
+    $script:searchTimer.Stop()
+    if (-not $uiSearchText.Text.Trim()) { Stop-GlobalSearch $true; return }
+    $script:searchTimer.Start()
+})
+$uiSearchText.Add_GotKeyboardFocus({ Update-SearchChrome })
+$uiSearchText.Add_LostKeyboardFocus({ Update-SearchChrome })
+$uiSearchBox.Add_MouseLeftButtonDown({ [void]$uiSearchText.Focus() })
+$uiSearchClear.Add_Click({ $uiSearchText.Text = ''; [void]$uiSearchText.Focus() })
 
-# ---- live theme switch: every colour is swapped in one locked redraw, no restart ----
-# (Its variables carry a th prefix: PowerShell scoping is dynamic, so a local named like a script variable,
-# e.g. $root for $Root, would be read by Show-Tier and Get-Launch below it.)
+# =============================== the help inspector ===============================
+$script:uiDescKey = $null
+function Get-ValDisplay([string]$key, [string]$v) {
+    $rec = $script:uiRows[$key]
+    if ($rec -and $rec.Kind -eq 'slider') { return (Get-SliderText $key $v) }
+    if ($key -eq 'Extra' -and -not $v) { return (TL 'ui.empty' '(empty)') }
+    if ($key -eq 'Language') { return (Get-LangLabel $v) }
+    $v
+}
+function Clear-Desc {
+    $script:uiDescKey = $null
+    $b = $uiInspBody; $b.Children.Clear()
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 48; $ic.Height = 48; $ic.CornerRadius = 14; $ic.HorizontalAlignment = 'Left'
+    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph 'E946' 20 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
+    $t = New-Tb (TL 'ui.helpTitle' 'Settings help') 19 'TextBrush' 'SemiBold'; $t.FontFamily = Sty 'Display'; $t.Margin = '0,18,0,0'
+    $d = New-Tb (TL 'ui.helpIdle' 'Point at any setting to see what it does, what it is set to and what it was by default.') 13.5 'MutedBrush' -Wrap; $d.Margin = '0,8,0,0'; $d.LineHeight = 21
+    $tips = New-Stack; $tips.Margin = '0,26,0,0'
+    foreach ($tp in @(@('E8FB', (TL 'ui.tipProfile' "'Profile' keeps what your profile picks. Change only what you want different.")),
+            @('E91F', (TL 'ui.tipDot' 'A dot next to a setting means it differs from the default; the tabs count them.')),
+            @('E721', (TL 'ui.tipSearch' 'Ctrl+F searches every setting at once.')))) {
+        $g = New-Grid @('Auto', '*'); $g.Margin = '0,0,0,14'
+        $gi = New-Glyph $tp[0] 14 'AccentBrush'; $gi.VerticalAlignment = 'Top'; $gi.Margin = '0,2,12,0'
+        $tipText = New-Tb $tp[1] 12.5 'MutedBrush' -Wrap; $tipText.LineHeight = 18
+        [void]$g.Children.Add($gi); [void]$g.Children.Add((Set-Cell $tipText 1))
+        [void]$tips.Children.Add($g)
+    }
+    [void](Add-Kids $b @($ic, $t, $d, $tips))
+}
+function Set-Desc($key) {
+    if (-not $key -or -not $labels.ContainsKey($key)) { return }
+    $script:uiDescKey = $key
+    $b = $uiInspBody; $b.Children.Clear()
+    $pgName = T ('nav.' + $keyPage[$key])
+    $eb = New-Tb ($pgName.ToUpper()) 11 'AccentBrush' 'Bold'
+    $t = New-Tb $labels[$key] 21 'TextBrush' 'SemiBold' -Wrap; $t.FontFamily = Sty 'Display'; $t.Margin = '0,8,0,0'
+    [void](Add-Kids $b @($eb, $t))
+    # Now / default.
+    $cur = if ($key -eq 'Extra') { $xt.Text.Trim() } elseif ($boxes.ContainsKey($key)) { Get-Val $boxes[$key] } else { [string]$s[$key] }
+    $base = Get-BaseVal $key
+    $mod = ($key -ne 'Theme' -and $key -ne 'Language' -and "$cur" -ne "$base")
+    $vg = New-Grid @('*', '10', '*'); $vg.Margin = '0,18,0,0'
+    $i = 0
+    foreach ($pair in @(@((TL 'ui.now' 'NOW'), $cur, $mod), @((TL 'ui.default' 'DEFAULT'), $base, $false))) {
+        $vb = New-Object Windows.Controls.Border; $vb.CornerRadius = 12; $vb.Padding = '14,10'; $vb.BorderThickness = 1
+        Res $vb 'Background' $(if ($pair[2]) { 'AccentFaintBrush' } else { 'Surface2Brush' }); Res $vb 'BorderBrush' $(if ($pair[2]) { 'AccentBrush' } else { 'LineBrush' })
+        $vs = New-Stack
+        $l1 = New-Tb $pair[0] 10.5 'FaintBrush' 'Bold'
+        $l2 = New-Tb (Get-ValDisplay $key ([string]$pair[1])) 14 $(if ($pair[2]) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'; $l2.Margin = '0,3,0,0'; $l2.TextTrimming = 'CharacterEllipsis'
+        $l2.ToolTip = [string]$pair[1]
+        [void](Add-Kids $vs @($l1, $l2)); $vb.Child = $vs
+        [void]$vg.Children.Add((Set-Cell $vb ($i * 2))); $i++
+    }
+    [void]$b.Children.Add($vg)
+    if ($mod) {
+        $rb = New-Btn (TL 'ui.resetSetting' 'Back to default') 'Btn' 'E777'; $rb.Margin = '0,10,0,0'; $rb.HorizontalAlignment = 'Stretch'; $rb.MinHeight = 36; $rb.Tag = $key
+        $rb.Add_Click({
+            $k = [string]$this.Tag
+            if ($k -eq 'Extra') { $xt.Text = '' } else { $s[$k] = Get-BaseVal $k; Set-Val $k }
+            Read-Form; Save-Settings $s; Show-Tier; Set-Desc $k
+        })
+        [void]$b.Children.Add($rb)
+    }
+    $sep = New-Object Windows.Controls.Border; $sep.Height = 1; $sep.Margin = '0,20,0,18'; Res $sep 'Background' 'LineBrush'
+    [void]$b.Children.Add($sep)
+    $txt = [string]$help[$key]
+    foreach ($para in ($txt -split "`n")) {
+        if (-not $para.Trim()) { continue }
+        $p = New-Tb $para.Trim() 13.5 'MutedBrush' -Wrap; $p.LineHeight = 21; $p.Margin = '0,0,0,10'
+        [void]$b.Children.Add($p)
+    }
+    if ($key -eq 'Extra') {
+        $sb = New-Btn (T 'btn.switches') 'Btn' 'E8FD'; $sb.Margin = '0,8,0,0'; $sb.HorizontalAlignment = 'Left'
+        $sb.Add_Click({ Show-SwitchesGuide }); [void]$b.Children.Add($sb)
+    }
+}
+function Test-AutoHideHelp { ([string]$s.AutoHideHelp -eq 'On') }
+function Update-InspectorVisibility {
+    $pg = $script:uiPages[$script:uiCurPage]
+    $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings))
+    $uiInsp.Visibility = $(if ($want) { 'Visible' } else { 'Collapsed' })
+    $uiInspCol.Width = $(if ($want) { ConvertTo-GridLength $(if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { '300' } else { '360' }) } else { ConvertTo-GridLength '0' })
+}
+$uiBody.Add_SizeChanged({ Update-InspectorVisibility })
+# Auto-hide help: no panel; the help shows as a tooltip on each setting instead.
+$script:autoHideApplied = $null
+function Sync-AutoHideHelp {
+    $on = Test-AutoHideHelp
+    if ($script:autoHideApplied -eq $on) { return }
+    $script:autoHideApplied = $on
+    foreach ($r in $script:uiRows.Values) {
+        if ($on -and $help[$r.Key]) {
+            $tt = New-Object Windows.Controls.ToolTip
+            $tt.Content = (New-Tb ("$($labels[$r.Key])`n`n" + [string]$help[$r.Key]) 12.5 'TextBrush' -Wrap)
+            $r.Border.ToolTip = $tt
+            [Windows.Controls.ToolTipService]::SetInitialShowDelay($r.Border, 450)
+            [Windows.Controls.ToolTipService]::SetShowDuration($r.Border, 60000)
+        } else { $r.Border.ToolTip = $null }
+    }
+    Update-InspectorVisibility
+}
+
+# =============================== UI scale ===============================
+$script:uiScaleNow = 1.0
+function Get-UiScaleWanted {
+    $v = [string]$s.UiScale
+    if ($v -match '^(\d+)%$') { return [double]$Matches[1] / 100 }
+    $w = $script:uiWin.ActualWidth; if ($w -le 0) { $w = $script:uiWin.Width }
+    $a = [math]::Round(($w / 1440) / 0.05) * 0.05
+    [math]::Max(0.9, [math]::Min(1.25, $a))
+}
+function Sync-UiScale {
+    $want = Get-UiScaleWanted
+    if ([math]::Abs($want - $script:uiScaleNow) -lt 0.001) { return }
+    $script:uiScaleNow = $want
+    $uiRoot.LayoutTransform = $(if ($want -eq 1.0) { $null } else { New-Object Windows.Media.ScaleTransform -ArgumentList $want, $want })
+}
+$script:uiWin.Add_SizeChanged({ if ([string]$s.UiScale -eq 'Auto' -or -not $s.UiScale) { Sync-UiScale } })
+
+# =============================== the launch dock and Show-Tier ===============================
+function Update-PlayState {
+    $ok = $script:uiFolderOk
+    Res $uiDockIcon 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
+    Res $uiDockGlyph 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
+    $uiDockGlyph.Text = [string][char]$(if ($ok) { 0xE73E } else { 0xE7BA })
+    $uiDockIcon.ToolTip = $(if ($ok) { TL 'ui.ready' 'Ready to play' } else { TL 'ui.setup' 'Choose your game folder' })
+}
+$uiDockIcon.Add_MouseLeftButtonUp({ Select-Page 0 })
+$uiTweakChip.Add_MouseLeftButtonUp({
+    # The first page with changes.
+    foreach ($pg in $script:uiPages) { if ($pg.Settings -and $pg.Badge.Visibility -eq 'Visible') { Select-Page $pg.Index; return } }
+})
+function Set-DockSummary([string]$sum) {
+    $uiDockSummary.Inlines.Clear()
+    $parts = $sum -split '\s+\|\s+', 2
+    $r1 = New-Object Windows.Documents.Run $parts[0].Trim(); $r1.FontWeight = 'SemiBold'; Res $r1 'Foreground' 'TextBrush'
+    $uiDockSummary.Inlines.Add($r1)
+    if ($parts.Count -gt 1) {
+        $r2 = New-Object Windows.Documents.Run ('   ' + [char]0x00B7 + '   '); Res $r2 'Foreground' 'FaintBrush'
+        $r3 = New-Object Windows.Documents.Run $parts[1].Trim(); Res $r3 'Foreground' 'MutedBrush'
+        $uiDockSummary.Inlines.Add($r2); $uiDockSummary.Inlines.Add($r3)
+    }
+    $uiDockSummary.ToolTip = $sum
+}
+function Show-Tier {
+    if (-not $script:ready) { return }
+    Read-Form
+    Sync-AutoHideHelp
+    Sync-UiScale
+    $prof = Get-SeriesProfile $hw $s
+    $prev = $script:uiSetting; $script:uiSetting = $true
+    try { foreach ($rb in $script:uiProfCards) { $on = ([string]$rb.Tag -eq [string]$prof); if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on } } } finally { $script:uiSetting = $prev }
+    $low = ((Get-Profile $hw $s) -eq 'Low end')
+    $uiProfNoteText.Text = $(if ($low) { 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
+    $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
+    $boxes['UpscaleQuality'].IsEnabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
+    $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
+    Set-StatusLine
+
+    # Settings changed from their default: an accent dot by the name; counts on the sidebar tabs.
+    $modCount = @{}
+    foreach ($key in @($keyPage.Keys)) {
+        $rec = $script:uiRows[$key]; if (-not $rec) { continue }
+        if ($key -eq 'Theme' -or $key -eq 'Language') { $rec.Dot.Visibility = 'Collapsed'; continue }
+        if ($key -eq 'Extra') { $cur = $xt.Text.Trim() }
+        else { if (-not $boxes.ContainsKey($key)) { continue }; $cur = Get-Val $boxes[$key] }
+        $isMod = ("$cur" -ne (Get-BaseVal $key))
+        $rec.Dot.Visibility = $(if ($isMod) { 'Visible' } else { 'Collapsed' })
+        if ($isMod) { $modCount[$keyPage[$key]] = 1 + [int]$modCount[$keyPage[$key]] }
+    }
+    $tot = 0
+    foreach ($pg in $script:uiPages) {
+        if (-not $pg.Settings) { continue }
+        $n = [int]$modCount[$pg.Key]; $tot += $n
+        $pg.Badge.Visibility = $(if ($n -gt 0) { 'Visible' } else { 'Collapsed' })
+        $pg.BadgeText.Text = [string]$n
+        $pg.Badge.ToolTip = "$n " + $(if ($n -ne 1) { T 'footer.tweaks' } else { T 'footer.tweak' })
+    }
+    # Launch dock: a chip when anything differs from the defaults.
+    $uiTweakChip.Visibility = $(if ($tot -gt 0) { 'Visible' } else { 'Collapsed' })
+    $uiTweakText.Text = "$tot " + $(if ($tot -ne 1) { T 'footer.tweaks' } else { T 'footer.tweak' })
+    Set-DockSummary $launchSummary
+    Update-PlayState
+    if ($script:uiDescKey) { Set-Desc $script:uiDescKey }
+}
+
+# =============================== theme and language ===============================
 function Switch-Theme($name) {
-    $WM_SETREDRAW = 0x000B
-    [void][jaxeLauncher.Win32]::SendMessage($f.Handle, $WM_SETREDRAW, 0, 0)
-    try {
-        Set-ThemePalette $name
-        $thOld = $script:PalPrev
-        $thNew = [ordered]@{ Bg = $script:Bg; Side = $script:Side; Card = $script:Card; Panel = $script:Panel; Line = $script:Line; Text = $script:Text
-            Muted = $script:Muted; Red = $script:Red; Hover = $script:Hover; Sunset = $script:Sunset; Peach = $script:Peach }
-        # Old colour (ARGB) -> new colour; the first role listed wins where two roles shared a colour.
-        $thMap = @{}
-        foreach ($thRole in 'Bg', 'Side', 'Card', 'Panel', 'Line', 'Text', 'Muted', 'Red', 'Hover', 'Sunset', 'Peach') {
-            $thK = $thOld[$thRole].ToArgb(); if (-not $thMap.ContainsKey($thK)) { $thMap[$thK] = $thNew[$thRole] }
-        }
-        # Phase 1: read every control's colours; phase 2: write them (so inherited colours cannot be mapped twice).
-        $thAll = New-Object 'System.Collections.Generic.List[System.Windows.Forms.Control]'
-        $thSeen = New-Object 'System.Collections.Generic.HashSet[System.Windows.Forms.Control]'
-        $thWalk = $null
-        $thWalk = { param($thC) if (($thC -is [Windows.Forms.Control]) -and $thSeen.Add($thC)) { $thAll.Add($thC); foreach ($thCh in $thC.Controls) { & $thWalk $thCh } } }
-        foreach ($thRt in $f, $sidebar, $bar, $descPanel, $gsp) { if ($thRt) { & $thWalk $thRt } }
-        foreach ($thPg in $pages) { if ($thPg) { & $thWalk $thPg } }
-        if ($pgSearch) { & $thWalk $pgSearch }
-        $thTodo = New-Object 'System.Collections.Generic.List[object]'
-        foreach ($thC in $thAll) {
-            foreach ($thProp in 'BackColor', 'ForeColor') {
-                $thCur = $thC.$thProp
-                if ($thCur.A -gt 0 -and $thMap.ContainsKey($thCur.ToArgb())) { $thTodo.Add(@($thC, $thProp, $thMap[$thCur.ToArgb()])) }
-            }
-            if ($thC -is [Windows.Forms.Button]) {
-                foreach ($thProp in 'BorderColor', 'MouseOverBackColor', 'MouseDownBackColor') {
-                    $thCur = $thC.FlatAppearance.$thProp
-                    if ($thCur.A -gt 0 -and $thMap.ContainsKey($thCur.ToArgb())) { $thTodo.Add(@($thC.FlatAppearance, $thProp, $thMap[$thCur.ToArgb()])) }
-                }
-            }
-        }
-        foreach ($thI in $thTodo) { try { $thI[0].($thI[1]) = $thI[2] } catch { } }
-
-        # Pieces whose colour is not a plain palette role.
-        $f.BackColor = $Bg; $f.ForeColor = $Text
-        $accent.BackColor = $Red
-        $brandLbl.ForeColor = $Red; $plusLbl.ForeColor = (Get-PlusColor)
-        Update-DarkBarTheme
-        $play.BackColor = $Peach; $play.ForeColor = $PlayFg; $play.FlatAppearance.MouseOverBackColor = $PlayHover
-        $play.Font = if ($Gradient) { New-Object Drawing.Font('Segoe UI Black', 13.5) } else { New-Object Drawing.Font('Segoe UI Semibold', 12.5) }
-        $play.Tag = $null
-        Set-SidebarScale (Get-UiMult) -Force
-        $band.BackColor = $Red; $band.Visible = $true
-        foreach ($thC in $boxes.Values) {
-            if ($thC.Name -eq 'jaxeSlider') { Set-Slider $thC ([string]$thC.Tag) }
-            elseif ($thC -is [Windows.Forms.Panel]) { Set-Seg $thC ([string]$thC.Tag) }
-        }
-        Set-RightEdges
-
-        # Repaint every custom-painted panel, slider, card and button.
-        foreach ($thC in $thAll) { $thC.Invalidate() }
-        # The Santos wallpaper appears or goes with the theme: repaint the host and every page whole.
-        $pagesHost.Invalidate($true); foreach ($thPg in $pages) { $thPg.Invalidate($true) }; $pgSearch.Invalidate($true)
-        Set-RightEdges
-        Set-TitleBarTheme
-        $script:ready = $true
-        Show-Tier
-        if (-not $script:searchActive) {
-            $thCur = 0
-            for ($thJ = 0; $thJ -lt $pages.Count; $thJ++) { if ($pages[$thJ].Visible) { $thCur = $thJ; break } }
-            Select-Page $thCur
-        }
-        $f.PerformLayout()
-    } finally {
-        [void][jaxeLauncher.Win32]::SendMessage($f.Handle, $WM_SETREDRAW, 1, 0)
-        $f.Invalidate($true)
-        $f.Refresh()
-    }
+    Set-UiTheme $name
+    $s.Theme = $script:CurTheme
+    Set-Val 'Theme'
+    $script:ready = $true
+    Show-Tier
+    Show-Toast ((TL 'ui.themeSet' 'Theme: {0}') -f $script:CurTheme) 'E790'
 }
-
-
-# ---- live language switch: every text is read again through T, no restart ----
 function Apply-Language {
-    $f.SuspendLayout()
-    try {
-        foreach ($alK in @($labels.Keys)) { $labels[$alK] = T "lbl.$alK" }
-        foreach ($alK in @($help.Keys)) { $help[$alK] = T "help.$alK" }
-        foreach ($alK in @($rowLabels.Keys)) {
-            $alL = $rowLabels[$alK]; if (-not $alL) { continue }
-            $alMark = if ($alL.Text.StartsWith($Bullet)) { $Bullet } else { '' }
-            $alL.Text = $alMark + $labels[$alK]
-        }
-        foreach ($alR in @($script:trList)) {
-            try { $alR.C.($alR.Prop) = $alR.Pre + (T $alR.K) } catch { }
-            try { $alR.C.Invalidate() } catch { }
-        }
-        for ($alJ = 0; $alJ -lt $navNames.Count; $alJ++) { $navBtns[$alJ].Text = T ('nav.' + $navNames[$alJ]) }
-        Update-SlotButtons
-        try { if ($script:logMode -eq 'mods' -and $logText) { $logText.Text = (Get-LogMods); $logText.SelectionStart = 0; $logText.SelectionLength = 0 } } catch { }
-        try { if ($script:logMode -eq 'release' -and $logText -and $script:relText) { $logText.Text = (Get-ReleaseDisplay); $logText.SelectionStart = 0; $logText.SelectionLength = 0 } } catch { }
-        try { $acs.Clear(); $acs.AddRange([string[]]@($labels.Values | Sort-Object -Unique)) } catch { }
-        Show-Tier
-        if ($boxes['Language']) { Set-Desc 'Language' }
-    } finally { $f.ResumeLayout($true) }
+    foreach ($alK in @($labels.Keys)) { $labels[$alK] = T "lbl.$alK" }
+    foreach ($alK in @($help.Keys)) { $help[$alK] = T "help.$alK" }
+    foreach ($r in $script:uiRows.Values) { $r.Label.Text = $labels[$r.Key]; $r.Hint.Text = Get-HelpHint $r.Key; $r.Hint.Visibility = $(if ($r.Hint.Text) { 'Visible' } else { 'Collapsed' }) }
+    foreach ($alR in @($script:trList)) {
+        try { $v = $alR.Pre + (T $alR.K); if ($alR.Fx) { $v = & $alR.Fx $v }; $alR.C.($alR.Prop) = $v } catch { }
+    }
+    foreach ($pg in $script:uiPages) {
+        $pg.NavText.Text = T ('nav.' + $pg.Key)
+        $pg.Nav.ToolTip = "$(T ('nav.' + $pg.Key))  ($($pg.Index + 1))"
+    }
+    Update-ProfCardTexts
+    Update-SlotButtons
+    $xtBtn.ToolTip = (T 'btn.switches')
+    if ($script:uiLogShown) { try { Set-LogView $script:logMode } catch { } }
+    $script:autoHideApplied = $null
+    Show-Tier
+    if ($script:searchActive) { Update-GlobalSearch $uiSearchText.Text }
+    if ($boxes['Language']) { Set-Desc 'Language' }
 }
 
-foreach ($rp in @($pages[1], $pages[2], $pages[3], $pgSearch)) { if ($rp) { Set-DB $rp; $rp.Add_Paint($script:rowCardPaint); $rp.Add_Scroll({ $this.Invalidate() }) } }
-# A row's label sits inside its card: painted solid in the card's colour it no longer makes the page redraw the
-# backdrop and every card behind it (20 to 25 labels a page, each a full page repaint on a tab switch).
-foreach ($rl in @($rowLabels.Values)) { if ($rl) { $rl.BackColor = $Card } }
-$descPanel.BackColor = $Bg; Set-DB $descPanel
-$descPanel.Add_Paint({ param($o, $ev)
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $m = Get-UiMult
-    $x = $(if ($null -ne $script:descPageX) { $script:descPageX } else { 0 }) + [int](20 * $m)
-    $w = $(if ($script:descPageW) { $script:descPageW } else { $o.Width }) - [int](44 * $m)
-    $gp = New-RoundPath $x ([int](4 * $m)) $w ($o.Height - [int](10 * $m)) ([int](12 * $m))
-    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
-    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
-})
-$descPanel.Add_Resize({ $this.Invalidate() })
-# The launch line: a rounded card too.
-Set-DB $bar
-$bar.Add_Paint({ param($o, $ev)
-    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $m = Get-UiMult
-    $x = $launchLbl.Left - [int](12 * $m)
-    $gp = New-RoundPath $x ([int](6 * $m)) ($o.Width - $x - [int](24 * $m)) ($o.Height - [int](14 * $m)) ([int](12 * $m))
-    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
-    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
-})
-$bar.Add_Resize({ $this.Invalidate() })
-# Every other flat button (Reset tab, Browse, Open..., Switches, Controls, dialogs made now) gets the rounded look.
-function Round-AllButtons($ctl) {
-    foreach ($c in $ctl.Controls) {
-        if ($c -is [Windows.Forms.Button] -and $c.FlatStyle -eq 'Flat' -and -not $script:roundDone.Contains($c) -and $c -ne $play -and
-            $profBtns -notcontains $c -and -not ($c.Parent -and $c.Parent.Name -eq 'jaxeSlider')) { Set-RoundPaint $c $script:btnPaint }
-        if ($c.Controls.Count) { Round-AllButtons $c }
+# =============================== Play ===============================
+$uiPlayBtn.Add_Click({
+    Read-Form; Save-Settings $s
+    if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
+    $opt = [string](Get-Launch $hw $s).Env.JAXE_SHADER_OPT
+    $had = $s.ShaderOptSeen -or ((Test-Path -LiteralPath $Cache) -and (Get-ChildItem -LiteralPath $Cache -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1))
+    if ($s.ShaderOptSeen -ne $opt) {
+        $s.ShaderOptSeen = $opt; Save-Settings $s
+        if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
-}
-Round-AllButtons $f
-$script:ready = $true
-Update-Folder
-Select-Page 0
-Show-Tier
-$work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-$f.StartPosition = 'Manual'
-$defW = [math]::Min(1440, [int]($work.Width * 0.85)); $defH = [math]::Min(940, [int]($work.Height * 0.9))
-if ($f.Width -lt $defW) { $f.Width = $defW }
-if ($f.Height -lt $defH) { $f.Height = $defH }
-$wp = $null
-try { $wpFile = Join-Path $Root 'winpos.json'; if (Test-Path -LiteralPath $wpFile) { $wp = Get-Content -LiteralPath $wpFile -Raw | ConvertFrom-Json } } catch { $wp = $null }
-if ($wp -and $null -ne $wp.WinW -and $null -ne $wp.WinH -and $null -ne $wp.WinX -and $null -ne $wp.WinY -and [int]$wp.WinW -ge 936 -and [int]$wp.WinH -ge 723) {
-    $rw = [math]::Min([math]::Max([int]$wp.WinW, $defW), $work.Width)
-    $rh = [math]::Min([math]::Max([int]$wp.WinH, $defH), $work.Height)
-    $rx = [math]::Max($work.X, [math]::Min([int]$wp.WinX, $work.Right - $rw))
-    $ry = [math]::Max($work.Y, [math]::Min([int]$wp.WinY, $work.Bottom - $rh))
-    $f.Bounds = New-Object Drawing.Rectangle($rx, $ry, $rw, $rh)
-    if ($wp.WinMax -eq $true) { $f.WindowState = 'Maximized' }
-} else {
-    if ($f.Height -gt $work.Height) { $f.Height = $work.Height }
-    $f.Location = New-Object Drawing.Point(($work.X + [math]::Max(0, ($work.Width - $f.Width) / 2)), ($work.Y + [math]::Max(0, ($work.Height - $f.Height) / 2)))
-}
-Apply-ScaledLayout
-$f.Add_Shown({ Apply-ScaledLayout })
-# After the window is up, each page is made ready in the background, one per tick: its controls get their window
-# handles and it is drawn once off screen (fonts, text and pictures cached). A page's first visit otherwise did all
-# that on the click, up to a third of a second.
-$script:warmQueue = New-Object Collections.Queue
-$script:warmTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 120 }
-$script:warmTimer.Add_Tick({
-    if ($script:warmQueue.Count -eq 0) { $script:warmTimer.Stop(); return }
-    $root = $script:warmQueue.Dequeue()
-    $walk = $null
-    $walk = { param($c) if (-not $c.IsHandleCreated) { [void]$c.Handle }; foreach ($ch in $c.Controls) { & $walk $ch } }
-    try { & $walk $root } catch { }
-    try {
-        if ($root.Width -gt 0 -and $root.Height -gt 0) {
-            $wb = New-Object Drawing.Bitmap($root.Width, $root.Height)
-            try { $root.DrawToBitmap($wb, (New-Object Drawing.Rectangle(0, 0, $root.Width, $root.Height))) } finally { $wb.Dispose() }
-        }
-    } catch { }
+    Start-Game $s $hw | Out-Null
 })
-$f.Add_Shown({
-    foreach ($wr in @($descPanel) + @($pages) + @($pgSearch)) { if ($wr) { $script:warmQueue.Enqueue($wr) } }
-    $script:warmTimer.Start()
+
+# =============================== keyboard ===============================
+$script:uiWin.Add_PreviewKeyDown({
+    param($snd, $ev)
+    $key = $(if ($ev.Key -eq 'System') { $ev.SystemKey } else { $ev.Key })
+    $mods = [Windows.Input.Keyboard]::Modifiers
+    $ctrl = ($mods -band [Windows.Input.ModifierKeys]::Control) -ne 0
+    $shift = ($mods -band [Windows.Input.ModifierKeys]::Shift) -ne 0
+    $alt = ($mods -band [Windows.Input.ModifierKeys]::Alt) -ne 0
+    $fe = [Windows.Input.Keyboard]::FocusedElement
+    $typing = ($fe -is [Windows.Controls.TextBox])
+    $dropped = ($fe -is [Windows.Controls.ComboBox] -and $fe.IsDropDownOpen) -or ($fe -is [Windows.Controls.ComboBoxItem])
+    if ($key -eq 'Escape') {
+        if ($dropped) { return }
+        if ($typing) {
+            if ($fe -eq $uiSearchText -and $uiSearchText.Text.Length -gt 0) { $uiSearchText.Text = '' }
+            [void]$script:uiPages[$script:uiCurPage].Nav.Focus()
+            $ev.Handled = $true
+        } elseif ($script:searchActive) { $uiSearchText.Text = ''; $ev.Handled = $true }
+        return
+    }
+    if ($key -eq 'F5' -or ($ctrl -and ($key -eq 'Return' -or $key -eq 'Enter'))) {
+        if ($uiPlayBtn.IsEnabled) { $uiPlayBtn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+        $ev.Handled = $true; return
+    }
+    if ($ctrl -and $key -eq 'Tab') {
+        $cnt = $script:uiPages.Count; $cur = $script:uiCurPage
+        Select-Page $(if ($shift) { ($cur + $cnt - 1) % $cnt } else { ($cur + 1) % $cnt })
+        $ev.Handled = $true; return
+    }
+    if ($ctrl -and $key -eq 'F') { [void]$uiSearchText.Focus(); $uiSearchText.SelectAll(); $ev.Handled = $true; return }
+    if ($typing -or $ctrl -or $alt -or $shift -or $dropped) { return }
+    if ($key.ToString() -match '^(?:D|NumPad)([1-7])$') {
+        $idx = [int]$Matches[1] - 1
+        if ($idx -lt $script:uiPages.Count) { Select-Page $idx; $ev.Handled = $true }
+    }
 })
+
+# =============================== controller (XInput) ===============================
+# D-pad or left stick: up/down move between controls (the focus ring shows where), left/right change the value.
+# A: press / open a list / pick. B: close a list or back out. LB / RB: previous / next page. Start: Play.
+# Right stick: scroll. Only while a launcher window is in front, so the game's own use of the pad never reaches it.
+$script:padPrev = 0; $script:padRep = @{ 1 = 0; 2 = 0; 4 = 0; 8 = 0 }
+function Send-PadDir([int]$m) {
+    $fe = [Windows.Input.Keyboard]::FocusedElement
+    $open = ($fe -is [Windows.Controls.ComboBoxItem]) -or ($fe -is [Windows.Controls.ComboBox] -and $fe.IsDropDownOpen)
+    $vert = ($m -eq 1 -or $m -eq 2)
+    if ($open) { [jaxeUi.Native]::Key($(switch ($m) { 1 { 0x26 } 2 { 0x28 } 4 { 0x26 } 8 { 0x28 } }), $false); return }
+    if ($vert) { [jaxeUi.Native]::Key(0x09, ($m -eq 1)); return }
+    $left = ($m -eq 4)
+    if ($fe -is [Windows.Controls.ComboBox]) { [jaxeUi.Native]::Key($(if ($left) { 0x26 } else { 0x28 }), $false); return }
+    [jaxeUi.Native]::Key($(if ($left) { 0x25 } else { 0x27 }), $false)
+}
+function Step-Pad {
+    $b = [jaxeUi.Pad]::Read()
+    if ($b -lt 0) { $script:padPrev = 0; return }
+    if (-not [jaxeUi.Native]::Ours()) { $script:padPrev = $b; return }
+    $press = $b -band (-bnot $script:padPrev); $script:padPrev = $b
+    $main = $script:uiWin.IsActive
+    $now = [Environment]::TickCount
+    foreach ($m in 1, 2, 4, 8) {
+        if (-not ($b -band $m)) { continue }
+        if ($press -band $m) { $script:padRep[$m] = $now + 380 }
+        elseif (($now - $script:padRep[$m]) -ge 0) { $script:padRep[$m] = $now + 110 }
+        else { continue }
+        Send-PadDir $m
+    }
+    if ($press -band 0x1000) {
+        $fe = [Windows.Input.Keyboard]::FocusedElement
+        if ($fe -is [Windows.Controls.ComboBox]) { $fe.IsDropDownOpen = -not $fe.IsDropDownOpen }
+        elseif ($fe -is [Windows.Controls.ComboBoxItem]) { [jaxeUi.Native]::Key(0x0D, $false) }
+        elseif ($fe -is [Windows.Controls.Primitives.ButtonBase]) { [jaxeUi.Native]::Key(0x20, $false) }
+        elseif ($fe -is [Windows.Controls.Slider]) { $r = $script:uiRows[[string]$fe.Tag]; if ($r) { $r.ProfBtn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) } }
+        else { [jaxeUi.Native]::Key(0x0D, $false) }
+    }
+    if ($press -band 0x2000) { [jaxeUi.Native]::Key(0x1B, $false) }
+    if (-not $main) { return }
+    if ($press -band 0x0300) {
+        $cnt = $script:uiPages.Count; $cur = $script:uiCurPage
+        Select-Page $(if ($press -band 0x0100) { ($cur + $cnt - 1) % $cnt } else { ($cur + 1) % $cnt })
+        [void]$script:uiPages[$script:uiCurPage].Nav.Focus()
+    }
+    if (($press -band 0x0010) -and $uiPlayBtn.IsEnabled) { $uiPlayBtn.RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+    $ry = [jaxeUi.Pad]::RY
+    if ([math]::Abs($ry) -gt 9000) { $uiScroll.ScrollToVerticalOffset([math]::Max(0, $uiScroll.VerticalOffset - $ry / 900)) }
+}
+$script:padTimer = New-Object Windows.Threading.DispatcherTimer
+$script:padTimer.Interval = [TimeSpan]::FromMilliseconds(40)
+$script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
+
+# =============================== start ===============================
 # After a crash (jaxe's crashes.log or the game's own crash report newer than the last one asked about), the
-# launcher offers to save the logs zip to the desktop at its next start: players rarely find a logs button.
+# launcher offers to send or save the logs at its next start: players rarely find a logs button.
 function Ask-CrashUpload {
     if (-not $TitleId) { return }
     $data = Join-Path $Root "data\$TitleId"
@@ -9235,31 +8940,26 @@ function Ask-CrashUpload {
     if ($s.CrashSeen -eq $stamp) { return }
     $first = -not $s.CrashSeen
     $s.CrashSeen = $stamp; Save-Settings $s
-    # (An install updated from a build without this asks nothing about crashes from before it.)
     if ($first -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
-    # A normal close or quit is no crash (players were asked after every exit): the newest run log says how it ended.
+    # A normal close or quit is no crash: the newest run log says how it ended.
     $run = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
         (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
         -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
     if ($ReportUrl -and $s.CrashReports -eq 'Always') {
-        # Chosen by the user (System > Crash reports): sent without a question, and quietly whether or not it arrives.
         [void](Send-Report 'crash')
     }
     elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
         $a = Show-Msg (TL 'msg.crashSend' "The game crashed last time.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
         if ($a -eq 'Yes') {
-            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::WaitCursor
-            $r = Send-Report 'crash'
-            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::Default
+            Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''; Update-UiNow
+            try { $r = Send-Report 'crash' } finally { Set-UiBusy $false }
             Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
         }
         elseif ($a -eq 'No') { Save-Logs }
     }
     elseif ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
-    # A 'device removed' crash (the card's driver stopped the game) with the AMD crash fix off on this card: offer it.
-    # (Players' 07.2 logs: most crashes on RX 7000/9000 were these; the fix stays opt-in there, as it made shadows
-    # under bridges flicker on an RX 9070 XT.)
+    # A 'device removed' crash with the AMD crash fix off on this card: offer it.
     if ($s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
         $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($err -and (Select-String -LiteralPath $err.FullName -Pattern 'device removed' -SimpleMatch -Quiet)) {
@@ -9270,275 +8970,73 @@ function Ask-CrashUpload {
         }
     }
 }
-if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
-$f.KeyPreview = $true
-$f.Add_KeyDown({
-    param($o, $ev)
-    $typing = ($f.ActiveControl -is [Windows.Forms.TextBoxBase])
-    if ($ev.KeyCode -eq 'Escape') {
-        if ($typing) {
-            # In a search box Esc also clears it, which shows every row again.
-            if ($f.ActiveControl.Name -eq 'jaxeSearch' -and $f.ActiveControl.Text.Length -gt 0) { $f.ActiveControl.Text = '' }
-            [void]$sidebar.Focus()
-            if ($f.ActiveControl -is [Windows.Forms.TextBoxBase]) { try { $f.ActiveControl = $navBtns[0] } catch { } }
-            $ev.Handled = $true; $ev.SuppressKeyPress = $true
-        }
-        return
-    }
-    if ($ev.KeyCode -eq 'F5' -or ($ev.Control -and $ev.KeyCode -eq 'Return')) {
-        if ($play.Enabled) { $play.PerformClick() }
-        $ev.Handled = $true; $ev.SuppressKeyPress = $true
-        return
-    }
-    if ($ev.Control -and $ev.KeyCode -eq 'Tab') {
-        $cur = 0
-        for ($j = 0; $j -lt $pages.Count; $j++) { if ($pages[$j].Visible) { $cur = $j; break } }
-        $next = if ($ev.Shift) { ($cur + $pages.Count - 1) % $pages.Count } else { ($cur + 1) % $pages.Count }
-        Select-Page $next
-        $ev.Handled = $true; $ev.SuppressKeyPress = $true
-        return
-    }
-    if ($ev.Control -and $ev.KeyCode -eq 'F') {
-        [void]$gtb.Focus(); $gtb.SelectAll()
-        $ev.Handled = $true; $ev.SuppressKeyPress = $true
-        return
-    }
-    if ($typing -or $ev.Control -or $ev.Alt -or $ev.Shift) { return }
-    if (($f.ActiveControl -is [Windows.Forms.ComboBox]) -and $f.ActiveControl.DroppedDown) { return }
-    if ($ev.KeyCode.ToString() -match '^(?:D|NumPad)([1-6])$') {
-        $idx = [int]$Matches[1] - 1
-        if ($idx -lt $pages.Count) { Select-Page $idx; $ev.Handled = $true; $ev.SuppressKeyPress = $true }
-    }
+
+New-DesktopShortcut $s
+# Narrow content: the tool grids fall to one column.
+$uiPagesHost.Add_SizeChanged({
+    $cols = $(if ($this.ActualWidth -lt 720) { 1 } else { 2 })
+    foreach ($g in $script:uiToolGrids) { $g.Columns = $cols }
+    $uiProfGrid.Columns = $cols
+    $qsGrid.Columns = $(if ($this.ActualWidth -lt 820) { 1 } else { 3 })
+    $slGrid.Columns = $(if ($this.ActualWidth -lt 720) { 2 } else { 4 })
 })
-# ---- controller in the launcher (XInput) ----
-# D-pad or left stick: up/down move between the settings (an accent frame shows where), left/right change the value
-# (pills, sliders, lists) or move along a line of buttons. A: press the button, open a list, cycle a pill, slider to
-# Profile and back. B: close a list, leave a text box. LB / RB: previous / next tab. Start: Play. Right stick: scroll.
-# In a message box or dialog: the d-pad moves, A = Enter, B = Esc. Only while a launcher window is in front, so the
-# game's own use of the controller never reaches it.
-$script:padOk = $false
-try {
-    Add-Type -Namespace jaxeLauncher -Name Pad -MemberDefinition @'
-[StructLayout(LayoutKind.Sequential)] public struct XState { public uint Packet; public ushort Buttons; public byte LT; public byte RT; public short LX; public short LY; public short RX; public short RY; }
-[DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")] static extern uint Get14(uint i, out XState s);
-[DllImport("xinput9_1_0.dll", EntryPoint = "XInputGetState")] static extern uint Get91(uint i, out XState s);
-[DllImport("user32.dll")] static extern System.IntPtr GetForegroundWindow();
-[DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint pid);
-[DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, System.UIntPtr extra);
-static int lib = 0, pad = -1, nextScan = 0;
-static uint me = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
-public static int RY;
-static bool One(int i, out XState s) {
-    s = new XState();
-    if (lib == 2) return false;
-    try { return (lib == 0 ? Get14((uint)i, out s) : Get91((uint)i, out s)) == 0; }
-    catch (System.DllNotFoundException) { lib++; return One(i, out s); }
-    catch (System.EntryPointNotFoundException) { lib++; return One(i, out s); }
+# Window size and place (winpos.json): kept within the screen.
+$uiWork = [Windows.SystemParameters]::WorkArea
+$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Min(940, [math]::Floor($uiWork.Height * 0.9))
+$script:uiWin.Width = $uiDefW; $script:uiWin.Height = $uiDefH
+$script:uiWin.MinWidth = [math]::Min(1020, $uiWork.Width); $script:uiWin.MinHeight = [math]::Min(660, $uiWork.Height)
+$uiWp = $null
+try { $uiWpFile = Join-Path $Root 'winpos.json'; if (Test-Path -LiteralPath $uiWpFile) { $uiWp = Get-Content -LiteralPath $uiWpFile -Raw | ConvertFrom-Json } } catch { $uiWp = $null }
+if ($uiWp -and $null -ne $uiWp.WinW -and $null -ne $uiWp.WinH -and $null -ne $uiWp.WinX -and $null -ne $uiWp.WinY -and $uiWp.Ui -eq 'wpf') {
+    $rw = [math]::Min([math]::Max([double]$uiWp.WinW, $script:uiWin.MinWidth), $uiWork.Width)
+    $rh = [math]::Min([math]::Max([double]$uiWp.WinH, $script:uiWin.MinHeight), $uiWork.Height)
+    $script:uiWin.Width = $rw; $script:uiWin.Height = $rh
+    $script:uiWin.Left = [math]::Max($uiWork.X, [math]::Min([double]$uiWp.WinX, $uiWork.Right - $rw))
+    $script:uiWin.Top = [math]::Max($uiWork.Y, [math]::Min([double]$uiWp.WinY, $uiWork.Bottom - $rh))
+    if ($uiWp.WinMax -eq $true) { $script:uiWin.WindowState = 'Maximized' }
+} else {
+    $script:uiWin.Left = $uiWork.X + [math]::Max(0, ($uiWork.Width - $script:uiWin.Width) / 2)
+    $script:uiWin.Top = $uiWork.Y + [math]::Max(0, ($uiWork.Height - $script:uiWin.Height) / 2)
 }
-// Buttons of the controller in use (the left stick folded into the d-pad bits), or -1 with none.
-public static int Read() {
-    XState s = new XState();
-    if (pad < 0 || !One(pad, out s)) {
-        pad = -1; RY = 0;
-        int now = System.Environment.TickCount;
-        if (now - nextScan < 0) return -1;
-        nextScan = now + 1000;
-        for (int i = 0; i < 4 && pad < 0; i++) if (One(i, out s)) pad = i;
-        if (pad < 0) return -1;
-    }
-    int b = s.Buttons;
-    if (s.LY > 16000) b |= 1;
-    if (s.LY < -16000) b |= 2;
-    if (s.LX < -16000) b |= 4;
-    if (s.LX > 16000) b |= 8;
-    RY = s.RY;
-    return b;
-}
-public static System.IntPtr Front() { return GetForegroundWindow(); }
-public static bool Ours() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return p == me; }
-public static void Key(byte vk, bool shift) {
-    uint ext = (vk >= 0x21 && vk <= 0x28) ? 1u : 0u;
-    if (shift) keybd_event(0x10, 0, 0, System.UIntPtr.Zero);
-    keybd_event(vk, 0, ext, System.UIntPtr.Zero);
-    keybd_event(vk, 0, ext | 2u, System.UIntPtr.Zero);
-    if (shift) keybd_event(0x10, 0, 2, System.UIntPtr.Zero);
-}
-'@
-    $script:padOk = $true
-} catch { }
-$script:padPrev = 0; $script:padRep = @{ 1 = 0; 2 = 0; 4 = 0; 8 = 0 }; $script:padCtl = $null; $script:padRing = $null
-function Get-PadPage { foreach ($pg in (@($pages) + @($pgSearch))) { if ($pg -and $pg.Visible) { return $pg } }; $null }
-# A pill row: a panel of buttons whose Tag is the value of one of them.
-function Test-PadSeg($c) {
-    if ($c -isnot [Windows.Forms.Panel] -or $c.Name -eq 'jaxeSlider' -or $c.Controls.Count -lt 2) { return $false }
-    foreach ($b in $c.Controls) { if ($b -isnot [Windows.Forms.Button]) { return $false } }
-    foreach ($b in $c.Controls) { if ([string]$b.Tag -eq [string]$c.Tag) { return $true } }
-    $false
-}
-# What the controller can stop on in a page, top to bottom and left to right, with the line each is on.
-function Get-PadTargets($pg) {
-    $found = New-Object Collections.ArrayList
-    $walk = {
-        param($ctl)
-        foreach ($c in $ctl.Controls) {
-            if (-not $c.Visible) { continue }
-            if ($c.Name -eq 'jaxeSlider' -or (Test-PadSeg $c) -or $c -is [Windows.Forms.ButtonBase] -or $c -is [Windows.Forms.TextBoxBase] -or $c -is [Windows.Forms.ListControl]) {
-                if ($c.Enabled) { [void]$found.Add($c) }
-                continue
-            }
-            if ($c.Controls.Count) { & $walk $c }
-        }
-    }
-    & $walk $pg
-    $pts = @(foreach ($c in $found) { $p = $pg.PointToClient($c.PointToScreen([Drawing.Point]::Empty)); [pscustomobject]@{ C = $c; X = $p.X; Y = $p.Y; Row = 0 } })
-    $pts = @($pts | Sort-Object Y, X)
-    $row = 0; $y0 = $null
-    foreach ($t in $pts) { if ($null -ne $y0 -and ($t.Y - $y0) -gt 14) { $row++; $y0 = $t.Y } elseif ($null -eq $y0) { $y0 = $t.Y }; $t.Row = $row }
-    @($pts | Sort-Object Row, X)
-}
-function Show-PadRing($pg, $c) {
-    if (-not $script:padRing) { $script:padRing = @(1..4 | ForEach-Object { New-Object Windows.Forms.Panel -Property @{ BackColor = $Red; Enabled = $false } }) }
-    $p = $pg.PointToClient($c.PointToScreen([Drawing.Point]::Empty))
-    $m = 3; $th = 2
-    $rx = $p.X - $m; $ry = $p.Y - $m; $rw = $c.Width + 2 * $m; $rh = $c.Height + 2 * $m
-    $rects = @(
-        (New-Object Drawing.Rectangle($rx, $ry, $rw, $th)), (New-Object Drawing.Rectangle($rx, ($ry + $rh - $th), $rw, $th)),
-        (New-Object Drawing.Rectangle($rx, $ry, $th, $rh)), (New-Object Drawing.Rectangle(($rx + $rw - $th), $ry, $th, $rh)))
-    for ($q = 0; $q -lt 4; $q++) {
-        $r = $script:padRing[$q]
-        if ($r.Parent -ne $pg) { $pg.Controls.Add($r) }
-        $r.Bounds = $rects[$q]; $r.Visible = $true; $r.BringToFront()
-    }
-}
-function Hide-PadRing { if ($script:padRing) { foreach ($r in $script:padRing) { $r.Visible = $false } }; $script:padCtl = $null }
-function Set-PadTarget($pg, $c) {
-    $script:padCtl = $c
-    if ($c.AccessibleDescription) { try { Set-Desc $c.AccessibleDescription } catch { } }
-    try { $pg.ScrollControlIntoView($c) } catch { }
-    Show-PadRing $pg $c
-}
-# Left / right on a value: the next pill, slider step or list item. $true when the target holds a value.
-function Step-PadValue($c, $d) {
-    if ($c -is [Windows.Forms.ComboBox]) {
-        $n = [math]::Max(0, [math]::Min($c.Items.Count - 1, $c.SelectedIndex + $d))
-        if ($n -ne $c.SelectedIndex) { $c.SelectedIndex = $n }
-        return $true
-    }
-    if ($c.Name -eq 'jaxeSlider') {
-        $k = $c.AccessibleDescription; $st = @($sliderSteps[$k])
-        if ([string]$c.Tag -eq 'Profile') { $n = [int]$sliderLast[$k] }
-        else {
-            $ix = [array]::IndexOf($st, [string]$c.Tag)
-            $n = [math]::Max(0, [math]::Min($st.Count - 1, $ix + $d))
-            if ($n -eq $ix) { return $true }
-        }
-        Set-Slider $c ([string]$st[$n]); Show-Tier
-        return $true
-    }
-    if (Test-PadSeg $c) {
-        $bs = @($c.Controls | Sort-Object Left)
-        $ix = 0; for ($q = 0; $q -lt $bs.Count; $q++) { if ([string]$bs[$q].Tag -eq [string]$c.Tag) { $ix = $q } }
-        $n = [math]::Max(0, [math]::Min($bs.Count - 1, $ix + $d))
-        if ($n -ne $ix) { $bs[$n].PerformClick() }
-        return $true
-    }
-    $false
-}
-function Move-Pad($m) {
-    $c = $script:padCtl
-    if ($c -is [Windows.Forms.ComboBox] -and $c.DroppedDown -and $m -le 2) { [void](Step-PadValue $c $(if ($m -eq 1) { -1 } else { 1 })); return }
-    $pg = Get-PadPage; if (-not $pg) { return }
-    $ts = @(Get-PadTargets $pg); if (-not $ts.Count) { return }
-    $cur = -1; for ($q = 0; $q -lt $ts.Count; $q++) { if ($ts[$q].C -eq $c) { $cur = $q; break } }
-    if ($cur -lt 0) { Set-PadTarget $pg $ts[0].C; return }
-    if ($m -ge 4) {
-        $d = if ($m -eq 8) { 1 } else { -1 }
-        if (Step-PadValue $c $d) { Show-PadRing $pg $c; return }
-        $n = $cur + $d
-        if ($n -ge 0 -and $n -lt $ts.Count -and $ts[$n].Row -eq $ts[$cur].Row) { Set-PadTarget $pg $ts[$n].C }
-        return
-    }
-    $want = $ts[$cur].Row + $(if ($m -eq 2) { 1 } else { -1 })
-    $x0 = $ts[$cur].X
-    $best = $ts | Where-Object { $_.Row -eq $want } | Sort-Object { [math]::Abs($_.X - $x0) } | Select-Object -First 1
-    if ($best) { Set-PadTarget $pg $best.C }
-}
-function Invoke-PadA {
-    $c = $script:padCtl
-    if (-not $c -or -not $c.Visible) { Move-Pad 2; return }
-    if ($c -is [Windows.Forms.ComboBox]) { if ($c.DroppedDown) { $c.DroppedDown = $false } else { [void]$c.Focus(); $c.DroppedDown = $true }; return }
-    if ($c.Name -eq 'jaxeSlider') { $c.Controls[0].PerformClick(); return }
-    if (Test-PadSeg $c) {
-        $bs = @($c.Controls | Sort-Object Left)
-        $ix = 0; for ($q = 0; $q -lt $bs.Count; $q++) { if ([string]$bs[$q].Tag -eq [string]$c.Tag) { $ix = $q } }
-        $bs[($ix + 1) % $bs.Count].PerformClick(); return
-    }
-    if ($c -is [Windows.Forms.CheckBox]) { $c.Checked = -not $c.Checked; return }
-    if ($c -is [Windows.Forms.Button] -or $c -is [Windows.Forms.RadioButton]) { $c.PerformClick(); return }
-    if ($c -is [Windows.Forms.TextBoxBase]) { [void]$c.Focus() }
-}
-function Invoke-PadB {
-    $c = $script:padCtl
-    if ($c -is [Windows.Forms.ComboBox] -and $c.DroppedDown) { $c.DroppedDown = $false; return }
-    if ($f.ActiveControl -is [Windows.Forms.TextBoxBase]) { [void]$sidebar.Focus() }
-}
-# A message box or another launcher window: keys.
-function Send-PadDir($m) {
-    $af = [Windows.Forms.Form]::ActiveForm
-    $ac = if ($af) { $af.ActiveControl } else { $null }
-    $vk = @{ 1 = 0x26; 2 = 0x28; 4 = 0x25; 8 = 0x27 }[$m]
-    $list = (-not $af) -or ($ac -is [Windows.Forms.ListBox]) -or ($ac -is [Windows.Forms.ListView]) -or ($ac -is [Windows.Forms.TreeView]) -or (($ac -is [Windows.Forms.ComboBox]) -and $ac.DroppedDown)
-    if ($m -le 2 -and -not $list) { [jaxeLauncher.Pad]::Key(0x09, ($m -eq 1)) } else { [jaxeLauncher.Pad]::Key([byte]$vk, $false) }
-}
-function Step-Pad {
-    $b = [jaxeLauncher.Pad]::Read()
-    if ($b -lt 0) { $script:padPrev = 0; return }
-    if (-not [jaxeLauncher.Pad]::Ours()) { $script:padPrev = $b; return }
-    $press = $b -band (-bnot $script:padPrev); $script:padPrev = $b
-    $main = ([jaxeLauncher.Pad]::Front() -eq $f.Handle)
-    $now = [Environment]::TickCount
-    foreach ($m in 1, 2, 4, 8) {
-        if (-not ($b -band $m)) { continue }
-        if ($press -band $m) { $script:padRep[$m] = $now + 380 }
-        elseif (($now - $script:padRep[$m]) -ge 0) { $script:padRep[$m] = $now + 110 }
-        else { continue }
-        if ($main) { Move-Pad $m } else { Send-PadDir $m }
-    }
-    if (-not $main) {
-        if ($press -band 0x1000) {
-            $af = [Windows.Forms.Form]::ActiveForm
-            if ($af -and $af.ActiveControl -is [Windows.Forms.ButtonBase]) { [jaxeLauncher.Pad]::Key(0x20, $false) } else { [jaxeLauncher.Pad]::Key(0x0D, $false) }
-        }
-        if ($press -band 0x2000) { [jaxeLauncher.Pad]::Key(0x1B, $false) }
-        return
-    }
-    if ($press -band 0x1000) { Invoke-PadA }
-    if ($press -band 0x2000) { Invoke-PadB }
-    if ($press -band 0x0300) {
-        $cur = 0
-        for ($j = 0; $j -lt $pages.Count; $j++) { if ($pages[$j].Visible) { $cur = $j; break } }
-        $next = if ($press -band 0x0100) { ($cur + $pages.Count - 1) % $pages.Count } else { ($cur + 1) % $pages.Count }
-        Hide-PadRing; Select-Page $next
-    }
-    if (($press -band 0x0010) -and $play.Enabled) { $play.PerformClick() }
-    $ry = [jaxeLauncher.Pad]::RY
-    if ([math]::Abs($ry) -gt 9000) {
-        $pg = Get-PadPage
-        if ($pg -and $pg.AutoScroll) {
-            $sp = $pg.AutoScrollPosition
-            $pg.AutoScrollPosition = New-Object Drawing.Point((-$sp.X), [math]::Max(0, (-$sp.Y - [int]($ry / 1200))))
-        }
-    }
-}
-if ($script:padOk) {
-    $script:padTimer = New-Object Windows.Forms.Timer -Property @{ Interval = 40 }
-    $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
-    $script:padTimer.Start()
-}
-$f.Add_Activated({ try { [void](Sync-FromGame) } catch { }; Update-Status })
+$script:uiWin.Add_Closing({
+    $script:closing = $true
+    try {
+        $b = if ($script:uiWin.WindowState -eq 'Normal') { New-Object Windows.Rect $script:uiWin.Left, $script:uiWin.Top, $script:uiWin.Width, $script:uiWin.Height } else { $script:uiWin.RestoreBounds }
+        [ordered]@{ WinX = [int]$b.X; WinY = [int]$b.Y; WinW = [int]$b.Width; WinH = [int]$b.Height; WinMax = ($script:uiWin.WindowState -eq 'Maximized'); Ui = 'wpf' } |
+            ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Root 'winpos.json') -Encoding UTF8
+    } catch { }
+    try { Read-Form; Save-Settings $s } catch { }
+})
+$script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
+$script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { } })
+$script:uiFirstShow = $true
+$script:uiWin.Add_ContentRendered({
+    if (-not $script:uiFirstShow) { return }
+    $script:uiFirstShow = $false
+    if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
+})
+$script:uiApp.Add_DispatcherUnhandledException({
+    param($snd, $ev)
+    $ev.Handled = $true
+    $ex = $ev.Exception; while ($ex.InnerException -and $ex -is [Management.Automation.MethodInvocationException]) { $ex = $ex.InnerException }
+    $pos = ''; try { if ($ex.ErrorRecord) { $pos = "`n`n" + $ex.ErrorRecord.InvocationInfo.PositionMessage } } catch { }
+    try { Show-Msg ("Something went wrong:`n`n" + $ex.Message + $pos) 'OK' 'Error' | Out-Null } catch { }
+})
+
+$script:ready = $true
+Update-Folder
+Update-SlotButtons
+Clear-Desc
+Select-Page 0
+Show-Tier
+Sync-UiScale
 Update-Status $true
-[void]$f.ShowDialog()
+$script:uiReadyForMsg = $true
+$script:padTimer.Start()
+$script:uiWin.Show()
+[void]$script:uiApp.Run()
 [Environment]::Exit(0)
+
 } catch {
     [void][Windows.Forms.MessageBox]::Show("The launcher hit an error:`n`n$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)", 'jaxe', 'OK', 'Error')
     [Environment]::Exit(1)
