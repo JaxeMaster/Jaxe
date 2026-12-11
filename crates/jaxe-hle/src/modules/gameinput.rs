@@ -522,10 +522,70 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
     }
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
-    if menu::input_with_keys(held, anything, &raw_vks) {
-        (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
-    } else {
-        (pads, keys)
+    let was_open = menu::menu_open();
+    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    // Closed: the title gets its input back at once, but buttons and keys still held as the menu closed (its
+    // chord, confirm, back) wait for their release; sticks and triggers pass (a drifting stick no longer kept
+    // the pad from the title after F10 closed).
+    let mut held_at_close = HELD_AT_CLOSE.lock().unwrap_or_else(|e| e.into_inner());
+    if was_open && !menu::menu_open() {
+        held_at_close.0 = pads.map(|p| p.map_or(0, |p| p.buttons));
+        held_at_close.1.clone_from(&raw_vks);
+    }
+    if taken {
+        return (pads.map(|p| p.map(|_| PadState::default())), Vec::new());
+    }
+    let (mut pads, mut keys) = (pads, keys);
+    keep_held_at_close(&mut pads, &mut keys, &mut held_at_close);
+    (pads, keys)
+}
+
+/// Takes from `pads` and `keys` what `held` (held at the menu's close) still holds; forgets what was let go.
+fn keep_held_at_close(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>, held: &mut ([u32; PADS], Vec<u8>)) {
+    let (buttons, vks) = held;
+    for (pad, mask) in pads.iter_mut().zip(buttons.iter_mut()) {
+        match pad {
+            Some(pad) => {
+                *mask &= pad.buttons;
+                pad.buttons &= !*mask;
+            }
+            None => *mask = 0,
+        }
+    }
+    vks.retain(|vk| keys.iter().any(|k| k.virtual_key == *vk));
+    if !vks.is_empty() {
+        keys.retain(|k| !vks.contains(&k.virtual_key));
+    }
+}
+
+/// What [`menu_input`] keeps from the title after the settings menu closed: per pad the buttons, and the keys,
+/// held at the close and not let go since.
+static HELD_AT_CLOSE: std::sync::Mutex<([u32; PADS], Vec<u8>)> = std::sync::Mutex::new(([0; PADS], Vec::new()));
+
+#[cfg(test)]
+mod held_at_close_tests {
+    use super::*;
+
+    #[test]
+    fn only_what_was_held_at_the_close_waits_for_its_release() {
+        let mut held = ([0; PADS], vec![0x79]);
+        held.0[0] = VIEW | MENU;
+        let mut pads = [None; PADS];
+        pads[0] = Some(PadState { buttons: VIEW | MENU | A, right_trigger: 1.0, left_x: 0.4, ..PadState::default() });
+        let mut keys = vec![KeyState { virtual_key: 0x79, ..KeyState::default() }, KeyState { virtual_key: 0x57, ..KeyState::default() }];
+        keep_held_at_close(&mut pads, &mut keys, &mut held);
+        let p = pads[0].expect("pad");
+        assert_eq!(p.buttons, A);
+        assert_eq!(p.right_trigger, 1.0);
+        assert_eq!(p.left_x, 0.4);
+        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), vec![0x57]);
+        // VIEW let go: pressed again, it reaches the title; MENU still held, still kept.
+        pads[0] = Some(PadState { buttons: MENU, ..PadState::default() });
+        keep_held_at_close(&mut pads, &mut Vec::new(), &mut held);
+        assert_eq!(pads[0].expect("pad").buttons, 0);
+        pads[0] = Some(PadState { buttons: VIEW | MENU, ..PadState::default() });
+        keep_held_at_close(&mut pads, &mut Vec::new(), &mut held);
+        assert_eq!(pads[0].expect("pad").buttons, VIEW);
     }
 }
 

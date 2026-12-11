@@ -1,0 +1,181 @@
+diff --git a/core/src/dx12_imgui_overlay.cpp b/core/src/dx12_imgui_overlay.cpp
+index 202969b..bcb256c 100644
+--- a/core/src/dx12_imgui_overlay.cpp
++++ b/core/src/dx12_imgui_overlay.cpp
+@@ -133,6 +133,104 @@ Dx12ImGuiOverlay* g_active_overlay = nullptr;
+ SwapChainPresentFn g_orig_present = nullptr;
+ SwapChainResizeBuffersFn g_orig_resize_buffers = nullptr;
+ QueueExecuteCommandListsFn g_orig_execute_lists = nullptr;
++// Another overlay hooking the same slots (one that re-hooks when it finds its hook replaced) can leave each hook's
++// "original" pointing at the other: Present then recursed until the stack ran out. The module's own function for a
++// slot is read from its file on disk (the vtable's slot there, relocated to where the module is loaded), and a
++// detour entered again on the same thread calls that directly, which ends the loop.
++SwapChainPresentFn g_real_present = nullptr;
++SwapChainResizeBuffersFn g_real_resize_buffers = nullptr;
++QueueExecuteCommandListsFn g_real_execute_lists = nullptr;
++thread_local unsigned t_present_depth = 0u;
++thread_local unsigned t_resize_depth = 0u;
++thread_local unsigned t_execute_depth = 0u;
++
++struct DepthGuard {
++    explicit DepthGuard(unsigned& depth) noexcept : depth_(depth), reentered_(depth != 0u) { ++depth_; }
++    ~DepthGuard() { --depth_; }
++    bool reentered() const noexcept { return reentered_; }
++    DepthGuard(const DepthGuard&) = delete;
++    DepthGuard& operator=(const DepthGuard&) = delete;
++private:
++    unsigned& depth_;
++    bool reentered_;
++};
++
++void* vtable_slot_from_image(void* object, std::size_t slot) noexcept;
++
++HMODULE module_of(const void* p) noexcept
++{
++    HMODULE m = nullptr;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            reinterpret_cast<LPCWSTR>(p), &m))
++        return nullptr;
++    return m;
++}
++
++void* real_slot(void* object, std::size_t slot, const char*) noexcept
++{
++    void* from_image = vtable_slot_from_image(object, slot);
++    void* now = nullptr;
++    void* chosen = from_image;
++    if (object != nullptr) {
++        void** const vtable = *reinterpret_cast<void***>(object);
++        now = vtable[slot];
++        if (chosen == nullptr && now != nullptr && module_of(now) == module_of(vtable))
++            chosen = now;
++    }
++    return chosen;
++}
++
++void* vtable_slot_from_image(void* object, std::size_t slot) noexcept
++{
++    if (object == nullptr)
++        return nullptr;
++    void** const vtable = *reinterpret_cast<void***>(object);
++    HMODULE module = nullptr;
++    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            reinterpret_cast<LPCWSTR>(vtable), &module) || module == nullptr)
++        return nullptr;
++    wchar_t path[MAX_PATH] = {};
++    if (GetModuleFileNameW(module, path, MAX_PATH) == 0u)
++        return nullptr;
++    const auto base = reinterpret_cast<std::uintptr_t>(module);
++    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE || nt->Signature != IMAGE_NT_SIGNATURE ||
++        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
++        return nullptr;
++    const std::uintptr_t rva = reinterpret_cast<std::uintptr_t>(vtable + slot) - base;
++    const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
++    LONGLONG offset = -1;
++    for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
++        if (rva >= sec->VirtualAddress && rva + 8u <= std::uintptr_t(sec->VirtualAddress) + sec->SizeOfRawData) {
++            offset = LONGLONG(sec->PointerToRawData) + LONGLONG(rva - sec->VirtualAddress);
++            break;
++        }
++    }
++    if (offset < 0)
++        return nullptr;
++    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
++                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
++    if (file == INVALID_HANDLE_VALUE)
++        return nullptr;
++    unsigned long long value = 0u;
++    DWORD got = 0u;
++    LARGE_INTEGER at;
++    at.QuadPart = offset;
++    bool ok = SetFilePointerEx(file, at, nullptr, FILE_BEGIN) && ReadFile(file, &value, 8u, &got, nullptr) && got == 8u;
++    // The loaded header's ImageBase is the address the loader used; the file's values are based on the file's own.
++    unsigned long long file_base = 0u;
++    at.QuadPart = LONGLONG(dos->e_lfanew) + LONGLONG(offsetof(IMAGE_NT_HEADERS64, OptionalHeader.ImageBase));
++    ok = ok && SetFilePointerEx(file, at, nullptr, FILE_BEGIN) && ReadFile(file, &file_base, 8u, &got, nullptr) && got == 8u;
++    CloseHandle(file);
++    if (!ok || value < file_base)
++        return nullptr;
++    const std::uintptr_t real = std::uintptr_t(value - file_base) + base;
++    if (real < base || real >= base + nt->OptionalHeader.SizeOfImage)
++        return nullptr;
++    return reinterpret_cast<void*>(real);
++}
++
+ uint32_t g_overlay_active_detours = 0u;
+ DWORD g_overlay_detour_tid = 0u;
+ 
+@@ -898,6 +996,9 @@ HRESULT Dx12ImGuiOverlay::install(bool prefer_warp) noexcept
+     pinned_swapchain_module_ = pin_module_for_address(swap_vtable);
+     pinned_queue_module_ = pin_module_for_address(queue_vtable);
+ 
++    void* const real_present = real_slot(temp_dx12.swap_chain.Get(), present_vtable_slot, "present");
++    void* const real_resize = real_slot(temp_dx12.swap_chain.Get(), resize_buffers_vtable_slot, "resize");
++    void* const real_exec = real_slot(temp_dx12.command_queue.Get(), execute_lists_vtable_slot, "execute");
+     void* orig_present = nullptr;
+     if (!present_hook_.install(temp_dx12.swap_chain.Get(),
+                                present_vtable_slot,
+@@ -933,6 +1034,9 @@ HRESULT Dx12ImGuiOverlay::install(bool prefer_warp) noexcept
+         return E_FAIL;
+     }
+     g_orig_execute_lists = reinterpret_cast<ExecuteCommandListsFn>(orig_exec);
++    g_real_present = reinterpret_cast<SwapChainPresentFn>(real_present);
++    g_real_resize_buffers = reinterpret_cast<SwapChainResizeBuffersFn>(real_resize);
++    g_real_execute_lists = reinterpret_cast<QueueExecuteCommandListsFn>(real_exec);
+ 
+     target_swap_chain_ = nullptr;
+     target_command_queue_ = nullptr;
+@@ -997,6 +1101,9 @@ HRESULT Dx12ImGuiOverlay::install_for(IDXGISwapChain3* swap_chain,
+     pinned_swapchain_module_ = pin_module_for_address(swap_vtable);
+     pinned_queue_module_ = pin_module_for_address(queue_vtable);
+ 
++    void* const real_present = real_slot(swap_chain, present_vtable_slot, "present");
++    void* const real_resize = real_slot(swap_chain, resize_buffers_vtable_slot, "resize");
++    void* const real_exec = real_slot(queue_to_hook, execute_lists_vtable_slot, "execute");
+     void* orig_present = nullptr;
+     if (!present_hook_.install(swap_chain,
+                                present_vtable_slot,
+@@ -1032,6 +1139,9 @@ HRESULT Dx12ImGuiOverlay::install_for(IDXGISwapChain3* swap_chain,
+         return E_FAIL;
+     }
+     g_orig_execute_lists = reinterpret_cast<ExecuteCommandListsFn>(orig_exec);
++    g_real_present = reinterpret_cast<SwapChainPresentFn>(real_present);
++    g_real_resize_buffers = reinterpret_cast<SwapChainResizeBuffersFn>(real_resize);
++    g_real_execute_lists = reinterpret_cast<QueueExecuteCommandListsFn>(real_exec);
+ 
+     target_swap_chain_ = swap_chain;
+     target_command_queue_ = command_queue;
+@@ -3233,6 +3343,11 @@ void WINAPI Dx12ImGuiOverlay::detour_execute_command_lists(
+     UINT num_command_lists,
+     ID3D12CommandList* const* command_lists)
+ {
++    DepthGuard depth(t_execute_depth);
++    if (depth.reentered() && g_real_execute_lists != nullptr) {
++        g_real_execute_lists(queue, num_command_lists, command_lists);
++        return;
++    }
+     ExecuteCommandListsFn original = nullptr;
+     Dx12ImGuiOverlay* active = nullptr;
+     bool tracked = false;
+@@ -3268,6 +3383,9 @@ HRESULT WINAPI Dx12ImGuiOverlay::detour_present(IDXGISwapChain* swap_chain,
+                                                 UINT sync_interval,
+                                                 UINT flags)
+ {
++    DepthGuard depth(t_present_depth);
++    if (depth.reentered() && g_real_present != nullptr)
++        return g_real_present(swap_chain, sync_interval, flags);
+     PresentFn original = nullptr;
+     Dx12ImGuiOverlay* active = nullptr;
+     bool tracked = false;
+@@ -3308,6 +3426,9 @@ HRESULT WINAPI Dx12ImGuiOverlay::detour_resize_buffers(IDXGISwapChain* swap_chai
+                                                        DXGI_FORMAT new_format,
+                                                        UINT swap_chain_flags)
+ {
++    DepthGuard depth(t_resize_depth);
++    if (depth.reentered() && g_real_resize_buffers != nullptr)
++        return g_real_resize_buffers(swap_chain, buffer_count, width, height, new_format, swap_chain_flags);
+     ResizeBuffersFn original = nullptr;
+     Dx12ImGuiOverlay* active = nullptr;
+     bool tracked = false;
