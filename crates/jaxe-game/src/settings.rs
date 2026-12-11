@@ -66,6 +66,10 @@ pub enum Target {
     /// The title's first-person view (`jaxe_hle::firstperson`): 0 off,
     /// 1 on.
     FirstPerson,
+    /// The DualSense (PS5) effects of jaxe's own HID reader (`jaxe_hle::modules::gameinput::set_dualsense_effects`):
+    /// adaptive triggers, R2 notch and haptics, off or on live; the plain rumble stays. The launcher's
+    /// "DualSense (PS5)" Off does not load them at all (the pad is then read as any other).
+    DualSense,
     /// Display language for the layer's menu, overlay and advisor
     /// (`jaxe_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -97,6 +101,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
+            Target::DualSense => Some("on"),
         }
     }
 
@@ -119,6 +124,7 @@ impl Target {
             | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
+            | Target::DualSense
             | Target::Language => false,
         }
     }
@@ -491,6 +497,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("JAXE_FIRST_PERSON"),
+    },
+    Setting {
+        key: "dualsense",
+        page: Page::Picture,
+        label: "DualSense (PS5) effects",
+        about: "Adaptive triggers, R2 notch and haptics on a DualSense. Off releases them at once; rumble stays. Shared with the launcher.",
+        target: Target::DualSense,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "scaling_mode",

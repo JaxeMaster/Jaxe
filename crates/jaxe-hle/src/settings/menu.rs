@@ -14,6 +14,7 @@ use jaxe_game::settings::{Page, Target, When};
 use jaxe_gpu::overlay::{self, Band, Panel, Row, Span, Tone, perf};
 
 use crate::modules::gameinput::mnk;
+use crate::modules::gameinput::padcfg;
 
 use super::{Pick, QUEUED, State, file, save, state};
 
@@ -46,13 +47,15 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 4;
+const PAGE_COUNT: usize = 5;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
 const TAB_HUD: usize = 3;
+const TAB_PAD: usize = 4;
 /// The pages' names in the title row, as translation keys.
-const TAB_NAMES: [&str; PAGE_COUNT] = ["menu.tab.picture", "menu.tab.controls", "menu.tab.untested", "menu.tab.hud"];
+const TAB_NAMES: [&str; PAGE_COUNT] =
+    ["menu.tab.picture", "menu.tab.controls", "menu.tab.untested", "menu.tab.hud", "menu.tab.pad"];
 
 /// Rows of the `HUD` tab: the F9 panel's state, each of its parts, and all of them back on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +139,8 @@ pub(super) struct Menu {
     rebind: Option<Rebind>,
     /// Ignore navigation keys until all keys are released after a rebind finishes.
     rebind_swallow: bool,
+    /// F10 > Pad: waiting for a press on the pad to bind a button to.
+    pad_bind: Option<PadBind>,
     /// What was held at the last poll.
     held: u32,
     /// The direction repeating and when it repeats next.
@@ -362,6 +367,40 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
+    // F10 > Pad: the next button pressed on the pad is bound (after the one that chose the row is let go); Esc, or
+    // no press for a while, gives up.
+    if s.menu.open
+        && let Some(mut pb) = s.menu.pad_bind
+    {
+        s.menu.held = held;
+        let raw = padcfg::menu_raw();
+        if raw_vks.contains(&0x1B) || pb.since.elapsed() >= PAD_BIND_WAIT {
+            s.menu.pad_bind = None;
+            s.menu.rebind_swallow = true;
+            s.menu.note = Some(jaxe_core::i18n::text("menu.pad.bind.cancelled").to_owned());
+            show(s);
+            return true;
+        }
+        if pb.wait_release {
+            if raw == 0 {
+                pb.wait_release = false;
+                s.menu.pad_bind = Some(pb);
+            }
+            return true;
+        }
+        if let Some(source) = padcfg::button_in(raw) {
+            padcfg::bind(pb.target, source);
+            s.menu.pad_bind = None;
+            s.menu.rebind_swallow = true;
+            let what = padcfg::name(pb.target);
+            let on = padcfg::name(source);
+            s.menu.note = Some(pad_note(what, on));
+            tracing::info!(game = what, pad = on, "F10 > Pad: bound");
+            show(s);
+        }
+        return true;
+    }
+
     if s.menu.open && s.menu.rebind_swallow {
         let _ = mnk::take_rebind_mouse_vk();
         if !anything {
@@ -424,6 +463,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
 
 fn close(s: &mut State) {
     s.menu.open = false;
+    s.menu.pad_bind = None;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -453,6 +493,10 @@ fn act_on(s: &mut State, act: u32) {
     }
     if page == TAB_HUD {
         act_on_hud(s, act);
+        return;
+    }
+    if page == TAB_PAD {
+        act_on_pad(s, act);
         return;
     }
     let list = on_page(s, page);
@@ -1066,6 +1110,10 @@ fn show(s: &State) {
         show_hud(s);
         return;
     }
+    if page == TAB_PAD {
+        show_pad(s);
+        return;
+    }
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
@@ -1430,4 +1478,235 @@ fn restart_through_launcher() -> Result<(), String> {
     start.spawn().map(|_| ()).map_err(|e| e.to_string())?;
     tracing::info!(script = %script.display(), "menu: restart asked; the launcher starts the game again once this process is gone");
     Ok(())
+}
+
+/// F10 > Pad: waiting for a button on the pad for [`PadBind::target`].
+#[derive(Clone, Copy, Debug)]
+struct PadBind {
+    target: usize,
+    /// Wait for what chose the row (A on the pad) to be let go first.
+    wait_release: bool,
+    since: Instant,
+}
+
+/// How long a bind waits for a press.
+const PAD_BIND_WAIT: Duration = Duration::from_secs(8);
+
+/// Rows of the `Pad` tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PadRow {
+    Info,
+    Layout,
+    Vibration,
+    TestVibration,
+    DeadZone,
+    Bind(usize),
+    Reset,
+}
+
+fn pad_rows() -> Vec<PadRow> {
+    let mut rows = vec![PadRow::Info, PadRow::Layout, PadRow::Vibration, PadRow::TestVibration, PadRow::DeadZone];
+    rows.extend((0..padcfg::BUTTONS.len()).map(PadRow::Bind));
+    rows.push(PadRow::Reset);
+    rows
+}
+
+const PAD_LAYOUT_KEYS: [&str; 3] = ["menu.pad.layout.auto", "menu.pad.layout.xbox", "menu.pad.layout.playstation"];
+
+/// The choices a row picks from (0 for a row that has none).
+fn pad_choices(row: PadRow) -> usize {
+    match row {
+        PadRow::Layout => padcfg::LAYOUTS.len(),
+        PadRow::Vibration => padcfg::VIBRATIONS.len(),
+        PadRow::DeadZone => padcfg::DEAD_ZONES.len(),
+        _ => 0,
+    }
+}
+
+/// A row's choice `i` as the menu shows it.
+fn pad_choice_text(row: PadRow, i: usize) -> String {
+    match row {
+        PadRow::Layout => jaxe_core::i18n::text(PAD_LAYOUT_KEYS[i % PAD_LAYOUT_KEYS.len()]).to_owned(),
+        PadRow::Vibration => format!("{}%", padcfg::VIBRATIONS[i % padcfg::VIBRATIONS.len()]),
+        PadRow::DeadZone => match padcfg::DEAD_ZONES[i % padcfg::DEAD_ZONES.len()] {
+            0 => jaxe_core::i18n::text("menu.choice.off").to_owned(),
+            v => format!("{v}%"),
+        },
+        _ => String::new(),
+    }
+}
+
+/// The row's choice in use now.
+fn pad_choice_now(row: PadRow) -> usize {
+    match row {
+        PadRow::Layout => padcfg::layout(),
+        PadRow::Vibration => padcfg::VIBRATIONS.iter().position(|&v| v == padcfg::vibration()).unwrap_or(4),
+        PadRow::DeadZone => padcfg::DEAD_ZONES.iter().position(|&v| v == padcfg::dead_zone()).unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The note after a Pad change: what changed, and where it was kept.
+fn pad_note(name: &str, value: &str) -> String {
+    match padcfg::save() {
+        Ok(file) => jaxe_core::i18n::format("menu.hud.note.saved", &[&name, &value, &file]),
+        Err(why) => jaxe_core::i18n::format("menu.hud.note.not_saved", &[&name, &value, &why]),
+    }
+}
+
+fn pad_label(row: PadRow) -> String {
+    let t = |k: &str| jaxe_core::i18n::text(k).to_owned();
+    match row {
+        PadRow::Info => t("menu.pad.info.label"),
+        PadRow::Layout => t("menu.pad.layout.label"),
+        PadRow::Vibration => t("menu.pad.vibration.label"),
+        PadRow::TestVibration => t("menu.pad.test.label"),
+        PadRow::DeadZone => t("menu.pad.dead_zone.label"),
+        PadRow::Bind(i) => jaxe_core::i18n::format("menu.pad.bind.label", &[&padcfg::name(i)]),
+        PadRow::Reset => t("menu.pad.reset.label"),
+    }
+}
+
+fn act_on_pad(s: &mut State, act: u32) {
+    let rows = pad_rows();
+    let at = s.menu.cursor[TAB_PAD].min(rows.len() - 1);
+    let cur = rows[at];
+    s.menu.note = None;
+    if let Some(e) = s.menu.edit {
+        let n = pad_choices(cur).max(1);
+        if act & (UP | LEFT) != 0 {
+            s.menu.edit = Some((e + n - 1) % n);
+        } else if act & (DOWN | RIGHT) != 0 {
+            s.menu.edit = Some((e + 1) % n);
+        } else if act & CONFIRM != 0 {
+            s.menu.edit = None;
+            let i = e % n;
+            match cur {
+                PadRow::Layout => padcfg::set_layout(i),
+                PadRow::Vibration => padcfg::set_vibration(padcfg::VIBRATIONS[i]),
+                PadRow::DeadZone => padcfg::set_dead_zone(padcfg::DEAD_ZONES[i]),
+                _ => {}
+            }
+            s.menu.note = Some(pad_note(&pad_label(cur), &pad_choice_text(cur, i)));
+            println!("settings       menu: pad {cur:?} -> {}", pad_choice_text(cur, i));
+        } else if act & BACK != 0 {
+            s.menu.edit = None;
+        }
+        return;
+    }
+    if act & UP != 0 {
+        s.menu.cursor[TAB_PAD] = (at + rows.len() - 1) % rows.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[TAB_PAD] = (at + 1) % rows.len();
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        s.menu.page = (TAB_PAD + PAGE_COUNT - 1) % PAGE_COUNT;
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        s.menu.page = (TAB_PAD + 1) % PAGE_COUNT;
+    } else if act & CONFIRM != 0 {
+        match cur {
+            PadRow::Info => {}
+            PadRow::Layout | PadRow::Vibration | PadRow::DeadZone => s.menu.edit = Some(pad_choice_now(cur)),
+            PadRow::TestVibration => {
+                crate::modules::gameinput::test_rumble();
+                s.menu.note = Some(jaxe_core::i18n::format("menu.pad.test.note", &[&padcfg::vibration()]));
+            }
+            PadRow::Bind(i) => {
+                s.menu.pad_bind = Some(PadBind { target: i, wait_release: true, since: Instant::now() });
+            }
+            PadRow::Reset => {
+                padcfg::reset();
+                s.menu.note = Some(pad_note(&pad_label(cur), jaxe_core::i18n::text("menu.pad.reset.done")));
+                println!("settings       menu: pad back to its defaults");
+            }
+        }
+    } else if act & BACK != 0 {
+        close(s);
+        return;
+    }
+    keep_cursor_in_view(s);
+}
+
+fn show_pad(s: &State) {
+    let list = pad_rows();
+    let at = s.menu.cursor[TAB_PAD].min(list.len() - 1);
+    let top = s.menu.top[TAB_PAD];
+    let mut rows = vec![title_row(TAB_PAD)];
+    rows.push(row(
+        Band::Plain,
+        vec![
+            span(1, jaxe_core::i18n::text("menu.pad.about_page"), Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+        ],
+    ));
+    rows.push(rule());
+    let info = padcfg::info();
+    for slot in 0..VISIBLE {
+        let Some(&item) = list.get(top + slot) else {
+            rows.push(row(Band::Plain, Vec::new()));
+            continue;
+        };
+        let selected = top + slot == at;
+        let label_tone = if selected { Tone::Heading } else { Tone::Text };
+        let mut spans = vec![span(LABEL_AT, pad_label(item), label_tone)];
+        match item {
+            PadRow::Info => {
+                let low = info.percent.is_some_and(|p| p <= 20) && info.power == padcfg::Power::Battery;
+                spans.push(span(VALUE_AT, padcfg::describe(&info), if low { Tone::Later } else { Tone::Value }));
+            }
+            PadRow::Layout | PadRow::Vibration | PadRow::DeadZone => {
+                let value = match s.menu.edit.filter(|_| selected) {
+                    Some(e) => format!("< {} >", pad_choice_text(item, e)),
+                    None => pad_choice_text(item, pad_choice_now(item)),
+                };
+                spans.push(span(VALUE_AT, value, Tone::Value));
+                spans.push(span(WHEN_AT, jaxe_core::i18n::text("menu.when.now"), Tone::Now));
+            }
+            PadRow::TestVibration | PadRow::Reset => {
+                spans.push(span(VALUE_AT, jaxe_core::i18n::text("menu.hud.show_all.value"), Tone::Value));
+            }
+            PadRow::Bind(i) => {
+                let (value, tone) = match s.menu.pad_bind {
+                    Some(pb) if pb.target == i => (jaxe_core::i18n::text("menu.pad.bind.waiting").to_owned(), Tone::Later),
+                    _ => {
+                        let source = padcfg::bound(i);
+                        (padcfg::name(source).to_owned(), if source == i { Tone::Dim } else { Tone::Value })
+                    }
+                };
+                spans.push(span(VALUE_AT, value, tone));
+            }
+        }
+        rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+    }
+    rows.push(rule());
+    let about_text = match list[at] {
+        PadRow::Info => jaxe_core::i18n::text("menu.pad.info.about"),
+        PadRow::Layout => jaxe_core::i18n::text("menu.pad.layout.about"),
+        PadRow::Vibration => jaxe_core::i18n::text("menu.pad.vibration.about"),
+        PadRow::TestVibration => jaxe_core::i18n::text("menu.pad.test.about"),
+        PadRow::DeadZone => jaxe_core::i18n::text("menu.pad.dead_zone.about"),
+        PadRow::Bind(_) => jaxe_core::i18n::text("menu.pad.bind.about"),
+        PadRow::Reset => jaxe_core::i18n::text("menu.pad.reset.about"),
+    };
+    let mut about = wrap(about_text, (COLUMNS - 2) as usize);
+    about.resize(ABOUT_ROWS, String::new());
+    for line in about.into_iter().take(ABOUT_ROWS) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Text)]));
+    }
+    let mut effect = wrap(jaxe_core::i18n::text("menu.pad.effect"), (COLUMNS - 2) as usize);
+    effect.resize(EFFECT_ROWS, String::new());
+    for line in effect.into_iter().take(EFFECT_ROWS) {
+        rows.push(row(Band::Plain, vec![span(1, line, Tone::Now)]));
+    }
+    let status = s.menu.note.clone().unwrap_or_default();
+    rows.push(row(Band::Plain, vec![span(1, status, Tone::Later)]));
+    rows.push(rule());
+    let hints = if s.menu.edit.is_some() {
+        jaxe_core::i18n::text("menu.hints.edit")
+    } else if s.menu.pad_bind.is_some() {
+        jaxe_core::i18n::text("menu.pad.bind.hints")
+    } else {
+        jaxe_core::i18n::text("menu.pad.hints")
+    };
+    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
+    overlay::show(Panel { columns: COLUMNS, rows });
 }
