@@ -7359,7 +7359,9 @@ $uiUpdBtn.ToolTip = (TL 'tool.Check Updates' 'Check Updates')
 $uiUpdBtn.Add_Click({ Check-Update })
 $ico = Join-Path $Root 'jaxe.ico'
 $script:uiIcon = $null
-if (Test-Path -LiteralPath $ico) { try { $script:uiIcon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $ico)); $script:uiWin.Icon = $script:uiIcon } catch { } }
+# Decoded from a copy in memory: BitmapFrame.Create(Uri) keeps jaxe.ico open while the window lives, so an update
+# could not replace it ("jaxe.ico ... being used by another process").
+if (Test-Path -LiteralPath $ico) { try { $script:uiIcon = [Windows.Media.Imaging.BitmapFrame]::Create((New-Object IO.MemoryStream (, [IO.File]::ReadAllBytes($ico))), [Windows.Media.Imaging.BitmapCreateOptions]::None, [Windows.Media.Imaging.BitmapCacheOption]::OnLoad); $script:uiWin.Icon = $script:uiIcon } catch { } }
 
 # The logic turns the Play button and the window's wait cursor on and off while it works (Invoke-Background):
 # the same two properties here, on the new Play button and on the window (with a "working" card over the pages).
