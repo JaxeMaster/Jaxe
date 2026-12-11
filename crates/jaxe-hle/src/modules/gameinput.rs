@@ -28,6 +28,7 @@ pub mod mnk;
 pub mod mouse;
 mod haptics;
 mod native_mouse;
+pub mod padcfg;
 mod playstation;
 mod ps5_trigger;
 mod script;
@@ -120,6 +121,38 @@ pub fn set_dualsense_haptics_gain_db(db: f32) {
 #[allow(dead_code)]
 pub fn set_dualsense_trigger_intensity(spec: &str) {
     playstation::set_live_trigger_intensity(spec);
+}
+
+/// The F10 menu's "DualSense (PS5) effects" line (`crate::settings`): off releases the adaptive triggers (and with
+/// them the R2 notch) and stops the haptics at once; on gives them back as the start set them. The plain rumble
+/// stays either way. Nothing to do where the launcher started without them (its "DualSense (PS5)" Off).
+static DUALSENSE_EFFECTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_dualsense_effects(on: bool) {
+    let was_off = DUALSENSE_EFFECTS_OFF.swap(!on, Ordering::Relaxed);
+    if on {
+        playstation::clear_live_trigger_intensity();
+    } else {
+        playstation::set_live_trigger_intensity("off");
+    }
+    #[cfg(windows)]
+    if haptics::is_hooked() && was_off == on {
+        haptics::set_live_mode(if on { "auto" } else { "0" });
+    }
+    tracing::info!(on, "DualSense effects (F10)");
+}
+
+/// The line under the F10 menu's DualSense row.
+pub fn dualsense_status() -> String {
+    if !playstation::hooks_enabled() {
+        jaxe_core::i18n::text("status.dualsense_not_loaded").to_owned()
+    } else if DUALSENSE_EFFECTS_OFF.load(Ordering::Relaxed) {
+        jaxe_core::i18n::text("status.dualsense_off").to_owned()
+    } else if playstation_pad_present() {
+        jaxe_core::i18n::text("status.dualsense_on").to_owned()
+    } else {
+        jaxe_core::i18n::text("status.dualsense_no_pad").to_owned()
+    }
 }
 
 /// Releases DualSense adaptive triggers (`0x05`), stops rumble motors on all
@@ -522,6 +555,7 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
     }
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
+    padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
     let was_open = menu::menu_open();
     let taken = menu::input_with_keys(held, anything, &raw_vks);
     // Closed: the title gets its input back at once, but buttons and keys still held as the menu closed (its
@@ -921,6 +955,9 @@ impl Hub {
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
         let (pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
+        // F10 > Pad: the buttons as the player bound them, the sticks past its dead zone (after the menu, which reads
+        // the pad as it is).
+        let pads = padcfg::apply(pads);
         // Every host pad joined into the first: the title's one player gets any of them (a second pad-like device,
         // a wheel or a remapper's virtual pad no longer leaves the real one unseen).
         let pads = joined(pads);
@@ -1533,7 +1570,7 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     if playstation::enabled() {
         playstation::set_levels(left_trigger, right_trigger);
     }
-    let speed = |level: f32| (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let speed = |level: f32| (padcfg::scaled(level).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
     // The call returns at once, as the API's does: the levels are left for
     // the rumble thread, which sets the newest on the host. The title calls
     // this from its input update; the host's call can block, and under the
@@ -1545,6 +1582,17 @@ extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
 }
 
 const RUMBLE_SET: u64 = 1 << 32;
+
+/// F10 > Pad's vibration test: half a second on the first pad at the strength picked, then still.
+pub fn test_rumble() {
+    let hub: &'static Hub = *HUB;
+    let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
+    hub.rumble[0].store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("gameinput: rumble test".to_owned()).spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+    });
+}
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
         slot = format_args!("{SLOT:#x}"),

@@ -239,7 +239,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the option's own values, by its text.
-        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag => {
+        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag | Target::DualSense => {
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
         }
         // One of the title's sizes, by its text (`2560x1440`).
@@ -326,6 +326,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::Field { at: FRAME_RATE_AT, .. } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::DualSense => crate::modules::gameinput::set_dualsense_effects(value.is_none_or(|v| v >= 0.5)),
         Target::Language => {
             const LANG_TAGS: [&str; 7] = ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW"];
             let tag = match value {
@@ -410,6 +411,7 @@ fn ours_status(target: Target) -> String {
             _ => String::new(),
         },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
+        Target::DualSense => crate::modules::gameinput::dualsense_status(),
         Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
             String::new()
         }
@@ -745,6 +747,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
+            | Target::DualSense
             | Target::Language => None,
         }
     }
@@ -787,6 +790,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::AntiLag
             | Target::TextureDetail
             | Target::FirstPerson
+            | Target::DualSense
             | Target::Language => {}
         }
     }

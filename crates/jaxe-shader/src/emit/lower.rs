@@ -524,12 +524,12 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
-    /// `JAXE_LOOP_EXIT` ([`super::loop_exit`]): latches (IR blocks that only jump back to a
-    /// counted header) whose one predecessor counted the iteration and folded the limit into
-    /// its own exit branch ([`Self::folded_latch`]), with the count they carry back.
-    latch_next: HashMap<usize, V>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Loops whose back edges are jumps, tested against [`LOOP_LIMIT`] at a way out of their own
+    /// ([`Self::fold_limits`]): by IR block of that way out, the loop's header and the IR block
+    /// its branch leaves to.
+    folded: HashMap<usize, (usize, usize)>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     /// IR blocks in which the lowering put a group barrier.
@@ -3264,8 +3264,8 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
-            latch_next: HashMap::new(),
             abort: None,
+            folded: HashMap::new(),
             rules: super::by_hash::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() { None } else { all_lane_blocks(x.st) },
@@ -3897,6 +3897,7 @@ impl<'a> Lower<'a> {
             }
             self.ways = crate::ir::ways(p);
         }
+        self.fold_limits();
         self.cur = self.s.entry;
         self.find_sections();
         self.inputs()?;
@@ -14809,11 +14810,13 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
-            LaneExit::Jump(t) if self.latch_next.contains_key(&b) => {
-                // (`JAXE_LOOP_EXIT`: counted and limited by the branch that led here)
-                let next = self.latch_next[&b];
-                let c = self.cur;
-                self.counters.get_mut(&t).expect("header").1.push((next, c));
+            LaneExit::Jump(t)
+                if self.counters.contains_key(&t)
+                    && self.rpo[t] <= self.rpo[b]
+                    && self.folded.values().any(|&(h, _)| h == t) =>
+            {
+                // The limit is tested where the loop leaves (`fold_limits`): the count only.
+                let _ = self.count_iteration(t, pred::IULT);
                 Term::Br(self.block[t].expect("reachable"))
             }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
@@ -14916,28 +14919,7 @@ impl<'a> Lower<'a> {
                     |l: &Self, to: usize| l.counters.contains_key(&to) && l.rpo[to] <= l.rpo[b];
                 // (No `xor` of a compare: a loop exit testing one hung the
                 // AMD driver.)
-                // (`JAXE_LOOP_EXIT`: a latch of its own behind this branch is counted here,
-                // and the limit leaves through the branch's other side, the loop's exit)
-                let cond = if let Some(h) = self.folded_latch(b, taken, not_taken) {
-                    let (ok, next) = self.count_ahead(h, pred::IULT);
-                    if super::loop_report() {
-                        let over = self.over_limit(next);
-                        let no = self.s.m.bool(false);
-                        let stop = self.s.m.select(self.cur, cond, over, no);
-                        self.report_limit(h, stop);
-                    }
-                    self.latch_next.insert(taken, next);
-                    self.s.m.bin(self.cur, Bin::And, cond, ok)
-                } else if let Some(h) = self.folded_latch(b, not_taken, taken) {
-                    let (stop, next) = self.count_ahead(h, pred::IUGE);
-                    if super::loop_report() {
-                        let no = self.s.m.bool(false);
-                        let stopped = self.s.m.select(self.cur, cond, no, stop);
-                        self.report_limit(h, stopped);
-                    }
-                    self.latch_next.insert(not_taken, next);
-                    self.s.m.bin(self.cur, Bin::Or, cond, stop)
-                } else if back(self, taken) {
+                let cond = if back(self, taken) {
                     let ok = self.count_iteration(taken, pred::IULT);
                     self.s.m.bin(self.cur, Bin::And, cond, ok)
                 } else if back(self, not_taken) {
@@ -14945,6 +14927,23 @@ impl<'a> Lower<'a> {
                     self.s.m.bin(self.cur, Bin::Or, cond, stop)
                 } else {
                     cond
+                };
+                // A loop closed by a jump leaves here at the limit too (`fold_limits`): its
+                // count so far, against the limit, joins this way out's test.
+                let cond = match self.folded.get(&b).copied() {
+                    Some((h, out)) => {
+                        let (count, _) = self.counters[&h];
+                        let limit = self.limit();
+                        let limit = self.s.m.i32(limit);
+                        if out == taken {
+                            let stop = self.s.m.cmp(self.cur, pred::IUGE, count, limit);
+                            self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                        } else {
+                            let ok = self.s.m.cmp(self.cur, pred::IULT, count, limit);
+                            self.s.m.bin(self.cur, Bin::And, cond, ok)
+                        }
+                    }
+                    None => cond,
                 };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
@@ -14995,85 +14994,12 @@ impl<'a> Lower<'a> {
     /// critical-edge block): the count goes up; the result compares it with
     /// [`LOOP_LIMIT`] by `p` (below: go on; at or above: stop).
     fn count_iteration(&mut self, to: usize, p: u8) -> V {
-        let (over, next) = self.count_ahead(to, p);
-        if super::loop_report() {
-            let stop = if p == pred::IUGE { over } else { self.over_limit(next) };
-            self.report_limit(to, stop);
-        }
-        self.counters
-            .get_mut(&to)
-            .expect("header")
-            .1
-            .push((next, self.cur));
-        over
-    }
-
-    /// `JAXE_LOOP_EXIT` ([`super::loop_exit`]): the loop header `latch` jumps back to, when IR
-    /// block `latch` is a latch whose only predecessor is `from` (branching to it or to
-    /// `other`) and `other` lies outside the loop. `from` then counts the iteration and leaves
-    /// through `other` at the limit, as a branch straight back to a header does: the loop keeps
-    /// its one exit, where the latch's own count would add a second one, a return from the
-    /// program ([`Self::abort_block`]). That second exit (a return inside each loop) is what
-    /// made AMD's compiler keep the values of the whole program live through its loops
-    /// (CS_Gather_Classified_19 256 VGPRs and spills -> 144). Ported from cool_fox 6becc5fc2.
-    fn folded_latch(&self, from: usize, latch: usize, other: usize) -> Option<usize> {
-        // (Not where the other side is itself a back edge, "continue" of an outer loop: that
-        // edge must keep its own count, `count_iteration`, which the fold would skip.)
-        if !super::loop_exit() || latch == from || self.rpo[other] <= self.rpo[from] {
-            return None;
-        }
-        let LaneExit::Jump(h) = self.x.st.exits[latch] else { return None };
-        if !self.counters.contains_key(&h) || self.rpo[h] > self.rpo[latch] || h == latch {
-            return None;
-        }
-        let preds = |n: usize| self.x.p.blocks[n].preds.iter().copied().filter(|&q| self.block[q].is_some());
-        if preds(latch).any(|q| q != from) {
-            return None;
-        }
-        // the natural loop of the back edge latch -> h
-        let mut inside: HashSet<usize> = [h, latch].into_iter().collect();
-        let mut work = vec![latch];
-        // (`h` starts inside, so the walk never goes past it)
-        while let Some(n) = work.pop() {
-            for q in preds(n) {
-                if inside.insert(q) {
-                    work.push(q);
-                }
-            }
-        }
-        (!inside.contains(&other)).then_some(h)
-    }
-
-    /// The loop report ([`super::loop_report`]): the lanes where `stop` holds (stopped by the
-    /// limit of loop `to`) say which program and loop, in a block only they run. The code
-    /// after it goes on in the block after that block (`self.cur`).
-    fn report_limit(&mut self, to: usize, stop: V) {
-        let at = self.begin_guarded(Some(stop));
-        let offset = self.x.p.blocks[to].offset as u32;
-        self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
-        self.end_guarded(at, &[]);
-    }
-
-    /// Whether count `next` is at or above the iteration limit, in the current block.
-    fn over_limit(&mut self, next: V) -> V {
-        let limit = self.iteration_limit();
-        self.s.m.cmp(self.cur, pred::IUGE, next, limit)
-    }
-
-    /// The count of loop `to`'s next iteration and its comparison with the limit by `p`, made
-    /// in the current block; the caller hands the count to the header's phi.
-    fn count_ahead(&mut self, to: usize, p: u8) -> (V, V) {
         let c = self.cur;
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        let limit = self.iteration_limit();
-        let over = self.s.m.cmp(c, p, next, limit);
-        (over, next)
-    }
-
-    /// The iteration limit of this program's loops, as a constant.
-    fn iteration_limit(&mut self) -> V {
+        let limit = self.limit();
+        let limit = self.s.m.i32(limit);
         // Per stage unless the switch names one: a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
         // runs to the limit in every lane. A million iterations a pixel
@@ -15085,13 +15011,100 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
-        let limit = match super::loop_limit() {
+        let over = self.s.m.cmp(c, p, next, limit);
+        if super::loop_report() {
+            // The loop report: the lanes the limit stops here say which
+            // program and loop, in a block only they run. The back edge
+            // then leaves from the block after it (`self.cur`).
+            let stop = if p == pred::IUGE { over } else { self.s.m.cmp(c, pred::IUGE, next, limit) };
+            let at = self.begin_guarded(Some(stop));
+            let offset = self.x.p.blocks[to].offset as u32;
+            self.s.report_loop(self.cur, super::by_hash::current_hash(), offset);
+            self.end_guarded(at, &[]);
+        }
+        self.counters
+            .get_mut(&to)
+            .expect("header")
+            .1
+            .push((next, self.cur));
+        over
+    }
+
+    /// The iteration limit of this program's loops ([`LOOP_LIMIT`]).
+    fn limit(&self) -> u32 {
+        match super::loop_limit() {
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             LOOP_LIMIT => 1 << 12,
             named => named,
+        }
+    }
+
+    /// Loops closed by a jump (`s_branch` back to the header) are tested against the limit
+    /// at a way out of their own ([`Self::folded`]) instead of at the jump: a block of the loop
+    /// that every pass goes through (it dominates each jump back) and whose branch leaves the
+    /// loop on one side. The jump then only counts. A second way out of every such loop, to
+    /// the program's end, made the host's compiler keep the whole program's values live in
+    /// each loop: 192 VGPRs for the light gather (`Gather_Classified`) where 144 do, so fewer
+    /// waves and 20 ms passes on AMD. A loop with no such block keeps the jump's test.
+    fn fold_limits(&mut self) {
+        if !super::loop_fold() {
+            return;
+        }
+        let (p, st) = (self.x.p, self.x.st);
+        let n = p.blocks.len();
+        let order = crate::ir::reverse_postorder(&p.blocks);
+        let mut index = vec![usize::MAX; n];
+        for (i, &b) in order.iter().enumerate() {
+            index[b] = i;
+        }
+        let idom = crate::ir::idoms(&p.blocks, &order, &index);
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            let up = idom[b];
+            if up == usize::MAX || up == b {
+                return false;
+            }
+            b = up;
         };
-        self.s.m.i32(limit)
+        let mut headers: Vec<usize> = self.counters.keys().copied().collect();
+        headers.sort_unstable();
+        for h in headers {
+            let latches: Vec<usize> = p.blocks[h]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| index[q] != usize::MAX && index[h] <= index[q])
+                .collect();
+            if latches.is_empty() || !latches.iter().all(|&q| st.exits[q] == LaneExit::Jump(h)) {
+                continue;
+            }
+            let mut body = vec![false; n];
+            body[h] = true;
+            let mut stack = latches.clone();
+            while let Some(x) = stack.pop() {
+                if body[x] || index[x] == usize::MAX {
+                    continue;
+                }
+                body[x] = true;
+                stack.extend(p.blocks[x].preds.iter().copied());
+            }
+            let way = (0..n)
+                .filter(|&e| body[e] && !self.folded.contains_key(&e))
+                .filter(|&e| latches.iter().all(|&q| dominates(e, q)))
+                .filter_map(|e| match st.exits[e] {
+                    LaneExit::Branch { taken, not_taken, .. } if body[taken] != body[not_taken] => {
+                        Some((e, if body[taken] { not_taken } else { taken }))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&(e, _)| index[e]);
+            if let Some((e, out)) = way {
+                self.folded.insert(e, (h, out));
+            }
+        }
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -15134,9 +15147,7 @@ impl<'a> Lower<'a> {
     /// a lane can take on its way there: each step back adds the branch a lane took on that
     /// edge, and a contradiction (a lane that skipped an arm is not one that ran it) leaves
     /// the edge dead. A back edge forgets the branches (the loop redefines their
-    /// conditions); so does a loop's exit, taken at the iteration limit too (also a forward
-    /// branch into a latch of its own that `JAXE_LOOP_EXIT` counts, [`Self::folded_latch`]:
-    /// its other side, the loop's exit, takes the lanes the limit stops). A branch the
+    /// conditions); so does a loop's exit, taken at the iteration limit too. A branch the
     /// whole wave takes together (`wide`), and the way out a wave with no lane left takes
     /// behind a branch a stripped form left out ([`Self::exit`]), say nothing of the lane's
     /// own condition. Fewer conditions are weaker, so keeping only the last few stays sound.
@@ -15188,10 +15199,6 @@ impl<'a> Lower<'a> {
                     && self.rpo[not_taken] > self.rpo[q]
                     && !st.wide.contains(&q)
                     && !way
-                    // (`JAXE_LOOP_EXIT`: a branch that counts its loop's latch also leaves
-                    // the loop at the limit, whatever its condition says)
-                    && !self.latch_next.contains_key(&taken)
-                    && !self.latch_next.contains_key(&not_taken)
                 {
                     k.clone_from(&known);
                     k.push((when, taken == b));

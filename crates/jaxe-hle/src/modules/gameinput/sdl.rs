@@ -137,6 +137,17 @@ api! {
     rumble_gamepad: c"SDL_RumbleGamepad" => unsafe extern "C" fn(Gamepad, u16, u16, u32) -> bool,
 }
 
+type PowerInfo = unsafe extern "C" fn(Gamepad, *mut c_int) -> c_int;
+type GamepadType = unsafe extern "C" fn(Gamepad) -> c_int;
+
+/// SDL functions that may be missing.
+struct Extra {
+    power_info: Option<PowerInfo>,
+    gamepad_type: Option<GamepadType>,
+}
+
+static EXTRA: std::sync::OnceLock<Extra> = std::sync::OnceLock::new();
+
 impl Api {
     /// `SDL3.dll` from `JAXE_SDL_PATH`'s folder or the executable's, and its
     /// path.
@@ -160,6 +171,18 @@ impl Api {
                 std::io::Error::last_os_error()
             ));
         }
+        // Optional (SDL 3.2 has them; a pad's battery and kind for F10 > Pad and the F3 panel): an older SDL3.dll
+        // still reads the pads.
+        let find = |name: &CStr| {
+            // SAFETY: a loaded module and a terminated name.
+            unsafe { GetProcAddress(module, name.as_ptr().cast()) }
+        };
+        let _ = EXTRA.set(Extra {
+            // SAFETY: SDL's exports of those names, of those signatures.
+            power_info: find(c"SDL_GetGamepadPowerInfo").map(|f| unsafe { std::mem::transmute::<Export, PowerInfo>(f) }),
+            // SAFETY: as above.
+            gamepad_type: find(c"SDL_GetGamepadType").map(|f| unsafe { std::mem::transmute::<Export, GamepadType>(f) }),
+        });
         let api = Api::bind(|name| {
             // SAFETY: a loaded module and a terminated name.
             unsafe { GetProcAddress(module, name.as_ptr().cast()) }
@@ -389,6 +412,8 @@ struct Thread<'a> {
     refused: Vec<u32>,
     /// SDL refused a rumble (said once).
     rumble_refused: bool,
+    /// When the pads' kind and battery were last told to F10 > Pad (`super::padcfg`).
+    powered_at: Option<Instant>,
 }
 
 /// The thread that owns SDL: starts it, tells `ready` how it went, then
@@ -408,6 +433,7 @@ fn run(ready: SyncSender<Result<String, String>>, shared: &Shared) {
         changes: [0; PADS],
         refused: Vec::new(),
         rumble_refused: false,
+        powered_at: None,
     };
     // The first poll sees the pads there are.
     thread.tick();
@@ -429,6 +455,7 @@ impl Thread<'_> {
         self.plug();
         self.read();
         self.rumble();
+        self.power();
     }
 
     /// Closes the pads that went, opens those that came.
@@ -449,6 +476,7 @@ impl Thread<'_> {
             unsafe { (self.api.close_gamepad)(pad.gamepad) };
             self.pads[slot] = None;
             lock(&self.shared.pads)[slot] = None;
+            super::padcfg::set_sdl_pad(slot, None);
         }
         self.refused.retain(|id| listed.contains(id));
         for id in listed {
@@ -481,6 +509,7 @@ impl Thread<'_> {
                 rumble: None,
             });
             self.changes[slot] = self.changes[slot].wrapping_add(1);
+            self.powered_at = None;
             lock(&self.shared.pads)[slot] = Some(Snapshot {
                 state: raw.state(),
                 down: raw.down(),
@@ -551,6 +580,24 @@ impl Thread<'_> {
                 );
             }
             pad.rumble = (!stop).then(|| (speeds, Instant::now()));
+        }
+    }
+
+    /// Tells F10 > Pad each pad's name, kind and battery, every five seconds (and at once for a pad that came).
+    fn power(&mut self) {
+        if self.powered_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        self.powered_at = Some(Instant::now());
+        let extra = EXTRA.get();
+        for (slot, pad) in self.pads.iter().enumerate() {
+            let Some(pad) = pad else { continue };
+            let mut percent: c_int = -1;
+            // SAFETY: an open gamepad; room for the percent.
+            let state = extra.and_then(|e| e.power_info).map_or(0, |f| unsafe { f(pad.gamepad, &mut percent) });
+            // SAFETY: an open gamepad.
+            let kind = extra.and_then(|e| e.gamepad_type).map_or(0, |f| unsafe { f(pad.gamepad) });
+            super::padcfg::set_sdl_pad(slot, Some((pad.name.clone(), kind, state, percent)));
         }
     }
 
