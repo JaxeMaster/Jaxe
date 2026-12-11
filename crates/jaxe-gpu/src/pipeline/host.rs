@@ -865,6 +865,8 @@ impl HostPipeline {
             );
             let pso = match made {
                 Ok(pso) => pso,
+                // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
+                Err(_) if super::blobs::passed_over() => return None,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();

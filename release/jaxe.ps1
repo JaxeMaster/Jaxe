@@ -10,6 +10,49 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 Add-Type -Namespace jaxeLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
 if (-not $NoGui) { [void][jaxeLauncher.Con]::ShowWindow([jaxeLauncher.Con]::GetConsoleWindow(), 0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @"
+using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Windows.Forms;
+namespace jaxeLauncher {
+public class FlatCombo : ComboBox {
+    public static Color Line = Color.Gray, Accent = Color.Orange, Card = Color.Black;
+    public bool OnCard = true;
+    bool hot;
+    protected override void OnMouseEnter(EventArgs e) { hot = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hot = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnDropDownClosed(EventArgs e) { Invalidate(); base.OnDropDownClosed(e); }
+    protected override void OnSelectedIndexChanged(EventArgs e) { Invalidate(); base.OnSelectedIndexChanged(e); }
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        if (m.Msg == 0x000F && IsHandleCreated) { using (Graphics g = Graphics.FromHwnd(Handle)) Draw(g); }
+    }
+    public static GraphicsPath Round(RectangleF r, float rad) {
+        float d = Math.Max(2f, Math.Min(2 * rad, Math.Min(r.Width, r.Height)));
+        GraphicsPath gp = new GraphicsPath();
+        gp.AddArc(r.X, r.Y, d, d, 180, 90); gp.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        gp.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); gp.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        gp.CloseFigure(); return gp;
+    }
+    void Draw(Graphics g) {
+        Rectangle r = ClientRectangle; if (r.Width < 8 || r.Height < 8) return;
+        g.Clear(OnCard ? Card : (Parent != null ? Parent.BackColor : BackColor));
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath gp = Round(new RectangleF(0, 0, r.Width - 1, r.Height - 1), 8f)) {
+            using (SolidBrush b = new SolidBrush(BackColor)) g.FillPath(b, gp);
+            using (Pen p = new Pen(hot || DroppedDown || Focused ? Accent : Line, 1f)) g.DrawPath(p, gp);
+        }
+        string t = SelectedIndex >= 0 ? GetItemText(SelectedItem) : Text;
+        TextRenderer.DrawText(g, t, Font, new Rectangle(12, 0, r.Width - 40, r.Height), Enabled ? ForeColor : Line,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        int cx = r.Width - 18, cy = r.Height / 2;
+        using (Pen p = new Pen(hot || DroppedDown ? Accent : ForeColor, 1.6f)) {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            g.DrawLines(p, new Point[] { new Point(cx - 5, cy - 2), new Point(cx, cy + 3), new Point(cx + 5, cy - 2) });
+        }
+    }
+}
+}
+"@
 $Root = $PSScriptRoot
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
@@ -36,6 +79,12 @@ function Set-Title($dir) {
     [bool]$t
 }
 $Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
+# Where crash reports and feedback are sent: the report relay (tools\report-relay, a Cloudflare Worker that alone
+# holds the chat channel's webhook, so no secret ships in this file). Empty: the feature is off, its setting and
+# button are not shown and nothing is ever sent.
+$ReportUrl = 'https://jaxe-report-relay.jaxe-reports.workers.dev/v1/report'
+$BuiltinReportUrl = $ReportUrl
+if ($env:JAXE_REPORT_URL -match '^https://') { $ReportUrl = $env:JAXE_REPORT_URL }
 function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'jaxe', $buttons, $icon) }
 # The Detail page marks the top quality choice with a star (U+2605); the game and the saved values never see it.
 function Remove-Star($v) { ([string]$v) -replace ('^' + [char]0x2605 + '\s*'), '' }
@@ -67,8 +116,8 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'Off'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Off'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
+    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
 }
 
@@ -139,13 +188,26 @@ function Load-Settings {
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
     # A by itself in play.
     if (-not $NoGui) { $s.Extra = (@(($s.Extra -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';') }
-    if ($s.D_global_illumination_quality -eq 'ultra') { $s.D_global_illumination_quality = 'high' }
-    if ($s.SmoothOnce -notin '3', '4') { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
+    # Ultra is not offered at all (players' crashes and broken pictures came mostly from it): a saved ultra detail goes
+    # to high, the Ultra PC console and profile to the series profile.
+    foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') { $s[$k] = 'high' } }
+    if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
+    if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
+    $s.ShowUltraPill = 'Off'
+    if ($s.SmoothOnce -notin '3', '4', '5') { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
     # Once more for the new defaults: frame generation off, and the profile's picture (FSR 4/3.1 at
     # native size, anti-aliasing only, instead of the game's own upscaler, which looked blurry).
     if ($s.SmoothOnce -ne '4') {
         $s.FrameGen = 'Off'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.Resolution = 'Profile'
         $s.SmoothOnce = '4'
+        if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
+    }
+    # 2026.12.11: every profile at the monitor's size, FSR 4.1 Native, no frame generation, Anti-Lag 2, HDR when
+    # Windows has it on.
+    if ($s.SmoothOnce -ne '5') {
+        $s.FrameGen = 'Off'; $s.AntiLag = 'On'; $s.Hdr = 'Auto'; $s.Console = 'Profile'; $s.Vignette = 'Off'; $s.DepthOfField = 'Off'
+        $s.Resolution = 'Profile'; $s.D_motion_blur = 'Profile'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.FsrVersion = 'Auto'
+        $s.SmoothOnce = '5'
         if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
     }
     $s
@@ -164,13 +226,11 @@ $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 
 # players saw textures and buildings flip between low and high detail).
 $HighGame = @{}
 $LowGame = @{
-    texture_detail = '1 level down'; lod_scale = '0.5'; grass_lod = '0.25'; small_cull_threshold = '2'
-    volumetrics_quality = 'low'; directional_shadow_quality = 'low'; reflection_quality = 'low'; particle_quality = 'low'
-    hair_gpu_memory_budget = 'low'; texture_streaming_quality = 'low'
-    # Global illumination medium: at low the bounce lighting flickered (testers: zero flicker at medium).
-    global_illumination_quality = 'medium'
-    # Ray-traced shadows stay as the game's: with those of moving things and far lights off, the fallback shadows
-    # flickered on bridges and overpasses with the camera still (still-camera test, under 1 fps difference).
+    # Series X with a few steps down, video memory kept under 8 GB (players on 8 GB cards stayed off Series S for its
+    # look). Global illumination medium: at low the bounce lighting flickered (testers: zero flicker at medium).
+    texture_detail = '1 level down'; lod_scale = '0.75'; grass_lod = '0.5'
+    volumetrics_quality = 'medium'; directional_shadow_quality = 'medium'; reflection_quality = 'medium'
+    hair_gpu_memory_budget = 'low'; texture_streaming_quality = 'low'; global_illumination_quality = 'medium'
 }
 
 # Ultra (maxed PC): Series X base with every Detail setting at its top safe value. Global illumination stays high: at ultra it
@@ -182,7 +242,7 @@ $UltraGame = @{
     global_illumination_quality = 'high'
 }
 
-# Auto: Low end below 12 GB of video memory or 24 GB of RAM.
+# Auto: Low end below 10 GB of video memory, or below 16 GB of RAM.
 # Detect best settings: the PC's card, memory and processor to one of the tiers below, from player logs so far.
 # - Card memory decides most: past the card's budget the game spills into system RAM and the frame rate halves.
 #   12 GB and less cards ran at 10-25 fps on High end and fine on Low end; 16 GB+ hold High end.
@@ -196,10 +256,9 @@ function Get-AutoSettings($hw) {
         Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; FrameRate = 'Profile'; FsrVersion = 'Auto'; StreamBudget = 'Auto' }
     $why = @()
     $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
-    $low = $hw.VramGB -lt 12 -or $hw.RamGB -lt 24 -or $laptop
-    $set.Profile = if ($low) { 'Low end' } else { 'High end' }
-    if ($hw.VramGB -lt 12) { $why += "$($hw.VramGB) GB graphics memory: Low end (High end needs 12 GB+)" }
-    if ($hw.RamGB -lt 24) { $why += "$($hw.RamGB) GB RAM: Low end (High end needs 24 GB+)" }
+    $low = $hw.VramGB -lt 10 -or $hw.RamGB -lt 15 -or $laptop
+    $set.Profile = Get-Series $hw
+    if ($hw.VramGB -lt 10) { $why += "$($hw.VramGB) GB graphics memory: Low end (High end needs 10 GB+)" }
     if ($laptop) { $why += 'Laptop graphics: Low end' }
     if (-not $low) {
         if ($hw.Gen -eq 'RDNA2' -or $hw.VramGB -lt 16) { $set.UpscaleQuality = 'Quality'; $why += "$(if ($hw.Gen -eq 'RDNA2') { 'RX 6000' } else { "$($hw.VramGB) GB card" }): High end, FSR Quality (renders at 2/3 size)" }
@@ -298,9 +357,15 @@ function Invoke-Tune($target) {
 }
 
 # Ultra, High end and Low end are returned as picked; only Auto follows the PC (never Ultra: it is a deliberate choice).
+# Profiles are per card series (players picked Ultra on cards it could not run): the series the PC has is picked by
+# itself, and the settings under it follow the PC's memory (Low end below 12 GB of card memory, 24 GB of RAM, or a laptop).
+$SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
+function Get-Series($hw) { switch ($hw.Gen) { 'RDNA4' { 'RX 9000' } 'RDNA3' { 'RX 7000' } 'RDNA3.5' { 'RX 7000' } 'RDNA2' { 'RX 6000' } default { 'Other' } } }
+function Get-SeriesProfile($hw, $s) { if ($s.Profile -in $SeriesProfiles) { $s.Profile } else { Get-Series $hw } }
 function Get-Profile($hw, $s) {
-    if ($s.Profile -ne 'Auto') { return $s.Profile }
-    if ($hw.VramGB -lt 12 -or $hw.RamGB -lt 24) { 'Low end' } else { 'High end' }
+    $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
+    # Video memory decides (2026.12.11); RAM only below 16 GB (a 16 GB PC reports about 15.9).
+    if ($hw.VramGB -lt 10 -or $hw.RamGB -lt 15 -or $laptop) { 'Low end' } else { 'High end' }
 }
 
 # What a launch uses: environment, command line, game settings and a one-line summary.
@@ -314,6 +379,32 @@ function Get-ThemeHex($name) {
     $v = if ($tbl.ContainsKey("$name")) { $tbl["$name"] } else { $tbl['Purple'] }
     [pscustomobject]@{ Accent = $v[0]; Bg = $v[1] }
 }
+# Whether Windows has HDR on for an active display (DisplayConfig advanced colour, bit 1 = enabled).
+function Test-WindowsHdr {
+    try {
+        if (-not ('jaxeLauncher.Hdr' -as [type])) {
+            Add-Type -Namespace jaxeLauncher -Name Hdr -MemberDefinition @'
+[DllImport("user32.dll")] static extern int GetDisplayConfigBufferSizes(uint f, out uint p, out uint m);
+[DllImport("user32.dll")] static extern int QueryDisplayConfig(uint f, ref uint p, byte[] paths, ref uint m, byte[] modes, System.IntPtr t);
+[DllImport("user32.dll")] static extern int DisplayConfigGetDeviceInfo(byte[] packet);
+public static bool On() {
+    uint np, nm;
+    if (GetDisplayConfigBufferSizes(2, out np, out nm) != 0) return false;
+    byte[] paths = new byte[np * 72], modes = new byte[nm * 64];
+    if (QueryDisplayConfig(2, ref np, paths, ref nm, modes, System.IntPtr.Zero) != 0) return false;
+    for (int i = 0; i < np; i++) {
+        byte[] q = new byte[32];
+        System.BitConverter.GetBytes(9).CopyTo(q, 0); System.BitConverter.GetBytes(32).CopyTo(q, 4);
+        System.Array.Copy(paths, i * 72 + 20, q, 8, 12);   // target adapter LUID and id
+        if (DisplayConfigGetDeviceInfo(q) == 0 && (System.BitConverter.ToUInt32(q, 20) & 2) != 0) return true;
+    }
+    return false;
+}
+'@
+        }
+        [jaxeLauncher.Hdr]::On()
+    } catch { $false }
+}
 function Get-Launch($hw, $s) {
     $prof = Get-Profile $hw $s
     $low = $prof -eq 'Low end'
@@ -323,12 +414,16 @@ function Get-Launch($hw, $s) {
     # The Detail page's picks over the profile's (each written to the game's settings file).
     # Motion blur off by default on both profiles (players asked; it smears at these frame rates).
     $game['motion_blur'] = 'off'
+    $game['upscaler_sharpening'] = '0.3'   # every series profile: FSR Quality with 0.3 sharpening
+    # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
+    # and less GPU time. The Detail page still sets them.
+    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
-    $console = Remove-Star (& $pick $s.Console 'Series X' 'Series S')
+    $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
     $rate = & $pick $s.FrameRate '60' '60'
-    $res = & $pick $s.Resolution '1080p' '1080p'
+    $res = & $pick $s.Resolution 'Monitor' 'Monitor'   # every profile: the monitor's own size
     if ($ultra -and $s.Resolution -eq 'Profile') { $res = '1440p' }   # Ultra: 1440p by default
     # Monitor: the primary monitor's height at 16:9, at most 4K (the game's own size). A 4K output on a 1440p
     # monitor drew 2.25x the pixels the monitor shows (RX 9070 XT spin bench: 36 fps 4K, 52 fps 1440p, same look).
@@ -339,11 +434,13 @@ function Get-Launch($hw, $s) {
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
     # Low end renders at half size (FSR Performance), as up to 06.13: native at 1080p (07.2-08.1) drew 4x the pixels and
     # weak cards lost the most there (players: 25-40 fps on 06.13, 17-23 after). High end keeps native (anti-aliasing only).
-    $uq = & $pick $s.UpscaleQuality 'Quality' 'Performance'
+    # Every profile FSR Native (2026.12.11): anti-aliasing at full size; Low end saves on detail, not on the upscaler.
+    $uq = & $pick $s.UpscaleQuality 'Native' 'Native'
     # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
     # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
-    if (-not $low -and -not $ultra -and $s.UpscaleQuality -eq 'Profile' -and $res -notin '1080p', '936p', '720p') { $uq = 'Quality' }
     if ($ultra -and $s.UpscaleQuality -eq 'Profile') { $uq = 'Ultra Quality' }   # Ultra: FSR Ultra Quality (0.77x), at every size
+    # Series profiles: FSR Quality at every size (2/3 render size: more frames than native for a look players could not
+    # tell apart at 1080p), Low end too.
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -409,7 +506,7 @@ function Get-Launch($hw, $s) {
     }
     $game['upscaler_mode'] = Get-GameQuality $uq
     # off: the game's own upscaler (Game or Off here); FSR: its version; XeSS: F10 leaves it as started.
-    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $s.FsrVersion } else { 'default' }
+    $game['fsr_version'] = if ($up -in 'Game', 'Off') { 'off' } elseif ($up -eq 'FSR') { Get-GameFsrVersion $(if ($s.FsrVersion -eq 'Auto') { '4.1 (FSR 4)' } else { $s.FsrVersion }) } else { 'default' }
     # Borderless (No Signal fix): for 240Hz+ DSC monitors that go black when the game takes the screen: the window 1px
     # short and no tearing keep Windows composing (a little less smooth; the taskbar can show).
     if ($s.Window -like 'Borderless (*') { $e.JAXE_DISPLAY_MODE = 'borderless'; $e.JAXE_BORDERLESS_SHORT = 1; $e.JAXE_NO_TEARING = 1 }
@@ -438,10 +535,35 @@ function Get-Launch($hw, $s) {
     # (crash fix off: none). On = every AMD card (for those crashes).
     if ($s.CrashFix -eq 'On (all AMD cards)' -or ($s.CrashFix -eq 'Auto' -and $hw.Gen -eq 'RDNA2')) { $e.JAXE_HEAP_FIRST_LANE = 1; $e.JAXE_MESH_COUNTS = 'exact' }
     elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
+    # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
+    # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
+    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
+    # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
+    # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
+    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
+    # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
+    if ($hw.Gen -eq 'RDNA4') { $e.JAXE_ASYNC_COMPUTE = 0 }
+    # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
+    # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
+    # fewer threads keep them off (polling takes processor time those PCs do not have spare).
+    $e.JAXE_MEMORY_ORPHANS = 1
+    if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1; $e.JAXE_DSTORAGE_WORKERS = 8 }
+    # 24 GB RAM or more: every compute pipeline is made while loading, none at its first use in play (players' 2-10 s
+    # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
+    if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
     if ($s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
+    # Debug mode (heavy, for reporting a new problem, crash or not): every diagnostic a release exe has. Debug-level log
+    # (pipelines, blobs, drops by reason, memory), crash data, what each pass took on the card, the performance log, and
+    # every thread's stack at 2, 10 and 30 minutes. Costs frames; the player's Extra still wins.
+    if ($s.DebugMode -eq 'On') {
+        $e.JAXE_LOG = 'info,jaxe_gpu=debug,jaxe_hle=debug,jaxe=debug'; $e.JAXE_D3D12_DRED = 1
+        $e.JAXE_CARD_TIMES = 1; $e.JAXE_PERF_LOG = 1; $e.JAXE_STACKS = '120,600,1800'
+    }
     if ($s.Overlay -eq 'On') { $e.JAXE_PERF_OVERLAY = 1 }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
-    if ($s.FrameGen -and $s.FrameGen -ne 'Off') { $e.JAXE_EVEN_PACING = 1 }
+    # Not with XeSS: Intel's swap chain paces its own frames (XeLL sleep); our pacing on top of it cut fps for some
+    # players and XeSS FG ran well before it was added (12.09.1).
+    if ($s.FrameGen -and $s.FrameGen -ne 'Off' -and $s.FrameGen -notmatch '^XeSS') { $e.JAXE_EVEN_PACING = 1 }
     if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
     # Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding) and the
     # graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT. Extra can override either.
@@ -466,7 +588,7 @@ function Get-Launch($hw, $s) {
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
     if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
-    if ($s.Hdr -eq 'On') { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = 200 }
+    if ($s.Hdr -eq 'On' -or ($s.Hdr -eq 'Auto' -and (Test-WindowsHdr))) { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = 200 }
     # Low end: fewer pipeline compile threads beside the game (less CPU and RAM at once).
     # (Only on smaller CPUs: on 12+ threads fewer workers only made the once-per-version compile slower.)
     if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
@@ -499,11 +621,16 @@ function Get-Launch($hw, $s) {
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
-    $sum = "$prof  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
+    $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
-    if ($s.ModMenu -eq 'On') { $sum += ', mod menu' }
-    if ($s.Kerosene -eq 'On') { $sum += ', Kerosene' }
+    if ($s.DebugMode -eq 'On') { $sum += ', DEBUG MODE (slower)' }
+    # Multiplayer leaves both mod menus out (Start-Game): say so here, or F5/F12 silently do nothing.
+    if ($s.Multiplayer -eq 'On' -and ($s.ModMenu -eq 'On' -or $s.Kerosene -eq 'On')) { $sum += ', mod menus OFF (multiplayer is on)' }
+    else {
+        if ($s.ModMenu -eq 'On') { $sum += ', mod menu' }
+        if ($s.Kerosene -eq 'On') { $sum += $(if ($s.Mods -eq 'Off') { ', Kerosene OFF (Mods is off)' } else { ', Kerosene' }) }
+    }
     if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
     elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it works with frame gen Off or FSR 2x only)' }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti }
@@ -875,6 +1002,13 @@ function Set-Vise($on) {
             # The menu rebuilt for jaxe (vise-patched\, MIT): opens on F5 only, no controller open combo (the pad still
             # navigates while it is open). It replaces the release's own after every update.
             if ($c[0] -eq 'vise-menu.asi' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise-menu.asi'))) { $from = Join-Path $Root 'vise-patched\vise-menu.asi' }
+            # The core rebuilt for jaxe (vise-patched\vise-core.patch, MIT): its DirectX 12 hooks no longer recurse when
+            # the multiplayer mod hooks the same calls (the game crashed at start with both). Only for the release it is
+            # built from: another release's plugins would not match it.
+            if ($c[0] -eq 'vise_core.dll' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
+                $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json).version } catch { '' }
+                if ($bv -eq '0.4.0') { $from = Join-Path $Root 'vise-patched\vise_core.dll' }
+            }
             $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
             if (-not (Test-Path -LiteralPath $from)) { continue }
             try {
@@ -1066,6 +1200,9 @@ function Get-Kerosene([bool]$fresh = $false) {
 function Set-Kerosene($on) {
     $mods = Join-Path $Root 'mods'
     $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
+    # An install without kerosene-patched (only jaxe.ps1 copied over an older one) takes the release's own Kerosene.asi:
+    # without it, this said "could not be downloaded (offline?)" while the download had worked.
+    if ($on -and (Get-Kerosene) -and -not (Test-Path -LiteralPath $patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
     if ($on -and (Test-Path -LiteralPath $patched) -and (Get-Kerosene)) {
         New-Item -ItemType Directory -Force $mods | Out-Null
         Copy-Item -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll') $mods -Force -ErrorAction SilentlyContinue
@@ -1125,6 +1262,33 @@ function Update-Agility {
 # Unlocker (3x/4x on any card) and (b) Apex ANR FG V.B20 via FGInput=nvngxfg + FGNvngxReplacement. Loaded as
 # winmm.dll beside the exe only while an OptiScaler pick is on; its ini is written each start with no GPU spoofing
 # (spoofed, the layer would take an AMD card for another and drop its AMD crash fixes).
+# A player's own OptiScaler (its ini in bin\ without the launcher's mark) mostly broke XeSS and the upscalers through
+# its defaults: GPU spoofing on (the layer then took the AMD card for another and dropped its AMD fixes) and XeSS
+# looked for in bin\ instead of bin\xess\. Repaired at each start unless System > Repair own OptiScaler is Off; the
+# player's ini is kept once as OptiScaler.ini.before-jaxe. Returns what was changed ('' when nothing).
+function Repair-OwnOptiScaler {
+    $ini = Join-Path $Bin 'OptiScaler.ini'
+    if ($s.FixOwnOpti -eq 'Off' -or -not (Test-Path -LiteralPath $ini) -or (Test-Path -LiteralPath (Join-Path $Bin 'OptiScaler.jaxe'))) { return '' }
+    $set = @{
+        'Spoofing' = @{ Dxgi = 'false'; StreamlineSpoofing = 'false' }
+    }
+    if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxess.dll')) { $set['Libraries'] = @{ XeSSPath = 'xess\libxess.dll' } }
+    $section = ''; $changed = @()
+    $lines = @(Get-Content -LiteralPath $ini)
+    $out = foreach ($line in $lines) {
+        if ($line -match '^\[(\w+)\]') { $section = $Matches[1] }
+        elseif ($line -match '^(\w+)\s*=\s*(.*)$' -and $set.ContainsKey($section) -and $set[$section].ContainsKey($Matches[1])) {
+            $want = $set[$section][$Matches[1]]
+            if ($Matches[2].Trim() -ne $want) { $changed += "$($Matches[1])=$want"; $line = "$($Matches[1])=$want" }
+        }
+        $line
+    }
+    if (-not $changed.Count) { return '' }
+    $bak = "$ini.before-jaxe"
+    if (-not (Test-Path -LiteralPath $bak)) { Copy-Item -LiteralPath $ini $bak -Force }
+    Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
+    $changed -join ', '
+}
 function Set-OptiScaler($opti) {
     $src = Join-Path $Root 'optiscaler'
     $dll = Join-Path $Bin 'winmm.dll'
@@ -1275,6 +1439,9 @@ function Get-Xess {
 # bin\OptiScaler\custom\Apex Neural Rendering FG, only when ANR is picked. Not shipped (no redistribution licence).
 $AnrUrl = 'https://github.com/apex-compute/ANR/releases/download/FG-V.B20/anr-fg-V.B20-addon.zip'
 $AnrSha = '750885D982B0E58E815004DA698999F3B85F20C84A28C33CC15AE54E555F70AE'
+# Custom Radio Station (a community VISE plugin by kunaiss, release v1.5.1 by repository and asset id): fetched from its author's release, not shipped.
+$RadioUrl = 'https://api.github.com/repositories/1488912107/releases/assets/861936190'
+$RadioSha = 'A2DE59A442A136E3664E187F35A8416FD2FD13E741DF7FC708A5EF56D2DA09CA'
 function Get-Anr {
     $dir = Join-Path $Bin 'OptiScaler\custom\Apex Neural Rendering FG'
     if (Test-Path -LiteralPath (Join-Path $dir 'dlssg\nvngx_dlssg.dll')) { return $true }
@@ -1292,6 +1459,37 @@ function Get-Anr {
         # -Path (not -LiteralPath, which takes the * as a name and copied nothing; its error did not stop the try).
         Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force -ErrorAction Stop
         Test-Path -LiteralPath (Join-Path $dir 'dlssg\nvngx_dlssg.dll')
+    } catch { $false }
+    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+
+# Custom Radio Station into bin\plugins: the plugin and its indexes replaced, the player's radio.ini, youtube.txt and music kept.
+function Get-Radio {
+    $tmp = Join-Path $env:TEMP "jaxe-radio-$(Get-Random)"
+    try {
+        New-Item -ItemType Directory -Force $tmp | Out-Null
+        $zip = Join-Path $tmp 'radio.zip'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest $RadioUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher'; 'Accept' = 'application/octet-stream' } -TimeoutSec 600
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $RadioSha) { throw 'hash mismatch' }
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
+        # Its one plugin (.asi) and the folder of the same name beside it.
+        $asi = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter '*.asi' -File)
+        if ($asi.Count -ne 1) { throw 'unexpected archive layout' }
+        $name = $asi[0].BaseName; $srcDir = Join-Path $asi[0].DirectoryName $name
+        if (-not (Test-Path -LiteralPath $srcDir)) { throw 'unexpected archive layout' }
+        $dst = Join-Path $Bin 'plugins'; $dstDir = Join-Path $dst $name
+        New-Item -ItemType Directory -Force (Join-Path $dstDir 'music') | Out-Null
+        Copy-Item -LiteralPath $asi[0].FullName $dst -Force -ErrorAction Stop
+        # The plugin's own data replaced; the player's settings, links and music kept.
+        foreach ($f in Get-ChildItem -LiteralPath $srcDir -Recurse -File) {
+            $rel = $f.FullName.Substring($srcDir.Length + 1); $to = Join-Path $dstDir $rel
+            New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+            if ($f.Extension -eq '.lsix' -or -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $f.FullName $to -Force -ErrorAction Stop }
+        }
+        $script:radioDir = $dstDir
+        Test-Path -LiteralPath (Join-Path $dst $asi[0].Name)
     } catch { $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
@@ -1322,9 +1520,10 @@ function Start-Game($s, $hw) {
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
     Remove-OldMods
-    # The mod menu (VISE) and multiplayer (sixm) together crashed at start (VISE recursed until its stack ran out):
-    # with multiplayer on the mod menu stays out.
-    $viseOn = $s.ModMenu -eq 'On' -and $s.Multiplayer -ne 'On'
+    # The mod menu (VISE) and multiplayer (sixm) together crashed at start until VISE's core was rebuilt
+    # (vise-patched\vise_core.dll); without that file the mod menu still stays out while multiplayer is on.
+    $viseFixed = Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll')
+    $viseOn = $s.ModMenu -eq 'On' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
     if ($viseOn -and -not (Set-Vise $true) -and -not $script:closing) { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
@@ -1334,8 +1533,8 @@ function Start-Game($s, $hw) {
     if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'Multiplayer needs System > Mods (mods folder) On. The game starts without it.' | Out-Null }
     elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (sixm) could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
-    # Kerosene loads through the mods folder; like the mod menu it stays out while multiplayer is on (untested together).
-    $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and $s.Multiplayer -ne 'On'
+    # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
+    $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
@@ -1378,6 +1577,7 @@ function Start-Game($s, $hw) {
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
     $script:OwnOpti = $false
+    [void](Repair-OwnOptiScaler)
     if (-not (Set-OptiScaler $l.Opti)) {
         if ($l.Opti -and $script:OwnOpti) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
@@ -1593,7 +1793,8 @@ function Reset-GameSettings {
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
-function New-LogBundle {
+# For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
+function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
     $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
     if ($TitleId) {
@@ -1606,6 +1807,10 @@ function New-LogBundle {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($f in $files) {
         $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
+        if ($TailChars -gt 0) {
+            $text = Protect-ReportText $text
+            if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
+        }
         [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
     }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
@@ -1621,6 +1826,105 @@ function Save-Logs {
     Move-Item -LiteralPath $zip $dest -Force
     Show-Msg "Logs saved to your desktop:`n$dest`nAttach that zip to your report." | Out-Null
     Start-Process explorer.exe "/select,`"$dest`""
+}
+
+# ---- reports (only with $ReportUrl set) ----
+# Text that leaves the PC: the user name, the PC's name and network addresses (multiplayer peers) are taken out.
+function Protect-ReportText([string]$text) {
+    if ($env:USERNAME -and $env:USERNAME.Length -ge 2) { $text = $text -replace [regex]::Escape($env:USERNAME), 'user' }
+    if ($env:COMPUTERNAME -and $env:COMPUTERNAME.Length -ge 3) { $text = $text -replace [regex]::Escape($env:COMPUTERNAME), 'pc' }
+    $prof = Split-Path -Leaf ([Environment]::GetFolderPath('UserProfile'))
+    if ($prof -and $prof.Length -ge 2) { $text = $text -replace [regex]::Escape($prof), 'user' }
+    if ($env:USERDOMAIN -and $env:USERDOMAIN.Length -ge 3 -and $env:USERDOMAIN -ne $env:COMPUTERNAME) { $text = $text -replace [regex]::Escape($env:USERDOMAIN), 'domain' }
+    $text = $text -replace '(?<![\w:.])(?=[0-9a-fA-F:]{6,39}(?![\w:.]))(?=[0-9a-fA-F:]*::|(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4})[0-9a-fA-F:]+', '<ip>'
+    $text -replace '\b(?:\d{1,3}\.){3}\d{1,3}\b', '<ip>'
+}
+# The line that names the last crash (from the newest run's error log, else jaxe's crashes.log) and a short
+# signature of it, the same for every player who hits that crash: the relay counts repeats by it.
+function Get-CrashHeadline {
+    $line = ''
+    $pattern = 'device removed|unhandled exception|panicked'
+    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($err) { $m = Select-String -LiteralPath $err.FullName -Pattern $pattern | Select-Object -First 1; if ($m) { $line = $m.Line } }
+    if (-not $line -and $TitleId) {
+        $m = Select-String -LiteralPath (Join-Path $Root "data\$TitleId\crashes.log") -Pattern $pattern -ErrorAction SilentlyContinue | Select-Object -Last 1
+        if ($m) { $line = $m.Line }
+    }
+    $line = (Protect-ReportText $line).Trim()
+    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    if (-not $line) { return [pscustomobject]@{ Summary = ''; Signature = '' } }
+    # Without what differs from one PC or run to the next: the detail in brackets and pointers.
+    $key = (($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#').ToLowerInvariant()
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
+    [pscustomobject]@{ Summary = $line; Signature = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })) }
+}
+# Sends a crash report or feedback to the relay: this PC's parts, jaxe's version, the crash's headline, the user's
+# words and (with $withLogs) the newest logs and settings as a zip under 2 MB. Returns Ok and, when the relay
+# answered, its error word; it never throws and gives up after 25 seconds.
+function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $true) {
+    $out = [pscustomobject]@{ Ok = $false; Error = 'offline' }
+    if (-not $ReportUrl) { $out.Error = 'off'; return $out }
+    $zip = $null; $client = $null
+    try {
+        $head = if ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        $meta = [ordered]@{
+            kind = $kind; version = [string]$Version; gpu = [string]$hw.Gpu; cpu = [string]$hw.Cpu; vram_gb = [int]$hw.VramGB; ram_gb = [int]$hw.RamGB
+            os = [Environment]::OSVersion.Version.ToString(); profile = [string]$s.Profile; lang = [string]$s.Language
+            signature = $head.Signature; summary = $head.Summary; message = (Protect-ReportText $message)
+        }
+        if ($withLogs) {
+            foreach ($cap in 400000, 120000, 30000) {
+                $zip = New-LogBundle $cap
+                if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
+                Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; $zip = $null
+            }
+        }
+        Add-Type -AssemblyName System.Net.Http
+        $boundary = 'jaxe' + [guid]::NewGuid().ToString('N')
+        $form = New-Object Net.Http.MultipartFormDataContent($boundary)
+        # (.NET puts the boundary in quotes, which not every server reads.)
+        [void]$form.Headers.Remove('Content-Type')
+        [void]$form.Headers.TryAddWithoutValidation('Content-Type', "multipart/form-data; boundary=$boundary")
+        # (Each part's own header is written here for the same reason: .NET leaves the names unquoted.)
+        $part = New-Object Net.Http.StringContent(($meta | ConvertTo-Json -Compress), [Text.Encoding]::UTF8)
+        [void]$part.Headers.TryAddWithoutValidation('Content-Disposition', 'form-data; name="meta"')
+        $form.Add($part)
+        if ($zip) {
+            $part = New-Object Net.Http.ByteArrayContent(, [IO.File]::ReadAllBytes($zip))
+            $part.Headers.ContentType = 'application/zip'
+            [void]$part.Headers.TryAddWithoutValidation('Content-Disposition', 'form-data; name="logs"; filename="logs.zip"')
+            $form.Add($part)
+        }
+        $client = New-Object Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromSeconds(25)
+        $req = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $ReportUrl)
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', "jaxe-launcher/$Version")
+        # A tester's key (Tools > Tester Key): this PC may send more reports, each posted in full.
+        if ($s.TesterKey -and $ReportUrl -eq $BuiltinReportUrl) { [void]$req.Headers.TryAddWithoutValidation('X-Jaxe-Tester', ([string]$s.TesterKey).Trim()) }
+        $req.Headers.ExpectContinue = $false
+        $req.Content = $form
+        $resp =$client.SendAsync($req).GetAwaiter().GetResult()
+        $body = $null
+        try { $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
+        if ($resp.IsSuccessStatusCode -and $body -and $body.ok) { $out.Ok = $true; $out.Error = '' }
+        elseif ($body -and $body.error) { $out.Error = [string]$body.error }
+        else { $out.Error = "http $([int]$resp.StatusCode)" }
+    } catch { }
+    finally {
+        if ($client) { $client.Dispose() }
+        if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+    }
+    $out
+}
+# What to tell the user after Send-Report.
+function Get-ReportResultText($r) {
+    if ($r.Ok) { return (TL 'msg.reportSent' 'Sent. Thank you!') }
+    switch ($r.Error) {
+        'rate_limited' { TL 'msg.reportRate' 'Not sent: too many reports from this connection. Try again in an hour.' }
+        'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
+        'daily_limit' { TL 'msg.reportBusy' 'Not sent: the developers got very many reports today. Try again tomorrow.' }
+        default { (TL 'msg.reportFail' 'Not sent: the report service could not be reached ({0}). Tools > Save Logs puts the logs on your desktop instead.') -f $r.Error }
+    }
 }
 
 # Compiles every shader pipeline earlier runs met, in a window of its own with progress, without the game (all cores).
@@ -1695,7 +1999,7 @@ function Get-LangKey($v) { return [string](([string]$v) -replace '\s*\([^)]+\)$'
 function Get-LangLabel($v) { $k = Get-LangKey $v; if ($script:LangShow.Contains($k)) { return [string]$script:LangShow[$k] }; return [string]$v }
 $i18n = @{}
 $i18n['English'] = @{
-    'nav.Play' = 'Play'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
+    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
@@ -5032,6 +5336,7 @@ function Set-ThemePalette($name) {
     }
     $script:brPanel = New-Object Drawing.SolidBrush $script:Panel
     $script:brRed   = New-Object Drawing.SolidBrush $script:Red
+    [jaxeLauncher.FlatCombo]::Line = $script:Line; [jaxeLauncher.FlatCombo]::Accent = $script:Red; [jaxeLauncher.FlatCombo]::Card = $script:Card
 }
 Set-ThemePalette $ThemeAtStart
 # Gold watermark: a 160x160 transparent tile (faint warm gold, original diamond lattice), decoded once and kept as a
@@ -5143,7 +5448,63 @@ function Set-RightEdges {
                 if ($ec -and $ec.Parent -and (($ec.Left + $ec.Width) -ne (Get-RightEdge $ec))) { $script:edgeAgain = $true; break }
             }
         } while ($script:edgeAgain -and $tries -lt 3)
+        Set-RowColumns
     } finally { $script:edgeBusy = $false }
+}
+function Set-RowColumns {
+    if (-not $pages -or $pages.Count -lt 4 -or -not $pageRows) { return }
+    $um = Get-UiMult
+    foreach ($pi in 1, 2, 3) {
+        if (-not $pageRows.ContainsKey($pi)) { continue }
+        $pg = $pages[$pi]
+        # Rows the search has moved out are placed by the search page.
+        $recs = @($pageRows[$pi] | Where-Object { $_.Ctrls.Count -and $_.Ctrls[0].Parent -eq $pg })
+        if (-not $recs.Count) { continue }
+        $W = $pg.ClientSize.Width
+        $gap = [int](32 * $um)
+        $colW = [int](($W - 64 - $gap) / 2)
+        $two = $colW -ge [int](400 * $um)
+        $labW = if ($two) { [int]($colW * 0.36) } else { $script:labelW }
+        $avail = $colW - $labW - 8
+        $half = if ($two) { [int][math]::Ceiling($recs.Count / 2) } else { $recs.Count }
+        $rowH = [int](44 * $um)
+        $y0 = [int]$recs[0].Y0
+        $pg.SuspendLayout()
+        try {
+            for ($k = 0; $k -lt $recs.Count; $k++) {
+                $rec = $recs[$k]
+                $col = [int]($k -ge $half)
+                $top = if ($two) { $y0 + ($k - $col * $half) * $rowH } else { [int]$rec.Y0 }
+                $x = 32 + $col * ($colW + $gap)
+                for ($i = 0; $i -lt $rec.Ctrls.Count; $i++) {
+                    $c = $rec.Ctrls[$i]
+                    $c.Top = $top + $rec.Offs[$i]
+                    # Controls centred in the row card and no taller than it (pills grew past its border).
+                    if ($c -ne $rowLabels[$rec.Key] -and $c.Height -gt 2) {
+                        $mh = [int](34 * $um)
+                        if ($c -is [Windows.Forms.Panel] -and $c.Height -gt $mh) { $c.Height = $mh; foreach ($b in $c.Controls) { $b.Height = $mh } }
+                        $c.Top = $top + [int](22 * $um) - [int]($c.Height / 2)
+                    }
+                    if ($c -eq $rowLabels[$rec.Key]) { $c.Left = $x; if ($labW) { $c.Width = $labW } }
+                    elseif ($c -is [Windows.Forms.Panel] -and $c.Height -le 2) { $c.Left = $x; $c.Width = $(if ($two) { $colW } else { $W - 64 }) }
+                    elseif ($two) {
+                        if (($c -is [Windows.Forms.ComboBox] -or $c -is [Windows.Forms.TextBox] -or $c.Name -eq 'jaxeSlider') -and $c.Width -gt $avail) { $c.Width = $avail; $c.Invalidate() }
+                        elseif ($c -is [Windows.Forms.Panel] -and $c.Width -gt $avail -and $c.Controls.Count) {
+                            $bw = [int][math]::Floor($avail / $c.Controls.Count); $b0 = 0
+                            foreach ($b in $c.Controls) { $b.Left = $b0; $b.Width = $bw; $b0 += $bw }
+                            $c.Width = $bw * $c.Controls.Count
+                        }
+                        $c.Left = $x + $colW - $c.Width
+                    }
+                }
+            }
+        } finally { $pg.ResumeLayout($false); $pg.Invalidate() }
+        # System's bottom spacer follows the last row (in two columns the page ends far above its one-column spot).
+        if ($pi -eq 3 -and $sySpacer) {
+            $last = $recs[$(if ($two) { $half - 1 } else { $recs.Count - 1 })]
+            $sySpacer.Top = [int]$last.Ctrls[0].Top + $rowH
+        }
+    }
 }
 # A curved ribbon as one polygon: the trunk (tapering) or a palm frond (pointed leaf), from a quadratic curve.
 function New-Ribbon($x0, $y0, $cx, $cy, $x1, $y1, $n, $kind, $wa, $wb) {
@@ -5489,7 +5850,7 @@ function Update-UiFonts($scale, $pageW = 720) {
     $availW = $innerW - 17 - 8
     if ($ctrlW + $labelW -gt $availW) { $ctrlW = [math]::Max(170, $availW - $labelW) }
     if ($ctrlW + $labelW -gt $availW) { $labelW = [math]::Max(90, $availW - $ctrlW) }
-    $script:ctrlW = $ctrlW
+    $script:ctrlW = $ctrlW; $script:labelW = $labelW
     $script:sliderTrackL = [int](80 * $uiMult); $script:sliderValW = [int](72 * $uiMult)
 
     # One right edge: every drop-down, slider and text box gets the same width ($ctrlW) and every control (pills too)
@@ -5530,6 +5891,7 @@ function Update-UiFonts($scale, $pageW = 720) {
             $gb.Left = $pInner - $gb.Width - 16
             $gt.Width = $gb.Left - $gt.Left - 12
             if ($folderStatus) { $folderStatus.Width = $pInner - 32 }
+            Layout-FolderCard
         }
         $gap = 16
         $colW = [int](($pInner - $gap) / 2)
@@ -5537,19 +5899,23 @@ function Update-UiFonts($scale, $pageW = 720) {
         # Profile cards, a 2+1 grid: High End and Low End side by side (112 px, 12 px gap), the Ultra banner full width
         # below them (76 px, 8 px gap); both scale with the font scale. The rows below follow the banner's bottom edge.
         $cardBottom = $null
-        if ($profBtns -and $profBtns.Count -ge 3) {
-            $cardH = [int](112 * $scale); $ultraH = [int](94 * $scale)
+        if ($profBtns -and $profBtns.Count -ge 4) {
+            # Series cards, 2 x 2.
+            $cardH = [int](94 * $scale)
             $pgap = 12; $rgap = 8
             $pcw = [int](($pInner - $pgap) / 2)
             $rowTop = if ($lblProfile) { $lblProfile.Bottom + 4 } else { $profBtns[0].Top }
+            $rightW = (32 + $pInner) - (32 + $pcw + $pgap)
             $profBtns[0].SetBounds(32, $rowTop, $pcw, $cardH)
-            $profBtns[1].SetBounds((32 + $pcw + $pgap), $rowTop, ((32 + $pInner) - (32 + $pcw + $pgap)), $cardH)
-            $profBtns[2].SetBounds(32, ($rowTop + $cardH + $rgap), $pInner, $ultraH)
+            $profBtns[1].SetBounds((32 + $pcw + $pgap), $rowTop, $rightW, $cardH)
+            $profBtns[2].SetBounds(32, ($rowTop + $cardH + $rgap), $pcw, $cardH)
+            $profBtns[3].SetBounds((32 + $pcw + $pgap), ($rowTop + $cardH + $rgap), $rightW, $cardH)
             foreach ($pb in $profBtns) { $pb.Invalidate() }
-            $cardBottom = $profBtns[2].Bottom
+            $cardBottom = $profBtns[3].Bottom
         }
         if ($profNote) { $profNote.Width = $pInner; if ($cardBottom) { $profNote.Top = $cardBottom + [int](96 * $uiMult) } }
         if ($autoBtn) { $autoBtn.Width = $colW; if ($cardBottom) { $autoBtn.Top = $cardBottom + [int](124 * $uiMult) } }
+        if ($pageBtn -and $autoBtn) { $pageBtn.Width = $colW; $pageBtn.Top = $autoBtn.Bottom + [int](8 * $uiMult) }
         if ($tuneBox -and $tuneBtn) {
             $tuneBox.Left = $colR
             $tuneBtn.Left = $tuneBox.Left + $tuneBox.Width + 8
@@ -5557,7 +5923,7 @@ function Update-UiFonts($scale, $pageW = 720) {
             if ($cardBottom) { $tuneBtn.Top = $cardBottom + [int](124 * $uiMult); $tuneBox.Top = $cardBottom + [int](130 * $uiMult) }
         }
         if ($tuneLbl) { $tuneLbl.Left = $colR; $tuneLbl.Width = $colW; if ($cardBottom) { $tuneLbl.Top = $cardBottom + [int](164 * $uiMult) } }
-        if ($plSpacer -and $tuneLbl) { $plSpacer.Top = $tuneLbl.Bottom + [int](28 * $uiMult) }
+        if ($plSpacer -and $tuneLbl) { $plSpacer.Top = [math]::Max($tuneLbl.Bottom, $(if ($pageBtn) { $pageBtn.Bottom } else { 0 })) + [int](28 * $uiMult) }
 
         if ($resetBtns) { foreach ($rb in $resetBtns) { $rb.Font = $script:fSm; $rb.SetBounds($rb.Left, [int](22 * $uiMult), [int](96 * $uiMult), [int](26 * $uiMult)) } }
         if ($ctlBtn) { $ctlBtn.Font = $script:fSm; $ctlBtn.SetBounds($ctlBtn.Left, [int](21 * $uiMult), [int](96 * $uiMult), [int](28 * $uiMult)) }
@@ -5651,6 +6017,8 @@ $help = @{
     Vignette = "The darkened screen edges. Off by default on every PC; On brings the game's own back."
     D_upscaler_sharpening = "Sharpening after FSR or XeSS. Drag the slider in 10% steps: 0% is off, 100% the strongest. Profile: the profile's own."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
+    DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
+    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk: asks at the next start after a crash. Always: sends without asking. Never: does not send; the launcher only offers to save the logs to your desktop."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
     FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
@@ -5697,6 +6065,7 @@ function Sync-UltraPill {
             $b.FlatAppearance.BorderSize = 0
             $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
             Hook-Help $b 'Console'
+            if (Get-Command Set-RoundPaint -ErrorAction SilentlyContinue) { Set-RoundPaint $b $script:segPaint }
             $c.Controls.Add($b); $i++
         }
     } finally { $c.ResumeLayout($true) }
@@ -5737,28 +6106,23 @@ function Fit-DescPanel {
 function Set-DescHeight {
     if (-not $descPanel -or -not $descText) { return }
     try {
-        $base = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
-        $tw = [math]::Max(200, [int]$descText.Width)
-        $need = $base
+        $dh = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
+        $th = [math]::Max(20, [int]($dh - $descText.Top - 2))
+        if ($descText.Height -ne $th) { $descText.Height = $th }
+        $base = $script:fSm; if (-not $base) { return }
+        $font = $base
         if ($descText.Text) {
-            $sz = [Windows.Forms.TextRenderer]::MeasureText($descText.Text, $descText.Font, (New-Object Drawing.Size($tw, 4000)), [Windows.Forms.TextFormatFlags]'WordBreak')
-            $need = [int]($descText.Top + $sz.Height + 8 + 16)
-        }
-        $dh = [math]::Max($base, [math]::Min([int]$script:DescHCap, $need))
-        if ($descPanel.Height -ne $dh) {
-            $script:descGrowing = $true
-            if ($f) { $f.SuspendLayout() }
-            try {
-                $descPanel.Height = $dh
-                $descText.Height = [math]::Max(20, [int]($dh - $descText.Top - 2))
-            } finally {
-                if ($f) { $f.ResumeLayout($false); $f.PerformLayout() }
-                $script:descGrowing = $false
+            $tw = [math]::Max(200, [int]$descText.Width)
+            $pt = [single]$base.Size
+            while ($pt -gt 7.5) {
+                $sz = [Windows.Forms.TextRenderer]::MeasureText($descText.Text, $font, (New-Object Drawing.Size($tw, 4000)), [Windows.Forms.TextFormatFlags]'WordBreak')
+                if ($sz.Height -le $th) { break }
+                $pt = [single]($pt - 0.5)
+                $font = New-Object Drawing.Font($base.FontFamily, $pt)
             }
-        } else {
-            $descText.Height = [math]::Max(20, [int]($dh - $descText.Top - 2))
         }
-    } catch { $script:descGrowing = $false }
+        if (-not $descText.Font.Equals($font)) { $descText.Font = $font }
+    } catch { }
 }
 # ---- Auto-hide help bar (System > Auto-hide help bar; Off keeps the bar on the settings tabs as always) ----
 # On: the bar is hidden until the mouse is over a setting row. While it is shown, an 80 ms timer checks the cursor against
@@ -5832,12 +6196,119 @@ function Set-Desc($key) {
 }
 function Hook-Help($ctl, $key) { $ctl.AccessibleDescription = $key; $ctl.Add_MouseEnter({ Set-Desc $this.AccessibleDescription }); $ctl.Add_MouseLeave({ Start-HelpHide }) }
 # A crisp 1 px border in the theme's line colour around a card.
-$cardPaint = { param($o, $ev) $p = New-Object Drawing.Pen($Line, 1); try { $ev.Graphics.DrawRectangle($p, 0, 0, ($o.Width - 1), ($o.Height - 1)) } finally { $p.Dispose() } }
-function Add-CardBorder($ctl) { $ctl.Add_Paint($cardPaint); $ctl.Add_Resize({ $this.Invalidate() }) }
+$cardPaint = { param($o, $ev)
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $g.Clear($(if ($o.Parent) { $o.Parent.BackColor } else { $Bg }))
+    $gp = New-RoundPath 0 0 ($o.Width - 1) ($o.Height - 1) ([int](12 * (Get-UiMult)))
+    $br = New-Object Drawing.SolidBrush($o.BackColor); $pn = New-Object Drawing.Pen($Line, 1)
+    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
+}
+function Add-CardBorder($ctl) { Set-DB $ctl; $ctl.Add_Paint($cardPaint); $ctl.Add_Resize({ $this.Invalidate() }) }
 # 1 px outline in the line colour that turns accent-coloured under the mouse.
+# ---- Rounded look: every button, pill and setting row is painted as a rounded shape in the current theme. ----
+function New-RoundPath($x, $y, $w, $h, $r) {
+    $d = [single](2 * [math]::Max(1, [math]::Min($r, [math]::Min($w, $h) / 2)))
+    $gp = New-Object Drawing.Drawing2D.GraphicsPath
+    $gp.AddArc([single]$x, [single]$y, $d, $d, [single]180, [single]90)
+    $gp.AddArc([single]($x + $w - $d), [single]$y, $d, $d, [single]270, [single]90)
+    $gp.AddArc([single]($x + $w - $d), [single]($y + $h - $d), $d, $d, [single]0, [single]90)
+    $gp.AddArc([single]$x, [single]($y + $h - $d), $d, $d, [single]90, [single]90)
+    $gp.CloseFigure()
+    $gp
+}
+function Set-DB($c) { [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null) }
+function Test-Hot($o) { try { $o.ClientRectangle.Contains($o.PointToClient([Windows.Forms.Cursor]::Position)) } catch { $false } }
+# Clears with the parent's colour (the corners), then a rounded fill/border and the text. $inset leaves a gap round it.
+function Paint-Round($g, $o, $fill, $border, $fg, $inset = 0, $flags = 'HorizontalCenter, VerticalCenter, EndEllipsis', $padL = 0) {
+    $g.SmoothingMode = 'AntiAlias'
+    $bg = if ($o.Parent -and $o.Parent.BackColor.A -eq 255) { $o.Parent.BackColor } else { $Card }
+    $g.Clear($bg)
+    $w = $o.Width - 1 - 2 * $inset; $h = $o.Height - 1 - 2 * $inset
+    if ($w -gt 2 -and $h -gt 2) {
+        $gp = New-RoundPath $inset $inset $w $h ([int](8 * (Get-UiMult)))
+        if ($fill) { $br = New-Object Drawing.SolidBrush($fill); $g.FillPath($br, $gp); $br.Dispose() }
+        if ($border) { $pn = New-Object Drawing.Pen($border, 1); $g.DrawPath($pn, $gp); $pn.Dispose() }
+        $gp.Dispose()
+    }
+    $r = New-Object Drawing.Rectangle(($inset + $padL), 0, ($o.Width - 2 * $inset - $padL), $o.Height)
+    [Windows.Forms.TextRenderer]::DrawText($g, $o.Text, $o.Font, $r, $fg, [Windows.Forms.TextFormatFlags]$flags)
+}
+$script:hotInvalidate = { $this.Invalidate() }
+# A plain button (Reset tab, slots, Detect, Tune, Open Game Folder...): card fill, line border, accent border on hover.
+$script:btnPaint = { param($o, $ev)
+    $hot = $o.Enabled -and (Test-Hot $o)
+    $base = if ($o.BackColor.A -eq 255) { $o.BackColor } else { $Card }
+    Paint-Round $ev.Graphics $o $(if ($hot) { $Panel } elseif ($o.Enabled) { $base } else { $null }) $(if ($hot) { $Red } elseif ($o.Enabled) { $Line } else { $Panel }) $(if ($o.Enabled) { $Text } else { $Muted })
+}
+# One choice of a pill row: only the picked one is filled; the others are text on the row's card, a soft fill on hover.
+$script:segPaint = { param($o, $ev)
+    $on = $o.Parent -and ([string]$o.Tag -eq [string]$o.Parent.Tag)
+    if ($o.Parent -and $o.Parent.BackColor.ToArgb() -ne $Card.ToArgb()) { $o.Parent.BackColor = $Card }
+    $fill = if ($on) { $Red } elseif (Test-Hot $o) { $Panel } else { $null }
+    Paint-Round $ev.Graphics $o $fill $null $(if ($on) { $PlayFg } else { $Muted }) 2
+}
+# A tool button (Tools tab): panel fill, accent fill on hover.
+$script:toolPaint = { param($o, $ev)
+    $hot = Test-Hot $o
+    Paint-Round $ev.Graphics $o $(if ($hot) { $Red } else { $Panel }) $null $(if ($hot) { $PlayFg } else { $Text }) 0 'HorizontalCenter, VerticalCenter, WordBreak'
+}
+# A sidebar tab: the open one a rounded card with an accent border, a soft fill on hover.
+$script:navPaint = { param($o, $ev)
+    $on = $o.BackColor.ToArgb() -eq $NavOn.ToArgb() -and $NavOn.ToArgb() -ne $Side.ToArgb()
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.Clear($Side)
+    $m = Get-UiMult; $ix = [int](10 * $m); $iy = [int](3 * $m)
+    $fill = if ($on) { $Card } elseif (Test-Hot $o) { $Hover } else { $null }
+    $gp = New-RoundPath $ix $iy ($o.Width - 2 * $ix - 1) ($o.Height - 2 * $iy - 1) ([int](10 * $m))
+    if ($fill) { $br = New-Object Drawing.SolidBrush($fill); $g.FillPath($br, $gp); $br.Dispose() }
+    if ($on) { $pn = New-Object Drawing.Pen($Red, 1); $g.DrawPath($pn, $gp); $pn.Dispose() }
+    $gp.Dispose()
+    $name = $o.Text; $cnt = $null
+    if ($name -match '^(.*)\s\((\d+)\)$') { $name = $Matches[1]; $cnt = $Matches[2] }
+    $r = New-Object Drawing.Rectangle(($ix + [int](16 * $m)), 0, ($o.Width - 2 * $ix - [int](52 * $m)), $o.Height)
+    [Windows.Forms.TextRenderer]::DrawText($g, $name, $o.Font, $r, $o.ForeColor, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
+    if ($cnt) {
+        $bd = [int](22 * $m); $bx = $o.Width - $ix - [int](10 * $m) - $bd; $by = [int](($o.Height - $bd) / 2)
+        $bp = New-RoundPath $bx $by $bd $bd ($bd / 2)
+        $bb = New-Object Drawing.SolidBrush($(if ($on) { $Red } else { $Panel })); $g.FillPath($bb, $bp); $bb.Dispose(); $bp.Dispose()
+        [Windows.Forms.TextRenderer]::DrawText($g, $cnt, $script:fSm, (New-Object Drawing.Rectangle($bx, $by, $bd, $bd)), $(if ($on) { $PlayFg } else { $Text }), [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPadding')
+    }
+}
+$script:roundDone = New-Object 'Collections.Generic.HashSet[object]'
+function Set-RoundPaint($c, $paint) {
+    if (-not $script:roundDone.Add($c)) { return }
+    Set-DB $c
+    $c.Add_Paint($paint); $c.Add_MouseEnter($script:hotInvalidate); $c.Add_MouseLeave($script:hotInvalidate)
+}
+# Each setting row of Graphics, Detail, System and the search page sits on its own rounded card.
+$script:rowCardPaint = { param($o, $ev)
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'
+    $m = Get-UiMult; $rh = [int](40 * $m)
+    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
+    try {
+        foreach ($key in @($rowLabels.Keys)) {
+            $l = $rowLabels[$key]
+            if (-not $l -or $l.Parent -ne $o -or -not $l.Visible) { continue }
+            $rec = $rowRec[$key]; if (-not $rec) { continue }
+            $right = $l.Right
+            foreach ($c in $rec.Ctrls) { if ($c.Parent -eq $o -and $c.Height -gt 2 -and $c.Right -gt $right) { $right = $c.Right } }
+            $x = $l.Left - [int](12 * $m); $y = $l.Top - [int](7 * $m)
+            $gp = New-RoundPath $x $y ($right - $x + [int](8 * $m)) $rh ([int](10 * $m))
+            $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $gp.Dispose()
+            foreach ($c in $rec.Ctrls) {
+                if ($c -is [Windows.Forms.TextBox] -and $c.Parent -eq $o) {
+                    $fh = [int](32 * $m); $fy = $c.Top + [int](($c.Height - $fh) / 2)
+                    $fp = New-RoundPath ($c.Left - [int](10 * $m)) $fy ($c.Width + [int](20 * $m)) $fh ([int](8 * $m))
+                    $fb = New-Object Drawing.SolidBrush($c.BackColor); $g.FillPath($fb, $fp); $fb.Dispose()
+                    $fpn = New-Object Drawing.Pen($(if ($c.Focused) { $Red } else { $Line }), 1); $g.DrawPath($fpn, $fp); $fpn.Dispose(); $fp.Dispose()
+                }
+            }
+        }
+    } finally { $br.Dispose(); $pn.Dispose() }
+}
 function Set-HoverBorder($btn) {
     $btn.FlatAppearance.BorderSize = 1; $btn.FlatAppearance.BorderColor = $Line
     $btn.Add_MouseEnter({ $this.FlatAppearance.BorderColor = $Red }); $btn.Add_MouseLeave({ $this.FlatAppearance.BorderColor = $Line })
+    Set-RoundPaint $btn $script:btnPaint
 }
 # ---- Theme-matched sliders (Detail > Sharpening, Exposure): a custom-painted track, no legacy TrackBar. ----
 # The value lives in the panel's Tag like a segmented pill's ('Profile' or one of the steps), so Get-Val, Set-Val,
@@ -5865,7 +6336,7 @@ function Set-Slider($c, $v) {
     $c.Invalidate()
 }
 function New-Slider($key, $steps, $x, $y) {
-    $c = New-Object Windows.Forms.Panel -Property @{ Name = 'jaxeSlider'; Tag = 'Profile'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($script:ctrlW, 32)); BackColor = $Panel; Anchor = 'Top, Left'; Cursor = [Windows.Forms.Cursors]::Hand }
+    $c = New-Object Windows.Forms.Panel -Property @{ Name = 'jaxeSlider'; Tag = 'Profile'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($script:ctrlW, 32)); BackColor = $Card; Anchor = 'Top, Left'; Cursor = [Windows.Forms.Cursors]::Hand }
     [Windows.Forms.Control].GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($c, $true, $null)
     $c.AccessibleDescription = $key
     $c.Width = $script:ctrlW; $c.Left = [math]::Max(0, ($script:lastPageW - 32) - $c.Width)
@@ -5920,6 +6391,7 @@ function Set-Seg($p, $v) {
         $b.BackColor = if ($on) { $Red } else { $Panel }
         $b.ForeColor = if ($on) { $PlayFg } else { $Muted }
         $b.FlatAppearance.MouseOverBackColor = if ($on) { $Red } else { $Line }
+        $b.Invalidate()
     }
 }
 function Set-Val($key) {
@@ -5943,18 +6415,19 @@ function Set-Val($key) {
 }
 function New-Segment($items, $x, $y) {
     $w = [math]::Min(420, 105 * $items.Count); $bw = [int]($w / $items.Count)
-    $p = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($w, 32)); BackColor = $Panel }
+    $p = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size($w, 32)); BackColor = $Card }
     $i = 0
     foreach ($it in $items) {
         $b = New-Object Windows.Forms.Button -Property @{ Text = $it; Tag = $it; Location = (New-Object Drawing.Point(($i * $bw), 0)); Size = (New-Object Drawing.Size($bw, 32)); FlatStyle = 'Flat'; ForeColor = $Muted; BackColor = $Panel; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
         $b.FlatAppearance.BorderSize = 0
         $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
+        Set-RoundPaint $b $script:segPaint
         $p.Controls.Add($b); $i++
     }
     $p
 }
 function New-Combo($items, $x, $y) {
-    $c = New-Object Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size(420, 28)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DrawMode = 'OwnerDrawFixed'; ItemHeight = 24; Font = $fSm }
+    $c = New-Object jaxeLauncher.FlatCombo -Property @{ DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point($x, $y)); Size = (New-Object Drawing.Size(420, 28)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DrawMode = 'OwnerDrawFixed'; ItemHeight = 24; Font = $fSm }
     $c.Items.AddRange([object[]]$items)
     $c.Add_DrawItem({
         param($sender, $e)
@@ -6022,7 +6495,7 @@ function Apply-ScaledLayout {
     $scale = 1.0 + (0.20 * $t)
     $script:layoutT = $t
 
-    $w = [math]::Min($hostW, 1000)
+    $w = [math]::Min($hostW, 1400)
     $x = [math]::Max(0, [int](($hostW - $w) / 2))
 
     $dh = if ($f -and $f.WindowState -eq 'Maximized') { $script:DescHMax } else { $script:DescH }
@@ -6056,7 +6529,7 @@ $pagesHost.Add_Resize({
     # Maximize / restore from the title bar fires no ResizeEnd: lay everything out at once.
     if ($f -and $f.WindowState -ne 'Normal') { Apply-ScaledLayout; return }
     # During a border drag only the visible page is recentred (smooth); ResizeEnd does the full layout.
-    $w = [math]::Min($hostW, 1000)
+    $w = [math]::Min($hostW, 1400)
     $x = [math]::Max(0, [int](($hostW - $w) / 2))
     Set-DescBounds $x $w
     foreach ($pg in (@($pages) + @($pgSearch))) {
@@ -6087,7 +6560,7 @@ function Add-RowBase($pg, $label, $key) {
     $y = [int]$pg.Tag; $pg.Tag = $y + 44
     $l = New-Lbl $label 32 ($y + 9) 210 24 $Text $fBase
     Hook-Help $l $key
-    $ln = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, ($y + 43))); Size = (New-Object Drawing.Size(656, 1)); BackColor = $Line; Anchor = 'Top, Left, Right' }
+    $ln = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, ($y + 43))); Size = (New-Object Drawing.Size(656, 0)); BackColor = $Line; Anchor = 'Top, Left, Right' }
     $pg.Controls.AddRange(@($l, $ln))
     $labels[$key] = $label; $rowLabels[$key] = $l
     $rec = [pscustomobject]@{ Key = $key; Y0 = $y; Ctrls = (New-Object Collections.ArrayList); Offs = (New-Object Collections.ArrayList) }
@@ -6137,6 +6610,7 @@ function Add-Tool($pg, $caption, $desc, $action) {
     $y = [int]$pg.Tag; $pg.Tag = $y + 76
     $b = New-Object Windows.Forms.Button -Property @{ Text = $caption; Location = (New-Object Drawing.Point(32, ($y + 8))); Size = (New-Object Drawing.Size(176, 44)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
     $b.FlatAppearance.BorderSize = 0; $b.FlatAppearance.MouseOverBackColor = $Red
+    Set-RoundPaint $b $script:toolPaint
     $b.Add_Click($action)
     Reg-T $b "tool.$caption" $caption
     $d = New-Lbl $desc 224 ($y + 4) 464 64 $Muted $fSm
@@ -6289,7 +6763,7 @@ function Update-Status($force) {
 $fCard = New-Object Windows.Forms.Panel -Property @{ Anchor = 'Top, Left, Right'; Location = (New-Object Drawing.Point(32, 190)); Size = (New-Object Drawing.Size(656, 122)); BackColor = $Card }
 $lblGameFolder = New-Lbl 'Game folder' 16 10 300 24 $Text $fH2; Reg-T $lblGameFolder 'play.gameFolder'
 $fCard.Controls.Add($lblGameFolder)
-$gt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.GameDir; Location = (New-Object Drawing.Point(16, 44)); Size = (New-Object Drawing.Size(524, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $fSm }
+$gt = New-Object Windows.Forms.TextBox -Property @{ Text = $s.GameDir; Location = (New-Object Drawing.Point(16, 44)); Size = (New-Object Drawing.Size(524, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'None'; Font = $fSm }
 $gb = New-Object Windows.Forms.Button -Property @{ Text = 'Browse...'; Location = (New-Object Drawing.Point(548, 42)); Size = (New-Object Drawing.Size(92, 30)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
 $gb.FlatAppearance.BorderSize = 0; $gb.FlatAppearance.MouseOverBackColor = $Red
 Reg-T $gb 'play.browse'
@@ -6321,6 +6795,29 @@ $openSaves.Add_Click({
 })
 $fCard.Controls.AddRange($openBtns)
 Add-CardBorder $fCard
+function Layout-FolderCard {
+    if (-not $fCard -or -not $gt -or -not $gb -or -not $lblGameFolder) { return }
+    $m = Get-UiMult; $W = $fCard.ClientSize.Width; $pad = [int](16 * $m); $h = [int](34 * $m)
+    $y = $lblGameFolder.Bottom + [int](8 * $m)
+    foreach ($c in @($gb, $openGame, $openSaves)) { $c.Anchor = [Windows.Forms.AnchorStyles]'Top, Left' }
+    $gb.SetBounds(($W - $pad - [int](110 * $m)), $y, [int](110 * $m), $h)
+    $fx = $pad; $fw = $gb.Left - [int](10 * $m) - $fx
+    $script:gtField = New-Object Drawing.Rectangle($fx, $y, $fw, $h)
+    $gt.Left = $fx + [int](12 * $m); $gt.Width = [math]::Max(40, $fw - [int](24 * $m)); $gt.Top = $y + [int](($h - $gt.Height) / 2)
+    if ($folderStatus) { $folderStatus.SetBounds($pad, ($y + $h + [int](6 * $m)), ($W - 2 * $pad), [int](24 * $m)) }
+    $x = $W - $pad
+    foreach ($ob in @($openSaves, $openGame)) { $ob.Height = [int](30 * $m); $ob.Top = [int](8 * $m); $x -= $ob.Width; $ob.Left = $x; $x -= [int](8 * $m) }
+    $fCard.Invalidate()
+}
+$fCard.Add_Paint({ param($o, $ev)
+    if (-not $script:gtField) { return }
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $r = $script:gtField
+    $gp = New-RoundPath $r.X $r.Y ($r.Width - 1) ($r.Height - 1) ([int](8 * (Get-UiMult)))
+    $br = New-Object Drawing.SolidBrush($gt.BackColor); $pn = New-Object Drawing.Pen($(if ($gt.Focused) { $Red } else { $Line }), 1)
+    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
+})
+$gt.Add_GotFocus({ $fCard.Invalidate() }); $gt.Add_LostFocus({ $fCard.Invalidate() })
+$fCard.Add_Resize({ Layout-FolderCard })
 $pPl.Controls.Add($fCard)
 function Update-Folder {
     $t = Read-TitleInfo $gt.Text.Trim()
@@ -6332,23 +6829,32 @@ $gt.Add_TextChanged({ Update-Folder })
 # The three profiles, as cards (High End and Low End side by side, the Ultra banner below): the one in use is outlined in red. Auto (nothing picked yet) follows the PC.
 $lblProfile = New-Lbl 'Profile' 32 318 300 24 $Text $fH2; Reg-T $lblProfile 'play.profile'
 $pPl.Controls.Add($lblProfile)
+$mySeries = Get-Series $hw
+$you = ' ' + [string][char]0x2014 + ' your card'
 $profCards = @(
-    @{ K = 'High end'; T = "High End $([char]0x2014) Series X`nThe game's full detail and ray tracing, 1080p, FSR Quality, 60 fps cap. For 12 GB+ cards, 24 GB+ RAM."; X = 32; Y = 332; W = 322; H = 112 }
-    @{ K = 'Low end'; T = "Low End $([char]0x2014) Series S`n1080p, FSR Performance (half size), 60 fps, lower world detail, shadows and texture memory. For 8 GB+ cards / 16 GB+ RAM."; X = 366; Y = 332; W = 322; H = 112 }
-    @{ K = 'Ultra'; T = "$([char]0x2605) Ultra $([char]0x2014) Maxed PC`nSeries X maxed out: 1440p, FSR Ultra Quality (0.77x), 60 fps, full ray tracing and ultra detail. Recommended for 16 GB+ VRAM / 32 GB+ RAM."; X = 32; Y = 452; W = 656; H = 94 }
+    @{ K = 'RX 9000'; T = "RX 9000$(if ($mySeries -eq 'RX 9000') { $you })`nFSR 4, Series X detail, FSR Quality, 60 fps, Anti-Lag 2. Lighter settings by itself on cards under 12 GB or PCs under 24 GB RAM." }
+    @{ K = 'RX 7000'; T = "RX 7000$(if ($mySeries -eq 'RX 7000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 crash and water-colour fixes. Lighter settings by itself on small cards." }
+    @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
+    @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
 )
 $profBtns = @()
 foreach ($pr in $profCards) {
-    $b = New-Object Windows.Forms.Button -Property @{ Text = ''; AccessibleName = $pr.T; Tag = $pr.K; Location = (New-Object Drawing.Point($pr.X, $pr.Y)); Size = (New-Object Drawing.Size($pr.W, $pr.H)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
+    $b = New-Object Windows.Forms.Button -Property @{ Text = ''; AccessibleName = $pr.T; Tag = $pr.K; Location = (New-Object Drawing.Point(32, 332)); Size = (New-Object Drawing.Size(322, 94)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
     $b.Padding = New-Object Windows.Forms.Padding(14, 0, 8, 0)
     Reg-T $b ("play.prof." + $pr.K) $pr.T '' 'AccessibleName'
     # Header (accent, semibold) and description are drawn by hand so the title pops.
+    Set-DB $b; $b.Add_MouseEnter($script:hotInvalidate); $b.Add_MouseLeave($script:hotInvalidate)
     $b.Add_Paint({
         param($o, $ev)
+        $g0 = $ev.Graphics; $g0.SmoothingMode = 'AntiAlias'; $g0.Clear($o.Parent.BackColor)
+        $pick = $o.FlatAppearance.BorderColor.ToArgb() -eq $Red.ToArgb()
+        $gp = New-RoundPath 1 1 ($o.Width - 3) ($o.Height - 3) ([int](12 * (Get-UiMult)))
+        $br = New-Object Drawing.SolidBrush($(if (Test-Hot $o) { $Panel } else { $Card })); $g0.FillPath($br, $gp); $br.Dispose()
+        $pn = New-Object Drawing.Pen($(if ($pick) { $Red } else { $Line }), $(if ($pick) { 2 } else { 1 })); $g0.DrawPath($pn, $gp); $pn.Dispose(); $gp.Dispose()
         $parts = ([string]$o.AccessibleName) -split "`n", 2
         $w = [math]::Max(40, $o.Width - 26)
         $psc = [math]::Max(1.0, [double]$script:uiScale)
-        $ptc = if ($o.Tag -eq 'Ultra') { $Sunset } else { $Red }
+        $ptc = $Red
         $pth = [int](28 * $psc); $pbt = [int](36 * $psc)
         [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $parts[0], $script:fH2, (New-Object Drawing.Rectangle(14, 4, $w, $pth)), $ptc, [Windows.Forms.TextFormatFlags]'Left, Top, NoPadding, EndEllipsis, NoPrefix')
         [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $parts[1], $script:fSm, (New-Object Drawing.Rectangle(14, $pbt, $w, [math]::Max(20, $o.Height - $pbt - 8))), $Text, [Windows.Forms.TextFormatFlags]'Left, Top, WordBreak, NoPadding, NoPrefix')
@@ -6408,7 +6914,7 @@ function Restore-ProfileSlot($num) {
             $ok = ($choices[$k] -contains $v) -or (@($choices[$k] | Where-Object { (Remove-Star $_) -eq (Remove-Star $v) }).Count -gt 0) -or ($k -eq 'StreamBudget' -and $v -match '^\d+(\s*MB)?$')
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
-        if ([string]$slot.Profile -in 'Auto', 'Ultra', 'High end', 'Low end') { $s.Profile = [string]$slot.Profile }
+        if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
         $xt.Text = (@(("$($slot.Extra)" -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
     } finally { $script:ready = $true }
     Read-Form; Save-Settings $s; Show-Tier
@@ -6441,7 +6947,36 @@ $autoBtn.Add_Click({
     Show-Msg ("Set for this PC ($($hw.Gpu), $($hw.VramGB) GB, $($hw.RamGB) GB RAM, $($hw.Threads) threads):`n`n- " + ($a.Why -join "`n- ")) | Out-Null
 })
 $pPl.Controls.Add($autoBtn)
-$tuneBox = New-Object Windows.Forms.ComboBox -Property @{ DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point(372, 668)); Size = (New-Object Drawing.Size(70, 24)); Font = $fSm; BackColor = $Card; ForeColor = $Text; FlatStyle = 'Flat' }
+# A fixed 32 GB page file on the Windows drive: the game commits far more than 16 GB RAM holds, and a small or
+# growing page file ends in "out of memory" crashes and stalls while Windows grows it. Needs admin and a restart.
+function Set-Pagefile32 {
+    $want = 32768
+    $drive = $env:SystemDrive
+    $cur = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$drive*" })
+    $auto = (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
+    if (-not $auto -and $cur.Count -and $cur[0].InitialSize -ge $want) { Show-Msg "The page file on $drive is already set to $($cur[0].InitialSize) MB. Nothing to change." | Out-Null; return }
+    $free = [math]::Floor((Get-PSDrive $drive.TrimEnd(':')).Free / 1GB)
+    if ($free -lt 40) { Show-Msg "$drive has $free GB free; a 32 GB page file needs about 40 GB free. Free some space first." 'OK' 'Warning' | Out-Null; return }
+    if ((Show-Msg "Set a fixed 32 GB page file on $drive?`n`nWindows asks for admin rights, and the change takes effect after a restart. It uses 32 GB of disk space." 'YesNo' 'Question') -ne 'Yes') { return }
+    $cmd = @"
+`$cs = Get-CimInstance Win32_ComputerSystem
+if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$false } }
+`$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
+if (-not `$pf) { `$pf = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = '$drive\pagefile.sys' } }
+Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+"@
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
+    try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -EncodedCommand $enc" }
+    catch { Show-Msg 'The page file was not changed (admin rights were refused).' 'OK' 'Warning' | Out-Null; return }
+    $now = @(Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "$drive*" })
+    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
+    else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
+}
+$pageBtn = New-Object Windows.Forms.Button -Property @{ Text = 'Set 32 GB page file (fewer crashes)'; Location = (New-Object Drawing.Point(32, 706)); Size = (New-Object Drawing.Size(324, 36)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm }
+$pageBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $pageBtn
+$pageBtn.Add_Click({ Set-Pagefile32 })
+$pPl.Controls.Add($pageBtn)
+$tuneBox = New-Object jaxeLauncher.FlatCombo -Property @{ OnCard = $false;  DropDownStyle = 'DropDownList'; Location = (New-Object Drawing.Point(372, 668)); Size = (New-Object Drawing.Size(70, 24)); Font = $fSm; BackColor = $Card; ForeColor = $Text; FlatStyle = 'Flat' }
 [void]$tuneBox.Items.AddRange(@('30', '40', '45', '50', '60', '75', '90', '120')); $tuneBox.SelectedItem = '60'
 $tuneBtn = New-Object Windows.Forms.Button -Property @{ Text = 'Tune for this fps (runs the game)'; Location = (New-Object Drawing.Point(450, 662)); Size = (New-Object Drawing.Size(238, 36)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Cursor = [Windows.Forms.Cursors]::Hand }
 $tuneBtn.FlatAppearance.MouseOverBackColor = $Panel; Set-HoverBorder $tuneBtn
@@ -6458,7 +6993,7 @@ $pPl.Controls.Add($plSpacer)
 
 # ---- Graphics ----
 $pGr = New-Page 'Graphics' "On top of the profile ('Profile' keeps the profile's choice)." 92
-Add-Choice $pGr 'Console profile' 'Console' @('Profile', ([string][char]0x2605 + ' Ultra PC'), 'Series X', 'Series S')
+Add-Choice $pGr 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
 Add-Choice $pGr 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
 Add-Choice $pGr 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
 Add-Choice $pGr 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
@@ -6467,24 +7002,24 @@ Add-Choice $pGr 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x10
 Add-Choice $pGr 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
 Add-Choice $pGr 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
 Add-Choice $pGr 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
-Add-Choice $pGr 'HDR' 'Hdr' @('Off', 'On')
+Add-Choice $pGr 'HDR' 'Hdr' @('Auto', 'Off', 'On')
 Add-Choice $pGr 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $pGr 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
 
 # ---- Detail ----
 $pDe = New-Page 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 92
 Add-Choice $pDe 'Textures' 'D_texture_detail' @('Profile', ($Star + 'full'), '1 level down', '2 levels down')
-Add-Choice $pDe 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
+Add-Choice $pDe 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $pDe 'World detail (LOD)' 'D_lod_scale' @('Profile', '0.5', '0.75', '1', ($Star + '1.5'))
 Add-Choice $pDe 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($Star + '1.5'))
 Add-Choice $pDe 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
-Add-Choice $pDe 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
-Add-Choice $pDe 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
+Add-Choice $pDe 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $pDe 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $pDe 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
-Add-Choice $pDe 'Volumetrics (fog, clouds)' 'D_volumetrics_quality' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
-Add-Choice $pDe 'Particles' 'D_particle_quality' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
-Add-Choice $pDe 'Hair' 'D_hair_gpu_memory_budget' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
-Add-Choice $pDe 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high', ($Star + 'ultra'))
+Add-Choice $pDe 'Volumetrics (fog, clouds)' 'D_volumetrics_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $pDe 'Particles' 'D_particle_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $pDe 'Hair' 'D_hair_gpu_memory_budget' @('Profile', 'low', 'medium', 'high')
+Add-Choice $pDe 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high')
 Add-Choice $pDe 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', ($Star + 'on'))
 Add-Choice $pDe 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $pDe 'Vignette' 'Vignette' @('Off', 'On')
@@ -6513,7 +7048,7 @@ $boxes['Language'].Add_SelectionChangeCommitted({
 })
 Add-Choice $pSy 'UI scale' 'UiScale' @('Auto', '75%', '85%', '100%', '115%', '125%', '150%')
 Add-Choice $pSy 'Auto-hide help bar' 'AutoHideHelp' @('Off', 'On')
-Add-Choice $pSy 'Show Ultra PC pill' 'ShowUltraPill' @('Off', 'On')
+Add-Choice $pSy 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
 Add-Choice $pSy 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
 Add-Choice $pSy 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only')
 Add-Choice $pSy 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
@@ -6529,9 +7064,12 @@ Add-Choice $pSy 'Intro videos' 'Intro' @('Skip', 'Play')
 Add-Choice $pSy 'Ultimate edition' 'Ultimate' @('Off', 'On')
 Add-Choice $pSy 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $pSy 'Crash data' 'CrashData' @('Off', 'On')
+Add-Choice $pSy 'Debug mode' 'DebugMode' @('Off', 'On')
+if ($ReportUrl) { Add-Choice $pSy 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
 $ey = Add-RowBase $pSy 'Advanced switches' 'Extra'
 $xt = New-Object Windows.Forms.TextBox -Property @{ Anchor = 'Top, Right'; Text = $s.Extra; Location = (New-Object Drawing.Point(268, ($ey + 8))); Size = (New-Object Drawing.Size(420, 28)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle'; Font = $fSm }
 Hook-Help $xt 'Extra'
+$xt.BorderStyle = 'None'; $xt.Add_GotFocus({ $pSy.Invalidate() }); $xt.Add_LostFocus({ $pSy.Invalidate() })
 $xt.Add_TextChanged({ Show-Tier })
 # Suggestions for the first switch only: once a ';' or a space is typed the drop-down turns off, so chaining
 # switches (KEY=value;KEY=value) never overwrites an earlier one.
@@ -6563,6 +7101,10 @@ $pSy.Controls.Add($sySpacer)
 $pTo = New-Page 'Tools' 'Shaders, saves, logs and updates.'
 Add-Tool $pTo 'Compile Shaders' "Compile every shader the game has met, now, using all CPU cores, in a window with progress (a first time takes 10 to 30 minutes). Then the game starts without compiling." { Read-Form; Save-Settings $s; Start-Compile; Update-Status $true }
 Add-Tool $pTo 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
+if ($ReportUrl) { Add-Tool $pTo 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog } }
+if ($ReportUrl) {
+    Add-Tool $pTo 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
+}
 Add-Tool $pTo 'Reset Game Settings' "Put the in-game (F10) settings back to defaults. The launcher's choices stay." { Read-Form; Reset-GameSettings }
 Add-Tool $pTo 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders; Update-Status $true }
 Add-Tool $pTo 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
@@ -6608,12 +7150,13 @@ Add-Tool $pTo 'Copy Launch Info' "Copies your detected GPU/VRAM, active profile,
 }
 Add-Tool $pTo 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool $pTo 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
+Add-Tool $pTo 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool $pTo 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
 Add-Tool $pTo 'Export Settings' "Save all launcher settings to a file (to keep them, move them to another PC or share them). The game folder is left out; the shader cache folder too." {
     Read-Form; Save-Settings $s
     $d = New-Object Windows.Forms.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
     if ($d.ShowDialog() -ne 'OK') { return }
-    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
+    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
     Show-Msg "Settings saved to $($d.FileName)." | Out-Null
 }
 Add-Tool $pTo 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
@@ -6624,7 +7167,7 @@ Add-Tool $pTo 'Import Settings' "Load launcher settings from an exported file. Y
     foreach ($entry in Get-Content -LiteralPath $d.FileName) {
         # Only settings with a fixed list of choices, and only values from that list: a shared file can't carry
         # Advanced switches (some name a DLL or a path to load) or anything else free-form.
-        if ($entry -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1])) { $ik = $Matches[1]; $iv = $Matches[2]; $ip = @($choices[$ik] | Where-Object { $_ -eq $iv -or (Remove-Star $_) -eq (Remove-Star $iv) }) | Select-Object -First 1; if ($null -ne $ip) { $s[$ik] = $ip; $n++ } }
+        if ($entry -match '^(\w+)=(.*)$' -and $choices.Contains($Matches[1]) -and $Matches[1] -ne 'CrashReports') { $ik = $Matches[1]; $iv = $Matches[2]; $ip = @($choices[$ik] | Where-Object { $_ -eq $iv -or (Remove-Star $_) -eq (Remove-Star $iv) }) | Select-Object -First 1; if ($null -ne $ip) { $s[$ik] = $ip; $n++ } }
     }
     if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
     foreach ($k in @($boxes.Keys)) { Set-Val $k }
@@ -6814,6 +7357,58 @@ function Add-SwitchToExtra {
 function Set-SwitchColumns {
     if (-not $script:swLv -or $script:swLv.Columns.Count -lt 4) { return }
     $script:swLv.Columns[3].Width = [math]::Max(200, $script:swLv.ClientSize.Width - 410)
+}
+# Tools > Send Feedback: a few lines to the developers through the report relay, the logs with it when ticked.
+function Show-FeedbackDialog {
+    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'fb.title' 'Send feedback'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(520, 372)); BackColor = $Bg; ForeColor = $Text; Font = $font }
+    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
+    $note = New-Object Windows.Forms.Label -Property @{ Text = (TL 'fb.note' "What happened, or what would you like? English if you can. It goes to the developers of this jaxe build with jaxe's version and this PC's graphics card, processor and memory. Do not write anything private: there is no reply."); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(488, 54)); ForeColor = $Muted }
+    $tb = New-Object Windows.Forms.TextBox -Property @{ Multiline = $true; AcceptsReturn = $true; ScrollBars = 'Vertical'; MaxLength = 1500; Location = (New-Object Drawing.Point(16, 70)); Size = (New-Object Drawing.Size(488, 196)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
+    $cb = New-Object Windows.Forms.CheckBox -Property @{ Text = (TL 'fb.logs' 'Attach the newest logs and settings (user name, PC name and network addresses taken out)'); Checked = $true; Location = (New-Object Drawing.Point(16, 272)); Size = (New-Object Drawing.Size(488, 40)); ForeColor = $Text }
+    $send = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.send' 'Send'); Location = (New-Object Drawing.Point(296, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Red; ForeColor = [Drawing.Color]::White }
+    $cancel = New-Object Windows.Forms.Button -Property @{ Text = (TL 'fb.cancel' 'Cancel'); Location = (New-Object Drawing.Point(404, 324)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; DialogResult = 'Cancel' }
+    $send.FlatAppearance.BorderSize = 0; $cancel.FlatAppearance.BorderSize = 0
+    $d.CancelButton = $cancel
+    $send.Add_Click({
+        $words = $tb.Text.Trim()
+        if ($words.Length -lt 10) { Show-Msg (TL 'fb.short' 'Write a few words first.') 'OK' 'Warning' | Out-Null; return }
+        $send.Enabled = $false; $d.Cursor = [Windows.Forms.Cursors]::WaitCursor
+        $r = Send-Report 'feedback' $words $cb.Checked
+        $d.Cursor = [Windows.Forms.Cursors]::Default; $send.Enabled = $true
+        Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
+        if ($r.Ok) { $d.Close() }
+    })
+    $d.Controls.AddRange(@($note, $tb, $cb, $send, $cancel))
+    [void]$d.ShowDialog($f)
+    $d.Dispose(); $font.Dispose()
+}
+# Tools > Tester Key: the key a tester got from the developers (the relay's admin page, tools\report-relay), kept in
+# jaxe.ini and sent with every report from this PC.
+function Show-TesterKeyDialog {
+    $font = New-Object Drawing.Font('Segoe UI', 9)
+    $d = New-Object Windows.Forms.Form -Property @{ Text = (TL 'tk.title' 'Tester key'); FormBorderStyle = 'FixedDialog'; MaximizeBox = $false; MinimizeBox = $false; ShowInTaskbar = $false; StartPosition = 'CenterParent'; ClientSize = (New-Object Drawing.Size(480, 196)); BackColor = $Bg; ForeColor = $Text; Font = $font }
+    if ($f -and $f.Icon) { $d.Icon = $f.Icon }
+    $state = if ($s.TesterKey) { TL 'tk.set' 'A tester key is set on this PC.' } else { TL 'tk.none' 'No tester key is set on this PC.' }
+    $note = New-Object Windows.Forms.Label -Property @{ Text = ((TL 'tk.note' "Only if the developers gave you one: paste your tester key (it starts with jxt_). Reports from this PC then go with it.") + "`n$state"); Location = (New-Object Drawing.Point(16, 12)); Size = (New-Object Drawing.Size(448, 56)); ForeColor = $Muted }
+    $tb = New-Object Windows.Forms.TextBox -Property @{ Text = [string]$s.TesterKey; MaxLength = 100; Location = (New-Object Drawing.Point(16, 78)); Size = (New-Object Drawing.Size(448, 26)); BackColor = $Panel; ForeColor = $Text; BorderStyle = 'FixedSingle' }
+    $msg = New-Object Windows.Forms.Label -Property @{ Text = ''; Location = (New-Object Drawing.Point(16, 108)); Size = (New-Object Drawing.Size(448, 22)); ForeColor = $Red }
+    $btn = { param($label, $x, $back) $b = New-Object Windows.Forms.Button -Property @{ Text = $label; Location = (New-Object Drawing.Point($x, 144)); Size = (New-Object Drawing.Size(100, 34)); FlatStyle = 'Flat'; BackColor = $back; ForeColor = $Text }; $b.FlatAppearance.BorderSize = 0; $b }
+    $save = & $btn (TL 'tk.save' 'Save') 256 $Red
+    $cancel = & $btn (TL 'tk.cancel' 'Cancel') 364 $Panel
+    $remove = & $btn (TL 'tk.remove' 'Remove') 16 $Panel
+    $save.ForeColor = [Drawing.Color]::White; $cancel.DialogResult = 'Cancel'; $d.CancelButton = $cancel; $d.AcceptButton = $save
+    $remove.Visible = [bool]$s.TesterKey
+    $save.Add_Click({
+        $v = $tb.Text.Trim()
+        if ($v -notmatch '^jxt_[A-Za-z0-9_-]{16,100}$') { $msg.Text = (TL 'tk.bad' 'That is no tester key: it starts with jxt_.'); return }
+        Read-Form; $s.TesterKey = $v; Save-Settings $s; $d.Close()
+        Show-Msg (TL 'tk.saved' 'Tester key saved. Reports from this PC now go with it.') | Out-Null
+    })
+    $remove.Add_Click({ Read-Form; $s.TesterKey = ''; Save-Settings $s; $d.Close(); Show-Msg (TL 'tk.removed' 'Tester key removed.') | Out-Null })
+    $d.Controls.AddRange(@($note, $tb, $msg, $remove, $save, $cancel))
+    [void]$d.ShowDialog($f)
+    $d.Dispose(); $font.Dispose()
 }
 function Show-SwitchesGuide {
     $script:swFont = New-Object Drawing.Font('Segoe UI', 8.5)
@@ -8023,6 +8618,7 @@ function Sync-UltraPill {
             $b.FlatAppearance.BorderSize = 0
             $b.Add_Click({ Set-Seg $this.Parent $this.Tag; Show-Tier })
             Hook-Help $b 'Console'
+            if (Get-Command Set-RoundPaint -ErrorAction SilentlyContinue) { Set-RoundPaint $b $script:segPaint }
             $c.Controls.Add($b); $i++
         }
     } finally { $c.ResumeLayout($true) }
@@ -8036,9 +8632,9 @@ function Show-Tier {
     Sync-AutoHideHelp
     Sync-UltraPill
     Sync-UiScale
-    $prof = Get-Profile $hw $s
+    $prof = Get-SeriesProfile $hw $s
     foreach ($b in $profBtns) { $b.FlatAppearance.BorderColor = if ($b.Tag -eq $prof) { $Red } else { $Line } }
-    $profNote.Text = if ($s.Profile -eq 'Auto') { "Picked for this PC: $prof. Click a card to choose." } else { '' }
+    $profNote.Text = if ((Get-Profile $hw $s) -eq 'Low end') { "This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop)." } else { '' }
     $boxes['UpscaleQuality'].Enabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
     $launchSummary = (Get-Launch $hw $s).Summary
     Set-StatusLine
@@ -8080,7 +8676,7 @@ $descPanel = New-Object Windows.Forms.Panel -Property @{ Dock = 'Bottom'; Width 
 $descTitle = New-Lbl 'Settings help' 32 6 656 30 $Text $fH2
 $descText = New-Lbl 'Move the mouse over a setting to see what it does.' 32 40 656 138 $Muted $fSm
 $descText.Anchor = 'Top, Left, Right'; $descTitle.Anchor = 'Top, Left, Right'
-$descText.AutoSize = $false; $descText.AutoEllipsis = $false; $descTitle.AutoSize = $false; $descTitle.AutoEllipsis = $false
+$descText.AutoSize = $false; $descText.AutoEllipsis = $true; $descTitle.AutoSize = $false; $descTitle.AutoEllipsis = $false
 $descPanel.Controls.AddRange(@($descTitle, $descText))
 
 # ---- bottom bar ----
@@ -8096,16 +8692,21 @@ $play.FlatAppearance.BorderSize = 0; $play.FlatAppearance.MouseOverBackColor = $
 Reg-T $play 'btn.play'
 if ($Gradient) { $play.Font = New-Object Drawing.Font('Segoe UI Black', 13.5) }
 # Sunset gradient PLAY (Purple theme only): coral pink to warm yellow; toward magenta under the mouse.
+Set-DB $play
 $play.Add_Paint({ param($o, $ev)
-        if (-not $Gradient) { return }
         $r = $o.ClientRectangle; if ($r.Width -le 0 -or $r.Height -le 0) { return }
-        $cs = if ($o.Tag) { @($Red, $SunCoralPink, $SunOrange) } else { @($SunCoralPink, $SunOrange, $SunYellow) }
-        $br = New-Object Drawing.Drawing2D.LinearGradientBrush($r, $cs[0], $cs[2], [single]0)
-        $blend = New-Object Drawing.Drawing2D.ColorBlend(3); $blend.Colors = [Drawing.Color[]]$cs; $blend.Positions = [single[]]@(0, 0.5, 1)
-        $br.InterpolationColors = $blend; $ev.Graphics.FillRectangle($br, $r); $br.Dispose()
-        [Windows.Forms.TextRenderer]::DrawText($ev.Graphics, $o.Text, $o.Font, $r, $Bg, [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPadding')
+        $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $g.Clear($Side)
+        $gp = New-RoundPath 0 0 ($r.Width - 1) ($r.Height - 1) ([int](12 * (Get-UiMult)))
+        if ($Gradient) {
+            $cs = if ($o.Tag) { @($Red, $SunCoralPink, $SunOrange) } else { @($SunCoralPink, $SunOrange, $SunYellow) }
+            $br = New-Object Drawing.Drawing2D.LinearGradientBrush($r, $cs[0], $cs[2], [single]0)
+            $blend = New-Object Drawing.Drawing2D.ColorBlend(3); $blend.Colors = [Drawing.Color[]]$cs; $blend.Positions = [single[]]@(0, 0.5, 1)
+            $br.InterpolationColors = $blend
+        } else { $br = New-Object Drawing.SolidBrush($(if ($o.Tag) { $PlayHover } else { $Peach })) }
+        $g.FillPath($br, $gp); $br.Dispose(); $gp.Dispose()
+        [Windows.Forms.TextRenderer]::DrawText($g, $o.Text, $o.Font, $r, $(if ($Gradient) { $Bg } else { $PlayFg }), [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPadding')
     })
-$play.Add_MouseEnter({ if ($Gradient) { $this.Tag = $true; $this.Invalidate() } }); $play.Add_MouseLeave({ $this.Tag = $null; if ($Gradient) { $this.Invalidate() } })
+$play.Add_MouseEnter({ $this.Tag = $true; $this.Invalidate() }); $play.Add_MouseLeave({ $this.Tag = $null; $this.Invalidate() })
 $play.Add_Click({
     Read-Form; Save-Settings $s
     if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
@@ -8167,12 +8768,114 @@ Add-CardBorder $gsp
 $sidebar.Controls.Add($gsp)
 $accent = New-Object Windows.Forms.Panel -Property @{ Size = (New-Object Drawing.Size(4, 44)); BackColor = $Red; Location = (New-Object Drawing.Point(0, 146)) }
 $sidebar.Controls.Add($accent)
-$navNames = 'Play', 'Graphics', 'Detail', 'System', 'Tools', 'Changelog'
+$accent.Add_Paint({ param($o, $ev) $ev.Graphics.Clear($Side) })  # the open tab's own border marks it now
+
+# ---- Fixes: common problems, each with Apply and Reset (switches go into System > Advanced switches) ----
+$pFx = New-Page 'Fixes' 'Common problems and their fixes. Apply one at a time; Reset takes it back out.'
+# The switches in the Advanced switches box as an ordered list of 'KEY=value'.
+function Get-ExtraItems { @(([string]$xt.Text -split ';') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+function Set-ExtraItems($fxItems) { $xt.Text = (@($fxItems) -join ';'); Read-Form; Save-Settings $s; Show-Tier }
+# List switches (JAXE_LEAVE_OUT) take comma lists: a hash is added to / taken from the list.
+$FixListKeys = @('JAXE_LEAVE_OUT')
+function Test-ExtraSwitch($fxK, $fxV) {
+    foreach ($fxIt in Get-ExtraItems) {
+        $fxKk, $fxVv = $fxIt -split '=', 2
+        if ($fxKk -ne $fxK) { continue }
+        if ($FixListKeys -contains $fxK) { return (@("$fxVv" -split ',' | ForEach-Object { $_.Trim().ToLower() }) -contains $fxV.ToLower()) }
+        return ("$fxVv".Trim() -eq $fxV)
+    }
+    $false
+}
+function Add-ExtraSwitch($fxK, $fxV) {
+    $fxOut = @(); $fxDone = $false
+    foreach ($fxIt in Get-ExtraItems) {
+        $fxKk, $fxVv = $fxIt -split '=', 2
+        if ($fxKk -eq $fxK) {
+            if ($FixListKeys -contains $fxK) { $fxL = @("$fxVv" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $fxV }) + $fxV; $fxOut += "$fxK=$($fxL -join ',')" }
+            else { $fxOut += "$fxK=$fxV" }
+            $fxDone = $true
+        } else { $fxOut += $fxIt }
+    }
+    if (-not $fxDone) { $fxOut += "$fxK=$fxV" }
+    Set-ExtraItems $fxOut
+}
+function Remove-ExtraSwitch($fxK, $fxV) {
+    $fxOut = @()
+    foreach ($fxIt in Get-ExtraItems) {
+        $fxKk, $fxVv = $fxIt -split '=', 2
+        if ($fxKk -ne $fxK) { $fxOut += $fxIt; continue }
+        if ($FixListKeys -contains $fxK) {
+            $fxL = @("$fxVv" -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -ne $fxV })
+            if ($fxL.Count) { $fxOut += "$fxK=$($fxL -join ',')" }
+        }
+    }
+    Set-ExtraItems $fxOut
+}
+function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; Save-Settings $s; Show-Tier }
+# Each fix: switches (KEY=value) or launcher settings (Key -> on value / reset value).
+$FixList = @(
+    @{ T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
+    @{ T = 'Crashes: AMD crash fix for every AMD card'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
+    @{ T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
+    @{ T = 'Coloured tint on water edges or grass at night'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
+    @{ T = 'Dark moving blocks on water'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
+    @{ T = 'Crash while shaders are built (amdxc64 in the crash)'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
+    @{ T = 'Ground or trees missing / textures low on 8 GB cards'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
+    @{ T = 'A mod may cause the problem'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
+    @{ T = 'Report a crash: keep crash data'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
+)
+function Test-Fix($fxF) {
+    if ($fxF.Sw) { foreach ($fxK in $fxF.Sw.Keys) { if (-not (Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false } }; return $true }
+    foreach ($fxK in $fxF.Set.Keys) { if ([string]$s[$fxK] -ne $fxF.Set[$fxK][0]) { return $false } }; $true
+}
+$script:fixRows = @()
+function Update-FixRows {
+    foreach ($fxR in $script:fixRows) {
+        $fxOn = Test-Fix $fxR.Fix
+        $fxR.State.Text = if ($fxOn) { 'Applied' } else { 'Not applied' }
+        $fxR.State.ForeColor = if ($fxOn) { $Green } else { $Muted }
+        $fxR.Reset.Enabled = $fxOn; $fxR.Apply.Enabled = -not $fxOn
+        $fxR.Reset.Invalidate(); $fxR.Apply.Invalidate()
+    }
+}
+$fxY = 92
+foreach ($fxItem in $FixList) {
+    $fxCard = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(32, $fxY)); Size = (New-Object Drawing.Size(656, 96)); BackColor = $Card; Anchor = 'Top, Left, Right' }
+    Add-CardBorder $fxCard
+    $fxTl = New-Lbl $fxItem.T 16 10 440 24 $Red $fH2; $fxTl.Anchor = 'Top, Left, Right'; $fxTl.AutoEllipsis = $true
+    $fxDl = New-Lbl $fxItem.D 16 36 440 54 $Text $fSm; $fxDl.Anchor = 'Top, Left, Right'; $fxDl.AutoEllipsis = $true
+    $fxSt = New-Lbl '' 470 12 170 20 $Muted $fSm; $fxSt.Anchor = 'Top, Right'; $fxSt.TextAlign = 'MiddleRight'
+    $fxAb = New-Object Windows.Forms.Button -Property @{ Text = 'Apply'; Location = (New-Object Drawing.Point(470, 46)); Size = (New-Object Drawing.Size(82, 34)); FlatStyle = 'Flat'; BackColor = $Panel; ForeColor = $Text; Font = $fSm; Anchor = 'Top, Right'; Tag = $fxItem }
+    $fxRb = New-Object Windows.Forms.Button -Property @{ Text = 'Reset'; Location = (New-Object Drawing.Point(558, 46)); Size = (New-Object Drawing.Size(82, 34)); FlatStyle = 'Flat'; BackColor = $Card; ForeColor = $Text; Font = $fSm; Anchor = 'Top, Right'; Tag = $fxItem }
+    Set-HoverBorder $fxAb; Set-HoverBorder $fxRb
+    $fxAb.Add_Click({
+        $fxX = $this.Tag
+        if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Add-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][0] } }
+        Update-FixRows
+    })
+    $fxRb.Add_Click({
+        $fxX = $this.Tag
+        if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Remove-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][1] } }
+        Update-FixRows
+    })
+    $fxCard.Controls.AddRange(@($fxTl, $fxDl, $fxSt, $fxAb, $fxRb))
+    $pFx.Controls.Add($fxCard)
+    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
+    $fxY += 106
+}
+$fxSpacer = New-Object Windows.Forms.Panel -Property @{ Location = (New-Object Drawing.Point(0, ($fxY + 8))); Size = (New-Object Drawing.Size(10, 28)); BackColor = $Bg }
+$pFx.Controls.Add($fxSpacer)
+# Cards follow the page width (anchors keep the rest in place).
+$pFx.Add_ClientSizeChanged({ foreach ($fxR in $script:fixRows) { $fxR.Card.Width = [math]::Max(400, $this.ClientSize.Width - 64) } })
+$xt.Add_TextChanged({ if ($script:fixRows) { Update-FixRows } })
+Update-FixRows
+$navNames = 'Play', 'Graphics', 'Detail', 'System', 'Tools', 'Changelog', 'Fixes'
 for ($i = 0; $i -lt $navNames.Count; $i++) {
     $nb = New-Object Windows.Forms.Button -Property @{ Text = (T ('nav.' + $navNames[$i])); Tag = $i; Location = (New-Object Drawing.Point(0, (146 + 44 * $i))); Size = (New-Object Drawing.Size(200, 44)); FlatStyle = 'Flat'; BackColor = $Side; ForeColor = $Muted; Font = $fBase; TextAlign = 'MiddleLeft'; Cursor = [Windows.Forms.Cursors]::Hand }
     $nb.Padding = New-Object Windows.Forms.Padding(24, 0, 0, 0)
     $nb.FlatAppearance.BorderSize = 0; $nb.FlatAppearance.MouseOverBackColor = $Hover
     $nb.Add_Click({ Select-Page $this.Tag })
+    Set-RoundPaint $nb $script:navPaint
     $sidebar.Controls.Add($nb); [void]$navBtns.Add($nb)
 }
 $accent.BringToFront()
@@ -8186,6 +8889,7 @@ function Select-Page($i) {
         $nb.BackColor = if ($on) { $NavOn } else { $Side }
     }
     $accent.Top = $script:navTop + $script:navH * $i
+    if ($pFx -and $pages[$i] -eq $pFx) { Update-FixRows }
     if (Test-AutoHideHelp) { Hide-DescNow } else { $descPanel.Visible = ($i -in 1, 2, 3) }
     Set-RightEdges
 }
@@ -8343,17 +9047,50 @@ function Apply-Language {
     } finally { $f.ResumeLayout($true) }
 }
 
+foreach ($rp in @($pages[1], $pages[2], $pages[3], $pgSearch)) { if ($rp) { Set-DB $rp; $rp.Add_Paint($script:rowCardPaint); $rp.Add_Scroll({ $this.Invalidate() }) } }
+$descPanel.BackColor = $Bg; Set-DB $descPanel
+$descPanel.Add_Paint({ param($o, $ev)
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $m = Get-UiMult
+    $x = $(if ($null -ne $script:descPageX) { $script:descPageX } else { 0 }) + [int](20 * $m)
+    $w = $(if ($script:descPageW) { $script:descPageW } else { $o.Width }) - [int](44 * $m)
+    $gp = New-RoundPath $x ([int](4 * $m)) $w ($o.Height - [int](10 * $m)) ([int](12 * $m))
+    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
+    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
+})
+$descPanel.Add_Resize({ $this.Invalidate() })
+# The launch line: a rounded card too.
+Set-DB $bar
+$bar.Add_Paint({ param($o, $ev)
+    $g = $ev.Graphics; $g.SmoothingMode = 'AntiAlias'; $m = Get-UiMult
+    $x = $launchLbl.Left - [int](12 * $m)
+    $gp = New-RoundPath $x ([int](6 * $m)) ($o.Width - $x - [int](24 * $m)) ($o.Height - [int](14 * $m)) ([int](12 * $m))
+    $br = New-Object Drawing.SolidBrush($Card); $pn = New-Object Drawing.Pen($Line, 1)
+    $g.FillPath($br, $gp); $g.DrawPath($pn, $gp); $br.Dispose(); $pn.Dispose(); $gp.Dispose()
+})
+$bar.Add_Resize({ $this.Invalidate() })
+# Every other flat button (Reset tab, Browse, Open..., Switches, Controls, dialogs made now) gets the rounded look.
+function Round-AllButtons($ctl) {
+    foreach ($c in $ctl.Controls) {
+        if ($c -is [Windows.Forms.Button] -and $c.FlatStyle -eq 'Flat' -and -not $script:roundDone.Contains($c) -and $c -ne $play -and
+            $profBtns -notcontains $c -and -not ($c.Parent -and $c.Parent.Name -eq 'jaxeSlider')) { Set-RoundPaint $c $script:btnPaint }
+        if ($c.Controls.Count) { Round-AllButtons $c }
+    }
+}
+Round-AllButtons $f
 $script:ready = $true
 Update-Folder
 Select-Page 0
 Show-Tier
 $work = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
 $f.StartPosition = 'Manual'
+$defW = [math]::Min(1440, [int]($work.Width * 0.85)); $defH = [math]::Min(940, [int]($work.Height * 0.9))
+if ($f.Width -lt $defW) { $f.Width = $defW }
+if ($f.Height -lt $defH) { $f.Height = $defH }
 $wp = $null
 try { $wpFile = Join-Path $Root 'winpos.json'; if (Test-Path -LiteralPath $wpFile) { $wp = Get-Content -LiteralPath $wpFile -Raw | ConvertFrom-Json } } catch { $wp = $null }
 if ($wp -and $null -ne $wp.WinW -and $null -ne $wp.WinH -and $null -ne $wp.WinX -and $null -ne $wp.WinY -and [int]$wp.WinW -ge 936 -and [int]$wp.WinH -ge 723) {
-    $rw = [math]::Min([int]$wp.WinW, $work.Width)
-    $rh = [math]::Min([int]$wp.WinH, $work.Height)
+    $rw = [math]::Min([math]::Max([int]$wp.WinW, $defW), $work.Width)
+    $rh = [math]::Min([math]::Max([int]$wp.WinH, $defH), $work.Height)
     $rx = [math]::Max($work.X, [math]::Min([int]$wp.WinX, $work.Right - $rw))
     $ry = [math]::Max($work.Y, [math]::Min([int]$wp.WinY, $work.Bottom - $rh))
     $f.Bounds = New-Object Drawing.Rectangle($rx, $ry, $rw, $rh)
@@ -8384,7 +9121,21 @@ function Ask-CrashUpload {
     if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
         (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
         -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
-    if ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    if ($ReportUrl -and $s.CrashReports -eq 'Always') {
+        # Chosen by the user (System > Crash reports): sent without a question, and quietly whether or not it arrives.
+        [void](Send-Report 'crash')
+    }
+    elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
+        $a = Show-Msg (TL 'msg.crashSend' "The game crashed last time.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
+        if ($a -eq 'Yes') {
+            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::WaitCursor
+            $r = Send-Report 'crash'
+            [Windows.Forms.Cursor]::Current = [Windows.Forms.Cursors]::Default
+            Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
+        }
+        elseif ($a -eq 'No') { Save-Logs }
+    }
+    elseif ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
     # A 'device removed' crash (the card's driver stopped the game) with the AMD crash fix off on this card: offer it.
     # (Players' 07.2 logs: most crashes on RX 7000/9000 were these; the fix stays opt-in there, as it made shadows
     # under bridges flicker on an RX 9070 XT.)

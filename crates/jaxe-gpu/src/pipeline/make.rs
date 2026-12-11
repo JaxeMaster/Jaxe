@@ -51,6 +51,9 @@ pub(crate) struct Pending {
     /// ([`Pending::make`]): the title's creation of it queues it no more
     /// ([`queue`]), the first draw or dispatch with it does.
     warmed: AtomicBool,
+    /// A compute pipeline the lazy preload leaves out ([`queue`]): the workers make it only for its
+    /// blob, and not at all when its blob is on disk; its first dispatch then loads it.
+    lazy: AtomicBool,
     /// Draws and dispatches dropped while it was being made: how many, the
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
@@ -84,6 +87,7 @@ impl Pending {
             key,
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            lazy: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -104,6 +108,7 @@ impl Pending {
             key: quad_key(&base.key),
             asked: AtomicU64::new(u64::MAX),
             warmed: AtomicBool::new(false),
+            lazy: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
             dropped_once: AtomicBool::new(false),
@@ -155,7 +160,8 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        let warming = !self.computes() && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let warming = (!self.computes() || self.lazy.load(Ordering::Relaxed))
+            && self.asked.load(Ordering::Relaxed) == u64::MAX;
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
             let released = {
@@ -897,16 +903,18 @@ fn queue(p: &Arc<Pending>) {
     if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
         return;
     }
-    // Once an opening scene has been recorded, defer compute PSOs not used in the
-    // opening (or previously measured slow) until first dispatch so unused compute
-    // PSOs never occupy RAM.
+    // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
+    // slow) are made only for their blob ([`Pending::lazy`]): with it on disk not at all, so they
+    // never occupy RAM until dispatched. Without one (an update that changed the translation, a
+    // new driver) the workers compile it now: left to its first dispatch, the title's thread
+    // compiled it in play, 5-20 s freezes (RX 6900 XT, RX 9070 XT on 2026.12.10.2).
     if p.computes()
         && HEARTBEAT.load(Ordering::Relaxed) != 0
         && waits_for_all()
         && let Some(opening) = super::opening::previous()
         && !opening.contains(&p.key)
     {
-        return;
+        p.lazy.store(true, Ordering::Relaxed);
     }
     start(p, QUEUED);
 }

@@ -149,7 +149,15 @@ pub(crate) fn asked_version_key() -> u32 {
 /// the newest the runtime offers (the one it picks).
 pub fn version() -> Option<String> {
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    running.or_else(|| if ready() { ffx::versions(ffx::CREATE_UPSCALE).into_iter().next().map(|v| v.1) } else { None })
+    // (The overlay asks every 500 ms, upscaler off too: what the runtime offers is asked once, a native
+    // query on the display thread each time made frame spikes.)
+    static OFFERED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    running.or_else(|| {
+        if !ready() {
+            return None;
+        }
+        OFFERED.get_or_init(|| ffx::versions(ffx::CREATE_UPSCALE).into_iter().next().map(|v| v.1)).clone()
+    })
 }
 
 /// The runtime's context. Destroyed when the last share goes: the title's
