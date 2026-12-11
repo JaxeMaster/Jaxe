@@ -855,6 +855,9 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
         $script:bgBusy = $false
     }
 }
+# Zips are unpacked with .NET's ZipFile, not Expand-Archive: loading that module looks for its texts in the Windows
+# display language and reports a missing file on every non-English Windows; with ErrorActionPreference Stop (the
+# background jobs) the module then does not load at all, so VISE, updates and the rest could not be unpacked.
 # What the background runspace does for a pinned download: the zip at $Url, checked against $Sha, unpacked into $Tmp\x.
 # The unpacked folder, or $null.
 $PinnedFetch = {
@@ -869,7 +872,7 @@ $PinnedFetch = {
         if ($Url -match '/releases/assets/\d+$') { $h['Accept'] = 'application/octet-stream' }  # a release asset by its id
         Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec 110
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha) { return $null }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'x')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $Tmp 'x'))
         Join-Path $Tmp 'x'
     } catch { $null }
 }
@@ -902,7 +905,7 @@ $ViseFetch = {
             if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $PinnedSha) { return [pscustomobject]@{ State = 'failed'; Why = 'the download is not the expected file' } }
             $tag = ($PinnedUrl -split '/')[-2]
         }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $Tmp 'x')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $Tmp 'x'))
         $src = @(Get-ChildItem -LiteralPath (Join-Path $Tmp 'x') -Recurse -Filter 'vise_core.dll') | Select-Object -First 1
         if (-not $src) { return [pscustomobject]@{ State = 'failed'; Why = 'the zip has no vise_core.dll' } }
         [pscustomobject]@{ State = 'new'; Tag = $tag; Src = $src.DirectoryName }
@@ -1429,7 +1432,7 @@ function Get-Xess {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest $XessUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 900
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $XessSha) { throw 'hash mismatch' }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp 'x'))
         foreach ($f in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') { Copy-Item -LiteralPath (Join-Path $tmp "x\bin\$f") $dir -Force }
         Copy-Item -LiteralPath (Join-Path $tmp 'x\LICENSE.txt') (Join-Path $dir 'LICENSE-XeSS.txt') -Force
         $true
@@ -1455,7 +1458,7 @@ function Get-Anr {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest $AnrUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 900
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $AnrSha) { throw 'hash mismatch' }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp 'x'))
         $src = Join-Path $tmp 'x\Apex Neural Rendering FG'
         if (-not (Test-Path -LiteralPath (Join-Path $src 'dlssg\nvngx_dlssg.dll'))) { throw 'unexpected archive layout' }
         # -Path (not -LiteralPath, which takes the * as a name and copied nothing; its error did not stop the try).
@@ -1475,7 +1478,7 @@ function Get-Radio {
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest $RadioUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher'; 'Accept' = 'application/octet-stream' } -TimeoutSec 600
         if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $RadioSha) { throw 'hash mismatch' }
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tmp 'x')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp 'x'))
         # Its one plugin (.asi) and the folder of the same name beside it.
         $asi = @(Get-ChildItem -LiteralPath (Join-Path $tmp 'x') -Recurse -Filter '*.asi' -File)
         if ($asi.Count -ne 1) { throw 'unexpected archive layout' }
@@ -1689,7 +1692,7 @@ function Import-SaveFrom($file, $quiet) {
         } else {
             # A save folder as it is (not zipped) is copied the same way as a zip's contents.
             if (Test-Path -LiteralPath $d.FileName -PathType Container) { New-Item -ItemType Directory -Force $tmp | Out-Null; Copy-Item -LiteralPath $d.FileName (Join-Path $tmp 'in') -Recurse }
-            else { Expand-Archive -LiteralPath $d.FileName -DestinationPath $tmp }
+            else { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($d.FileName, $tmp) }
             $dirs = @(Get-ChildItem -LiteralPath $tmp -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
             if (-not $dirs.Count) { Show-Msg 'No save slots found in that zip (expected SARC...~ or Player~ folders). Nothing was imported.' 'OK' 'Error' | Out-Null; return }
             $slot = Join-Path $tmp 'slot'
@@ -1731,7 +1734,7 @@ function Install-Update($r) {
                 # A download that stopped short is not unpacked over the install.
                 $len = (Get-Item -LiteralPath $Zip).Length
                 if ($Size -gt 0 -and $len -ne $Size) { return "the download is incomplete ($len of $Size bytes)" }
-                Expand-Archive -LiteralPath $Zip -DestinationPath $Out
+                Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
             } catch { "$($_.Exception.Message)" }
         } @($asset.browser_download_url, [int64]$asset.size, $zip, $out) 900
