@@ -6360,15 +6360,18 @@ $uiStylesXaml = @'
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="FontSize" Value="14"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <!-- Hover fades in and nudges the content; the selected tab's pill is one shape outside the template (Move-NavInd) that glides to the tab picked. -->
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
       <Grid Background="Transparent">
-        <Border x:Name="Bg" CornerRadius="11" Background="Transparent"/>
-        <Border x:Name="Bar" CornerRadius="11" BorderThickness="3,0,0,0" BorderBrush="{DynamicResource AccentGradVBrush}" Opacity="0"/>
-        <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        <Border x:Name="Hov" CornerRadius="11" Background="{DynamicResource SurfaceBrush}" Opacity="0"/>
+        <ContentPresenter x:Name="Cp" Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"><ContentPresenter.RenderTransform><TranslateTransform/></ContentPresenter.RenderTransform></ContentPresenter>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bar" Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Cp" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="3" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Cp" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter TargetName="Hov" Property="Visibility" Value="Collapsed"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -7245,7 +7248,7 @@ $uiWinXaml = @'
             </Button>
           </Grid>
         </Border>
-        <StackPanel x:Name="NavHost" Margin="0,0,0,0"/>
+        <Grid><Canvas IsHitTestVisible="False"/><StackPanel x:Name="NavHost" Margin="0,0,0,0"/></Grid>
       </DockPanel>
     </Border>
 
@@ -7507,6 +7510,38 @@ function New-NavItem($pg) {
     $hk = $pg.Index + 1
     $rb.ToolTip = "$(T ('nav.' + $pg.Key))  ($hk)"
 }
+# The selected tab's pill (fill + accent edge) is one shape on a canvas behind the tabs: on a page switch it glides to
+# the new tab instead of jumping. It fades out while a search has no tab selected.
+function Move-NavInd([bool]$now = $false) {
+    $cv = $uiNavHost.Parent.Children[0]
+    if (-not $script:navInd) {
+        $ind = New-Object Windows.Controls.Grid; $ind.IsHitTestVisible = $false; $ind.Opacity = 0
+        $bg = New-Object Windows.Controls.Border; $bg.CornerRadius = 11; Res $bg 'Background' 'Surface2Brush'
+        $bar = New-Object Windows.Controls.Border; $bar.CornerRadius = 11; $bar.BorderThickness = '3,0,0,0'; Res $bar 'BorderBrush' 'AccentGradVBrush'
+        [void]$ind.Children.Add($bg); [void]$ind.Children.Add($bar)
+        $ind.RenderTransform = New-Object Windows.Media.TranslateTransform
+        [void]$cv.Children.Add($ind); $script:navInd = $ind; $script:navIndHidden = $true
+    }
+    $ind = $script:navInd
+    $pg = $script:uiPages[$script:uiCurPage]
+    $fade = New-Object Windows.Media.Animation.DoubleAnimation; $fade.Duration = [TimeSpan]::FromMilliseconds(150)
+    if ($script:searchActive -or -not $pg -or -not $pg.Nav -or $pg.Nav.ActualHeight -le 0) {
+        $fade.To = 0; $ind.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade); $script:navIndHidden = $true; return
+    }
+    if ($script:navIndHidden) { $now = $true; $script:navIndHidden = $false }
+    $p = $pg.Nav.TransformToVisual($cv).Transform((New-Object Windows.Point 0, 0))
+    $ind.Width = $pg.Nav.ActualWidth; $ind.Height = $pg.Nav.ActualHeight
+    [Windows.Controls.Canvas]::SetLeft($ind, $p.X)
+    $tt = $ind.RenderTransform
+    if ($now) { $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null); $tt.Y = $p.Y }
+    else {
+        $a = New-Object Windows.Media.Animation.DoubleAnimation; $a.To = $p.Y; $a.Duration = [TimeSpan]::FromMilliseconds(280)
+        $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'; $a.EasingFunction = $e
+        $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a)
+    }
+    $fade.To = 1; $ind.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade)
+}
+$uiNavHost.Add_SizeChanged({ Move-NavInd $true })
 function Select-Page($i) {
     $i = [int]$i
     if ($i -lt 0 -or $i -ge $script:uiPages.Count) { return }
@@ -7523,6 +7558,7 @@ function Select-Page($i) {
         }
     } finally { $script:uiSetting = $prev }
     $pg = $script:uiPages[$i]
+    Move-NavInd
     $uiScroll.ScrollToTop()
     Start-PageAnim $pg.Panel
     if ($pg.Key -eq 'Fixes') { Update-FixRows }
@@ -8577,6 +8613,7 @@ function Update-GlobalSearch($query) {
         $script:searchPrev = $script:uiCurPage; $script:searchActive = $true
         $prev = $script:uiSetting; $script:uiSetting = $true
         try { foreach ($pg in $script:uiPages) { $pg.Nav.IsChecked = $false; Res $pg.NavIcon 'Foreground' 'FaintBrush' } } finally { $script:uiSetting = $prev }
+        Move-NavInd
         $uiSearchHead.Visibility = 'Visible'
         Start-PageAnim $uiPagesHost
     }
