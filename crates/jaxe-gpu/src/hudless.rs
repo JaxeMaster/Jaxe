@@ -90,8 +90,9 @@ static HUD_TEXTURES: Mutex<Option<HudlessTextures>> = Mutex::new(None);
 // Since the last line about it (every ten seconds): copies recorded,
 // presents tagged with one, presents with frame generation on that had
 // none, composite draws, those after a copy in their list, draws of other
-// pipelines into a presented texture, copies with no free texture.
-static HUD_COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+// pipelines into a presented texture, copies with no free texture, copies
+// whose tracked layout was not the render target's.
+static HUD_COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 const HUD_COPIES: usize = 0;
 const HUD_TAGGED: usize = 1;
 const HUD_MISSING: usize = 2;
@@ -99,6 +100,13 @@ const HUD_COMPOSITES: usize = 3;
 const HUD_AGAIN: usize = 4;
 const HUD_OTHERS: usize = 5;
 const HUD_BUSY: usize = 6;
+const HUD_STALE: usize = 7;
+
+/// `JAXE_FG_HUDLESS_TRACKED=1`: the copy's barriers take the tracked layout (the old behaviour).
+fn tracked_layout() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_FG_HUDLESS_TRACKED").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes")))
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -153,7 +161,7 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
     // The target's host copy and the layout it is in at this point of the
     // list's recording: the copy's barriers bracket from and back to it.
     let Some(host_texture) = crate::resource::host_copy(target) else { return };
-    let Some(layout) = list.layout_now(&host_texture) else {
+    let Some(tracked) = list.layout_now(&host_texture) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
             tracing::warn!(
@@ -163,6 +171,26 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
         }
         return;
     };
+    // The draw that follows writes the texture as its render target, so the title's barriers have it in the render
+    // target layout here, whatever the tracking says: the tracked layout is the one the lists submitted so far left
+    // it in, plus this list's own barriers, and the title records the list that moved it to a render target (its
+    // scene composite) before that list is submitted. Taken from the tracking, the copy's barrier said COMMON for a
+    // texture in RENDER_TARGET (D3D12 error 1334 with FSR frame generation, 3440x1440, owner's debug layer run).
+    // `JAXE_FG_HUDLESS_TRACKED=1` goes back to the tracked layout.
+    let layout = if tracked_layout() { tracked } else { crate::barriers::LAYOUT_RENDER_TARGET };
+    if tracked != crate::barriers::LAYOUT_RENDER_TARGET {
+        HUD_COUNTS[HUD_STALE].fetch_add(1, Ordering::Relaxed);
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                tracked,
+                used = layout,
+                "frame generation: before the interface composite, the tracked layout of the presented texture is not \
+                 the render target's (the list that moved it is not submitted yet); the copy's barriers use {} (said once)",
+                if layout == crate::barriers::LAYOUT_RENDER_TARGET { "the render target's" } else { "the tracked one" }
+            );
+        }
+    }
     let Some(copy) = hudless_texture(texture, id) else { return };
     // To a layout that holds the copy's read, the copy, back to the layout
     // the draw's own preparation finds it in.
@@ -311,6 +339,7 @@ pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
             again = take(HUD_AGAIN),
             others = take(HUD_OTHERS),
             busy = take(HUD_BUSY),
+            stale_layout = take(HUD_STALE),
             "frame generation: hudless copies, last ten seconds"
         );
     }

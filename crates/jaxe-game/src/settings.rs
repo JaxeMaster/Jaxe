@@ -70,6 +70,10 @@ pub enum Target {
     /// adaptive triggers, R2 notch and haptics, off or on live; the plain rumble stays. The launcher's
     /// "DualSense (PS5)" Off does not load them at all (the pad is then read as any other).
     DualSense,
+    /// The colour of the F10 menu and the F9 panel (`jaxe_gpu::overlay::ask_colour`): 1 to 8 the launcher's skins
+    /// (Sunset, Purple, Red, Blue, Green, Gold, Pink, Slate); the default, the skin the launcher started with.
+    /// Live: the next drawing of the menu or the panel.
+    InterfaceColour,
     /// Display language for the layer's menu, overlay and advisor
     /// (`jaxe_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -98,6 +102,7 @@ impl Target {
             Target::FrameGen => Some("as the launcher started it"),
             Target::Ultrawide => Some("as the launcher started it"),
             Target::AntiLag => Some("as the launcher started it"),
+            Target::InterfaceColour => Some("as the launcher started it"),
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
@@ -122,6 +127,7 @@ impl Target {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
@@ -252,6 +258,25 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("JAXE_LANGUAGE"),
+    },
+    Setting {
+        key: "interface_colour",
+        page: Page::Picture,
+        label: "Interface colour",
+        about: "The colour of this menu and of the F9 panel: the launcher's theme, or one of its colours. Changes at once.",
+        target: Target::InterfaceColour,
+        choices: &[
+            c("sunset", 1.0),
+            c("purple", 2.0),
+            c("red", 3.0),
+            c("blue", 4.0),
+            c("green", 5.0),
+            c("gold", 6.0),
+            c("pink", 7.0),
+            c("slate", 8.0),
+        ],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "resolution",
