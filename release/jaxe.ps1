@@ -6363,7 +6363,7 @@ $uiStylesXaml = @'
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
       <Grid Background="Transparent">
         <Border x:Name="Bg" CornerRadius="11" Background="Transparent"/>
-        <Border x:Name="Bar" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-14,0,0,0" Background="{DynamicResource AccentGradVBrush}" Opacity="0"/>
+        <Border x:Name="Bar" CornerRadius="11" BorderThickness="3,0,0,0" BorderBrush="{DynamicResource AccentGradVBrush}" Opacity="0"/>
         <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Grid>
       <ControlTemplate.Triggers>
