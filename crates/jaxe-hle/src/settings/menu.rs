@@ -96,6 +96,7 @@ enum ControlRow {
     MenuMouse,
     Prompts,
     Bind(usize),
+    Profiles,
     ResetDefaults,
     Restart,
     Quit,
@@ -113,6 +114,7 @@ fn control_rows() -> Vec<ControlRow> {
     for i in 0..mnk::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
+    rows.push(ControlRow::Profiles);
     rows.push(ControlRow::ResetDefaults);
     rows.push(ControlRow::Restart);
     rows.push(ControlRow::Quit);
@@ -544,6 +546,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::Enabled | ControlRow::InvertY | ControlRow::MenuMouse | ControlRow::Quit | ControlRow::Restart => 2,
         ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
         ControlRow::ResetDefaults => 4,
+        ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -559,6 +562,7 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
+        ControlRow::Profiles => 0, // 0 = cancel, then save to each slot, then load each slot
         ControlRow::Quit | ControlRow::Restart => 0,
         ControlRow::Bind(_) => 0,
     }
@@ -582,6 +586,11 @@ fn control_edit_choice_text(row: ControlRow, idx: usize) -> String {
         ControlRow::Restart => {
             jaxe_core::i18n::text(if idx == 1 { "menu.restart.now" } else { "menu.restart.cancel" }).to_owned()
         }
+        ControlRow::Profiles => match profile_action(idx) {
+            Some((true, slot)) => jaxe_core::i18n::format("menu.profile.save", &[&slot]),
+            Some((false, slot)) => jaxe_core::i18n::format("menu.profile.load", &[&slot]),
+            None => jaxe_core::i18n::text("menu.profile.cancel").to_owned(),
+        },
         ControlRow::ResetDefaults => match idx {
             1 => "Standard".to_owned(),
             2 => "Standard FPS".to_owned(),
@@ -610,6 +619,13 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         if idx == 1 {
             // The same end as closing the window: the title suspends, compiled pipelines go to disk, the process ends.
             crate::modules::lifecycle::end_title("quit from the menu", Box::new(|| {}));
+        }
+        return;
+    }
+    if row == ControlRow::Profiles {
+        if let Some((save, slot)) = profile_action(idx) {
+            let note = if save { save_profile(s, slot) } else { load_profile(s, slot) };
+            s.menu.note = Some(note);
         }
         return;
     }
@@ -685,7 +701,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             },
             _ => return,
         },
-        ControlRow::Bind(_) => return,
+        ControlRow::Bind(_) | ControlRow::Profiles => return,
     };
     match res {
         Ok(msg) => {
@@ -754,6 +770,114 @@ fn act_on_controls(s: &mut State, act: u32) {
 
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
+/// Graphics profiles (F10 > Controls): slots of the picture page's settings, kept in `profiles.ini` beside
+/// `settings.ini`. A profile holds each listed picture setting's value as the settings file writes it ("default"
+/// for the default), never a hidden one (the title's `taa` among them): loading one goes through [`change`], so a
+/// saved profile can never turn the traditional TAA on, and each value takes effect as a pick in the menu would.
+const PROFILE_SLOTS: usize = 3;
+
+/// The profiles row's pick `idx`: `Some((true, n))` saves to slot `n`, `Some((false, n))` loads it, `None` cancels.
+fn profile_action(idx: usize) -> Option<(bool, usize)> {
+    match idx {
+        0 => None,
+        i if i <= PROFILE_SLOTS => Some((true, i)),
+        i if i <= 2 * PROFILE_SLOTS => Some((false, i - PROFILE_SLOTS)),
+        _ => None,
+    }
+}
+
+fn profiles_path(s: &State) -> std::path::PathBuf {
+    s.path.with_file_name("profiles.ini")
+}
+
+/// The sections of a profiles file: `[profile N]` then `key = value` lines, by slot; other lines are left out.
+fn profile_sections(text: &str) -> std::collections::BTreeMap<usize, Vec<(String, String)>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut slot = None;
+    for line in text.lines().map(str::trim) {
+        if let Some(head) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            slot = head.trim().strip_prefix("profile").and_then(|n| n.trim().parse::<usize>().ok()).filter(|&n| n > 0);
+            if let Some(n) = slot {
+                out.entry(n).or_insert_with(Vec::new);
+            }
+            continue;
+        }
+        let (Some(n), Some((key, value))) = (slot, line.split_once('=')) else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        if !key.is_empty() && !line.starts_with(['#', ';']) {
+            out.entry(n).or_insert_with(Vec::new).push((key.to_owned(), value.to_owned()));
+        }
+    }
+    out
+}
+
+/// A profiles file's text from its sections.
+fn profiles_text(sections: &std::collections::BTreeMap<usize, Vec<(String, String)>>) -> String {
+    let mut text = String::from("; jaxe graphics profiles, by DexterZoo (F10 > Controls > Graphics profiles)\n");
+    for (slot, entries) in sections {
+        text.push_str(&format!("\n[profile {slot}]\n"));
+        for (key, value) in entries {
+            text.push_str(&format!("{key} = {value}\n"));
+        }
+    }
+    text
+}
+
+/// Saves the picture page's settings as they stand into profile `slot`; the line the menu shows.
+fn save_profile(s: &State, slot: usize) -> String {
+    let path = profiles_path(s);
+    let mut sections = profile_sections(&std::fs::read_to_string(&path).unwrap_or_default());
+    let entries: Vec<(String, String)> = on_page(s, TAB_PICTURE)
+        .into_iter()
+        .map(|o| {
+            let opt = &s.opts[o];
+            (opt.def.key.to_owned(), opt.wanted.map_or("default", |i| opt.def.choices[i].text).to_owned())
+        })
+        .collect();
+    let count = entries.len();
+    sections.insert(slot, entries);
+    match save(&path, &profiles_text(&sections)) {
+        Ok(()) => {
+            println!("settings       menu: profile {slot} saved ({count} settings) to {}", path.display());
+            jaxe_core::i18n::format("menu.profile.saved", &[&slot, &count])
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, path = %path.display(), "settings: profile not saved");
+            jaxe_core::i18n::format("menu.profile.failed", &[&slot, &e])
+        }
+    }
+}
+
+/// Loads profile `slot`: each of its settings the picture page lists, with a value that setting takes, through
+/// [`change`]; the rest of the menu's settings stay as they are. The line the menu shows.
+fn load_profile(s: &mut State, slot: usize) -> String {
+    let path = profiles_path(s);
+    let sections = profile_sections(&std::fs::read_to_string(&path).unwrap_or_default());
+    let Some(entries) = sections.get(&slot).filter(|e| !e.is_empty()) else {
+        return jaxe_core::i18n::format("menu.profile.empty", &[&slot]);
+    };
+    let listed = on_page(s, TAB_PICTURE);
+    let mut changed = 0usize;
+    for (key, value) in entries {
+        let Some(&o) = listed.iter().find(|&&o| s.opts[o].def.key == key.as_str()) else { continue };
+        let def = s.opts[o].def;
+        let to: Pick = if value == "default" {
+            None
+        } else {
+            match def.choices.iter().position(|c| c.text == value.as_str()) {
+                Some(i) => Some(i),
+                None => continue,
+            }
+        };
+        if s.opts[o].wanted != to {
+            change(s, o, to);
+            changed += 1;
+        }
+    }
+    println!("settings       menu: profile {slot} loaded from {} ({changed} settings changed)", path.display());
+    jaxe_core::i18n::format("menu.profile.loaded", &[&slot, &changed])
+}
+
 fn change(s: &mut State, o: usize, to: Pick) {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
@@ -967,6 +1091,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "choose...".to_owned(),
             "action",
             "Ends the game cleanly (as closing the window does): pick 'quit now' and confirm.",
+        ),
+        ControlRow::Profiles => (
+            jaxe_core::i18n::text("menu.profile.label"),
+            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            "action",
+            jaxe_core::i18n::text("menu.profile.about"),
         ),
         ControlRow::ResetDefaults => (
             "Reset / Preset",
@@ -1709,4 +1839,33 @@ fn show_pad(s: &State) {
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
     overlay::show(Panel { columns: COLUMNS, rows });
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::{PROFILE_SLOTS, profile_action, profile_sections, profiles_text};
+
+    #[test]
+    fn picks_map_to_save_and_load_slots() {
+        assert_eq!(profile_action(0), None);
+        assert_eq!(profile_action(1), Some((true, 1)));
+        assert_eq!(profile_action(PROFILE_SLOTS), Some((true, PROFILE_SLOTS)));
+        assert_eq!(profile_action(PROFILE_SLOTS + 1), Some((false, 1)));
+        assert_eq!(profile_action(2 * PROFILE_SLOTS), Some((false, PROFILE_SLOTS)));
+        assert_eq!(profile_action(2 * PROFILE_SLOTS + 1), None);
+    }
+
+    #[test]
+    fn sections_round_trip_and_other_slots_are_kept() {
+        let text = "; head\n[profile 2]\nfsr_version = 4.1\nssaa = default\n# note\n\n[profile 1]\npost_aa=smaa\n[other]\nx = 1\n";
+        let mut s = profile_sections(text);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[&2], vec![("fsr_version".into(), "4.1".into()), ("ssaa".into(), "default".into())]);
+        assert_eq!(s[&1], vec![("post_aa".into(), "smaa".into())]);
+        s.insert(1, vec![("simple_aa".into(), "cmaa2".into())]);
+        let again = profile_sections(&profiles_text(&s));
+        assert_eq!(again, s);
+        assert!(profile_sections("").is_empty());
+        assert!(profile_sections("[profile 0]\na = b\n").is_empty());
+    }
 }
