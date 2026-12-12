@@ -173,6 +173,8 @@
     "setting.alpha_transmission.label": "Lichtdurchlässigkeit",
     "setting.anti_lag.about": "Der Treiber startet jedes Bild so spät wie möglich, damit Eingaben früher zu sehen sind. AMD-Karten; pausiert bei XeSS-FG. Mit dem Launcher geteilt.",
     "setting.anti_lag.label": "AMD Anti-Lag 2",
+    "setting.interface_colour.about": "Die Farbe dieses Menüs und des F9-Panels: das Launcher-Design oder eine seiner Farben. Wirkt sofort.",
+    "setting.interface_colour.label": "Oberflächenfarbe",
     "setting.async_compute_enabled.about": "Erlaubt dem Titel Aufgaben auf der asynchronen Compute-Queue.",
     "setting.async_compute_enabled.label": "Asynchrones Compute",
     "setting.bvh_quality.about": "Qualität der Raytracing-Strukturen.",

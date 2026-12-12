@@ -173,6 +173,8 @@
     "setting.alpha_transmission.label": "Light through thin surfaces",
     "setting.anti_lag.about": "The driver starts each frame as late as it can, so moves show sooner. AMD cards; paused during XeSS FG. Shared with the launcher.",
     "setting.anti_lag.label": "AMD Anti-Lag 2",
+    "setting.interface_colour.about": "The colour of this menu and of the F9 panel: the launcher theme, or one of its colours. Changes at once.",
+    "setting.interface_colour.label": "Interface colour",
     "setting.async_compute_enabled.about": "Lets the title run work on its asynchronous compute queue.",
     "setting.async_compute_enabled.label": "Asynchronous compute",
     "setting.bvh_quality.about": "Quality of the ray-tracing structures.",

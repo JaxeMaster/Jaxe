@@ -173,6 +173,8 @@
     "setting.alpha_transmission.label": "Światło przez cienkie",
     "setting.anti_lag.about": "Sterownik zaczyna każdą klatkę jak najpóźniej, więc ruchy widać szybciej. Karty AMD; wstrzymane przy XeSS FG. Wspólne z launcherem.",
     "setting.anti_lag.label": "AMD Anti-Lag 2",
+    "setting.interface_colour.about": "Kolor tego menu i panelu F9: motyw launchera lub jeden z jego kolorów. Działa od razu.",
+    "setting.interface_colour.label": "Kolor interfejsu",
     "setting.async_compute_enabled.about": "Pozwala grze używać kolejki obliczeń asynchronicznych.",
     "setting.async_compute_enabled.label": "Obliczenia asynch.",
     "setting.bvh_quality.about": "Jakość struktur ray tracingu.",

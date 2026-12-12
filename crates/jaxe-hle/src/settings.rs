@@ -103,7 +103,7 @@ impl Opt {
                     Target::Upscaler | Target::FrameGenerator => {
                         jaxe_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
-                    Target::FrameGen | Target::Ultrawide | Target::Borderless | Target::AntiLag | Target::FsrVersion => {
+                    Target::FrameGen | Target::Ultrawide | Target::Borderless | Target::AntiLag | Target::FsrVersion | Target::InterfaceColour => {
                         jaxe_core::i18n::text("menu.default.as_launched").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
@@ -239,7 +239,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         // One of the option's own values, by its text.
-        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag | Target::DualSense => {
+        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag | Target::DualSense | Target::InterfaceColour => {
             s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
         }
         // One of the title's sizes, by its text (`2560x1440`).
@@ -321,6 +321,7 @@ fn ours(target: Target, value: Option<f64>) {
         // The launcher gives the mod its size at the next start (from the file).
         Target::Ultrawide => {}
         Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
+        Target::InterfaceColour => jaxe_gpu::overlay::ask_colour(value.map(|v| v.round().clamp(0.0, 8.0) as u8)),
         // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
         // rates the title rounds to a whole fraction of the display (40, 45, 70, 75).
         Target::Field { at: FRAME_RATE_AT, .. } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
@@ -345,6 +346,11 @@ const FRAME_RATE_AT: usize = 0x660;
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
         return jaxe_core::i18n::language_name(text).unwrap_or(text).to_owned();
+    }
+    // The launcher's theme names, as it writes them (Sunset, Purple...).
+    if target == Target::InterfaceColour {
+        let mut c = text.chars();
+        return c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
     }
     // Products' names, as they are written; the frame-rate cap's 0, none.
     match (target, text) {
@@ -404,7 +410,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
         Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
-        Target::Ultrawide => String::new(),
+        Target::Ultrawide | Target::InterfaceColour => String::new(),
         Target::AntiLag => match jaxe_gpu::antilag::state() {
             (true, true, _) => jaxe_core::i18n::text("status.antilag_on").to_owned(),
             (true, false, _) => jaxe_core::i18n::text("status.antilag_missing").to_owned(),
@@ -745,6 +751,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
@@ -788,6 +795,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense

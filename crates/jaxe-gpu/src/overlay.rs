@@ -298,10 +298,34 @@ fn derived(accent: [u8; 3], background: [u8; 3]) -> Palette {
     }
 }
 
+/// F10 > Interface colour: 0 the launcher's skin ([`launched`]), 1 to 8 one of its skins by name (Sunset, Purple,
+/// Red, Blue, Green, Gold, Pink, Slate). Read at every drawing, so a pick shows at the menu's next frame.
+static COLOUR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The menu's Interface colour line: `None` (its default) the launcher's skin, else 1 to 8.
+pub fn ask_colour(pick: Option<u8>) {
+    COLOUR.store(pick.unwrap_or(0).min(8), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The look drawn now: the menu's Interface colour pick, else the launcher's skin.
+fn palette() -> Palette {
+    match COLOUR.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => derived([0xFF, 0x8A, 0x1F], [0x14, 0x0C, 0x08]),
+        2 => PURPLE,
+        3 => RED,
+        4 => derived([0x38, 0xBD, 0xF8], [0x13, 0x1A, 0x24]),
+        5 => derived([0x34, 0xD3, 0x99], [0x16, 0x1B, 0x19]),
+        6 => derived([0xEA, 0xB3, 0x08], [0x12, 0x12, 0x16]),
+        7 => derived([0xEC, 0x48, 0x99], [0x18, 0x0E, 0x26]),
+        8 => derived([0xCB, 0xD5, 0xE1], [0x1C, 0x1D, 0x21]),
+        _ => *launched(),
+    }
+}
+
 /// The launcher's skin as it passes it (`JAXE_THEME_ACCENT` and `JAXE_THEME_BG`, each "#RRGGBB"): Purple and Red
 /// keep their drawn palettes, every other skin (Midnight, Santos, Gold, Synth, Slate) its own from its colours.
 /// Without them, `JAXE_THEME` (red or purple) as before.
-fn palette() -> &'static Palette {
+fn launched() -> &'static Palette {
     static PICK: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
     PICK.get_or_init(|| {
         let skin = std::env::var("JAXE_THEME_ACCENT").ok().and_then(|a| hex(&a));
