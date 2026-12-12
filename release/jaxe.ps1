@@ -7764,23 +7764,52 @@ function Get-BaseVal([string]$key) {
 $pPl = New-UiPage 'Play' 'Your PC, the game folder and the profile.' 'E768'
 $pPlBody = $pPl.Body
 
-# Hero: whether the game is ready, and this PC.
+# Setup card: whether the game is ready, its folder and this PC, in one card at the top. Its title stands in for the
+# page's heading (hidden here), so the profiles, quick setup and saved setups fit without scrolling.
+$pPl | Add-Member -NotePropertyName NoHead -NotePropertyValue $true
+$pPl.Head.Visibility = 'Collapsed'
+# Text that may be cut short shows all of it as its tooltip (and follows it when the language changes).
+function Set-TipFromText($tb) {
+    $bnd = New-Object Windows.Data.Binding 'Text'; $bnd.RelativeSource = [Windows.Data.RelativeSource]::Self
+    [void]$tb.SetBinding([Windows.FrameworkElement]::ToolTipProperty, $bnd)
+}
 $uiHero = New-Object Windows.Controls.Border
-$uiHero.CornerRadius = 22; $uiHero.BorderThickness = 1; $uiHero.Margin = '0,0,0,26'; $uiHero.ClipToBounds = $true
+$uiHero.CornerRadius = 20; $uiHero.BorderThickness = 1; $uiHero.Margin = '0,4,0,20'; $uiHero.ClipToBounds = $true
 Res $uiHero 'Background' 'SurfaceBrush'; Res $uiHero 'BorderBrush' 'LineBrush'
 $heroG = New-Grid @('*')
-$heroFill = New-Object Windows.Shapes.Rectangle; Res $heroFill 'Fill' 'HeroBrush'; $heroFill.RadiusX = 22; $heroFill.RadiusY = 22
-$heroMark = New-Glyph 'E7FC' 210 'TextBrush'; $heroMark.Opacity = 0.035; $heroMark.HorizontalAlignment = 'Right'; $heroMark.VerticalAlignment = 'Bottom'; $heroMark.Margin = '0,0,-26,-58'
-$heroIn = New-Grid @('*', 'Auto') @('Auto', 'Auto'); $heroIn.Margin = '34,30,34,30'
-$heroL = New-Stack; $heroL.VerticalAlignment = 'Center'; $heroL.Margin = '0,0,30,0'
-$uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.HorizontalAlignment = 'Left'; $uiHeroState.Margin = '0,0,0,14'
-$uiHeroTitle = New-Tb '' 34 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextWrapping = 'Wrap'
-$uiHeroSub = New-Tb '' 14.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '0,8,0,0'; $uiHeroSub.MaxWidth = 520; $uiHeroSub.HorizontalAlignment = 'Left'
-$uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.HorizontalAlignment = 'Left'; $uiHeroGo.Margin = '0,20,0,0'; $uiHeroGo.MinHeight = 42
+$heroFill = New-Object Windows.Shapes.Rectangle; Res $heroFill 'Fill' 'HeroBrush'; $heroFill.RadiusX = 20; $heroFill.RadiusY = 20
+$heroMark = New-Glyph 'E7FC' 170 'TextBrush'; $heroMark.Opacity = 0.035; $heroMark.HorizontalAlignment = 'Right'; $heroMark.VerticalAlignment = 'Bottom'; $heroMark.Margin = '0,0,-22,-48'
+$heroIn = New-Grid @('*', 'Auto') @('Auto', 'Auto'); $heroIn.Margin = '28,22,28,22'
+$heroL = New-Stack; $heroL.VerticalAlignment = 'Center'; $heroL.Margin = '0,0,28,0'
+# Title row: the state chip, the title and, only while no folder is set, the button that picks it.
+$heroTop = New-Grid @('Auto', '*', 'Auto')
+$uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.Margin = '0,0,14,0'; $uiHeroState.VerticalAlignment = 'Center'
+$uiHeroTitle = New-Tb '' 26 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextTrimming = 'CharacterEllipsis'; $uiHeroTitle.VerticalAlignment = 'Center'
+$uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.Margin = '14,0,0,0'; $uiHeroGo.MinHeight = 40; $uiHeroGo.VerticalAlignment = 'Center'
 $uiHeroGo.Add_Click({ Invoke-BrowseGame })
-[void](Add-Kids $heroL @($uiHeroState, $uiHeroTitle, $uiHeroSub, $uiHeroGo))
+[void]$heroTop.Children.Add($uiHeroState); [void]$heroTop.Children.Add((Set-Cell $uiHeroTitle 1)); [void]$heroTop.Children.Add((Set-Cell $uiHeroGo 2))
+$uiHeroSub = New-Tb '' 13.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '1,8,0,0'
+# The game folder: its path, Browse, and the two folders it opens.
+$lblGameFolder = New-Tb 'Game folder' 11.5 'FaintBrush' 'Bold'; $lblGameFolder.Margin = '2,18,0,7'
+Reg-T $lblGameFolder 'play.gameFolder' $null '' 'Text' { param($v) $v.ToUpper() }
+$fRow = New-Grid @('*', 'Auto', 'Auto', 'Auto')
+$gt = New-Object Windows.Controls.TextBox; $gt.Text = $s.GameDir; $gt.MinHeight = 38; $gt.FontFamily = Sty 'Mono'; $gt.FontSize = 12.5
+$gb = New-Btn 'Browse...' 'Btn' 'E838'; $gb.MinHeight = 38; $gb.Margin = '8,0,0,0'; Reg-T $gb.Label 'play.browse'
+$openGame = New-Btn 'Open Game Folder' 'BtnGhost' 'E8B7'; $openGame.Margin = '6,0,0,0'; Reg-T $openGame.Label 'play.openGame'
+$openSaves = New-Btn 'Open Saves/Data' 'BtnGhost' 'E74E'; $openSaves.Margin = '2,0,0,0'; Reg-T $openSaves.Label 'play.openSaves'
+# Icon only: the text (which follows the language) is the tooltip.
+foreach ($ib in @($openGame, $openSaves)) {
+    $ib.MinHeight = 38; $ib.MinWidth = 40; $ib.Padding = '11,0'; $ib.Label.Visibility = 'Collapsed'; $ib.Content.Children[0].Margin = '0'; $ib.Content.Children[0].FontSize = 15
+    $bnd = New-Object Windows.Data.Binding 'Text'; $bnd.Source = $ib.Label; [void]$ib.SetBinding([Windows.FrameworkElement]::ToolTipProperty, $bnd)
+}
+[void]$fRow.Children.Add($gt); [void]$fRow.Children.Add((Set-Cell $gb 1)); [void]$fRow.Children.Add((Set-Cell $openGame 2)); [void]$fRow.Children.Add((Set-Cell $openSaves 3))
+$fSt = New-Stack 'Horizontal'; $fSt.Margin = '2,10,0,0'
+$uiFolderGlyph = New-Glyph 'E73E' 13 'GoodBrush'; $uiFolderGlyph.Margin = '0,0,9,0'
+$folderStatus = New-Tb '' 13 'GoodBrush'; $folderStatus.TextTrimming = 'CharacterEllipsis'; Set-TipFromText $folderStatus
+[void](Add-Kids $fSt @($uiFolderGlyph, $folderStatus))
+[void](Add-Kids $heroL @($heroTop, $uiHeroSub, $lblGameFolder, $fRow, $fSt))
 # This PC, on the right.
-$heroR = New-Object Windows.Controls.Border; $heroR.CornerRadius = 16; $heroR.Padding = '20,18'; $heroR.Width = 380; $heroR.BorderThickness = 1; $heroR.VerticalAlignment = 'Center'
+$heroR = New-Object Windows.Controls.Border; $heroR.CornerRadius = 16; $heroR.Padding = '18,16'; $heroR.Width = 372; $heroR.BorderThickness = 1; $heroR.VerticalAlignment = 'Center'
 Res $heroR 'Background' 'Surface2Brush'; Res $heroR 'BorderBrush' 'LineBrush'
 $hwS = New-Stack
 $hwHead = New-Stack 'Horizontal'
@@ -7788,15 +7817,15 @@ $hwIc = New-Object Windows.Controls.Border; $hwIc.Width = 34; $hwIc.Height = 34;
 $hwIc.Child = New-Glyph 'E7F4' 15 'AccentBrush'; $hwIc.Child.HorizontalAlignment = 'Center'
 $hwNm = New-Stack; $hwNm.Margin = '12,0,0,0'; $hwNm.VerticalAlignment = 'Center'
 $hwT1 = New-Tb (TL 'ui.thisPc' 'THIS PC') 10.5 'FaintBrush' 'Bold'
-$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 290
-[void](Add-Kids $hwNm @($hwT1, $hwT2)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
+$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
+$hwCpu = New-Tb ([string]$hw.Cpu) 12 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.MaxWidth = 280; $hwCpu.Margin = '0,1,0,0'
+[void](Add-Kids $hwNm @($hwT1, $hwT2, $hwCpu)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
 $hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { 'VRAM unknown' }
-foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { [void]$hwChips.Children.Add((New-Chip $ct 'Surface3Brush' 'TextBrush')) } }
-$hwCpu = New-Tb ([string]$hw.Cpu) 12.5 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.Margin = '2,0,0,0'
-$hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,14,0,12'; Res $hwSep 'Background' 'LineBrush'
+foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; [void]$hwChips.Children.Add($hc) } }
+$hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
-[void](Add-Kids $hwS @($hwHead, $hwChips, $hwCpu, $hwSep, $uiCacheLbl))
+[void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
 [void](Add-Kids $heroG @($heroFill, $heroMark, $heroIn))
@@ -7805,9 +7834,9 @@ $uiHero.Child = $heroG
 
 # Narrow windows: the PC card goes under the text.
 $uiHero.Add_SizeChanged({
-    $narrow = ($this.ActualWidth -lt 820)
-    if ($narrow) { [Windows.Controls.Grid]::SetColumn($heroR, 0); [Windows.Controls.Grid]::SetRow($heroR, 1); $heroR.Margin = '0,24,0,0'; $heroR.HorizontalAlignment = 'Stretch'; $heroR.Width = [double]::NaN }
-    else { [Windows.Controls.Grid]::SetColumn($heroR, 1); [Windows.Controls.Grid]::SetRow($heroR, 0); $heroR.Margin = '0'; $heroR.Width = 380 }
+    $narrow = ($this.ActualWidth -lt 900)
+    if ($narrow) { [Windows.Controls.Grid]::SetColumn($heroR, 0); [Windows.Controls.Grid]::SetRow($heroR, 1); $heroR.Margin = '0,20,0,0'; $heroR.HorizontalAlignment = 'Stretch'; $heroR.Width = [double]::NaN }
+    else { [Windows.Controls.Grid]::SetColumn($heroR, 1); [Windows.Controls.Grid]::SetRow($heroR, 0); $heroR.Margin = '0'; $heroR.Width = 372 }
 })
 
 # Shader cache size (measured in the background so the window never waits) and active mods.
@@ -7850,30 +7879,6 @@ function Update-Status($force) {
     } catch { $script:cacheText = 'unknown'; Set-StatusLine }
 }
 
-# Game folder.
-$fCard = New-Card '24,20'; $fCard.Margin = '0,0,0,26'
-$fS = New-Stack
-$fHead = New-Grid @('*', 'Auto')
-$fHl = New-Stack 'Horizontal'
-$fHg = New-Glyph 'E8B7' 16 'AccentBrush'; $fHg.Margin = '0,0,12,0'
-$lblGameFolder = New-Tb 'Game folder' 16 'TextBrush' 'SemiBold'; Reg-T $lblGameFolder 'play.gameFolder'
-[void](Add-Kids $fHl @($fHg, $lblGameFolder))
-$fHr = New-Stack 'Horizontal'
-$openGame = New-Btn 'Open Game Folder' 'BtnGhost' 'E8A7'; $openGame.MinHeight = 32; Reg-T $openGame.Label 'play.openGame'
-$openSaves = New-Btn 'Open Saves/Data' 'BtnGhost' 'E8A7'; $openSaves.MinHeight = 32; $openSaves.Margin = '6,0,0,0'; Reg-T $openSaves.Label 'play.openSaves'
-[void](Add-Kids $fHr @($openGame, $openSaves))
-[void]$fHead.Children.Add($fHl); [void]$fHead.Children.Add((Set-Cell $fHr 1))
-$fRow = New-Grid @('*', 'Auto'); $fRow.Margin = '0,16,0,0'
-$gt = New-Object Windows.Controls.TextBox; $gt.Text = $s.GameDir; $gt.MinHeight = 42; $gt.FontFamily = Sty 'Mono'; $gt.FontSize = 12.5
-$gb = New-Btn 'Browse...' 'Btn' 'E838'; $gb.MinHeight = 42; $gb.Margin = '10,0,0,0'; Reg-T $gb.Label 'play.browse'
-[void]$fRow.Children.Add($gt); [void]$fRow.Children.Add((Set-Cell $gb 1))
-$fSt = New-Stack 'Horizontal'; $fSt.Margin = '2,12,0,0'
-$uiFolderGlyph = New-Glyph 'E73E' 13 'GoodBrush'; $uiFolderGlyph.Margin = '0,0,9,0'
-$folderStatus = New-Tb '' 13 'GoodBrush' -Wrap
-[void](Add-Kids $fSt @($uiFolderGlyph, $folderStatus))
-[void](Add-Kids $fS @($fHead, $fRow, $fSt))
-$fCard.Child = $fS
-[void]$pPlBody.Children.Add($fCard)
 function Invoke-BrowseGame {
     $start = $gt.Text.Trim(); if (-not $start) { $start = Split-Path $Root }
     $p = Select-Folder (TL 'ui.pickGame' "Pick the game's folder (the one with MicrosoftGame.Config)") $start
@@ -7931,16 +7936,18 @@ $profCards = @(
     @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
     @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
 )
-$uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 2; $uiProfGrid.Margin = '-7,0,-7,0'
+$uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 4; $uiProfGrid.Margin = '-6,0,-6,0'
 $script:uiProfCards = @()
 foreach ($pr in $profCards) {
-    $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '7'
+    $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '6'
     $cs = New-Stack
-    $top = New-Stack 'Horizontal'
-    $nm = New-Tb '' 17 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
+    $top = New-Stack 'Horizontal'; $top.Margin = '0,0,30,0'
+    $nm = New-Tb '' 16 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
     [void]$top.Children.Add($nm)
-    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '12,2,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
-    $ds = New-Tb '' 13 'MutedBrush' -Wrap; $ds.Margin = '0,8,36,0'; $ds.LineHeight = 19
+    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
+    # Three lines at most; the rest is in the tooltip.
+    $ds = New-Tb '' 12.5 'MutedBrush' -Wrap; $ds.Margin = '0,8,0,0'; $ds.LineHeight = 18; $ds.MaxHeight = 54; $ds.TextTrimming = 'WordEllipsis'
+    Set-TipFromText $ds
     [void](Add-Kids $cs @($top, $ds))
     $rb.Content = $cs
     # The card's text (translated as one string 'name`ndescription'): the name on top, the rest under it.
@@ -7969,7 +7976,7 @@ function Update-ProfCardTexts {
 }
 Update-ProfCardTexts
 [void]$pPlBody.Children.Add($uiProfGrid)
-$profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 12; $profNote.Padding = '14,10'; $profNote.Margin = '0,10,0,0'; $profNote.Visibility = 'Collapsed'
+$profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 12; $profNote.Padding = '14,10'; $profNote.Margin = '0,8,0,0'; $profNote.Visibility = 'Collapsed'
 Res $profNote 'Background' 'WarnSoftBrush'
 $pnS = New-Stack 'Horizontal'; $pnG = New-Glyph 'E946' 13 'WarnBrush'; $pnG.Margin = '0,0,10,0'
 $uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
@@ -7977,19 +7984,36 @@ $uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
 
-# Quick setup: detect, tune, page file.
-$qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup'); $qsHead.Margin = '4,30,0,10'
-[void]$pPlBody.Children.Add($qsHead)
-$qsGrid = New-Object Windows.Controls.Primitives.UniformGrid; $qsGrid.Columns = 3; $qsGrid.Margin = '-7,0,-7,0'
+# Below the profiles, two columns: quick setup (detect, tune, page file) and the saved setups.
+$uiPlayLower = New-Grid @('1.15*', '24', '*') @('Auto', 'Auto'); $uiPlayLower.Margin = '0,20,0,0'
+$qsCol = New-Grid @('*') @('Auto', '*'); $slCol = New-Grid @('*') @('Auto', '*')
+[void]$uiPlayLower.Children.Add($qsCol); [void]$uiPlayLower.Children.Add((Set-Cell $slCol 2))
+# Narrow windows: the saved setups go under quick setup.
+function Set-PlayLowerLayout([bool]$narrow) {
+    if ($narrow) {
+        [Windows.Controls.Grid]::SetColumnSpan($qsCol, 3)
+        [Windows.Controls.Grid]::SetColumn($slCol, 0); [Windows.Controls.Grid]::SetColumnSpan($slCol, 3); [Windows.Controls.Grid]::SetRow($slCol, 1); $slCol.Margin = '0,24,0,0'
+    } else {
+        [Windows.Controls.Grid]::SetColumnSpan($qsCol, 1)
+        [Windows.Controls.Grid]::SetColumn($slCol, 2); [Windows.Controls.Grid]::SetColumnSpan($slCol, 1); [Windows.Controls.Grid]::SetRow($slCol, 0); $slCol.Margin = '0'
+    }
+}
+$qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup')
+[void]$qsCol.Children.Add($qsHead)
+$qsCard = New-Card '0'; $qsGrid = New-Stack; $qsCard.Child = $qsGrid
+[void]$qsCol.Children.Add((Set-Cell $qsCard 0 1))
+# One row of the quick setup card: icon, title, two lines of text at most (all of it in the tooltip), its control.
 function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
-    $c = New-Card '20,18'; $c.Margin = '7'
-    $g = New-Grid @('*') @('Auto', 'Auto', '*', 'Auto')
-    $ic = New-Object Windows.Controls.Border; $ic.Width = 38; $ic.Height = 38; $ic.CornerRadius = 11; $ic.HorizontalAlignment = 'Left'
-    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 16 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
-    $t = New-Tb $title 15 'TextBrush' 'SemiBold' -Wrap; $t.Margin = '0,14,0,0'
-    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,6,0,16'; $d.LineHeight = 18
-    $slot = New-Object Windows.Controls.ContentControl; $slot.Focusable = $false
-    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $t 0 1)); [void]$g.Children.Add((Set-Cell $d 0 2)); [void]$g.Children.Add((Set-Cell $slot 0 3))
+    $c = New-Object Windows.Controls.Border; $c.Padding = '18,11'; $c.BorderThickness = '0,1,0,0'; Res $c 'BorderBrush' 'LineBrush'
+    $g = New-Grid @('Auto', '*', 'Auto')
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 36; $ic.Height = 36; $ic.CornerRadius = 10; $ic.VerticalAlignment = 'Center'
+    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 15 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
+    $tx = New-Stack; $tx.Margin = '14,0,16,0'; $tx.VerticalAlignment = 'Center'
+    $t = New-Tb $title 14 'TextBrush' 'SemiBold'; $t.TextTrimming = 'CharacterEllipsis'; Set-TipFromText $t
+    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,3,0,0'; $d.LineHeight = 17; $d.MaxHeight = 34; $d.TextTrimming = 'WordEllipsis'; Set-TipFromText $d
+    [void](Add-Kids $tx @($t, $d))
+    $slot = New-Object Windows.Controls.ContentControl; $slot.Focusable = $false; $slot.VerticalAlignment = 'Center'
+    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $tx 1)); [void]$g.Children.Add((Set-Cell $slot 2))
     $c.Child = $g
     $c | Add-Member -NotePropertyName Slot -NotePropertyValue $slot
     $c | Add-Member -NotePropertyName TitleTb -NotePropertyValue $t
@@ -7998,7 +8022,7 @@ function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
 }
 $acDetect = New-ActionCard 'E9D9' (T 'play.detect') (TL 'ui.detectDesc' "Reads this PC's graphics card, memory and processor and picks the profile, resolution, upscaler and frame-rate cap that suit it.")
 Reg-T $acDetect.TitleTb 'play.detect'
-$autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'; $autoBtn.HorizontalAlignment = 'Left'
+$autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'
 $autoBtn.Add_Click({
     $a = Get-AutoSettings $hw
     foreach ($k in @($boxes.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
@@ -8044,17 +8068,22 @@ Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; Maxi
     else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
 }
 $acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "A fixed page file on the Windows drive stops the out-of-memory crashes and stalls 16 GB PCs get. Needs admin rights and a restart.")
-$pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'; $pageBtn.HorizontalAlignment = 'Left'
+$pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'
 $pageBtn.Add_Click({ Set-Pagefile32 })
 $acPage.Slot.Content = $pageBtn
+$acDetect.BorderThickness = '0'
 [void](Add-Kids $qsGrid @($acDetect, $acTune, $acPage))
-[void]$pPlBody.Children.Add($qsGrid)
+[void]$pPlBody.Children.Add($uiPlayLower)
 
 # ---- Profile slots: Slot 1 to Slot 4 keep all of the launcher's choices in profiles.json beside this file ----
 $ProfFile = Join-Path $Root 'profiles.json'
-$slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups'); $slHead.Margin = '4,30,0,10'
-[void]$pPlBody.Children.Add($slHead)
-$slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 4; $slGrid.Margin = '-7,0,-7,0'
+$slHeadRow = New-Grid @('*', 'Auto')
+$slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups')
+$uiSlotNote = New-Tb '' 12 'MutedBrush'; $uiSlotNote.Margin = '0,0,4,10'; $uiSlotNote.VerticalAlignment = 'Bottom'
+[void]$slHeadRow.Children.Add($slHead); [void]$slHeadRow.Children.Add((Set-Cell $uiSlotNote 1))
+[void]$slCol.Children.Add($slHeadRow)
+$slCard = New-Card '0'; $slGrid = New-Stack; $slCard.Child = $slGrid
+[void]$slCol.Children.Add((Set-Cell $slCard 0 1))
 function Get-ProfileSlots {
     $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null }
     try {
@@ -8067,27 +8096,24 @@ function Get-ProfileSlots {
 }
 $script:uiSlots = @()
 for ($k = 1; $k -le 4; $k++) {
-    $c = New-Card '18,16'; $c.Margin = '7'
-    $cs = New-Stack
-    $top = New-Grid @('*', 'Auto')
-    $nm = New-Tb '' 15 'TextBrush' 'SemiBold'
-    $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'
-    [void]$top.Children.Add($nm); [void]$top.Children.Add((Set-Cell $dotE 1))
-    $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,4,0,14'; $st.TextTrimming = 'CharacterEllipsis'
-    $bt = New-Grid @('*', '8', '*')
-    $lb = New-Btn 'Load' 'Btn' 'E896'; $lb.MinHeight = 34; $lb.Padding = '8,0'; $lb.Tag = $k
-    $sb = New-Btn 'Save' 'Btn' 'E74E'; $sb.MinHeight = 34; $sb.Padding = '8,0'; $sb.Tag = $k
+    $c = New-Object Windows.Controls.Border; $c.Padding = '18,9'; $c.BorderThickness = $(if ($k -eq 1) { '0' } else { '0,1,0,0' }); Res $c 'BorderBrush' 'LineBrush'
+    $row = New-Grid @('Auto', '*', 'Auto')
+    $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'; $dotE.Margin = '0,0,14,0'
+    $cs = New-Stack; $cs.VerticalAlignment = 'Center'
+    $nm = New-Tb '' 14 'TextBrush' 'SemiBold'
+    $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,2,0,0'; $st.TextTrimming = 'CharacterEllipsis'
+    [void](Add-Kids $cs @($nm, $st))
+    $bt = New-Stack 'Horizontal'; $bt.VerticalAlignment = 'Center'; $bt.Margin = '12,0,0,0'
+    $lb = New-Btn 'Load' 'Btn' 'E896'; $lb.MinHeight = 32; $lb.Padding = '12,0'; $lb.Tag = $k
+    $sb = New-Btn 'Save' 'BtnGhost' 'E74E'; $sb.MinHeight = 32; $sb.Padding = '12,0'; $sb.Margin = '6,0,0,0'; $sb.Tag = $k
     Reg-T $lb.Label 'slot.Load'; Reg-T $sb.Label 'slot.Save'
     $lb.Add_Click({ Restore-ProfileSlot ([int]$this.Tag) }); $sb.Add_Click({ Save-ProfileSlot ([int]$this.Tag) })
-    [void]$bt.Children.Add($lb); [void]$bt.Children.Add((Set-Cell $sb 2))
-    [void](Add-Kids $cs @($top, $st, $bt))
-    $c.Child = $cs
+    [void](Add-Kids $bt @($lb, $sb))
+    [void]$row.Children.Add($dotE); [void]$row.Children.Add((Set-Cell $cs 1)); [void]$row.Children.Add((Set-Cell $bt 2))
+    $c.Child = $row
     [void]$slGrid.Children.Add($c)
     $script:uiSlots += [pscustomobject]@{ Num = $k; Name = $nm; Dot = $dotE; State = $st; Load = $lb; Save = $sb }
 }
-[void]$pPlBody.Children.Add($slGrid)
-$uiSlotNote = New-Tb '' 13 'MutedBrush'; $uiSlotNote.Margin = '4,10,0,0'
-[void]$pPlBody.Children.Add($uiSlotNote)
 function Update-SlotButtons {
     $slots = Get-ProfileSlots
     foreach ($u in $script:uiSlots) {
@@ -8561,7 +8587,7 @@ function Stop-GlobalSearch($restore) {
     $script:searchActive = $false
     $uiSearchHead.Visibility = 'Collapsed'
     foreach ($pg in $script:uiPages) {
-        $pg.Head.Visibility = 'Visible'; $pg.SearchHead.Visibility = 'Collapsed'
+        $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
         foreach ($sec in $pg.Sections) { $sec.Wrap.Visibility = 'Visible'; foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }; Update-RowLines $sec }
     }
     if ($restore) { Select-Page $script:searchPrev }
@@ -8999,9 +9025,9 @@ New-DesktopShortcut $s
 $uiPagesHost.Add_SizeChanged({
     $cols = $(if ($this.ActualWidth -lt 720) { 1 } else { 2 })
     foreach ($g in $script:uiToolGrids) { $g.Columns = $cols }
-    $uiProfGrid.Columns = $cols
-    $qsGrid.Columns = $(if ($this.ActualWidth -lt 820) { 1 } else { 3 })
-    $slGrid.Columns = $(if ($this.ActualWidth -lt 720) { 2 } else { 4 })
+    # The Play page: four profiles in a row, two under 900 px; saved setups under quick setup.
+    $uiProfGrid.Columns = $(if ($this.ActualWidth -lt 900) { 2 } else { 4 })
+    Set-PlayLowerLayout ($this.ActualWidth -lt 900)
 })
 # Window size and place (winpos.json): kept within the screen.
 $uiWork = [Windows.SystemParameters]::WorkArea
