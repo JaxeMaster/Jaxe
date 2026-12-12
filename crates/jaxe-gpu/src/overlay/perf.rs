@@ -46,10 +46,19 @@ pub fn toggle() {
     toggles();
     // Under the sampler's lock, so that a panel being made as it is hidden
     // is not shown after.
-    let _sampler = sampler::lock();
+    let mut sampler = sampler::lock();
     if TOGGLES.fetch_add(1, Ordering::AcqRel).wrapping_add(1) % STATES == 0 {
-        super::hide_corner();
+        off(&mut sampler);
     }
+}
+
+/// The panel goes off: nothing of it is drawn, and what only it kept is let go (the last frames' and minute's
+/// times); the CPU sampler's thread ends at its next look ([`threads`](super::threads)), and [`sampler::frame`] does
+/// nothing but read [`TOGGLES`] until it shows again, when a new sampler starts from nothing (no stale figures). What
+/// other parts share (the per-second frame line, the benchmark log, the card's clock) runs as before. By DexterZoo.
+fn off(sampler: &mut Option<sampler::Sampler>) {
+    *sampler = None;
+    super::hide_corner();
 }
 
 /// The panel shows the frame rate alone.
@@ -75,7 +84,7 @@ pub fn state() -> u32 {
 /// Puts the panel in state `n` ([`state`]'s numbers), as that many presses of F9 would.
 pub fn set_state(n: u32) {
     toggles();
-    let _sampler = sampler::lock();
+    let mut sampler = sampler::lock();
     let t = TOGGLES.load(Ordering::Acquire);
     let presses = (n % STATES + STATES - t % STATES) % STATES;
     if presses == 0 {
@@ -83,7 +92,7 @@ pub fn set_state(n: u32) {
     }
     TOGGLES.fetch_add(presses, Ordering::AcqRel);
     if n % STATES == 0 {
-        super::hide_corner();
+        off(&mut sampler);
     }
 }
 
