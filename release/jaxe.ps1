@@ -7314,7 +7314,7 @@ $uiWinXaml = @'
     </Grid>
 
     <!-- launch dock -->
-    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,0,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
+    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,16,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="14" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
@@ -8715,6 +8715,22 @@ function Update-InspectorVisibility {
     $uiInspCol.Width = $(if ($want) { ConvertTo-GridLength $(if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { '300' } else { '360' }) } else { ConvertTo-GridLength '0' })
 }
 $uiBody.Add_SizeChanged({ Update-InspectorVisibility })
+# The page fades out over its last 48 px above the dock instead of being cut off flat against it. The fade shrinks
+# to nothing as the end of the page comes into view, so the last card (and a page that does not scroll) is never faded.
+function New-PageFadeMask([double]$y0, [double]$y1) {
+    $b = New-Object Windows.Media.LinearGradientBrush; $b.MappingMode = 'Absolute'
+    $b.StartPoint = New-Object Windows.Point 0, $y0; $b.EndPoint = New-Object Windows.Point 0, $y1
+    [void]$b.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Colors]::Black), 0))
+    [void]$b.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Colors]::Transparent), 1))
+    $b
+}
+function Update-PageFade {
+    $h = $uiScroll.ActualHeight
+    $f = [math]::Min(48, [math]::Max(0, $uiScroll.ScrollableHeight - $uiScroll.VerticalOffset))
+    $uiScroll.OpacityMask = $(if ($h -gt 0 -and $f -ge 1) { New-PageFadeMask ($h - $f) $h } else { $null })
+}
+$uiScroll.Add_SizeChanged({ Update-PageFade })
+$uiScroll.Add_ScrollChanged({ Update-PageFade })
 # Auto-hide help: no panel; the help shows as a tooltip on each setting instead.
 $script:autoHideApplied = $null
 function Sync-AutoHideHelp {
