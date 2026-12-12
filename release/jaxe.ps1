@@ -6530,12 +6530,18 @@ $uiStylesXaml = @'
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-      <Border x:Name="Bd" CornerRadius="8" Background="Transparent" Padding="6,0" MinHeight="32" Margin="1,0">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
-      </Border>
+      <Grid Margin="1,0">
+        <Border x:Name="Hov" CornerRadius="8" Background="{DynamicResource Surface3Brush}" Opacity="0"/>
+        <Border x:Name="Bd" CornerRadius="8" Background="Transparent" Padding="6,0" MinHeight="32">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        </Border>
+      </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/><Setter TargetName="Hov" Property="Visibility" Value="Collapsed"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -7557,11 +7563,29 @@ function Get-HelpHint([string]$key) {
 }
 $script:uiRows = @{}
 $boxes = @{}; $choices = @{}; $labels = @{}; $keyPage = @{}
+# Setting rows fade in a soft accent wash from the left on hover (and out again) instead of switching in one frame.
+function Set-RowHover($b, $on) {
+    $br = $b.Background
+    if ($on) {
+        # The first and last visible rows round their tint to the card's inner corners (card radius 16, 1 px border).
+        $kids = @($b.Parent.Children | Where-Object { $_.Visibility -eq 'Visible' })
+        $tp = $(if ($kids.Count -and $kids[0] -eq $b) { 15 } else { 0 }); $bt = $(if ($kids.Count -and $kids[-1] -eq $b) { 15 } else { 0 })
+        $b.CornerRadius = New-Object Windows.CornerRadius $tp, $tp, $bt, $bt
+        $ac = $b.FindResource('AccentBrush').Color; $rh = $b.FindResource('RowHoverBrush').Color
+        $c0 = [Windows.Media.Color]::FromArgb(0x40, $ac.R, $ac.G, $ac.B); $c1 = [Windows.Media.Color]::FromArgb(0x14, $ac.R, $ac.G, $ac.B)
+        $br.GradientStops.Clear(); $br.GradientStops.Add((New-Object Windows.Media.GradientStop $c0, 0)); $br.GradientStops.Add((New-Object Windows.Media.GradientStop $c1, 0.45)); $br.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Color]::FromArgb(0x0C, $rh.R, $rh.G, $rh.B)), 1))
+    }
+    $a = New-Object Windows.Media.Animation.DoubleAnimation; $a.To = $on; $a.Duration = [TimeSpan]::FromMilliseconds($(if ($on) { 160 } else { 380 }))
+    $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'; $a.EasingFunction = $e
+    $br.BeginAnimation([Windows.Media.Brush]::OpacityProperty, $a)
+}
 function New-UiRow($sec, [string]$label, [string]$key) {
     $script:i18n['English']["lbl.$key"] = [string]$label
     $label = T "lbl.$key"
     $labels[$key] = $label
     $bd = New-Object Windows.Controls.Border; $bd.Style = Sty 'RowBd'
+    $bd.Background = New-Object Windows.Media.LinearGradientBrush; $bd.Background.StartPoint = '0,0.5'; $bd.Background.EndPoint = '1,0.5'; $bd.Background.Opacity = 0
+    $bd.Add_MouseEnter({ Set-RowHover $this 1 }); $bd.Add_MouseLeave({ Set-RowHover $this 0 })
     if ($sec.Items.Count -gt 0) { $bd.BorderThickness = '0,1,0,0' }
     $g = New-Grid @('*', 'Auto')
     $left = New-Stack; $left.VerticalAlignment = 'Center'; $left.Margin = '0,0,28,0'
