@@ -7276,7 +7276,7 @@ $uiWinXaml = @'
     <!-- pages and the inspector -->
     <Grid x:Name="Body" Grid.Column="1" Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspCol" Width="360"/></Grid.ColumnDefinitions>
-      <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
+      <ScrollViewer x:Name="Scroll" Grid.ColumnSpan="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
         <StackPanel x:Name="PagesHost" Margin="44,14,34,36" MaxWidth="1120"/>
       </ScrollViewer>
       <Border x:Name="Insp" Grid.Column="1" Margin="0,14,26,22" CornerRadius="18" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
@@ -8712,7 +8712,11 @@ function Update-InspectorVisibility {
     $pg = $script:uiPages[$script:uiCurPage]
     $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings))
     $uiInsp.Visibility = $(if ($want) { 'Visible' } else { 'Collapsed' })
-    $uiInspCol.Width = $(if ($want) { ConvertTo-GridLength $(if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { '300' } else { '360' }) } else { ConvertTo-GridLength '0' })
+    $w = if ($want) { if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { 300 } else { 360 } } else { 0 }
+    $uiInspCol.Width = ConvertTo-GridLength "$w"
+    # The page scroller spans the panel's column too, so its scroll bar sits at the window's edge on every page (as on
+    # Play) instead of between the page and the panel; the pages keep clear of the panel by this margin.
+    $uiPagesHost.Margin = New-Object Windows.Thickness(44, 14, (34 + $w), 36)
 }
 $uiBody.Add_SizeChanged({ Update-InspectorVisibility })
 # Auto-hide help: no panel; the help shows as a tooltip on each setting instead.
