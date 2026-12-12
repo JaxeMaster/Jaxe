@@ -7224,14 +7224,11 @@ $uiWinXaml = @'
     <Border Grid.RowSpan="3" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="26,15,0,22" Height="32">
-          <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource AccentGradBrush}">
-            <Grid>
-              <Border CornerRadius="10"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#33FFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="0.6"/></LinearGradientBrush></Border.Background></Border>
-              <TextBlock Text="j" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/>
-            </Grid>
+          <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentGradBrush}" BorderThickness="1.5">
+            <TextBlock Text="j" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/>
           </Border>
           <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="Bold" Margin="1,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="15" FontWeight="Bold" Margin="2,2,0,0" VerticalAlignment="Top" Foreground="{DynamicResource AccentBrush}"/>
         </StackPanel>
         <Border DockPanel.Dock="Bottom" Margin="16,0,16,18" Padding="16,12,10,12" CornerRadius="14" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
           <Grid>
