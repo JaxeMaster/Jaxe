@@ -6350,6 +6350,31 @@ $uiStylesXaml = @'
     </ControlTemplate></Setter.Value></Setter>
   </Style>
 
+  <!-- PLAY while the game runs: a neutral button; only the dot before its text (pulsing slowly) is green. -->
+  <Style x:Key="PlayBtnLive" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Grid x:Name="G" RenderTransformOrigin="0.5,0.5" MinWidth="236" Height="62">
+        <Border CornerRadius="10" Background="{DynamicResource Surface3Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1"/>
+        <Border x:Name="Hi" CornerRadius="10" Background="White" Opacity="0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24,0">
+          <Ellipse x:Name="Dot" Width="9" Height="9" VerticalAlignment="Center" Margin="0,1,12,0" Fill="{DynamicResource GoodBrush}"/>
+          <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        </StackPanel>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard>
+          <DoubleAnimation Storyboard.TargetName="Dot" Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.4" AutoReverse="True" RepeatBehavior="Forever"/>
+        </Storyboard></BeginStoryboard></EventTrigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hi" Property="Opacity" Value="0.06"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="G" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.975" ScaleY="0.975"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="G" Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
   <Style x:Key="Nav" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
     <Setter Property="Height" Value="38"/>
@@ -7301,9 +7326,9 @@ $uiWinXaml = @'
         </StackPanel>
         <Button x:Name="PlayBtn" Grid.Column="2" Style="{StaticResource PlayBtn}">
           <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
+            <TextBlock x:Name="PlayGlyph" Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
             <TextBlock x:Name="PlayText" Text="PLAY" FontFamily="{StaticResource Display}" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
-            <Grid Margin="16,0,0,0" VerticalAlignment="Center">
+            <Grid x:Name="PlayKey" Margin="16,0,0,0" VerticalAlignment="Center">
               <Border CornerRadius="6" Background="{DynamicResource AccentFgBrush}" Opacity="0.16"/>
               <TextBlock Text="F5" FontFamily="{StaticResource Mono}" FontSize="11" FontWeight="Bold" Margin="7,2"/>
             </Grid>
@@ -7318,7 +7343,7 @@ $uiWinXaml = @'
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
 foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
-    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayText') {
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
 }
 $f = $script:uiWin
@@ -8749,6 +8774,17 @@ $script:uiWin.Add_SizeChanged({ if ([string]$s.UiScale -eq 'Auto' -or -not $s.Ui
 
 # =============================== the launch dock and Show-Tier ===============================
 function Update-PlayState {
+    if ($script:gameRunning) {
+        Res $uiDockIcon 'Background' 'Surface2Brush'; Res $uiDockGlyph 'Foreground' 'TextBrush'; $uiDockGlyph.Text = [string][char]0xE7FC
+        $uiDockIcon.ToolTip = TL 'ui.runTitle' 'Game running'
+        $uiHeroTitle.Text = TL 'ui.runTitle' 'Game running'
+        $when = if ($script:gameStart) { $script:gameStart.ToString('HH:mm') } else { '' }
+        $uiHeroSub.Text = (TL 'ui.runSub' 'Started at {0}. Changes you make here apply the next time you press Play.') -f $when
+        $uiHeroState.Label.Text = (TL 'ui.runChip' 'RUNNING'); Res $uiHeroState 'Background' 'Surface3Brush'; Res $uiHeroState.Label 'Foreground' 'TextBrush'
+        $uiHeroState.Child.Children[0].Text = [string][char]0xE7FC; Res $uiHeroState.Child.Children[0] 'Foreground' 'GoodBrush'
+        $uiHeroGo.Visibility = 'Collapsed'
+        return
+    }
     $ok = $script:uiFolderOk
     Res $uiDockIcon 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
     Res $uiDockGlyph 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
@@ -8756,6 +8792,53 @@ function Update-PlayState {
     $uiDockIcon.ToolTip = $(if ($ok) { TL 'ui.ready' 'Ready to play' } else { TL 'ui.setup' 'Choose your game folder' })
 }
 $uiDockIcon.Add_MouseLeftButtonUp({ Select-Page 0 })
+
+# ---- while the game runs: the launch bar, PLAY, the Play page's card and the window's title say so ----
+# (PLAY still works: it asks to end the game and start it again, as before.) Checked every 2 s and on activation.
+$script:gameRunning = $false; $script:gameStart = $null
+# A control's text back to what Reg-T gives it (the language's text for its key).
+function Reset-RegText($ctl) {
+    foreach ($e in @($script:trList)) {
+        if ($e.C -eq $ctl) { $v = $e.Pre + (T $e.K); if ($e.Fx) { $v = & $e.Fx $v }; $ctl.($e.Prop) = $v }
+    }
+}
+function Set-GameRunningLook([bool]$on) {
+    if ($on) {
+        $mins = [int][math]::Floor(((Get-Date) - $script:gameStart).TotalMinutes)
+        $for = if ($mins -lt 1) { TL 'ui.runJust' 'just started' }
+            elseif ($mins -lt 60) { (TL 'ui.runMin' '{0} min') -f $mins }
+            else { (TL 'ui.runHour' '{0} h {1} min') -f [int][math]::Floor($mins / 60), ($mins % 60) }
+        $uiDockEyebrow.Text = ((TL 'ui.runTitle' 'Game running') + '  ' + [char]0x00B7 + '  ' + $for).ToUpper()
+        Res $uiDockEyebrow 'Foreground' 'MutedBrush'
+        if ($uiPlayBtn.Style -ne (Sty 'PlayBtnLive')) { $uiPlayBtn.Style = Sty 'PlayBtnLive' }
+        # The F5 cap is drawn for the accent fill; on this neutral button it is left out (F5 still works).
+        $uiPlayGlyph.Visibility = 'Collapsed'; $uiPlayKey.Visibility = 'Collapsed'
+        $uiPlayText.Text = (TL 'ui.runChip' 'RUNNING').ToUpper()
+        $uiPlayBtn.ToolTip = TL 'ui.runTip' 'The game is running. Press (or F5) to end it and start it again.'
+        $script:uiWin.Title = ("jaxe+ $Version".Trim() + ' - ' + (TL 'ui.runTitle' 'Game running'))
+    } else {
+        Reset-RegText $uiDockEyebrow; Res $uiDockEyebrow 'Foreground' 'FaintBrush'
+        $uiPlayBtn.Style = Sty 'PlayBtn'
+        $uiPlayGlyph.Visibility = 'Visible'; $uiPlayKey.Visibility = 'Visible'
+        Reset-RegText $uiPlayText
+        $uiPlayBtn.ToolTip = $null
+        $script:uiWin.Title = "jaxe+ $Version".Trim()
+    }
+}
+function Update-GameRunning {
+    $p = @(Get-Process jaxe -ErrorAction SilentlyContinue) | Select-Object -First 1
+    $on = [bool]$p
+    if ($on -and -not $script:gameStart) { $script:gameStart = try { $p.StartTime } catch { Get-Date } }
+    $changed = ($on -ne $script:gameRunning)
+    $script:gameRunning = $on
+    if (-not $on) { $script:gameStart = $null }
+    # The running time ticks on; the rest changes only when the game starts or ends.
+    if ($on -or $changed) { Set-GameRunningLook $on }
+    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder } }
+}
+$script:gameTimer = New-Object Windows.Threading.DispatcherTimer
+$script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
+$script:gameTimer.Add_Tick({ try { Update-GameRunning } catch { } })
 $uiTweakChip.Add_MouseLeftButtonUp({
     # The first page with changes.
     foreach ($pg in $script:uiPages) { if ($pg.Settings -and $pg.Badge.Visibility -eq 'Visible') { Select-Page $pg.Index; return } }
@@ -8842,6 +8925,7 @@ function Apply-Language {
     Show-Tier
     if ($script:searchActive) { Update-GlobalSearch $uiSearchText.Text }
     if ($boxes['Language']) { Set-Desc 'Language' }
+    if ($script:gameRunning) { Set-GameRunningLook $true; Update-PlayState }
 }
 
 # =============================== Play ===============================
@@ -8855,6 +8939,7 @@ $uiPlayBtn.Add_Click({
         if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
     Start-Game $s $hw | Out-Null
+    try { Update-GameRunning } catch { }
 })
 
 # =============================== keyboard ===============================
@@ -9028,7 +9113,7 @@ $script:uiWin.Add_Closing({
     try { Read-Form; Save-Settings $s } catch { }
 })
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
-$script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { } })
+$script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { }; try { Update-GameRunning } catch { } })
 $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
@@ -9046,6 +9131,8 @@ $script:uiApp.Add_DispatcherUnhandledException({
 $script:ready = $true
 Update-Folder
 Update-SlotButtons
+try { Update-GameRunning } catch { }
+$script:gameTimer.Start()
 Clear-Desc
 Select-Page 0
 Show-Tier
