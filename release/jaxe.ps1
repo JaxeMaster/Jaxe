@@ -7542,6 +7542,20 @@ function Move-NavInd([bool]$now = $false) {
     $fade.To = 1; $ind.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade)
 }
 $uiNavHost.Add_SizeChanged({ Move-NavInd $true })
+# Clicking a tab runs its name through the theme's accent colours (Accent2 -> Accent) and settles back on the text
+# colour in 750 ms, echoing the pill's accent edge. Skipped while searching.
+function Start-NavTextFx($pg) {
+    $tx = $pg.NavText; if (-not $tx -or $script:searchActive) { return }
+    $g = $uiNavHost.FindResource('AccentGradBrush'); $c2 = $g.GradientStops[0].Color; $c1 = $g.GradientStops[$g.GradientStops.Count - 1].Color
+    $ct = $uiNavHost.FindResource('TextBrush').Color
+    $done = { $tx.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty) }.GetNewClosure()
+    $b = New-Object Windows.Media.SolidColorBrush $c2; $tx.Foreground = $b
+    $a = New-Object Windows.Media.Animation.ColorAnimationUsingKeyFrames
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c2, ([Windows.Media.Animation.KeyTime][TimeSpan]::Zero)))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c1, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(280))))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.EasingColorKeyFrame $ct, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(750))))
+    $a.Add_Completed($done); $b.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $a)
+}
 function Select-Page($i) {
     $i = [int]$i
     if ($i -lt 0 -or $i -ge $script:uiPages.Count) { return }
@@ -7559,6 +7573,7 @@ function Select-Page($i) {
     } finally { $script:uiSetting = $prev }
     $pg = $script:uiPages[$i]
     Move-NavInd
+    Start-NavTextFx $script:uiPages[$i]
     $uiScroll.ScrollToTop()
     Start-PageAnim $pg.Panel
     if ($pg.Key -eq 'Fixes') { Update-FixRows }
