@@ -853,6 +853,7 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
         foreach ($c in $off) { try { $c.Enabled = $true } catch { } }
         if ($busy) { $script:play.Enabled = $true }
         $script:bgBusy = $false
+        $script:compilePid = $null
     }
 }
 # Zips are unpacked with .NET's ZipFile, not Expand-Archive: loading that module looks for its texts in the Windows
@@ -1947,8 +1948,30 @@ function Start-Compile {
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
-    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -Wait -PassThru }
+    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru }
     catch { Show-Msg "Windows did not let jaxe.exe start ($($_.Exception.Message)).`nIf a security prompt or your antivirus asked about jaxe.exe, allow it, then Compile Shaders again." 'OK' 'Warning' | Out-Null; return }
+    # Waited for with the window still answering (as Invoke-Background does), not with Start-Process -Wait: a window
+    # that did not answer for the minutes of a compile was replaced by Windows' 'Not responding' copy, and the message
+    # after it then failed with 'Invalid window handle' (Windows error 1400). Play and the tools are off meanwhile.
+    $busy = ($script:play -and $script:play.Enabled)
+    $script:bgBusy = $true
+    # (The compile is a jaxe.exe too: the window's 'game running' look leaves this one out.)
+    $script:compilePid = $p.Id
+    try {
+        if ($busy) { $script:play.Enabled = $false }
+        if ($script:f) { $script:f.UseWaitCursor = $true }
+        while (-not $p.HasExited) {
+            # The window was closed meanwhile: the compile goes on in its own window; nothing more is said here.
+            if ($script:closing) { return }
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 50
+        }
+        $p.WaitForExit()
+    } finally {
+        if ($script:f) { $script:f.UseWaitCursor = $false }
+        if ($busy) { $script:play.Enabled = $true }
+        $script:bgBusy = $false
+    }
     if ($p.ExitCode -eq 3) { Show-Msg "Nothing to compile yet.`nThe list of the game's shaders is made while you play: play once (the first start compiles as it goes), then Compile Shaders makes them all ahead of time after updates." 'OK' 'Information' | Out-Null; return }
     if ($p.ExitCode -ne 0) { Show-Msg "Compiling stopped with an error (code $($p.ExitCode)). Tools > Save Logs and post the zip in bug-reports." 'OK' 'Warning' | Out-Null; return }
     Show-Msg 'Shaders compiled. The game starts without compiling now (until a driver or jaxe update).' | Out-Null
@@ -6857,7 +6880,9 @@ function New-UiDialog([string]$title, [double]$width, [double]$height = 0, [swit
     $ch.ResizeBorderThickness = New-Object Windows.Thickness $(if ($Resizable) { 6 } else { 0 })
     [Windows.Shell.WindowChrome]::SetWindowChrome($w, $ch)
     $ow = Get-UiOwner
-    if ($ow) { $w.Owner = $ow; $w.WindowStartupLocation = 'CenterOwner' } else { $w.WindowStartupLocation = 'CenterScreen' }
+    # (An owner whose window Windows no longer knows is left out: the dialog then opens in the middle of the screen.)
+    $w.WindowStartupLocation = 'CenterScreen'
+    if ($ow) { try { $w.Owner = $ow; $w.WindowStartupLocation = 'CenterOwner' } catch { } }
     $frame = New-Object Windows.Controls.Border
     $frame.BorderThickness = 1; Res $frame 'BorderBrush' 'Line2Brush'; Res $frame 'Background' 'BgBrush'
     $g = New-Grid @('*') @('54', '*', 'Auto')
@@ -6916,7 +6941,16 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
     $dlg.Win.Add_ContentRendered({ try { [void]$this.Activate() } catch { } })
     [void]$fb.Focus()
     $cur = [Windows.Input.Mouse]::OverrideCursor; [Windows.Input.Mouse]::OverrideCursor = $null
-    try { [void]$dlg.Win.ShowDialog() } finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
+    # Windows can refuse a window handle on the way in or out ('Invalid window handle', error 1400, seen after the
+    # launcher had been busy): an answer already given stands; a dialog that never showed becomes Windows' own box.
+    try { [void]$dlg.Win.ShowDialog() }
+    catch [ComponentModel.Win32Exception] {
+        if (-not $dlg.Win.Tag) {
+            try { $dlg.Win.Close() } catch { }
+            return [Windows.Forms.MessageBox]::Show([string]$text, 'jaxe', $buttons, $icon)
+        }
+    }
+    finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
     $res = [string]$dlg.Win.Tag
     if (-not $res) { $res = if ($set -contains 'Cancel') { 'Cancel' } elseif ($set -contains 'No') { 'No' } else { 'OK' } }
     [Windows.Forms.DialogResult]$res
@@ -8826,7 +8860,7 @@ function Set-GameRunningLook([bool]$on) {
     }
 }
 function Update-GameRunning {
-    $p = @(Get-Process jaxe -ErrorAction SilentlyContinue) | Select-Object -First 1
+    $p = @(Get-Process jaxe -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $script:compilePid }) | Select-Object -First 1
     $on = [bool]$p
     if ($on -and -not $script:gameStart) { $script:gameStart = try { $p.StartTime } catch { Get-Date } }
     $changed = ($on -ne $script:gameRunning)
