@@ -19,7 +19,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{
+    AtomicU64, AtomicUsize,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 /// What is counted per reservation.
 #[derive(Clone, Copy)]
@@ -85,8 +88,13 @@ pub(crate) enum Why {
 }
 
 const WHYS: usize = 5;
-const WHY_WORDS: [&str; WHYS] =
-    ["never copied before", "said written", "not watched", "a root view by size", "a final range's one copy"];
+const WHY_WORDS: [&str; WHYS] = [
+    "never copied before",
+    "said written",
+    "not watched",
+    "a root view by size",
+    "a final range's one copy",
+];
 
 struct Region {
     base: usize,
@@ -193,8 +201,15 @@ fn owned_map() -> std::sync::RwLockReadGuard<'static, BTreeMap<usize, (usize, Ow
 }
 
 /// The ranges of `map` sharing a byte with `[at, end)`, highest first.
-fn meeting(map: &BTreeMap<usize, (usize, Owner)>, at: usize, end: usize) -> impl Iterator<Item = (usize, usize, Owner)> + '_ {
-    map.range(..end).rev().take_while(move |(_, v)| v.0 > at).map(|(&s, &(e, o))| (s, e, o))
+fn meeting(
+    map: &BTreeMap<usize, (usize, Owner)>,
+    at: usize,
+    end: usize,
+) -> impl Iterator<Item = (usize, usize, Owner)> + '_ {
+    map.range(..end)
+        .rev()
+        .take_while(move |(_, v)| v.0 > at)
+        .map(|(&s, &(e, o))| (s, e, o))
 }
 
 /// How the title reserves its write-combined heap: `XMemVirtualAlloc(0,
@@ -329,7 +344,12 @@ impl<const INLINE: usize> RangeSet<INLINE> {
             }
         }
         if count > INLINE {
-            for &(b, e) in self.overflow.read().unwrap_or_else(|e| e.into_inner()).iter() {
+            for &(b, e) in self
+                .overflow
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+            {
                 if b < to && from < e {
                     parts.push((from.max(b), to.min(e)));
                 }
@@ -503,13 +523,21 @@ pub(crate) fn in_taken(at: usize, len: usize) -> bool {
         return false;
     }
     let end = at.saturating_add(len.max(1));
-    owned_map().range(..=at).next_back().is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
+    owned_map()
+        .range(..=at)
+        .next_back()
+        .is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
 }
 
 /// The part of `[lo, hi)` around `[at, end)` that no taken buffer lies in: (start, end), the start
 /// raised to a multiple of 64 KiB past the taken buffers below. None if `[at, end)` itself meets a taken
 /// buffer, or the raised start would pass `at`.
-pub(crate) fn clear_of_taken(lo: usize, hi: usize, at: usize, end: usize) -> Option<(usize, usize)> {
+pub(crate) fn clear_of_taken(
+    lo: usize,
+    hi: usize,
+    at: usize,
+    end: usize,
+) -> Option<(usize, usize)> {
     let map = owned_map();
     let mut from = lo;
     let mut to = hi;
@@ -535,20 +563,28 @@ pub(crate) fn taken_meeting(at: usize, len: usize) -> Vec<usize> {
         return Vec::new();
     }
     let end = at.saturating_add(len.max(1));
-    meeting(&owned_map(), at, end).filter(|r| r.2 == Owner::Taken).map(|r| r.0).collect()
+    meeting(&owned_map(), at, end)
+        .filter(|r| r.2 == Owner::Taken)
+        .map(|r| r.0)
+        .collect()
 }
 
 /// The buffer at `[start, start + len)` of the write-combined heap is the
 /// GPU's from now on (`crate::wcheap`). False, and nothing changes, if any
 /// of it is the GPU's already.
 pub(crate) fn take(start: usize, len: usize) -> bool {
-    let Some(end) = start.checked_add(len).filter(|_| len > 0) else { return false };
+    let Some(end) = start.checked_add(len).filter(|_| len > 0) else {
+        return false;
+    };
     let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
     if meeting(&owned, start, end).next().is_some() {
         return false;
     }
     owned.insert(start, (end, Owner::Taken));
-    TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).insert(start, crate::frame::current());
+    TAKEN_FRAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(start, crate::frame::current());
     OWNED_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     TAKEN_NOW[0].fetch_add(1, Relaxed);
     TAKEN_NOW[1].fetch_add(len as u64, Relaxed);
@@ -561,9 +597,14 @@ pub(crate) fn take(start: usize, len: usize) -> bool {
 /// creation that failed). False if none was taken there.
 pub(crate) fn untake(start: usize) -> bool {
     let mut owned = OWNED.write().unwrap_or_else(|e| e.into_inner());
-    let Some(&(end, Owner::Taken)) = owned.get(&start) else { return false };
+    let Some(&(end, Owner::Taken)) = owned.get(&start) else {
+        return false;
+    };
     owned.remove(&start);
-    TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).remove(&start);
+    TAKEN_FRAME
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&start);
     let left = TAKEN_NOW[0].fetch_sub(1, Relaxed) - 1;
     TAKEN_NOW[1].fetch_sub((end - start) as u64, Relaxed);
     ANY_OWNED.store(!owned.is_empty(), Release);
@@ -581,7 +622,11 @@ pub(crate) fn taken_now() -> [u64; 2] {
 
 /// The alias pool's reservations now: (start, end).
 pub(crate) fn pool_ranges() -> Vec<(usize, usize)> {
-    owned_map().iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0)).collect()
+    owned_map()
+        .iter()
+        .filter(|(_, v)| v.1 == Owner::Pool)
+        .map(|(&s, v)| (s, v.0))
+        .collect()
 }
 
 /// The alias pool's reservations the title has made ([`own`]): one for each
@@ -597,7 +642,11 @@ pub(crate) fn pool_placements() -> u64 {
 
 /// The alias pool's reservation that holds `address`.
 pub(crate) fn pool_range_of(address: usize) -> Option<(usize, usize)> {
-    owned_map().range(..=address).next_back().filter(|(_, v)| v.1 == Owner::Pool && address < v.0).map(|(&s, v)| (s, v.0))
+    owned_map()
+        .range(..=address)
+        .next_back()
+        .filter(|(_, v)| v.1 == Owner::Pool && address < v.0)
+        .map(|(&s, v)| (s, v.0))
 }
 
 /// The pages of title memory in `[from, to)` that show a physical page now,
@@ -673,7 +722,9 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
     // the card's memory (64 KiB steps).
     let mut buffers = [0u64; 4];
     let mut buffer_ranges = Vec::new();
-    static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("JAXE_ALIAS_POOL_DUMP").is_some_and(|v| v == "1"));
+    static DUMP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var_os("JAXE_ALIAS_POOL_DUMP").is_some_and(|v| v == "1")
+    });
     let mut window_ranges = Vec::new();
     for &(from, to) in &pool {
         for (start, len, window) in crate::shadow::owned_in(from as u64, to as u64) {
@@ -681,7 +732,11 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
             buffers[i] += 1;
             buffers[i + 1] += len.next_multiple_of(PAGE as u64);
             let range = (start as usize, (start + len) as usize);
-            if window { window_ranges.push(range) } else { buffer_ranges.push(range) }
+            if window {
+                window_ranges.push(range)
+            } else {
+                buffer_ranges.push(range)
+            }
         }
     }
     let buffer_raw = buffer_ranges.clone();
@@ -703,8 +758,12 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
                 let mut names: Vec<[usize; 2]> = mapped.iter().map(|m| m.1).collect();
                 names.sort_unstable();
                 names.dedup();
-                let number: std::collections::HashMap<[usize; 2], usize> = names.iter().enumerate().map(|(i, &n)| (n, i)).collect();
-                let by_address: std::collections::BTreeMap<usize, usize> = mapped.iter().map(|&(at, page)| (at, number[&page])).collect();
+                let number: std::collections::HashMap<[usize; 2], usize> =
+                    names.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+                let by_address: std::collections::BTreeMap<usize, usize> = mapped
+                    .iter()
+                    .map(|&(at, page)| (at, number[&page]))
+                    .collect();
                 let line = |kind: &str, start: usize, end: usize, host: u64| {
                     let mut runs = String::new();
                     let mut run: Option<(usize, usize)> = None;
@@ -712,7 +771,11 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
                         if !runs.is_empty() {
                             runs.push(',');
                         }
-                        if run.0 == run.1 { runs.push_str(&run.0.to_string()) } else { runs.push_str(&format!("{}-{}", run.0, run.1)) }
+                        if run.0 == run.1 {
+                            runs.push_str(&run.0.to_string())
+                        } else {
+                            runs.push_str(&format!("{}-{}", run.0, run.1))
+                        }
                     };
                     for (_, &page) in by_address.range(start & !(PAGE - 1)..end) {
                         run = match run {
@@ -727,14 +790,27 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
                     if let Some(r) = run {
                         close(r, &mut runs);
                     }
-                    tracing::debug!("alias pool dump: {kind} at {start:#x} title bytes {} host bytes {host} pages {runs}", end - start);
+                    tracing::debug!(
+                        "alias pool dump: {kind} at {start:#x} title bytes {} host bytes {host} pages {runs}",
+                        end - start
+                    );
                 };
-                tracing::debug!("alias pool dump: begins, {} physical pages, {} textures, {} buffers", names.len(), all.len(), buffer_raw.len());
+                tracing::debug!(
+                    "alias pool dump: begins, {} physical pages, {} textures, {} buffers",
+                    names.len(),
+                    all.len(),
+                    buffer_raw.len()
+                );
                 for &(start, end, host, kind) in all {
                     line(crate::resource::KINDS[kind], start, end, host);
                 }
                 for &(start, end) in &buffer_raw {
-                    line("buffer", start, end, ((end - start) as u64).next_multiple_of(PAGE as u64));
+                    line(
+                        "buffer",
+                        start,
+                        end,
+                        ((end - start) as u64).next_multiple_of(PAGE as u64),
+                    );
                 }
                 tracing::debug!("alias pool dump: ends");
             }
@@ -803,7 +879,10 @@ pub(crate) fn log_pool(textures: &[(usize, usize, u64)], all: &[(usize, usize, u
     tracing::debug!(
         "memory of the alias pool: reserved {} ({:.1} MiB); host copies of buffers in it {} {:.1} MiB, of windows \
          outside buffers {} {:.1} MiB, of textures {} {:.1} MiB ({:.1} MiB of title memory); {pages}",
-        pool.iter().map(|&(s, e)| format!("{s:#x}+{:#x}", e - s)).collect::<Vec<_>>().join(", "),
+        pool.iter()
+            .map(|&(s, e)| format!("{s:#x}+{:#x}", e - s))
+            .collect::<Vec<_>>()
+            .join(", "),
         mib(reserved as u64),
         buffers[0],
         mib(buffers[1]),
@@ -828,13 +907,19 @@ fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_place
     let end = base + len;
     if (kind, flags, protect) == POOL {
         POOL_PLACEMENTS.fetch_add(1, Relaxed);
-        let held = owned.range(..=base).next_back().is_some_and(|(_, v)| end <= v.0);
+        let held = owned
+            .range(..=base)
+            .next_back()
+            .is_some_and(|(_, v)| end <= v.0);
         if !held {
             // One pool at a time: the title releases the whole pool before
             // it reserves the next (a frame reset, a rebuild), so the
             // ranges of an earlier one are free addresses by now.
-            let gone: Vec<(usize, usize)> =
-                owned.iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&b, v)| (b, v.0)).collect();
+            let gone: Vec<(usize, usize)> = owned
+                .iter()
+                .filter(|(_, v)| v.1 == Owner::Pool)
+                .map(|(&b, v)| (b, v.0))
+                .collect();
             for (b, e) in gone {
                 owned.remove(&b);
                 tracing::debug!(
@@ -851,8 +936,10 @@ fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_place
             );
         }
     } else {
-        let cut: Vec<(usize, usize)> =
-            meeting(&owned, base, end).filter(|r| r.2 == Owner::Pool).map(|r| (r.0, r.1)).collect();
+        let cut: Vec<(usize, usize)> = meeting(&owned, base, end)
+            .filter(|r| r.2 == Owner::Pool)
+            .map(|r| (r.0, r.1))
+            .collect();
         for (b, e) in cut {
             tracing::debug!(
                 base = format_args!("{b:#x}"),
@@ -904,7 +991,10 @@ pub fn reserved(base: usize, len: usize, kind: u32, flags: u64, protect: u32, ti
 }
 
 fn smallest(regions: &[Region], at: usize) -> Option<&Region> {
-    regions.iter().filter(|r| r.base <= at && at - r.base < r.len).min_by_key(|r| r.len)
+    regions
+        .iter()
+        .filter(|r| r.base <= at && at - r.base < r.len)
+        .min_by_key(|r| r.len)
 }
 
 /// The counters of the reservation `at` lies in, and where the next border
@@ -916,7 +1006,10 @@ fn counters(regions: &[Region], at: usize) -> (&[AtomicU64; COUNTS], usize) {
         .filter(|&b| b > at)
         .min()
         .unwrap_or(usize::MAX);
-    (smallest(regions, at).map_or(&OUTSIDE, |r| &r.counts), border)
+    (
+        smallest(regions, at).map_or(&OUTSIDE, |r| &r.counts),
+        border,
+    )
 }
 
 /// One event at `from` with `bytes[from..to)` split at the borders of the
@@ -953,7 +1046,9 @@ pub(crate) fn in_execute_read(at: usize, len: usize) -> bool {
     };
     holder.protect & GPU_EXECUTE_READ != 0
         && end <= holder.base + holder.len
-        && !regions.iter().any(|r| r.base > at && r.base < end && r.len < holder.len)
+        && !regions
+            .iter()
+            .any(|r| r.base > at && r.base < end && r.len < holder.len)
 }
 
 /// The base of the smallest reservation that holds `address`, 0 if none does.
@@ -972,7 +1067,11 @@ pub(crate) fn base_of(address: usize) -> usize {
 #[cfg(feature = "diagnostics")]
 pub(crate) fn describe(base: usize) -> String {
     let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
-    let Some(r) = regions.iter().filter(|r| r.base == base).min_by_key(|r| r.len) else {
+    let Some(r) = regions
+        .iter()
+        .filter(|r| r.base == base)
+        .min_by_key(|r| r.len)
+    else {
         return "memory in no reservation".to_owned();
     };
     let class = if in_wc_heap(r.base, r.len) {
@@ -980,7 +1079,12 @@ pub(crate) fn describe(base: usize) -> String {
     } else if owned(r.base, r.len) {
         "the alias pool".to_owned()
     } else {
-        format!("flags {:#x}, protection {:#x}: {}", r.flags, r.protect, words(r.flags, r.protect))
+        format!(
+            "flags {:#x}, protection {:#x}: {}",
+            r.flags,
+            r.protect,
+            words(r.flags, r.protect)
+        )
     };
     format!("reservation {:#x}+{:#x} ({class})", r.base, r.len)
 }
@@ -1037,7 +1141,11 @@ pub(crate) fn told() -> u64 {
 /// The reservations made with these XMem flags, as (base, bytes).
 pub(crate) fn with_flags(flags: u64) -> Vec<(usize, usize)> {
     let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
-    regions.iter().filter(|r| r.flags == flags).map(|r| (r.base, r.len)).collect()
+    regions
+        .iter()
+        .filter(|r| r.flags == flags)
+        .map(|r| (r.base, r.len))
+        .collect()
 }
 
 /// The flags of the title's reservations that make up its graphics heap.
@@ -1184,7 +1292,13 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
 /// Counted with [`REFUSED`] and said as an error, the first [`SAID_EACH`]
 /// one by one with the buffers met and the frame.
 #[cold]
-pub(crate) fn window_over_taken(at: usize, len: usize, start: usize, bytes: usize, asker: &'static std::panic::Location<'static>) {
+pub(crate) fn window_over_taken(
+    at: usize,
+    len: usize,
+    start: usize,
+    bytes: usize,
+    asker: &'static std::panic::Location<'static>,
+) {
     let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
     if nth <= SAID_EACH || nth.is_power_of_two() {
         tracing::error!(
@@ -1300,7 +1414,10 @@ pub(crate) fn log(frames: f64) {
     let regions = REGIONS.read().unwrap_or_else(|e| e.into_inner());
     static TABLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     if TABLE.swap(regions.len(), Relaxed) != regions.len() {
-        tracing::debug!("  the title's reservations: {} (an address belongs to the smallest that holds it)", regions.len());
+        tracing::debug!(
+            "  the title's reservations: {} (an address belongs to the smallest that holds it)",
+            regions.len()
+        );
         let mut all: Vec<&Region> = regions.iter().collect();
         all.sort_by_key(|r| (r.base, std::cmp::Reverse(r.len)));
         for r in all {
@@ -1316,17 +1433,29 @@ pub(crate) fn log(frames: f64) {
             );
         }
     }
-    let take = |c: &[AtomicU64; COUNTS]| -> [f64; COUNTS] { std::array::from_fn(|i| c[i].swap(0, Relaxed) as f64 / frames) };
+    let take = |c: &[AtomicU64; COUNTS]| -> [f64; COUNTS] {
+        std::array::from_fn(|i| c[i].swap(0, Relaxed) as f64 / frames)
+    };
     let mut rows: Vec<(String, [f64; COUNTS])> = regions
         .iter()
         .map(|r| {
             (
-                format!("{:#x}+{:#x} (flags {:#x}, protection {:#x}: {})", r.base, r.len, r.flags, r.protect, words(r.flags, r.protect)),
+                format!(
+                    "{:#x}+{:#x} (flags {:#x}, protection {:#x}: {})",
+                    r.base,
+                    r.len,
+                    r.flags,
+                    r.protect,
+                    words(r.flags, r.protect)
+                ),
                 take(&r.counts),
             )
         })
         .collect();
-    rows.push(("none (memory in no reservation)".to_string(), take(&OUTSIDE)));
+    rows.push((
+        "none (memory in no reservation)".to_string(),
+        take(&OUTSIDE),
+    ));
     rows.retain(|(_, c)| c.iter().any(|&v| v > 0.0));
     rows.sort_by(|a, b| b.1[Count::AllRead as usize].total_cmp(&a.1[Count::AllRead as usize]));
     let sum = |i: Count| rows.iter().map(|(_, c)| c[i as usize]).sum::<f64>();
@@ -1366,12 +1495,22 @@ pub(crate) fn log(frames: f64) {
         if v(Count::Read) > 0.0 || v(Count::AskUs) > 0.0 {
             let whys: Vec<String> = (0..WHYS)
                 .filter(|&i| c[Count::Why as usize + i] > 0.0)
-                .map(|i| format!("{} {:.2} MB", WHY_WORDS[i], c[Count::Why as usize + i] / 1e6))
+                .map(|i| {
+                    format!(
+                        "{} {:.2} MB",
+                        WHY_WORDS[i],
+                        c[Count::Why as usize + i] / 1e6
+                    )
+                })
                 .collect();
             tracing::debug!(
                 "    its refreshes asked what was written for {:.1} ms; read into copies because: {}; no reason given {:.2} MB",
                 v(Count::AskUs) / 1e3,
-                if whys.is_empty() { "nothing".to_owned() } else { whys.join(", ") },
+                if whys.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    whys.join(", ")
+                },
                 (v(Count::Read) - given).max(0.0) / 1e6,
             );
         }
@@ -1391,8 +1530,11 @@ pub(crate) fn log(frames: f64) {
         }
     }
     {
-        let owned: Vec<(usize, usize)> =
-            owned_map().iter().filter(|(_, v)| v.1 == Owner::Pool).map(|(&s, v)| (s, v.0 - s)).collect();
+        let owned: Vec<(usize, usize)> = owned_map()
+            .iter()
+            .filter(|(_, v)| v.1 == Owner::Pool)
+            .map(|(&s, v)| (s, v.0 - s))
+            .collect();
         let [copies, bytes, windows] = crate::shadow::owned_copies();
         let refused: Vec<String> = REFUSED
             .iter()
@@ -1406,10 +1548,18 @@ pub(crate) fn log(frames: f64) {
              ({:.1} MB); {copies} host copies alive in the card's memory ({:.1} MB), {windows} of them windows \
              outside buffers; since the start: {}",
             owned.len(),
-            owned.iter().map(|(b, n)| format!("{b:#x}+{n:#x}")).collect::<Vec<_>>().join(", "),
+            owned
+                .iter()
+                .map(|(b, n)| format!("{b:#x}+{n:#x}"))
+                .collect::<Vec<_>>()
+                .join(", "),
             taken_bytes as f64 / 1e6,
             bytes as f64 / 1e6,
-            if refused.is_empty() { "nothing went through title memory".to_owned() } else { refused.join("; ") },
+            if refused.is_empty() {
+                "nothing went through title memory".to_owned()
+            } else {
+                refused.join("; ")
+            },
         );
         if ANY_TAKEN.load(Relaxed) || STALE[0].load(Relaxed) > 0 {
             let frame = [STALE[2].swap(0, Relaxed), STALE[3].swap(0, Relaxed)];
@@ -1424,7 +1574,12 @@ pub(crate) fn log(frames: f64) {
                 if readers.is_empty() {
                     "none".to_owned()
                 } else {
-                    readers.iter().take(12).map(|(at, n, b)| format!("{at} {n} reads {:.2} MB", *b as f64 / 1e6)).collect::<Vec<_>>().join(", ")
+                    readers
+                        .iter()
+                        .take(12)
+                        .map(|(at, n, b)| format!("{at} {n} reads {:.2} MB", *b as f64 / 1e6))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 },
             );
         }

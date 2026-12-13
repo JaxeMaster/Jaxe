@@ -179,9 +179,11 @@ impl Api {
         };
         let _ = EXTRA.set(Extra {
             // SAFETY: SDL's exports of those names, of those signatures.
-            power_info: find(c"SDL_GetGamepadPowerInfo").map(|f| unsafe { std::mem::transmute::<Export, PowerInfo>(f) }),
+            power_info: find(c"SDL_GetGamepadPowerInfo")
+                .map(|f| unsafe { std::mem::transmute::<Export, PowerInfo>(f) }),
             // SAFETY: as above.
-            gamepad_type: find(c"SDL_GetGamepadType").map(|f| unsafe { std::mem::transmute::<Export, GamepadType>(f) }),
+            gamepad_type: find(c"SDL_GetGamepadType")
+                .map(|f| unsafe { std::mem::transmute::<Export, GamepadType>(f) }),
         });
         let api = Api::bind(|name| {
             // SAFETY: a loaded module and a terminated name.
@@ -585,7 +587,10 @@ impl Thread<'_> {
 
     /// Tells F10 > Pad each pad's name, kind and battery, every five seconds (and at once for a pad that came).
     fn power(&mut self) {
-        if self.powered_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+        if self
+            .powered_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(5))
+        {
             return;
         }
         self.powered_at = Some(Instant::now());
@@ -594,9 +599,13 @@ impl Thread<'_> {
             let Some(pad) = pad else { continue };
             let mut percent: c_int = -1;
             // SAFETY: an open gamepad; room for the percent.
-            let state = extra.and_then(|e| e.power_info).map_or(0, |f| unsafe { f(pad.gamepad, &mut percent) });
+            let state = extra
+                .and_then(|e| e.power_info)
+                .map_or(0, |f| unsafe { f(pad.gamepad, &mut percent) });
             // SAFETY: an open gamepad.
-            let kind = extra.and_then(|e| e.gamepad_type).map_or(0, |f| unsafe { f(pad.gamepad) });
+            let kind = extra
+                .and_then(|e| e.gamepad_type)
+                .map_or(0, |f| unsafe { f(pad.gamepad) });
             super::padcfg::set_sdl_pad(slot, Some((pad.name.clone(), kind, state, percent)));
         }
     }

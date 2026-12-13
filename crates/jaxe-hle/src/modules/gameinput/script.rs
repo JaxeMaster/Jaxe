@@ -201,7 +201,10 @@ const LIVE_EVERY: Duration = Duration::from_millis(50);
 impl Live {
     /// The steps of the whole lines added since the last look.
     fn new_steps(&mut self, now: Instant) -> Vec<What> {
-        if self.looked.is_some_and(|at| now.saturating_duration_since(at) < LIVE_EVERY) {
+        if self
+            .looked
+            .is_some_and(|at| now.saturating_duration_since(at) < LIVE_EVERY)
+        {
             return Vec::new();
         }
         self.looked = Some(now);
@@ -397,7 +400,10 @@ pub(super) fn wrap(host: Box<dyn Source>) -> Box<dyn Source> {
     }
     let started = process_start();
     if steps.is_some() {
-        tracing::info!(process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()), "input script: seconds count from the process start");
+        tracing::info!(
+            process_age_s = format_args!("{:.1}", started.elapsed().as_secs_f64()),
+            "input script: seconds count from the process start"
+        );
     }
     Box::new(Scripted {
         host,
@@ -419,14 +425,24 @@ mod tests {
     fn live_takes_whole_new_lines_once() {
         let path = std::env::temp_dir().join(format!("jaxe-input-live-{}.txt", std::process::id()));
         std::fs::write(&path, "press A\nstick r 0.5 0\nbogus line\nstick r 0").unwrap();
-        let mut live = Live { path: path.clone(), taken: 0, looked: None };
+        let mut live = Live {
+            path: path.clone(),
+            taken: 0,
+            looked: None,
+        };
         let t = Instant::now();
         // The bad line is skipped; the last line has no line break yet.
-        assert_eq!(live.new_steps(t), vec![What::Press(A, PRESS), What::Stick(1, 0.5, 0.0)]);
+        assert_eq!(
+            live.new_steps(t),
+            vec![What::Press(A, PRESS), What::Stick(1, 0.5, 0.0)]
+        );
         // Too soon: the file is not looked at.
         std::fs::write(&path, "press A\nstick r 0.5 0\nbogus line\nstick r 0 0\n").unwrap();
         assert_eq!(live.new_steps(t + Duration::from_millis(10)), vec![]);
-        assert_eq!(live.new_steps(t + LIVE_EVERY), vec![What::Stick(1, 0.0, 0.0)]);
+        assert_eq!(
+            live.new_steps(t + LIVE_EVERY),
+            vec![What::Stick(1, 0.0, 0.0)]
+        );
         assert_eq!(live.new_steps(t + LIVE_EVERY * 2), vec![]);
         let _ = std::fs::remove_file(&path);
     }

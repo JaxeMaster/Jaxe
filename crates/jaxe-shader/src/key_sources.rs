@@ -85,12 +85,16 @@ pub(crate) fn keyed(path: &str, text: &'static str) -> &'static str {
     if path == "emit/lower.rs" && crate::emit::shader_opt() & crate::emit::OPT_MINMAX_EQUAL != 0 {
         return text;
     }
-    KEPT.iter().find(|k| k.path == path && fnv(text) == k.ours).map_or(text, |k| k.upstream)
+    KEPT.iter()
+        .find(|k| k.path == path && fnv(text) == k.ours)
+        .map_or(text, |k| k.upstream)
 }
 
 /// FNV-1a, 64 bits.
 fn fnv(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3))
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 #[cfg(test)]
@@ -101,9 +105,17 @@ mod tests {
     #[test]
     fn entries_match_their_files() {
         for k in KEPT {
-            let text = crate::OWN_SOURCES.iter().find(|(path, _)| *path == k.path).map(|&(_, text)| text);
+            let text = crate::OWN_SOURCES
+                .iter()
+                .find(|(path, _)| *path == k.path)
+                .map(|&(_, text)| text);
             let text = text.unwrap_or_else(|| panic!("{}: not among the key's sources", k.path));
-            assert_eq!(fnv(text), k.ours, "{}: changed since it was checked; drop its entry (see the module's notes)", k.path);
+            assert_eq!(
+                fnv(text),
+                k.ours,
+                "{}: changed since it was checked; drop its entry (see the module's notes)",
+                k.path
+            );
             assert_eq!(keyed(k.path, text), k.upstream);
         }
     }
@@ -121,7 +133,10 @@ mod tests {
     #[test]
     fn another_version_keys_by_its_own_text() {
         assert_eq!(keyed("ir.rs", "fn x() {}"), "fn x() {}");
-        assert_eq!(keyed("bvh.rs", crate::OWN_SOURCES[0].1), crate::OWN_SOURCES[0].1);
+        assert_eq!(
+            keyed("bvh.rs", crate::OWN_SOURCES[0].1),
+            crate::OWN_SOURCES[0].1
+        );
     }
 
     /// With `JAXE_KEY_SOURCES_DUMP=<file>`: writes what the key hashes of
@@ -131,7 +146,9 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_keyed_sources() {
-        let Some(path) = std::env::var_os("JAXE_KEY_SOURCES_DUMP") else { return };
+        let Some(path) = std::env::var_os("JAXE_KEY_SOURCES_DUMP") else {
+            return;
+        };
         let mut out = Vec::new();
         for text in crate::sources() {
             out.extend_from_slice(&(text.len() as u64).to_le_bytes());

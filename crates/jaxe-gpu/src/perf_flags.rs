@@ -9,11 +9,20 @@ use std::sync::OnceLock;
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
-        let on = std::env::var_os(var)
-            .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"));
+        let on = flag_on(std::env::var_os(var).as_deref());
         tracing::info!(on, "perf: {label} ({var})");
         on
     })
+}
+
+/// Whether a flag's value leaves its optimization on: unset, or anything but
+/// `0` / `off`. The value is trimmed first: `set JAXE_OPT_FENCE_WAIT=0 ` in a
+/// `.cmd` keeps the space, and the switch must still turn the path off.
+fn flag_on(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(|v| v.to_str())
+        .map(str::trim)
+        .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
 }
 
 #[inline]
@@ -28,4 +37,48 @@ pub(crate) fn fast_heap_tables() -> bool {
 pub(crate) fn barrier_dedup() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "JAXE_BARRIER_DEDUP", "global barrier deduplication")
+}
+
+/// The view heap's fast paths: a slot's stride is not written to the card
+/// memory again when it holds the same value, and a slot that is not a
+/// buffer view does not take the heap's lock (`JAXE_OPT_VIEW_MIRROR=0` turns
+/// it off).
+#[inline]
+pub(crate) fn opt_view_mirror() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "JAXE_OPT_VIEW_MIRROR",
+        "the view heap's lock-free fast paths",
+    )
+}
+
+/// Whether to install the title's native fence wait detour on supported builds.
+pub fn opt_fence_wait() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_OPT_FENCE_WAIT", "title fence wait")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flag_on;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn unset_or_other_values_leave_the_optimization_on() {
+        assert!(flag_on(None));
+        assert!(flag_on(Some(OsStr::new("1"))));
+        assert!(flag_on(Some(OsStr::new("on"))));
+        assert!(flag_on(Some(OsStr::new(""))));
+    }
+
+    #[test]
+    fn zero_or_off_turn_it_off_even_with_spaces() {
+        for v in ["0", "off", "OFF", "Off", "0 ", " 0", "off ", "\t0\r\n"] {
+            assert!(
+                !flag_on(Some(OsStr::new(v))),
+                "{v:?} should turn the flag off"
+            );
+        }
+    }
 }

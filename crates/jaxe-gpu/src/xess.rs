@@ -129,7 +129,9 @@ pub fn prepare() -> Result<String, String> {
 }
 
 fn load() -> Result<String, String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
+    };
     crate::host::host().ok_or("no host D3D12 device")?;
     let folder = std::env::var("JAXE_XESS_PATH")
         .ok()
@@ -138,7 +140,13 @@ fn load() -> Result<String, String> {
     let path = format!(r"{}\libxess.dll", folder.trim_end_matches(['\\', '/']));
     let w = wide(&path);
     // SAFETY: a terminated path; the altered search finds the DLL's own neighbours.
-    let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    let module = unsafe {
+        LoadLibraryExW(
+            w.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_WITH_ALTERED_SEARCH_PATH,
+        )
+    };
     if module.is_null() {
         return Err(format!("no XeSS library at {path}"));
     }
@@ -161,8 +169,16 @@ fn load() -> Result<String, String> {
     };
     let mut v = Version::default();
     // SAFETY: the export of this signature and room for its answer.
-    let got = unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut Version) -> i32>(get(c"xessGetVersion")?)(&mut v) };
-    let version = if got == SUCCESS { format!("{}.{}.{}", v.major, v.minor, v.patch) } else { "?".to_owned() };
+    let got = unsafe {
+        std::mem::transmute::<usize, unsafe extern "C" fn(*mut Version) -> i32>(get(
+            c"xessGetVersion",
+        )?)(&mut v)
+    };
+    let version = if got == SUCCESS {
+        format!("{}.{}.{}", v.major, v.minor, v.patch)
+    } else {
+        "?".to_owned()
+    };
     let _ = VERSION.set(version.clone());
     let _ = API.set(api);
     Ok(format!("XeSS {version} at {path}"))
@@ -218,7 +234,11 @@ static FAILED: AtomicU64 = AtomicU64::new(0);
 /// The context for the title's FidelityFX creation flags and largest render size; XeSS itself is made at the first
 /// dispatch, for its output size.
 pub(crate) fn create(flags: u32, max_render: [u32; 2]) -> Context {
-    Context { flags, max_render, runtime: Mutex::new(None) }
+    Context {
+        flags,
+        max_render,
+        runtime: Mutex::new(None),
+    }
 }
 
 /// Makes and initialises XeSS for `output`: the quality mode whose input range holds the largest render size.
@@ -232,20 +252,32 @@ fn make(ctx: &Context, output: Size) -> Option<Arc<Runtime>> {
         tracing::error!(result = made, "XeSS: the context could not be made");
         return None;
     }
-    let render = Size { x: ctx.max_render[0].max(1), y: ctx.max_render[1].max(1) };
+    let render = Size {
+        x: ctx.max_render[0].max(1),
+        y: ctx.max_render[1].max(1),
+    };
     let fits = |q: i32| {
         let (mut best, mut least, mut most) = (Size::default(), Size::default(), Size::default());
         // SAFETY: a made context and room for the answers.
         let r = unsafe { (api.optimal)(handle, &output, q, &mut best, &mut least, &mut most) };
-        r == SUCCESS && (least.x..=most.x).contains(&render.x) && (least.y..=most.y).contains(&render.y)
+        r == SUCCESS
+            && (least.x..=most.x).contains(&render.x)
+            && (least.y..=most.y).contains(&render.y)
     };
     // The first mode (most rendered first) whose range holds the render size; else by the ratio alone.
     let ratio = f64::from(output.x) / f64::from(render.x);
-    let (quality, name) = QUALITIES.into_iter().find(|&(q, _)| fits(q)).unwrap_or_else(|| {
-        let by_ratio = [1.0, 1.2, 1.3, 1.5, 1.7, 2.0, 3.0];
-        let i = by_ratio.iter().enumerate().min_by(|a, b| (a.1 - ratio).abs().total_cmp(&(b.1 - ratio).abs())).map_or(5, |(i, _)| i);
-        QUALITIES[i]
-    });
+    let (quality, name) = QUALITIES
+        .into_iter()
+        .find(|&(q, _)| fits(q))
+        .unwrap_or_else(|| {
+            let by_ratio = [1.0, 1.2, 1.3, 1.5, 1.7, 2.0, 3.0];
+            let i = by_ratio
+                .iter()
+                .enumerate()
+                .min_by(|a, b| (a.1 - ratio).abs().total_cmp(&(b.1 - ratio).abs()))
+                .map_or(5, |(i, _)| i);
+            QUALITIES[i]
+        });
     let f = ctx.flags;
     let mut flags = 0;
     if f & FFX_DISPLAY_RESOLUTION_MV != 0 {
@@ -279,7 +311,11 @@ fn make(ctx: &Context, output: Size) -> Option<Arc<Runtime>> {
     // SAFETY: a made context and a full description (XeSS makes its own heaps and pipelines).
     let r = unsafe { (api.init)(handle, &init) };
     if r != SUCCESS && r != OLD_DRIVER {
-        tracing::error!(result = r, quality = name, "XeSS: the context could not be initialised");
+        tracing::error!(
+            result = r,
+            quality = name,
+            "XeSS: the context could not be initialised"
+        );
         // SAFETY: the context made above.
         unsafe { (api.destroy)(handle) };
         return None;
@@ -293,7 +329,11 @@ fn make(ctx: &Context, output: Size) -> Option<Arc<Runtime>> {
         flags = format_args!("{flags:#x}"),
         "XeSS: the upscaler context made"
     );
-    Some(Arc::new(Runtime { handle: Mutex::new(handle), output, velocity_scale: Mutex::new([f32::NAN; 2]) }))
+    Some(Arc::new(Runtime {
+        handle: Mutex::new(handle),
+        output,
+        velocity_scale: Mutex::new([f32::NAN; 2]),
+    }))
 }
 
 /// `JAXE_XESS_JITTER=negate`: the jitter passed with its sign flipped (if the picture shimmers).
@@ -312,7 +352,9 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
     const FFX_OK: u32 = 0;
     const FFX_ERROR: u32 = 1;
     let _zone = jaxe_tracy::zone!("upscaler: XeSS dispatch");
-    let Some(api) = API.get() else { return FFX_ERROR };
+    let Some(api) = API.get() else {
+        return FFX_ERROR;
+    };
     let read = |o: usize| -> usize {
         // SAFETY: a field of the title's description.
         unsafe { desc.add(o).cast::<usize>().read_unaligned() }
@@ -337,17 +379,28 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
     let upscale = [u32_at(0x180), u32_at(0x184)];
     // SAFETY: a byte of the title's description.
     let reset = unsafe { desc.add(0x198).read() } != 0;
-    let output = Size { x: upscale[0], y: upscale[1] };
+    let output = Size {
+        x: upscale[0],
+        y: upscale[1],
+    };
     let runtime = {
         let mut held = ctx.runtime.lock().unwrap_or_else(|e| e.into_inner());
-        if held.as_ref().is_none_or(|r| r.output.x != output.x || r.output.y != output.y) {
+        if held
+            .as_ref()
+            .is_none_or(|r| r.output.x != output.x || r.output.y != output.y)
+        {
             *held = make(ctx, output);
         }
         held.clone()
     };
-    let Some(runtime) = runtime else { return FFX_ERROR };
+    let Some(runtime) = runtime else {
+        return FFX_ERROR;
+    };
     {
-        let mut v = runtime.velocity_scale.lock().unwrap_or_else(|e| e.into_inner());
+        let mut v = runtime
+            .velocity_scale
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if *v != scale {
             let handle = *runtime.handle.lock().unwrap_or_else(|e| e.into_inner());
             // SAFETY: a made context.
@@ -364,14 +417,26 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
         let used = [0, 1, 2, OUTPUT];
         let needs = |i: usize| if i == OUTPUT { UNORDERED } else { COMPUTE_READ };
         let legacy = |s: u32| -> u32 {
-            [(UNORDERED, 0x8), (COMPUTE_READ, 0x40), (1 << 3, 0x80), (1 << 4, 0x800), (1 << 5, 0x400), (1 << 8, 0x4), (1 << 9, 0x10)]
-                .iter()
-                .filter(|(b, _)| s & b != 0)
-                .fold(0, |a, (_, l)| a | l)
+            [
+                (UNORDERED, 0x8),
+                (COMPUTE_READ, 0x40),
+                (1 << 3, 0x80),
+                (1 << 4, 0x800),
+                (1 << 5, 0x400),
+                (1 << 8, 0x4),
+                (1 << 9, 0x10),
+            ]
+            .iter()
+            .filter(|(b, _)| s & b != 0)
+            .fold(0, |a, (_, l)| a | l)
         };
         let moved: Vec<(usize, u32, u32)> = used
             .into_iter()
-            .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some() && states[i] & needs(i) == 0)
+            .filter(|&i| {
+                !named[i].is_null()
+                    && crate::resource::host_side(named[i]).is_some()
+                    && states[i] & needs(i) == 0
+            })
             .map(|i| (i, legacy(states[i]), legacy(needs(i))))
             .collect();
         for &(i, from, to) in &moved {
@@ -395,7 +460,10 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
                 jitter,
                 exposure_scale: 1.0,
                 reset: u32::from(reset),
-                input: Size { x: render[0], y: render[1] },
+                input: Size {
+                    x: render[0],
+                    y: render[1],
+                },
                 bases: [Size::default(); 6],
                 descriptor_heap: std::ptr::null_mut(),
                 descriptor_heap_offset: 0,
@@ -406,7 +474,9 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
         } else {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
-                tracing::warn!("XeSS: a dispatch recorded nothing; a resource the title named has no host copy (said once)");
+                tracing::warn!(
+                    "XeSS: a dispatch recorded nothing; a resource the title named has no host copy (said once)"
+                );
             }
         }
         for &(i, from, to) in &moved {
@@ -420,7 +490,10 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
             FAILED.fetch_add(1, Relaxed);
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
-                tracing::error!(result, "XeSS: a dispatch failed; the upscaled picture is not written (said once)");
+                tracing::error!(
+                    result,
+                    "XeSS: a dispatch failed; the upscaled picture is not written (said once)"
+                );
             }
             return;
         }

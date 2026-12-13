@@ -197,7 +197,9 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         }
         b'A'..=b'Z' => {
             // As the player's keyboard prints it ([`use_printed_letters`]).
-            let letter = PRINTED.get().map_or(virtual_key, |p| p[usize::from(virtual_key - b'A')]);
+            let letter = PRINTED
+                .get()
+                .map_or(virtual_key, |p| p[usize::from(virtual_key - b'A')]);
             let at = usize::from(letter.wrapping_sub(b'A'));
             LETTERS.get(at..=at)?
         }
@@ -263,7 +265,11 @@ pub fn icon_labels(driving: bool) -> Vec<(u32, Vec<&'static str>)> {
 }
 
 fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
-    let keys = if DRAWING_DRIVING.with(std::cell::Cell::get) { DRIVING_KEYS.get().or(BOUND_KEYS.get()) } else { BOUND_KEYS.get() };
+    let keys = if DRAWING_DRIVING.with(std::cell::Cell::get) {
+        DRIVING_KEYS.get().or(BOUND_KEYS.get())
+    } else {
+        BOUND_KEYS.get()
+    };
     labels_for(keys.map(Vec::as_slice), controls)
 }
 
@@ -708,7 +714,9 @@ mod tests {
         DEFINE_SHAPE_3, PLACE_OBJECT_3, SHOW_FRAME, icon_movie, known_icons, mask, parts, picture,
         place, tag,
     };
-    use super::{Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label};
+    use super::{
+        Glyph, ICONS, Refusal, controls, icon_number, input_labels, key_caps, key_label, label,
+    };
 
     #[test]
     fn look_prompts_match_the_stock_controls() {
@@ -1073,9 +1081,18 @@ mod tests {
             (PadControl::X, vec![0x20]),
             (PadControl::Y, vec![b'5']),
         ];
-        assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
-        assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::A]),
+            Some(vec!["Shift"])
+        );
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::RightTrigger]),
+            Some(vec!["LMB"])
+        );
+        assert_eq!(
+            labels_for(Some(&bound), &[PadControl::X, PadControl::Y]),
+            Some(vec!["Space", "5"])
+        );
         // Not bound (the right stick is the mouse): the gamepad picture stays.
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
         // Without bindings, the stand-in pad's keys.

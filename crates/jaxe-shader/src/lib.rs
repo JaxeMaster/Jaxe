@@ -52,7 +52,12 @@ pub enum ShaderError {
 /// cache made by that release stays good.
 pub fn sources() -> &'static [&'static str] {
     static SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(path, text)| key_sources::keyed(path, text)).collect())
+    SOURCES.get_or_init(|| {
+        OWN_SOURCES
+            .iter()
+            .map(|&(path, text)| key_sources::keyed(path, text))
+            .collect()
+    })
 }
 
 /// The translator's own sources ([`sources`]), by path.
@@ -63,7 +68,10 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/alike.rs", include_str!("emit/alike.rs")),
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
     ("emit/bitcode/opt.rs", include_str!("emit/bitcode/opt.rs")),
-    ("emit/bitcode/pairs.rs", include_str!("emit/bitcode/pairs.rs")),
+    (
+        "emit/bitcode/pairs.rs",
+        include_str!("emit/bitcode/pairs.rs"),
+    ),
     ("emit/by_hash.rs", include_str!("emit/by_hash.rs")),
     ("emit/container.rs", include_str!("emit/container.rs")),
     ("emit/counted.rs", include_str!("emit/counted.rs")),
@@ -108,6 +116,12 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_LOOP_REPORT",
     "JAXE_MESH_COUNTS",
     "JAXE_MESH_EDGE_FLAGS",
+    "JAXE_MESH_WAVE32",
+    "JAXE_NO_LIVE_QUADS",
     "JAXE_SHADER_LOOP_LIMIT",
     "JAXE_SHADER_OPT",
+    "JAXE_COHERENT_VIEWS",
+    "JAXE_RDNA_FLOAT",
+    "JAXE_UNIFORM_LOADS",
+    "JAXE_KILLS_GO_ON",
 ];

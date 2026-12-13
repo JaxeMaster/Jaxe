@@ -124,16 +124,30 @@ pub(crate) fn second(s: &Second) {
     }
     let mut times = std::mem::take(&mut *PRESENTS.lock().unwrap_or_else(|e| e.into_inner()));
     times.sort_unstable();
-    let at = |q: f64| times.get(((times.len().max(1) - 1) as f64 * q).round() as usize).map_or(0.0, |&t| f64::from(t) / 1000.0);
+    let at = |q: f64| {
+        times
+            .get(((times.len().max(1) - 1) as f64 * q).round() as usize)
+            .map_or(0.0, |&t| f64::from(t) / 1000.0)
+    };
     let threads = crate::overlay::threads::figures(|| true);
     let thread = |i: usize| {
-        threads.as_ref().and_then(|f| f.top.get(i)).map_or((String::new(), 0.0), |b| (b.name.replace(',', ";"), b.percent))
+        threads
+            .as_ref()
+            .and_then(|f| f.top.get(i))
+            .map_or((String::new(), 0.0), |b| {
+                (b.name.replace(',', ";"), b.percent)
+            })
     };
     let (t1, t2, t3) = (thread(0), thread(1), thread(2));
-    let submit = threads.as_ref().and_then(|f| f.submitter.as_ref()).map_or(0.0, |b| b.percent);
+    let submit = threads
+        .as_ref()
+        .and_then(|f| f.submitter.as_ref())
+        .map_or(0.0, |b| b.percent);
     let process = threads.as_ref().map_or(0.0, |f| f.process);
     let (private, commit) = (crate::host::private_resident(), commit_bytes());
-    let card = crate::host::host().and_then(|h| h.video_memory()).unwrap_or_default();
+    let card = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .unwrap_or_default();
     let (hits, misses) = crate::shader_cache::counts();
     let mb = |b: u64| b as f64 / (1u64 << 20) as f64;
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
@@ -141,8 +155,14 @@ pub(crate) fn second(s: &Second) {
         *log = open();
     }
     let Some(log) = log.as_mut() else { return };
-    let unix_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let c = CARD.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let c = CARD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     let clock = format!(
         ",{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}",
         c.busy,
@@ -188,7 +208,12 @@ pub(crate) fn second(s: &Second) {
         mb(card[3]),
         crate::pipeline::making(),
     );
-    if log.out.write_all(row.as_bytes()).and_then(|()| log.out.flush()).is_err() {
+    if log
+        .out
+        .write_all(row.as_bytes())
+        .and_then(|()| log.out.flush())
+        .is_err()
+    {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| tracing::warn!("perf log: a row could not be written"));
     }
@@ -198,7 +223,11 @@ pub(crate) fn second(s: &Second) {
 /// made.
 fn open() -> Option<Log> {
     let folder = std::path::Path::new("logs");
-    let path = if folder.is_dir() { folder.join(file_name()) } else { std::path::PathBuf::from(file_name()) };
+    let path = if folder.is_dir() {
+        folder.join(file_name())
+    } else {
+        std::path::PathBuf::from(file_name())
+    };
     let made = std::fs::File::create(&path).and_then(|file| {
         let mut out = std::io::BufWriter::new(file);
         writeln!(out, "{HEADER}")?;
@@ -208,7 +237,10 @@ fn open() -> Option<Log> {
     match made {
         Ok(out) => {
             tracing::info!(path = %path.display(), "perf log: a row a second (JAXE_PERF_LOG=1 turned it on; Ctrl+F3 drops a mark)");
-            Some(Log { out, started: std::time::Instant::now() })
+            Some(Log {
+                out,
+                started: std::time::Instant::now(),
+            })
         }
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "perf log: cannot be written");
@@ -222,14 +254,22 @@ fn file_name() -> String {
     let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
     // SAFETY: fills the structure.
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
-    format!("perf-{:04}{:02}{:02}-{:02}{:02}{:02}.csv", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    format!(
+        "perf-{:04}{:02}{:02}-{:02}{:02}{:02}.csv",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    )
 }
 
 /// The process's committed private bytes.
 fn commit_bytes() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+    let mut c = PROCESS_MEMORY_COUNTERS {
+        cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        ..Default::default()
+    };
     // SAFETY: our own process and a sized structure.
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
     if ok { c.PagefileUsage as u64 } else { 0 }
@@ -238,7 +278,10 @@ fn commit_bytes() -> u64 {
 /// The PC's physical memory free.
 fn pc_free() -> u64 {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let mut m = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
     if ok { m.ullAvailPhys } else { 0 }

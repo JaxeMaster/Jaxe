@@ -10,8 +10,8 @@
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -48,11 +48,16 @@ fn skip_zero_sleep() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = matches!(
-            std::env::var("JAXE_FRAME_SKIP_ZERO_SLEEP").ok().as_deref().map(str::trim),
+            std::env::var("JAXE_FRAME_SKIP_ZERO_SLEEP")
+                .ok()
+                .as_deref()
+                .map(str::trim),
             Some("1" | "on" | "ON" | "true" | "TRUE")
         );
         if on {
-            tracing::info!("frame wait: skipping zero-duration sleeps (JAXE_FRAME_SKIP_ZERO_SLEEP)");
+            tracing::info!(
+                "frame wait: skipping zero-duration sleeps (JAXE_FRAME_SKIP_ZERO_SLEEP)"
+            );
         }
         on
     })
@@ -141,7 +146,9 @@ pub fn ask_cap(rate: Option<u32>) {
 fn cap_interval() -> Cap {
     static CAP: OnceLock<Cap> = OnceLock::new();
     match ASKED_CAP.load(Ordering::Relaxed) {
-        AS_SWITCH => *CAP.get_or_init(|| cap_from(std::env::var("JAXE_FRAME_RATE").ok().as_deref())),
+        AS_SWITCH => {
+            *CAP.get_or_init(|| cap_from(std::env::var("JAXE_FRAME_RATE").ok().as_deref()))
+        }
         rate => cap_from(Some(rate.to_string().as_str())),
     }
 }
@@ -163,12 +170,18 @@ mod cap_tests {
         assert_eq!(cap_from(None), Cap::None);
         assert_eq!(cap_from(Some("0")), Cap::Uncapped);
         assert_eq!(cap_from(Some("x")), Cap::None);
-        let Cap::Rate(forty) = cap_from(Some("40")) else { panic!() };
+        let Cap::Rate(forty) = cap_from(Some("40")) else {
+            panic!()
+        };
         assert_eq!(forty, Duration::from_millis(25));
         // 40 over the title's 60 interval: 25 ms; 30 keeps the title's 33.3 ms.
         assert_eq!(Duration::from_micros(16_667).max(forty), forty);
-        let Cap::Rate(thirty) = cap_from(Some("30")) else { panic!() };
-        assert!(thirty.as_micros() == 33_333 && Duration::from_micros(33_333).max(thirty) == thirty);
+        let Cap::Rate(thirty) = cap_from(Some("30")) else {
+            panic!()
+        };
+        assert!(
+            thirty.as_micros() == 33_333 && Duration::from_micros(33_333).max(thirty) == thirty
+        );
     }
 }
 
@@ -222,6 +235,83 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     )
 }
 
+/// Thread-local high-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`),
+/// falling back to `std::thread::sleep` if unsupported.
+struct WaitTimer(windows_sys::Win32::Foundation::HANDLE);
+
+impl WaitTimer {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, TIMER_ALL_ACCESS,
+        };
+        // SAFETY: anonymous high-resolution timer with default security attributes.
+        let handle = unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS,
+            )
+        };
+        (!handle.is_null() && handle != INVALID_HANDLE_VALUE).then_some(Self(handle))
+    }
+
+    fn wait(&self, duration: Duration) -> bool {
+        use windows_sys::Win32::System::Threading::{
+            INFINITE, SetWaitableTimer, WaitForSingleObject,
+        };
+        // Negative 100 ns units = relative due time.
+        let ticks = i64::try_from((duration.as_nanos() / 100).max(1)).unwrap_or(i64::MAX);
+        let due = -ticks;
+        // SAFETY: `self.0` is a valid waitable timer handle and `due` lives through the call.
+        unsafe {
+            if SetWaitableTimer(self.0, &due, 0, None, std::ptr::null(), 0) == 0 {
+                return false;
+            }
+            WaitForSingleObject(self.0, INFINITE) == 0
+        }
+    }
+}
+
+impl Drop for WaitTimer {
+    fn drop(&mut self) {
+        // SAFETY: `self.0` is owned by this wrapper.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Sleeps until `duration` has elapsed using a thread-local high-resolution waitable timer
+/// plus a brief sub-0.5 ms spin tail so pacing is not quantized to the 1-15 ms system timer.
+/// `std::thread::sleep` parks on the OS timer, whose wake-up is a timer-interrupt boundary: a
+/// 4.67 ms wait can become 5-15 ms, so up to 10 ms of dead time lands on every frame.
+fn pace_sleep(duration: Duration) {
+    if duration.is_zero() {
+        return;
+    }
+    const SPIN_TAIL: Duration = Duration::from_micros(350);
+    let Some(deadline) = Instant::now().checked_add(duration) else {
+        std::thread::sleep(duration);
+        return;
+    };
+    let coarse = duration.saturating_sub(SPIN_TAIL);
+    if !coarse.is_zero() {
+        thread_local! {
+            static TIMER: Option<WaitTimer> = WaitTimer::new();
+        }
+        let waited = TIMER.with(|t| t.as_ref().is_some_and(|timer| timer.wait(coarse)));
+        if !waited {
+            let fallback = duration.saturating_sub(Duration::from_millis(1));
+            if !fallback.is_zero() {
+                std::thread::sleep(fallback);
+            }
+        }
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
+
 /// Device method: blocks until the next tick (or the time-out); an origin
 /// wait then hands out the new frame's token. Other events keep the token
 /// the title passes. Ticks are absolute (start plus whole intervals), so
@@ -258,10 +348,10 @@ pub(crate) extern "system" fn wait(
         // generation shows as a judder.
         let begun = *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        wait = begun.map_or(Duration::ZERO, |b| (b + clock_interval()).saturating_duration_since(now));
-    } else if limit >= wait
-        && tick > last(kind).load(Ordering::Relaxed) + 1
-    {
+        wait = begun.map_or(Duration::ZERO, |b| {
+            (b + clock_interval()).saturating_duration_since(now)
+        });
+    } else if limit >= wait && tick > last(kind).load(Ordering::Relaxed) + 1 {
         tick -= 1;
         wait = Duration::ZERO;
     }
@@ -271,12 +361,12 @@ pub(crate) extern "system" fn wait(
     let skip_zero = skip_zero_sleep();
     let hr = if wait > limit {
         if !skip_zero || !limit.is_zero() {
-            std::thread::sleep(limit);
+            pace_sleep(limit);
         }
         TIMEOUT
     } else {
         if !skip_zero || !wait.is_zero() {
-            std::thread::sleep(wait);
+            pace_sleep(wait);
         }
         last(kind).fetch_max(tick, Ordering::Relaxed);
         if even {
@@ -284,7 +374,13 @@ pub(crate) extern "system" fn wait(
             let now = Instant::now();
             let mut begun = LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
             let target = begun.map_or(now, |b| b + clock_interval());
-            *begun = Some(if now.saturating_duration_since(target) < Duration::from_millis(2) { target } else { now });
+            *begun = Some(
+                if now.saturating_duration_since(target) < Duration::from_millis(2) {
+                    target
+                } else {
+                    now
+                },
+            );
         }
         S_OK
     };

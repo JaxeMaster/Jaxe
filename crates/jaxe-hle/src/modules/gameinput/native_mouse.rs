@@ -604,9 +604,7 @@ impl UiState {
                 }
             }
             UiWheelPhase::Pulse {
-                positive,
-                start_us,
-                ..
+                positive, start_us, ..
             } => {
                 if ui_phase_ready(start_us, ctx) {
                     self.wheel_phase = UiWheelPhase::Gap {
@@ -826,12 +824,7 @@ fn raw_ui_norm(x: i32, y: i32, client_size: Option<(i32, i32)>) -> [f32; 2] {
     }
 }
 
-fn update_ui_cursor(
-    x: i32,
-    y: i32,
-    client_size: Option<(i32, i32)>,
-    mark_moved: bool,
-) -> [f32; 2] {
+fn update_ui_cursor(x: i32, y: i32, client_size: Option<(i32, i32)>, mark_moved: bool) -> [f32; 2] {
     let cur = if let Some((w, h)) = client_size
         && w > 0
         && h > 0
@@ -1773,7 +1766,10 @@ fn same_key(bound: u8, held: u8) -> bool {
 /// cover too). Other keys by the layout's virtual key, and Shift, Ctrl and Alt either side
 /// ([`same_key`]).
 fn binding_held(bound: u8, key: &KeyState) -> bool {
-    if mnk::LETTER_POSITIONS.iter().any(|(scan, _)| *scan == key.scan_code) {
+    if mnk::LETTER_POSITIONS
+        .iter()
+        .any(|(scan, _)| *scan == key.scan_code)
+    {
         pad_key(key) == bound
     } else {
         same_key(bound, key.virtual_key)
@@ -1783,7 +1779,9 @@ fn binding_held(bound: u8, key: &KeyState) -> bool {
 /// Whether a key bound to the camera (`bindings.ini` `Camera`) is held (`crate::firstperson::camera`).
 pub(crate) fn camera_key_held(keys: &[KeyState]) -> bool {
     let b = mnk::current();
-    b.camera.iter().any(|&vk| keys.iter().any(|k| binding_held(vk, k)))
+    b.camera
+        .iter()
+        .any(|&vk| keys.iter().any(|k| binding_held(vk, k)))
 }
 
 fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
@@ -1827,8 +1825,7 @@ fn fallback_with_bindings(
         if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
             return wheel_key == Some(vk);
         }
-        keys.iter()
-            .any(|k| binding_held(vk, k))
+        keys.iter().any(|k| binding_held(vk, k))
     };
     let axis = |i: usize| -> f32 {
         if b.axes[i].iter().any(|&vk| held(vk)) {
@@ -1868,7 +1865,11 @@ fn fallback_with_bindings(
         };
         (lt.max(down), rt.max(up), pitch)
     } else if flying {
-        (lt.max(f32::from(u8::from(held(0x11)))), rt.max(f32::from(u8::from(held(0x10)))), up - down)
+        (
+            lt.max(f32::from(u8::from(held(0x11)))),
+            rt.max(f32::from(u8::from(held(0x10)))),
+            up - down,
+        )
     } else {
         (lt, rt, up - down)
     };
@@ -1951,7 +1952,9 @@ fn effective_base_triggers(
     let base = pads
         .iter()
         .flatten()
-        .fold(fallback_for_seat(keys, seat, cinematic), |a, b| merged(a, *b));
+        .fold(fallback_for_seat(keys, seat, cinematic), |a, b| {
+            merged(a, *b)
+        });
     (
         base.left_trigger.max(overlay_lt),
         base.right_trigger.max(overlay_rt),
@@ -2160,8 +2163,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     if mnk::is_mouse_button(vk) {
                         mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
                     } else {
-                        keys.iter()
-                            .any(|k| binding_held(vk, k))
+                        keys.iter().any(|k| binding_held(vk, k))
                     }
                 });
                 RIGHT_STICK_MOUSE_HELD.store(manual_rs, Ordering::Relaxed);
@@ -2172,8 +2174,8 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
                 let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
-                let auto_rs = last_look != 0
-                    && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
+                let auto_rs =
+                    last_look != 0 && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
                 let active_rs = manual_rs || auto_rs;
                 let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
@@ -2226,7 +2228,11 @@ mod tests {
 
     #[test]
     fn azerty_keys_match_bindings_by_place_only() {
-        let key = |scan_code, vk: u8| KeyState { scan_code, virtual_key: vk, ..Default::default() };
+        let key = |scan_code, vk: u8| KeyState {
+            scan_code,
+            virtual_key: vk,
+            ..Default::default()
+        };
         // AZERTY: printed Q at the US A place, printed A at the US Q place.
         assert!(binding_held(b'A', &key(0x1E, b'Q')));
         assert!(!binding_held(b'Q', &key(0x1E, b'Q')));
@@ -2284,18 +2290,51 @@ mod tests {
         let cinematic = fallback_with_bindings(&b, &space, VehicleSeat::Driver, true, false, None);
         assert_eq!(cinematic.buttons & (A | X), X);
         // At an aircraft's controls Shift is the throttle and Ctrl the brake, W and S the nose, and neither clicks the stick.
-        let key = |vk: u8| [KeyState { scan_code: 0, code_point: 0, virtual_key: vk, dead_key: false }];
-        let throttle = fallback_with_bindings(&b, &key(0x10), VehicleSeat::AircraftPilot, false, false, None);
-        assert_eq!((throttle.right_trigger, throttle.buttons & LEFT_STICK), (1.0, 0));
-        let brake = fallback_with_bindings(&b, &key(0x11), VehicleSeat::AircraftPilot, false, false, None);
+        let key = |vk: u8| {
+            [KeyState {
+                scan_code: 0,
+                code_point: 0,
+                virtual_key: vk,
+                dead_key: false,
+            }]
+        };
+        let throttle = fallback_with_bindings(
+            &b,
+            &key(0x10),
+            VehicleSeat::AircraftPilot,
+            false,
+            false,
+            None,
+        );
+        assert_eq!(
+            (throttle.right_trigger, throttle.buttons & LEFT_STICK),
+            (1.0, 0)
+        );
+        let brake = fallback_with_bindings(
+            &b,
+            &key(0x11),
+            VehicleSeat::AircraftPilot,
+            false,
+            false,
+            None,
+        );
         assert_eq!((brake.left_trigger, brake.buttons & LEFT_STICK), (1.0, 0));
-        let nose = fallback_with_bindings(&b, &key(b'W'), VehicleSeat::AircraftPilot, false, false, None);
+        let nose = fallback_with_bindings(
+            &b,
+            &key(b'W'),
+            VehicleSeat::AircraftPilot,
+            false,
+            false,
+            None,
+        );
         assert_eq!((nose.left_y, nose.right_trigger), (1.0, 0.0));
         // Normal driving: Ctrl leans back on the left stick and does not press B.
-        let drive_ctrl = fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, false, false, None);
+        let drive_ctrl =
+            fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, false, false, None);
         assert_eq!((drive_ctrl.left_y, drive_ctrl.buttons & B), (-1.0, 0));
         // Cinematic camera in vehicle: Ctrl sends B (Hold CTRL to enable auto drive), not stick lean.
-        let cine_ctrl = fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, true, false, None);
+        let cine_ctrl =
+            fallback_with_bindings(&b, &key(0x11), VehicleSeat::Driver, true, false, None);
         assert_eq!((cine_ctrl.left_y, cine_ctrl.buttons & B), (0.0, B));
     }
 

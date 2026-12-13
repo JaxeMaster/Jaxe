@@ -28,8 +28,11 @@ use std::time::{Duration, Instant};
 
 use jaxe_coop::config::DEFAULT_PORT;
 use jaxe_coop::net::{Net, NetConfig};
+use jaxe_coop::proto::{
+    Body, CarInput, Hello, MOVE_RUN, MOVE_SPRINT, MOVE_VEHICLE, MOVE_WALK, Packet, PlayerState,
+    VehicleState, WorldState,
+};
 use jaxe_coop::report::{F, Report};
-use jaxe_coop::proto::{CarInput, Body, Packet, Hello, MOVE_RUN, MOVE_SPRINT, MOVE_VEHICLE, MOVE_WALK, PlayerState, VehicleState, WorldState};
 use jaxe_coop::session::Role;
 
 /// Build 1.0.2.1's hash, as the game's side sends it.
@@ -47,10 +50,20 @@ fn run() -> Result<(), String> {
     if words.first().is_some_and(|w| w == "cmd") {
         // `coop-peer cmd [--port N] line...`: one line to the game's debug port.
         let (port, line) = match words.get(1).map(String::as_str) {
-            Some("--port") => (words.get(2).and_then(|p| p.parse().ok()).ok_or("--port: not a port")?, &words[3.min(words.len())..]),
+            Some("--port") => (
+                words
+                    .get(2)
+                    .and_then(|p| p.parse().ok())
+                    .ok_or("--port: not a port")?,
+                &words[3.min(words.len())..],
+            ),
             _ => (jaxe_coop::debug::DEFAULT_PORT, &words[1..]),
         };
-        println!("{}", jaxe_coop::debug::ask(port, &line.join(" ")).map_err(|e| format!("debug port {port}: {e}"))?);
+        println!(
+            "{}",
+            jaxe_coop::debug::ask(port, &line.join(" "))
+                .map_err(|e| format!("debug port {port}: {e}"))?
+        );
         return Ok(());
     }
     if words.first().is_some_and(|w| w == "reckon") {
@@ -82,7 +95,10 @@ fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
-        let hex = |v: String| u64::from_str_radix(v.trim_start_matches("0x"), 16).map_err(|_| format!("{v:?} is not hex"));
+        let hex = |v: String| {
+            u64::from_str_radix(v.trim_start_matches("0x"), 16)
+                .map_err(|_| format!("{v:?} is not hex"))
+        };
         match arg.as_str() {
             "host" => role = Role::Host,
             "guest" => role = Role::Guest,
@@ -101,31 +117,63 @@ fn run() -> Result<(), String> {
             "--scene" => scene = true,
             "--traffic" => traffic = value()?.parse().map_err(|_| "--traffic: a count")?,
             "--put-off" => put_off = value()?.parse().map_err(|_| "--put-off: not a number")?,
-            "--vehicle-period" => vehicle_period = value()?.parse().map_err(|_| "--vehicle-period: not a number")?,
+            "--vehicle-period" => {
+                vehicle_period = value()?
+                    .parse()
+                    .map_err(|_| "--vehicle-period: not a number")?
+            }
             "--record" => record = Some(value()?),
             "--replay" => replay = Some(value()?),
-            "--debug-port" => debug_port = value()?.parse().map_err(|_| "--debug-port: not a port")?,
+            "--debug-port" => {
+                debug_port = value()?.parse().map_err(|_| "--debug-port: not a port")?
+            }
             "--weather" => weather = hex(value()?)? as u32,
             "--clock" => {
                 let v = value()?;
                 let (h, m) = v.split_once(':').ok_or("--clock: HH:MM")?;
-                clock = Some((h.parse().map_err(|_| "--clock: HH:MM")?, m.parse().map_err(|_| "--clock: HH:MM")?));
+                clock = Some((
+                    h.parse().map_err(|_| "--clock: HH:MM")?,
+                    m.parse().map_err(|_| "--clock: HH:MM")?,
+                ));
             }
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    let ip: IpAddr = bind.parse().map_err(|_| format!("--bind: {bind:?} is not an address"))?;
+    let ip: IpAddr = bind
+        .parse()
+        .map_err(|_| format!("--bind: {bind:?} is not an address"))?;
     let host = match role {
         Role::Host => None,
         Role::Guest => {
             let text = peer.unwrap_or_else(|| format!("127.0.0.1:{port}"));
-            let text = if text.parse::<SocketAddr>().is_ok() { text } else { format!("{text}:{port}") };
-            Some(text.parse::<SocketAddr>().map_err(|_| format!("--peer: {text:?} is not an address"))?)
+            let text = if text.parse::<SocketAddr>().is_ok() {
+                text
+            } else {
+                format!("{text}:{port}")
+            };
+            Some(
+                text.parse::<SocketAddr>()
+                    .map_err(|_| format!("--peer: {text:?} is not an address"))?,
+            )
         }
     };
     let bind = SocketAddr::new(ip, if role == Role::Host { port } else { 0 });
-    let net = Net::start(NetConfig { role, bind, host, hello: Hello::new(build, "coop-peer"), reckon: !matches!(std::env::var("JAXE_COOP_RECKON").as_deref(), Ok("off" | "0" | "false")) }).map_err(|e| format!("{bind}: {e}"))?;
-    println!("coop-peer: {role:?} on {}{}", net.local_addr(), host.map_or(String::new(), |h| format!(", joining {h}")));
+    let net = Net::start(NetConfig {
+        role,
+        bind,
+        host,
+        hello: Hello::new(build, "coop-peer"),
+        reckon: !matches!(
+            std::env::var("JAXE_COOP_RECKON").as_deref(),
+            Ok("off" | "0" | "false")
+        ),
+    })
+    .map_err(|e| format!("{bind}: {e}"))?;
+    println!(
+        "coop-peer: {role:?} on {}{}",
+        net.local_addr(),
+        host.map_or(String::new(), |h| format!(", joining {h}"))
+    );
 
     let mut recording = match &record {
         Some(path) => Some(std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?),
@@ -139,9 +187,14 @@ fn run() -> Result<(), String> {
         while at + 10 <= bytes.len() {
             let ms = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap_or_default());
             let len = usize::from(u16::from_le_bytes([bytes[at + 8], bytes[at + 9]]));
-            let Some(data) = bytes.get(at + 10..at + 10 + len) else { break };
+            let Some(data) = bytes.get(at + 10..at + 10 + len) else {
+                break;
+            };
             if let Ok(Packet { body, .. }) = Packet::decode(data)
-                && matches!(body, Body::Crowd(_) | Body::Look(_) | Body::CrowdOutfit(_) | Body::World(_))
+                && matches!(
+                    body,
+                    Body::Crowd(_) | Body::Look(_) | Body::CrowdOutfit(_) | Body::World(_)
+                )
             {
                 replaying.push((ms, body));
             }
@@ -165,7 +218,11 @@ fn run() -> Result<(), String> {
     let crowd_at = replaying.iter().find_map(|(_, b)| match b {
         Body::Crowd(part) if part.count > 0 => {
             let n = f32::from(part.count);
-            let sum = part.entries[..usize::from(part.count)].iter().fold([0f32; 3], |a, e| [a[0] + e.pos[0], a[1] + e.pos[1], a[2] + e.pos[2]]);
+            let sum = part.entries[..usize::from(part.count)]
+                .iter()
+                .fold([0f32; 3], |a, e| {
+                    [a[0] + e.pos[0], a[1] + e.pos[1], a[2] + e.pos[2]]
+                });
             Some(sum.map(|v| v / n))
         }
         _ => None,
@@ -198,13 +255,35 @@ fn run() -> Result<(), String> {
             use jaxe_coop::events::{Event, What};
             if now >= ragdoll_at + 8000 {
                 ragdoll_at = now;
-                let what = What::Ragdoll { start: true, min_ms: 1500, max_ms: 1500, push: [0.0; 3] };
-                shared.happenings_out.push(Event { id: 0, t_ms: me.t_ms, subject: 0, what });
+                let what = What::Ragdoll {
+                    start: true,
+                    min_ms: 1500,
+                    max_ms: 1500,
+                    push: [0.0; 3],
+                };
+                shared.happenings_out.push(Event {
+                    id: 0,
+                    t_ms: me.t_ms,
+                    subject: 0,
+                    what,
+                });
             }
             if now >= shot_at + 5000 {
                 shot_at = now;
-                let target = [me.pos[0] - me.heading.sin() * 30.0, me.pos[1] + me.heading.cos() * 30.0, me.pos[2] + 0.5];
-                shared.happenings_out.push(Event { id: 0, t_ms: me.t_ms, subject: 0, what: What::Shot { weapon: 0x5875_B5DC, target } });
+                let target = [
+                    me.pos[0] - me.heading.sin() * 30.0,
+                    me.pos[1] + me.heading.cos() * 30.0,
+                    me.pos[2] + 0.5,
+                ];
+                shared.happenings_out.push(Event {
+                    id: 0,
+                    t_ms: me.t_ms,
+                    subject: 0,
+                    what: What::Shot {
+                        weapon: 0x5875_B5DC,
+                        target,
+                    },
+                });
             }
         }
         if let Some(sample) = &theirs {
@@ -226,12 +305,15 @@ fn run() -> Result<(), String> {
         }
         let cycle = (t / 20.0) as u32;
         let in_scene = scene && (8.0..14.0).contains(&(t % 20.0));
-        if scene && t % 20.0 >= 14.0 && jumped_in != cycle
-            && let Some(c) = centre.as_mut() {
-                jumped_in = cycle;
-                c[0] += 250.0;
-                println!("scene over: moved 250 m");
-            }
+        if scene
+            && t % 20.0 >= 14.0
+            && jumped_in != cycle
+            && let Some(c) = centre.as_mut()
+        {
+            jumped_in = cycle;
+            c[0] += 250.0;
+            println!("scene over: moved 250 m");
+        }
         shared.local = centre.filter(|_| shared.connected).map(|c| {
             let w = speed / radius.max(0.1);
             let (sin, cos) = (w * t).sin_cos();
@@ -243,23 +325,40 @@ fn run() -> Result<(), String> {
                 // The game's headings: 0 faces +y, counter-clockwise, in radians.
                 heading: (-vel[0]).atan2(vel[1]),
                 model,
-                move_state: if speed > 5.5 { MOVE_SPRINT } else if speed > 2.5 { MOVE_RUN } else { MOVE_WALK },
-                flags: if in_scene { jaxe_coop::proto::FLAG_CUTSCENE } else { 0 },
+                move_state: if speed > 5.5 {
+                    MOVE_SPRINT
+                } else if speed > 2.5 {
+                    MOVE_RUN
+                } else {
+                    MOVE_WALK
+                },
+                flags: if in_scene {
+                    jaxe_coop::proto::FLAG_CUTSCENE
+                } else {
+                    0
+                },
                 health: 200,
             }
         });
-        if role == Role::Host && shared.connected
-            && let Some(c) = centre {
-                cars.step(now, c, &mut shared.crowd_out);
-            }
+        if role == Role::Host
+            && shared.connected
+            && let Some(c) = centre
+        {
+            cars.step(now, c, &mut shared.crowd_out);
+        }
         drop(shared);
         if traffic > 0 && cars.check_due(now) {
             cars.check(debug_port);
         }
         let mut shared = net.shared();
-        let driving = vehicle != 0 && (vehicle_period <= 0.0 || (t / vehicle_period) as u32 % 2 == 0);
+        let driving =
+            vehicle != 0 && (vehicle_period <= 0.0 || (t / vehicle_period) as u32 % 2 == 0);
         shared.vehicle_out = shared.local.filter(|_| driving).map(|state| VehicleState {
-            state: PlayerState { model: vehicle, move_state: MOVE_VEHICLE, ..state },
+            state: PlayerState {
+                model: vehicle,
+                move_state: MOVE_VEHICLE,
+                ..state
+            },
             pitch: 0.0,
             roll: 0.0,
             seat,
@@ -289,9 +388,20 @@ fn run() -> Result<(), String> {
                 blend: 0.0,
             });
         }
-        let mut heard: Vec<(u64, Body)> = std::mem::take(&mut shared.crowd_in).into_iter().map(|(at, part)| (at, Body::Crowd(part))).collect();
-        heard.extend(std::mem::take(&mut shared.looks_in).into_iter().map(|l| (now, Body::Look(l))));
-        heard.extend(std::mem::take(&mut shared.crowd_outfits_in).into_iter().map(|o| (now, Body::CrowdOutfit(o))));
+        let mut heard: Vec<(u64, Body)> = std::mem::take(&mut shared.crowd_in)
+            .into_iter()
+            .map(|(at, part)| (at, Body::Crowd(part)))
+            .collect();
+        heard.extend(
+            std::mem::take(&mut shared.looks_in)
+                .into_iter()
+                .map(|l| (now, Body::Look(l))),
+        );
+        heard.extend(
+            std::mem::take(&mut shared.crowd_outfits_in)
+                .into_iter()
+                .map(|o| (now, Body::CrowdOutfit(o))),
+        );
         if let Some((at, w)) = shared.world_in
             && world_now.is_none_or(|(was, _)| was != at)
         {
@@ -302,17 +412,26 @@ fn run() -> Result<(), String> {
             if let Body::Crowd(part) = &body {
                 crowd_heard.extend(part.entries[..usize::from(part.count)].iter().map(|e| e.id));
                 for e in &part.entries[..usize::from(part.count)] {
-                    if e.id & jaxe_coop::owner::GUEST_ID_BIT != 0 && guest_crowd.insert(e.id) && guest_crowd.len() % 10 == 1 {
+                    if e.id & jaxe_coop::owner::GUEST_ID_BIT != 0
+                        && guest_crowd.insert(e.id)
+                        && guest_crowd.len() % 10 == 1
+                    {
                         println!("heard the guest's own crowd: {} ids", guest_crowd.len());
                     }
                 }
             }
             if let Some(file) = recording.as_mut() {
-                let data = Packet { session: 0, seq: 0, body }.encode();
+                let data = Packet {
+                    session: 0,
+                    seq: 0,
+                    body,
+                }
+                .encode();
                 let mut record = at.to_le_bytes().to_vec();
                 record.extend((data.len() as u16).to_le_bytes());
                 record.extend(data);
-                file.write_all(&record).map_err(|e| format!("recording: {e}"))?;
+                file.write_all(&record)
+                    .map_err(|e| format!("recording: {e}"))?;
                 recorded += 1;
             }
         }
@@ -325,9 +444,14 @@ fn run() -> Result<(), String> {
                 match body {
                     Body::Crowd(part) => {
                         if part.snapshot != 0 {
-                            crowd_now.extend(part.entries[..usize::from(part.count)].iter().map(|e| e.id));
+                            crowd_now.extend(
+                                part.entries[..usize::from(part.count)].iter().map(|e| e.id),
+                            );
                         }
-                        shared.crowd_out.push(jaxe_coop::proto::Crowd { t_ms: now as u32, ..part });
+                        shared.crowd_out.push(jaxe_coop::proto::Crowd {
+                            t_ms: now as u32,
+                            ..part
+                        });
                     }
                     Body::Look(look) => shared.looks_out.push(look),
                     Body::CrowdOutfit(outfit) => shared.crowd_outfits_out.push(outfit),
@@ -344,23 +468,39 @@ fn run() -> Result<(), String> {
         // What it measures of itself, once a second, as a game does.
         if shared.connected && reported.elapsed() >= Duration::from_secs(1) {
             reported = Instant::now();
-            let mut r = Report { t_ms: now as u32, values: [0; F::Count as usize] };
+            let mut r = Report {
+                t_ms: now as u32,
+                values: [0; F::Count as usize],
+            };
             r.set(F::InWorld, 1);
             let world = shared.world_out.or(shared.world_in.map(|(_, w)| w));
             if let Some(w) = world {
-                r.set(F::ClockS, i64::from(w.hour) * 3600 + i64::from(w.minute) * 60 + i64::from(w.second));
+                r.set(
+                    F::ClockS,
+                    i64::from(w.hour) * 3600 + i64::from(w.minute) * 60 + i64::from(w.second),
+                );
                 r.set(F::WeatherPrev, i64::from(w.weather_prev as i32));
                 r.set(F::WeatherNext, i64::from(w.weather_next as i32));
                 r.set(F::BlendPermille, (w.blend * 1000.0) as i64);
             }
             if let (Some(me), Some(them)) = (shared.local, &theirs) {
-                r.set(F::ApartM, jaxe_coop::puppet::distance(me.pos, them.pos) as i64);
+                r.set(
+                    F::ApartM,
+                    jaxe_coop::puppet::distance(me.pos, them.pos) as i64,
+                );
             }
             // It draws no copy: the game's player counts as shown where it is.
             r.set(F::GhostLive, i64::from(theirs.is_some()));
             r.set(F::RttMs, shared.rtt_ms.map_or(-1, i64::from));
-            let crowd = if role == Role::Host { std::mem::take(&mut crowd_now) } else { std::mem::take(&mut crowd_heard) };
-            r.set(F::Sharing, i64::from(role == Role::Guest || !replaying.is_empty()));
+            let crowd = if role == Role::Host {
+                std::mem::take(&mut crowd_now)
+            } else {
+                std::mem::take(&mut crowd_heard)
+            };
+            r.set(
+                F::Sharing,
+                i64::from(role == Role::Guest || !replaying.is_empty()),
+            );
             r.set(F::CrowdHeard, crowd.len() as i64);
             shared.report_out = Some(r);
         }
@@ -368,7 +508,9 @@ fn run() -> Result<(), String> {
         let in_world = theirs.as_ref().is_some_and(|s| s.latest.model != 0);
         if let (true, Some(mut at)) = (in_world && shared.connected, crowd_at) {
             at[0] += put_off;
-            let far = theirs.as_ref().is_some_and(|s| jaxe_coop::puppet::distance(s.pos, at) > 30.0);
+            let far = theirs
+                .as_ref()
+                .is_some_and(|s| jaxe_coop::puppet::distance(s.pos, at) > 30.0);
             if far && put_there.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
                 put_there = Some(Instant::now());
                 let line = format!("tp {} {} {}", at[0], at[1], at[2] + 1.0);
@@ -378,11 +520,23 @@ fn run() -> Result<(), String> {
                 }
             }
         }
-        let (connected, name, rtt, stats) = (shared.connected, shared.peer_name.clone(), shared.rtt_ms, shared.stats);
+        let (connected, name, rtt, stats) = (
+            shared.connected,
+            shared.peer_name.clone(),
+            shared.rtt_ms,
+            shared.stats,
+        );
         drop(shared);
         if connected != was_connected {
             was_connected = connected;
-            println!("coop-peer: {}", if connected { format!("connected to {name:?}") } else { "disconnected".to_owned() });
+            println!(
+                "coop-peer: {}",
+                if connected {
+                    format!("connected to {name:?}")
+                } else {
+                    "disconnected".to_owned()
+                }
+            );
         }
         if printed.elapsed() >= Duration::from_secs(2) {
             printed = Instant::now();
@@ -395,7 +549,14 @@ fn run() -> Result<(), String> {
                 stats.lost,
                 theirs.map_or("nothing yet".to_owned(), |s| format!(
                     "({:.1}, {:.1}, {:.1}) heading {:.2} model {:#x} move {} {:?} {} ms old",
-                    s.pos[0], s.pos[1], s.pos[2], s.heading, s.latest.model, s.latest.move_state, s.mode, s.age_ms
+                    s.pos[0],
+                    s.pos[1],
+                    s.pos[2],
+                    s.heading,
+                    s.latest.model,
+                    s.latest.move_state,
+                    s.mode,
+                    s.age_ms
                 )),
             );
         }
@@ -418,8 +579,14 @@ fn reckon_report(path: &str) -> Result<(), String> {
     let mut at = 0usize;
     while at + 10 <= bytes.len() {
         let len = usize::from(u16::from_le_bytes([bytes[at + 8], bytes[at + 9]]));
-        let Some(data) = bytes.get(at + 10..at + 10 + len) else { break };
-        if let Ok(Packet { body: Body::Crowd(c), .. }) = Packet::decode(data) {
+        let Some(data) = bytes.get(at + 10..at + 10 + len) else {
+            break;
+        };
+        if let Ok(Packet {
+            body: Body::Crowd(c),
+            ..
+        }) = Packet::decode(data)
+        {
             parts.push(c);
         }
         at += 10 + len;
@@ -436,8 +603,18 @@ fn reckon_report(path: &str) -> Result<(), String> {
         last_t = c.t_ms;
         for e in c.entries() {
             let k = usize::from(e.kind == CROWD_VEHICLE);
-            let mode = if k == 1 { u8::from(e.driver != 0) } else { e.move_state };
-            let kin = Kin { t_ms: c.t_ms, pos: e.pos, vel: e.vel, heading: e.heading, mode };
+            let mode = if k == 1 {
+                u8::from(e.driver != 0)
+            } else {
+                e.move_state
+            };
+            let kin = Kin {
+                t_ms: c.t_ms,
+                pos: e.pos,
+                vel: e.vel,
+                heading: e.heading,
+                mode,
+            };
             let policy = reckon_policy(e.kind);
             let track = tracks.entry(e.id).or_default();
             readings[k] += 1;
@@ -456,15 +633,27 @@ fn reckon_report(path: &str) -> Result<(), String> {
     let wire = |entries: u64, parts: u64| (entries * 48 + parts * (28 + 12 + 8)) as f64;
     let all: u64 = readings.iter().sum();
     let kept: u64 = sent.iter().sum();
-    println!("{} parts over {seconds:.0} s, {} readings", parts.len(), all);
+    println!(
+        "{} parts over {seconds:.0} s, {} readings",
+        parts.len(),
+        all
+    );
     for (k, name) in ["peds", "vehicles"].iter().enumerate() {
         let mut e = errs[k].clone();
         e.sort_by(f32::total_cmp);
-        let q = |f: f64| e.get(((e.len() as f64 - 1.0) * f).round() as usize).copied().unwrap_or(0.0);
+        let q = |f: f64| {
+            e.get(((e.len() as f64 - 1.0) * f).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
         let mean = e.iter().sum::<f32>() / e.len().max(1) as f32;
         println!(
             "{name}: sent {} of {} ({:.0} %); guest's guess off by mean {mean:.2} m, 95 % under {:.2} m, worst {:.2} m",
-            sent[k], readings[k], 100.0 * sent[k] as f64 / readings[k].max(1) as f64, q(0.95), q(1.0)
+            sent[k],
+            readings[k],
+            100.0 * sent[k] as f64 / readings[k].max(1) as f64,
+            q(0.95),
+            q(1.0)
         );
     }
     let parts_all = parts.len() as u64;
@@ -526,7 +715,11 @@ impl Traffic {
         let dir = if i % 2 == 0 { 1.0 } else { -1.0 };
         let a = dir * s / r;
         let (sin, cos) = a.sin_cos();
-        let pos = [self.centre[0] + cos * r, self.centre[1] + sin * r, self.centre[2]];
+        let pos = [
+            self.centre[0] + cos * r,
+            self.centre[1] + sin * r,
+            self.centre[2],
+        ];
         let vel = [-sin * v * dir, cos * v * dir, 0.0];
         // Standing, it faces the way it went.
         let (hx, hy) = (-sin * dir, cos * dir);
@@ -552,9 +745,17 @@ impl Traffic {
         for (i, car) in self.cars.iter_mut().enumerate() {
             // A 15 s cycle per car: cruise, brake at 6 m/s², stand 3 s, pull away at 3 m/s².
             let phase = (t + i as f32 * 4.0) % 15.0;
-            let target = if (9.0..12.0).contains(&phase) { 0.0 } else { CRUISE };
+            let target = if (9.0..12.0).contains(&phase) {
+                0.0
+            } else {
+                CRUISE
+            };
             let rate = if target < car.1 { 6.0 } else { 3.0 };
-            car.1 = if target < car.1 { (car.1 - rate * dt).max(target) } else { (car.1 + rate * dt).min(target) };
+            car.1 = if target < car.1 {
+                (car.1 - rate * dt).max(target)
+            } else {
+                (car.1 + rate * dt).min(target)
+            };
             car.0 += car.1 * dt;
         }
         use jaxe_coop::proto::{CROWD_VEHICLE, CrowdEntry};
@@ -563,13 +764,28 @@ impl Traffic {
         for i in 0..self.cars.len() {
             let (pos, vel, heading) = self.kin(i);
             let id = i as u16 + 1;
-            let kin = Kin { t_ms: now as u32, pos, vel, heading, mode: 1 };
+            let kin = Kin {
+                t_ms: now as u32,
+                pos,
+                vel,
+                heading,
+                mode: 1,
+            };
             let dist = ((pos[0] - centre[0]).powi(2) + (pos[1] - centre[1]).powi(2)).sqrt();
             let policy = jaxe_coop::crowd::reckon_policy(CROWD_VEHICLE).at_distance(dist);
             let track = self.tracks.entry(id).or_default();
             if decide(&policy, track, &kin).is_some() {
                 track.accept(kin);
-                entries.push(CrowdEntry { id, kind: CROWD_VEHICLE, model: TRAFFIC_MODEL, pos, vel, heading, driver: TRAFFIC_DRIVER, ..CrowdEntry::default() });
+                entries.push(CrowdEntry {
+                    id,
+                    kind: CROWD_VEHICLE,
+                    model: TRAFFIC_MODEL,
+                    pos,
+                    vel,
+                    heading,
+                    driver: TRAFFIC_DRIVER,
+                    ..CrowdEntry::default()
+                });
             }
         }
         // As the game sends it: only the cars due (the guest runs the rest on).
@@ -585,10 +801,15 @@ impl Traffic {
 
     fn check(&mut self, port: u16) {
         self.checked_ms = self.last_ms;
-        let Ok(answer) = jaxe_coop::debug::ask(port, "copies") else { return };
+        let Ok(answer) = jaxe_coop::debug::ask(port, "copies") else {
+            return;
+        };
         let mut seen = std::collections::HashMap::new();
         for item in answer.split(';') {
-            let v: Vec<f32> = item.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+            let v: Vec<f32> = item
+                .split_whitespace()
+                .filter_map(|w| w.parse().ok())
+                .collect();
             if v.len() == 5 {
                 seen.insert(v[0] as u16, ([v[1], v[2], v[3]], v[4]));
             }
@@ -600,7 +821,10 @@ impl Traffic {
             match seen.get(&(i as u16 + 1)) {
                 Some((at, h)) => {
                     let e = ((at[0] - pos[0]).powi(2) + (at[1] - pos[1]).powi(2)).sqrt();
-                    let dh = ((h - heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs();
+                    let dh = ((h - heading + std::f32::consts::PI)
+                        .rem_euclid(std::f32::consts::TAU)
+                        - std::f32::consts::PI)
+                        .abs();
                     self.errors.push(e);
                     self.heading_errors.push(dh);
                     line.push(format!("{e:.1}"));
@@ -615,7 +839,9 @@ impl Traffic {
             let q = |v: &Vec<f32>, p: f32| {
                 let mut v = v.clone();
                 v.sort_by(f32::total_cmp);
-                v.get(((v.len() as f32 * p) as usize).min(v.len().saturating_sub(1))).copied().unwrap_or(0.0)
+                v.get(((v.len() as f32 * p) as usize).min(v.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(0.0)
             };
             println!(
                 "traffic: copies off from the true cars (m) now [{}]; so far median {:.2} p95 {:.2} worst {:.2}, heading median {:.3} p95 {:.3} rad, missing {}",

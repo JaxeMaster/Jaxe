@@ -3,8 +3,8 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::{Condvar, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use crate::object::{self, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
@@ -56,6 +56,76 @@ pub(crate) extern "system" fn create(
         changed: Condvar::new(),
     });
     object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
+}
+
+type WakeAddress = unsafe extern "system" fn(*const c_void);
+type WaitAddress = unsafe extern "system" fn(*const c_void, *const c_void, usize, u32) -> i32;
+
+struct AddressWait {
+    wake: Option<WakeAddress>,
+    wait: Option<WaitAddress>,
+}
+
+/// The address wait API (`WaitOnAddress` / `WakeByAddressAll`), loaded once.
+fn address_wait() -> &'static AddressWait {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleHandleW, GetProcAddress, LoadLibraryW,
+    };
+
+    static API: OnceLock<AddressWait> = OnceLock::new();
+    API.get_or_init(|| {
+        let name = windows::core::w!("api-ms-win-core-synch-l1-2-0.dll");
+        // SAFETY: NUL-terminated library and procedure names. A loaded
+        // API set remains available for the life of the process.
+        unsafe {
+            let mut module = GetModuleHandleW(name.as_ptr());
+            if module.is_null() {
+                module = LoadLibraryW(name.as_ptr());
+            }
+            if module.is_null() {
+                return AddressWait {
+                    wake: None,
+                    wait: None,
+                };
+            }
+            type Procedure = unsafe extern "system" fn() -> isize;
+            AddressWait {
+                wake: GetProcAddress(module, c"WakeByAddressAll".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WakeAddress>(proc)),
+                wait: GetProcAddress(module, c"WaitOnAddress".as_ptr().cast())
+                    .map(|proc| std::mem::transmute::<Procedure, WaitAddress>(proc)),
+            }
+        }
+    })
+}
+
+/// Wakes the threads waiting on the address for a change of its value.
+pub(crate) fn wake_address(addr: *const c_void) {
+    if let Some(wake) = address_wait().wake {
+        // SAFETY: the live address is a key for waking blocked threads.
+        unsafe { wake(addr) };
+    }
+}
+
+/// Wait for a value change, or the timeout if address waits are unavailable.
+///
+/// # Safety
+///
+/// `addr` and `cmp` must be valid, readable, and properly aligned for `size`
+/// bytes for the full duration of the call, and `size` must be one of the
+/// widths accepted by `WaitOnAddress` (1, 2, 4, or 8 bytes).
+pub unsafe fn wait_on_address(
+    addr: *const c_void,
+    cmp: *const c_void,
+    size: usize,
+    timeout_ms: u32,
+) -> bool {
+    if let Some(wait) = address_wait().wait {
+        // SAFETY: the caller passes live equally sized values.
+        (unsafe { wait(addr, cmp, size, timeout_ms) }) != 0
+    } else {
+        false
+    }
 }
 
 fn set_event(event: usize) {
@@ -130,6 +200,9 @@ pub(crate) fn set(this: This, value: u64) {
     let fence = fence(this);
     let mut waiters = fence.waiters.lock().unwrap_or_else(|e| e.into_inner());
     fence.value.store(value, Ordering::Release);
+    // The threads waiting on the address (the title's fence wait detour) are
+    // woken: the value they read changed.
+    wake_address((&raw const fence.value) as *const c_void);
     crate::framewaits::reached(this as usize, value);
     waiters.retain(|&(wanted, event)| {
         let reached = wanted <= value;
@@ -219,8 +292,14 @@ mod tests {
     #[test]
     fn null_event_returns_immediately_when_value_already_reached() {
         let f = TestFence::new(5);
-        assert_eq!(set_event_on_completion(f.ptr(), 5, std::ptr::null_mut()), S_OK);
-        assert_eq!(set_event_on_completion(f.ptr(), 3, std::ptr::null_mut()), S_OK);
+        assert_eq!(
+            set_event_on_completion(f.ptr(), 5, std::ptr::null_mut()),
+            S_OK
+        );
+        assert_eq!(
+            set_event_on_completion(f.ptr(), 3, std::ptr::null_mut()),
+            S_OK
+        );
     }
 
     #[test]
@@ -331,7 +410,10 @@ mod tests {
         assert_eq!(unsafe { WaitForSingleObject(ev_later, 0) }, WAIT_TIMEOUT);
 
         set(f.ptr(), 4);
-        assert_eq!(unsafe { WaitForSingleObject(ev_later, 1000) }, WAIT_OBJECT_0);
+        assert_eq!(
+            unsafe { WaitForSingleObject(ev_later, 1000) },
+            WAIT_OBJECT_0
+        );
 
         unsafe {
             CloseHandle(ev_already);

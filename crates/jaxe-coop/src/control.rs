@@ -241,7 +241,9 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
         for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             let value = value.trim();
             match key.trim() {
                 "start" => s.start = start(value).unwrap_or(s.start),
@@ -254,7 +256,11 @@ impl Settings {
                 }
                 "peer" => s.peer = (!value.is_empty()).then(|| value.to_owned()),
                 "port" => s.port = value.parse().ok().filter(|&p| p != 0).unwrap_or(s.port),
-                "name" => s.name = Some(clean_name(value)).filter(|n| !n.is_empty()).unwrap_or(s.name),
+                "name" => {
+                    s.name = Some(clean_name(value))
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(s.name)
+                }
                 "crowd" => s.crowd = switch(value).unwrap_or(s.crowd),
                 "time" => s.time = switch(value).unwrap_or(s.time),
                 "weather" => s.weather = weather(value).unwrap_or(s.weather),
@@ -263,7 +269,11 @@ impl Settings {
                 "hud" => s.hud = hud(value).unwrap_or(s.hud),
                 "toasts" => s.toasts = switch(value).unwrap_or(s.toasts),
                 "overlay" => s.overlay = overlay(value).unwrap_or(s.overlay),
-                "recent" if !value.is_empty() && s.recent.len() < RECENT_KEEP && !s.recent.iter().any(|r| r == value) => {
+                "recent"
+                    if !value.is_empty()
+                        && s.recent.len() < RECENT_KEEP
+                        && !s.recent.iter().any(|r| r == value) =>
+                {
                     s.recent.push(value.to_owned());
                 }
                 _ => {}
@@ -273,7 +283,9 @@ impl Settings {
     }
 
     pub fn text(&self) -> String {
-        let mut out = String::from("# Co-op's own settings, written by its menu. JAXE_COOP_* variables win over these.\n");
+        let mut out = String::from(
+            "# Co-op's own settings, written by its menu. JAXE_COOP_* variables win over these.\n",
+        );
         let mut put = |k: &str, v: &str| out.push_str(&format!("{k}={v}\n"));
         put("start", start_word(self.start));
         put("role", role_word(self.role));
@@ -374,16 +386,24 @@ pub enum Set {
 impl Set {
     /// Whether the game's thread must act on it now (the rest is read at the next connect or start).
     pub fn for_game(&self) -> bool {
-        matches!(self, Set::Crowd(_) | Set::Time(_) | Set::Weather(_) | Set::Puppet(_) | Set::Ghost(_))
+        matches!(
+            self,
+            Set::Crowd(_) | Set::Time(_) | Set::Weather(_) | Set::Puppet(_) | Set::Ghost(_)
+        )
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// Host on the saved port (or this one).
-    Host { port: Option<u16> },
+    Host {
+        port: Option<u16>,
+    },
     /// Join the host at this address (`text` as typed, remembered with it).
-    Join { addr: SocketAddr, text: String },
+    Join {
+        addr: SocketAddr,
+        text: String,
+    },
     /// Join the last host again.
     Retry,
     /// Co-op off: everything it made removed, the crowd given back, the socket closed.
@@ -414,21 +434,37 @@ pub const HELP: &str = "host [PORT] | join ADDR[:PORT] | retry | off | forget | 
 
 /// One command line. `resolve` turns an address as typed into one to send to (with
 /// `port` when it has none).
-pub fn parse(line: &str, port: u16, resolve: &dyn Fn(&str, u16) -> Result<SocketAddr, String>) -> Result<Command, String> {
+pub fn parse(
+    line: &str,
+    port: u16,
+    resolve: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
+) -> Result<Command, String> {
     let mut words = line.split_whitespace();
     let verb = words.next().unwrap_or_default().to_ascii_lowercase();
     let rest: Vec<&str> = words.collect();
-    let one = |what: &str| rest.first().copied().ok_or_else(|| format!("{verb}: {what}"));
+    let one = |what: &str| {
+        rest.first()
+            .copied()
+            .ok_or_else(|| format!("{verb}: {what}"))
+    };
     Ok(match verb.as_str() {
         "host" | "on" => Command::Host {
             port: match rest.first() {
                 None => None,
-                Some(p) => Some(p.parse::<u16>().ok().filter(|&p| p != 0).ok_or_else(|| format!("host: {p:?} is not a port"))?),
+                Some(p) => Some(
+                    p.parse::<u16>()
+                        .ok()
+                        .filter(|&p| p != 0)
+                        .ok_or_else(|| format!("host: {p:?} is not a port"))?,
+                ),
             },
         },
         "join" | "connect" => {
             let text = one("ADDR[:PORT]")?;
-            Command::Join { addr: resolve(text, port)?, text: text.to_owned() }
+            Command::Join {
+                addr: resolve(text, port)?,
+                text: text.to_owned(),
+            }
         }
         "retry" | "reconnect" => Command::Retry,
         "off" | "stop" | "disconnect" => Command::Off,
@@ -449,8 +485,18 @@ pub fn parse(line: &str, port: u16, resolve: &dyn Fn(&str, u16) -> Result<Socket
                 "hud" => Set::Hud(hud(&value).ok_or_else(bad)?),
                 "overlay" => Set::Overlay(overlay(&value).ok_or_else(bad)?),
                 "start" => Set::Start(start(&value).ok_or_else(bad)?),
-                "port" => Set::Port(value.parse().ok().filter(|&p: &u16| p != 0).ok_or_else(bad)?),
-                "name" => Set::Name(Some(clean_name(&value)).filter(|n| !n.is_empty()).ok_or_else(bad)?),
+                "port" => Set::Port(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|&p: &u16| p != 0)
+                        .ok_or_else(bad)?,
+                ),
+                "name" => Set::Name(
+                    Some(clean_name(&value))
+                        .filter(|n| !n.is_empty())
+                        .ok_or_else(bad)?,
+                ),
                 _ => return Err(format!("set: no setting {key:?}")),
             })
         }
@@ -535,7 +581,13 @@ pub struct Live {
 /// The notices a change from `was` to `now` makes.
 pub fn notices_for(was: &Live, now: &Live) -> Vec<String> {
     let mut out = Vec::new();
-    let peer = |l: &Live| if l.peer.is_empty() { "the other player".to_owned() } else { l.peer.clone() };
+    let peer = |l: &Live| {
+        if l.peer.is_empty() {
+            "the other player".to_owned()
+        } else {
+            l.peer.clone()
+        }
+    };
     if now.phase == Phase::Connected && was.phase != Phase::Connected {
         out.push(match now.role {
             Some(Role::Host) => format!("{} joined", peer(now)),
@@ -543,7 +595,9 @@ pub fn notices_for(was: &Live, now: &Live) -> Vec<String> {
         });
     }
     // The host's guest went (a host that was a guest a moment ago is a new start, below).
-    let guest_left = was.phase == Phase::Connected && now.phase == Phase::Hosting && was.role == Some(Role::Host);
+    let guest_left = was.phase == Phase::Connected
+        && now.phase == Phase::Hosting
+        && was.role == Some(Role::Host);
     if guest_left {
         out.push(format!("{} left", peer(was)));
     }
@@ -558,7 +612,10 @@ pub fn notices_for(was: &Live, now: &Live) -> Vec<String> {
     }
     // Connecting follows a start (a loss is Reconnecting).
     if now.phase == Phase::Connecting && was.phase != Phase::Connecting {
-        out.push(format!("joining {}", now.host.map_or_else(|| "?".to_owned(), |h| h.to_string())));
+        out.push(format!(
+            "joining {}",
+            now.host.map_or_else(|| "?".to_owned(), |h| h.to_string())
+        ));
     }
     if now.phase == Phase::Standby && !matches!(was.phase, Phase::Standby | Phase::Off) {
         out.push("co-op off: its copies removed, the crowd given back".to_owned());
@@ -608,7 +665,10 @@ fn made(guard: &mut Option<Control>) -> &mut Control {
 
 /// Reads the settings file at `path` (none: the defaults, never written).
 pub fn init(path: Option<PathBuf>) -> Settings {
-    let settings = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Settings::default, |t| Settings::parse(&t));
+    let settings = path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or_else(Settings::default, |t| Settings::parse(&t));
     with(|c| {
         c.settings = settings.clone();
         c.path = path;
@@ -630,7 +690,13 @@ pub fn seed(config: &crate::config::Config) {
             _ => s.port = config.bind.port(),
         }
         s.name = config.name.clone();
-        (s.crowd, s.time, s.weather, s.puppet, s.ghost) = (config.crowd, config.time, config.weather, config.puppet, config.ghost);
+        (s.crowd, s.time, s.weather, s.puppet, s.ghost) = (
+            config.crowd,
+            config.time,
+            config.weather,
+            config.puppet,
+            config.ghost,
+        );
     });
 }
 
@@ -690,24 +756,35 @@ pub fn command(line: &str) -> Result<String, String> {
 pub fn command_literal(line: &str) -> Result<String, String> {
     command_with(line, &|text, port| {
         text.parse::<SocketAddr>()
-            .or_else(|_| text.parse::<std::net::IpAddr>().map(|ip| SocketAddr::new(ip, port)))
+            .or_else(|_| {
+                text.parse::<std::net::IpAddr>()
+                    .map(|ip| SocketAddr::new(ip, port))
+            })
             .map_err(|_| format!("{text:?}: only a numeric address here"))
     })
 }
 
-fn command_with(line: &str, resolve: &dyn Fn(&str, u16) -> Result<SocketAddr, String>) -> Result<String, String> {
+fn command_with(
+    line: &str,
+    resolve: &dyn Fn(&str, u16) -> Result<SocketAddr, String>,
+) -> Result<String, String> {
     let (port, last) = with(|c| (c.settings.port, c.settings.peer.clone()));
     // Names are looked up here, with no lock held.
     let cmd = match parse(line, port, resolve)? {
         Command::Retry => {
             let text = last.ok_or("no host joined yet")?;
-            Command::Join { addr: resolve(&text, port)?, text }
+            Command::Join {
+                addr: resolve(&text, port)?,
+                text,
+            }
         }
         other => other,
     };
     if cmd == Command::Open {
         if !crate::screen::window::active() {
-            return Err("co-op's menu shows with its own overlay windows: set overlay window first".into());
+            return Err(
+                "co-op's menu shows with its own overlay windows: set overlay window first".into(),
+            );
         }
         crate::screen::window::open_menu();
     }
@@ -717,7 +794,9 @@ fn command_with(line: &str, resolve: &dyn Fn(&str, u16) -> Result<SocketAddr, St
     };
     let (said, file) = with(|c| {
         if cmd.for_game() && !c.loaded {
-            return Err(String::from("co-op is not loaded in this run: set Start to standby and start the game again"));
+            return Err(String::from(
+                "co-op is not loaded in this run: set Start to standby and start the game again",
+            ));
         }
         let said = match &cmd {
             Command::Host { port } => {
@@ -791,7 +870,11 @@ pub fn notices() -> Vec<String> {
         if !c.settings.toasts {
             return Vec::new();
         }
-        c.notices.iter().filter(|(at, _)| at.elapsed() < NOTICE_FOR).map(|(_, t)| t.clone()).collect()
+        c.notices
+            .iter()
+            .filter(|(at, _)| at.elapsed() < NOTICE_FOR)
+            .map(|(_, t)| t.clone())
+            .collect()
     })
 }
 
@@ -801,7 +884,11 @@ pub fn notices_aged() -> Vec<(Duration, String)> {
         if !c.settings.toasts {
             return Vec::new();
         }
-        c.notices.iter().map(|(at, t)| (at.elapsed(), t.clone())).filter(|(age, _)| *age < NOTICE_FOR).collect()
+        c.notices
+            .iter()
+            .map(|(at, t)| (at.elapsed(), t.clone()))
+            .filter(|(age, _)| *age < NOTICE_FOR)
+            .collect()
     })
 }
 
@@ -822,18 +909,40 @@ fn lan_ip() -> Option<std::net::IpAddr> {
 
 /// Everything a menu shows, as `key=value` lines (`check`, `notice` and `recent` repeat).
 pub fn status_text() -> String {
-    let (settings, loaded, live, error) = with(|c| (c.settings.clone(), c.loaded, c.live.clone(), c.error.clone()));
+    let (settings, loaded, live, error) = with(|c| {
+        (
+            c.settings.clone(),
+            c.loaded,
+            c.live.clone(),
+            c.error.clone(),
+        )
+    });
     let mut out = String::new();
     let mut put = |k: &str, v: &str| out.push_str(&format!("{k}={v}\n"));
     put("loaded", if loaded { "1" } else { "0" });
-    put("phase", phase_word(if loaded { live.phase } else { Phase::Off }));
+    put(
+        "phase",
+        phase_word(if loaded { live.phase } else { Phase::Off }),
+    );
     put("role", live.role.map_or("", role_word));
-    put("local", &live.local.map_or_else(String::new, |a| a.to_string()));
-    put("lan", &lan_ip().map_or_else(String::new, |ip| ip.to_string()));
-    put("host", &live.host.map_or_else(String::new, |a| a.to_string()));
+    put(
+        "local",
+        &live.local.map_or_else(String::new, |a| a.to_string()),
+    );
+    put(
+        "lan",
+        &lan_ip().map_or_else(String::new, |ip| ip.to_string()),
+    );
+    put(
+        "host",
+        &live.host.map_or_else(String::new, |a| a.to_string()),
+    );
     put("peer", &live.peer);
     put("for_s", &live.for_s.to_string());
-    put("rtt_ms", &live.rtt_ms.map_or_else(String::new, |r| r.to_string()));
+    put(
+        "rtt_ms",
+        &live.rtt_ms.map_or_else(String::new, |r| r.to_string()),
+    );
     put("kbps_in", &format!("{:.1}", live.kbps_in));
     put("kbps_out", &format!("{:.1}", live.kbps_out));
     put("sent", &live.sent.to_string());
@@ -845,13 +954,32 @@ pub fn status_text() -> String {
     put("by_type", &live.by_type);
     put("left", &live.left.to_string());
     put("error", error.as_deref().unwrap_or(""));
-    if let Some(s) = crate::ui::status().filter(|_| matches!(live.phase, Phase::Hosting | Phase::Connecting | Phase::Connected | Phase::Reconnecting)) {
+    if let Some(s) = crate::ui::status().filter(|_| {
+        matches!(
+            live.phase,
+            Phase::Hosting | Phase::Connecting | Phase::Connected | Phase::Reconnecting
+        )
+    }) {
         put("loss", &format!("{:.1}", s.loss_percent));
-        put("apart_m", &s.apart_m.map_or_else(String::new, |m| format!("{m:.0}")));
-        put("crowd", &format!("{} {}", if s.sharing { "shared" } else { "own" }, s.crowd));
+        put(
+            "apart_m",
+            &s.apart_m.map_or_else(String::new, |m| format!("{m:.0}")),
+        );
+        put(
+            "crowd",
+            &format!("{} {}", if s.sharing { "shared" } else { "own" }, s.crowd),
+        );
         put("ticks", &format!("{:.0}", s.ticks_per_s));
         for check in &s.checks {
-            put("check", &format!("{}|{}|{}", check.name, u8::from(check.ok), check.detail.replace('\n', " ")));
+            put(
+                "check",
+                &format!(
+                    "{}|{}|{}",
+                    check.name,
+                    u8::from(check.ok),
+                    check.detail.replace('\n', " ")
+                ),
+            );
         }
     }
     for n in notices() {
@@ -881,7 +1009,10 @@ mod tests {
 
     fn ip(text: &str, port: u16) -> Result<SocketAddr, String> {
         text.parse::<SocketAddr>()
-            .or_else(|_| text.parse::<std::net::IpAddr>().map(|ip| SocketAddr::new(ip, port)))
+            .or_else(|_| {
+                text.parse::<std::net::IpAddr>()
+                    .map(|ip| SocketAddr::new(ip, port))
+            })
             .map_err(|_| format!("{text:?} is not an address"))
     }
 
@@ -896,26 +1027,56 @@ mod tests {
         assert!(p("host 0").is_err() && p("host x").is_err());
         assert_eq!(
             p("join 192.168.1.4"),
-            Ok(Command::Join { addr: "192.168.1.4:7790".parse().unwrap(), text: "192.168.1.4".into() })
+            Ok(Command::Join {
+                addr: "192.168.1.4:7790".parse().unwrap(),
+                text: "192.168.1.4".into()
+            })
         );
-        assert_eq!(p("join 10.0.0.2:9000").map(|c| matches!(c, Command::Join { addr, .. } if addr.port() == 9000)), Ok(true));
+        assert_eq!(
+            p("join 10.0.0.2:9000")
+                .map(|c| matches!(c, Command::Join { addr, .. } if addr.port() == 9000)),
+            Ok(true)
+        );
         assert!(p("join").is_err() && p("join nowhere").is_err());
         assert_eq!(p("disconnect"), Ok(Command::Off));
         assert_eq!(p("retry"), Ok(Command::Retry));
         assert_eq!(p("set crowd off"), Ok(Command::Set(Set::Crowd(false))));
-        assert_eq!(p("set weather type"), Ok(Command::Set(Set::Weather(Weather::Type))));
-        assert_eq!(p("set hud compact"), Ok(Command::Set(Set::Hud(Hud::Compact))));
-        assert_eq!(p("set overlay window"), Ok(Command::Set(Set::Overlay(Overlay::Window))));
-        assert_eq!(p("set start standby"), Ok(Command::Set(Set::Start(Start::Standby))));
-        assert_eq!(p("set name  Ann the Great Player Name "), Ok(Command::Set(Set::Name("Ann the Great Pl".into()))));
+        assert_eq!(
+            p("set weather type"),
+            Ok(Command::Set(Set::Weather(Weather::Type)))
+        );
+        assert_eq!(
+            p("set hud compact"),
+            Ok(Command::Set(Set::Hud(Hud::Compact)))
+        );
+        assert_eq!(
+            p("set overlay window"),
+            Ok(Command::Set(Set::Overlay(Overlay::Window)))
+        );
+        assert_eq!(
+            p("set start standby"),
+            Ok(Command::Set(Set::Start(Start::Standby)))
+        );
+        assert_eq!(
+            p("set name  Ann the Great Player Name "),
+            Ok(Command::Set(Set::Name("Ann the Great Pl".into())))
+        );
         assert!(p("set crowd maybe").is_err() && p("set colour red").is_err() && p("set").is_err());
         assert!(p("").is_err() && p("fly").unwrap_err().contains("not a command"));
     }
 
     #[test]
     fn only_what_the_game_does_is_queued_for_it() {
-        assert!(p("host").unwrap().for_game() && p("off").unwrap().for_game() && p("set crowd on").unwrap().for_game());
-        assert!(!p("set hud off").unwrap().for_game() && !p("set port 7791").unwrap().for_game() && !p("forget").unwrap().for_game());
+        assert!(
+            p("host").unwrap().for_game()
+                && p("off").unwrap().for_game()
+                && p("set crowd on").unwrap().for_game()
+        );
+        assert!(
+            !p("set hud off").unwrap().for_game()
+                && !p("set port 7791").unwrap().for_game()
+                && !p("forget").unwrap().for_game()
+        );
     }
 
     #[test]
@@ -965,9 +1126,20 @@ mod tests {
 
     #[test]
     fn the_file_fills_what_the_environment_leaves() {
-        let s = Settings { role: Role::Guest, peer: Some("10.0.0.2".into()), port: 7800, crowd: false, ..Settings::default() };
+        let s = Settings {
+            role: Role::Guest,
+            peer: Some("10.0.0.2".into()),
+            port: 7800,
+            crowd: false,
+            ..Settings::default()
+        };
         let env = [("JAXE_COOP_PORT", "7795")];
-        let get = |name: &str| env.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()).or_else(|| s.var(name));
+        let get = |name: &str| {
+            env.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_owned())
+                .or_else(|| s.var(name))
+        };
         let c = crate::config::Config::from(&get).unwrap();
         assert_eq!(c.role, Role::Guest);
         assert_eq!(c.host, Some("10.0.0.2:7795".parse().unwrap()));
@@ -976,7 +1148,10 @@ mod tests {
 
     #[test]
     fn start_follows_the_variable_then_the_file() {
-        let s = Settings { start: Start::Standby, ..Settings::default() };
+        let s = Settings {
+            start: Start::Standby,
+            ..Settings::default()
+        };
         assert_eq!(s.start_with(None), Start::Standby);
         assert_eq!(s.start_with(Some("")), Start::Standby);
         assert_eq!(s.start_with(Some("1")), Start::On);
@@ -989,29 +1164,89 @@ mod tests {
         assert_eq!(phase(None, false, false, false), Phase::Standby);
         assert_eq!(phase(Some(Role::Host), true, true, true), Phase::Stopping);
         assert_eq!(phase(Some(Role::Host), false, false, true), Phase::Hosting);
-        assert_eq!(phase(Some(Role::Guest), false, false, false), Phase::Connecting);
-        assert_eq!(phase(Some(Role::Guest), false, false, true), Phase::Reconnecting);
-        assert_eq!(phase(Some(Role::Guest), false, true, true), Phase::Connected);
+        assert_eq!(
+            phase(Some(Role::Guest), false, false, false),
+            Phase::Connecting
+        );
+        assert_eq!(
+            phase(Some(Role::Guest), false, false, true),
+            Phase::Reconnecting
+        );
+        assert_eq!(
+            phase(Some(Role::Guest), false, true, true),
+            Phase::Connected
+        );
     }
 
     #[test]
     fn notices_come_from_changes() {
-        let host = |phase| Live { phase, role: Some(Role::Host), peer: "Kite".into(), local: Some("0.0.0.0:7790".parse().unwrap()), ..Live::default() };
-        let guest = |phase| Live { phase, role: Some(Role::Guest), peer: "Ann".into(), host: Some("10.0.0.1:7790".parse().unwrap()), ..Live::default() };
-        assert_eq!(notices_for(&host(Phase::Standby), &host(Phase::Hosting)), ["hosting on port 7790"]);
-        assert_eq!(notices_for(&host(Phase::Hosting), &host(Phase::Connected)), ["Kite joined"]);
-        assert_eq!(notices_for(&host(Phase::Connected), &host(Phase::Hosting)), ["Kite left"]);
-        assert_eq!(notices_for(&guest(Phase::Standby), &guest(Phase::Connecting)), ["joining 10.0.0.1:7790"]);
-        assert_eq!(notices_for(&guest(Phase::Connecting), &guest(Phase::Connected)), ["connected to Ann"]);
-        assert_eq!(notices_for(&guest(Phase::Connected), &guest(Phase::Reconnecting)), ["connection to Ann lost: trying again"]);
-        assert_eq!(notices_for(&host(Phase::Connected), &host(Phase::Stopping)), Vec::<String>::new());
-        assert_eq!(notices_for(&host(Phase::Stopping), &host(Phase::Standby)), ["co-op off: its copies removed, the crowd given back"]);
+        let host = |phase| Live {
+            phase,
+            role: Some(Role::Host),
+            peer: "Kite".into(),
+            local: Some("0.0.0.0:7790".parse().unwrap()),
+            ..Live::default()
+        };
+        let guest = |phase| Live {
+            phase,
+            role: Some(Role::Guest),
+            peer: "Ann".into(),
+            host: Some("10.0.0.1:7790".parse().unwrap()),
+            ..Live::default()
+        };
+        assert_eq!(
+            notices_for(&host(Phase::Standby), &host(Phase::Hosting)),
+            ["hosting on port 7790"]
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Hosting), &host(Phase::Connected)),
+            ["Kite joined"]
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Connected), &host(Phase::Hosting)),
+            ["Kite left"]
+        );
+        assert_eq!(
+            notices_for(&guest(Phase::Standby), &guest(Phase::Connecting)),
+            ["joining 10.0.0.1:7790"]
+        );
+        assert_eq!(
+            notices_for(&guest(Phase::Connecting), &guest(Phase::Connected)),
+            ["connected to Ann"]
+        );
+        assert_eq!(
+            notices_for(&guest(Phase::Connected), &guest(Phase::Reconnecting)),
+            ["connection to Ann lost: trying again"]
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Connected), &host(Phase::Stopping)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Stopping), &host(Phase::Standby)),
+            ["co-op off: its copies removed, the crowd given back"]
+        );
         // What the game gives when a stop ends in the tick it began.
-        assert_eq!(notices_for(&host(Phase::Connected), &host(Phase::Standby)), ["co-op off: its copies removed, the crowd given back"]);
-        assert_eq!(notices_for(&host(Phase::Hosting), &host(Phase::Standby)), ["co-op off: its copies removed, the crowd given back"]);
-        assert_eq!(notices_for(&host(Phase::Hosting), &guest(Phase::Connecting)), ["joining 10.0.0.1:7790"]);
-        assert_eq!(notices_for(&guest(Phase::Connected), &guest(Phase::Connecting)), ["joining 10.0.0.1:7790"]);
-        assert_eq!(notices_for(&guest(Phase::Connected), &host(Phase::Hosting)), ["hosting on port 7790"]);
+        assert_eq!(
+            notices_for(&host(Phase::Connected), &host(Phase::Standby)),
+            ["co-op off: its copies removed, the crowd given back"]
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Hosting), &host(Phase::Standby)),
+            ["co-op off: its copies removed, the crowd given back"]
+        );
+        assert_eq!(
+            notices_for(&host(Phase::Hosting), &guest(Phase::Connecting)),
+            ["joining 10.0.0.1:7790"]
+        );
+        assert_eq!(
+            notices_for(&guest(Phase::Connected), &guest(Phase::Connecting)),
+            ["joining 10.0.0.1:7790"]
+        );
+        assert_eq!(
+            notices_for(&guest(Phase::Connected), &host(Phase::Hosting)),
+            ["hosting on port 7790"]
+        );
         assert!(notices_for(&host(Phase::Connected), &host(Phase::Connected)).is_empty());
     }
 
@@ -1021,28 +1256,62 @@ mod tests {
         init(None);
         set_loaded(false);
         assert!(command("host").unwrap_err().contains("not loaded"));
-        assert_eq!(command("set hud compact"), Ok("set hud compact done".into()));
+        assert_eq!(
+            command("set hud compact"),
+            Ok("set hud compact done".into())
+        );
         assert_eq!(settings().hud, Hud::Compact);
         assert!(take().is_empty());
         let text = status_text();
-        assert!(text.contains("loaded=0\n") && text.contains("phase=off\n") && text.contains("set.hud=compact\n"), "{text}");
+        assert!(
+            text.contains("loaded=0\n")
+                && text.contains("phase=off\n")
+                && text.contains("set.hud=compact\n"),
+            "{text}"
+        );
         set_loaded(true);
         assert_eq!(command("set crowd off"), Ok("set crowd off done".into()));
-        assert_eq!(command("join 127.0.0.1:7791"), Ok("joining 127.0.0.1:7791".into()));
-        assert_eq!(take(), [Command::Set(Set::Crowd(false)), Command::Join { addr: "127.0.0.1:7791".parse().unwrap(), text: "127.0.0.1:7791".into() }]);
+        assert_eq!(
+            command("join 127.0.0.1:7791"),
+            Ok("joining 127.0.0.1:7791".into())
+        );
+        assert_eq!(
+            take(),
+            [
+                Command::Set(Set::Crowd(false)),
+                Command::Join {
+                    addr: "127.0.0.1:7791".parse().unwrap(),
+                    text: "127.0.0.1:7791".into()
+                }
+            ]
+        );
         assert_eq!(settings().recent, ["127.0.0.1:7791"]);
         assert_eq!(settings().role, Role::Guest);
-        publish(Live { phase: Phase::Connecting, role: Some(Role::Guest), host: Some("127.0.0.1:7791".parse().unwrap()), ..Live::default() });
+        publish(Live {
+            phase: Phase::Connecting,
+            role: Some(Role::Guest),
+            host: Some("127.0.0.1:7791".parse().unwrap()),
+            ..Live::default()
+        });
         assert_eq!(notices(), ["joining 127.0.0.1:7791"]);
         assert!(status_text().contains("notice=joining 127.0.0.1:7791\n"));
         // A run started from the environment: the menu shows and reuses what it runs with.
         let env = [("JAXE_COOP_PORT", "7795"), ("JAXE_COOP_TIME", "off")];
-        let config = crate::config::Config::from(&|n: &str| env.iter().find(|(k, _)| *k == n).map(|(_, v)| (*v).to_owned())).unwrap();
+        let config = crate::config::Config::from(&|n: &str| {
+            env.iter()
+                .find(|(k, _)| *k == n)
+                .map(|(_, v)| (*v).to_owned())
+        })
+        .unwrap();
         seed(&config);
         let s = settings();
         assert_eq!((s.role, s.port, s.time), (Role::Host, 7795, false));
         // The debug port's commands take numbers only (no name looked up on the game's thread).
-        assert!(command_literal("join localhost").unwrap_err().contains("numeric"));
+        assert!(
+            command_literal("join localhost")
+                .unwrap_err()
+                .contains("numeric")
+        );
         assert!(command_literal("join 127.0.0.1").is_ok());
     }
 }

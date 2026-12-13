@@ -29,7 +29,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
-use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualProtect};
+use windows_sys::Win32::System::Memory::{
+    PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, VirtualProtect,
+};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 /// `jmp [rip+0]`, followed by the address.
@@ -52,7 +54,9 @@ static PAGES: Mutex<Vec<(usize, usize)>> = Mutex::new(Vec::new());
 
 #[derive(Debug, thiserror::Error)]
 pub enum DetourError {
-    #[error("a detour displaces 5 to {MAX_DISPLACED} bytes and a patch as many as it replaces, not {0}")]
+    #[error(
+        "a detour displaces 5 to {MAX_DISPLACED} bytes and a patch as many as it replaces, not {0}"
+    )]
     Length(usize),
     #[error("a displacement at {0} is not inside the displaced bytes")]
     Displacement(usize),
@@ -110,7 +114,8 @@ unsafe fn detour_in(
         return Err(DetourError::OtherCode(target));
     }
     let mut pages = pages_pool.lock().unwrap_or_else(|e| e.into_inner());
-    let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+    let serves =
+        |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
     let index = match pages.iter().position(serves) {
         Some(index) => index,
         None => {
@@ -138,19 +143,31 @@ unsafe fn detour_in(
     }
     code.extend_from_slice(&JUMP);
     code.extend_from_slice(&((target + len) as u64).to_le_bytes());
-    let jump = i32::try_from(relay as i64 - (target + 5) as i64)
-        .map_err(|_| DetourError::Reach(relay))?;
+    let jump =
+        i32::try_from(relay as i64 - (target + 5) as i64).map_err(|_| DetourError::Reach(relay))?;
 
     // SAFETY: our page, executable whenever a detour in it can run (other
     // slots of it may be running now); then the function's first bytes, by
     // contract, made writable for the jump and given their protection back.
     unsafe {
         let mut target_old = 0u32;
-        if VirtualProtect(target as *const _, len, PAGE_EXECUTE_READWRITE, &mut target_old) == 0 {
+        if VirtualProtect(
+            target as *const _,
+            len,
+            PAGE_EXECUTE_READWRITE,
+            &mut target_old,
+        ) == 0
+        {
             return Err(DetourError::Protect(target));
         }
         let mut page_old = 0u32;
-        if VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READWRITE, &mut page_old) == 0 {
+        if VirtualProtect(
+            page as *const _,
+            PAGE,
+            PAGE_EXECUTE_READWRITE,
+            &mut page_old,
+        ) == 0
+        {
             VirtualProtect(target as *const _, len, target_old, &mut target_old);
             return Err(DetourError::Protect(page));
         }
@@ -189,7 +206,8 @@ fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
         return Ok(jump);
     }
     let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
-    let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+    let serves =
+        |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
     let index = match pages.iter().position(serves) {
         Some(index) => index,
         None => {
@@ -301,7 +319,9 @@ pub unsafe fn call_site(target: usize, old: &[u8; 5], hook: usize) -> Result<(),
 /// image ([`patch`] then aims the instructions that address it). Never
 /// freed.
 pub fn near_data(target: usize, len: usize) -> Result<usize, DetourError> {
-    crate::tls::near_block(target, 0, len).map(|p| p as usize).map_err(|_| DetourError::NoRoom(target))
+    crate::tls::near_block(target, 0, len)
+        .map(|p| p as usize)
+        .map_err(|_| DetourError::NoRoom(target))
 }
 
 /// Writes `new` over the bytes `old` of title code at `target` (whole
@@ -353,7 +373,8 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     }
     let at = {
         let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
-        let serves = |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+        let serves =
+            |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
         let index = match pages.iter().position(serves) {
             Some(index) => index,
             None => {
@@ -503,8 +524,14 @@ mod tests {
             assert_eq!(func(5), 47);
 
             ORIG.store(0, Ordering::Release);
-            detour(mem as usize, &displaced, &[2], hook as *const () as usize, &ORIG)
-                .expect("detour must succeed on executable page");
+            detour(
+                mem as usize,
+                &displaced,
+                &[2],
+                hook as *const () as usize,
+                &ORIG,
+            )
+            .expect("detour must succeed on executable page");
             assert_ne!(ORIG.load(Ordering::Acquire), 0);
             assert_eq!(func(5), 147);
 

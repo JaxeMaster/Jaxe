@@ -54,7 +54,7 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             MipLODBias: self.bias,
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                raised(self.anisotropy.clamp(1, 16), true, anisotropy_floor())
             } else {
                 1
             },
@@ -160,5 +160,38 @@ mod tests {
         // A word that is no number is none.
         assert_eq!(level_bias(f32::NAN, -2.0), -2.0);
         assert_eq!(level_bias(0.5, f32::INFINITY), 0.5);
+    }
+}
+
+/// `JAXE_ANISOTROPY=<2..16>` (off unless set): samplers the title made
+/// anisotropic filter at this level at least (the console build asks for 2x
+/// to 8x): sharper ground and road textures at flat angles; other samplers
+/// stay as they are.
+pub(crate) fn anisotropy_floor() -> Option<u32> {
+    static FLOOR: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let floor = parse_floor(std::env::var("JAXE_ANISOTROPY").ok().as_deref());
+        if let Some(n) = floor {
+            tracing::info!(
+                n,
+                "samplers: anisotropic ones filter at {n}x at least (JAXE_ANISOTROPY)"
+            );
+        }
+        floor
+    })
+}
+
+fn parse_floor(text: Option<&str>) -> Option<u32> {
+    let n: u32 = text?.trim().trim_end_matches(['x', 'X']).parse().ok()?;
+    (2..=16).contains(&n).then_some(n)
+}
+
+/// The level a sampler filters at on the host: the title's `level`, raised
+/// to `floor` when the sampler is anisotropic (its filter says so and its
+/// level is over 1).
+pub(crate) fn raised(level: u32, anisotropic: bool, floor: Option<u32>) -> u32 {
+    match floor {
+        Some(n) if anisotropic && level > 1 => level.max(n).min(16),
+        _ => level,
     }
 }

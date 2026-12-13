@@ -26,7 +26,12 @@ static DISPLAY_REQUIRED: AtomicBool = AtomicBool::new(false);
 
 /// Pure policy: require the display/system awake only for the shown,
 /// foreground, visible, non-minimized window.
-pub(crate) fn want_display_required(shown: bool, foreground: bool, minimized: bool, visible: bool) -> bool {
+pub(crate) fn want_display_required(
+    shown: bool,
+    foreground: bool,
+    minimized: bool,
+    visible: bool,
+) -> bool {
     shown && foreground && !minimized && visible
 }
 
@@ -56,7 +61,12 @@ fn display_state(
         }
         WM_SHOWWINDOW => {
             let becoming_visible = wparam != 0;
-            Some(want_display_required(true, foreground, minimized, becoming_visible))
+            Some(want_display_required(
+                true,
+                foreground,
+                minimized,
+                becoming_visible,
+            ))
         }
         WM_DESTROY | WM_NCDESTROY => Some(false),
         _ => None,
@@ -143,19 +153,75 @@ mod tests {
     #[test]
     fn message_transitions_drive_display_request() {
         let cases: &[(u32, usize, bool, bool, bool, bool, Option<bool>)] = &[
-            (WM_ACTIVATE, WA_ACTIVE as usize, true, false, false, true, Some(true)),
-            (WM_ACTIVATE, WA_CLICKACTIVE as usize, true, false, false, true, Some(true)),
-            (WM_ACTIVATE, WA_INACTIVE as usize, true, true, false, true, Some(false)),
-            (WM_ACTIVATE, WA_ACTIVE as usize, true, false, true, true, Some(false)),
-            (WM_ACTIVATE, WA_ACTIVE as usize, false, true, false, true, None),
-            (WM_SIZE, SIZE_MINIMIZED as usize, true, true, false, true, Some(false)),
+            (
+                WM_ACTIVATE,
+                WA_ACTIVE as usize,
+                true,
+                false,
+                false,
+                true,
+                Some(true),
+            ),
+            (
+                WM_ACTIVATE,
+                WA_CLICKACTIVE as usize,
+                true,
+                false,
+                false,
+                true,
+                Some(true),
+            ),
+            (
+                WM_ACTIVATE,
+                WA_INACTIVE as usize,
+                true,
+                true,
+                false,
+                true,
+                Some(false),
+            ),
+            (
+                WM_ACTIVATE,
+                WA_ACTIVE as usize,
+                true,
+                false,
+                true,
+                true,
+                Some(false),
+            ),
+            (
+                WM_ACTIVATE,
+                WA_ACTIVE as usize,
+                false,
+                true,
+                false,
+                true,
+                None,
+            ),
+            (
+                WM_SIZE,
+                SIZE_MINIMIZED as usize,
+                true,
+                true,
+                false,
+                true,
+                Some(false),
+            ),
             (WM_SIZE, 0, true, true, false, true, Some(true)),
             (WM_SIZE, 0, true, false, false, true, Some(false)),
             (WM_SHOWWINDOW, 0, true, true, false, true, Some(false)),
             (WM_SHOWWINDOW, 1, true, true, false, false, Some(true)),
             (WM_SHOWWINDOW, 1, true, false, false, false, Some(false)),
             (WM_APP_DISPLAY_AWAKE, 0, true, true, false, true, Some(true)),
-            (WM_APP_DISPLAY_AWAKE, 0, true, true, false, false, Some(false)),
+            (
+                WM_APP_DISPLAY_AWAKE,
+                0,
+                true,
+                true,
+                false,
+                false,
+                Some(false),
+            ),
             (WM_DESTROY, 0, true, true, false, true, Some(false)),
             (WM_NCDESTROY, 0, true, true, false, true, Some(false)),
             (0x000F, 0, true, true, false, true, None),

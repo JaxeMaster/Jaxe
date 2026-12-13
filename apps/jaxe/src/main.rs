@@ -12,7 +12,6 @@ mod hooks;
 mod inspect;
 mod mips;
 mod mods;
-mod weather;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
@@ -20,12 +19,30 @@ mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod weather;
 mod ziplogs;
 
 use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
+
+/// The process's allocator: mimalloc, whose per-thread heaps keep the
+/// translation workers and the title's threads from queueing on the system
+/// heap's locks. It replaces no `malloc`: only what goes through Rust's
+/// global allocator comes from mimalloc, while the title's CRT `malloc`,
+/// `XMemVirtualAlloc`, the graphics runtime and the driver keep the system's
+/// heaps and `VirtualAlloc`, and no block is freed by an allocator other than
+/// its own.
+#[cfg(not(feature = "diagnostics"))]
+#[global_allocator]
+static HEAP: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// In diagnostics builds every block of ours is counted on its way to
+/// mimalloc (`jaxe_gpu` `copystat`'s memory lines).
+#[cfg(feature = "diagnostics")]
+#[global_allocator]
+static HEAP: jaxe_gpu::Counting<mimalloc::MiMalloc> = jaxe_gpu::Counting(mimalloc::MiMalloc);
 
 #[derive(Parser)]
 #[command(
@@ -221,7 +238,15 @@ fn main() -> Result<()> {
         } => {
             // For the overlay's profile row (`jaxe_gpu::overlay::perf`).
             // SAFETY: at the start, before any other thread reads the environment.
-            unsafe { std::env::set_var("JAXE_CONSOLE_SHOWN", match console { Console::SeriesX => "SERIES X", Console::SeriesS => "SERIES S" }) };
+            unsafe {
+                std::env::set_var(
+                    "JAXE_CONSOLE_SHOWN",
+                    match console {
+                        Console::SeriesX => "SERIES X",
+                        Console::SeriesS => "SERIES S",
+                    },
+                )
+            };
             if execute {
                 advisor::check();
                 mods::load_mfg();
@@ -246,7 +271,9 @@ fn main() -> Result<()> {
             jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
             let n = jaxe_hle::modules::d3d12x::precompile().map_err(anyhow::Error::msg)?;
             if n == 0 {
-                println!("nothing to compile yet: the list of the game's pipelines is made while playing. Play once, then Compile Shaders makes them all ahead.");
+                println!(
+                    "nothing to compile yet: the list of the game's pipelines is made while playing. Play once, then Compile Shaders makes them all ahead."
+                );
                 std::process::exit(3);
             }
             println!("done: {n} pipelines ready");
@@ -296,7 +323,10 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
         return Ok(paths);
     }
     let game = jaxe_core::Config::load()?.game_dir;
-    anyhow::ensure!(game.is_some(), "no paths given and JAXE_GAME_DIR is not set");
+    anyhow::ensure!(
+        game.is_some(),
+        "no paths given and JAXE_GAME_DIR is not set"
+    );
     Ok(game.into_iter().collect())
 }
 

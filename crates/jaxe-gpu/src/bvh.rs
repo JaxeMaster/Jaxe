@@ -38,7 +38,8 @@ fn read<T: Copy + Default>(at: u64) -> Option<T> {
     }
     let mut v = T::default();
     // SAFETY: `v` is plain data of that many bytes.
-    let bytes = unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
+    let bytes =
+        unsafe { std::slice::from_raw_parts_mut((&raw mut v).cast::<u8>(), size_of::<T>()) };
     crate::host::read_into(at as *const u8, bytes).then_some(v)
 }
 
@@ -129,7 +130,13 @@ pub extern "system" fn build(_this: usize, list: usize, count: u32, descs: *cons
 /// list, count, descs, cpu addresses of the sources)`: the host structures alone. The DLL's
 /// call is an HRESULT (E_INVALIDARG for a source that is not dehydrated); the host
 /// build does not read the source, and answers S_OK.
-pub extern "system" fn rehydrate(_this: usize, list: usize, count: u32, descs: *const u8, cpu: *const u64) -> i32 {
+pub extern "system" fn rehydrate(
+    _this: usize,
+    list: usize,
+    count: u32,
+    descs: *const u8,
+    cpu: *const u64,
+) -> i32 {
     let _zone = jaxe_tracy::zone!("ray tracing: the title rehydrates structures");
     crate::rt::rehydrated(list, count, descs, cpu);
     0
@@ -198,7 +205,9 @@ fn arena_entry(slot: u64) -> Option<(u64, u64)> {
 /// (its vtable's +0x48, (this, address)), which takes a lock of the title's: call it with no
 /// lock of the layer held.
 pub(crate) fn handed_out(at: u64) -> u64 {
-    let Some((arena, entry)) = arena_entry(0x48) else { return 0 };
+    let Some((arena, entry)) = arena_entry(0x48) else {
+        return 0;
+    };
     // SAFETY: the title's allocator's size entry, called as the title calls it.
     let size: extern "system" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(entry as usize) };
     size(arena, at)
@@ -208,7 +217,9 @@ pub(crate) fn handed_out(at: u64) -> u64 {
 /// address), what `xmem_free_bvh` asks); false without an arena. A title lock, as
 /// [`handed_out`].
 pub(crate) fn in_arena(at: u64) -> bool {
-    let Some((arena, entry)) = arena_entry(0xC0) else { return false };
+    let Some((arena, entry)) = arena_entry(0xC0) else {
+        return false;
+    };
     // SAFETY: the title's allocator's owns entry, called as `xmem_free_bvh` calls it.
     let owns: extern "system" fn(u64, u64) -> u8 = unsafe { std::mem::transmute(entry as usize) };
     owns(arena, at) != 0
@@ -269,17 +280,29 @@ pub(crate) fn report(frames: f64) {
 #[cfg(feature = "diagnostics")]
 const WALKERS: [(&str, &str); 13] = [
     ("0873f80dd84a3c5c", "RaytraceShadows_Mixed"),
-    ("17829ac71aab4e8d", "RTDistantShadowTraceTemporalUpsample4X32_Tiled"),
+    (
+        "17829ac71aab4e8d",
+        "RTDistantShadowTraceTemporalUpsample4X32_Tiled",
+    ),
     ("32ed072b9f845048", "LaserLightShadowRaytracing"),
     ("3592426e3e9142d8", "Primary_GatherVBuffer_WithFar"),
     ("36f04a4ed0ad1d9b", "GatherAlphaVBuffer_WithFar"),
     ("559d9f0184e15fe3", "TraceShadowRays_Checkerboard"),
-    ("6d7fe7745ab9c6d8", "RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar"),
+    (
+        "6d7fe7745ab9c6d8",
+        "RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar",
+    ),
     ("a1b20bc47e3c9597", "RTDistantShadowTrace32_Tiled"),
-    ("afeea48bbb9913ad", "RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled"),
+    (
+        "afeea48bbb9913ad",
+        "RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled",
+    ),
     ("b58eb3ca6ee46427", "IrradianceCache_GatherVBuffer_WithFar"),
     ("e8c962358d862e3f", "RTDistantShadowTraceLeakPlug32_Tiled"),
-    ("f22a76fcb967ee59", "ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar"),
+    (
+        "f22a76fcb967ee59",
+        "ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar",
+    ),
     ("f607780aa8e502d0", "IrradianceCache_ShadowTrace_WithFar"),
 ];
 
@@ -307,12 +330,21 @@ pub(crate) fn timing_line(by: &[(String, (u64, u64, u64))], frames: f64) {
     let walk_text: Vec<String> = walks
         .iter()
         .map(|(name, n, us, longest)| {
-            format!("{name} {:.2} ms in {:.1} (longest {:.2} ms)", ms(*us), *n as f64 / frames, *longest as f64 / 1e3)
+            format!(
+                "{name} {:.2} ms in {:.1} (longest {:.2} ms)",
+                ms(*us),
+                *n as f64 / frames,
+                *longest as f64 / 1e3
+            )
         })
         .collect();
     tracing::debug!(
         "  the card's time (timing run), ray tracing: the programs that walk structures {:.1} ms a frame: {}",
         ms(walks.iter().map(|w| w.2).sum()),
-        if walk_text.is_empty() { "none".to_owned() } else { walk_text.join(", ") },
+        if walk_text.is_empty() {
+            "none".to_owned()
+        } else {
+            walk_text.join(", ")
+        },
     );
 }

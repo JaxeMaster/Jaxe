@@ -148,7 +148,9 @@ pub(crate) fn save_created() {
         Some(Ok((new, listed))) if new > 0 => {
             tracing::debug!(new, listed, "pipeline creations: listed for the next start")
         }
-        Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved")
+        }
         _ => {}
     }
 }
@@ -187,7 +189,11 @@ pub(crate) fn prepare_host() {
     if config.split([',', ';']).any(|o| o.trim() == APP_CACHE) {
         return;
     }
-    let config = if config.trim().is_empty() { APP_CACHE.to_owned() } else { format!("{config},{APP_CACHE}") };
+    let config = if config.trim().is_empty() {
+        APP_CACHE.to_owned()
+    } else {
+        format!("{config},{APP_CACHE}")
+    };
     // SAFETY: on Windows the standard library sets the variable under its
     // own lock with SetEnvironmentVariableW, which is safe to call while
     // other threads run; nothing holds a pointer into the environment.
@@ -211,7 +217,6 @@ thread_local! {
     static LABEL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-
 #[repr(C)]
 #[derive(Default)]
 struct SehFault {
@@ -222,7 +227,11 @@ struct SehFault {
 }
 
 unsafe extern "C" {
-    fn jaxe_seh_call(f: unsafe extern "C" fn(*mut std::ffi::c_void), ctx: *mut std::ffi::c_void, fault: *mut SehFault) -> i32;
+    fn jaxe_seh_call(
+        f: unsafe extern "C" fn(*mut std::ffi::c_void),
+        ctx: *mut std::ffi::c_void,
+        fault: *mut SehFault,
+    ) -> i32;
 }
 
 /// Whether the host's `Create*PipelineState` runs under an SEH guard
@@ -231,22 +240,33 @@ unsafe extern "C" {
 /// violations) skips that pipeline, logged, instead of ending the game.
 fn compiler_guard() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("JAXE_COMPILER_GUARD").ok().as_deref().map(str::trim) {
-        Some("1" | "on" | "true") => true,
-        Some("0" | "off" | "false") => false,
-        _ => crate::host::host().is_some_and(|h| h.is_amd()),
+    *ON.get_or_init(|| {
+        match std::env::var("JAXE_COMPILER_GUARD")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("1" | "on" | "true") => true,
+            Some("0" | "off" | "false") => false,
+            _ => crate::host::host().is_some_and(|h| h.is_amd()),
+        }
     })
 }
 
 /// The module and offset of `address` (`amdxc64.dll+0x861b9f`).
 fn module_offset(address: usize) -> String {
     use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW,
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
     };
     let mut module = std::ptr::null_mut();
     // SAFETY: a query of the module holding `address`; no reference taken.
     let found = unsafe {
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, address as *const u16, &mut module)
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            address as *const u16,
+            &mut module,
+        )
     };
     if found == 0 {
         return format!("{address:#x}");
@@ -255,7 +275,11 @@ fn module_offset(address: usize) -> String {
     // SAFETY: a loaded module and the buffer's length.
     let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let path = String::from_utf16_lossy(&path[..len as usize]);
-    format!("{}+{:#x}", path.rsplit('\\').next().unwrap_or(&path), address.saturating_sub(module as usize))
+    format!(
+        "{}+{:#x}",
+        path.rsplit('\\').next().unwrap_or(&path),
+        address.saturating_sub(module as usize)
+    )
 }
 
 /// `create` under the compiler guard ([`compiler_guard`]); a caught fault is
@@ -271,19 +295,28 @@ where
         func: Option<F>,
         result: Option<windows::core::Result<ID3D12PipelineState>>,
     }
-    unsafe extern "C" fn trampoline<F: FnOnce() -> windows::core::Result<ID3D12PipelineState>>(raw: *mut std::ffi::c_void) {
+    unsafe extern "C" fn trampoline<F: FnOnce() -> windows::core::Result<ID3D12PipelineState>>(
+        raw: *mut std::ffi::c_void,
+    ) {
         // SAFETY: `raw` is the `Ctx<F>` on `guarded`'s stack, live for the call.
         let ctx = unsafe { &mut *raw.cast::<Ctx<F>>() };
         if let Some(func) = ctx.func.take() {
             ctx.result = Some(func());
         }
     }
-    let mut ctx = Ctx { func: Some(create), result: None };
+    let mut ctx = Ctx {
+        func: Some(create),
+        result: None,
+    };
     let mut fault = SehFault::default();
     // SAFETY: the trampoline runs inside the guard's frame, with `ctx` alive.
     let ok = unsafe { jaxe_seh_call(trampoline::<F>, (&raw mut ctx).cast(), &raw mut fault) };
     if ok != 0 {
-        return ctx.result.unwrap_or_else(|| Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL)));
+        return ctx.result.unwrap_or_else(|| {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ))
+        });
     }
     tracing::error!(
         mode,
@@ -293,7 +326,9 @@ where
         access = %format_args!("{:#x}", fault.access_address),
         "host pipeline: the driver's shader compiler faulted; the pipeline is skipped (JAXE_COMPILER_GUARD)"
     );
-    Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
+    Err(windows::core::Error::from(
+        windows::Win32::Foundation::E_FAIL,
+    ))
 }
 
 /// Names the pipeline this thread makes next: its shaders.
@@ -317,10 +352,12 @@ fn call(what: &'static str, name: &str) -> Call {
         _ => jaxe_tracy::location!("pipeline: create"),
     });
     zone.text(format_args!("{label}"));
-    CALLS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((thread, what, format!("{name} {label}"), since));
+    CALLS.lock().unwrap_or_else(|e| e.into_inner()).push((
+        thread,
+        what,
+        format!("{name} {label}"),
+        since,
+    ));
     Call(thread, since, zone)
 }
 
@@ -358,7 +395,11 @@ pub(crate) fn removal_note() -> String {
 /// description holds.
 pub(crate) fn name(kind: &str, root: &[u8], code: &[&[u8]], state: &str) -> String {
     let mut h = blake3::Hasher::new();
-    for part in [kind.as_bytes(), root].into_iter().chain(code.iter().copied()).chain([state.as_bytes()]) {
+    for part in [kind.as_bytes(), root]
+        .into_iter()
+        .chain(code.iter().copied())
+        .chain([state.as_bytes()])
+    {
         h.update(&(part.len() as u64).to_le_bytes());
         h.update(part);
     }
@@ -414,10 +455,17 @@ pub(crate) fn passed_over() -> bool {
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 fn on_disk(name: &str) -> bool {
-    if QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|q| q.contains_key(name)) {
+    if QUEUED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|q| q.contains_key(name))
+    {
         return true;
     }
-    entries().is_some_and(|dir| std::fs::metadata(path_of(&dir, name)).is_ok_and(|m| m.len() > HEADER as u64))
+    entries().is_some_and(|dir| {
+        std::fs::metadata(path_of(&dir, name)).is_ok_and(|m| m.len() > HEADER as u64)
+    })
 }
 
 /// What [`read`] found for a pipeline.
@@ -432,10 +480,17 @@ enum Found {
 
 /// The entry named `name`: still in the writer's queue, or on disk.
 fn read(name: &str) -> Found {
-    if let Some(blob) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|q| q.get(name)) {
+    if let Some(blob) = QUEUED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|q| q.get(name))
+    {
         return Found::Blob(blob.clone());
     }
-    let Some(dir) = entries() else { return Found::Absent };
+    let Some(dir) = entries() else {
+        return Found::Absent;
+    };
     let _zone = jaxe_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
     let bytes = std::fs::read(path_of(&dir, name));
@@ -445,9 +500,14 @@ fn read(name: &str) -> Found {
         Ok(bytes) => {
             let whole = bytes.len() >= HEADER
                 && &bytes[..8] == TAG
-                && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default()) == (bytes.len() - HEADER) as u64
+                && u64::from_le_bytes(bytes[8..16].try_into().unwrap_or_default())
+                    == (bytes.len() - HEADER) as u64
                 && bytes[16..HEADER] == blake3::hash(&bytes[HEADER..]).as_bytes()[..16];
-            if whole { Found::Blob(Arc::from(&bytes[HEADER..])) } else { Found::Damaged }
+            if whole {
+                Found::Blob(Arc::from(&bytes[HEADER..]))
+            } else {
+                Found::Damaged
+            }
         }
     };
     COUNTS.read.add(began.elapsed());
@@ -483,6 +543,45 @@ impl Timed {
 
 /// The kinds of pipeline [`pipeline`] is given.
 const KINDS: [&str; 3] = ["compute", "graphics", "mesh"];
+
+/// A blob does not necessarily contain the driver's compiled program: after a
+/// driver-cache reset, loading it can take as long as compiling the pipeline.
+static DRIVER_CACHE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static DRIVER_SAMPLES: Mutex<(usize, Duration)> = Mutex::new((0, Duration::ZERO));
+const DRIVER_SAMPLES_JUDGED: usize = 256;
+const DRIVER_COLD_FROM: Duration = Duration::from_millis(20);
+
+pub(crate) fn driver_cache_maybe_cold() -> bool {
+    DRIVER_CACHE.load(Relaxed) != 1
+}
+
+fn driver_cold_for(mean: Duration) -> bool {
+    mean >= DRIVER_COLD_FROM
+}
+
+fn note_driver_load(kind: &str, driver: Duration) {
+    if kind != "compute" || DRIVER_CACHE.load(Relaxed) != 0 {
+        return;
+    }
+    let mut samples = DRIVER_SAMPLES.lock().unwrap_or_else(|e| e.into_inner());
+    if DRIVER_CACHE.load(Relaxed) != 0 {
+        return;
+    }
+    samples.0 += 1;
+    samples.1 += driver;
+    if samples.0 < DRIVER_SAMPLES_JUDGED {
+        return;
+    }
+    let mean = samples.1 / samples.0 as u32;
+    let cold = driver_cold_for(mean);
+    DRIVER_CACHE.store(if cold { 2 } else { 1 }, Relaxed);
+    tracing::info!(
+        mean_ms = format_args!("{:.1}", mean.as_secs_f64() * 1e3),
+        samples = samples.0,
+        cold,
+        "pipeline blobs: the driver's own pipeline cache judged from the first compute pipelines created from their blobs"
+    );
+}
 
 struct Counts {
     /// Pipelines whose entry was not on disk, was damaged, or was refused
@@ -548,9 +647,15 @@ pub(crate) fn pipeline(
     if WARMING.get().0 && on_disk(name) {
         WARMING.set((true, true));
         PASSED_OVER.fetch_add(1, Relaxed);
-        return Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT));
+        return Err(windows::core::Error::from(
+            windows::Win32::Foundation::E_ABORT,
+        ));
     }
-    let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
+    let kind_name = kind;
+    let kind = KINDS
+        .iter()
+        .position(|&k| k == kind)
+        .unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
@@ -561,7 +666,9 @@ pub(crate) fn pipeline(
             };
             match made {
                 Ok(pso) => {
-                    COUNTS.with_blob[kind].add(created.elapsed());
+                    let driver = created.elapsed();
+                    COUNTS.with_blob[kind].add(driver);
+                    note_driver_load(kind_name, driver);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     LOADED.fetch_add(1, Relaxed);
                     crate::host::trail(|| {
@@ -623,7 +730,9 @@ pub(crate) fn pipeline(
     // SAFETY: a live pipeline; the blob is copied out before it is let go.
     let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
         // SAFETY: the blob's own bytes, alive until it is released.
-        let bytes = unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+        let bytes = unsafe {
+            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+        };
         Arc::<[u8]>::from(bytes)
     });
     drop(getting);
@@ -648,7 +757,11 @@ static TRIM_PENDING: AtomicBool = AtomicBool::new(false);
 enum Job {
     /// An entry: written unless one is there already, or over it
     /// (`replace`: the one there was refused or damaged).
-    Entry { name: String, blob: Arc<[u8]>, replace: bool },
+    Entry {
+        name: String,
+        blob: Arc<[u8]>,
+        replace: bool,
+    },
     /// The list of the title's creations, and the counts' line after it.
     Created,
     /// Release empty spare D3D12 buffer heaps that exceeded their idle timeout.
@@ -662,8 +775,14 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(name.to_owned(), blob.clone());
-    COUNTS.queue_peak.fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
-    if !send(Job::Entry { name: name.to_owned(), blob, replace }) {
+    COUNTS
+        .queue_peak
+        .fetch_max(COUNTS.queue.fetch_add(1, Relaxed) + 1, Relaxed);
+    if !send(Job::Entry {
+        name: name.to_owned(),
+        blob,
+        replace,
+    }) {
         forget(name);
     }
 }
@@ -725,9 +844,13 @@ fn send(job: Job) -> bool {
             }
         }
     });
-    writer
-        .as_ref()
-        .is_some_and(|sender| sender.lock().unwrap_or_else(|e| e.into_inner()).send(job).is_ok())
+    writer.as_ref().is_some_and(|sender| {
+        sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(job)
+            .is_ok()
+    })
 }
 
 /// Writes the entry named `name` (the writer's thread): to a temporary
@@ -755,7 +878,9 @@ fn write(name: &str, blob: &[u8], replace: bool) {
     match written {
         Ok(()) => {
             COUNTS.written.fetch_add(1, Relaxed);
-            COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
+            COUNTS
+                .written_bytes
+                .fetch_add((HEADER + blob.len()) as u64, Relaxed);
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -775,14 +900,20 @@ pub(crate) fn save_soon() {
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
     // Host sweeps once per second; coalesce so at most one trim job is queued.
-    if crate::heaps::may_have_spare() && !TRIM_PENDING.swap(true, Relaxed) && !send(Job::TrimIdleHeaps) {
+    if crate::heaps::may_have_spare()
+        && !TRIM_PENDING.swap(true, Relaxed)
+        && !send(Job::TrimIdleHeaps)
+    {
         TRIM_PENDING.store(false, Relaxed);
     }
     if now < LAST.load(Relaxed) + 20_000 {
         return;
     }
     let written = COUNTS.written.load(Relaxed);
-    if !super::created::waiting() && !super::opening::slow_waiting() && WRITTEN.load(Relaxed) == written {
+    if !super::created::waiting()
+        && !super::opening::slow_waiting()
+        && WRITTEN.load(Relaxed) == written
+    {
         return;
     }
     LAST.store(now, Relaxed);
@@ -820,15 +951,27 @@ pub(crate) fn end() {
 
 /// The counts' line, said `at` a save of the list, the end, or the
 /// diagnostics report.
-fn say(at: &str) {
+pub(crate) fn say(at: &str) {
     let refused = {
         let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
         let n: u64 = refused.values().sum();
-        let codes: Vec<String> = refused.iter().map(|(code, n)| format!("{n} with {:#x}", *code as u32)).collect();
-        if codes.is_empty() { "0".to_owned() } else { format!("{n} ({})", codes.join(", ")) }
+        let codes: Vec<String> = refused
+            .iter()
+            .map(|(code, n)| format!("{n} with {:#x}", *code as u32))
+            .collect();
+        if codes.is_empty() {
+            "0".to_owned()
+        } else {
+            format!("{n} ({})", codes.join(", "))
+        }
     };
     let by_kind = |timed: &[Timed; 3]| {
-        KINDS.iter().zip(timed).map(|(kind, t)| format!("{kind} {}", t.text())).collect::<Vec<_>>().join("; ")
+        KINDS
+            .iter()
+            .zip(timed)
+            .map(|(kind, t)| format!("{kind} {}", t.text()))
+            .collect::<Vec<_>>()
+            .join("; ")
     };
     let blob_mb = KINDS
         .iter()
@@ -838,7 +981,11 @@ fn say(at: &str) {
         .join("; ");
     let loaded: u64 = COUNTS.with_blob.iter().map(Timed::n).sum();
     let made: u64 = COUNTS.without.iter().map(Timed::n).sum();
-    tracing::debug!(
+    // At info level: the run's log has info lines, and this is the one line
+    // that says what the driver's own compile of a pipeline costs (the count,
+    // the total and the longest, by kind), which is the number that says
+    // whether the queue or the driver is the bottleneck.
+    tracing::info!(
         at,
         loaded_with_blob = loaded,
         made_without = made,

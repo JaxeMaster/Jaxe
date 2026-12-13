@@ -90,7 +90,10 @@ pub struct Successors {
 impl Successors {
     #[inline]
     fn one(b: usize) -> Self {
-        Self { items: [b, 0], len: 1 }
+        Self {
+            items: [b, 0],
+            len: 1,
+        }
     }
 }
 
@@ -115,9 +118,18 @@ impl Exit {
     #[inline]
     pub fn successors(&self) -> Successors {
         match *self {
-            Exit::Jump(b) => Successors { items: [b, 0], len: 1 },
-            Exit::Branch { taken, not_taken } => Successors { items: [taken, not_taken], len: 2 },
-            Exit::End | Exit::Indirect => Successors { items: [0, 0], len: 0 },
+            Exit::Jump(b) => Successors {
+                items: [b, 0],
+                len: 1,
+            },
+            Exit::Branch { taken, not_taken } => Successors {
+                items: [taken, not_taken],
+                len: 2,
+            },
+            Exit::End | Exit::Indirect => Successors {
+                items: [0, 0],
+                len: 0,
+            },
         }
     }
 }
@@ -212,7 +224,11 @@ pub fn build(code: &[u8], wave64: bool, vgprs: u16) -> Result<Program, ShaderErr
         // A move to or from a scalar parked in a VGPR lane (`unspill`): its register
         // codes may be ones the machine word cannot hold.
         if let Ok(k) = parked.binary_search_by_key(&n, |m| m.0)
-            && let Fields::Sop { dst: Some(Operand::Scalar { code: to, .. }), src, .. } = &mut fields
+            && let Fields::Sop {
+                dst: Some(Operand::Scalar { code: to, .. }),
+                src,
+                ..
+            } = &mut fields
             && let Some(Operand::Scalar { code: from, .. }) = src.first_mut()
         {
             (*to, *from) = (parked[k].1, parked[k].2);
@@ -289,7 +305,14 @@ fn unspill(
     /// `v_writelane_b32 vN, sX, K` / `v_readlane_b32 sX, vN, K`: (save, N, X, K).
     fn parked(inst: &gfx10::Instruction, fields: &Fields) -> Option<(bool, u8, u8, u32)> {
         let Fields::Valu(v) = fields else { return None };
-        if v.abs != 0 || v.neg != 0 || v.opsel != 0 || v.clamp || v.omod != 0 || v.sdwa.is_some() || v.dpp.is_some() {
+        if v.abs != 0
+            || v.neg != 0
+            || v.opsel != 0
+            || v.clamp
+            || v.omod != 0
+            || v.sdwa.is_some()
+            || v.dpp.is_some()
+        {
             return None;
         }
         let lane = |op: &Operand| match *op {
@@ -297,10 +320,14 @@ fn unspill(
             _ => None,
         };
         match (inst.name()?, v.dst?, v.src.as_slice()) {
-            ("v_writelane_b32", Operand::Vector { reg, .. }, [Operand::Scalar { code, .. }, k]) if *code < 105 => {
+            ("v_writelane_b32", Operand::Vector { reg, .. }, [Operand::Scalar { code, .. }, k])
+                if *code < 105 =>
+            {
                 Some((true, reg, *code, lane(k)?))
             }
-            ("v_readlane_b32", Operand::Scalar { code, .. }, [Operand::Vector { reg, .. }, k]) if code < 105 => {
+            ("v_readlane_b32", Operand::Scalar { code, .. }, [Operand::Vector { reg, .. }, k])
+                if code < 105 =>
+            {
                 Some((false, *reg, code, lane(k)?))
             }
             _ => None,
@@ -324,7 +351,9 @@ fn unspill(
     let mut written: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     let mut read: Vec<Vec<u8>> = Vec::with_capacity(list.len());
     for inst in list.iter() {
-        let Some(name) = inst.name() else { return Vec::new() };
+        let Some(name) = inst.name() else {
+            return Vec::new();
+        };
         let fields = inst.fields(wave64);
         let park = parked(inst, &fields);
         let Ok(effects) = effects(inst, &fields, name, lanes, vgprs) else {
@@ -429,16 +458,28 @@ fn unspill(
     };
     let mut pairs: Vec<(u8, u32)> = Vec::new();
     for &(reg, lane) in &slots {
-        if !wave64 || pairs.iter().any(|&(r, l)| r == reg && l + 1 == lane) || !slots.contains(&(reg, lane + 1)) {
+        if !wave64
+            || pairs.iter().any(|&(r, l)| r == reg && l + 1 == lane)
+            || !slots.contains(&(reg, lane + 1))
+        {
             continue;
         }
-        let lower: Vec<usize> = (0..list.len()).filter(|&i| parks[i].is_some_and(|p| (p.1, p.3) == (reg, lane))).collect();
-        let upper = parks.iter().flatten().filter(|p| (p.1, p.3) == (reg, lane + 1)).count();
+        let lower: Vec<usize> = (0..list.len())
+            .filter(|&i| parks[i].is_some_and(|p| (p.1, p.3) == (reg, lane)))
+            .collect();
+        let upper = parks
+            .iter()
+            .flatten()
+            .filter(|p| (p.1, p.3) == (reg, lane + 1))
+            .count();
         let partners: Vec<Option<usize>> = lower.iter().map(|&i| partner(i)).collect();
         let mut distinct: Vec<usize> = partners.iter().flatten().copied().collect();
         distinct.sort_unstable();
         distinct.dedup();
-        if partners.iter().all(Option::is_some) && distinct.len() == lower.len() && upper == lower.len() {
+        if partners.iter().all(Option::is_some)
+            && distinct.len() == lower.len()
+            && upper == lower.len()
+        {
             pairs.push((reg, lane));
         }
     }
@@ -455,7 +496,10 @@ fn unspill(
     free[past..255].fill(true);
     let mut codes: Vec<((u8, u32), u8)> = Vec::new();
     for &(reg, lane) in &pairs {
-        let at = (108..123).chain((0..104).rev()).chain(past..254).find(|&c| free[c] && free[c + 1]);
+        let at = (108..123)
+            .chain((0..104).rev())
+            .chain(past..254)
+            .find(|&c| free[c] && free[c + 1]);
         // Not enough spare codes: leave the program as it is.
         let Some(c) = at else { return Vec::new() };
         (free[c], free[c + 1]) = (false, false);
@@ -466,7 +510,11 @@ fn unspill(
         if codes.iter().any(|c| c.0 == slot) {
             continue;
         }
-        let Some(c) = (108..=123).chain((0..105).rev()).chain(past..255).find(|&c| free[c]) else {
+        let Some(c) = (108..=123)
+            .chain((0..105).rev())
+            .chain(past..255)
+            .find(|&c| free[c])
+        else {
             return Vec::new();
         };
         free[c] = false;
@@ -484,16 +532,22 @@ fn unspill(
     // `s_mov_b32` / `s_mov_b64 dst, src` (SOP1, opcodes 3 and 4); `s_nop`. A code
     // from `PARKED` up does not fit the word: s0 stands in for it there.
     let field = |code: u8| if code < PARKED { u32::from(code) } else { 0 };
-    let mov = |wide: bool, dst: u8, src: u8| 0xBE80_0000 | field(dst) << 16 | (3 + u32::from(wide)) << 8 | field(src);
+    let mov = |wide: bool, dst: u8, src: u8| {
+        0xBE80_0000 | field(dst) << 16 | (3 + u32::from(wide)) << 8 | field(src)
+    };
     const NOP: u32 = 0xBF80_0000;
     let mut edits: Vec<(usize, Option<(bool, u8, u8)>)> = Vec::new();
     for i in 0..list.len() {
         let Some((save, reg, code, lane)) = parks[i] else {
             continue;
         };
-        let Some(slot) = code_of(reg, lane) else { return Vec::new() };
+        let Some(slot) = code_of(reg, lane) else {
+            return Vec::new();
+        };
         if pairs.contains(&(reg, lane)) {
-            let Some(j) = partner(i) else { return Vec::new() };
+            let Some(j) = partner(i) else {
+                return Vec::new();
+            };
             // A save moves the pair where its second half is saved; a
             // restore where its first half is restored.
             let (at, gone) = if save { (j, i) } else { (i, j) };
@@ -511,7 +565,13 @@ fn unspill(
     for (i, edit) in edits {
         match edit {
             Some((wide, dst, src)) => {
-                put(list, i, gfx10::Encoding::Sop1, 3 + u16::from(wide), mov(wide, dst, src));
+                put(
+                    list,
+                    i,
+                    gfx10::Encoding::Sop1,
+                    3 + u16::from(wide),
+                    mov(wide, dst, src),
+                );
                 moves.push((i, dst, src));
             }
             None => put(list, i, gfx10::Encoding::Sopp, 0, NOP),
@@ -609,7 +669,11 @@ pub(crate) fn rebuilt(
 
 /// The IR instruction of `machine`, as [`build`] makes it (values unset); `None` if the IR
 /// drops it.
-pub(crate) fn inst_of(machine: Instruction, wave64: bool, vgprs: u16) -> Result<Option<Inst>, ShaderError> {
+pub(crate) fn inst_of(
+    machine: Instruction,
+    wave64: bool,
+    vgprs: u16,
+) -> Result<Option<Inst>, ShaderError> {
     let lanes = 1 + u8::from(wave64);
     let name = machine.name().ok_or(ShaderError::Unsupported {
         offset: machine.offset,
@@ -685,12 +749,18 @@ pub(crate) fn thread_edges(
 pub(crate) fn without_early_outs(p: &Program) -> Option<Program> {
     let ends = |b: usize| {
         p.blocks[b].exit == Exit::End
-            && p.blocks[b].insts.iter().all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
+            && p.blocks[b]
+                .insts
+                .iter()
+                .all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
     };
     let which = (0..p.blocks.len())
         .filter(|&b| {
             matches!(p.blocks[b].exit, Exit::Branch { taken, .. } if ends(taken))
-                && p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz")
+                && p.blocks[b]
+                    .insts
+                    .last()
+                    .is_some_and(|i| i.name() == "s_cbranch_execz")
         })
         .collect();
     strip(p, which)
@@ -832,8 +902,13 @@ pub(crate) fn ways(p: &Program) -> Vec<Option<Way>> {
     }
     let size = |l: &(usize, Vec<bool>)| l.1.iter().filter(|&&x| x).count();
     // per block: its innermost loop
-    let inner: Vec<Option<usize>> =
-        (0..n).map(|b| (0..all.len()).filter(|&l| all[l].1[b]).min_by_key(|&l| size(&all[l]))).collect();
+    let inner: Vec<Option<usize>> = (0..n)
+        .map(|b| {
+            (0..all.len())
+                .filter(|&l| all[l].1[b])
+                .min_by_key(|&l| size(&all[l]))
+        })
+        .collect();
     const NEVER: usize = usize::MAX;
     let mut out = vec![None; n];
     for (l, (header, body)) in all.iter().enumerate() {
@@ -849,7 +924,12 @@ pub(crate) fn ways(p: &Program) -> Vec<Option<Way>> {
             }
         };
         for &b in order.iter().rev().filter(|&&b| body[b]) {
-            let nearest = p.blocks[b].exit.successors().into_iter().map(|t| step(&far, b, t)).min();
+            let nearest = p.blocks[b]
+                .exit
+                .successors()
+                .into_iter()
+                .map(|t| step(&far, b, t))
+                .min();
             far[b] = nearest.map_or(NEVER, |d| d.saturating_add(1));
         }
         for b in (0..n).filter(|&b| inner[b] == Some(l)) {
@@ -857,7 +937,13 @@ pub(crate) fn ways(p: &Program) -> Vec<Option<Way>> {
                 continue;
             };
             let (t, f) = (step(&far, b, taken), step(&far, b, not_taken));
-            let way = |to: usize, against: bool| Some(Way { to, header: *header, against });
+            let way = |to: usize, against: bool| {
+                Some(Way {
+                    to,
+                    header: *header,
+                    against,
+                })
+            };
             // the way of a lane that is in no mask
             let masked = match p.blocks[b].insts.last().map(Inst::name) {
                 Some("s_cbranch_execz" | "s_cbranch_vccz") => Some((taken, t, not_taken, f)),
@@ -981,7 +1067,10 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
     let n = p.blocks.len();
     let ends = |b: usize| {
         p.blocks[b].exit == Exit::End
-            && p.blocks[b].insts.iter().all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
+            && p.blocks[b]
+                .insts
+                .iter()
+                .all(|i| matches!(i.fields, crate::gfx10::Fields::Sopp { .. }))
     };
     // Scalars moved from register to register (a scalar the compiler parked in a VGPR lane
     // comes back by such a move, `unspill`) are the value they copy.
@@ -1005,7 +1094,11 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
         for inst in &block.insts {
             if matches!(inst.name(), "s_mov_b32" | "s_mov_b64")
                 && inst.reads.len() == inst.writes.len()
-                && inst.reads.iter().chain(&inst.writes).all(|r| matches!(r.0, Reg::S(_)))
+                && inst
+                    .reads
+                    .iter()
+                    .chain(&inst.writes)
+                    .all(|r| matches!(r.0, Reg::S(_)))
             {
                 copy.extend(inst.writes.iter().zip(&inst.reads).map(|(w, r)| (w.1, r.1)));
             }
@@ -1058,7 +1151,9 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             return false;
         };
         let mut facts: Facts = Default::default();
-        facts.0.extend(branch.reads.iter().filter(|r| exec(r)).map(|r| r.1));
+        facts
+            .0
+            .extend(branch.reads.iter().filter(|r| exec(r)).map(|r| r.1));
         if facts.0.is_empty() {
             return false;
         }
@@ -1098,13 +1193,18 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                 let mut scc = None;
                 if matches!(name, "s_mov_b32" | "s_mov_b64")
                     && inst.reads.len() == inst.writes.len()
-                    && inst.reads.iter().chain(&inst.writes).all(|r| matches!(r.0, Reg::S(_)))
+                    && inst
+                        .reads
+                        .iter()
+                        .chain(&inst.writes)
+                        .all(|r| matches!(r.0, Reg::S(_)))
                 {
                     for (e, r) in empty.iter_mut().zip(&inst.reads) {
                         *e = facts.0.contains(&r.1);
                     }
                 } else if none && name.contains("saveexec") {
-                    let narrows = name.starts_with("s_and_saveexec") || name.starts_with("s_andn1_saveexec");
+                    let narrows =
+                        name.starts_with("s_and_saveexec") || name.starts_with("s_andn1_saveexec");
                     for (e, w) in empty.iter_mut().zip(&inst.writes) {
                         *e = match w.0 {
                             Reg::S(_) if exec(w) => narrows,
@@ -1129,17 +1229,25 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
                         "s_cbranch_execnz" => empty_mask(last, &facts, EXEC).then_some(not_taken),
                         "s_cbranch_vccz" => empty_mask(last, &facts, VCC).then_some(taken),
                         "s_cbranch_vccnz" => empty_mask(last, &facts, VCC).then_some(not_taken),
-                        name @ ("s_cbranch_scc0" | "s_cbranch_scc1") => last
-                            .read(Reg::Scc)
-                            .and_then(|v| facts.1.get(&v))
-                            .map(|&s| if s == (name == "s_cbranch_scc1") { taken } else { not_taken }),
+                        name @ ("s_cbranch_scc0" | "s_cbranch_scc1") => {
+                            last.read(Reg::Scc).and_then(|v| facts.1.get(&v)).map(|&s| {
+                                if s == (name == "s_cbranch_scc1") {
+                                    taken
+                                } else {
+                                    not_taken
+                                }
+                            })
+                        }
                         _ => None,
                     });
                     match decided {
                         Some(t) => (true, on(t, facts).into_iter().collect()),
                         None => (
                             false,
-                            on(taken, facts.clone()).into_iter().chain(on(not_taken, facts)).collect(),
+                            on(taken, facts.clone())
+                                .into_iter()
+                                .chain(on(not_taken, facts))
+                                .collect(),
                         ),
                     }
                 }
@@ -1206,10 +1314,9 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             false
         };
         let reads_lanes = (0..n).filter(|&x| inside[x]).any(|x| {
-            p.blocks[x]
-                .insts
-                .iter()
-                .any(|i| i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane"))
+            p.blocks[x].insts.iter().any(|i| {
+                i.name().starts_with("v_readfirstlane") || i.name().starts_with("v_readlane")
+            })
         });
         let start: State = (first, b, facts);
         decided_cycle(start.clone()) || reads_lanes && any_cycle(start)
@@ -1249,9 +1356,19 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             if !scalar || deep && !live.contains(&phi.value) {
                 continue;
             }
-            let before: Vec<Value> =
-                join.preds.iter().zip(&phi.args).filter(|(q, _)| **q == b).map(|(_, a)| root(*a)).collect();
-            let within = join.preds.iter().zip(&phi.args).filter(|(q, _)| inside[**q]).map(|(_, a)| root(*a));
+            let before: Vec<Value> = join
+                .preds
+                .iter()
+                .zip(&phi.args)
+                .filter(|(q, _)| **q == b)
+                .map(|(_, a)| root(*a))
+                .collect();
+            let within = join
+                .preds
+                .iter()
+                .zip(&phi.args)
+                .filter(|(q, _)| inside[**q])
+                .map(|(_, a)| root(*a));
             if within.into_iter().any(|a| !before.contains(&a)) {
                 return None;
             }
@@ -1272,7 +1389,10 @@ pub(crate) fn without_skips(p: &Program, deep: bool) -> Option<Program> {
             let Exit::Branch { taken, not_taken } = p.blocks[b].exit else {
                 return false;
             };
-            p.blocks[b].insts.last().is_some_and(|i| i.name() == "s_cbranch_execz")
+            p.blocks[b]
+                .insts
+                .last()
+                .is_some_and(|i| i.name() == "s_cbranch_execz")
                 && (ends(taken) || skipped(b, taken, not_taken).is_some())
         })
         .collect();
@@ -1322,7 +1442,12 @@ pub(crate) fn left(p: &Program) -> Vec<Left> {
         }
         let ends = (0..n).any(|x| at_target(x) && p.blocks[x].exit == Exit::End);
         let to = (0..n).find(|&x| at_target(x));
-        out.push(Left { block: b, region, ends, to });
+        out.push(Left {
+            block: b,
+            region,
+            ends,
+            to,
+        });
     }
     out
 }

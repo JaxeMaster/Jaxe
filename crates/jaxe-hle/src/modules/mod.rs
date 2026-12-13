@@ -66,7 +66,5 @@ pub(crate) fn all() -> Vec<HleModule> {
 /// for mod menus so controller navigation inside the menu is held back from the title.
 pub(crate) fn trainer() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("JAXE_TRAINER").is_some_and(|v| v == "1")
-    })
+    *ON.get_or_init(|| std::env::var_os("JAXE_TRAINER").is_some_and(|v| v == "1"))
 }

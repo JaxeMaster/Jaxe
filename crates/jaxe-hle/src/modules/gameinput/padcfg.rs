@@ -11,8 +11,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::{
-    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK, UP, VIEW, X,
-    Y,
+    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, PadState, RIGHT, RIGHT_SHOULDER,
+    RIGHT_STICK, UP, VIEW, X, Y,
 };
 
 /// The bindable buttons: their bit, their key in pad.ini, their Xbox name and their PlayStation name.
@@ -32,7 +32,20 @@ pub const BUTTONS: [(u32, &str, &str, &str); 14] = [
     (LEFT, "left", "D-pad left", "D-pad left"),
     (RIGHT, "right", "D-pad right", "D-pad right"),
 ];
-const ALL_BITS: u32 = A | B | X | Y | LEFT_SHOULDER | RIGHT_SHOULDER | LEFT_STICK | RIGHT_STICK | VIEW | MENU | UP | DOWN | LEFT | RIGHT;
+const ALL_BITS: u32 = A
+    | B
+    | X
+    | Y
+    | LEFT_SHOULDER
+    | RIGHT_SHOULDER
+    | LEFT_STICK
+    | RIGHT_STICK
+    | VIEW
+    | MENU
+    | UP
+    | DOWN
+    | LEFT
+    | RIGHT;
 
 /// The names the menu shows: as the pad is (auto), or as the player picked.
 pub const LAYOUTS: [&str; 3] = ["auto", "xbox", "playstation"];
@@ -122,7 +135,11 @@ pub fn playstation_names() -> bool {
 
 /// A button's name as the menu shows it.
 pub fn name(i: usize) -> &'static str {
-    if playstation_names() { BUTTONS[i].3 } else { BUTTONS[i].2 }
+    if playstation_names() {
+        BUTTONS[i].3
+    } else {
+        BUTTONS[i].2
+    }
 }
 
 /// The buttons as the title is to get them, and the sticks past the dead zone.
@@ -188,8 +205,13 @@ pub fn load(settings: &Path) {
             if line.starts_with(';') || line.starts_with('#') {
                 continue;
             }
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let (key, value) = (key.trim().to_ascii_lowercase(), value.trim().to_ascii_lowercase());
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let (key, value) = (
+                key.trim().to_ascii_lowercase(),
+                value.trim().to_ascii_lowercase(),
+            );
             match key.as_str() {
                 "layout" => {
                     if let Some(i) = LAYOUTS.iter().position(|&l| l == value) {
@@ -225,26 +247,38 @@ pub fn load(settings: &Path) {
         } else {
             tracing::warn!(path = %path.display(), "pad.ini: two buttons bound to one; binds left as on the pad");
         }
-        println!("settings       pad binds, vibration and dead zone from {}", path.display());
+        println!(
+            "settings       pad binds, vibration and dead zone from {}",
+            path.display()
+        );
     }
     let _ = FILE.set(path);
 }
 
 /// Writes pad.ini; its name, or why it was not written.
 pub fn save() -> Result<String, String> {
-    let Some(path) = FILE.get() else { return Err("pad.ini".to_owned()) };
-    let mut text = String::from("; jaxe: F10 > Pad. <button the game gets> = <button on the pad>.\n");
+    let Some(path) = FILE.get() else {
+        return Err("pad.ini".to_owned());
+    };
+    let mut text =
+        String::from("; jaxe: F10 > Pad. <button the game gets> = <button on the pad>.\n");
     text.push_str(&format!("layout = {}\n", LAYOUTS[layout()]));
     text.push_str(&format!("vibration = {}\n", vibration()));
     text.push_str(&format!("dead_zone = {}\n", dead_zone()));
     for (t, b) in BUTTONS.iter().enumerate() {
         text.push_str(&format!("{} = {}\n", b.1, BUTTONS[bound(t)].1));
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(path, text).map(|()| name).map_err(|e| e.to_string())
+    std::fs::write(path, text)
+        .map(|()| name)
+        .map_err(|e| e.to_string())
 }
 
 /// What the pad is.
@@ -280,7 +314,8 @@ pub struct Info {
 }
 
 /// What SDL said of each slot's pad (`sdl`'s thread): its name, SDL's type, power state and percent.
-static SDL_PADS: Mutex<[Option<(String, i32, i32, i32)>; PADS]> = Mutex::new([const { None }; PADS]);
+static SDL_PADS: Mutex<[Option<(String, i32, i32, i32)>; PADS]> =
+    Mutex::new([const { None }; PADS]);
 /// The PlayStation pad's battery from its HID reports (`playstation`): percent, then the [`Power`] above it; `MAX`
 /// for none.
 static PS_BATTERY: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -302,7 +337,9 @@ pub(super) fn ps_report(dualsense: bool, report: &[u8], bluetooth: bool) {
         (false, Some(0x11), _) => 32,
         _ => return,
     };
-    let Some(&status) = report.get(at) else { return };
+    let Some(&status) = report.get(at) else {
+        return;
+    };
     let level = u32::from(status & 0x0F);
     let (percent, power) = if dualsense {
         match status >> 4 {
@@ -312,7 +349,11 @@ pub(super) fn ps_report(dualsense: bool, report: &[u8], bluetooth: bool) {
             _ => return,
         }
     } else if status & 0x10 != 0 {
-        if level >= 10 { (100, Power::Full) } else { (level * 10 + 5, Power::Charging) }
+        if level >= 10 {
+            (100, Power::Full)
+        } else {
+            (level * 10 + 5, Power::Charging)
+        }
     } else {
         ((level * 10 + 5).min(100), Power::Battery)
     };
@@ -330,14 +371,16 @@ fn start_battery_watch() {
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let spawned = std::thread::Builder::new().name("gameinput: battery".to_owned()).spawn(|| {
-        loop {
-            let now = look();
-            jaxe_gpu::overlay::perf::set_pad(hud_value(&now));
-            *super::lock(&INFO) = Some(now);
-            std::thread::sleep(Duration::from_secs(5));
-        }
-    });
+    let spawned = std::thread::Builder::new()
+        .name("gameinput: battery".to_owned())
+        .spawn(|| {
+            loop {
+                let now = look();
+                jaxe_gpu::overlay::perf::set_pad(hud_value(&now));
+                *super::lock(&INFO) = Some(now);
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
     if let Err(e) = spawned {
         tracing::warn!("pad battery: no thread ({e})");
     }
@@ -357,8 +400,18 @@ fn look() -> Info {
     // A PlayStation pad jaxe reads itself (its HID reports) comes first.
     if super::playstation::present() {
         let raw = PS_BATTERY.load(Ordering::Relaxed);
-        let (percent, power) = if raw == u32::MAX { (None, Power::Unknown) } else { (Some((raw & 0xFF) as u8), power_from(raw >> 8)) };
-        return Info { kind: Kind::PlayStation, name: "PlayStation".to_owned(), percent, power, approx: false };
+        let (percent, power) = if raw == u32::MAX {
+            (None, Power::Unknown)
+        } else {
+            (Some((raw & 0xFF) as u8), power_from(raw >> 8))
+        };
+        return Info {
+            kind: Kind::PlayStation,
+            name: "PlayStation".to_owned(),
+            percent,
+            power,
+            approx: false,
+        };
     }
     PS_BATTERY.store(u32::MAX, Ordering::Relaxed);
     let sdl = super::lock(&SDL_PADS).iter().flatten().next().cloned();
@@ -378,12 +431,24 @@ fn look() -> Info {
         };
         let percent = u8::try_from(percent).ok().filter(|p| *p <= 100);
         if percent.is_some() || power != Power::Unknown || kind != Kind::Xbox {
-            return Info { kind, name, percent, power, approx: false };
+            return Info {
+                kind,
+                name,
+                percent,
+                power,
+                approx: false,
+            };
         }
         // An Xbox pad SDL has no figure for: XInput's level below.
         return match xinput() {
             Some(i) => Info { name, ..i },
-            None => Info { kind, name, percent, power, approx: false },
+            None => Info {
+                kind,
+                name,
+                percent,
+                power,
+                approx: false,
+            },
         };
     }
     xinput().unwrap_or_default()
@@ -392,8 +457,8 @@ fn look() -> Info {
 /// The first XInput pad's battery level.
 fn xinput() -> Option<Info> {
     use windows_sys::Win32::UI::Input::XboxController::{
-        BATTERY_DEVTYPE_GAMEPAD, BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_WIRED, XINPUT_BATTERY_INFORMATION,
-        XINPUT_STATE, XInputGetBatteryInformation, XInputGetState,
+        BATTERY_DEVTYPE_GAMEPAD, BATTERY_TYPE_DISCONNECTED, BATTERY_TYPE_WIRED,
+        XINPUT_BATTERY_INFORMATION, XINPUT_STATE, XInputGetBatteryInformation, XInputGetState,
     };
     for slot in 0..4u32 {
         let mut state = XINPUT_STATE::default();
@@ -403,13 +468,23 @@ fn xinput() -> Option<Info> {
         }
         let mut b = XINPUT_BATTERY_INFORMATION::default();
         // SAFETY: room for the answer.
-        let asked = unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut b) } == 0;
+        let asked =
+            unsafe { XInputGetBatteryInformation(slot, BATTERY_DEVTYPE_GAMEPAD, &mut b) } == 0;
         let (percent, power) = match (asked, b.BatteryType) {
             (false, _) | (_, BATTERY_TYPE_DISCONNECTED) | (_, 0xFF) => (None, Power::Unknown),
             (_, BATTERY_TYPE_WIRED) => (None, Power::Wired),
-            (_, _) => (Some([5u8, 30, 65, 100][usize::from(b.BatteryLevel.min(3))]), Power::Battery),
+            (_, _) => (
+                Some([5u8, 30, 65, 100][usize::from(b.BatteryLevel.min(3))]),
+                Power::Battery,
+            ),
         };
-        return Some(Info { kind: Kind::Xbox, name: "Xbox".to_owned(), percent, power, approx: true });
+        return Some(Info {
+            kind: Kind::Xbox,
+            name: "Xbox".to_owned(),
+            percent,
+            power,
+            approx: true,
+        });
     }
     None
 }

@@ -26,16 +26,22 @@ pub(super) fn enabled() -> bool {
 
 fn read(dir: &Path) -> HashSet<String> {
     let mut keys = HashSet::new();
-    let Ok(files) = fs::read_dir(dir) else { return keys };
+    let Ok(files) = fs::read_dir(dir) else {
+        return keys;
+    };
     for file in files.flatten() {
         let path = file.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("keys") {
             continue;
         }
-        let Ok(body) = fs::read_to_string(&path) else { continue };
+        let Ok(body) = fs::read_to_string(&path) else {
+            continue;
+        };
         let digest = blake3::hash(body.as_bytes()).to_hex();
         if path.file_stem().and_then(|stem| stem.to_str()) == Some(digest.as_str())
-            && body.lines().all(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+            && body
+                .lines()
+                .all(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
         {
             keys.extend(body.lines().map(str::to_owned));
         }
@@ -63,10 +69,17 @@ pub(super) fn previous() -> Option<&'static HashSet<String>> {
                 opening_compute = keys.len(),
                 "startup: lazy compute preload active (preloading observed opening + slow compute PSOs; JAXE_LAZY_COMPUTE=0 to preload all)"
             );
+        } else {
+            tracing::info!(
+                "startup: no opening compute cache yet; all compute pipelines lazy by default (JAXE_LAZY_COMPUTE=0 to preload all)"
+            );
         }
         keys
     });
-    (!keys.is_empty()).then_some(keys)
+    // Always return Some, even when empty: an empty set means "nothing known used yet",
+    // which makes every compute pipeline lazy by default. This prevents the multi-hour
+    // cold-compile of 80,000+ compute pipelines that are never dispatched.
+    Some(keys)
 }
 
 fn write(dir: &Path, mut keys: Vec<String>) -> io::Result<()> {
@@ -84,14 +97,22 @@ pub(super) fn record(keys: Vec<String>) {
     if !enabled() {
         return;
     }
-    let Some(dir) = super::blobs::dir() else { return };
-    if keys.is_empty() || previous().is_some_and(|known| keys.iter().all(|key| known.contains(key))) {
+    let Some(dir) = super::blobs::dir() else {
+        return;
+    };
+    if keys.is_empty() || previous().is_some_and(|known| keys.iter().all(|key| known.contains(key)))
+    {
         return;
     }
     let compute = keys.len();
     match write(&dir.join(DIRECTORY), keys) {
-        Ok(()) => tracing::info!(compute, "startup: saved compute pipelines used in the opening scene"),
-        Err(error) => tracing::warn!(%error, "startup: could not save the opening scene's compute pipelines"),
+        Ok(()) => tracing::info!(
+            compute,
+            "startup: saved compute pipelines used in the opening scene"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "startup: could not save the opening scene's compute pipelines")
+        }
     }
 }
 
@@ -99,16 +120,24 @@ static FRESH_SLOW: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub(super) fn note_slow(key: &str) {
     if previous().is_some_and(|known| !known.contains(key)) {
-        FRESH_SLOW.lock().unwrap_or_else(|e| e.into_inner()).push(key.to_owned());
+        FRESH_SLOW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(key.to_owned());
     }
 }
 
 pub(super) fn slow_waiting() -> bool {
-    !FRESH_SLOW.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    !FRESH_SLOW
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
 }
 
 pub(super) fn save_slow() {
-    let Some(dir) = super::blobs::dir() else { return };
+    let Some(dir) = super::blobs::dir() else {
+        return;
+    };
     let mut keys = std::mem::take(&mut *FRESH_SLOW.lock().unwrap_or_else(|e| e.into_inner()));
     if keys.is_empty() {
         return;
@@ -122,7 +151,10 @@ pub(super) fn save_slow() {
         .open(dir.join(SLOW_FILE))
         .and_then(|mut file| file.write_all(batch.as_bytes()));
     if let Err(error) = result {
-        FRESH_SLOW.lock().unwrap_or_else(|e| e.into_inner()).extend(keys);
+        FRESH_SLOW
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(keys);
         tracing::warn!(%error, "could not save slow compute pipeline keys");
     }
 }

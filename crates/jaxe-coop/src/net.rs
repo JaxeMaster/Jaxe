@@ -11,7 +11,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use crate::proto::{Crowd, CrowdOutfit, Hello, Look, MAX_DATAGRAM, Outfit, PlayerState, REFUSE_BUILD, REFUSE_BUSY, VehicleState, WorldState};
+use crate::proto::{
+    Crowd, CrowdOutfit, Hello, Look, MAX_DATAGRAM, Outfit, PlayerState, REFUSE_BUILD, REFUSE_BUSY,
+    VehicleState, WorldState,
+};
 use crate::session::{Event, Outbox, Role, Session, Stats};
 use crate::smooth::Buffer;
 
@@ -94,7 +97,11 @@ pub struct NetConfig {
 /// The buffer the other player's (or vehicle's) updates go into: guessed on by dead
 /// reckoning as its sender expects, or (without) run on from its speed for a moment.
 fn remote_buffer(reckon: bool, kind: crate::reckon::Kind) -> Buffer {
-    if reckon { Buffer::reckoning(crate::reckon::Policy::of(kind)) } else { Buffer::predicting() }
+    if reckon {
+        Buffer::reckoning(crate::reckon::Policy::of(kind))
+    } else {
+        Buffer::predicting()
+    }
 }
 
 /// The most vehicle looks kept for the game.
@@ -131,7 +138,13 @@ fn bigger_receive_buffer(socket: &UdpSocket) -> i32 {
     // SAFETY: a live socket; each option is one i32, passed with its length.
     unsafe {
         setsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&raw const size).cast(), 4);
-        getsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&raw mut got).cast(), &raw mut len);
+        getsockopt(
+            raw,
+            SOL_SOCKET,
+            SO_RCVBUF,
+            (&raw mut got).cast(),
+            &raw mut len,
+        );
     }
     got
 }
@@ -150,9 +163,19 @@ impl Net {
     /// No socket and no thread: co-op loaded and waiting for the menu (nothing is sent or
     /// heard; [`Shared`] stays as it was made). `started` is the clock's zero.
     pub fn idle(started: Instant) -> Self {
-        let shared = Shared { remote: Buffer::predicting(), remote_vehicle: Buffer::predicting(), ..Shared::default() };
+        let shared = Shared {
+            remote: Buffer::predicting(),
+            remote_vehicle: Buffer::predicting(),
+            ..Shared::default()
+        };
         let local_addr = SocketAddr::from(([0, 0, 0, 0], 0));
-        Self { shared: Arc::new(Mutex::new(shared)), stop: Arc::new(AtomicBool::new(true)), local_addr, started, thread: None }
+        Self {
+            shared: Arc::new(Mutex::new(shared)),
+            stop: Arc::new(AtomicBool::new(true)),
+            local_addr,
+            started,
+            thread: None,
+        }
     }
 
     /// Whether a socket is open (not [`Net::idle`]).
@@ -192,7 +215,13 @@ impl Net {
                 .name("jaxe-coop-net".into())
                 .spawn(move || run(socket, session, &shared, &stop, started))?
         };
-        Ok(Self { shared, stop, local_addr, started, thread: Some(thread) })
+        Ok(Self {
+            shared,
+            stop,
+            local_addr,
+            started,
+            thread: Some(thread),
+        })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -236,7 +265,11 @@ fn flush(socket: &UdpSocket, out: &mut Outbox) {
 fn wait_readable(socket: &UdpSocket, ms: i32) {
     use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
-    let mut fd = WSAPOLLFD { fd: socket.as_raw_socket() as usize, events: POLLRDNORM, revents: 0 };
+    let mut fd = WSAPOLLFD {
+        fd: socket.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
     // SAFETY: one live socket, in an array of one.
     if unsafe { WSAPoll(&raw mut fd, 1, ms) } < 0 {
         std::thread::sleep(Duration::from_millis(1));
@@ -252,7 +285,9 @@ fn wait_readable(_socket: &UdpSocket, _ms: i32) {
 /// every frame it waits: above the game's threads, so that they cannot starve it.
 #[cfg(windows)]
 fn above_the_game() {
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
+    };
     // SAFETY: the calling thread's own priority.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
 }
@@ -260,7 +295,13 @@ fn above_the_game() {
 #[cfg(not(windows))]
 fn above_the_game() {}
 
-fn run(socket: UdpSocket, mut session: Session, shared: &Mutex<Shared>, stop: &AtomicBool, started: Instant) {
+fn run(
+    socket: UdpSocket,
+    mut session: Session,
+    shared: &Mutex<Shared>,
+    stop: &AtomicBool,
+    started: Instant,
+) {
     above_the_game();
     // Room for a datagram longer than any of ours, so that it is received and counted as malformed.
     let mut buf = [0u8; MAX_DATAGRAM + 848];
@@ -331,12 +372,16 @@ fn run(socket: UdpSocket, mut session: Session, shared: &Mutex<Shared>, stop: &A
                     s.report_in = None;
                 }
                 Event::Refused { reason } => {
-                    tracing::warn!(reason = refusal(reason), "coop: the host refused the connection");
+                    tracing::warn!(
+                        reason = refusal(reason),
+                        "coop: the host refused the connection"
+                    );
                 }
                 Event::Player(state) => s.remote.push(now, state),
                 Event::Outfit(outfit) => s.outfit_in = Some(outfit),
                 Event::Vehicle(vehicle) => {
-                    s.remote_vehicle.push_tilted(now, vehicle.state, [vehicle.pitch, vehicle.roll]);
+                    s.remote_vehicle
+                        .push_tilted(now, vehicle.state, [vehicle.pitch, vehicle.roll]);
                     s.vehicle_in = Some(vehicle);
                 }
                 Event::Look(look) => {
@@ -348,12 +393,19 @@ fn run(socket: UdpSocket, mut session: Session, shared: &Mutex<Shared>, stop: &A
                 Event::Report(report) => s.report_in = Some((now, *report)),
                 Event::Happened(event) => {
                     // The player's updates give the sender's clock; its vehicle's when it drives.
-                    let sender_now = s.remote.sender_now(now).or_else(|| s.remote_vehicle.sender_now(now));
+                    let sender_now = s
+                        .remote
+                        .sender_now(now)
+                        .or_else(|| s.remote_vehicle.sender_now(now));
                     let age_ms = sender_now.map_or(0, |n| crate::events::age_ms(n, event.t_ms));
                     if s.happenings_in.len() >= HAPPENINGS_KEEP {
                         s.happenings_in.remove(0);
                     }
-                    s.happenings_in.push(Heard { arrival_ms: now, age_ms, event });
+                    s.happenings_in.push(Heard {
+                        arrival_ms: now,
+                        age_ms,
+                        event,
+                    });
                 }
                 Event::CrowdOutfit(o) => {
                     if s.crowd_outfits_in.len() >= LOOKS_KEEP {
@@ -400,8 +452,14 @@ mod tests {
     }
 
     fn pair() -> (Net, Net) {
-        let host = Net::start(NetConfig { role: Role::Host, bind: loopback(0), host: None, hello: Hello::new(BUILD, "host"), reckon: false })
-            .expect("host socket");
+        let host = Net::start(NetConfig {
+            role: Role::Host,
+            bind: loopback(0),
+            host: None,
+            hello: Hello::new(BUILD, "host"),
+            reckon: false,
+        })
+        .expect("host socket");
         let guest = Net::start(NetConfig {
             role: Role::Guest,
             bind: loopback(0),
@@ -417,22 +475,51 @@ mod tests {
     fn two_sockets_on_loopback_connect_and_see_each_other() {
         let (host, guest) = pair();
         assert!(host.local_addr().ip().is_loopback() && guest.local_addr().ip().is_loopback());
-        wait("the connection", || host.shared().connected && guest.shared().connected);
+        wait("the connection", || {
+            host.shared().connected && guest.shared().connected
+        });
         assert_eq!(host.shared().peer_name, "guest");
         assert_eq!(guest.shared().peer_name, "host");
 
         let start = Instant::now();
         wait("each side's copy of the other", || {
             let t = start.elapsed().as_millis() as u32;
-            host.shared().local = Some(PlayerState { t_ms: t, pos: [100.0, 0.0, 0.0], model: 7, ..Default::default() });
-            host.shared().world_out = Some(WorldState { hour: 21, minute: 30, ..Default::default() });
-            guest.shared().local = Some(PlayerState { t_ms: t, pos: [200.0, 0.0, 0.0], model: 9, ..Default::default() });
-            let host_sees = host.shared().remote.sample(host.now_ms()).is_some_and(|s| s.pos[0] == 200.0 && s.latest.model == 9);
-            let guest_sees = guest.shared().remote.sample(guest.now_ms()).is_some_and(|s| s.pos[0] == 100.0 && s.latest.model == 7);
-            let world = guest.shared().world_in.is_some_and(|(_, w)| w.hour == 21 && w.minute == 30);
+            host.shared().local = Some(PlayerState {
+                t_ms: t,
+                pos: [100.0, 0.0, 0.0],
+                model: 7,
+                ..Default::default()
+            });
+            host.shared().world_out = Some(WorldState {
+                hour: 21,
+                minute: 30,
+                ..Default::default()
+            });
+            guest.shared().local = Some(PlayerState {
+                t_ms: t,
+                pos: [200.0, 0.0, 0.0],
+                model: 9,
+                ..Default::default()
+            });
+            let host_sees = host
+                .shared()
+                .remote
+                .sample(host.now_ms())
+                .is_some_and(|s| s.pos[0] == 200.0 && s.latest.model == 9);
+            let guest_sees = guest
+                .shared()
+                .remote
+                .sample(guest.now_ms())
+                .is_some_and(|s| s.pos[0] == 100.0 && s.latest.model == 7);
+            let world = guest
+                .shared()
+                .world_in
+                .is_some_and(|(_, w)| w.hour == 21 && w.minute == 30);
             host_sees && guest_sees && world
         });
-        wait("a round trip time", || host.shared().rtt_ms.is_some() && guest.shared().rtt_ms.is_some());
+        wait("a round trip time", || {
+            host.shared().rtt_ms.is_some() && guest.shared().rtt_ms.is_some()
+        });
         assert!(host.shared().world_in.is_none());
         assert_eq!(host.shared().stats.malformed, 0);
     }
@@ -443,7 +530,9 @@ mod tests {
     #[ignore = "loads every core for 4 s"]
     fn nothing_is_lost_while_every_core_is_busy() {
         let (host, guest) = pair();
-        wait("the connection", || host.shared().connected && guest.shared().connected);
+        wait("the connection", || {
+            host.shared().connected && guest.shared().connected
+        });
         let stop = Arc::new(AtomicBool::new(false));
         let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
         let busy: Vec<_> = (0..cores * 2)
@@ -461,8 +550,16 @@ mod tests {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(4) {
             let t = start.elapsed().as_millis() as u32;
-            host.shared().local = Some(PlayerState { t_ms: t, model: 7, ..Default::default() });
-            guest.shared().local = Some(PlayerState { t_ms: t, model: 9, ..Default::default() });
+            host.shared().local = Some(PlayerState {
+                t_ms: t,
+                model: 7,
+                ..Default::default()
+            });
+            guest.shared().local = Some(PlayerState {
+                t_ms: t,
+                model: 9,
+                ..Default::default()
+            });
             std::thread::sleep(Duration::from_millis(3));
         }
         stop.store(true, Ordering::Relaxed);
@@ -470,7 +567,10 @@ mod tests {
             let _ = b.join();
         }
         let (h, g) = (host.shared().stats, guest.shared().stats);
-        println!("host: received {} lost {} late {}; guest: received {} lost {} late {}", h.received, h.lost, h.late, g.received, g.lost, g.late);
+        println!(
+            "host: received {} lost {} late {}; guest: received {} lost {} late {}",
+            h.received, h.lost, h.late, g.received, g.lost, g.late
+        );
         assert!(h.received > 60 && g.received > 60);
         assert_eq!((h.lost, g.lost), (0, 0));
     }
@@ -478,7 +578,9 @@ mod tests {
     #[test]
     fn a_guest_that_leaves_is_noticed_at_once() {
         let (host, guest) = pair();
-        wait("the connection", || host.shared().connected && guest.shared().connected);
+        wait("the connection", || {
+            host.shared().connected && guest.shared().connected
+        });
         let epoch = host.shared().epoch;
         drop(guest); // sends BYE
         wait("the host to see it leave", || !host.shared().connected);
@@ -489,12 +591,16 @@ mod tests {
     #[test]
     fn junk_on_the_port_changes_nothing() {
         let (host, guest) = pair();
-        wait("the connection", || host.shared().connected && guest.shared().connected);
+        wait("the connection", || {
+            host.shared().connected && guest.shared().connected
+        });
         let stranger = UdpSocket::bind(loopback(0)).expect("socket");
         for junk in [&b"x"[..], &[0u8; 64][..], &[0xFFu8; 1300][..]] {
             stranger.send_to(junk, host.local_addr()).expect("send");
         }
-        wait("the junk to be counted", || host.shared().stats.malformed >= 3);
+        wait("the junk to be counted", || {
+            host.shared().stats.malformed >= 3
+        });
         assert!(host.shared().connected);
     }
 }

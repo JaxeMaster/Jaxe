@@ -82,7 +82,10 @@ struct Turns {
     waiting: std::collections::BTreeSet<u64>,
 }
 
-static TURNS: Mutex<Turns> = Mutex::new(Turns { next: 0, waiting: std::collections::BTreeSet::new() });
+static TURNS: Mutex<Turns> = Mutex::new(Turns {
+    next: 0,
+    waiting: std::collections::BTreeSet::new(),
+});
 static TURN_ENDED: std::sync::Condvar = std::sync::Condvar::new();
 
 fn turns() -> std::sync::MutexGuard<'static, Turns> {
@@ -307,8 +310,9 @@ fn commit(
         match source {
             Source::Data(data) => write(path, data)?,
             // Files are never changed in place, so sharing one is safe.
-            Source::Kept(from) => std::fs::hard_link(from, &path)
-                .or_else(|_| std::fs::copy(from, &path).map(drop))?,
+            Source::Kept(from) => {
+                std::fs::hard_link(from, &path).or_else(|_| std::fs::copy(from, &path).map(drop))?
+            }
         }
     }
     let names: Vec<&str> = blobs.iter().map(|(n, _)| *n).collect();
@@ -372,7 +376,9 @@ fn migrate(root: &Path, name: &str, old: &Path) -> Option<PathBuf> {
                 Ok(entry) => entry,
                 Err(e) => return refused(old, e),
             };
-            let Some(blob) = entry.file_name().to_str().and_then(decode) else { continue };
+            let Some(blob) = entry.file_name().to_str().and_then(decode) else {
+                continue;
+            };
             if entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
@@ -532,7 +538,9 @@ impl Update {
         }
         let replaced: u64 = current.as_ref().map_or(0, |v| {
             let sizes = v.sizes();
-            let changed = sizes.iter().filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
+            let changed = sizes
+                .iter()
+                .filter(|(n, _)| self.changes.iter().any(|(c, _)| c == n));
             changed.map(|(_, size)| size).sum()
         });
         let root = self.dir.parent().unwrap_or(&self.dir);
@@ -562,7 +570,10 @@ impl Update {
 #[test]
 fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
     use std::os::windows::fs::OpenOptionsExt as _;
-    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let root = std::env::temp_dir().join(format!("jaxe-migrate-{}-{unique}", std::process::id()));
     let old = root.join(file_name("slot"));
     std::fs::create_dir_all(&old).unwrap();
@@ -571,12 +582,18 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
     std::fs::write(old.join(".display"), b"Slot").unwrap();
     {
         // Open with no sharing, as a scanner or a backup tool may hold it.
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(old.join(file_name("b")));
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(old.join(file_name("b")));
         let _held = held.unwrap();
         let _ = migrate(&root, "slot", &old);
     }
     let found = containers(&root);
-    let c = Container { dir: container_dir(&root, "slot"), name: "slot".into() };
+    let c = Container {
+        dir: container_dir(&root, "slot"),
+        name: "slot".into(),
+    };
     let blobs = read(&c, None);
     let _ = std::fs::remove_dir_all(&root);
     let blobs = blobs.expect("the container is there");
@@ -614,7 +631,11 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
     names
         .into_iter()
         .map(|name| {
-            let i = version.blobs.iter().position(|b| *b == name).ok_or(BLOB_NOT_FOUND)?;
+            let i = version
+                .blobs
+                .iter()
+                .position(|b| *b == name)
+                .ok_or(BLOB_NOT_FOUND)?;
             let data = std::fs::read(version.blob(i)).map_err(|e| io_error(&c.dir, &e))?;
             Ok((name, data))
         })
@@ -674,7 +695,12 @@ pub struct BlobInfo {
 
 /// Calls `callback` with the information of each container that passes
 /// `keep` until it returns false; never under our lock (it may call us).
-fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callback: ContainerCallback) {
+fn report(
+    root: &Path,
+    keep: impl Fn(&str) -> bool,
+    context: *mut c_void,
+    callback: ContainerCallback,
+) {
     let infos: Vec<(CString, CString, u32, u64, i64)> = {
         let _saves = settled();
         containers(root)
@@ -1028,7 +1054,11 @@ fn write(update: &Update) -> HRESULT {
 /// instead of stalling the title's thread on disk flushes.
 fn async_saves() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_ASYNC_SAVES").ok().is_none_or(|v| v.trim() != "0"))
+    *ON.get_or_init(|| {
+        std::env::var("JAXE_ASYNC_SAVES")
+            .ok()
+            .is_none_or(|v| v.trim() != "0")
+    })
 }
 extern "system" fn submit_result(_: This, block: *mut AsyncBlock) -> HRESULT {
     let none = std::ptr::null_mut();
@@ -1093,7 +1123,11 @@ mod async_save_tests {
             .collect();
         written();
         let seen = order.lock().unwrap().clone();
-        assert_eq!(seen.len(), 4, "written() returned before every update finished");
+        assert_eq!(
+            seen.len(),
+            4,
+            "written() returned before every update finished"
+        );
         assert!(seen.is_sorted());
         for t in threads {
             t.join().unwrap();
@@ -1115,11 +1149,17 @@ mod async_save_tests {
             // SAFETY: plain data; all zero is an idle block.
             let mut block: Box<AsyncBlock> = Box::new(unsafe { std::mem::zeroed() });
             block.queue = queue;
-            assert_eq!(submit_async(std::ptr::null_mut(), update, &mut *block), S_OK);
+            assert_eq!(
+                submit_async(std::ptr::null_mut(), update, &mut *block),
+                S_OK
+            );
             take(update);
             blocks.push(block);
         }
-        let container = Container { name: "slot".into(), dir: container_dir(&root, "slot") };
+        let container = Container {
+            name: "slot".into(),
+            dir: container_dir(&root, "slot"),
+        };
         let blobs = read(&container, None).unwrap();
         assert_eq!(blobs, [("blob".to_string(), b"second".to_vec())]);
         for block in &mut blocks {

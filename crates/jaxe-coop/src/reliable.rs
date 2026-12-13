@@ -39,7 +39,13 @@ pub struct Outgoing<T> {
 
 impl<T> Default for Outgoing<T> {
     fn default() -> Self {
-        Self { waiting: Vec::new(), next: 1, acked: 0, resent: 0, gave_up: 0 }
+        Self {
+            waiting: Vec::new(),
+            next: 1,
+            acked: 0,
+            resent: 0,
+            gave_up: 0,
+        }
     }
 }
 
@@ -56,7 +62,13 @@ impl<T: Clone> Outgoing<T> {
         let number = self.next;
         self.next = self.next.checked_add(1).unwrap_or(1);
         let item = make(number);
-        self.waiting.push(Waiting { number, key, item: item.clone(), sent_ms: now_ms, tries: 1 });
+        self.waiting.push(Waiting {
+            number,
+            key,
+            item: item.clone(),
+            sent_ms: now_ms,
+            tries: 1,
+        });
         item
     }
 
@@ -64,7 +76,8 @@ impl<T: Clone> Outgoing<T> {
     pub fn due(&mut self, now_ms: u64, rtt_ms: Option<u32>) -> Vec<(u16, T)> {
         let every = RESEND_MS.max(3 * u64::from(rtt_ms.unwrap_or(0)));
         let before = self.waiting.len();
-        self.waiting.retain(|w| w.tries < TRIES || now_ms.saturating_sub(w.sent_ms) < every);
+        self.waiting
+            .retain(|w| w.tries < TRIES || now_ms.saturating_sub(w.sent_ms) < every);
         self.gave_up += (before - self.waiting.len()) as u64;
         let mut out = Vec::new();
         for w in &mut self.waiting {

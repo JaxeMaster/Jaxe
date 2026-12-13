@@ -30,9 +30,17 @@ pub struct Target {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     /// Add a blip of `kind` at `pos`, then call [`Blips::made`] (or [`Blips::failed`]).
-    Create { kind: Kind, pos: [f32; 3], heading: f32 },
+    Create {
+        kind: Kind,
+        pos: [f32; 3],
+        heading: f32,
+    },
     /// SET_BLIP_COORDS.
-    Move { handle: u64, pos: [f32; 3], heading: f32 },
+    Move {
+        handle: u64,
+        pos: [f32; 3],
+        heading: f32,
+    },
     /// REMOVE_BLIP.
     Remove { handle: u64 },
 }
@@ -52,7 +60,13 @@ enum Slot {
     Empty { retry_ms: u64 },
     /// Asked for; the glue has not said how it went.
     Asked { kind: Kind },
-    Live { handle: u64, kind: Kind, pos: [f32; 3], heading: f32, at_ms: u64 },
+    Live {
+        handle: u64,
+        kind: Kind,
+        pos: [f32; 3],
+        heading: f32,
+        at_ms: u64,
+    },
     /// Given up for this run.
     Off,
 }
@@ -72,7 +86,10 @@ impl Default for Blips {
 
 impl Blips {
     pub fn new() -> Self {
-        Self { slot: Slot::Empty { retry_ms: 0 }, fails: 0 }
+        Self {
+            slot: Slot::Empty { retry_ms: 0 },
+            fails: 0,
+        }
     }
 
     /// The handle of the live blip, if any.
@@ -103,20 +120,49 @@ impl Blips {
                     Slot::Empty { retry_ms }
                 } else {
                     let kind = kind_of(t);
-                    acts.push(Act::Create { kind, pos: t.pos, heading: t.heading });
+                    acts.push(Act::Create {
+                        kind,
+                        pos: t.pos,
+                        heading: t.heading,
+                    });
                     Slot::Asked { kind }
                 }
             }
-            (Slot::Live { handle, kind, pos, heading, at_ms }, Some(t)) => {
+            (
+                Slot::Live {
+                    handle,
+                    kind,
+                    pos,
+                    heading,
+                    at_ms,
+                },
+                Some(t),
+            ) => {
                 if kind_of(t) != kind {
                     // On or off a vehicle: a new blip with the other icon.
                     acts.push(Act::Remove { handle });
                     Slot::Empty { retry_ms: 0 }
                 } else if due(pos, heading, at_ms, t, now) {
-                    acts.push(Act::Move { handle, pos: t.pos, heading: t.heading });
-                    Slot::Live { handle, kind, pos: t.pos, heading: t.heading, at_ms: now }
+                    acts.push(Act::Move {
+                        handle,
+                        pos: t.pos,
+                        heading: t.heading,
+                    });
+                    Slot::Live {
+                        handle,
+                        kind,
+                        pos: t.pos,
+                        heading: t.heading,
+                        at_ms: now,
+                    }
                 } else {
-                    Slot::Live { handle, kind, pos, heading, at_ms }
+                    Slot::Live {
+                        handle,
+                        kind,
+                        pos,
+                        heading,
+                        at_ms,
+                    }
                 }
             }
         };
@@ -125,11 +171,26 @@ impl Blips {
 
     /// The glue's answer to [`Act::Create`]: the add worked and gave `handle`.
     /// Returns a removal if the blip is no longer wanted by the time it exists (`still_wanted`).
-    pub fn made(&mut self, now: u64, handle: u64, pos: [f32; 3], heading: f32, still_wanted: bool) -> Option<Act> {
-        let Slot::Asked { kind } = self.slot else { return None };
+    pub fn made(
+        &mut self,
+        now: u64,
+        handle: u64,
+        pos: [f32; 3],
+        heading: f32,
+        still_wanted: bool,
+    ) -> Option<Act> {
+        let Slot::Asked { kind } = self.slot else {
+            return None;
+        };
         self.fails = 0;
         if still_wanted && handle != 0 {
-            self.slot = Slot::Live { handle, kind, pos, heading, at_ms: now };
+            self.slot = Slot::Live {
+                handle,
+                kind,
+                pos,
+                heading,
+                at_ms: now,
+            };
             None
         } else {
             self.slot = Slot::Empty { retry_ms: 0 };
@@ -143,13 +204,21 @@ impl Blips {
             return;
         }
         self.fails += 1;
-        self.slot = if self.fails >= MAX_FAILS { Slot::Off } else { Slot::Empty { retry_ms: now + RETRY_MS } };
+        self.slot = if self.fails >= MAX_FAILS {
+            Slot::Off
+        } else {
+            Slot::Empty {
+                retry_ms: now + RETRY_MS,
+            }
+        };
     }
 
     /// DOES_BLIP_EXIST said no for the live blip (the game dropped it: a script ended, a load).
     pub fn gone(&mut self, now: u64) {
         if matches!(self.slot, Slot::Live { .. }) {
-            self.slot = Slot::Empty { retry_ms: now + 500 };
+            self.slot = Slot::Empty {
+                retry_ms: now + 500,
+            };
         }
     }
 
@@ -266,10 +335,18 @@ mod tests {
     use super::*;
 
     fn foot(x: f32) -> Target {
-        Target { pos: [x, 0.0, 0.0], heading: 0.0, in_vehicle: false }
+        Target {
+            pos: [x, 0.0, 0.0],
+            heading: 0.0,
+            in_vehicle: false,
+        }
     }
     fn car(x: f32) -> Target {
-        Target { pos: [x, 0.0, 0.0], heading: 0.0, in_vehicle: true }
+        Target {
+            pos: [x, 0.0, 0.0],
+            heading: 0.0,
+            in_vehicle: true,
+        }
     }
     fn live(b: &mut Blips, now: u64, t: &Target, handle: u64) {
         let acts = b.step(now, Some(t));
@@ -292,7 +369,14 @@ mod tests {
         // Still: nothing. Moved a little: nothing. Moved enough, in time: a move.
         assert!(b.step(200, Some(&foot(0.0))).is_empty());
         assert!(b.step(300, Some(&foot(0.2))).is_empty());
-        assert_eq!(b.step(400, Some(&foot(3.0))), vec![Act::Move { handle: 7, pos: [3.0, 0.0, 0.0], heading: 0.0 }]);
+        assert_eq!(
+            b.step(400, Some(&foot(3.0))),
+            vec![Act::Move {
+                handle: 7,
+                pos: [3.0, 0.0, 0.0],
+                heading: 0.0
+            }]
+        );
         // Too soon after that one.
         assert!(b.step(450, Some(&foot(9.0))).is_empty());
         assert_eq!(b.step(500, Some(&foot(9.0))).len(), 1);
@@ -319,10 +403,20 @@ mod tests {
     fn into_a_car_is_a_new_blip() {
         let mut b = Blips::new();
         live(&mut b, 0, &foot(0.0), 7);
-        assert_eq!(b.step(100, Some(&car(0.0))), vec![Act::Remove { handle: 7 }]);
+        assert_eq!(
+            b.step(100, Some(&car(0.0))),
+            vec![Act::Remove { handle: 7 }]
+        );
         assert_eq!(b.handle(), None);
         let acts = b.step(110, Some(&car(0.0)));
-        assert_eq!(acts, vec![Act::Create { kind: Kind::Car, pos: [0.0, 0.0, 0.0], heading: 0.0 }]);
+        assert_eq!(
+            acts,
+            vec![Act::Create {
+                kind: Kind::Car,
+                pos: [0.0, 0.0, 0.0],
+                heading: 0.0
+            }]
+        );
         b.made(110, 8, [0.0; 3], 0.0, true);
         assert_eq!(b.handle(), Some(8));
     }
@@ -343,7 +437,10 @@ mod tests {
         assert_eq!(b.step(0, Some(&foot(0.0))).len(), 1);
         // Disconnected meanwhile: no second create while asked, and the answer is undone.
         assert!(b.step(1, None).is_empty());
-        assert_eq!(b.made(2, 9, [0.0; 3], 0.0, false), Some(Act::Remove { handle: 9 }));
+        assert_eq!(
+            b.made(2, 9, [0.0; 3], 0.0, false),
+            Some(Act::Remove { handle: 9 })
+        );
         assert_eq!(b.handle(), None);
     }
 
@@ -358,7 +455,10 @@ mod tests {
             assert!(b.step(now + 1, Some(&foot(0.0))).is_empty());
             now += RETRY_MS;
         }
-        assert!(b.step(now + 10_000, Some(&foot(0.0))).is_empty(), "given up");
+        assert!(
+            b.step(now + 10_000, Some(&foot(0.0))).is_empty(),
+            "given up"
+        );
     }
 
     #[test]
@@ -391,7 +491,10 @@ mod tests {
         // Dragged: the clock starts again.
         assert_eq!(w.local(300, Some(way(50.0, 10.0))), None);
         assert_eq!(w.local(600, Some(way(50.0, 10.0))), None);
-        assert_eq!(w.local(700, Some(way(50.0, 10.0))), Some(WayAct::Send(Some(way(50.0, 10.0)))));
+        assert_eq!(
+            w.local(700, Some(way(50.0, 10.0))),
+            Some(WayAct::Send(Some(way(50.0, 10.0))))
+        );
         assert_eq!(w.local(800, Some(way(50.0, 10.0))), None);
         // Cleared.
         assert_eq!(w.local(900, None), None);
@@ -401,7 +504,10 @@ mod tests {
     #[test]
     fn a_waypoint_from_the_other_side_is_not_sent_back() {
         let mut w = Waypoints::new();
-        assert_eq!(w.remote(Some(way(5.0, 5.0))), WayAct::Apply(Some(way(5.0, 5.0))));
+        assert_eq!(
+            w.remote(Some(way(5.0, 5.0))),
+            WayAct::Apply(Some(way(5.0, 5.0)))
+        );
         // The game read back with a little error.
         assert_eq!(w.local(0, Some(way(5.3, 4.8))), None);
         assert_eq!(w.local(1000, Some(way(5.3, 4.8))), None);
@@ -418,6 +524,9 @@ mod tests {
         w.reset();
         // A waypoint still set here is news to a new peer.
         assert_eq!(w.local(0, Some(way(1.0, 1.0))), None);
-        assert_eq!(w.local(500, Some(way(1.0, 1.0))), Some(WayAct::Send(Some(way(1.0, 1.0)))));
+        assert_eq!(
+            w.local(500, Some(way(1.0, 1.0))),
+            Some(WayAct::Send(Some(way(1.0, 1.0))))
+        );
     }
 }

@@ -102,9 +102,14 @@ fn api() -> Option<&'static Api> {
 fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result<Api, String> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     use windows::core::s;
-    type Create = unsafe extern "system" fn(outer: *mut c_void, riid: *const GUID, out: *mut *mut c_void) -> HRESULT;
+    type Create = unsafe extern "system" fn(
+        outer: *mut c_void,
+        riid: *const GUID,
+        out: *mut *mut c_void,
+    ) -> HRESULT;
     // SAFETY: plain lookups of a module the AMD driver loads with the device.
-    let module = unsafe { GetModuleHandleA(s!("amdxc64.dll")) }.map_err(|_| "no amdxc64.dll (not an AMD driver)".to_owned())?;
+    let module = unsafe { GetModuleHandleA(s!("amdxc64.dll")) }
+        .map_err(|_| "no amdxc64.dll (not an AMD driver)".to_owned())?;
     // SAFETY: as above.
     let proc = unsafe { GetProcAddress(module, s!("AmdExtD3DCreateInterface")) }
         .ok_or("the driver has no AmdExtD3DCreateInterface")?;
@@ -118,7 +123,14 @@ fn create(device: &windows::Win32::Graphics::Direct3D12::ID3D12Device) -> Result
     }
     let api = Api(out);
     // On, at no frame cap, as the SDK's Update does on a change.
-    let mut data = ApiDataV1 { size: 32, version: 1, mode: 1, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+    let mut data = ApiDataV1 {
+        size: 32,
+        version: 1,
+        mode: 1,
+        control: std::ptr::null(),
+        control_len: 0,
+        max_fps: 0,
+    };
     let hr = api.update((&raw mut data).cast());
     if hr.is_err() {
         return Err(format!("the driver refused Anti-Lag 2 ({hr:?})"));
@@ -154,12 +166,14 @@ const END_OF_FRAME: u32 = 1 << 5;
 /// want it from a swap chain of its own; the end-of-frame mark alone keeps 30 rendered, 60 shown, steady.
 fn signals() -> u32 {
     static WHICH: OnceLock<u32> = OnceLock::new();
-    *WHICH.get_or_init(|| match std::env::var("JAXE_AL2_FG").unwrap_or_default().trim() {
-        "type" => FG_FRAME_TYPE | INTERPOLATED,
-        "both" => FG_FRAME_TYPE | INTERPOLATED | END_OF_FRAME,
-        "none" => 0,
-        _ => END_OF_FRAME,
-    })
+    *WHICH.get_or_init(
+        || match std::env::var("JAXE_AL2_FG").unwrap_or_default().trim() {
+            "type" => FG_FRAME_TYPE | INTERPOLATED,
+            "both" => FG_FRAME_TYPE | INTERPOLATED | END_OF_FRAME,
+            "none" => 0,
+            _ => END_OF_FRAME,
+        },
+    )
 }
 
 fn signal(flags: u32) {
@@ -167,7 +181,13 @@ fn signal(flags: u32) {
         return;
     }
     if let Some(api) = api() {
-        let mut data = ApiDataV2 { size: 176, version: 2, flags, frame_index: 0, reserved: [0; 19] };
+        let mut data = ApiDataV2 {
+            size: 176,
+            version: 2,
+            flags,
+            frame_index: 0,
+            reserved: [0; 19],
+        };
         let _ = api.update((&raw mut data).cast());
     }
 }
@@ -191,7 +211,11 @@ pub fn state() -> (bool, bool, u64) {
 /// For the overlay: asked for, and whether the driver took it.
 pub(crate) fn status() -> (bool, bool, u64) {
     let want = wanted() && !fg_active();
-    (want, want && api().is_some(), UPDATES.load(std::sync::atomic::Ordering::Relaxed))
+    (
+        want,
+        want && api().is_some(),
+        UPDATES.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 /// The driver's per-frame updates so far (the overlay shows them growing while Anti-Lag 2 works).
@@ -206,7 +230,14 @@ pub fn frame_start() {
         if let Some(api) = API.get().and_then(Option::as_ref)
             && !DRIVER_OFF.swap(true, Relaxed)
         {
-            let mut data = ApiDataV1 { size: 32, version: 1, mode: 2, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let mut data = ApiDataV1 {
+                size: 32,
+                version: 1,
+                mode: 2,
+                control: std::ptr::null(),
+                control_len: 0,
+                max_fps: 0,
+            };
             let _ = api.update((&raw mut data).cast());
             tracing::info!("Anti-Lag 2 off (settings)");
         }
@@ -216,19 +247,40 @@ pub fn frame_start() {
         // Turned back on: on again in the driver.
         if DRIVER_OFF.swap(false, Relaxed) {
             PAUSED_FOR_FG.store(false, Relaxed);
-            let mut data = ApiDataV1 { size: 32, version: 1, mode: 1, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let mut data = ApiDataV1 {
+                size: 32,
+                version: 1,
+                mode: 1,
+                control: std::ptr::null(),
+                control_len: 0,
+                max_fps: 0,
+            };
             let _ = api.update((&raw mut data).cast());
             tracing::info!("Anti-Lag 2 on again (settings)");
         }
         if fg_active() {
             if !PAUSED_FOR_FG.swap(true, Relaxed) {
-                let mut data = ApiDataV1 { size: 32, version: 1, mode: 2, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+                let mut data = ApiDataV1 {
+                    size: 32,
+                    version: 1,
+                    mode: 2,
+                    control: std::ptr::null(),
+                    control_len: 0,
+                    max_fps: 0,
+                };
                 let _ = api.update((&raw mut data).cast());
             }
             return;
         }
         if PAUSED_FOR_FG.swap(false, Relaxed) {
-            let mut data = ApiDataV1 { size: 32, version: 1, mode: 1, control: std::ptr::null(), control_len: 0, max_fps: 0 };
+            let mut data = ApiDataV1 {
+                size: 32,
+                version: 1,
+                mode: 1,
+                control: std::ptr::null(),
+                control_len: 0,
+                max_fps: 0,
+            };
             let _ = api.update((&raw mut data).cast());
         }
         if api.update(std::ptr::null_mut()).is_ok() {

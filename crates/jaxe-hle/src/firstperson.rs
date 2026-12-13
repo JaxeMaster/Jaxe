@@ -90,7 +90,11 @@ pub unsafe fn selecting(mode: *mut u32) {
     if mode_test() {
         static SEEN: AtomicU32 = AtomicU32::new(u32::MAX);
         if SEEN.swap(now, Ordering::Relaxed) != now {
-            tracing::info!(mode = now, at_s = epoch().elapsed().as_secs(), "view mode test: the title's view mode");
+            tracing::info!(
+                mode = now,
+                at_s = epoch().elapsed().as_secs(),
+                "view mode test: the title's view mode"
+            );
         }
         let t = epoch().elapsed().as_secs();
         if (180..180 + 7 * 15).contains(&t) {
@@ -113,7 +117,11 @@ pub unsafe fn selecting(mode: *mut u32) {
     } else if HELD.swap(false, Ordering::Relaxed) {
         // Back from first person: to the distance asked for, else the title's own from before.
         let asked = WRITE_ONCE.swap(u32::MAX, Ordering::Relaxed);
-        let back = if asked != u32::MAX { asked } else { SAVED.load(Ordering::Relaxed) };
+        let back = if asked != u32::MAX {
+            asked
+        } else {
+            SAVED.load(Ordering::Relaxed)
+        };
         LAST.store(back, Ordering::Relaxed);
         // SAFETY: as above.
         unsafe { mode.write_unaligned(back) };

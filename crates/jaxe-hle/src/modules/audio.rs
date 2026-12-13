@@ -35,16 +35,18 @@ pub fn timing_probe() {
     if !tracing::enabled!(tracing::Level::TRACE) {
         return;
     }
-    let _ = std::thread::Builder::new().name("jaxe timing probe".into()).spawn(|| {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            let at = Instant::now();
-            // SAFETY: plain wait.
-            unsafe { windows_sys::Win32::System::Threading::Sleep(1) };
-            let ms = at.elapsed().as_secs_f32() * 1000.0;
-            tracing::trace!(ms, "Sleep(1): took");
-        }
-    });
+    let _ = std::thread::Builder::new()
+        .name("jaxe timing probe".into())
+        .spawn(|| {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let at = Instant::now();
+                // SAFETY: plain wait.
+                unsafe { windows_sys::Win32::System::Threading::Sleep(1) };
+                let ms = at.elapsed().as_secs_f32() * 1000.0;
+                tracing::trace!(ms, "Sleep(1): took");
+            }
+        });
 }
 
 const E_FAIL: HRESULT = 0x8000_4005_u32 as i32;
@@ -291,7 +293,12 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
     *allocated = Some(arrays.map(|p| p as usize));
     let mut xma = XMA.write().unwrap_or_else(|e| e.into_inner());
     xma.array = arrays[4] as usize;
-    xma.slots = (0..counts[4]).map(|_| Slot { voice: Mutex::new(None), ring: Mutex::new(Taken::default()) }).collect();
+    xma.slots = (0..counts[4])
+        .map(|_| Slot {
+            voice: Mutex::new(None),
+            ring: Mutex::new(Taken::default()),
+        })
+        .collect();
     S_OK
 }
 
@@ -448,8 +455,10 @@ mod count {
     /// The report's line (`jaxe_gpu::on_report`); none while no context is
     /// enabled and no command came.
     pub(super) fn report() {
-        let [enables, disables, reads, drained, wait, pass, rest] =
-            [&ENABLES, &DISABLES, &READS, &DRAINED, &WAIT_US, &PASS_US, &REST_US].map(|n| n.swap(0, Relaxed));
+        let [enables, disables, reads, drained, wait, pass, rest] = [
+            &ENABLES, &DISABLES, &READS, &DRAINED, &WAIT_US, &PASS_US, &REST_US,
+        ]
+        .map(|n| n.swap(0, Relaxed));
         let active = ACTIVE.load(Relaxed);
         if active + enables + disables + reads == 0 {
             return;
@@ -611,7 +620,10 @@ impl Xma {
         {
             count::READS.fetch_add(1, Ordering::Relaxed);
             // Empty (writable, and the write block at the read block) before the input ran out.
-            if context.field(1, 31, 1) == 1 && context.field(0, 27, 5) == read && context.field(2, 31, 1) == 0 {
+            if context.field(1, 31, 1) == 1
+                && context.field(0, 27, 5) == read
+                && context.field(2, 31, 1) == 0
+            {
                 count::DRAINED.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -673,7 +685,8 @@ fn step(index: u32, context: Context, voice: &mut Voice, ring: &Mutex<Taken>) ->
     if voice.ended
         && voice.pcm.is_empty()
         && !t.stall_said
-        && t.ended_ms.is_some_and(|ended| t.since.elapsed().as_millis() > ended + 1000)
+        && t.ended_ms
+            .is_some_and(|ended| t.since.elapsed().as_millis() > ended + 1000)
     {
         t.stall_said = true;
         tracing::debug!(
@@ -831,13 +844,103 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from.
+/// Whether the sound threads go into Windows' class for sound threads
+/// (`JAXE_SOUND_THREADS=0`: no, every thread at the priority it had).
+///
+/// On the console the sound hardware and a core of its own keep the mixer on
+/// time. Here the title's mixer, what paces it and our XMA decoder are a few
+/// threads among dozens on cores that are all busy, and the title sets a dozen
+/// of its own threads to the highest of the ordinary priorities. A mixer that
+/// waits its turn for a core hands Windows its sound late, and the output stops
+/// and starts every few milliseconds: a fast, rough stutter.
+pub(crate) fn sound_threads() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_SOUND_THREADS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Puts the calling thread in Windows' class for sound threads ("Pro
+/// Audio", which runs above every thread of a game); false if Windows
+/// refused.
+pub(crate) fn sound_class() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
+        let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
+        let mut index = 0u32;
+        // SAFETY: a null-terminated name and an output for the task index.
+        !unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) }.is_null()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+thread_local! {
+    static SOUND_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The calling thread of the title works on its sound: it takes decoded
+/// sound out of the rings (its mixer) or queues packets for the audio
+/// decoder. From now on it runs in Windows' class for sound threads.
+pub(crate) fn sound_thread_seen() {
+    if SOUND_THREAD.replace(true) || !sound_threads() {
+        return;
+    }
+    let class = sound_class();
+    #[cfg(windows)]
+    // SAFETY: the current thread's id.
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    #[cfg(not(windows))]
+    let thread = 0u32;
+    tracing::info!(
+        thread,
+        class,
+        "a thread of the title works on its sound: in Windows' class for sound threads"
+    );
+}
+
+/// Starts the decoding thread on the first enabled voice, and has it fill
+/// rings now: a voice just enabled or read from. The thread runs at
+/// `JAXE_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's helper
+/// and submission threads run above normal too, and on a CPU of 8 cores their
+/// ten-odd threads starved the decoder: a voice's output ring ran dry under a
+/// submission's load and the audio lagged and stutters. At the helpers' level
+/// it takes its turn again; a user of many cores who rather keeps the decoder
+/// out of the way of everything sets 0. If the thread does not start, the log
+/// says so and there is nothing to wake.
 fn wake_decoder() {
     static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
     DECODER
         .get_or_init(|| {
+            let asked = std::env::var("JAXE_XMA_PRIORITY")
+                .ok()
+                .and_then(|v| v.trim().parse::<i32>().ok());
+            let priority = asked.map_or(1, |p| p.clamp(-2, 2));
+            // Not asked for: Windows' class for sound threads (`sound_threads`).
+            let classed = asked.is_none() && sound_threads();
+            tracing::info!(priority, classed, "XMA decoder: thread (JAXE_XMA_PRIORITY)");
             std::thread::Builder::new()
                 .name("jaxe XMA decoder".into())
-                .spawn(|| {
+                .spawn(move || {
+                    // Fading voices decode to denormal floats otherwise.
+                    super::placement::console_float_mode();
+                    #[cfg(windows)]
+                    if classed {
+                        use windows_sys::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+                        };
+                        let class = sound_class();
+                        // SAFETY: this thread's own priority.
+                        let set = unsafe {
+                            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)
+                        } != 0;
+                        tracing::info!(class, set, "XMA decoder: sound class, time critical");
+                    } else if priority != 0 {
+                        use windows_sys::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority,
+                        };
+                        // SAFETY: this thread's own priority.
+                        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+                    }
                     #[cfg(feature = "diagnostics")]
                     jaxe_gpu::on_report(count::report);
                     let mut busy = Vec::new();
@@ -849,7 +952,8 @@ fn wake_decoder() {
                         std::thread::park_timeout(std::time::Duration::from_millis(2));
                         #[cfg(feature = "diagnostics")]
                         if _active > 0 {
-                            count::REST_US.fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
+                            count::REST_US
+                                .fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
                         }
                     }
                 })
@@ -874,7 +978,10 @@ fn xma_command(command: u32, word: impl Fn(usize) -> Option<u32>) -> bool {
                 }
             }
         }
-        ADVANCE_XMA_READ => xma.advance_read(word(0).unwrap_or(u32::MAX), word(1).unwrap_or(0)),
+        ADVANCE_XMA_READ => {
+            sound_thread_seen();
+            xma.advance_read(word(0).unwrap_or(u32::MAX), word(1).unwrap_or(0))
+        }
         _ => return false,
     }
     true
@@ -931,7 +1038,11 @@ impl State {
         }
         if self.messages.len() >= self.capacity {
             self.dropped = self.dropped.saturating_add(1);
-            tracing::trace!(kind, dropped = self.dropped, "audio coprocessor: message dropped");
+            tracing::trace!(
+                kind,
+                dropped = self.dropped,
+                "audio coprocessor: message dropped"
+            );
             return;
         }
         let mut message = Message {

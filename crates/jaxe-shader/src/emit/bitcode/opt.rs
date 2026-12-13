@@ -129,7 +129,11 @@ fn inst_key_hash(insts: &[Inst], types: &[TypeDef], i: u32) -> Option<u64> {
             // is the hardware's choice by operand).
             let commutes = matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                 && matches!(types[inst.ty.0 as usize], TypeDef::Int(_));
-            let (a, b) = if commutes && b < a { (*b, *a) } else { (*a, *b) };
+            let (a, b) = if commutes && b < a {
+                (*b, *a)
+            } else {
+                (*a, *b)
+            };
             h.add(0);
             h.add(u64::from(*op as u8));
             a.hash(&mut h);
@@ -197,8 +201,16 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
                 && matches!(types[ia.ty.0 as usize], TypeDef::Int(_));
             let c2 = matches!(op2, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                 && matches!(types[ib.ty.0 as usize], TypeDef::Int(_));
-            let (x1, y1) = if c1 && y1 < x1 { (*y1, *x1) } else { (*x1, *y1) };
-            let (x2, y2) = if c2 && y2 < x2 { (*y2, *x2) } else { (*x2, *y2) };
+            let (x1, y1) = if c1 && y1 < x1 {
+                (*y1, *x1)
+            } else {
+                (*x1, *y1)
+            };
+            let (x2, y2) = if c2 && y2 < x2 {
+                (*y2, *x2)
+            } else {
+                (*x2, *y2)
+            };
             x1 == x2 && y1 == y2
         }
         (Op::Cast(op1, v1), Op::Cast(op2, v2)) => op1 == op2 && ia.ty == ib.ty && v1 == v2,
@@ -206,9 +218,7 @@ fn inst_key_eq(insts: &[Inst], types: &[TypeDef], a_idx: u32, b_idx: u32) -> boo
         (Op::Select(c1, t1, f1), Op::Select(c2, t2, f2)) => c1 == c2 && t1 == t2 && f1 == f2,
         (Op::Extract(x1, n1), Op::Extract(x2, n2)) => x1 == x2 && n1 == n2,
         (Op::Call(f1, args1), Op::Call(f2, args2)) => f1 == f2 && args1 == args2,
-        (Op::Gep(ty1, p1, idx1), Op::Gep(ty2, p2, idx2)) => {
-            ty1 == ty2 && p1 == p2 && idx1 == idx2
-        }
+        (Op::Gep(ty1, p1, idx1), Op::Gep(ty2, p2, idx2)) => ty1 == ty2 && p1 == p2 && idx1 == idx2,
         (Op::Load(p1), Op::Load(p2)) => p1 == p2,
         _ => false,
     }
@@ -639,7 +649,7 @@ impl Module {
     }
 
     /// An integer constant's width and value (the bits of that width).
-    fn int_k(&self, v: V) -> Option<(u32, u64)> {
+    pub(crate) fn int_k(&self, v: V) -> Option<(u32, u64)> {
         let V::Const(i) = v else { return None };
         let (ty, Const::Int(x)) = &self.consts[i as usize] else {
             return None;
@@ -900,9 +910,10 @@ impl Module {
         if !is_store.iter().any(|&s| s) {
             return false;
         }
-        self.blocks.iter().flat_map(|blk| &blk.body).any(|&i| {
-            matches!(self.insts[i as usize].op, Op::Call(f, _) if is_store[f as usize])
-        })
+        self.blocks
+            .iter()
+            .flat_map(|blk| &blk.body)
+            .any(|&i| matches!(self.insts[i as usize].op, Op::Call(f, _) if is_store[f as usize]))
     }
 
     fn fixed_funcs(&self) -> FixedFuncs {
@@ -919,7 +930,11 @@ impl Module {
                 binding = Some(idx as u32);
             }
         }
-        FixedFuncs { buf_load, annotate, binding }
+        FixedFuncs {
+            buf_load,
+            annotate,
+            binding,
+        }
     }
 
     /// [`FIXED`]: whether `i` reads a buffer the program cannot change:
@@ -959,7 +974,11 @@ impl Module {
                 _ => None,
             };
             let tables = [SLOT_TABLES, SLOT_SHIFTS, SLOT_STRIDES].map(u64::from);
-            Some(tables.contains(&field(0)?) && field(2)? == u64::from(ROOT_CBV_SPACE) && field(3)? == 0)
+            Some(
+                tables.contains(&field(0)?)
+                    && field(2)? == u64::from(ROOT_CBV_SPACE)
+                    && field(3)? == 0,
+            )
         };
         binding().unwrap_or(false)
     }
@@ -976,8 +995,13 @@ impl Module {
     fn heap_index_kinds(&self) -> Vec<u8> {
         let mut kinds = vec![0u8; self.insts.len()];
         for inst in &self.insts {
-            let Op::Call(f, args) = &inst.op else { continue };
-            if !self.funcs[*f as usize].name.starts_with("dx.op.createHandleFromHeap") {
+            let Op::Call(f, args) = &inst.op else {
+                continue;
+            };
+            if !self.funcs[*f as usize]
+                .name
+                .starts_with("dx.op.createHandleFromHeap")
+            {
                 continue;
             }
             // (opcode, index, samplerHeap, nonUniformIndex)
@@ -1205,7 +1229,11 @@ impl Module {
             self.blocks[b].body = kept;
             if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
                 let c = resolve(&repl, c);
-                let c = if has_bits { known_bit(&facts.bits, c) } else { c };
+                let c = if has_bits {
+                    known_bit(&facts.bits, c)
+                } else {
+                    c
+                };
                 self.blocks[b].term = Some(Term::CondBr(c, t, f));
             }
             steps.push(Step::Leave(known_mark, bits_mark, cmp_mark));
@@ -1783,7 +1811,11 @@ mod tests {
             Op::Bin(op, a, b) => {
                 let commutes = matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
                     && matches!(types[inst.ty.0 as usize], TypeDef::Int(_));
-                let (a, b) = if commutes && b < a { (*b, *a) } else { (*a, *b) };
+                let (a, b) = if commutes && b < a {
+                    (*b, *a)
+                } else {
+                    (*a, *b)
+                };
                 RefKey::Bin(*op as u8, a, b)
             }
             Op::Cast(op, v) => RefKey::Cast(*op as u8, inst.ty, *v),
@@ -1806,30 +1838,88 @@ mod tests {
         // (including commutative int vs non-commutative float Bin, duplicate Calls/Geps)
         // plus unkeyable Phi/Store.
         let mut insts = Vec::new();
-        let vals = [V::Const(0), V::Const(1), V::Const(2), V::Const(3), V::Const(4), V::Const(5)];
+        let vals = [
+            V::Const(0),
+            V::Const(1),
+            V::Const(2),
+            V::Const(3),
+            V::Const(4),
+            V::Const(5),
+        ];
         for round in 0..3 {
             for &a in &vals {
                 for &b in &vals {
                     // Commutative int Add (reversed on round 1 -> must collide!)
                     let (x, y) = if round == 1 { (b, a) } else { (a, b) };
-                    insts.push(Inst { ty: i32t, op: Op::Bin(Bin::Add, x, y) });
+                    insts.push(Inst {
+                        ty: i32t,
+                        op: Op::Bin(Bin::Add, x, y),
+                    });
                     // Non-commutative float Add (reversed -> must NOT collide when a != b!)
-                    insts.push(Inst { ty: f32t, op: Op::Bin(Bin::Add, x, y) });
+                    insts.push(Inst {
+                        ty: f32t,
+                        op: Op::Bin(Bin::Add, x, y),
+                    });
                     // Non-commutative int Sub
-                    insts.push(Inst { ty: i32t, op: Op::Bin(Bin::Sub, x, y) });
+                    insts.push(Inst {
+                        ty: i32t,
+                        op: Op::Bin(Bin::Sub, x, y),
+                    });
                 }
             }
             for k in 0..16u32 {
-                insts.push(Inst { ty: f32t, op: Op::Cast(Cast::Bitcast, vals[(k % 6) as usize]) });
-                insts.push(Inst { ty: i1t, op: Op::Cmp(pred::EQ, vals[(k % 6) as usize], vals[((k + 1) % 6) as usize]) });
-                insts.push(Inst { ty: i32t, op: Op::Select(vals[0], vals[(k % 6) as usize], vals[((k + 2) % 6) as usize]) });
-                insts.push(Inst { ty: i32t, op: Op::Extract(vals[(k % 6) as usize], k % 4) });
-                insts.push(Inst { ty: i32t, op: Op::Call(k % 3, vec![vals[0], vals[(k % 6) as usize], vals[((k + 3) % 6) as usize]]) });
-                insts.push(Inst { ty: i32t, op: Op::Gep(i32t, V::Global(0), vec![vals[0], vals[(k % 6) as usize]]) });
-                insts.push(Inst { ty: i32t, op: Op::Load(vals[(k % 6) as usize]) });
+                insts.push(Inst {
+                    ty: f32t,
+                    op: Op::Cast(Cast::Bitcast, vals[(k % 6) as usize]),
+                });
+                insts.push(Inst {
+                    ty: i1t,
+                    op: Op::Cmp(
+                        pred::EQ,
+                        vals[(k % 6) as usize],
+                        vals[((k + 1) % 6) as usize],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Select(
+                        vals[0],
+                        vals[(k % 6) as usize],
+                        vals[((k + 2) % 6) as usize],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Extract(vals[(k % 6) as usize], k % 4),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Call(
+                        k % 3,
+                        vec![
+                            vals[0],
+                            vals[(k % 6) as usize],
+                            vals[((k + 3) % 6) as usize],
+                        ],
+                    ),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Gep(i32t, V::Global(0), vec![vals[0], vals[(k % 6) as usize]]),
+                });
+                insts.push(Inst {
+                    ty: i32t,
+                    op: Op::Load(vals[(k % 6) as usize]),
+                });
             }
-            insts.push(Inst { ty: i32t, op: Op::Phi(vec![(vals[0], 0)]) });
-            insts.push(Inst { ty: i32t, op: Op::Store(vals[0], vals[1]) });
+            insts.push(Inst {
+                ty: i32t,
+                op: Op::Phi(vec![(vals[0], 0)]),
+            });
+            insts.push(Inst {
+                ty: i32t,
+                op: Op::Store(vals[0], vals[1]),
+            });
         }
 
         let mut set = InstSet::default();
@@ -1911,19 +2001,44 @@ mod tests {
 
         let f_bind_ty = m.func_ty(handle_ty, vec![i32t, bind_ty, i32t, i1t]);
         m.ptr(f_bind_ty);
-        let f_bind = m.function("dx.op.createHandleFromBinding", f_bind_ty, Some(Attr::ReadNone), false);
+        let f_bind = m.function(
+            "dx.op.createHandleFromBinding",
+            f_bind_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_ann_ty = m.func_ty(handle_ty, vec![i32t, handle_ty, props_ty]);
         m.ptr(f_ann_ty);
-        let f_ann = m.function("dx.op.annotateHandle", f_ann_ty, Some(Attr::ReadNone), false);
+        let f_ann = m.function(
+            "dx.op.annotateHandle",
+            f_ann_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
 
         let f_load_ty = m.func_ty(res_ret, vec![i32t, handle_ty, i32t, i32t, i8t, i32t]);
         m.ptr(f_load_ty);
-        let f_load = m.function("dx.op.rawBufferLoad.i32", f_load_ty, Some(Attr::ReadOnly), false);
+        let f_load = m.function(
+            "dx.op.rawBufferLoad.i32",
+            f_load_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
 
-        let f_store_ty = m.func_ty(void, vec![i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t]);
+        let f_store_ty = m.func_ty(
+            void,
+            vec![
+                i32t, handle_ty, i32t, i32t, i32t, i32t, i32t, i32t, i8t, i32t,
+            ],
+        );
         m.ptr(f_store_ty);
-        let f_store = m.function("dx.op.rawBufferStore.i32", f_store_ty, Some(Attr::NoUnwind), false);
+        let f_store = m.function(
+            "dx.op.rawBufferStore.i32",
+            f_store_ty,
+            Some(Attr::NoUnwind),
+            false,
+        );
 
         let f_bin_ty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
         m.ptr(f_bin_ty);
@@ -1931,7 +2046,12 @@ mod tests {
 
         let f_wave_ty = m.func_ty(i32t, vec![i32t, i32t]);
         m.ptr(f_wave_ty);
-        let f_wave = m.function("dx.op.waveReadLaneFirst.i32", f_wave_ty, Some(Attr::ReadOnly), false);
+        let f_wave = m.function(
+            "dx.op.waveReadLaneFirst.i32",
+            f_wave_ty,
+            Some(Attr::ReadOnly),
+            false,
+        );
 
         // Unused function + unused constant table to exercise DEAD cleanup.
         let f_dead_ty = m.func_ty(i32t, vec![i32t]);
@@ -1983,7 +2103,11 @@ mod tests {
         // Entry: fixed loads, ALU, branch facts (And / Cmp).
         for k in 0..8 {
             let off = m.i32(((next() % 4) as u32) * 4);
-            let r = m.call(b_entry, f_load, vec![op_load, h_srv, off, undef, mask15, four]);
+            let r = m.call(
+                b_entry,
+                f_load,
+                vec![op_load, h_srv, off, undef, mask15, four],
+            );
             let v = m.extract(b_entry, r, (k % 4) as u32);
             pool.push(v);
         }
@@ -2052,7 +2176,11 @@ mod tests {
 
         // Loop with induction phi + invariant table read.
         let l_phi = m.phi(b_loop, i32t);
-        let inv_r = m.call(b_loop, f_load, vec![op_load, h_srv, c0, undef, mask15, four]);
+        let inv_r = m.call(
+            b_loop,
+            f_load,
+            vec![op_load, h_srv, c0, undef, mask15, four],
+        );
         let inv_v = m.extract(b_loop, inv_r, 0);
         let l_next = m.bin(b_loop, Bin::Add, l_phi, inv_v);
         let l_cmp = m.cmp(b_loop, pred::IULT, l_next, c16);
@@ -2068,7 +2196,9 @@ mod tests {
         m.call(
             b_exit,
             f_store,
-            vec![op_store, h_uav, c0, undef, exit_phi, exit_phi, exit_phi, exit_phi, mask15, four],
+            vec![
+                op_store, h_uav, c0, undef, exit_phi, exit_phi, exit_phi, exit_phi, mask15, four,
+            ],
         );
         m.terminate(b_exit, Term::Ret);
         m
@@ -2149,7 +2279,14 @@ mod tests {
             let mut acc = s.m.i32(k);
             for step in 0..400u32 {
                 let off = s.m.i32((step % 32) * 4);
-                let r = s.op(b, "rawBufferLoad.i32", Attr::ReadOnly, s.t.res_ret, 139, &[h_srv, off, undef, mask, four]);
+                let r = s.op(
+                    b,
+                    "rawBufferLoad.i32",
+                    Attr::ReadOnly,
+                    s.t.res_ret,
+                    139,
+                    &[h_srv, off, undef, mask, four],
+                );
                 let v0 = s.m.extract(b, r, 0);
                 let v1 = s.m.extract(b, r, 1);
                 let m0 = s.op(b, "binary.i32", Attr::ReadNone, s.t.i32, 40, &[v0, v1]);
@@ -2158,7 +2295,14 @@ mod tests {
                 acc = s.m.bin(b, Bin::Xor, acc, sum);
             }
             let out_off = s.m.i32(0);
-            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[h_uav, out_off, undef, acc, acc, acc, acc, mask, four]);
+            s.op(
+                b,
+                "rawBufferStore.i32",
+                Attr::NoUnwind,
+                s.t.void,
+                140,
+                &[h_uav, out_off, undef, acc, acc, acc, acc, mask, four],
+            );
             s.m.terminate(b, Term::Ret);
             let dxil = black_box(s.finish());
             if k < 4 {
@@ -2190,11 +2334,21 @@ mod tests {
         m.function("main", main_ty, None, true);
         let tid_ty = m.func_ty(i32t, vec![i32t, i32t]);
         m.ptr(tid_ty);
-        let tid = m.function("dx.op.threadIdInGroup.i32", tid_ty, Some(Attr::ReadNone), false);
+        let tid = m.function(
+            "dx.op.threadIdInGroup.i32",
+            tid_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
         let bool_t = m.int(1);
         let heap_ty = m.func_ty(i32t, vec![i32t, i32t, bool_t, bool_t]);
         m.ptr(heap_ty);
-        let heap = m.function("dx.op.createHandleFromHeap", heap_ty, Some(Attr::ReadNone), false);
+        let heap = m.function(
+            "dx.op.createHandleFromHeap",
+            heap_ty,
+            Some(Attr::ReadNone),
+            false,
+        );
         let sink_ty = m.func_ty(void, vec![i32t, i32t, i32t]);
         m.ptr(sink_ty);
         let sink = m.function("dx.op.sink", sink_ty, Some(Attr::NoUnwind), false);
@@ -2212,7 +2366,9 @@ mod tests {
         m.optimise(REUSE);
         let index = |m: &Module, h: V| {
             let V::Inst(i) = h else { panic!() };
-            let Op::Call(_, args) = &m.insts[i as usize].op else { panic!() };
+            let Op::Call(_, args) = &m.insts[i as usize].op else {
+                panic!()
+            };
             args[1]
         };
         (index(&m, first), index(&m, second))

@@ -82,7 +82,11 @@ pub fn request(context: u32, voice: u32, line: i32) -> [u64; REQUEST_CELLS] {
     let _ = voice;
     let mut s = [0u64; REQUEST_CELLS];
     s[2] = u64::from(context);
-    s[3] = if line > 0 { u64::from(line as u32) } else { 0xFFFF_FFFF } | (u64::from(PARAMS) << 32);
+    s[3] = if line > 0 {
+        u64::from(line as u32)
+    } else {
+        0xFFFF_FFFF
+    } | (u64::from(PARAMS) << 32);
     s[4] = 4 << 32;
     s[5] = 2;
     s[8] = 0x0001_0101_0000_0002;
@@ -119,7 +123,14 @@ pub struct Watch {
 impl Watch {
     /// One look at a ped: the playing context (0: none), the last played, its voice.
     /// Returns the line to send, if a new one started.
-    pub fn look(&mut self, now: u64, subject: u32, playing: u32, last: u32, voice: u32) -> Option<Line> {
+    pub fn look(
+        &mut self,
+        now: u64,
+        subject: u32,
+        playing: u32,
+        last: u32,
+        voice: u32,
+    ) -> Option<Line> {
         let first = !self.seen.contains_key(&subject);
         let s = self.seen.entry(subject).or_default();
         let before = *s;
@@ -149,7 +160,11 @@ impl Watch {
         s.sent = new;
         s.sent_ms = now;
         self.sent += 1;
-        Some(Line { subject, voice, context: new })
+        Some(Line {
+            subject,
+            voice,
+            context: new,
+        })
     }
 
     /// Forgets peds not looked at since `before` (gone, or out of reach).
@@ -175,7 +190,8 @@ impl Say {
     /// Whether to play this line on the subject's copy now.
     pub fn admit(&mut self, now: u64, subject: u32, context: u32) -> bool {
         if let Some(&(was, at)) = self.said.get(&subject)
-            && (now.saturating_sub(at) < GAP_MS || (was == context && now.saturating_sub(at) < GAP_MS * 2))
+            && (now.saturating_sub(at) < GAP_MS
+                || (was == context && now.saturating_sub(at) < GAP_MS * 2))
         {
             self.dropped += 1;
             return false;
@@ -188,7 +204,12 @@ impl Say {
     /// The copies that spoke and have been quiet for [`MUTE_AFTER_MS`]: to mute again.
     /// Each is given once.
     pub fn to_mute(&mut self, now: u64) -> Vec<u32> {
-        let quiet: Vec<u32> = self.said.iter().filter(|(_, (_, at))| now.saturating_sub(*at) >= MUTE_AFTER_MS).map(|(&s, _)| s).collect();
+        let quiet: Vec<u32> = self
+            .said
+            .iter()
+            .filter(|(_, (_, at))| now.saturating_sub(*at) >= MUTE_AFTER_MS)
+            .map(|(&s, _)| s)
+            .collect();
         for s in &quiet {
             self.said.remove(s);
         }
@@ -215,7 +236,15 @@ mod tests {
 
     #[test]
     fn unfinish_undoes_finish() {
-        for x in [0u32, 1, 9, 0x1234_5678, 0xFFFF_FFFF, 0x8000_0000, 0xDEAD_BEEF] {
+        for x in [
+            0u32,
+            1,
+            9,
+            0x1234_5678,
+            0xFFFF_FFFF,
+            0x8000_0000,
+            0xDEAD_BEEF,
+        ] {
             assert_eq!(unfinish(finish(x)), x, "{x:#x}");
             assert_eq!(finish(unfinish(x)), x, "{x:#x}");
         }
@@ -230,7 +259,19 @@ mod tests {
     fn request_is_what_the_scripts_pass() {
         // A call traced in game: context 0xd57dd02e, no spoken-to entity.
         let s = request(0xD57D_D02E, 0, 0);
-        assert_eq!(&s[1..9], &[0, 0xD57D_D02E, 0xA7D9_38A5_FFFF_FFFF, 0x4_0000_0000, 2, 0, 0, 0x0001_0101_0000_0002]);
+        assert_eq!(
+            &s[1..9],
+            &[
+                0,
+                0xD57D_D02E,
+                0xA7D9_38A5_FFFF_FFFF,
+                0x4_0000_0000,
+                2,
+                0,
+                0,
+                0x0001_0101_0000_0002
+            ]
+        );
         assert_eq!(request(1, 0, 3)[3] as u32, 3, "a fixed line");
     }
 
@@ -238,11 +279,26 @@ mod tests {
     fn a_new_line_is_told_once() {
         let mut w = Watch::default();
         assert_eq!(w.look(0, 7, 0xC1, 0, 0x55), None, "first look: not news");
-        assert_eq!(w.look(250, 7, 0xC1, 0, 0x55), None, "the same line still playing");
+        assert_eq!(
+            w.look(250, 7, 0xC1, 0, 0x55),
+            None,
+            "the same line still playing"
+        );
         assert_eq!(w.look(500, 7, 0, 0xC1, 0x55), None, "it ended");
         let l = w.look(3000, 7, 0xC2, 0xC1, 0x55).expect("a new line");
-        assert_eq!(l, Line { subject: 7, voice: 0x55, context: 0xC2 });
-        assert_eq!(w.look(3250, 7, 0, 0xC2, 0x55), None, "its end is not another line");
+        assert_eq!(
+            l,
+            Line {
+                subject: 7,
+                voice: 0x55,
+                context: 0xC2
+            }
+        );
+        assert_eq!(
+            w.look(3250, 7, 0, 0xC2, 0x55),
+            None,
+            "its end is not another line"
+        );
     }
 
     #[test]
@@ -264,7 +320,11 @@ mod tests {
         w.look(0, 2, 0, 0, 0x66);
         assert!(w.look(300, 2, 0xA, 0, 0x66).is_some());
         w.forget_older(1000);
-        assert_eq!(w.look(5000, 2, 0xD, 0, 0x66), None, "forgotten: first look again");
+        assert_eq!(
+            w.look(5000, 2, 0xD, 0, 0x66),
+            None,
+            "forgotten: first look again"
+        );
     }
 
     #[test]

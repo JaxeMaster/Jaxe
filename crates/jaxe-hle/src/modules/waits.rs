@@ -31,10 +31,20 @@ extern "system" fn Sleep(_ms: u32) {
 extern "system" fn sleep_from(ms: u32, caller: usize) {
     // An offset past the image's end is a caller above the title, and
     // reads as one.
-    let place = runtime::main_image().and_then(|base| caller.checked_sub(base)).unwrap_or(0);
-    let ms = caps().iter().find(|c| c.0 == place).map_or(ms, |c| ms.min(c.1));
+    let place = runtime::main_image()
+        .and_then(|base| caller.checked_sub(base))
+        .unwrap_or(0);
+    let ms = caps()
+        .iter()
+        .find(|c| c.0 == place)
+        .map_or(ms, |c| ms.min(c.1));
+    if ms <= 2 {
+        pacer();
+    }
     // SAFETY: plain wait.
-    jaxe_gpu::framewaits::title_sleep(place, ms, || unsafe { windows_sys::Win32::System::Threading::Sleep(ms) });
+    jaxe_gpu::framewaits::title_sleep(place, ms, || unsafe {
+        windows_sys::Win32::System::Threading::Sleep(ms)
+    });
 }
 
 /// Test switch `JAXE_SLEEP_CAP=0x25a595c:0,0x1e951bb:1`: the most milliseconds
@@ -48,7 +58,10 @@ fn caps() -> &'static [(usize, u32)] {
             .split(',')
             .filter_map(|e| {
                 let (at, ms) = e.trim().split_once(':')?;
-                Some((usize::from_str_radix(at.trim().trim_start_matches("0x"), 16).ok()?, ms.trim().parse().ok()?))
+                Some((
+                    usize::from_str_radix(at.trim().trim_start_matches("0x"), 16).ok()?,
+                    ms.trim().parse().ok()?,
+                ))
             })
             .collect()
     })
@@ -73,7 +86,9 @@ fn wait_spin_us() -> u32 {
     static SPIN_US: OnceLock<u32> = OnceLock::new();
     *SPIN_US.get_or_init(|| {
         let raw = std::env::var("JAXE_WAIT_SPIN_US").ok();
-        let requested = raw.as_deref().and_then(|value| value.trim().parse::<u32>().ok());
+        let requested = raw
+            .as_deref()
+            .and_then(|value| value.trim().parse::<u32>().ok());
         let spin_us = parse_wait_spin_us(raw.as_deref());
         if let Some(requested) = requested {
             if requested > MAX_WAIT_SPIN_US {
@@ -154,10 +169,89 @@ extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
 
 /// Title `WaitForSingleObjectEx`; alertable waits are never spin-polled.
 extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
-    wait_ex_with_spin(timeout_ms, wait_spin_us(), alertable, |timeout, alertable| {
-        // SAFETY: forwards the title's handle, timeout, and alertable flag.
-        unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) }
-    })
+    wait_ex_with_spin(
+        timeout_ms,
+        wait_spin_us(),
+        alertable,
+        |timeout, alertable| {
+            // SAFETY: forwards the title's handle, timeout, and alertable flag.
+            unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) }
+        },
+    )
+}
+
+thread_local! {
+    /// This thread's sleeps of 2 ms or less so far, and its processor time
+    /// and the clock at the 100th.
+    static SHORT: std::cell::Cell<(u32, u64, Option<Instant>)> =
+        const { std::cell::Cell::new((0, 0, None)) };
+}
+
+/// The threads [`pacer`] has put in the sound class.
+static PACERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The title paces its sound with threads that sleep 1 and 2 ms, over and
+/// over, and signal the mixer between: clocks, not workers. Left at normal
+/// priority beside a dozen of its own at the highest, on a PC whose cores are
+/// all busy their signal came 9 to 25 ms late about once a picture frame,
+/// and the sound broke up with it. A thread that has
+/// slept 2 ms or less 600 times and worked under 30 % of the time between its
+/// 100th and 600th such sleep is taken for one of them: up to three are put
+/// in Windows' class for sound threads (`JAXE_SOUND_THREADS=0`: none).
+fn pacer() {
+    let (n, cpu, at) = SHORT.get();
+    if n > 600 {
+        return;
+    }
+    let n = n + 1;
+    if n == 100 {
+        SHORT.set((n, thread_cpu(), Some(Instant::now())));
+        return;
+    }
+    SHORT.set((n, cpu, at));
+    if n != 600 || !super::audio::sound_threads() {
+        return;
+    }
+    let Some(at) = at else { return };
+    let wall = (at.elapsed().as_nanos() / 100) as u64;
+    let busy = thread_cpu().saturating_sub(cpu) * 100 / wall.max(1);
+    let class = busy < 30
+        && PACERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3
+        && super::audio::sound_class();
+    #[cfg(windows)]
+    // SAFETY: the current thread's id.
+    let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    #[cfg(not(windows))]
+    let thread = 0u32;
+    tracing::info!(
+        thread,
+        busy_percent = busy,
+        class,
+        "a thread of the title sleeps 1 and 2 ms over and over (sound class if `class`)"
+    );
+}
+
+/// The calling thread's processor time, in 100 ns.
+fn thread_cpu() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadTimes};
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut made, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the current thread's pseudo-handle and outputs of the right kind.
+    unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut made,
+            &mut ended,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    ticks(kernel) + ticks(user)
 }
 
 pub(crate) fn module() -> HleModule {

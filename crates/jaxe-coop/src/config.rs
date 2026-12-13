@@ -78,7 +78,10 @@ pub struct Config {
 }
 
 pub fn switch(value: &str) -> bool {
-    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "on" | "true" | "yes"
+    )
 }
 
 fn switch_or(value: Option<&str>, default: bool) -> bool {
@@ -97,7 +100,11 @@ pub(crate) fn peer(text: &str, default_port: u16) -> Result<SocketAddr, String> 
     if let Ok(ip) = text.parse::<IpAddr>() {
         return Ok(SocketAddr::new(ip, default_port));
     }
-    let with_port = if text.contains(':') { text.to_owned() } else { format!("{text}:{default_port}") };
+    let with_port = if text.contains(':') {
+        text.to_owned()
+    } else {
+        format!("{text}:{default_port}")
+    };
     with_port
         .to_socket_addrs()
         .ok()
@@ -109,23 +116,42 @@ impl Config {
     /// The settings `get` holds (a lookup by variable name), or why they
     /// cannot be used.
     pub fn from(get: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let text = |name: &str| get(name).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let text = |name: &str| {
+            get(name)
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        };
         let port = match text("JAXE_COOP_PORT") {
-            Some(v) => v.parse::<u16>().ok().filter(|&p| p != 0).ok_or(format!("JAXE_COOP_PORT: {v:?} is not a port"))?,
+            Some(v) => v
+                .parse::<u16>()
+                .ok()
+                .filter(|&p| p != 0)
+                .ok_or(format!("JAXE_COOP_PORT: {v:?} is not a port"))?,
             None => DEFAULT_PORT,
         };
-        let role = match text("JAXE_COOP_ROLE").map(|v| v.to_ascii_lowercase()).as_deref() {
+        let role = match text("JAXE_COOP_ROLE")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
             None | Some("host") => Role::Host,
             Some("guest") => Role::Guest,
-            Some(other) => return Err(format!("JAXE_COOP_ROLE: {other:?} is neither host nor guest")),
+            Some(other) => {
+                return Err(format!(
+                    "JAXE_COOP_ROLE: {other:?} is neither host nor guest"
+                ));
+            }
         };
         let host = match (role, text("JAXE_COOP_PEER")) {
             (Role::Guest, Some(v)) => Some(peer(&v, port)?),
-            (Role::Guest, None) => return Err("JAXE_COOP_PEER: a guest needs the host's address".into()),
+            (Role::Guest, None) => {
+                return Err("JAXE_COOP_PEER: a guest needs the host's address".into());
+            }
             (Role::Host, _) => None,
         };
         let bind_ip = match text("JAXE_COOP_BIND") {
-            Some(v) => v.parse::<IpAddr>().map_err(|_| format!("JAXE_COOP_BIND: {v:?} is not an address"))?,
+            Some(v) => v
+                .parse::<IpAddr>()
+                .map_err(|_| format!("JAXE_COOP_BIND: {v:?} is not an address"))?,
             None => match host {
                 Some(h) if h.ip().is_loopback() => h.ip(),
                 Some(SocketAddr::V6(_)) => IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
@@ -134,19 +160,33 @@ impl Config {
         };
         // The host's port is the one guests are told; a guest's can be any.
         let bind = SocketAddr::new(bind_ip, if role == Role::Host { port } else { 0 });
-        let puppet = match text("JAXE_COOP_PUPPET").map(|v| v.to_ascii_lowercase()).as_deref() {
+        let puppet = match text("JAXE_COOP_PUPPET")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
             None | Some("task") => Puppet::Task,
             Some("warp") => Puppet::Warp,
-            Some(other) => return Err(format!("JAXE_COOP_PUPPET: {other:?} is neither warp nor task")),
+            Some(other) => {
+                return Err(format!(
+                    "JAXE_COOP_PUPPET: {other:?} is neither warp nor task"
+                ));
+            }
         };
-        let weather = match text("JAXE_COOP_WEATHER").map(|v| v.to_ascii_lowercase()).as_deref() {
+        let weather = match text("JAXE_COOP_WEATHER")
+            .map(|v| v.to_ascii_lowercase())
+            .as_deref()
+        {
             // State by default: with type, the guest's own cycle blended on to its next
             // weather and was set back every 10 s (seen: 73 sets in 12 minutes); the
             // whole state (both weathers and the blend) holds (seen in the game).
             Some("type") => Weather::Type,
             None | Some("state" | "on") => Weather::State,
             Some("off") => Weather::Off,
-            Some(other) => return Err(format!("JAXE_COOP_WEATHER: {other:?} is not type, state or off")),
+            Some(other) => {
+                return Err(format!(
+                    "JAXE_COOP_WEATHER: {other:?} is not type, state or off"
+                ));
+            }
         };
         Ok(Self {
             role,
@@ -193,7 +233,10 @@ mod tests {
     use super::*;
 
     fn config(vars: &[(&str, &str)]) -> Result<Config, String> {
-        let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
         Config::from(&|name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()))
     }
 
@@ -202,7 +245,10 @@ mod tests {
         let c = config(&[]).unwrap();
         assert_eq!(c.role, Role::Host);
         assert_eq!(c.bind, "0.0.0.0:7790".parse().unwrap());
-        assert_eq!((c.host, c.ghost, c.puppet, c.time, c.weather), (None, true, Puppet::Task, true, Weather::State));
+        assert_eq!(
+            (c.host, c.ghost, c.puppet, c.time, c.weather),
+            (None, true, Puppet::Task, true, Weather::State)
+        );
         assert_eq!(c.name, "Player 1");
     }
 
@@ -215,19 +261,41 @@ mod tests {
 
     #[test]
     fn a_guest_needs_the_hosts_address() {
-        assert!(config(&[("JAXE_COOP_ROLE", "guest")]).unwrap_err().contains("JAXE_COOP_PEER"));
-        let c = config(&[("JAXE_COOP_ROLE", "Guest"), ("JAXE_COOP_PEER", "203.0.113.9")]).unwrap();
+        assert!(
+            config(&[("JAXE_COOP_ROLE", "guest")])
+                .unwrap_err()
+                .contains("JAXE_COOP_PEER")
+        );
+        let c = config(&[
+            ("JAXE_COOP_ROLE", "Guest"),
+            ("JAXE_COOP_PEER", "203.0.113.9"),
+        ])
+        .unwrap();
         assert_eq!(c.host, Some("203.0.113.9:7790".parse().unwrap()));
         assert_eq!(c.bind, "0.0.0.0:0".parse().unwrap());
-        let c = config(&[("JAXE_COOP_ROLE", "guest"), ("JAXE_COOP_PEER", "203.0.113.9:9000"), ("JAXE_COOP_PORT", "8000")]).unwrap();
+        let c = config(&[
+            ("JAXE_COOP_ROLE", "guest"),
+            ("JAXE_COOP_PEER", "203.0.113.9:9000"),
+            ("JAXE_COOP_PORT", "8000"),
+        ])
+        .unwrap();
         assert_eq!(c.host, Some("203.0.113.9:9000".parse().unwrap()));
-        let c = config(&[("JAXE_COOP_ROLE", "guest"), ("JAXE_COOP_PEER", "[2001:db8::1]:9000")]).unwrap();
+        let c = config(&[
+            ("JAXE_COOP_ROLE", "guest"),
+            ("JAXE_COOP_PEER", "[2001:db8::1]:9000"),
+        ])
+        .unwrap();
         assert_eq!(c.bind, "[::]:0".parse().unwrap());
     }
 
     #[test]
     fn a_guest_of_a_loopback_host_binds_loopback() {
-        let c = config(&[("JAXE_COOP_ROLE", "guest"), ("JAXE_COOP_PEER", "127.0.0.1"), ("JAXE_COOP_PORT", "7791")]).unwrap();
+        let c = config(&[
+            ("JAXE_COOP_ROLE", "guest"),
+            ("JAXE_COOP_PEER", "127.0.0.1"),
+            ("JAXE_COOP_PORT", "7791"),
+        ])
+        .unwrap();
         assert_eq!(c.host, Some("127.0.0.1:7791".parse().unwrap()));
         assert_eq!(c.bind, "127.0.0.1:0".parse().unwrap());
     }
@@ -245,7 +313,10 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(c.bind, "127.0.0.1:7800".parse().unwrap());
-        assert_eq!((c.name.as_str(), c.ghost, c.puppet, c.time, c.weather), ("Ann", false, Puppet::Warp, false, Weather::State));
+        assert_eq!(
+            (c.name.as_str(), c.ghost, c.puppet, c.time, c.weather),
+            ("Ann", false, Puppet::Warp, false, Weather::State)
+        );
         for (name, value) in [
             ("JAXE_COOP_ROLE", "server"),
             ("JAXE_COOP_PORT", "0"),
@@ -254,7 +325,10 @@ mod tests {
             ("JAXE_COOP_PUPPET", "fly"),
             ("JAXE_COOP_WEATHER", "sunny"),
         ] {
-            assert!(config(&[(name, value)]).unwrap_err().starts_with(name), "{name}={value}");
+            assert!(
+                config(&[(name, value)]).unwrap_err().starts_with(name),
+                "{name}={value}"
+            );
         }
         assert!(switch("ON") && switch("1") && !switch("") && !switch("off"));
     }

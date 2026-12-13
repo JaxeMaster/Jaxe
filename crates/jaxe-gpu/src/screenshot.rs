@@ -110,14 +110,21 @@ pub(crate) fn record(
     let desc = unsafe { back.GetDesc() };
     let hdr_active = crate::hdr::hdr_active();
     if texel_for(desc.Format, hdr_active).is_none() {
-        tracing::warn!(format = desc.Format.0, "screenshot: unsupported back buffer format");
+        tracing::warn!(
+            format = desc.Format.0,
+            "screenshot: unsupported back buffer format"
+        );
         return None;
     }
     let Some((buffer, footprint)) = crate::capture::read_back(device, list, back) else {
         tracing::warn!("screenshot: readback buffer allocation failed");
         return None;
     };
-    Some(Screenshot { buffer, footprint, hdr_active })
+    Some(Screenshot {
+        buffer,
+        footprint,
+        hdr_active,
+    })
 }
 
 fn texel_for(format: DXGI_FORMAT, hdr_active: bool) -> Option<Texel> {
@@ -189,7 +196,10 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
     }
     let f = shot.footprint.Footprint;
     let Some(texel) = texel_for(f.Format, shot.hdr_active) else {
-        tracing::warn!(format = f.Format.0, "screenshot: unsupported back buffer format");
+        tracing::warn!(
+            format = f.Format.0,
+            "screenshot: unsupported back buffer format"
+        );
         return;
     };
     let width = f.Width as usize;
@@ -222,12 +232,19 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
     // SAFETY: `shot.buffer` is a live readback buffer.
     let buf_width = unsafe { shot.buffer.GetDesc().Width };
     if buf_width < needed as u64 {
-        tracing::warn!(buf_width, needed, "screenshot: readback buffer smaller than footprint");
+        tracing::warn!(
+            buf_width,
+            needed,
+            "screenshot: readback buffer smaller than footprint"
+        );
         return;
     }
     let hmem = {
         let mut data = std::ptr::null_mut();
-        let read_range = D3D12_RANGE { Begin: offset, End: needed };
+        let read_range = D3D12_RANGE {
+            Begin: offset,
+            End: needed,
+        };
         // SAFETY: the GPU copy into `shot.buffer` has finished, and `read_range`
         // lies within the buffer's allocation.
         if let Err(e) = unsafe { shot.buffer.Map(0, Some(&read_range), Some(&mut data)) } {
@@ -236,7 +253,12 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
         }
         // SAFETY: mapped for at least `needed` bytes starting at `data`.
         let src = unsafe { std::slice::from_raw_parts(data.cast::<u8>().add(offset), span) };
-        let hmem = build_dib_hglobal(src, [width, height, pitch], texel, crate::hdr::paper_white());
+        let hmem = build_dib_hglobal(
+            src,
+            [width, height, pitch],
+            texel,
+            crate::hdr::paper_white(),
+        );
         let written = D3D12_RANGE { Begin: 0, End: 0 };
         // SAFETY: matches `Map` above; the CPU wrote nothing to the readback buffer.
         unsafe { shot.buffer.Unmap(0, Some(&written)) };
@@ -251,11 +273,20 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
     if !set_clipboard_dib(hmem) {
         return;
     }
-    tracing::info!(width = f.Width, height = f.Height, "screenshot: copied frame to clipboard");
+    tracing::info!(
+        width = f.Width,
+        height = f.Height,
+        "screenshot: copied frame to clipboard"
+    );
     show_copied_note();
 }
 
-fn build_dib_hglobal(src: &[u8], [width, height, pitch]: [usize; 3], texel: Texel, paper_white: f32) -> Option<HGLOBAL> {
+fn build_dib_hglobal(
+    src: &[u8],
+    [width, height, pitch]: [usize; 3],
+    texel: Texel,
+    paper_white: f32,
+) -> Option<HGLOBAL> {
     let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
     let pixel_bytes = width.checked_mul(height)?.checked_mul(4)?;
     let image_size = u32::try_from(pixel_bytes).ok()?;
@@ -428,9 +459,12 @@ fn convert_to_bgra_bottom_up(
                     let nb = pq_nits[((w >> 20) & 0x3FF) as usize];
                     // Rec.2020 linear nits -> Rec.709 linear scaled to paper white,
                     // matching `crate::planes`'s SDR fallback.
-                    let lr = (1.6604910 * nr - 0.5876411 * ng - 0.0728499 * nb).max(0.0) * inv_white;
-                    let lg = (-0.1245505 * nr + 1.1328999 * ng - 0.0083494 * nb).max(0.0) * inv_white;
-                    let lb = (-0.0181508 * nr - 0.1005789 * ng + 1.1187297 * nb).max(0.0) * inv_white;
+                    let lr =
+                        (1.6604910 * nr - 0.5876411 * ng - 0.0728499 * nb).max(0.0) * inv_white;
+                    let lg =
+                        (-0.1245505 * nr + 1.1328999 * ng - 0.0083494 * nb).max(0.0) * inv_white;
+                    let lb =
+                        (-0.0181508 * nr - 0.1005789 * ng + 1.1187297 * nb).max(0.0) * inv_white;
                     d[0] = srgb_from_lut(srgb, tone_map_sdr(lb));
                     d[1] = srgb_from_lut(srgb, tone_map_sdr(lg));
                     d[2] = srgb_from_lut(srgb, tone_map_sdr(lr));
@@ -502,7 +536,9 @@ fn pq_decode_nits(pq: f32) -> f32 {
 fn pq_decode_lut() -> &'static [f32; 1024] {
     static LUT: OnceLock<Box<[f32; 1024]>> = OnceLock::new();
     LUT.get_or_init(|| {
-        let vals: Vec<f32> = (0..1024).map(|i| pq_decode_nits(i as f32 / 1023.0)).collect();
+        let vals: Vec<f32> = (0..1024)
+            .map(|i| pq_decode_nits(i as f32 / 1023.0))
+            .collect();
         vals.into_boxed_slice().try_into().expect("1024 entries")
     })
 }
@@ -535,7 +571,9 @@ fn srgb_lut() -> &'static [u8; SRGB_STEPS + 1] {
                 (c * 255.0).round().clamp(0.0, 255.0) as u8
             })
             .collect();
-        vals.into_boxed_slice().try_into().expect("SRGB_STEPS + 1 entries")
+        vals.into_boxed_slice()
+            .try_into()
+            .expect("SRGB_STEPS + 1 entries")
     })
 }
 
@@ -606,14 +644,20 @@ mod tests {
         assert_eq!(dst[1], dst[2]);
         assert_eq!(dst[3], 255);
         // 2000 nits compresses cleanly near 255 without wrapping or NaN.
-        assert!(dst[4] >= 250 && dst[7] == 255, "highlight got {:?}", &dst[4..8]);
+        assert!(
+            dst[4] >= 250 && dst[7] == 255,
+            "highlight got {:?}",
+            &dst[4..8]
+        );
     }
 
     #[test]
     fn rgba16f_decodes_half_and_encodes_srgb() {
         // 0.5 half = 0x3800, 1.0 half = 0x3C00, -1.0 half = 0xBC00, NaN = 0x7E00.
         let mut src = Vec::new();
-        for h in [0x3C00u16, 0x3800, 0x0000, 0x3C00, 0xBC00, 0x7E00, 0x7C00, 0x0000] {
+        for h in [
+            0x3C00u16, 0x3800, 0x0000, 0x3C00, 0xBC00, 0x7E00, 0x7C00, 0x0000,
+        ] {
             src.extend_from_slice(&h.to_le_bytes());
         }
         let mut dst = [0u8; 8];
@@ -625,10 +669,25 @@ mod tests {
 
     #[test]
     fn texel_for_maps_swap_chain_formats() {
-        assert_eq!(texel_for(DXGI_FORMAT_R8G8B8A8_UNORM, false), Some(Texel::Rgba8));
-        assert_eq!(texel_for(DXGI_FORMAT_B8G8R8A8_UNORM, false), Some(Texel::Bgra8));
-        assert_eq!(texel_for(DXGI_FORMAT_R10G10B10A2_UNORM, false), Some(Texel::Rgb10a2));
-        assert_eq!(texel_for(DXGI_FORMAT_R10G10B10A2_UNORM, true), Some(Texel::Rgb10a2Pq));
-        assert_eq!(texel_for(DXGI_FORMAT_R16G16B16A16_FLOAT, false), Some(Texel::Rgba16f));
+        assert_eq!(
+            texel_for(DXGI_FORMAT_R8G8B8A8_UNORM, false),
+            Some(Texel::Rgba8)
+        );
+        assert_eq!(
+            texel_for(DXGI_FORMAT_B8G8R8A8_UNORM, false),
+            Some(Texel::Bgra8)
+        );
+        assert_eq!(
+            texel_for(DXGI_FORMAT_R10G10B10A2_UNORM, false),
+            Some(Texel::Rgb10a2)
+        );
+        assert_eq!(
+            texel_for(DXGI_FORMAT_R10G10B10A2_UNORM, true),
+            Some(Texel::Rgb10a2Pq)
+        );
+        assert_eq!(
+            texel_for(DXGI_FORMAT_R16G16B16A16_FLOAT, false),
+            Some(Texel::Rgba16f)
+        );
     }
 }

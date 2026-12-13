@@ -32,7 +32,9 @@ pub fn use_shader_cache(dir: PathBuf) {
         Ok(cache) => {
             let _ = CACHE.set(cache);
         }
-        Err(e) => tracing::warn!(error = %e, "shader cache: cannot be opened, every shader is translated afresh"),
+        Err(e) => {
+            tracing::warn!(error = %e, "shader cache: cannot be opened, every shader is translated afresh")
+        }
     }
 }
 
@@ -58,7 +60,11 @@ fn build() -> &'static [u8; 32] {
             );
         }
         let mut hash = blake3::Hasher::new();
-        for source in jaxe_shader::sources().iter().copied().chain([include_str!("shader_cache.rs")]) {
+        for source in jaxe_shader::sources()
+            .iter()
+            .copied()
+            .chain([include_str!("shader_cache.rs")])
+        {
             hash.update(&(source.len() as u64).to_le_bytes());
             hash.update(source.as_bytes());
         }
@@ -98,6 +104,21 @@ fn build() -> &'static [u8; 32] {
         }
         // And which clean-up passes ran over the translated code.
         hash.update(&jaxe_shader::emit::shader_opt().to_le_bytes());
+        // And which of the host's own float forms the translation used (the
+        // card's instructions on RDNA), and whether the UAVs were made globally
+        // coherent (an AMD host needs it; a translation made for one host is
+        // not used on another).
+        hash.update(&[jaxe_shader::emit::host_rdna_float() as u8]);
+        hash.update(&[u8::from(jaxe_shader::emit::coherent_views_enabled())]);
+        // And the kill form the pixel programs are translated with: the
+        // effective value, so a translation made for another host's form is
+        // not served to this one.
+        if let Some(key) = jaxe_shader::emit::no_live_quads_key() {
+            hash.update(key.as_bytes());
+        }
+        if let Some(key) = jaxe_shader::emit::kills_go_on_key() {
+            hash.update(key.as_bytes());
+        }
         *hash.finalize().as_bytes()
     })
 }
@@ -113,7 +134,8 @@ pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
 /// (`jaxe_shader::emit::translate_quad_masked`), from the cache when there
 /// is one: an entry of its own, beside the program's translation.
 pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| jaxe_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
+    let translate =
+        |c: &[u8]| jaxe_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
     translation(container, "shader-quad-mask.dxil", translate)
 }
 
@@ -183,7 +205,14 @@ fn cached(
     container: &[u8],
     translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
+    let input = [
+        &build[..],
+        &[u8::from(wave32)],
+        &[u8::from(diagnostics)],
+        &rules[..],
+        container,
+    ]
+    .concat();
     debug_assert_eq!(input.len(), KEYED + container.len());
     let converter = Translate {
         id,
@@ -404,7 +433,12 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     let n = r.word()? as usize;
     let mut constant_reads = Vec::with_capacity(n.min(256));
     for _ in 0..n {
-        constant_reads.push((u8::try_from(r.word()?).ok()?, r.word()?, r.word()?, r.word()?));
+        constant_reads.push((
+            u8::try_from(r.word()?).ok()?,
+            r.word()?,
+            r.word()?,
+            r.word()?,
+        ));
     }
     let n = r.word()? as usize;
     let mut slot_views = Vec::with_capacity(n.min(256));

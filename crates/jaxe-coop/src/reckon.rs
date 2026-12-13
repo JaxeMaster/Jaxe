@@ -67,13 +67,53 @@ impl Policy {
     pub const fn of(kind: Kind) -> Policy {
         match kind {
             // The player is watched closely: a half metre is what a walking copy hides in its catch-up.
-            Kind::Walker => Policy { pos_m: 0.4, heading_rad: 0.35, vel_ms: 1.0, min_ms: 33, max_ms: 500, horizon_ms: 600, accel_max: 0.0, accel_fade_s: 0.0, yaw_rate_max: 0.0 },
+            Kind::Walker => Policy {
+                pos_m: 0.4,
+                heading_rad: 0.35,
+                vel_ms: 1.0,
+                min_ms: 33,
+                max_ms: 500,
+                horizon_ms: 600,
+                accel_max: 0.0,
+                accel_fade_s: 0.0,
+                yaw_rate_max: 0.0,
+            },
             // A car drifts more than 1 m before the copy's nudges (CAR_NUDGE_M 1.5) would act.
-            Kind::Car => Policy { pos_m: 0.8, heading_rad: 0.10, vel_ms: 2.0, min_ms: 33, max_ms: 400, horizon_ms: 600, accel_max: 12.0, accel_fade_s: 0.6, yaw_rate_max: 2.0 },
-            Kind::CrowdPed => Policy { pos_m: 0.8, heading_rad: 0.35, vel_ms: 1.5, min_ms: 100, max_ms: 1000, horizon_ms: 1200, accel_max: 0.0, accel_fade_s: 0.0, yaw_rate_max: 0.0 },
+            Kind::Car => Policy {
+                pos_m: 0.8,
+                heading_rad: 0.10,
+                vel_ms: 2.0,
+                min_ms: 33,
+                max_ms: 400,
+                horizon_ms: 600,
+                accel_max: 12.0,
+                accel_fade_s: 0.6,
+                yaw_rate_max: 2.0,
+            },
+            Kind::CrowdPed => Policy {
+                pos_m: 0.8,
+                heading_rad: 0.35,
+                vel_ms: 1.5,
+                min_ms: 100,
+                max_ms: 1000,
+                horizon_ms: 1200,
+                accel_max: 0.0,
+                accel_fade_s: 0.0,
+                yaw_rate_max: 0.0,
+            },
             // (Looser, at a distance up to 4.5 m and 9 m/s, a braking car's copy ran on 6 m and more
             // and was put back outright: the playtest's turning, jumping traffic.)
-            Kind::CrowdCar => Policy { pos_m: 1.0, heading_rad: 0.12, vel_ms: 2.0, min_ms: 100, max_ms: 700, horizon_ms: 1000, accel_max: 8.0, accel_fade_s: 0.6, yaw_rate_max: 1.5 },
+            Kind::CrowdCar => Policy {
+                pos_m: 1.0,
+                heading_rad: 0.12,
+                vel_ms: 2.0,
+                min_ms: 100,
+                max_ms: 700,
+                horizon_ms: 1000,
+                accel_max: 8.0,
+                accel_fade_s: 0.6,
+                yaw_rate_max: 1.5,
+            },
         }
     }
 
@@ -83,7 +123,11 @@ impl Policy {
     /// velocity does not (a stop must be sent at any distance, or the copy runs on).
     pub fn at_distance(self, dist_m: f32) -> Policy {
         let scale = (1.0 + dist_m.max(0.0) / FAR_M).min(FAR_MAX_SCALE);
-        Policy { pos_m: self.pos_m * scale, heading_rad: self.heading_rad * scale, ..self }
+        Policy {
+            pos_m: self.pos_m * scale,
+            heading_rad: self.heading_rad * scale,
+            ..self
+        }
     }
 }
 
@@ -117,7 +161,12 @@ impl Track {
 
     /// Where the thing is predicted to be at `t_ms` (None before the first update).
     pub fn predict(&self, policy: &Policy, t_ms: u32) -> Option<Kin> {
-        Some(predict(policy, self.prev.as_ref(), self.last.as_ref()?, t_ms))
+        Some(predict(
+            policy,
+            self.prev.as_ref(),
+            self.last.as_ref()?,
+            t_ms,
+        ))
     }
 }
 
@@ -143,7 +192,10 @@ pub fn angle_diff(a: f32, b: f32) -> f32 {
 pub fn predict(policy: &Policy, prev: Option<&Kin>, last: &Kin, t_ms: u32) -> Kin {
     let ahead = dt_ms(last.t_ms, t_ms).clamp(0, policy.horizon_ms as i32);
     let t = ahead as f32 / 1000.0;
-    let mut out = Kin { t_ms: last.t_ms.wrapping_add(ahead as u32), ..*last };
+    let mut out = Kin {
+        t_ms: last.t_ms.wrapping_add(ahead as u32),
+        ..*last
+    };
     let (mut acc, mut yaw_rate) = ([0.0f32; 3], 0.0f32);
     if let Some(prev) = prev {
         let dt = dt_ms(prev.t_ms, last.t_ms) as f32 / 1000.0;
@@ -157,7 +209,8 @@ pub fn predict(policy: &Policy, prev: Option<&Kin>, last: &Kin, t_ms: u32) -> Ki
                 }
             }
             if policy.yaw_rate_max > 0.0 {
-                yaw_rate = (angle_diff(prev.heading, last.heading) / dt).clamp(-policy.yaw_rate_max, policy.yaw_rate_max);
+                yaw_rate = (angle_diff(prev.heading, last.heading) / dt)
+                    .clamp(-policy.yaw_rate_max, policy.yaw_rate_max);
             }
         }
     }
@@ -183,7 +236,11 @@ pub fn predict(policy: &Policy, prev: Option<&Kin>, last: &Kin, t_ms: u32) -> Ki
             let (mut lo, mut hi) = (0.0f32, t);
             for _ in 0..24 {
                 let mid = 0.5 * (lo + hi);
-                if speed + a_along * along(mid).0 > 0.0 { lo = mid } else { hi = mid }
+                if speed + a_along * along(mid).0 > 0.0 {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
             }
             s = lo;
             out.vel = [0.0; 3];
@@ -238,7 +295,9 @@ pub enum Why {
 /// Whether `now` (the truth, read at `now_ms` on the sender's clock) is to be sent, given
 /// what was sent before; and why. `now.t_ms` is taken as `now_ms`.
 pub fn decide(policy: &Policy, sent: &Track, now: &Kin) -> Option<Why> {
-    let Some(last) = sent.last else { return Some(Why::First) };
+    let Some(last) = sent.last else {
+        return Some(Why::First);
+    };
     let since = dt_ms(last.t_ms, now.t_ms);
     if since < 0 {
         return Some(Why::Keyframe); // the clock jumped back: say where we are
@@ -268,7 +327,15 @@ pub fn decide(policy: &Policy, sent: &Track, now: &Kin) -> Option<Why> {
 /// The question the sender asks each look: send `now` (read at `now_ms`)?
 /// `last_sent` is what both ends know (the sender's [`Track`] of its own sends).
 pub fn should_send(policy: &Policy, last_sent: &Track, now_state: &Kin, now_ms: u32) -> bool {
-    decide(policy, last_sent, &Kin { t_ms: now_ms, ..*now_state }).is_some()
+    decide(
+        policy,
+        last_sent,
+        &Kin {
+            t_ms: now_ms,
+            ..*now_state
+        },
+    )
+    .is_some()
 }
 
 /// Position in centimetres, velocity in 1/16 m/s, heading in 1/4096 turns: the steps a
@@ -290,7 +357,12 @@ mod tests {
     use super::*;
 
     fn kin(t_ms: u32, x: f32, vx: f32) -> Kin {
-        Kin { t_ms, pos: [x, 0.0, 0.0], vel: [vx, 0.0, 0.0], ..Default::default() }
+        Kin {
+            t_ms,
+            pos: [x, 0.0, 0.0],
+            vel: [vx, 0.0, 0.0],
+            ..Default::default()
+        }
     }
 
     fn walker() -> Policy {
@@ -316,7 +388,10 @@ mod tests {
 
     #[test]
     fn the_first_look_is_sent() {
-        assert_eq!(decide(&walker(), &Track::default(), &kin(0, 0.0, 0.0)), Some(Why::First));
+        assert_eq!(
+            decide(&walker(), &Track::default(), &kin(0, 0.0, 0.0)),
+            Some(Why::First)
+        );
     }
 
     #[test]
@@ -338,7 +413,13 @@ mod tests {
         // Walks a circle of 1.5 m radius at 2 m/s.
         let circle = |t: u32| {
             let a = 2.0 / 1.5 * t as f32 / 1000.0;
-            Kin { t_ms: t, pos: [1.5 * a.sin(), 1.5 * (1.0 - a.cos()), 0.0], vel: [2.0 * a.cos(), 2.0 * a.sin(), 0.0], heading: a, mode: 1 }
+            Kin {
+                t_ms: t,
+                pos: [1.5 * a.sin(), 1.5 * (1.0 - a.cos()), 0.0],
+                vel: [2.0 * a.cos(), 2.0 * a.sin(), 0.0],
+                heading: a,
+                mode: 1,
+            }
         };
         let (n, worst) = run(&walker(), 10, circle);
         assert!(n > 25 && n < 300, "{n}"); // more than keyframes, far fewer than 300 looks
@@ -352,15 +433,23 @@ mod tests {
         sent.accept(kin(0, 0.0, 2.0));
         // It stops dead at 0.5 s (1 m): the prediction says 1.0 m + more and runs away.
         let stopped = |t: u32| kin(t, 1.0, 0.0);
-        let first = (34..500u32).step_by(33).find(|&t| should_send(&walker(), &sent, &stopped(t), t));
+        let first = (34..500u32)
+            .step_by(33)
+            .find(|&t| should_send(&walker(), &sent, &stopped(t), t));
         assert!(first.is_some_and(|t| t <= 300), "{first:?}");
     }
 
     #[test]
     fn a_change_of_mode_is_sent_at_once_but_not_faster_than_the_rate() {
         let mut sent = Track::default();
-        sent.accept(Kin { mode: 1, ..kin(0, 0.0, 0.0) });
-        let now = Kin { mode: 2, ..kin(0, 0.0, 0.0) };
+        sent.accept(Kin {
+            mode: 1,
+            ..kin(0, 0.0, 0.0)
+        });
+        let now = Kin {
+            mode: 2,
+            ..kin(0, 0.0, 0.0)
+        };
         assert!(!should_send(&walker(), &sent, &now, 10)); // under min_ms
         assert!(should_send(&walker(), &sent, &now, 40));
     }
@@ -408,7 +497,10 @@ mod tests {
         let (a, b) = (kin(0, 0.0, 10.0), kin(100, 1.05, 10.5)); // 5 m/s²
         let near = predict(&p, Some(&a), &b, 200); // 100 ms on
         let line = 1.05 + 10.5 * 0.1;
-        assert!(near.pos[0] > line && near.pos[0] < line + 0.5 * 5.0 * 0.01 + 1e-4, "{near:?}");
+        assert!(
+            near.pos[0] > line && near.pos[0] < line + 0.5 * 5.0 * 0.01 + 1e-4,
+            "{near:?}"
+        );
         // After the fade the speed is held: 10.5 + 5 * 0.6 / 2 = 12 m/s.
         let late = predict(&p, Some(&a), &b, 100 + 600);
         assert!((late.vel[0] - 12.0).abs() < 1e-3, "{late:?}");
@@ -429,15 +521,28 @@ mod tests {
     #[test]
     fn a_car_turn_is_followed_by_the_yaw_rate() {
         let p = Policy::of(Kind::Car);
-        let a = Kin { heading: 0.0, ..kin(0, 0.0, 10.0) };
-        let b = Kin { heading: 0.1, ..kin(100, 1.0, 10.0) }; // 1 rad/s
+        let a = Kin {
+            heading: 0.0,
+            ..kin(0, 0.0, 10.0)
+        };
+        let b = Kin {
+            heading: 0.1,
+            ..kin(100, 1.0, 10.0)
+        }; // 1 rad/s
         let s = predict(&p, Some(&a), &b, 300);
         assert!((s.heading - 0.3).abs() < 1e-3, "{}", s.heading);
         // Across the wrap.
         let a = Kin { heading: 3.1, ..a };
-        let b = Kin { heading: -3.0832, ..b }; // +0.1 across PI
+        let b = Kin {
+            heading: -3.0832,
+            ..b
+        }; // +0.1 across PI
         let s = predict(&p, Some(&a), &b, 200);
-        assert!(angle_diff(s.heading, -3.0832 + 0.1).abs() < 1e-3, "{}", s.heading);
+        assert!(
+            angle_diff(s.heading, -3.0832 + 0.1).abs() < 1e-3,
+            "{}",
+            s.heading
+        );
     }
 
     #[test]
@@ -446,7 +551,13 @@ mod tests {
         // 15 m/s along x, weaving: y = 3 sin(t) m.
         let truth = |t: u32| {
             let s = t as f32 / 1000.0;
-            Kin { t_ms: t, pos: [15.0 * s, 3.0 * s.sin(), 0.0], vel: [15.0, 3.0 * s.cos(), 0.0], heading: (3.0 * s.cos() / 15.0).atan(), mode: 1 }
+            Kin {
+                t_ms: t,
+                pos: [15.0 * s, 3.0 * s.sin(), 0.0],
+                vel: [15.0, 3.0 * s.cos(), 0.0],
+                heading: (3.0 * s.cos() / 15.0).atan(),
+                mode: 1,
+            }
         };
         let (n, worst) = run(&p, 20, truth);
         assert!(n < 20 * 30 / 2, "{n}"); // under half the looks
@@ -466,11 +577,20 @@ mod tests {
 
     #[test]
     fn quantising_is_stable_and_small() {
-        let k = Kin { t_ms: 5, pos: [123.4567, -8.9, 30.001], vel: [3.14159, 0.0, -1.0], heading: 3.14, mode: 2 };
+        let k = Kin {
+            t_ms: 5,
+            pos: [123.4567, -8.9, 30.001],
+            vel: [3.14159, 0.0, -1.0],
+            heading: 3.14,
+            mode: 2,
+        };
         let q = quantise(&k);
         assert_eq!(quantise(&q), q);
         let e = error(&q, &k);
-        assert!(e.pos_m < 0.01 && e.vel_ms < 0.06 && e.heading_rad < 0.002, "{e:?}");
+        assert!(
+            e.pos_m < 0.01 && e.vel_ms < 0.06 && e.heading_rad < 0.002,
+            "{e:?}"
+        );
     }
 
     #[test]

@@ -77,7 +77,8 @@ static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None)
 
 /// For the memory lines: containers kept and their bytes, translations
 /// kept and the bytes of their host code. None of them is ever let go.
-static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static KEPT: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 
 /// What the shader table keeps in memory: containers and their bytes,
 /// translations and their bytes.
@@ -143,120 +144,125 @@ impl Shader {
     /// The translation, made on first use; a shader that does not
     /// translate is logged once.
     pub(crate) fn translated(&self) -> Option<&Translated> {
-        timed(
-            &self.translated,
-            || {
-                let zone = jaxe_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                crate::minmax_watch::before_translation();
-                let mut done = translate(&self.container, false);
-                crate::minmax_watch::translated(&self.hash);
-                drop(zone);
-                // A program that does not translate, with a replacement whose interface is made
-                // from the console layout (`shader_replace::without_translation`).
-                let mut without = false;
-                if let Err(e) = &done
-                    && let Some(t) = untranslated(&self.container, &self.hash, self.stage)
-                {
-                    tracing::debug!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate, its replacement is used without a translation"
-                    );
-                    done = Ok(t);
-                    without = true;
-                }
-                // `JAXE_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
-                // translated (`.dxil`), by the hash crash reports name it with
-                if let Some(dir) = std::env::var_os("JAXE_SHADER_SAVE") {
-                    let dir = std::path::PathBuf::from(dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    let stem = format!("{}.{}", self.hash, self.stage);
-                    let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
-                    if let Ok(t) = &done {
-                        let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
-                    }
-                }
-                // Our own code for the program in place of the translation's, its bindings the
-                // translation's (`shader_replace`); after the save, which keeps the translator's
-                // output.
-                match &mut done {
-                    Ok(t) => {
-                        let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
-                        t.replaced = applied.is_some();
-                        if without && applied.is_none() {
-                            done = Err("it does not translate, and its replacement was refused".to_owned());
-                        }
-                    }
-                    Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
-                }
+        timed(&self.translated, || {
+            let zone = jaxe_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
+            crate::minmax_watch::before_translation();
+            let mut done = translate(&self.container, false);
+            crate::minmax_watch::translated(&self.hash);
+            drop(zone);
+            // A program that does not translate, with a replacement whose interface is made
+            // from the console layout (`shader_replace::without_translation`).
+            let mut without = false;
+            if let Err(e) = &done
+                && let Some(t) = untranslated(&self.container, &self.hash, self.stage)
+            {
+                tracing::debug!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    error = %e,
+                    "shader: does not translate, its replacement is used without a translation"
+                );
+                done = Ok(t);
+                without = true;
+            }
+            // `JAXE_SHADER_SAVE=<dir>`: each shader as the title gave it (`.cdxil`) and as
+            // translated (`.dxil`), by the hash crash reports name it with
+            if let Some(dir) = std::env::var_os("JAXE_SHADER_SAVE") {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                let stem = format!("{}.{}", self.hash, self.stage);
+                let _ = std::fs::write(dir.join(format!("{stem}.cdxil")), &self.container);
                 if let Ok(t) = &done {
-                    crate::halves::translated(&self.hash, self.stage, &t.host);
-                    #[cfg(feature = "diagnostics")]
-                    if let [made, left] = t.host.lds_meetings
-                        && made + left > 0
-                    {
-                        use std::sync::atomic::Ordering::Relaxed;
-                        LDS_MEETINGS[0].fetch_add(1, Relaxed);
-                        LDS_MEETINGS[1].fetch_add(u64::from(made), Relaxed);
-                        LDS_MEETINGS[2].fetch_add(u64::from(left), Relaxed);
-                        tracing::debug!(
-                            hash = %self.hash,
-                            made,
-                            left,
-                            "console waves in two host waves: LDS meetings made, and left out where no LDS write lies \
-                             since they met"
+                    let _ = std::fs::write(dir.join(format!("{stem}.dxil")), &t.host.dxil);
+                }
+            }
+            // Our own code for the program in place of the translation's, its bindings the
+            // translation's (`shader_replace`); after the save, which keeps the translator's
+            // output.
+            match &mut done {
+                Ok(t) => {
+                    let applied = crate::shader_replace::apply(&self.hash, self.stage, &mut t.host);
+                    t.replaced = applied.is_some();
+                    if without && applied.is_none() {
+                        done = Err(
+                            "it does not translate, and its replacement was refused".to_owned()
                         );
                     }
-                    KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    KEPT[3].fetch_add(t.host.dxil.len() as u64, std::sync::atomic::Ordering::Relaxed);
                 }
-                match &done {
-                    Ok(t) => tracing::trace!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        user_data = t.host.user_data.len(),
-                        samplers = t.host.samplers.len(),
-                        "shader: translated"
-                    ),
-                    Err(e) => tracing::warn!(
-                        stage = self.stage,
-                        hash = %self.hash,
-                        error = %e,
-                        "shader: does not translate, its pipelines' draws are dropped"
-                    ),
-                }
-                if let Some(e) = jaxe_shader::emit::live_quads_fell_back() {
+                Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
+            }
+            if let Ok(t) = &done {
+                crate::halves::translated(&self.hash, self.stage, &t.host);
+                #[cfg(feature = "diagnostics")]
+                if let [made, left] = t.host.lds_meetings
+                    && made + left > 0
+                {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    LDS_MEETINGS[0].fetch_add(1, Relaxed);
+                    LDS_MEETINGS[1].fetch_add(u64::from(made), Relaxed);
+                    LDS_MEETINGS[2].fetch_add(u64::from(left), Relaxed);
                     tracing::debug!(
                         hash = %self.hash,
-                        error = %e,
-                        "killed lanes: leave at the kill in this program, which does not translate with them going on \
-                         with their quad"
+                        made,
+                        left,
+                        "console waves in two host waves: LDS meetings made, and left out where no LDS write lies \
+                         since they met"
                     );
                 }
-                #[cfg(feature = "diagnostics")]
-                if done.is_ok() && self.stage == "pixel" {
-                    let kills = jaxe_shader::emit::live_quad_kills(&self.container);
-                    if kills > 0 {
-                        use std::sync::atomic::Ordering::Relaxed;
-                        LIVE_QUADS[0].fetch_add(1, Relaxed);
-                        LIVE_QUADS[1].fetch_add(kills as u64, Relaxed);
-                        tracing::trace!(hash = %self.hash, kills, "killed lanes go on with their quad");
-                    }
-                }
-                #[cfg(feature = "diagnostics")]
-                if done.is_ok() {
+                KEPT[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                KEPT[3].fetch_add(
+                    t.host.dxil.len() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            match &done {
+                Ok(t) => tracing::trace!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    user_data = t.host.user_data.len(),
+                    samplers = t.host.samplers.len(),
+                    "shader: translated"
+                ),
+                Err(e) => tracing::warn!(
+                    stage = self.stage,
+                    hash = %self.hash,
+                    error = %e,
+                    "shader: does not translate, its pipelines' draws are dropped"
+                ),
+            }
+            if let Some(e) = jaxe_shader::emit::live_quads_fell_back() {
+                tracing::debug!(
+                    hash = %self.hash,
+                    error = %e,
+                    "killed lanes: leave at the kill in this program, which does not translate with them going on \
+                     with their quad"
+                );
+            }
+            #[cfg(feature = "diagnostics")]
+            if done.is_ok() && self.stage == "pixel" {
+                let kills = jaxe_shader::emit::live_quad_kills(&self.container);
+                if kills > 0 {
                     use std::sync::atomic::Ordering::Relaxed;
-                    for (k, n) in jaxe_shader::emit::lane_reads(&self.container).into_iter().enumerate() {
-                        if n > 0 {
-                            LANE_READS[2 * k].fetch_add(1, Relaxed);
-                            LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
-                        }
+                    LIVE_QUADS[0].fetch_add(1, Relaxed);
+                    LIVE_QUADS[1].fetch_add(kills as u64, Relaxed);
+                    tracing::trace!(hash = %self.hash, kills, "killed lanes go on with their quad");
+                }
+            }
+            #[cfg(feature = "diagnostics")]
+            if done.is_ok() {
+                use std::sync::atomic::Ordering::Relaxed;
+                for (k, n) in jaxe_shader::emit::lane_reads(&self.container)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if n > 0 {
+                        LANE_READS[2 * k].fetch_add(1, Relaxed);
+                        LANE_READS[2 * k + 1].fetch_add(n as u64, Relaxed);
                     }
                 }
-                done.ok()
-            },
-        )
+            }
+            done.ok()
+        })
     }
 
     /// A pixel program's quad mask variant, made on first use: its translation
@@ -267,49 +273,46 @@ impl Shader {
     /// replacement's (a replacement has no variant): its draws with a quad
     /// sample mask are drawn whole. Each is said once.
     pub(crate) fn quad_translated(&self) -> Option<&Translated> {
-        timed(
-            &self.quad,
-            || {
-                if self.stage != "pixel" || self.translated()?.replaced {
-                    if self.stage == "pixel" {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
-                             mask are drawn whole"
-                        );
-                    }
-                    return None;
+        timed(&self.quad, || {
+            if self.stage != "pixel" || self.translated()?.replaced {
+                if self.stage == "pixel" {
+                    tracing::warn!(
+                        hash = %self.hash,
+                        "quad mask variant: none for a replaced pixel program, its draws with a quad sample \
+                         mask are drawn whole"
+                    );
                 }
-                let zone = jaxe_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                crate::minmax_watch::before_translation();
-                let done = translate(&self.container, true);
-                crate::minmax_watch::translated(&self.hash);
-                drop(zone);
-                match done {
-                    Ok(t) => {
-                        let first = depth_first(&self.container);
-                        let stores = t.stores || t.stores_images;
-                        tracing::trace!(
-                            hash = %self.hash,
-                            depth_tested_first_on_the_console = first,
-                            stores,
-                            "quad mask variant: translated"
-                        );
-                        #[cfg(feature = "diagnostics")]
-                        crate::draw::quad_variant_translated(first, stores);
-                        Some(t)
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            hash = %self.hash,
-                            error = %e,
-                            "quad mask variant: does not translate, draws with a quad sample mask are drawn whole"
-                        );
-                        None
-                    }
+                return None;
+            }
+            let zone = jaxe_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
+            crate::minmax_watch::before_translation();
+            let done = translate(&self.container, true);
+            crate::minmax_watch::translated(&self.hash);
+            drop(zone);
+            match done {
+                Ok(t) => {
+                    let first = depth_first(&self.container);
+                    let stores = t.stores || t.stores_images;
+                    tracing::trace!(
+                        hash = %self.hash,
+                        depth_tested_first_on_the_console = first,
+                        stores,
+                        "quad mask variant: translated"
+                    );
+                    #[cfg(feature = "diagnostics")]
+                    crate::draw::quad_variant_translated(first, stores);
+                    Some(t)
                 }
-            },
-        )
+                Err(e) => {
+                    tracing::warn!(
+                        hash = %self.hash,
+                        error = %e,
+                        "quad mask variant: does not translate, draws with a quad sample mask are drawn whole"
+                    );
+                    None
+                }
+            }
+        })
     }
 }
 
@@ -323,7 +326,10 @@ pub(crate) static TRANSLATION_NS: [std::sync::atomic::AtomicU64; 2] =
 
 /// `cell`'s translation, made by `init` on first use, its time counted in
 /// [`TRANSLATION_NS`] unless it was there already.
-fn timed(cell: &OnceLock<Option<Translated>>, init: impl FnOnce() -> Option<Translated>) -> Option<&Translated> {
+fn timed(
+    cell: &OnceLock<Option<Translated>>,
+    init: impl FnOnce() -> Option<Translated>,
+) -> Option<&Translated> {
     if let Some(t) = cell.get() {
         return t.as_ref();
     }
@@ -398,7 +404,12 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
     let c = Container::parse(container).ok()?;
     let programs = jaxe_shader::native_programs(c.part(FourCC::DXIL)?.data).ok()?;
     use jaxe_shader::HwStage;
-    let native = programs.iter().find(|p| matches!(p.stage, HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs))?;
+    let native = programs.iter().find(|p| {
+        matches!(
+            p.stage,
+            HwStage::Vs | HwStage::Ps | HwStage::Ms | HwStage::Cs
+        )
+    })?;
     let host = crate::shader_replace::without_translation(hash, stage, native)?;
     Some(native_half(host, programs))
 }
@@ -423,7 +434,10 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
-fn native_half(host: jaxe_shader::emit::HostShader, programs: Vec<jaxe_shader::NativeProgram>) -> Translated {
+fn native_half(
+    host: jaxe_shader::emit::HostShader,
+    programs: Vec<jaxe_shader::NativeProgram>,
+) -> Translated {
     use jaxe_shader::HwStage;
     let stores = programs.is_empty() || programs.iter().any(stores);
     let stores_by_address = programs.is_empty() || programs.iter().any(stores_by_address);
@@ -442,7 +456,16 @@ fn native_half(host: jaxe_shader::emit::HostShader, programs: Vec<jaxe_shader::N
         })
         .map(|p| p.used)
         .unwrap_or_default();
-    Translated { binding_plan: OnceLock::new(), host, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated {
+        binding_plan: OnceLock::new(),
+        host,
+        used,
+        stores,
+        stores_by_address,
+        stores_images,
+        threads,
+        replaced: false,
+    }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the
@@ -507,7 +530,9 @@ fn stores_images(program: &jaxe_shader::NativeProgram) -> bool {
         return true;
     };
     code.iter().any(|i| {
-        matches!(i.encoding, Encoding::Mimg) && i.name().is_none_or(|n| n.contains("store") || n.contains("atomic"))
+        matches!(i.encoding, Encoding::Mimg)
+            && i.name()
+                .is_none_or(|n| n.contains("store") || n.contains("atomic"))
     })
 }
 
@@ -524,9 +549,9 @@ fn stores_by_address(program: &jaxe_shader::NativeProgram) -> bool {
     code.iter().any(|i| {
         let name = i.name();
         match i.encoding {
-            Encoding::Smem | Encoding::Flat | Encoding::Global => {
-                name.is_none_or(|n| (n.contains("store") || n.contains("atomic")) && !n.contains("scratch"))
-            }
+            Encoding::Smem | Encoding::Flat | Encoding::Global => name.is_none_or(|n| {
+                (n.contains("store") || n.contains("atomic")) && !n.contains("scratch")
+            }),
             Encoding::Sop1 => name.is_none_or(|n| matches!(n, "s_setpc_b64" | "s_swappc_b64")),
             _ => false,
         }
@@ -597,7 +622,10 @@ pub(crate) fn quad_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     let p = pipeline(this);
-    make::ready(p.quad.get_or_init(|| make::shared(make::Pending::quad_of(&p.host))))
+    make::ready(
+        p.quad
+            .get_or_init(|| make::shared(make::Pending::quad_of(&p.host))),
+    )
 }
 
 /// Host pipelines queued and not made yet.
@@ -610,7 +638,12 @@ pub(crate) fn making() -> u64 {
 /// translation and the driver's compile), and queued and not made yet.
 pub(crate) fn host_counts() -> [u64; 4] {
     use std::sync::atomic::Ordering::Relaxed;
-    [blobs::MADE.load(Relaxed), blobs::LOADED.load(Relaxed), make::making_now(), make::waiting()]
+    [
+        blobs::MADE.load(Relaxed),
+        blobs::LOADED.load(Relaxed),
+        make::making_now(),
+        make::waiting(),
+    ]
 }
 
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
@@ -722,7 +755,10 @@ pub(crate) fn note_why_of(this: This, why: String) {
         line
     });
     let mut drops = DROPS.lock().unwrap_or_else(|e| e.into_inner());
-    *drops.get_or_insert_with(HashMap::new).entry(why).or_default() += 1;
+    *drops
+        .get_or_insert_with(HashMap::new)
+        .entry(why)
+        .or_default() += 1;
 }
 
 /// The drops counted since the last call, most first (diagnostics).
@@ -956,6 +992,7 @@ mod created;
 pub(crate) mod host;
 mod make;
 mod opening;
+mod samplers;
 
 /// Has the blobs' writer append to the lists of the title's creations
 /// (`blobs::save_soon`); called by the host's sweep.
@@ -1030,13 +1067,15 @@ pub(crate) fn blobs_report() {
 /// Pixel programs translated (or taken from the cache) whose killed lanes go on with their
 /// quad, and their kills (`jaxe_shader::emit::live_quad_kills`).
 #[cfg(feature = "diagnostics")]
-static LIVE_QUADS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static LIVE_QUADS: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
 /// Compute programs translated (or taken from the cache), not replaced, whose console waves run
 /// as two host waves that meet around their LDS accesses, with their meetings made and left out
 /// (`jaxe_shader::emit::HostShader::lds_meetings`).
 #[cfg(feature = "diagnostics")]
-static LDS_MEETINGS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+static LDS_MEETINGS: [std::sync::atomic::AtomicU64; 3] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// The diagnostics report's line of [`LDS_MEETINGS`].
 #[cfg(feature = "diagnostics")]
@@ -1056,7 +1095,8 @@ pub(crate) fn lds_meetings_report() {
 /// those instructions, by kind (`jaxe_shader::emit::lane_reads`): pixel reads within a quad,
 /// compute samples with implicit derivatives, `ds_bpermute_b32` in a compute wave of 64.
 #[cfg(feature = "diagnostics")]
-static LANE_READS: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+static LANE_READS: [std::sync::atomic::AtomicU64; 6] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 /// The diagnostics report's line of [`LANE_READS`].
 #[cfg(feature = "diagnostics")]

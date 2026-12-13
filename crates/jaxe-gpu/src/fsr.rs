@@ -109,7 +109,9 @@ pub fn prepare() -> Result<String, String> {
         .get_or_init(|| {
             let line = ffx::prepare()?;
             if ffx::versions(ffx::CREATE_UPSCALE).is_empty() {
-                return Err(format!("the FidelityFX runtime offers no upscaler on this device ({line})"));
+                return Err(format!(
+                    "the FidelityFX runtime offers no upscaler on this device ({line})"
+                ));
             }
             Ok(line)
         })
@@ -135,7 +137,12 @@ pub fn ask_version(version: Option<&str>) {
     let version = version.map(str::trim).filter(|v| !v.is_empty());
     // Its digits as a number (3.1 -> 31), for the upscaler's choice ([`crate::dlss`]): a change raises the title's
     // frame reset, which makes the context again.
-    let key = version.map_or(0, |v| v.chars().filter_map(|c| c.to_digit(10)).take(3).fold(0, |n, d| n * 10 + d));
+    let key = version.map_or(0, |v| {
+        v.chars()
+            .filter_map(|c| c.to_digit(10))
+            .take(3)
+            .fold(0, |n, d| n * 10 + d)
+    });
     *ASKED_VERSION.lock().unwrap_or_else(|e| e.into_inner()) = version.map(str::to_owned);
     ASKED_VERSION_KEY.store(key, Relaxed);
 }
@@ -156,7 +163,14 @@ pub fn version() -> Option<String> {
         if !ready() {
             return None;
         }
-        OFFERED.get_or_init(|| ffx::versions(ffx::CREATE_UPSCALE).into_iter().next().map(|v| v.1)).clone()
+        OFFERED
+            .get_or_init(|| {
+                ffx::versions(ffx::CREATE_UPSCALE)
+                    .into_iter()
+                    .next()
+                    .map(|v| v.1)
+            })
+            .clone()
     })
 }
 
@@ -167,6 +181,37 @@ pub fn version() -> Option<String> {
 struct Runtime {
     /// One caller at a time (`crate::ffx::Api`).
     context: Mutex<ffx::Context>,
+    /// What the context was made for: the title's flags, its render and
+    /// upscale sizes and the headers' version. A cached runtime is adopted
+    /// again only for the same.
+    identity: Identity,
+    /// Whether the next dispatch asks the runtime to reset: the temporal
+    /// history is gone when a context is adopted again.
+    reset_next: AtomicBool,
+}
+
+/// What an upscaler context was made for, to tell one from another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    flags: u32,
+    max_render: [u32; 2],
+    max_upscale: [u32; 2],
+    version: Option<u32>,
+}
+
+/// One reusable runtime, kept across the title's frame resets: the title
+/// destroys and re-creates its context at every reset, and making a new one
+/// costs the card a full set of resources (about 1.2 ms on an RX 9070 XT).
+/// A cached runtime is adopted again for the same flags and sizes; its
+/// temporal history is lost, so the first dispatch after that asks the
+/// runtime to reset.
+static CACHED: Mutex<Option<Arc<Runtime>>> = Mutex::new(None);
+
+/// Frees the cached runtime (the upscaler changed, or the card is going
+/// away).
+pub(crate) fn clear_cache() {
+    let old = CACHED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    drop(old);
 }
 
 // SAFETY: the runtime's handle, used under its lock.
@@ -176,6 +221,8 @@ unsafe impl Sync for Runtime {}
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // The runtime is gone for good: the cache was cleared, or it was
+        // replaced by another one. The runtime's context goes with it.
         let Some(api) = ffx::api() else { return };
         let context = self.context.get_mut().unwrap_or_else(|e| e.into_inner());
         // SAFETY: a context the runtime made, used by nothing still to run.
@@ -190,6 +237,21 @@ impl Drop for Runtime {
 /// The FSR side of a context the title made: the runtime's, if it made one.
 pub(crate) struct Context {
     runtime: Option<Arc<Runtime>>,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // The title destroyed its context: the runtime is kept for the next
+        // one of the same kind (see [`CACHED`]), so the card does not make a
+        // new set of resources for it. Its temporal history is gone with the
+        // title's context, so the next dispatch after it is adopted again
+        // asks the runtime to reset.
+        if let Some(rt) = self.runtime.take() {
+            rt.reset_next.store(true, Relaxed);
+            let old = CACHED.lock().unwrap_or_else(|e| e.into_inner()).replace(rt);
+            drop(old);
+        }
+    }
 }
 
 /// Since the start: contexts made and destroyed, and refused.
@@ -256,13 +318,53 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
             "FSR: the title's upscaler context was not made: {why}; its dispatches record nothing and the output keeps \
              what it had"
         );
-        (Context { runtime: None }, if result == ffx::OK { ffx::ERROR } else { result })
+        (
+            Context { runtime: None },
+            if result == ffx::OK {
+                ffx::ERROR
+            } else {
+                result
+            },
+        )
     };
-    let Some(api) = ffx::api() else { return refused("no FidelityFX runtime", ffx::ERROR) };
-    let Some(mut backend) = ffx::backend() else { return refused("no host device", ffx::ERROR) };
+    let Some(api) = ffx::api() else {
+        return refused("no FidelityFX runtime", ffx::ERROR);
+    };
+    let Some(mut backend) = ffx::backend() else {
+        return refused("no host device", ffx::ERROR);
+    };
     let version = title_version(desc);
-    let mut version_desc = UpscaleVersion { header: Header::new(ffx::CREATE_UPSCALE_VERSION), version: version.unwrap_or(0) };
-    let asked = ASKED_VERSION.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // A runtime kept from an earlier context of the same kind (the title
+    // destroys and re-creates its context at every frame reset): the card
+    // does not make a new set of resources for it.
+    let identity = Identity {
+        flags: title.flags,
+        max_render: title.max_render,
+        max_upscale: title.max_upscale,
+        version,
+    };
+    {
+        let mut cache = CACHED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = cache.take() {
+            if rt.identity == identity {
+                tracing::info!(
+                    "FSR: the title's upscaler context made again: the runtime of the earlier one is taken back (its \
+                     temporal history is gone, so the first dispatch resets it)"
+                );
+                rt.reset_next.store(true, Relaxed);
+                return (Context { runtime: Some(rt) }, ffx::OK);
+            }
+            drop(rt);
+        }
+    }
+    let mut version_desc = UpscaleVersion {
+        header: Header::new(ffx::CREATE_UPSCALE_VERSION),
+        version: version.unwrap_or(0),
+    };
+    let asked = ASKED_VERSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut override_desc = asked
         .or_else(|| std::env::var("JAXE_FSR_VERSION").ok())
         .map(|s| s.trim().to_owned())
@@ -289,7 +391,10 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         backend.header.next = &mut ov.header;
     }
     let mut create = CreateUpscale {
-        header: Header { kind: ffx::CREATE_UPSCALE, next: &mut backend.header },
+        header: Header {
+            kind: ffx::CREATE_UPSCALE,
+            next: &mut backend.header,
+        },
         flags: title.flags,
         max_render: title.max_render,
         max_upscale: title.max_upscale,
@@ -317,12 +422,26 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         flags = format_args!("{:#x}", title.flags),
         max_render = format_args!("{}x{}", title.max_render[0], title.max_render[1]),
         max_upscale = format_args!("{}x{}", title.max_upscale[0], title.max_upscale[1]),
-        headers = version.map_or("none".to_owned(), |v| format!("{}.{}.{}", v >> 22, (v >> 12) & 0x3FF, v & 0xFFF)),
+        headers = version.map_or("none".to_owned(), |v| format!(
+            "{}.{}.{}",
+            v >> 22,
+            (v >> 12) & 0x3FF,
+            v & 0xFFF
+        )),
         runs = running.as_deref().unwrap_or("?"),
         "FSR: the title's upscaler context made"
     );
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
-    (Context { runtime: Some(Arc::new(Runtime { context: Mutex::new(context) })) }, ffx::OK)
+    (
+        Context {
+            runtime: Some(Arc::new(Runtime {
+                context: Mutex::new(context),
+                identity,
+                reset_next: AtomicBool::new(false),
+            })),
+        },
+        ffx::OK,
+    )
 }
 
 /// `ffxQuery` on an FSR context: the jitter phase count, jitter offset and
@@ -343,7 +462,9 @@ pub(crate) fn query(ctx: &Context, desc: *mut u8) -> Option<u32> {
     };
     let mut copy = [0u64; 5];
     // SAFETY: the title's description of `size` bytes, into ours of 40.
-    unsafe { std::ptr::copy_nonoverlapping(desc.cast_const(), copy.as_mut_ptr().cast::<u8>(), size) };
+    unsafe {
+        std::ptr::copy_nonoverlapping(desc.cast_const(), copy.as_mut_ptr().cast::<u8>(), size)
+    };
     copy[1] = 0;
     let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
     // SAFETY: the runtime's context and a description of the type it names.
@@ -356,15 +477,17 @@ fn legacy_state(state: u32) -> u32 {
     const MAP: [(u32, u32); 9] = [
         (ffx::STATE_UNORDERED_ACCESS, 0x8),
         (ffx::STATE_COMPUTE_READ, 0x40),
-        (1 << 3, 0x80),   // pixel read
-        (1 << 4, 0x800),  // copy source
-        (1 << 5, 0x400),  // copy destination
-        (1 << 6, 0x200),  // indirect argument
-        (1 << 8, 0x4),    // render target
-        (1 << 9, 0x10),   // depth attachment
-        (1 << 0, 0),      // common
+        (1 << 3, 0x80),  // pixel read
+        (1 << 4, 0x800), // copy source
+        (1 << 5, 0x400), // copy destination
+        (1 << 6, 0x200), // indirect argument
+        (1 << 8, 0x4),   // render target
+        (1 << 9, 0x10),  // depth attachment
+        (1 << 0, 0),     // common
     ];
-    MAP.iter().filter(|(bit, _)| state & bit != 0).fold(0, |s, (_, legacy)| s | legacy)
+    MAP.iter()
+        .filter(|(bit, _)| state & bit != 0)
+        .fold(0, |s, (_, legacy)| s | legacy)
 }
 
 fn once_failed(what: &str, result: u32) {
@@ -388,7 +511,9 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     let _zone = jaxe_tracy::zone!("upscaler: FSR dispatch");
     // SAFETY: the title's description of this type.
     let title = unsafe { desc.cast::<DispatchUpscale>().read_unaligned() };
-    let Some(api) = ffx::api() else { return ffx::ERROR };
+    let Some(api) = ffx::api() else {
+        return ffx::ERROR;
+    };
     let Some(runtime) = ctx.runtime.clone() else {
         SKIPPED.fetch_add(1, Relaxed);
         return ffx::ERROR;
@@ -400,11 +525,23 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
         let named = title.resources.map(|r| r.resource as This);
         // Each resource stated as the title states it, where that holds
         // the runtime's use; else moved for the dispatch (module comment).
-        let needs = |i: usize| if i == OUTPUT { ffx::STATE_UNORDERED_ACCESS } else { ffx::STATE_COMPUTE_READ };
+        let needs = |i: usize| {
+            if i == OUTPUT {
+                ffx::STATE_UNORDERED_ACCESS
+            } else {
+                ffx::STATE_COMPUTE_READ
+            }
+        };
         let moved: Vec<(usize, u32, u32)> = (0..7)
             .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some())
             .filter(|&i| title.resources[i].state & needs(i) == 0)
-            .map(|i| (i, legacy_state(title.resources[i].state), legacy_state(needs(i))))
+            .map(|i| {
+                (
+                    i,
+                    legacy_state(title.resources[i].state),
+                    legacy_state(needs(i)),
+                )
+            })
             .collect();
         for &(i, from, to) in &moved {
             crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
@@ -415,14 +552,27 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 _ => crate::dlss::input_resource(list, named[i]),
             })
             .collect();
-        let missing: Vec<usize> = REQUIRED.into_iter().chain([OUTPUT]).filter(|&i| host[i].is_none()).collect();
+        let missing: Vec<usize> = REQUIRED
+            .into_iter()
+            .chain([OUTPUT])
+            .filter(|&i| host[i].is_none())
+            .collect();
         let mut result = None;
         if missing.is_empty() {
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
+            // A runtime taken back from an earlier context has no temporal
+            // history: the first dispatch after that resets it.
+            if runtime.reset_next.swap(false, Relaxed) {
+                d.reset = 1;
+            }
             for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) { needs(i) } else { title.resources[i].state };
+                let stated = if moved.iter().any(|m| m.0 == i) {
+                    needs(i)
+                } else {
+                    title.resources[i].state
+                };
                 *resource = match host[i] {
                     Some(h) => ffx::resource(h, stated),
                     None => ffx::Resource::NONE,

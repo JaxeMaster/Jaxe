@@ -78,7 +78,12 @@ impl Staging {
     /// No arenas yet. `name`: what its arenas are called on the host;
     /// `made`: told of each upload buffer made (whether an arena, bytes).
     pub(crate) const fn new(name: &'static str, made: fn(bool, u64)) -> Staging {
-        Staging { arenas: Vec::new(), current: None, name, made }
+        Staging {
+            arenas: Vec::new(),
+            current: None,
+            name,
+            made,
+        }
     }
 
     /// Upload memory for `len` bytes: from an arena, or a buffer of its own
@@ -87,19 +92,26 @@ impl Staging {
     /// lock let go and cuts from with [`Staging::cut_with`].
     pub(crate) fn cut(&mut self, len: u64) -> Result<Piece, Want> {
         let (name, made) = (self.name, self.made);
-        let want = |own| Want { len, own, name, made };
+        let want = |own| Want {
+            len,
+            own,
+            name,
+            made,
+        };
         if len > ARENA_PIECE_MOST {
             return Err(want(true));
         }
         let piece = len.max(1).next_multiple_of(16);
-        if self.current.is_none_or(|i| self.arenas[i].used + piece > ARENA) {
+        if self
+            .current
+            .is_none_or(|i| self.arenas[i].used + piece > ARENA)
+        {
             let finished = crate::host::finished();
             let current = self.current;
-            let free = self
-                .arenas
-                .iter()
-                .enumerate()
-                .position(|(i, a)| Some(i) != current && a.waiting == 0 && a.sent_in <= finished);
+            let free =
+                self.arenas.iter().enumerate().position(|(i, a)| {
+                    Some(i) != current && a.waiting == 0 && a.sent_in <= finished
+                });
             let Some(i) = free else {
                 return Err(want(false));
             };
@@ -122,14 +134,28 @@ impl Staging {
             if made.len < len {
                 return Err(made);
             }
-            return Ok(Piece { buffer: made.buffer, offset: 0, data: made.data, arena: None });
+            return Ok(Piece {
+                buffer: made.buffer,
+                offset: 0,
+                data: made.data,
+                arena: None,
+            });
         }
         if len > ARENA_PIECE_MOST {
             return Err(made);
         }
-        self.arenas.push(Arena { buffer: made.buffer, data: made.data, used: 0, waiting: 0, sent_in: 0 });
+        self.arenas.push(Arena {
+            buffer: made.buffer,
+            data: made.data,
+            used: 0,
+            waiting: 0,
+            sent_in: 0,
+        });
         let piece = len.max(1).next_multiple_of(16);
-        if self.current.is_none_or(|i| self.arenas[i].used + piece > ARENA) {
+        if self
+            .current
+            .is_none_or(|i| self.arenas[i].used + piece > ARENA)
+        {
             self.current = Some(self.arenas.len() - 1);
         }
         Ok(self.cut_current(piece))
@@ -158,7 +184,12 @@ impl Staging {
         a.used += piece;
         a.waiting += 1;
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
-        Piece { buffer: a.buffer.clone(), offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i) }
+        Piece {
+            buffer: a.buffer.clone(),
+            offset: at,
+            data: unsafe { a.data.add(at as usize) },
+            arena: Some(i),
+        }
     }
 
     /// A piece cut from arena `arena` (a [`Piece`]'s) is taken by
@@ -174,7 +205,13 @@ impl Staging {
 
     /// Extends the tail piece of `arena` in-place from `old_len` to `new_len` without
     /// creating a new upload allocation or copy entry, returning the pointer at `offset + old_len`.
-    pub(crate) fn try_extend_tail(&mut self, arena: usize, offset: u64, old_len: u64, new_len: u64) -> Option<*mut u8> {
+    pub(crate) fn try_extend_tail(
+        &mut self,
+        arena: usize,
+        offset: u64,
+        old_len: u64,
+        new_len: u64,
+    ) -> Option<*mut u8> {
         if new_len <= old_len || new_len > ARENA_PIECE_MOST || self.current != Some(arena) {
             return None;
         }
@@ -211,7 +248,12 @@ impl Want {
             crate::host::name(&buffer, || name.into());
         }
         (self.made)(!self.own, bytes);
-        Some(Made { buffer, data, own: self.own, len: bytes })
+        Some(Made {
+            buffer,
+            data,
+            own: self.own,
+            len: bytes,
+        })
     }
 }
 

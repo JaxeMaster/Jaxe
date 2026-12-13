@@ -41,13 +41,22 @@ fn main() {
 }
 
 /// A replacement's stage names and dxc's target profiles.
-const STAGES: [(&str, &str); 4] = [("compute", "cs_6_6"), ("pixel", "ps_6_6"), ("vertex", "vs_6_6"), ("mesh", "ms_6_6")];
+const STAGES: [(&str, &str); 4] = [
+    ("compute", "cs_6_6"),
+    ("pixel", "ps_6_6"),
+    ("vertex", "vs_6_6"),
+    ("mesh", "ms_6_6"),
+];
 
 /// The target profile of a file named `<16 hex>.<stage>` (without its
 /// extension); `None` for any other name.
 fn profile(name: &str) -> Option<&'static str> {
     let (hash, stage) = name.split_once('.')?;
-    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+    if hash.len() != 16
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
         return None;
     }
     STAGES.iter().find(|(s, _)| *s == stage).map(|(_, p)| *p)
@@ -63,7 +72,10 @@ fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
         let path = entry.path();
         if path.is_dir() {
             newest_include(&path, newest);
-        } else if matches!(path.extension().and_then(|e| e.to_str()), Some("hlsli" | "h")) {
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("hlsli" | "h")
+        ) {
             *newest = (*newest).max(modified(&path));
         }
     }
@@ -96,21 +108,43 @@ fn dxc() -> PathBuf {
 fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+        .args([
+            "-nologo",
+            "-T",
+            profile,
+            "-E",
+            "main",
+            "-HV",
+            "2021",
+            "-O3",
+            "-Qstrip_reflect",
+        ])
         .arg(from)
         .arg("-Fo")
         .arg(&part)
         .output()
-        .map_err(|e| format!("dxc ({}) did not start: {e}; name the compiler in DXC", dxc.display()))?;
+        .map_err(|e| {
+            format!(
+                "dxc ({}) did not start: {e}; name the compiler in DXC",
+                dxc.display()
+            )
+        })?;
     if !run.status.success() {
-        return Err(format!("{}:\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
+        return Err(format!(
+            "{}:\n{}",
+            from.display(),
+            String::from_utf8_lossy(&run.stderr)
+        ));
     }
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 fn replacements() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
-    replacements_in(&repo.join("shaders").join("replace"), &repo.join("target").join("shader-replace"));
+    replacements_in(
+        &repo.join("shaders").join("replace"),
+        &repo.join("target").join("shader-replace"),
+    );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).
     replacements_in(
@@ -137,16 +171,20 @@ fn replacements_in(sources: &Path, out: &Path) {
     let mut compiler: Option<PathBuf> = None;
     let mut failed: Vec<String> = Vec::new();
     for path in &files {
-        let (Some(name), Some(kind)) =
-            (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
-        else {
+        let (Some(name), Some(kind)) = (
+            path.file_stem().and_then(|s| s.to_str()),
+            path.extension().and_then(|e| e.to_str()),
+        ) else {
             continue;
         };
         if !matches!(kind, "hlsl" | "views" | "interface") {
             continue;
         }
         let Some(profile) = profile(name) else {
-            failed.push(format!("{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}", path.display()));
+            failed.push(format!(
+                "{}: not named <16 hex digits>.<compute|pixel|vertex|mesh>.{kind}",
+                path.display()
+            ));
             continue;
         };
         let from = modified(path);
@@ -167,5 +205,9 @@ fn replacements_in(sources: &Path, out: &Path) {
             failed.push(e);
         }
     }
-    assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "replacement shaders:\n{}",
+        failed.join("\n")
+    );
 }

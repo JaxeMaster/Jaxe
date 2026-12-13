@@ -31,7 +31,12 @@ pub(crate) struct Look {
 impl Look {
     /// The corner panel's: closer set, with no line around it.
     pub(crate) fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: false }
+        Look {
+            scale,
+            margin: 12,
+            row: 22,
+            border: false,
+        }
     }
 
     /// The name tag's in co-op's own windows: its text close to its window's edges, room
@@ -41,7 +46,12 @@ impl Look {
     }
 
     pub(crate) fn bare(scale: f32) -> Look {
-        Look { scale, margin: 3, row: 22, border: false }
+        Look {
+            scale,
+            margin: 3,
+            row: 22,
+            border: false,
+        }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -97,13 +107,23 @@ fn row_height(band: &Band, look: &Look) -> u32 {
 /// Where the first row starts before scaling: a title row against the
 /// border, any other a margin below it.
 fn top(panel: &Panel, look: &Look) -> u32 {
-    if panel.rows.first().is_some_and(|r| r.band == Band::Title) { 1 } else { look.margin }
+    if panel.rows.first().is_some_and(|r| r.band == Band::Title) {
+        1
+    } else {
+        look.margin
+    }
 }
 
 /// The panel's size in pixels before scaling.
 pub(crate) fn size(panel: &Panel, look: &Look) -> (u32, u32) {
     let width = 2 * look.margin + u32::from(panel.columns) * CELL_W;
-    let height = top(panel, look) + look.margin + panel.rows.iter().map(|r| row_height(&r.band, look)).sum::<u32>();
+    let height = top(panel, look)
+        + look.margin
+        + panel
+            .rows
+            .iter()
+            .map(|r| row_height(&r.band, look))
+            .sum::<u32>();
     (width, height)
 }
 
@@ -149,10 +169,22 @@ pub(crate) fn raster(panel: &Panel, look: Look) -> Picture {
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
             Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Selected => fill(
+                px(look.margin / 2),
+                y0,
+                width - px(look.margin / 2),
+                y1,
+                SELECTED_BAND,
+            ),
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
+                fill(
+                    px(look.margin),
+                    line,
+                    width - px(look.margin),
+                    line + one,
+                    RULE,
+                );
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
@@ -175,7 +207,8 @@ pub(crate) fn raster(panel: &Panel, look: Look) -> Picture {
                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
                 let bottom = bottom.max(top + 1);
                 fill(left, top, right, bottom, RULE);
-                let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
+                let along =
+                    |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
                     let next = (at + u64::from(len)).min(u64::from(u16::MAX));
@@ -196,7 +229,10 @@ pub(crate) fn raster(panel: &Panel, look: Look) -> Picture {
                     let side = u32::from(dot.size.max(1));
                     let x = left + u32::from(dot.x);
                     let top = y + u32::from(dot.y);
-                    let (x0, t0) = (x.saturating_sub(side / 2).max(left), top.saturating_sub(side / 2).max(y));
+                    let (x0, t0) = (
+                        x.saturating_sub(side / 2).max(left),
+                        top.saturating_sub(side / 2).max(y),
+                    );
                     let (x1, t1) = ((x0 + side).min(right), (t0 + side).min(y + rh));
                     if x0 < x1 && t0 < t1 {
                         fill(px(x0), px(t0), px(x1), px(t1), dot.colour);
@@ -218,15 +254,31 @@ pub(crate) fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            texts.push((
+                u32::from(span.column),
+                at,
+                big,
+                span.text.as_str(),
+                tone(span.tone),
+            ));
         }
         y += rh;
     }
     for (column, top, big, text, colour) in texts {
-        glyph_pixels(panel.columns, &look, (width, height), (column, top, big), text, |at, cover| {
-            let under = pixels[at];
-            pixels[at] = std::array::from_fn(|n| (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8);
-        });
+        glyph_pixels(
+            panel.columns,
+            &look,
+            (width, height),
+            (column, top, big),
+            text,
+            |at, cover| {
+                let under = pixels[at];
+                pixels[at] = std::array::from_fn(|n| {
+                    (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover)
+                        .round() as u8
+                });
+            },
+        );
     }
     Picture {
         width,
@@ -237,7 +289,14 @@ pub(crate) fn raster(panel: &Panel, look: Look) -> Picture {
 
 /// Each pixel of a `width` x `height` picture that `text`'s glyphs cover, from `column`
 /// and `top` before scaling at `big` times the size, with how much of it they cover.
-fn glyph_pixels(columns: u16, look: &Look, (width, height): (u32, u32), (column, top, big): (u32, u32, u32), text: &str, mut put: impl FnMut(usize, f32)) {
+fn glyph_pixels(
+    columns: u16,
+    look: &Look,
+    (width, height): (u32, u32),
+    (column, top, big): (u32, u32, u32),
+    text: &str,
+    mut put: impl FnMut(usize, f32),
+) {
     let px = |v: u32| look.px(v);
     for (i, c) in text.chars().enumerate() {
         let column = column + i as u32 * big;
@@ -294,12 +353,19 @@ pub(crate) fn raster_bare(panel: &Panel, look: Look) -> (u32, u32, Vec<[u8; 4]>)
             let first = y + rh.saturating_sub(GLYPH_H) / 2;
             for span in &row.spans {
                 let c = tone(span.tone);
-                glyph_pixels(panel.columns, &look, (width, height), (u32::from(span.column), first, 1), &span.text, |at, k| {
-                    if k > cover[at] {
-                        cover[at] = k;
-                    }
-                    colour[at] = c;
-                });
+                glyph_pixels(
+                    panel.columns,
+                    &look,
+                    (width, height),
+                    (u32::from(span.column), first, 1),
+                    &span.text,
+                    |at, k| {
+                        if k > cover[at] {
+                            cover[at] = k;
+                        }
+                        colour[at] = c;
+                    },
+                );
             }
         }
         y += rh;
@@ -328,8 +394,17 @@ pub(crate) fn raster_bare(panel: &Panel, look: Look) -> (u32, u32, Vec<[u8; 4]>)
         .map(|((&c, &s), rgb)| {
             let under = s * (1.0 - c);
             let alpha = c + under;
-            let ch = |n: usize| (f32::from(rgb[n]) * c + f32::from(STROKE[n]) * under).round().min(255.0) as u8;
-            [ch(2), ch(1), ch(0), (alpha * 255.0).round().min(255.0) as u8]
+            let ch = |n: usize| {
+                (f32::from(rgb[n]) * c + f32::from(STROKE[n]) * under)
+                    .round()
+                    .min(255.0) as u8
+            };
+            [
+                ch(2),
+                ch(1),
+                ch(0),
+                (alpha * 255.0).round().min(255.0) as u8,
+            ]
         })
         .collect();
     (width, height, pixels)
@@ -351,8 +426,17 @@ pub(crate) fn slid(rest: u32, w: u32, width: u32, off: f32) -> Option<(u32, u32)
 /// A position that is not a number is the middle of the output.
 pub(crate) fn tag_origin(x: f32, y: f32, w: u32, h: u32, width: u32, height: u32) -> (u32, u32) {
     let at = |fraction: f32, whole: u32, size: u32, centred: bool| {
-        let fraction = if fraction.is_finite() { fraction.clamp(0.0, 1.0) } else { 0.5 };
-        let edge = fraction * whole as f32 - if centred { size as f32 / 2.0 } else { size as f32 };
+        let fraction = if fraction.is_finite() {
+            fraction.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let edge = fraction * whole as f32
+            - if centred {
+                size as f32 / 2.0
+            } else {
+                size as f32
+            };
         (edge.round().max(0.0) as u32).min(whole.saturating_sub(size))
     };
     (at(x, width, w, true), at(y, height, h, false))
@@ -364,7 +448,17 @@ mod tests {
     use jaxe_abi::panel::{Row, Span};
 
     fn one_line(text: &str) -> Panel {
-        Panel { columns: text.len() as u16, rows: vec![Row { band: Band::Plain, spans: vec![Span { column: 0, text: text.into(), tone: Tone::Heading }] }] }
+        Panel {
+            columns: text.len() as u16,
+            rows: vec![Row {
+                band: Band::Plain,
+                spans: vec![Span {
+                    column: 0,
+                    text: text.into(),
+                    tone: Tone::Heading,
+                }],
+            }],
+        }
     }
 
     #[test]
@@ -376,7 +470,10 @@ mod tests {
     fn the_tag_stays_on_the_screen() {
         assert_eq!(tag_origin(0.0, 0.0, 100, 20, 1000, 500), (0, 0));
         assert_eq!(tag_origin(1.0, 1.0, 100, 20, 1000, 500), (900, 480));
-        assert_eq!(tag_origin(f32::NAN, f32::INFINITY, 100, 20, 1000, 500), (450, 230));
+        assert_eq!(
+            tag_origin(f32::NAN, f32::INFINITY, 100, 20, 1000, 500),
+            (450, 230)
+        );
         assert_eq!(tag_origin(0.5, 0.5, 2000, 900, 1000, 500), (0, 0));
     }
 
@@ -403,7 +500,10 @@ mod tests {
         assert_eq!((w, h), (2 * 12 + 10 * CELL_W, 2 * 12 + 22));
         let picture = raster(&panel, look);
         assert_eq!((picture.width, picture.height), (w, h));
-        assert!(picture.pixels.iter().any(|&p| p == tone(Tone::Heading)), "the text is drawn in its tone");
+        assert!(
+            picture.pixels.iter().any(|&p| p == tone(Tone::Heading)),
+            "the text is drawn in its tone"
+        );
         assert!(picture.pixels.iter().any(|&p| p == BACKGROUND));
     }
 
@@ -414,9 +514,21 @@ mod tests {
         assert_eq!(pixels.len(), (w * h) as usize);
         assert_eq!(pixels[0], [0, 0, 0, 0], "the corner is see-through");
         let white = tone(Tone::Heading);
-        assert!(pixels.iter().any(|p| p[3] == 255 && [p[2], p[1], p[0]] == white), "the text is solid");
-        assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255 && p[0] < 20), "a dark stroke around it");
+        assert!(
+            pixels
+                .iter()
+                .any(|p| p[3] == 255 && [p[2], p[1], p[0]] == white),
+            "the text is solid"
+        );
+        assert!(
+            pixels.iter().any(|p| p[3] > 0 && p[3] < 255 && p[0] < 20),
+            "a dark stroke around it"
+        );
         // Premultiplied: no channel above its alpha.
-        assert!(pixels.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]));
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3])
+        );
     }
 }

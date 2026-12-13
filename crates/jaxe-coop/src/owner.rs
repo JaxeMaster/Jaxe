@@ -50,7 +50,11 @@ pub const GUEST_ID_BIT: u16 = 0x8000;
 
 /// Who first sent this id; it is the owner until a handover says otherwise.
 pub fn minted_by(id: u16) -> Side {
-    if id & GUEST_ID_BIT != 0 { Side::Guest } else { Side::Host }
+    if id & GUEST_ID_BIT != 0 {
+        Side::Guest
+    } else {
+        Side::Host
+    }
 }
 
 /// Where both players are, as the side reading this sees them.
@@ -70,8 +74,18 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// the nearer player (host on a tie).
 pub fn zone_owner(now: Option<Side>, pos: [f32; 3], view: &View) -> Side {
     let (dh, dg) = (flat(pos, view.host), flat(pos, view.guest));
-    let host_claims = dh <= if now == Some(Side::Host) { OWN_EXIT_M } else { OWN_ENTER_M };
-    let guest_claims = dg <= if now == Some(Side::Guest) { OWN_EXIT_M } else { OWN_ENTER_M };
+    let host_claims = dh
+        <= if now == Some(Side::Host) {
+            OWN_EXIT_M
+        } else {
+            OWN_ENTER_M
+        };
+    let guest_claims = dg
+        <= if now == Some(Side::Guest) {
+            OWN_EXIT_M
+        } else {
+            OWN_ENTER_M
+        };
     match (host_claims, guest_claims) {
         (true, _) => Side::Host,
         (false, true) => Side::Guest,
@@ -108,7 +122,9 @@ pub enum Out {
 enum Phase {
     Settled,
     /// I own it and offered it.
-    Offering { since_ms: u64 },
+    Offering {
+        since_ms: u64,
+    },
     /// It is not mine and I agreed to take it; waiting for `Done`.
     Taking,
 }
@@ -132,7 +148,10 @@ pub struct Owners {
 
 impl Owners {
     pub fn new(me: Side) -> Self {
-        Self { me, slots: HashMap::new() }
+        Self {
+            me,
+            slots: HashMap::new(),
+        }
     }
 
     pub fn me(&self) -> Side {
@@ -140,7 +159,9 @@ impl Owners {
     }
 
     pub fn owner(&self, id: u16) -> Side {
-        self.slots.get(&id).map_or_else(|| minted_by(id), |s| s.owner)
+        self.slots
+            .get(&id)
+            .map_or_else(|| minted_by(id), |s| s.owner)
     }
 
     /// Whether this side sends `id` now. An id on offer is still sent until `Done`.
@@ -149,11 +170,16 @@ impl Owners {
     }
 
     pub fn in_handover(&self, id: u16) -> bool {
-        self.slots.get(&id).is_some_and(|s| s.phase != Phase::Settled)
+        self.slots
+            .get(&id)
+            .is_some_and(|s| s.phase != Phase::Settled)
     }
 
     pub fn handovers(&self) -> usize {
-        self.slots.values().filter(|s| s.phase != Phase::Settled).count()
+        self.slots
+            .values()
+            .filter(|s| s.phase != Phase::Settled)
+            .count()
     }
 
     /// Forgets everything (connection lost, or the players moved apart and each keeps their own crowd).
@@ -169,7 +195,14 @@ impl Owners {
     /// Looks at one entity this side owns, at `pos`. `pinned` is a side it must stay
     /// with (a player is in the car; a mission entity). Returns the offer to send when it
     /// should change hands.
-    pub fn consider(&mut self, now_ms: u64, id: u16, pos: [f32; 3], pinned: Option<Side>, view: &View) -> Option<Out> {
+    pub fn consider(
+        &mut self,
+        now_ms: u64,
+        id: u16,
+        pos: [f32; 3],
+        pinned: Option<Side>,
+        view: &View,
+    ) -> Option<Out> {
         if !self.is_mine(id) || self.in_handover(id) {
             return None;
         }
@@ -182,13 +215,28 @@ impl Owners {
             return None;
         }
         let epoch = slot.map_or(0, |s| s.epoch).wrapping_add(1);
-        self.slots.insert(id, Slot { owner: self.me, epoch, phase: Phase::Offering { since_ms: now_ms }, quiet_until_ms: 0 });
+        self.slots.insert(
+            id,
+            Slot {
+                owner: self.me,
+                epoch,
+                phase: Phase::Offering { since_ms: now_ms },
+                quiet_until_ms: 0,
+            },
+        );
         Some(Out::Send(Msg::Offer { id, epoch }))
     }
 
     /// A message from the other side. `have_copy` is whether this side shows a copy
     /// of `id` now; `pos` is where it is (to check it is near this side).
-    pub fn on_msg(&mut self, now_ms: u64, msg: Msg, have_copy: bool, pos: Option<[f32; 3]>, view: &View) -> Vec<Out> {
+    pub fn on_msg(
+        &mut self,
+        now_ms: u64,
+        msg: Msg,
+        have_copy: bool,
+        pos: Option<[f32; 3]>,
+        view: &View,
+    ) -> Vec<Out> {
         let quiet = now_ms + DWELL_MS;
         match msg {
             Msg::Offer { id, epoch } => {
@@ -201,12 +249,25 @@ impl Owners {
                 if !have_copy || !near {
                     return vec![Out::Send(Msg::Refuse { id, epoch })];
                 }
-                self.slots.insert(id, Slot { owner: self.me.other(), epoch, phase: Phase::Taking, quiet_until_ms: quiet });
+                self.slots.insert(
+                    id,
+                    Slot {
+                        owner: self.me.other(),
+                        epoch,
+                        phase: Phase::Taking,
+                        quiet_until_ms: quiet,
+                    },
+                );
                 vec![Out::Send(Msg::Take { id, epoch })]
             }
             Msg::Take { id, epoch } => match self.slots.get_mut(&id) {
                 Some(s) if s.epoch == epoch && matches!(s.phase, Phase::Offering { .. }) => {
-                    *s = Slot { owner: self.me.other(), epoch, phase: Phase::Settled, quiet_until_ms: quiet };
+                    *s = Slot {
+                        owner: self.me.other(),
+                        epoch,
+                        phase: Phase::Settled,
+                        quiet_until_ms: quiet,
+                    };
                     vec![Out::Release(id), Out::Send(Msg::Done { id, epoch })]
                 }
                 _ => vec![],
@@ -225,7 +286,15 @@ impl Owners {
                 if (epoch.wrapping_sub(known) as i16) < 0 {
                     return vec![];
                 }
-                self.slots.insert(id, Slot { owner: self.me, epoch, phase: Phase::Settled, quiet_until_ms: quiet });
+                self.slots.insert(
+                    id,
+                    Slot {
+                        owner: self.me,
+                        epoch,
+                        phase: Phase::Settled,
+                        quiet_until_ms: quiet,
+                    },
+                );
                 vec![Out::Acquire(id)]
             }
         }
@@ -258,7 +327,10 @@ mod tests {
     const HOST: [f32; 3] = [0.0, 0.0, 0.0];
 
     fn view(guest_x: f32) -> View {
-        View { host: HOST, guest: [guest_x, 0.0, 0.0] }
+        View {
+            host: HOST,
+            guest: [guest_x, 0.0, 0.0],
+        }
     }
 
     fn at(x: f32) -> [f32; 3] {
@@ -271,7 +343,17 @@ mod tests {
         assert_eq!(zone_owner(None, at(20.0), &v), Side::Host);
         assert_eq!(zone_owner(Some(Side::Guest), at(20.0), &v), Side::Host);
         // Only the guest is near.
-        assert_eq!(zone_owner(None, at(95.0), &View { host: HOST, guest: at(120.0) }), Side::Guest);
+        assert_eq!(
+            zone_owner(
+                None,
+                at(95.0),
+                &View {
+                    host: HOST,
+                    guest: at(120.0)
+                }
+            ),
+            Side::Guest
+        );
     }
 
     #[test]
@@ -305,11 +387,21 @@ mod tests {
     /// Runs one handover of `id` from the host to the guest; returns both tables.
     fn handover(id: u16, pos: [f32; 3], v: &View) -> (Owners, Owners) {
         let (mut h, mut g) = (Owners::new(Side::Host), Owners::new(Side::Guest));
-        let Some(Out::Send(offer)) = h.consider(1000, id, pos, None, v) else { panic!("an offer") };
-        assert!(h.is_mine(id) && h.in_handover(id), "still the host's until Done");
+        let Some(Out::Send(offer)) = h.consider(1000, id, pos, None, v) else {
+            panic!("an offer")
+        };
+        assert!(
+            h.is_mine(id) && h.in_handover(id),
+            "still the host's until Done"
+        );
         let out = g.on_msg(1010, offer, true, Some(pos), v);
-        let [Out::Send(take)] = out[..] else { panic!("{out:?}") };
-        assert!(!g.is_mine(id) && g.in_handover(id), "not the guest's until Done");
+        let [Out::Send(take)] = out[..] else {
+            panic!("{out:?}")
+        };
+        assert!(
+            !g.is_mine(id) && g.in_handover(id),
+            "not the guest's until Done"
+        );
         let out = h.on_msg(1020, take, true, Some(pos), v);
         assert_eq!(out[0], Out::Release(id));
         let Out::Send(done) = out[1] else { panic!() };
@@ -347,25 +439,37 @@ mod tests {
         // It walks back toward the host right away: the guest waits out the dwell.
         let near_host = at(10.0);
         assert_eq!(g.consider(1100, 7, near_host, None, &v), None);
-        let Some(Out::Send(offer)) = g.consider(1030 + DWELL_MS, 7, near_host, None, &v) else { panic!("offer back") };
+        let Some(Out::Send(offer)) = g.consider(1030 + DWELL_MS, 7, near_host, None, &v) else {
+            panic!("offer back")
+        };
         assert_eq!(offer, Msg::Offer { id: 7, epoch: 2 });
         let out = h.on_msg(6100, offer, true, Some(near_host), &v);
-        assert!(matches!(out[..], [Out::Send(Msg::Take { id: 7, epoch: 2 })]));
+        assert!(matches!(
+            out[..],
+            [Out::Send(Msg::Take { id: 7, epoch: 2 })]
+        ));
     }
 
     #[test]
     fn a_refusal_or_silence_keeps_it_and_waits_before_asking_again() {
         let v = view(150.0);
         let (mut h, mut g) = (Owners::new(Side::Host), Owners::new(Side::Guest));
-        let Some(Out::Send(offer)) = h.consider(0, 7, at(120.0), None, &v) else { panic!() };
+        let Some(Out::Send(offer)) = h.consider(0, 7, at(120.0), None, &v) else {
+            panic!()
+        };
         // The guest has no copy of it.
         let out = g.on_msg(5, offer, false, Some(at(120.0)), &v);
-        let [Out::Send(refuse)] = out[..] else { panic!("{out:?}") };
+        let [Out::Send(refuse)] = out[..] else {
+            panic!("{out:?}")
+        };
         assert!(!g.in_handover(7));
         assert!(h.on_msg(10, refuse, true, None, &v).is_empty());
         assert!(h.is_mine(7) && !h.in_handover(7));
         assert_eq!(h.consider(500, 7, at(120.0), None, &v), None);
-        assert!(h.consider(10 + RETRY_AFTER_MS, 7, at(120.0), None, &v).is_some());
+        assert!(
+            h.consider(10 + RETRY_AFTER_MS, 7, at(120.0), None, &v)
+                .is_some()
+        );
         // No answer at all: the offer lapses.
         let mut h = Owners::new(Side::Host);
         h.consider(0, 7, at(120.0), None, &v);
@@ -393,7 +497,10 @@ mod tests {
         // The host's player drives it into the guest's zone: it stays the host's.
         assert_eq!(h.consider(0, 7, at(130.0), Some(Side::Host), &v), None);
         // The guest's player got in while it was the host's: offered at once, dwell or not.
-        assert_eq!(h.consider(1, 7, at(10.0), Some(Side::Guest), &v), Some(Out::Send(Msg::Offer { id: 7, epoch: 1 })));
+        assert_eq!(
+            h.consider(1, 7, at(10.0), Some(Side::Guest), &v),
+            Some(Out::Send(Msg::Offer { id: 7, epoch: 1 }))
+        );
         assert!(h.in_handover(7));
         // While offered it is not offered a second time.
         assert_eq!(h.consider(2, 7, at(10.0), Some(Side::Guest), &v), None);
@@ -404,24 +511,48 @@ mod tests {
         let v = view(150.0);
         let (mut h, mut g) = handover(7, at(120.0), &v);
         // A late Take or Offer of the finished handover.
-        assert!(h.on_msg(2000, Msg::Take { id: 7, epoch: 1 }, true, None, &v).is_empty());
-        assert!(g.on_msg(2000, Msg::Offer { id: 7, epoch: 1 }, true, Some(at(120.0)), &v).is_empty());
+        assert!(
+            h.on_msg(2000, Msg::Take { id: 7, epoch: 1 }, true, None, &v)
+                .is_empty()
+        );
+        assert!(
+            g.on_msg(
+                2000,
+                Msg::Offer { id: 7, epoch: 1 },
+                true,
+                Some(at(120.0)),
+                &v
+            )
+            .is_empty()
+        );
         assert!(g.is_mine(7));
         // A Done older than the known epoch is ignored.
-        assert!(g.on_msg(2000, Msg::Done { id: 7, epoch: 0 }, true, None, &v).is_empty() || g.is_mine(7));
+        assert!(
+            g.on_msg(2000, Msg::Done { id: 7, epoch: 0 }, true, None, &v)
+                .is_empty()
+                || g.is_mine(7)
+        );
         // A Take for an offer never made.
-        assert!(h.on_msg(2000, Msg::Take { id: 9, epoch: 1 }, true, None, &v).is_empty());
+        assert!(
+            h.on_msg(2000, Msg::Take { id: 9, epoch: 1 }, true, None, &v)
+                .is_empty()
+        );
     }
 
     #[test]
     fn a_taker_that_waits_still_gets_it_when_done_arrives_late() {
         let v = view(150.0);
         let (mut h, mut g) = (Owners::new(Side::Host), Owners::new(Side::Guest));
-        let Some(Out::Send(offer)) = h.consider(0, 7, at(120.0), None, &v) else { panic!() };
+        let Some(Out::Send(offer)) = h.consider(0, 7, at(120.0), None, &v) else {
+            panic!()
+        };
         let _ = g.on_msg(1, offer, true, Some(at(120.0)), &v);
         g.tick(60_000);
         assert!(g.in_handover(7), "a Taking is not dropped by time");
-        assert_eq!(g.on_msg(60_001, Msg::Done { id: 7, epoch: 1 }, true, None, &v), [Out::Acquire(7)]);
+        assert_eq!(
+            g.on_msg(60_001, Msg::Done { id: 7, epoch: 1 }, true, None, &v),
+            [Out::Acquire(7)]
+        );
     }
 
     #[test]

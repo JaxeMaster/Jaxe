@@ -12,10 +12,10 @@
 //! began.
 //! A reader of the trace finds the frames by "the title's present".
 
+use jaxe_tracy::Zone;
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use jaxe_tracy::Zone;
 
 /// Always-on lock-free per-stage microsecond accumulators (read and reset
 /// once per second in `Host::frame`).
@@ -183,14 +183,25 @@ pub(crate) fn enter(place: Place) -> Opened {
     let now = Instant::now();
     let prof_outer = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(place), now))));
     if let Some((outer_idx, outer_start)) = prof_outer {
-        PLACE_US[outer_idx].fetch_add(now.saturating_duration_since(outer_start).as_micros() as u64, Ordering::Relaxed);
+        PLACE_US[outer_idx].fetch_add(
+            now.saturating_duration_since(outer_start).as_micros() as u64,
+            Ordering::Relaxed,
+        );
     }
     if !jaxe_tracy::ON {
-        return Opened { zone: None, outer: None, prof_outer };
+        return Opened {
+            zone: None,
+            outer: None,
+            prof_outer,
+        };
     }
     let zone = of(place);
     let outer = STAGE.with(|s| s.take());
-    Opened { zone: Some(zone), outer, prof_outer }
+    Opened {
+        zone: Some(zone),
+        outer,
+        prof_outer,
+    }
 }
 
 /// `Host::submit` until the guard goes: its first stage is the lock.
@@ -198,14 +209,25 @@ pub(crate) fn submission() -> Opened {
     let now = Instant::now();
     let prof_outer = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(Place::Lock), now))));
     if let Some((outer_idx, outer_start)) = prof_outer {
-        PLACE_US[outer_idx].fetch_add(now.saturating_duration_since(outer_start).as_micros() as u64, Ordering::Relaxed);
+        PLACE_US[outer_idx].fetch_add(
+            now.saturating_duration_since(outer_start).as_micros() as u64,
+            Ordering::Relaxed,
+        );
     }
     if !jaxe_tracy::ON {
-        return Opened { zone: None, outer: None, prof_outer };
+        return Opened {
+            zone: None,
+            outer: None,
+            prof_outer,
+        };
     }
     let zone = jaxe_tracy::zone!("submission");
     let outer = STAGE.with(|s| s.replace(Some(of(Place::Lock))));
-    Opened { zone: Some(zone), outer, prof_outer }
+    Opened {
+        zone: Some(zone),
+        outer,
+        prof_outer,
+    }
 }
 
 impl Drop for Opened {
@@ -213,7 +235,10 @@ impl Drop for Opened {
         let now = Instant::now();
         let active = PROF_ACTIVE.with(|p| p.take());
         if let Some((idx, started)) = active {
-            PLACE_US[idx].fetch_add(now.saturating_duration_since(started).as_micros() as u64, Ordering::Relaxed);
+            PLACE_US[idx].fetch_add(
+                now.saturating_duration_since(started).as_micros() as u64,
+                Ordering::Relaxed,
+            );
         }
         if let Some((outer_idx, _)) = self.prof_outer.take() {
             PROF_ACTIVE.with(|p| p.set(Some((outer_idx, now))));
@@ -235,7 +260,10 @@ pub(crate) fn to(place: Place) {
     let now = Instant::now();
     let prev = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(place), now))));
     if let Some((idx, started)) = prev {
-        PLACE_US[idx].fetch_add(now.saturating_duration_since(started).as_micros() as u64, Ordering::Relaxed);
+        PLACE_US[idx].fetch_add(
+            now.saturating_duration_since(started).as_micros() as u64,
+            Ordering::Relaxed,
+        );
     }
     if !jaxe_tracy::ON {
         return;

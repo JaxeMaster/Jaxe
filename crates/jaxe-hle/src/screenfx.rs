@@ -84,7 +84,11 @@ impl Effect {
 }
 
 /// Whether each effect is left out, by its place in [`Effect::ALL`].
-static OFF: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+static OFF: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
 
@@ -159,7 +163,10 @@ unsafe fn drop_vignettes(table: *mut u8) -> [Dropped; 4] {
         // SAFETY: the four entries lie inside the caller's table.
         unsafe {
             let entry = table.add(0x10 + n * 0x40);
-            *was = (entry.add(0x18).cast::<u64>().read_unaligned(), entry.add(0x30).cast::<f32>().read_unaligned());
+            *was = (
+                entry.add(0x18).cast::<u64>().read_unaligned(),
+                entry.add(0x30).cast::<f32>().read_unaligned(),
+            );
             entry.add(0x18).cast::<u64>().write_unaligned(0);
             entry.add(0x30).cast::<f32>().write_unaligned(0.0);
         }
@@ -200,7 +207,8 @@ unsafe extern "C" fn building(regs: *mut Regs) {
                 neutralise(values, effect.neutral(), &mut under_way.values);
             }
             if off[Effect::Vignette as usize] {
-                under_way.vignettes = Some(VIGNETTE_TABLES.map(|table| drop_vignettes((base + table) as *mut u8)));
+                under_way.vignettes =
+                    Some(VIGNETTE_TABLES.map(|table| drop_vignettes((base + table) as *mut u8)));
             }
             under_way.back = (*regs).ret;
             (*regs).ret = stub as u64;
@@ -233,7 +241,9 @@ unsafe extern "C" fn built(_rax: u64, back_to: *mut u64) {
 /// `base` is the mapped title image and no title thread runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
     if !blake3_hex.to_ascii_lowercase().starts_with(BUILD_1_0_2_1) {
-        tracing::warn!("screen effects: not for this build, the vignette, film grain and lens flares options do nothing");
+        tracing::warn!(
+            "screen effects: not for this build, the vignette, film grain and lens flares options do nothing"
+        );
         return;
     }
     let stub = match callhook::after_stub(built) {
@@ -247,8 +257,12 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     RETURN_STUB.store(stub, Ordering::Release);
     // SAFETY: the caller's promise; the bytes are checked to be that call first.
     match unsafe { callhook::redirect_call(base + BUILD_CALL_SITE, base + BUILDER, building) } {
-        Ok(()) => tracing::info!("screen effects: hook installed (F10: vignette, film grain, lens flares)"),
-        Err(e) => tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain and lens flares options do nothing"),
+        Ok(()) => tracing::info!(
+            "screen effects: hook installed (F10: vignette, film grain, lens flares)"
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain and lens flares options do nothing")
+        }
     }
 }
 
@@ -286,7 +300,10 @@ mod tests {
             let changed: Vec<usize> = (0..now.len()).filter(|&i| now[i] != before[i]).collect();
             assert!(!changed.is_empty(), "{effect:?} changes nothing");
             for i in &changed {
-                assert!(!changed_by_any.contains(i), "{effect:?} shares variable {i:#x}");
+                assert!(
+                    !changed_by_any.contains(i),
+                    "{effect:?} shares variable {i:#x}"
+                );
             }
             changed_by_any.extend(changed);
             // SAFETY: as above.
@@ -309,7 +326,10 @@ mod tests {
         let mut now = before.clone();
         let mut saved = Vec::new();
         let off = [true, false, true];
-        assert_eq!(left_out(off).collect::<Vec<_>>(), [Effect::Vignette, Effect::LensFlares]);
+        assert_eq!(
+            left_out(off).collect::<Vec<_>>(),
+            [Effect::Vignette, Effect::LensFlares]
+        );
         for effect in left_out(off) {
             // SAFETY: an array holding every index named.
             unsafe { neutralise(now.as_mut_ptr(), effect.neutral(), &mut saved) };
@@ -319,7 +339,11 @@ mod tests {
         // SAFETY: as above.
         unsafe { put_back(now.as_mut_ptr(), &mut saved) };
         assert_eq!(now, before);
-        assert_eq!(left_out([false; 3]).count(), 0, "nothing is left out by default");
+        assert_eq!(
+            left_out([false; 3]).count(),
+            0,
+            "nothing is left out by default"
+        );
     }
 
     #[test]
@@ -353,7 +377,10 @@ mod tests {
         // SAFETY: a table's size.
         let were = unsafe { drop_vignettes(table.as_mut_ptr()) };
         assert_ne!(table, before);
-        assert_eq!(were[1].0, u64::from_le_bytes(before[0x68..0x70].try_into().unwrap()));
+        assert_eq!(
+            were[1].0,
+            u64::from_le_bytes(before[0x68..0x70].try_into().unwrap())
+        );
         // SAFETY: as above.
         unsafe { restore_vignettes(table.as_mut_ptr(), &were) };
         assert_eq!(table, before);

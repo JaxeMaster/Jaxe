@@ -14,6 +14,7 @@ jaxe-core.workspace = true
 jaxe-pe.workspace = true
 jaxe-loader.workspace = true
 jaxe-hle.workspace = true
+jaxe-gpu.workspace = true
 jaxe-shader = { workspace = true, features = ["host"] }
 jaxe-game.workspace = true
 anyhow.workspace = true
@@ -22,6 +23,7 @@ memchr.workspace = true
 clap.workspace = true
 walkdir.workspace = true
 jaxe-tracy.workspace = true
+mimalloc.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 

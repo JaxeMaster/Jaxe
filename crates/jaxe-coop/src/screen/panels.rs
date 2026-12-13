@@ -10,9 +10,9 @@
 //! `menu.rs`'s; they are handed over here too, and shown whether co-op runs or not (the
 //! page says how to turn it on).
 
+use super::feed::{Feed, Tag};
 use crate::control::{Hud, Live, Phase};
 use crate::ui::{Check, Status};
-use super::feed::{Feed, Tag};
 use jaxe_abi::panel::{Band, Panel, Row, Span, Tone};
 
 /// The status panel's width in characters.
@@ -24,7 +24,11 @@ const BAD: Tone = Tone::Rgb([236, 96, 96]);
 /// Hands the layer the panels' sources and the settings menu its Co-op page. The status and
 /// the tag show when co-op is on and `JAXE_COOP_UI` allows.
 pub fn install() {
-    super::feed::set_feed(Feed { status, tag, toast: super::menu::toast_frame });
+    super::feed::set_feed(Feed {
+        status,
+        tag,
+        toast: super::menu::toast_frame,
+    });
     if crate::on() {
         super::window::set(crate::control::settings().overlay);
     }
@@ -38,7 +42,10 @@ fn shows() -> bool {
 
 /// Whether the switch's value leaves the panels on: they are, unless it says otherwise.
 fn wanted(value: &str) -> bool {
-    !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
+    !matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    )
 }
 
 fn status() -> Option<Panel> {
@@ -46,7 +53,11 @@ fn status() -> Option<Panel> {
     if !shows() {
         return None;
     }
-    panel_for(control::settings().hud, &control::live(), crate::ui::status().as_ref())
+    panel_for(
+        control::settings().hud,
+        &control::live(),
+        crate::ui::status().as_ref(),
+    )
 }
 
 /// What co-op is doing, said where the status has nothing yet (connecting, lost...).
@@ -55,15 +66,34 @@ fn phase_line(live: &Live) -> Option<Row> {
     match live.phase {
         Phase::Connecting => Some(line("connecting", &seconds, Tone::Dim, Tone::Text)),
         Phase::Reconnecting => Some(line("lost: retrying", &seconds, BAD, BAD)),
-        Phase::Hosting => Some(line("waiting for a player", &live.local.map_or_else(String::new, |a| format!(":{}", a.port())), Tone::Dim, Tone::Text)),
-        Phase::Stopping => Some(line("turning off", &format!("{} left", live.left), Tone::Dim, Tone::Text)),
+        Phase::Hosting => Some(line(
+            "waiting for a player",
+            &live
+                .local
+                .map_or_else(String::new, |a| format!(":{}", a.port())),
+            Tone::Dim,
+            Tone::Text,
+        )),
+        Phase::Stopping => Some(line(
+            "turning off",
+            &format!("{} left", live.left),
+            Tone::Dim,
+            Tone::Text,
+        )),
         _ => None,
     }
 }
 
 /// The panel for a HUD level.
 fn panel_for(hud: Hud, live: &Live, status: Option<&Status>) -> Option<Panel> {
-    let running = matches!(live.phase, Phase::Hosting | Phase::Connecting | Phase::Connected | Phase::Reconnecting | Phase::Stopping);
+    let running = matches!(
+        live.phase,
+        Phase::Hosting
+            | Phase::Connecting
+            | Phase::Connected
+            | Phase::Reconnecting
+            | Phase::Stopping
+    );
     let rows = match (hud, running) {
         (Hud::Off, _) | (_, false) => Vec::new(),
         (Hud::Full, true) => match (live.phase, status) {
@@ -73,16 +103,26 @@ fn panel_for(hud: Hud, live: &Live, status: Option<&Status>) -> Option<Panel> {
         (Hud::Compact, true) => {
             let line = match (live.phase, status) {
                 (Phase::Connected, Some(s)) => {
-                    let ping = s.rtt_ms.map_or_else(|| "- ms".to_owned(), |ms| format!("{ms} ms"));
+                    let ping = s
+                        .rtt_ms
+                        .map_or_else(|| "- ms".to_owned(), |ms| format!("{ms} ms"));
                     let bad = s.loss_percent >= 5.0 || s.checks.iter().any(|c| !c.ok);
-                    Some(line(&s.peer, &ping, Tone::Value, if bad { BAD } else { Tone::Text }))
+                    Some(line(
+                        &s.peer,
+                        &ping,
+                        Tone::Value,
+                        if bad { BAD } else { Tone::Text },
+                    ))
                 }
                 _ => phase_line(live),
             };
             title_and(live, line)
         }
     };
-    (!rows.is_empty()).then_some(Panel { columns: COLUMNS, rows })
+    (!rows.is_empty()).then_some(Panel {
+        columns: COLUMNS,
+        rows,
+    })
 }
 
 fn title_and(live: &Live, row: Option<Row>) -> Vec<Row> {
@@ -91,7 +131,10 @@ fn title_and(live: &Live, row: Option<Row>) -> Vec<Row> {
         Some(crate::session::Role::Guest) => "guest",
         None => "",
     };
-    let mut rows = vec![Row { band: Band::Title, spans: vec![span(1, title(role), Tone::Heading)] }];
+    let mut rows = vec![Row {
+        band: Band::Title,
+        spans: vec![span(1, title(role), Tone::Heading)],
+    }];
     rows.extend(row);
     rows
 }
@@ -101,13 +144,21 @@ fn tag() -> Option<Tag> {
         return None;
     }
     let t = crate::ui::tag()?;
-    Some(Tag { text: tag_text(&t.name, t.distance_m, crate::control::live().rtt_ms), x: t.x, y: t.y })
+    Some(Tag {
+        text: tag_text(&t.name, t.distance_m, crate::control::live().rtt_ms),
+        x: t.x,
+        y: t.y,
+    })
 }
 
 /// The tag's text: the name, the distance in whole metres and the ping when known
 /// ("Kite  12 m  23 ms").
 fn tag_text(name: &str, distance_m: f32, rtt_ms: Option<u32>) -> String {
-    let metres = if distance_m.is_finite() { distance_m.max(0.0).round() as u32 } else { 0 };
+    let metres = if distance_m.is_finite() {
+        distance_m.max(0.0).round() as u32
+    } else {
+        0
+    };
     match rtt_ms {
         Some(ms) => format!("{name}  {metres} m  {ms} ms"),
         None => format!("{name}  {metres} m"),
@@ -115,7 +166,11 @@ fn tag_text(name: &str, distance_m: f32, rtt_ms: Option<u32>) -> String {
 }
 
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
-    Span { column, text: text.into(), tone }
+    Span {
+        column,
+        text: text.into(),
+        tone,
+    }
 }
 
 /// A row of a label at the left and its value at its right edge, the value cut to what
@@ -124,14 +179,21 @@ fn line(label: &str, value: &str, label_tone: Tone, tone: Tone) -> Row {
     let room = usize::from(COLUMNS).saturating_sub(label.chars().count() + 1);
     let value: String = value.chars().take(room).collect();
     let column = COLUMNS.saturating_sub(value.chars().count() as u16);
-    Row { band: Band::Plain, spans: vec![span(0, label, label_tone), span(column, value, tone)] }
+    Row {
+        band: Band::Plain,
+        spans: vec![span(0, label, label_tone), span(column, value, tone)],
+    }
 }
 
 /// `CO-OP host - NAME`: the build's name (`JAXE_COOP_LABEL` when built, else its branch and
 /// commit; see `build.rs`), so the panel says which build runs. Cut to the panel's width.
 fn title(role: &str) -> String {
     let head = format!("CO-OP {role}").trim_end().to_owned();
-    let label = if cfg!(test) { "" } else { env!("JAXE_COOP_BUILD_LABEL") };
+    let label = if cfg!(test) {
+        ""
+    } else {
+        env!("JAXE_COOP_BUILD_LABEL")
+    };
     if label.is_empty() {
         return head;
     }
@@ -141,7 +203,12 @@ fn title(role: &str) -> String {
 
 fn check_row(check: &Check) -> Row {
     let tone = if check.ok { GOOD } else { BAD };
-    line(&check.name, &check.detail, tone, if check.ok { Tone::Text } else { BAD })
+    line(
+        &check.name,
+        &check.detail,
+        tone,
+        if check.ok { Tone::Text } else { BAD },
+    )
 }
 
 /// The status panel: the title, the connection, the crowd, the distance, the tick rate and
@@ -152,18 +219,40 @@ fn panel(s: &Status) -> Panel {
         spans: vec![span(1, title(&s.role), Tone::Heading)],
     }];
     if s.connected {
-        let ping = s.rtt_ms.map_or_else(|| "- ms".to_owned(), |ms| format!("{ms} ms"));
+        let ping = s
+            .rtt_ms
+            .map_or_else(|| "- ms".to_owned(), |ms| format!("{ms} ms"));
         let lossy = s.loss_percent >= 5.0;
-        rows.push(line(&s.peer, &format!("{ping}  {:.0}% loss", s.loss_percent), Tone::Value, if lossy { BAD } else { Tone::Text }));
+        rows.push(line(
+            &s.peer,
+            &format!("{ping}  {:.0}% loss", s.loss_percent),
+            Tone::Value,
+            if lossy { BAD } else { Tone::Text },
+        ));
     } else {
         rows.push(line("peer", "not connected", Tone::Dim, BAD));
     }
-    rows.push(line("crowd", &format!("{} {}", if s.sharing { "shared" } else { "own" }, s.crowd), Tone::Dim, Tone::Value));
-    let apart = s.apart_m.map_or_else(|| "-".to_owned(), |m| format!("{m:.0} m"));
+    rows.push(line(
+        "crowd",
+        &format!("{} {}", if s.sharing { "shared" } else { "own" }, s.crowd),
+        Tone::Dim,
+        Tone::Value,
+    ));
+    let apart = s
+        .apart_m
+        .map_or_else(|| "-".to_owned(), |m| format!("{m:.0} m"));
     rows.push(line("apart", &apart, Tone::Dim, Tone::Value));
-    rows.push(line("tick", &format!("{:.0} /s", s.ticks_per_s), Tone::Dim, Tone::Value));
+    rows.push(line(
+        "tick",
+        &format!("{:.0} /s", s.ticks_per_s),
+        Tone::Dim,
+        Tone::Value,
+    ));
     rows.extend(s.checks.iter().map(check_row));
-    Panel { columns: COLUMNS, rows }
+    Panel {
+        columns: COLUMNS,
+        rows,
+    }
 }
 
 #[cfg(test)]
@@ -171,7 +260,11 @@ mod tests {
     use super::*;
 
     fn text(row: &Row) -> String {
-        row.spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("|")
+        row.spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|")
     }
 
     fn status() -> Status {
@@ -186,8 +279,16 @@ mod tests {
             apart_m: Some(12.4),
             ticks_per_s: 30.0,
             checks: vec![
-                Check { name: "clock".into(), ok: true, detail: "2 s apart".into() },
-                Check { name: "weather".into(), ok: false, detail: "differs".into() },
+                Check {
+                    name: "clock".into(),
+                    ok: true,
+                    detail: "2 s apart".into(),
+                },
+                Check {
+                    name: "weather".into(),
+                    ok: false,
+                    detail: "differs".into(),
+                },
             ],
         }
     }
@@ -198,7 +299,15 @@ mod tests {
         let rows: Vec<String> = p.rows.iter().map(text).collect();
         assert_eq!(
             rows,
-            ["CO-OP host", "Kite|23 ms  1% loss", "crowd|shared 38", "apart|12 m", "tick|30 /s", "clock|2 s apart", "weather|differs"]
+            [
+                "CO-OP host",
+                "Kite|23 ms  1% loss",
+                "crowd|shared 38",
+                "apart|12 m",
+                "tick|30 /s",
+                "clock|2 s apart",
+                "weather|differs"
+            ]
         );
         assert_eq!(p.rows[0].band, Band::Title);
     }
@@ -213,26 +322,59 @@ mod tests {
 
     #[test]
     fn a_guest_alone_shows_what_is_missing() {
-        let s = Status { role: "guest", connected: false, apart_m: None, rtt_ms: None, crowd: 0, sharing: false, checks: vec![], ..status() };
+        let s = Status {
+            role: "guest",
+            connected: false,
+            apart_m: None,
+            rtt_ms: None,
+            crowd: 0,
+            sharing: false,
+            checks: vec![],
+            ..status()
+        };
         let rows: Vec<String> = panel(&s).rows.iter().map(text).collect();
-        assert_eq!(rows, ["CO-OP guest", "peer|not connected", "crowd|own 0", "apart|-", "tick|30 /s"]);
+        assert_eq!(
+            rows,
+            [
+                "CO-OP guest",
+                "peer|not connected",
+                "crowd|own 0",
+                "apart|-",
+                "tick|30 /s"
+            ]
+        );
     }
 
     #[test]
     fn values_stay_inside_the_panel() {
-        let s = Status { peer: "A very long player name indeed".into(), ..status() };
+        let s = Status {
+            peer: "A very long player name indeed".into(),
+            ..status()
+        };
         for row in &panel(&s).rows {
-            let end = row.spans.iter().map(|s| usize::from(s.column) + s.text.chars().count()).max().unwrap();
+            let end = row
+                .spans
+                .iter()
+                .map(|s| usize::from(s.column) + s.text.chars().count())
+                .max()
+                .unwrap();
             assert!(end <= usize::from(COLUMNS), "{}", text(row));
         }
     }
 
     fn live(phase: Phase) -> Live {
-        Live { phase, role: Some(crate::session::Role::Host), local: Some("0.0.0.0:7790".parse().unwrap()), for_s: 3, ..Live::default() }
+        Live {
+            phase,
+            role: Some(crate::session::Role::Host),
+            local: Some("0.0.0.0:7790".parse().unwrap()),
+            for_s: 3,
+            ..Live::default()
+        }
     }
 
     fn texts(p: Option<Panel>) -> Vec<String> {
-        p.map(|p| p.rows.iter().map(text).collect()).unwrap_or_default()
+        p.map(|p| p.rows.iter().map(text).collect())
+            .unwrap_or_default()
     }
 
     #[test]
@@ -240,11 +382,20 @@ mod tests {
         let s = status();
         let full = texts(panel_for(Hud::Full, &live(Phase::Connected), Some(&s)));
         assert_eq!(full.len(), 7);
-        assert_eq!(texts(panel_for(Hud::Compact, &live(Phase::Connected), Some(&s))), ["CO-OP host", "Kite|23 ms"]);
+        assert_eq!(
+            texts(panel_for(Hud::Compact, &live(Phase::Connected), Some(&s))),
+            ["CO-OP host", "Kite|23 ms"]
+        );
         assert!(panel_for(Hud::Off, &live(Phase::Connected), Some(&s)).is_none());
-        assert_eq!(texts(panel_for(Hud::Full, &live(Phase::Hosting), None)), ["CO-OP host", "waiting for a player|:7790"]);
+        assert_eq!(
+            texts(panel_for(Hud::Full, &live(Phase::Hosting), None)),
+            ["CO-OP host", "waiting for a player|:7790"]
+        );
         assert!(panel_for(Hud::Full, &live(Phase::Standby), None).is_none());
-        assert_eq!(texts(panel_for(Hud::Compact, &live(Phase::Reconnecting), None)), ["CO-OP host", "lost: retrying|3 s"]);
+        assert_eq!(
+            texts(panel_for(Hud::Compact, &live(Phase::Reconnecting), None)),
+            ["CO-OP host", "lost: retrying|3 s"]
+        );
     }
 
     #[test]

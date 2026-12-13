@@ -74,7 +74,11 @@ pub fn counts() -> (u64, u64) {
 struct Counter;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counter {
-    fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
         use std::sync::atomic::Ordering::Relaxed;
         match *event.metadata().level() {
             tracing::Level::ERROR => {
@@ -89,10 +93,18 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Counter {
 }
 
 pub fn init() {
-    let asked = std::env::var("JAXE_LOG").or_else(|_| std::env::var("RUST_LOG")).ok();
+    let asked = std::env::var("JAXE_LOG")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .ok();
     // A filter asked for lifts a release build's cap to debug: its counters' reports (pipelines, blobs) are debug.
-    let cap = if asked.is_some() { CAP.max(LevelFilter::DEBUG) } else { CAP };
-    let filter = asked.and_then(|v| EnvFilter::try_new(v).ok()).unwrap_or_else(|| EnvFilter::new(DEFAULT));
+    let cap = if asked.is_some() {
+        CAP.max(LevelFilter::DEBUG)
+    } else {
+        CAP
+    };
+    let filter = asked
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new(DEFAULT));
     let _ = tracing_subscriber::registry()
         .with(cap)
         .with(filter)

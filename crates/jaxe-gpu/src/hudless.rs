@@ -115,14 +115,23 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// each with their shader hashes: the interface is in the copy if one of
 /// them draws it before the composite, and the hashes say whether the
 /// composite's are [`INTERFACE_COMPOSITE`]'s.
-pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostPipeline, triangle: bool) {
-    let Some(texture) = crate::resource::host_resource(target) else { return };
+pub(crate) fn before_target_draw(
+    list: &HostList,
+    target: This,
+    pipeline: &HostPipeline,
+    triangle: bool,
+) {
+    let Some(texture) = crate::resource::host_resource(target) else {
+        return;
+    };
     let shown = texture.as_raw() as usize;
     if !SHOWN.iter().any(|s| s.load(Ordering::Relaxed) == shown) {
         return;
     }
-    let composite =
-        triangle && INTERFACE_COMPOSITE.iter().all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
+    let composite = triangle
+        && INTERFACE_COMPOSITE
+            .iter()
+            .all(|hash| pipeline.stages.iter().any(|s| s.shader.hash == *hash));
     if !composite {
         HUD_COUNTS[HUD_OTHERS].fetch_add(1, Ordering::Relaxed);
         static SEEN: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -130,7 +139,11 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
         let mut seen = lock(&SEEN);
         if !seen.contains(&key) && seen.len() < 24 {
             seen.push(key);
-            let hashes: Vec<&str> = pipeline.stages.iter().map(|s| s.shader.hash.as_str()).collect();
+            let hashes: Vec<&str> = pipeline
+                .stages
+                .iter()
+                .map(|s| s.shader.hash.as_str())
+                .collect();
             tracing::info!(
                 pipeline = %pipeline.name,
                 state = %pipeline.state,
@@ -152,7 +165,9 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
     let id = HUD_NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1;
     // The target's host copy and the layout it is in at this point of the
     // list's recording: the copy's barriers bracket from and back to it.
-    let Some(host_texture) = crate::resource::host_copy(target) else { return };
+    let Some(host_texture) = crate::resource::host_copy(target) else {
+        return;
+    };
     let Some(layout) = list.layout_now(&host_texture) else {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
@@ -163,10 +178,17 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
         }
         return;
     };
-    let Some(copy) = hudless_texture(texture, id) else { return };
+    let Some(copy) = hudless_texture(texture, id) else {
+        return;
+    };
     // To a layout that holds the copy's read, the copy, back to the layout
     // the draw's own preparation finds it in.
-    let [to, back] = crate::barriers::around(texture, crate::barriers::WHOLE, layout, crate::barriers::ACCESS_COPY_SOURCE);
+    let [to, back] = crate::barriers::around(
+        texture,
+        crate::barriers::WHOLE,
+        layout,
+        crate::barriers::ACCESS_COPY_SOURCE,
+    );
     crate::barriers::record_textures(&list.list, std::slice::from_ref(&to));
     // SAFETY: an open list; the source is in a copy-source layout in it,
     // ours is a copy's destination; same size, one level, formats of one
@@ -179,7 +201,11 @@ pub(crate) fn before_target_draw(list: &HostList, target: This, pipeline: &HostP
     list.hold(Box::new(host_texture));
     let mut pending = lock(&HUD_PENDING);
     pending.retain(|c| id.saturating_sub(c.id) < 16);
-    pending.push(Copied { id, target: shown, texture: copy });
+    pending.push(Copied {
+        id,
+        target: shown,
+        texture: copy,
+    });
     drop(pending);
     list.mark_hudless(id);
     HUD_COUNTS[HUD_COPIES].fetch_add(1, Ordering::Relaxed);
@@ -227,7 +253,10 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
     };
     let size = [desc.Width as u32, desc.Height];
     let mut slot = lock(&HUD_TEXTURES);
-    if slot.as_ref().is_none_or(|t| t.size != size || t.format != format.0) {
+    if slot
+        .as_ref()
+        .is_none_or(|t| t.size != size || t.format != format.0)
+    {
         let mut ours = desc;
         ours.Format = format;
         ours.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -236,7 +265,11 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
             .map(|_| crate::dlssfg::texture(&ours, D3D12_RESOURCE_STATE_COPY_DEST))
             .collect::<Option<Vec<_>>>()?;
         let textures: [ID3D12Resource; 4] = textures.try_into().ok()?;
-        *slot = Some(HudlessTextures { size, format: format.0, textures });
+        *slot = Some(HudlessTextures {
+            size,
+            format: format.0,
+            textures,
+        });
     }
     let textures = &slot.as_ref()?.textures;
     // A texture a copy still to be presented names is not written over.
@@ -244,7 +277,10 @@ fn hudless_texture(target: &ID3D12Resource, id: u64) -> Option<ID3D12Resource> {
     let submitted = lock(&HUD_SUBMITTED);
     let busy = |t: &ID3D12Resource| {
         let at = t.as_raw() as usize;
-        pending.iter().chain(submitted.iter()).any(|c| c.texture.as_raw() as usize == at)
+        pending
+            .iter()
+            .chain(submitted.iter())
+            .any(|c| c.texture.as_raw() as usize == at)
     };
     for i in 0..4 {
         let pick = (id as usize + i) % 4;
@@ -284,11 +320,18 @@ pub(crate) fn submitted(id: u64) {
 /// frame's present to take.
 pub(crate) fn presented(shown: &ID3D12Resource) -> Option<ID3D12Resource> {
     let shown_addr = shown.as_raw() as usize;
-    if !SHOWN.iter().any(|s| s.load(Ordering::Relaxed) == shown_addr) {
-        SHOWN[SHOWN_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SHOWN.len()].store(shown_addr, Ordering::Relaxed);
+    if !SHOWN
+        .iter()
+        .any(|s| s.load(Ordering::Relaxed) == shown_addr)
+    {
+        SHOWN[SHOWN_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SHOWN.len()]
+            .store(shown_addr, Ordering::Relaxed);
     }
     let mut submitted = lock(&HUD_SUBMITTED);
-    let first = submitted.iter().position(|c| c.target == shown_addr).map(|i| submitted.remove(i));
+    let first = submitted
+        .iter()
+        .position(|c| c.target == shown_addr)
+        .map(|i| submitted.remove(i));
     submitted.retain(|c| c.target != shown_addr);
     if first.is_some() {
         HUD_COUNTS[HUD_TAGGED].fetch_add(1, Ordering::Relaxed);

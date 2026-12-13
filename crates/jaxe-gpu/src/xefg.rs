@@ -16,8 +16,13 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATES, ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
-use windows::Win32::Graphics::Dxgi::{DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGISwapChain3, IDXGISwapChain4};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_RESOURCE_STATES, ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList,
+    ID3D12Resource,
+};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_SWAP_CHAIN_DESC1, IDXGIFactory2, IDXGISwapChain3, IDXGISwapChain4,
+};
 use windows::core::{GUID, Interface};
 
 type Handle = *mut c_void;
@@ -120,7 +125,15 @@ struct Api {
     create: unsafe extern "C" fn(*mut c_void, *mut Handle) -> i32,
     set_logging: unsafe extern "C" fn(Handle, u32, LogFn, *mut c_void) -> i32,
     set_latency: unsafe extern "C" fn(Handle, Handle) -> i32,
-    init_from_desc: unsafe extern "C" fn(Handle, HWND, *const DXGI_SWAP_CHAIN_DESC1, *const c_void, *mut c_void, *mut c_void, *const InitParams) -> i32,
+    init_from_desc: unsafe extern "C" fn(
+        Handle,
+        HWND,
+        *const DXGI_SWAP_CHAIN_DESC1,
+        *const c_void,
+        *mut c_void,
+        *mut c_void,
+        *const InitParams,
+    ) -> i32,
     swap_chain_ptr: unsafe extern "C" fn(Handle, *const GUID, *mut *mut c_void) -> i32,
     properties: unsafe extern "C" fn(Handle, *mut Properties) -> i32,
     set_interpolated: unsafe extern "C" fn(Handle, u32) -> i32,
@@ -141,7 +154,13 @@ static VERSION: OnceLock<String> = OnceLock::new();
 /// The multiplier asked for (`JAXE_XESS_FG`: 2 to 4; anything else: off).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| std::env::var("JAXE_XESS_FG").ok().and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok()).filter(|n| (2..=4).contains(n)).unwrap_or(0))
+    *ASKED.get_or_init(|| {
+        std::env::var("JAXE_XESS_FG")
+            .ok()
+            .and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok())
+            .filter(|n| (2..=4).contains(n))
+            .unwrap_or(0)
+    })
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
@@ -184,20 +203,32 @@ pub(crate) fn status() -> Option<(String, u32)> {
 }
 
 fn load() -> Result<Api, String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
-    let dir = std::env::var("JAXE_XESS_PATH").ok().filter(|p| !p.trim().is_empty()).ok_or("JAXE_XESS_PATH unset")?;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
+    };
+    let dir = std::env::var("JAXE_XESS_PATH")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or("JAXE_XESS_PATH unset")?;
     let open = |name: &str| -> Result<_, String> {
         let path = format!(r"{}\{name}", dir.trim_end_matches(['\\', '/']));
         let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
         // SAFETY: a terminated path.
-        let module = unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
-        if module.is_null() { Err(format!("no {path}")) } else { Ok(module) }
+        let module =
+            unsafe { LoadLibraryExW(wide.as_ptr(), null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if module.is_null() {
+            Err(format!("no {path}"))
+        } else {
+            Ok(module)
+        }
     };
     let xell = open("libxell.dll")?;
     let fg = open("libxess_fg.dll")?;
     let find = |m, name: &CStr| -> Result<usize, String> {
         // SAFETY: a loaded module and a terminated name.
-        unsafe { GetProcAddress(m, name.as_ptr().cast()) }.map(|f| f as usize).ok_or_else(|| format!("no {}", name.to_string_lossy()))
+        unsafe { GetProcAddress(m, name.as_ptr().cast()) }
+            .map(|f| f as usize)
+            .ok_or_else(|| format!("no {}", name.to_string_lossy()))
     };
     macro_rules! f {
         ($m:expr, $n:literal) => {
@@ -237,7 +268,10 @@ fn api() -> Option<&'static Api> {
         Err(why) => {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
-                tracing::warn!(why, "XeSS frame generation: not loaded; frames are presented as they are");
+                tracing::warn!(
+                    why,
+                    "XeSS frame generation: not loaded; frames are presented as they are"
+                );
             }
             None
         }
@@ -298,11 +332,21 @@ pub(crate) fn swap_chain(
     }
     // SAFETY: a made XeLL context. Latency reduction on: XeSS FG generates nothing without it ("Latency reduction is
     // not enabled"); its sleep is called once a frame ([`tag`]).
-    unsafe { (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 }) };
+    unsafe {
+        (api.xell_sleep_mode)(
+            xell,
+            &SleepParams {
+                minimum_interval_us: 0,
+                bits: 1,
+            },
+        )
+    };
     let mut fg = null_mut();
     // SAFETY: as above.
     if unsafe { (api.create)(device.as_raw(), &mut fg) } != SUCCESS || fg.is_null() {
-        tracing::warn!("XeSS frame generation: not supported on this device; presenting without it");
+        tracing::warn!(
+            "XeSS frame generation: not supported on this device; presenting without it"
+        );
         return None;
     }
     let flags = INIT_INVERTED_DEPTH;
@@ -326,11 +370,26 @@ pub(crate) fn swap_chain(
     let code = unsafe {
         (api.set_logging)(fg, LOG_WARNING, log, null_mut());
         (api.set_latency)(fg, xell);
-        let code = (api.init_from_desc)(fg, hwnd, desc, null(), queue.as_raw(), factory.as_raw(), &params);
-        if code == SUCCESS { (api.swap_chain_ptr)(fg, &IDXGISwapChain4::IID, &mut chain) } else { code }
+        let code = (api.init_from_desc)(
+            fg,
+            hwnd,
+            desc,
+            null(),
+            queue.as_raw(),
+            factory.as_raw(),
+            &params,
+        );
+        if code == SUCCESS {
+            (api.swap_chain_ptr)(fg, &IDXGISwapChain4::IID, &mut chain)
+        } else {
+            code
+        }
     };
     if code != SUCCESS || chain.is_null() {
-        tracing::warn!(code, "XeSS frame generation: its swap chain could not be made; presenting without it");
+        tracing::warn!(
+            code,
+            "XeSS frame generation: its swap chain could not be made; presenting without it"
+        );
         return None;
     }
     let mut props = Properties::default();
@@ -339,11 +398,19 @@ pub(crate) fn swap_chain(
     // `JAXE_XESS_FG_UNCAPPED=1` (the launcher's OptiScaler picks): the multiplier asked is set beyond the card's
     // own limit; OptiScaler's XeFG takes it (its MFG unlock).
     let uncapped = std::env::var_os("JAXE_XESS_FG_UNCAPPED").is_some_and(|v| v == "1");
-    let interpolated = if uncapped { asked() - 1 } else { (asked() - 1).min(props.max_supported_interpolations.max(1)) };
+    let interpolated = if uncapped {
+        asked() - 1
+    } else {
+        (asked() - 1).min(props.max_supported_interpolations.max(1))
+    };
     // SAFETY: as above.
     let set = unsafe { (api.set_interpolated)(fg, interpolated) };
     if set != SUCCESS {
-        tracing::warn!(code = set, interpolated, "XeSS frame generation: the multiplier was refused");
+        tracing::warn!(
+            code = set,
+            interpolated,
+            "XeSS frame generation: the multiplier was refused"
+        );
     }
     tracing::info!(
         version = VERSION.get().map_or("?", String::as_str),
@@ -355,7 +422,14 @@ pub(crate) fn swap_chain(
     // SAFETY: the SDK hands out an IDXGISwapChain4 with a reference for us. Cast before XeSS FG counts as running:
     // a failed cast presents through a plain swap chain, which must not be treated as Intel's.
     let chain = unsafe { IDXGISwapChain4::from_raw(chain) }.cast().ok()?;
-    *held() = Some(Running { fg, xell, id: 0, flags, enabled: false, tagged: false });
+    *held() = Some(Running {
+        fg,
+        xell,
+        id: 0,
+        flags,
+        enabled: false,
+        tagged: false,
+    });
     CHAIN_PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
     Some(chain)
@@ -369,7 +443,9 @@ fn flat(m: [[f32; 4]; 4]) -> [f32; 16] {
     out
 }
 
-const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const IDENTITY: [f32; 16] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+];
 
 /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
 /// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
@@ -393,7 +469,11 @@ pub(crate) fn tag(
     // SAFETY: a live XeLL context; the frame's sleep, then its markers.
     unsafe {
         (api.xell_sleep)(r.xell, id);
-        for marker in [XELL_SIMULATION_START, XELL_SIMULATION_END, XELL_RENDERSUBMIT_START] {
+        for marker in [
+            XELL_SIMULATION_START,
+            XELL_SIMULATION_END,
+            XELL_RENDERSUBMIT_START,
+        ] {
             (api.xell_marker)(r.xell, id, marker);
         }
     }
@@ -407,27 +487,45 @@ pub(crate) fn tag(
         set_enabled(api, r, false);
         return None;
     };
-    let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
-        | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
-        | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
+    let want = (if input.depth_inverted {
+        INIT_INVERTED_DEPTH
+    } else {
+        0
+    }) | (if input.vectors_jittered {
+        INIT_JITTERED_MV
+    } else {
+        0
+    }) | (if input.vectors_at_output {
+        INIT_HIGH_RES_MV
+    } else {
+        0
+    });
     if want != r.flags {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
+            tracing::warn!(
+                made = r.flags,
+                frame = want,
+                "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)"
+            );
         }
         set_enabled(api, r, false);
         return None;
     }
-    let tag = |kind: u32, res: &ID3D12Resource, size: [u32; 2], state: D3D12_RESOURCE_STATES| ResourceData {
-        kind,
-        validity: RV_ONLY_NOW,
-        base: [0, 0],
-        size,
-        resource: res.as_raw(),
-        incoming_state: state.0,
+    let tag = |kind: u32, res: &ID3D12Resource, size: [u32; 2], state: D3D12_RESOURCE_STATES| {
+        ResourceData {
+            kind,
+            validity: RV_ONLY_NOW,
+            base: [0, 0],
+            size,
+            resource: res.as_raw(),
+            incoming_state: state.0,
+        }
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
-    let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let (view, projection) = input
+        .camera
+        .map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
     let constants = FrameConstants {
         view,
         projection,
@@ -440,12 +538,27 @@ pub(crate) fn tag(
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).
     let code = unsafe {
-        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, input.vectors_size, rest));
+        let mut code = (api.tag_resource)(
+            r.fg,
+            raw,
+            id,
+            &tag(RES_DEPTH, &input.depth, input.vectors_size, rest),
+        );
         if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, input.vectors_size, rest));
+            code = (api.tag_resource)(
+                r.fg,
+                raw,
+                id,
+                &tag(RES_MOTION_VECTOR, &input.vectors, input.vectors_size, rest),
+            );
         }
         if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, hudless, size, hudless_state));
+            code = (api.tag_resource)(
+                r.fg,
+                raw,
+                id,
+                &tag(RES_HUDLESS_COLOR, hudless, size, hudless_state),
+            );
         }
         if code == SUCCESS {
             code = (api.tag_constants)(r.fg, id, &constants);
@@ -455,7 +568,10 @@ pub(crate) fn tag(
     if code != SUCCESS {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::warn!(code, "XeSS frame generation: a frame could not be tagged; presented as it is (said once)");
+            tracing::warn!(
+                code,
+                "XeSS frame generation: a frame could not be tagged; presented as it is (said once)"
+            );
         }
         set_enabled(api, r, false);
         // Some may have been tagged (recorded into the list) before the failure.
@@ -490,7 +606,8 @@ fn report() {
         }
         _ => *last = Some(now),
     }
-    let [tagged, no_inputs, presents, with_generated] = COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
+    let [tagged, no_inputs, presents, with_generated] =
+        COUNTS.each_ref().map(|c| c.swap(0, Relaxed));
     tracing::info!(
         presents,
         tagged,
@@ -516,7 +633,9 @@ fn set_enabled(api: &Api, r: &mut Running, on: bool) {
 /// Right before the present call: the frame's id handed to the swap chain.
 pub(crate) fn before_present() {
     let running = held();
-    let (Some(r), Some(api)) = (running.as_ref(), api()) else { return };
+    let (Some(r), Some(api)) = (running.as_ref(), api()) else {
+        return;
+    };
     // SAFETY: live contexts.
     unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_RENDERSUBMIT_END);
@@ -528,7 +647,9 @@ pub(crate) fn before_present() {
 /// Right after the present call: what the present showed.
 pub(crate) fn after_present() {
     let mut running = held();
-    let (Some(r), Some(api)) = (running.as_mut(), api()) else { return };
+    let (Some(r), Some(api)) = (running.as_mut(), api()) else {
+        return;
+    };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
     unsafe {
@@ -547,7 +668,11 @@ pub(crate) fn after_present() {
         static SAID_FAIL: AtomicU64 = AtomicU64::new(0);
         let n = SAID_FAIL.fetch_add(1, Relaxed);
         if n < 4 || n.is_multiple_of(256) {
-            tracing::warn!(result = status.frame_gen_result, count = n + 1, "XeSS frame generation: generating failed; paused for this frame");
+            tracing::warn!(
+                result = status.frame_gen_result,
+                count = n + 1,
+                "XeSS frame generation: generating failed; paused for this frame"
+            );
         }
         set_enabled(api, r, false);
         return;
@@ -556,7 +681,10 @@ pub(crate) fn after_present() {
         // The overlay's count of pictures shown: the generated ones too.
         crate::overlay::perf::presented_besides(status.frames_presented - 1);
         if GENERATED.fetch_add(u64::from(status.frames_presented - 1), Relaxed) == 0 {
-            tracing::info!(shown = status.frames_presented, "XeSS frame generation: generating");
+            tracing::info!(
+                shown = status.frames_presented,
+                "XeSS frame generation: generating"
+            );
         }
         SHOWN_EACH.store(status.frames_presented, Relaxed);
     }
@@ -581,15 +709,30 @@ pub(crate) fn hudless_like(device: &ID3D12Device, back: &ID3D12Resource) -> Opti
     // SAFETY: a live resource.
     let mut desc = unsafe { back.GetDesc() };
     let mut slot = HUDLESS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((texture, ..)) = slot.as_ref().filter(|(_, w, h, f)| (*w, *h, *f) == (desc.Width, desc.Height, desc.Format.0)) {
+    if let Some((texture, ..)) = slot
+        .as_ref()
+        .filter(|(_, w, h, f)| (*w, *h, *f) == (desc.Width, desc.Height, desc.Format.0))
+    {
         return Some(texture.clone());
     }
     desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     desc.Alignment = 0;
-    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: plain creation of a texture.
-    if let Err(e) = unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, HUDLESS_REST, None, &mut made) } {
+    if let Err(e) = unsafe {
+        device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            HUDLESS_REST,
+            None,
+            &mut made,
+        )
+    } {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(error = %e, "XeSS frame generation: no HUD-less picture of the back buffer's size (said once)");

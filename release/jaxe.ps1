@@ -106,7 +106,7 @@ function Get-Hardware {
         'RX\s*9\d{3}' { 'RDNA4' } 'RX\s*7\d{3}' { 'RDNA3' } 'RX\s*6\d{3}' { 'RDNA2' } 'Radeon\s*(8\d{2}0S|8\d0M)' { 'RDNA3.5' } default { 'Other' }
     }
     [pscustomobject]@{
-        Gpu = $name; Gen = $gen
+        Gpu = $name; Gen = $gen; IsAMD = ($name -match 'AMD|Radeon')
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = [Environment]::ProcessorCount
@@ -210,6 +210,13 @@ function Load-Settings {
         $s.FrameGen = 'Off'; $s.AntiLag = 'On'; $s.Hdr = 'Auto'; $s.Console = 'Profile'; $s.Vignette = 'Off'; $s.DepthOfField = 'Off'
         $s.Resolution = 'Profile'; $s.D_motion_blur = 'Profile'; $s.Upscaler = 'Profile'; $s.UpscaleQuality = 'Profile'; $s.FsrVersion = 'Auto'
         $s.SmoothOnce = '5'
+        if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
+    }
+    # 2026.12.12: the crash data is on for the first run after this change on an AMD card, so a device
+    # removal names the shader that caused it. It costs about 13 % of the frame rate while it is on,
+    # so it is off again after that run (the setting itself is left as the player had it).
+    if ([int]$s.SmoothOnce -lt 6) {
+        $s.SmoothOnce = '6'
         if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
     }
     $s
@@ -414,9 +421,10 @@ function Get-Launch($hw, $s) {
     $e = [ordered]@{}; $opti = $null
     $game = @{}; foreach ($k in $GameKeys) { $game[$k] = if ($ultra -and $UltraGame[$k]) { $UltraGame[$k] } elseif ($low -and $LowGame[$k]) { $LowGame[$k] } elseif (-not $low -and $HighGame[$k]) { $HighGame[$k] } else { 'default' } }
     # The Detail page's picks over the profile's (each written to the game's settings file).
-    # Motion blur off by default on both profiles (players asked; it smears at these frame rates).
-    $game['motion_blur'] = 'off'
-    $game['upscaler_sharpening'] = '0.3'   # every series profile: FSR Quality with 0.3 sharpening
+    # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
+    # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
+    $game['motion_blur'] = 'default'
+    $game['upscaler_sharpening'] = '0.4'   # FSR's own sharpening, as the reference build runs it
     # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
     # and less GPU time. The Detail page still sets them.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
@@ -437,7 +445,10 @@ function Get-Launch($hw, $s) {
     # Low end renders at half size (FSR Performance), as up to 06.13: native at 1080p (07.2-08.1) drew 4x the pixels and
     # weak cards lost the most there (players: 25-40 fps on 06.13, 17-23 after). High end keeps native (anti-aliasing only).
     # Every profile FSR Native (2026.12.11): anti-aliasing at full size; Low end saves on detail, not on the upscaler.
-    $uq = & $pick $s.UpscaleQuality 'Native' 'Native'
+    # The profile's pick is the reference build's render size: the monitor's own width scaled to
+    # 1920 wide (the layer's JAXE_MATCH_MONITOR fallback), so the picture is the reference's and
+    # the rasterised pixels are 1920 wide instead of the monitor's full width.
+    $uq = & $pick $s.UpscaleQuality 'Monitor' 'Monitor'
     # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
     # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
     if ($ultra -and $s.UpscaleQuality -eq 'Profile') { $uq = 'Ultra Quality' }   # Ultra: FSR Ultra Quality (0.77x), at every size
@@ -537,6 +548,10 @@ function Get-Launch($hw, $s) {
     # (crash fix off: none). On = every AMD card (for those crashes).
     if ($s.CrashFix -eq 'On (all AMD cards)' -or ($s.CrashFix -eq 'Auto' -and $hw.Gen -eq 'RDNA2')) { $e.JAXE_HEAP_FIRST_LANE = 1; $e.JAXE_MESH_COUNTS = 'exact' }
     elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
+    # The title's own thread priorities held at above normal at most: the threads it lifts to the highest crowd
+    # out the ones it waits for (the priority inversion), which cost the reference 13-28 % of its frames over 50 ms
+    # on a 6-core host (2 % with this). The sound threads keep their own class (the sound's own hardware class).
+    $e.JAXE_TITLE_PRIO_CLAMP = 1
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
@@ -545,6 +560,9 @@ function Get-Launch($hw, $s) {
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
     # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
     if ($hw.Gen -eq 'RDNA4') { $e.JAXE_ASYNC_COMPUTE = 0 }
+    # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
+    # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
+    if ($hw.Gen -eq 'RDNA4') { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
     # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
     # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
     # fewer threads keep them off (polling takes processor time those PCs do not have spare).
@@ -554,6 +572,14 @@ function Get-Launch($hw, $s) {
     # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
     if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
     if ($s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
+    # The first run after this change on an AMD card: the crash data is on, so a device removal names
+    # the shader that caused it. It is off again from the next run on.
+    elseif ($hw.IsAMD -and $s.SmoothOnce -eq '6' -and -not (Test-Path -LiteralPath (Join-Path $Root 'logs\dred-once'))) {
+        $e.JAXE_D3D12_DRED = 1
+        # The folder first (a directory, not a file), then the marker in it.
+        New-Item -ItemType Directory -Path (Join-Path $Root 'logs') -Force | Out-Null
+        New-Item -ItemType File -Path (Join-Path $Root 'logs\dred-once') -Force | Out-Null
+    }
     # Debug mode (heavy, for reporting a new problem, crash or not): every diagnostic a release exe has. Debug-level log
     # (pipelines, blobs, drops by reason, memory), crash data, what each pass took on the card, the performance log, and
     # every thread's stack at 2, 10 and 30 minutes. Costs frames; the player's Extra still wins.
@@ -569,6 +595,10 @@ function Get-Launch($hw, $s) {
     if ($s.Compile -eq 'Smooth') { $e.JAXE_PIPELINE_SMOOTH = 1 }
     # Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding) and the
     # graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT. Extra can override either.
+    # 200959 = every translation pass + native 16-bit + half rounding + the exact min/max by a
+    # float compare (bit 4096). On an AMD card the layer drops bit 4096 and uses the card's own
+    # v_max_f32/v_min_f32 (RDNA), which is the console's maximum and minimum: the same picture, one
+    # instruction instead of a compare and a select, and the form the driver died on is not made.
     $e.JAXE_SHADER_OPT = 200959; $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -596,10 +626,17 @@ function Get-Launch($hw, $s) {
     if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
     # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
     # some drivers goes away with fewer at once.
-    switch ($s.CompileThreads) { 'Max' { $e.JAXE_PRELOAD_THREADS = 'max' } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
+    # On an AMD card the driver's own shader compiler (amdxc64) does not survive a heavy parallel load: the
+    # device is suspended (0x887A0005) and every shader after it is refused. 'Max' therefore means 8 workers
+    # there (the same cap the layer uses by itself).
+    switch ($s.CompileThreads) { 'Max' { if ($hw.IsAMD) { $e.JAXE_PRELOAD_THREADS = '8' } else { $e.JAXE_PRELOAD_THREADS = 'max' } } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
     # Shader wave width picked by hand (System tab): the host wave size the console's shaders are translated for. Part of the
     # shader cache key, so a change rebuilds every shader once. Auto = the widest the card runs (64 on Radeon).
     if ($s.WaveWidth -in '32', '64') { $e.JAXE_HOST_MAX_WAVE = $s.WaveWidth }
+    # The render size follows the monitor: the layer asks for the monitor's own width scaled to
+    # 1920 wide (the reference build's render size), unless a pick or an explicit resolution says
+    # otherwise.
+    $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+)=(.*)$') { $e[$Matches[1]] = $Matches[2].Trim() } }
     $e.Remove('JAXE_COOP')
@@ -635,6 +672,27 @@ function Get-Launch($hw, $s) {
     }
     if ($e.JAXE_ANTILAG2) { $sum += ', Anti-Lag 2' }
     elseif ($s.AntiLag -eq 'On') { $sum += ', Anti-Lag 2 OFF (it works with frame gen Off or FSR 2x only)' }
+    # Run benchmark: the unattended drive bench (menus by Enter, teleport, 1 lap of the noclip route) and the
+    # per-second perf log; bench-watch.ps1 closes the game at the end and scores the lap.
+    if ($s.Contains('_Bench')) {
+        $script:benchDir = Join-Path $Root ('logs\bench-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        New-Item -ItemType Directory -Force $script:benchDir | Out-Null
+        $e.JAXE_DRIVE_BENCH = 1; $e.JAXE_DRIVE_LAPS = 1; $e.JAXE_PERF_LOG = 1
+        # bench\card-times present: the card's time by program, printed with the frame lines (profiling runs; costs ~5 fps).
+        if (Test-Path -LiteralPath (Join-Path $Root 'bench\card-times')) { $e.JAXE_CARD_TIMES = 1 }
+        $e.JAXE_DRIVE_DIR = $script:benchDir; $e.JAXE_DRIVE_DONE = Join-Path $script:benchDir 'done.txt'
+        # Its own data folder with a fresh copy of the benchmark save (bench\save, slot SARC0015, on foot in the open):
+        # the player's own save could be indoors or in a mission, where the warp to the route's start snaps back.
+        $benchSave = Join-Path $Root 'bench\save'
+        if ($TitleId -and (Test-Path -LiteralPath $benchSave)) {
+            $bd = Join-Path $Root 'bench-data'
+            Remove-Item -LiteralPath $bd -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force (Join-Path $bd "$TitleId\saves") | Out-Null
+            Copy-Item -Path (Join-Path $benchSave '*') -Destination (Join-Path $bd "$TitleId\saves") -Recurse -Force
+            $e.JAXE_DATA_DIR = $bd
+        }
+        $sum += ', BENCHMARK RUN'
+    }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti }
     Set-FrameGenKey $l
     $l
@@ -661,7 +719,7 @@ $LinkedRate = [ordered]@{ 'Uncapped' = '0'; '30' = '30'; '40' = '40'; '45' = '45
 $LinkedAntiLag = [ordered]@{ 'Off' = 'off'; 'On' = 'on' }
 function Get-GameResolution($res) { if ($LinkedRes.Contains("$res")) { $LinkedRes["$res"] } else { 'default' } }
 function Get-GameUltrawide($v) { if ($LinkedUw.Contains("$v")) { $LinkedUw["$v"] } else { 'off' } }
-function Get-GameQuality($uq) { if ($LinkedQuality.Contains("$uq")) { $LinkedQuality["$uq"] } else { 'default' } }
+function Get-GameQuality($uq) { if ($uq -eq 'Monitor') { 'default' } elseif ($LinkedQuality.Contains("$uq")) { $LinkedQuality["$uq"] } else { 'default' } }
 function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$v"] } else { 'default' } }
 # The frame generation line from what the launch runs (after its fallbacks): XeSS 2x, FSR 2x or off; the others
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
@@ -853,6 +911,7 @@ function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS
         foreach ($c in $off) { try { $c.Enabled = $true } catch { } }
         if ($busy) { $script:play.Enabled = $true }
         $script:bgBusy = $false
+        $script:compilePid = $null
     }
 }
 # Zips are unpacked with .NET's ZipFile, not Expand-Archive: loading that module looks for its texts in the Windows
@@ -1499,24 +1558,30 @@ function Get-Radio {
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 
-# The benchmark preset: one fixed set of settings so runs compare across builds and PCs (Series X, 1080p, FSR native,
-# FSR 4, 60 fps cap, no frame generation, no Anti-Lag 2, game's ray tracing with low RT sun shadows, textures 2 levels
-# down, LOD 0.5, grass 0.25, low shadows/reflections/volumetrics/hair, no motion blur, no vignette/depth of field, no mods
-# menus or multiplayer). It only overrides this launch: jaxe.ini keeps the player's own settings.
+# The benchmark preset: the target the user set (2026-12-13): Series X graphics as the profile has them, 1080p, FSR native,
+# FSR 4, 60 fps cap (uncapped, the menus ran ~1000 fps and the driver removed the device), no frame generation, no Anti-Lag 2, no vignette/depth of field,
+# no mod menus or multiplayer. Every Detail pick stays the profile's.
+# It only overrides this launch: jaxe.ini keeps the player's own settings.
 $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
     StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
-    D_texture_detail = '2 levels down'; D_texture_streaming_quality = 'Profile'; D_lod_scale = '0.5'; D_grass_lod = '0.25'; D_small_cull_threshold = '0'
-    D_directional_shadow_quality = 'low'; D_reflection_quality = 'low'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'low'
-    D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'low'; D_rt_directional_shadows = 'low'; D_rt_dynamic_shadows = 'off'
+    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
+    D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
+    D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
     D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
 }
 function Start-Benchmark($s, $hw) {
     # _Bench: Save-Settings leaves jaxe.ini alone for this copy.
     $b = [ordered]@{ _Bench = '1' }; foreach ($k in $s.Keys) { $b[$k] = $s[$k] }
     foreach ($k in $BenchPreset.Keys) { if ($b.Contains($k)) { $b[$k] = $BenchPreset[$k] } }
-    Start-Game $b $hw
+    $script:benchDir = $null
+    $r = Start-Game $b $hw
+    if ($script:benchDir) {
+        Start-Process powershell -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+            "`"$(Join-Path $Root 'bench-watch.ps1')`"", '-Dir', "`"$script:benchDir`"")
+    }
+    $r
 }
 function Start-Game($s, $hw) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
@@ -1602,6 +1667,10 @@ function Start-Game($s, $hw) {
     }
     Set-FrameGenKey $l
     Set-GameSettings $l.Game
+    # A benchmark's own data folder takes the game settings just written.
+    if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
+        Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
+    }
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"
@@ -1947,8 +2016,30 @@ function Start-Compile {
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
-    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -Wait -PassThru }
+    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru }
     catch { Show-Msg "Windows did not let jaxe.exe start ($($_.Exception.Message)).`nIf a security prompt or your antivirus asked about jaxe.exe, allow it, then Compile Shaders again." 'OK' 'Warning' | Out-Null; return }
+    # Waited for with the window still answering (as Invoke-Background does), not with Start-Process -Wait: a window
+    # that did not answer for the minutes of a compile was replaced by Windows' 'Not responding' copy, and the message
+    # after it then failed with 'Invalid window handle' (Windows error 1400). Play and the tools are off meanwhile.
+    $busy = ($script:play -and $script:play.Enabled)
+    $script:bgBusy = $true
+    # (The compile is a jaxe.exe too: the window's 'game running' look leaves this one out.)
+    $script:compilePid = $p.Id
+    try {
+        if ($busy) { $script:play.Enabled = $false }
+        if ($script:f) { $script:f.UseWaitCursor = $true }
+        while (-not $p.HasExited) {
+            # The window was closed meanwhile: the compile goes on in its own window; nothing more is said here.
+            if ($script:closing) { return }
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 50
+        }
+        $p.WaitForExit()
+    } finally {
+        if ($script:f) { $script:f.UseWaitCursor = $false }
+        if ($busy) { $script:play.Enabled = $true }
+        $script:bgBusy = $false
+    }
     if ($p.ExitCode -eq 3) { Show-Msg "Nothing to compile yet.`nThe list of the game's shaders is made while you play: play once (the first start compiles as it goes), then Compile Shaders makes them all ahead of time after updates." 'OK' 'Information' | Out-Null; return }
     if ($p.ExitCode -ne 0) { Show-Msg "Compiling stopped with an error (code $($p.ExitCode)). Tools > Save Logs and post the zip in bug-reports." 'OK' 'Warning' | Out-Null; return }
     Show-Msg 'Shaders compiled. The game starts without compiling now (until a driver or jaxe update).' | Out-Null
@@ -2324,6 +2415,7 @@ sw.JAXE_PIPELINE_SMOOTH|Compilaciones de shaders suaves al jugar (Compile: Smoot
 sw.JAXE_PRELOAD_THREADS|Hilos de construcci\u00f3n de shaders: low, medium o max. Menos ayuda cuando una compilaci\u00f3n se cierra (amdxc64) o la CPU y la RAM van justas.
 sw.JAXE_LOAD_RESET|0 desactiva el reinicio autom\u00e1tico de fotogramas tras las cargas (el launcher lo activa en tarjetas de menos de 12 GB).
 sw.JAXE_HEAP_FIRST_LANE|Correcci\u00f3n de cierres en AMD, parte 1: los \u00edndices del heap de descriptores se leen como un solo valor por wave. 0 lo fuerza a off.
+sw.JAXE_TITLE_PRIO_CLAMP|Las prioridades de los hilos del juego se limitan a 'por encima de lo normal': los hilos que el juego eleva a la m\u00e1xima prioridad desplazan a los que espera (la inversi\u00f3n de prioridad; en el build de referencia, los frames de m\u00e1s de 50 ms bajaron del 13-28 % al 2 %). 0 lo desactiva.
 sw.JAXE_MESH_COUNTS|Correcci\u00f3n de cierres en AMD, parte 2: los programas de malla declaran los recuentos que realmente escriben.
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
@@ -6201,7 +6293,7 @@ $uiStylesXaml = @'
 
   <Style x:Key="FocusRing">
     <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
-      <Border Margin="-3" CornerRadius="12" BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}" SnapsToDevicePixels="True"/>
+      <Border Margin="-3" CornerRadius="7" BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}" SnapsToDevicePixels="True"/>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
 
@@ -6243,7 +6335,7 @@ $uiStylesXaml = @'
 
   <Style TargetType="ToolTip">
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
-      <Border Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="10" Padding="12,9" MaxWidth="420">
+      <Border Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="6" Padding="12,9" MaxWidth="420">
         <ContentPresenter TextElement.Foreground="{DynamicResource TextBrush}" TextElement.FontSize="12.5">
           <ContentPresenter.Resources><Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style></ContentPresenter.Resources>
         </ContentPresenter>
@@ -6264,7 +6356,7 @@ $uiStylesXaml = @'
     <Setter Property="HorizontalContentAlignment" Value="Center"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6280,7 +6372,7 @@ $uiStylesXaml = @'
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
     <Setter Property="Padding" Value="12,0"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}" RenderTransformOrigin="0.5,0.5">
         <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6294,8 +6386,8 @@ $uiStylesXaml = @'
     <Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
       <Grid x:Name="G" RenderTransformOrigin="0.5,0.5">
-        <Border CornerRadius="10" Background="{DynamicResource AccentGradBrush}"/>
-        <Border x:Name="Hi" CornerRadius="10" Background="White" Opacity="0"/>
+        <Border CornerRadius="6" Background="{DynamicResource AccentFillBrush}"/>
+        <Border x:Name="Hi" CornerRadius="6" Background="White" Opacity="0"/>
         <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Grid>
       <ControlTemplate.Triggers>
@@ -6338,11 +6430,8 @@ $uiStylesXaml = @'
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
       <Grid x:Name="G" RenderTransformOrigin="0.5,0.5" MinWidth="236" Height="62">
-        <Border CornerRadius="16" Background="{DynamicResource AccentGradBrush}"/>
-        <Border CornerRadius="16" BorderThickness="1" BorderBrush="#30FFFFFF">
-          <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#2EFFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="0.55"/></LinearGradientBrush></Border.Background>
-        </Border>
-        <Border x:Name="Hi" CornerRadius="16" Background="White" Opacity="0"/>
+        <Border CornerRadius="10" Background="{DynamicResource AccentFillBrush}"/>
+        <Border x:Name="Hi" CornerRadius="10" Background="White" Opacity="0"/>
         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="28,0" RecognizesAccessKey="False"/>
       </Grid>
       <ControlTemplate.Triggers>
@@ -6353,18 +6442,43 @@ $uiStylesXaml = @'
     </ControlTemplate></Setter.Value></Setter>
   </Style>
 
+  <!-- PLAY while the game runs: a neutral button; only the dot before its text (pulsing slowly) is green. -->
+  <Style x:Key="PlayBtnLive" TargetType="Button">
+    <Setter Property="Cursor" Value="Hand"/>
+    <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+      <Grid x:Name="G" RenderTransformOrigin="0.5,0.5" MinWidth="236" Height="62">
+        <Border CornerRadius="10" Background="{DynamicResource Surface3Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1"/>
+        <Border x:Name="Hi" CornerRadius="10" Background="White" Opacity="0"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24,0">
+          <Ellipse x:Name="Dot" Width="9" Height="9" VerticalAlignment="Center" Margin="0,1,12,0" Fill="{DynamicResource GoodBrush}"/>
+          <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        </StackPanel>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <EventTrigger RoutedEvent="FrameworkElement.Loaded"><BeginStoryboard><Storyboard>
+          <DoubleAnimation Storyboard.TargetName="Dot" Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.4" AutoReverse="True" RepeatBehavior="Forever"/>
+        </Storyboard></BeginStoryboard></EventTrigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Hi" Property="Opacity" Value="0.06"/></Trigger>
+        <Trigger Property="IsPressed" Value="True"><Setter TargetName="G" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.975" ScaleY="0.975"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="G" Property="Opacity" Value="0.45"/></Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+  </Style>
+
   <Style x:Key="Nav" TargetType="RadioButton">
     <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
-    <Setter Property="Height" Value="44"/>
-    <Setter Property="Margin" Value="14,2,14,2"/>
+    <Setter Property="Height" Value="38"/>
+    <Setter Property="Margin" Value="12,1,12,1"/>
     <Setter Property="Cursor" Value="Hand"/>
-    <Setter Property="FontSize" Value="14"/>
+    <Setter Property="FontSize" Value="13.5"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
       <Grid Background="Transparent">
-        <Border x:Name="Bg" CornerRadius="11" Background="Transparent"/>
-        <Border x:Name="Bar" Width="3" Height="20" CornerRadius="1.5" HorizontalAlignment="Left" Margin="-14,0,0,0" Background="{DynamicResource AccentGradVBrush}" Opacity="0"/>
-        <ContentPresenter Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        <Border x:Name="Bg" CornerRadius="6" Background="Transparent"/>
+        <Border x:Name="Bar" Width="3" Height="18" HorizontalAlignment="Left" Margin="-12,0,0,0" Background="{DynamicResource AccentBrush}" Opacity="0"/>
+        <ContentPresenter Margin="12,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Grid>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
@@ -6379,10 +6493,10 @@ $uiStylesXaml = @'
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
       <Grid>
-        <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
-        <Border x:Name="Sel" CornerRadius="16" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" Opacity="0"/>
+        <Border x:Name="Bd" CornerRadius="10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
+        <Border x:Name="Sel" CornerRadius="10" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" Opacity="0"/>
         <ContentPresenter Margin="20,18,20,18" RecognizesAccessKey="False"/>
-        <Border x:Name="Chk" Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0" Background="{DynamicResource AccentGradBrush}" Opacity="0">
+        <Border x:Name="Chk" Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0" Background="{DynamicResource AccentFillBrush}" Opacity="0">
           <TextBlock Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
       </Grid>
@@ -6399,7 +6513,7 @@ $uiStylesXaml = @'
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,16" RenderTransformOrigin="0.5,0.5">
+      <Border x:Name="Bd" CornerRadius="10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,16" RenderTransformOrigin="0.5,0.5">
         <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Top" RecognizesAccessKey="False"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6446,7 +6560,7 @@ $uiStylesXaml = @'
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="10">
+      <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="6">
         <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Focusable="False" HorizontalScrollBarVisibility="Hidden"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6483,7 +6597,7 @@ $uiStylesXaml = @'
         <ContentPresenter Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Mark" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentFillBrush}"/><Setter TargetName="Box" Property="BorderBrush" Value="Transparent"/><Setter TargetName="Mark" Property="Opacity" Value="1"/></Trigger>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
@@ -6497,7 +6611,7 @@ $uiStylesXaml = @'
         <TextBlock x:Name="Lbl" Text="Off" VerticalAlignment="Center" Margin="0,0,14,0" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource MutedBrush}"/>
         <Grid Width="50" Height="28">
           <Border x:Name="Track" CornerRadius="14" Background="{DynamicResource Surface3Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1"/>
-          <Border x:Name="Fill" CornerRadius="14" Background="{DynamicResource AccentGradBrush}" Opacity="0"/>
+          <Border x:Name="Fill" CornerRadius="14" Background="{DynamicResource AccentFillBrush}" Opacity="0"/>
           <Ellipse x:Name="Knob" Width="20" Height="20" HorizontalAlignment="Left" Margin="4,0,0,0" Fill="{DynamicResource MutedBrush}">
             <Ellipse.RenderTransform><TranslateTransform X="0"/></Ellipse.RenderTransform>
           </Ellipse>
@@ -6530,12 +6644,12 @@ $uiStylesXaml = @'
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-      <Border x:Name="Bd" CornerRadius="8" Background="Transparent" Padding="6,0" MinHeight="32" Margin="1,0">
+      <Border x:Name="Bd" CornerRadius="5" Background="Transparent" Padding="6,0" MinHeight="32" Margin="1,0">
         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
       </Border>
       <ControlTemplate.Triggers>
         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/></Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentFillBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -6546,7 +6660,7 @@ $uiStylesXaml = @'
     <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
     <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></Setter.Value></Setter>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBox">
-      <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="11" Padding="3">
+      <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7" Padding="3">
         <ItemsPresenter/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6581,7 +6695,7 @@ $uiStylesXaml = @'
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
-      <Border x:Name="Bd" CornerRadius="8" Padding="12,8" Background="Transparent">
+      <Border x:Name="Bd" CornerRadius="5" Padding="12,8" Background="Transparent">
         <ContentPresenter RecognizesAccessKey="False"/>
       </Border>
       <ControlTemplate.Triggers>
@@ -6599,7 +6713,7 @@ $uiStylesXaml = @'
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
       <Grid>
-        <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="11"/>
+        <Border x:Name="Bd" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="7"/>
         <ContentPresenter x:Name="Sel" IsHitTestVisible="False" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" Margin="14,0,40,0" HorizontalAlignment="Left" VerticalAlignment="Center"/>
         <TextBlock x:Name="Chev" Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="10" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0" Foreground="{DynamicResource MutedBrush}" IsHitTestVisible="False"/>
         <ToggleButton Focusable="False" ClickMode="Press" IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
@@ -6607,7 +6721,7 @@ $uiStylesXaml = @'
         </ToggleButton>
         <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade" VerticalOffset="2">
           <Grid Margin="0,4,14,14" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
-            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="12" Padding="5" MaxHeight="{TemplateBinding MaxDropDownHeight}">
+            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" CornerRadius="7" Padding="5" MaxHeight="{TemplateBinding MaxDropDownHeight}">
               <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="6" Direction="270" Opacity="0.5" Color="Black"/></Border.Effect>
               <ScrollViewer CanContentScroll="False" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -6628,7 +6742,7 @@ $uiStylesXaml = @'
   <Style x:Key="SldFill" TargetType="RepeatButton">
     <Setter Property="Focusable" Value="False"/><Setter Property="IsTabStop" Value="False"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
-      <Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{DynamicResource AccentGradBrush}" VerticalAlignment="Center"/></Grid>
+      <Grid Background="Transparent"><Border Height="5" CornerRadius="2.5" Background="{DynamicResource AccentFillBrush}" VerticalAlignment="Center"/></Grid>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style x:Key="SldRest" TargetType="RepeatButton">
@@ -6667,15 +6781,16 @@ function Sty([string]$name) { $script:uiApp.Resources[$name] }
 
 # ---- themes ----
 # Seven themes keep the names the game's F10 / F9 look follows (JAXE_THEME): the window's colours are new.
-# Order: Bg, Side, Surface, Surface2, Surface3, Line, Line2, Text, Muted, Faint, Accent, Accent2, AccentFg.
+# Order: Bg, Side, Surface, Surface2, Surface3, Line, Line2, Text, Muted, Faint, Accent, Accent2 (the accent pressed),
+# AccentFg (text on the accent). Flat colours only: no gradients or glows.
 $script:uiThemes = [ordered]@{
-    Purple   = @('#0D0915', '#110B1B', '#181024', '#20162F', '#2A1E3C', '#2A2040', '#3D2F57', '#F5F0FC', '#A99DC0', '#6F6585', '#FFA35C', '#FF4D8D', '#1B0B10')
-    Red      = @('#0A0A0C', '#0E0E11', '#151519', '#1C1C21', '#25252C', '#26262D', '#37373F', '#F4F4F6', '#9C9CA7', '#62626C', '#FF4D4D', '#D3132A', '#FFFFFF')
-    Midnight = @('#070C14', '#09101A', '#0F1825', '#15202F', '#1C2A3D', '#1D2A3C', '#2B3C54', '#EAF2FA', '#90A5BD', '#5A6D84', '#3CC8FF', '#3B82F6', '#04101F')
-    Santos   = @('#08100D', '#0A1310', '#101C17', '#15241E', '#1C2F27', '#1C2C25', '#2A4136', '#ECF5F0', '#95AEA1', '#5D7368', '#4BE3A6', '#10B981', '#03150E')
-    Gold     = @('#0B0A08', '#0F0D0A', '#16130F', '#1E1A14', '#28221A', '#2A241B', '#3D3528', '#F7F2E8', '#B0A690', '#726A58', '#F4CB60', '#D4961C', '#1A1204')
-    Synth    = @('#0E0818', '#120A1F', '#1A0F2C', '#221438', '#2D1B48', '#2E1F48', '#44306B', '#FBF0FF', '#B8A2D2', '#776590', '#F15BB5', '#9B5DE5', '#FFFFFF')
-    Slate    = @('#0F1012', '#121316', '#18191D', '#1F2125', '#282A30', '#2A2C32', '#3B3E46', '#F0F2F5', '#9EA4AF', '#686E79', '#E2E8F0', '#8C9BB0', '#0E1013')
+    Purple   = @('#121015', '#0F0D12', '#18151C', '#1F1B24', '#28232F', '#2A2531', '#3A3343', '#EEEAF2', '#A39BAD', '#6E6778', '#B69CF5', '#9479E0', '#16121D')
+    Red      = @('#111112', '#0D0D0E', '#171719', '#1E1E21', '#27272B', '#29292D', '#38383E', '#EDEDEF', '#A0A0A8', '#6A6A72', '#E5484D', '#C93C41', '#FFFFFF')
+    Midnight = @('#0E1117', '#0B0E13', '#141922', '#1A202B', '#222A37', '#232B38', '#313B4B', '#E8EDF4', '#97A3B4', '#5F6B7C', '#5B9DF5', '#4785DB', '#0B1220')
+    Santos   = @('#0F1311', '#0C0F0E', '#151A18', '#1B211E', '#232B27', '#252D29', '#333D38', '#E9EFEC', '#9AA9A1', '#64716A', '#3DBE8B', '#2FA377', '#07140E')
+    Gold     = @('#13120F', '#0F0E0C', '#1A1814', '#211E19', '#2A2620', '#2C2822', '#3C362D', '#F1EDE5', '#ADA593', '#747060', '#D9A84E', '#BD8F3A', '#1A1406')
+    Synth    = @('#131018', '#100D14', '#19151F', '#201B27', '#292331', '#2B2534', '#3B3346', '#F2ECF6', '#A99DB5', '#72687D', '#E26BB0', '#C55897', '#FFFFFF')
+    Slate    = @('#121314', '#0E0F10', '#18191B', '#1F2023', '#28292D', '#2A2B2F', '#393B40', '#ECEDEF', '#A0A3A9', '#6B6E74', '#C8CDD5', '#A9B0BA', '#121314')
 }
 function ConvertTo-UiColor([string]$hex, [int]$alpha = 255) {
     $c = [Windows.Media.ColorConverter]::ConvertFromString($hex)
@@ -6685,39 +6800,22 @@ function New-UiBrush([string]$hex, [int]$alpha = 255) {
     $b = New-Object Windows.Media.SolidColorBrush -ArgumentList (ConvertTo-UiColor $hex $alpha)
     $b.Freeze(); $b
 }
-function New-UiGradient($stops, [double]$x0, [double]$y0, [double]$x1, [double]$y1) {
-    $g = New-Object Windows.Media.LinearGradientBrush
-    $g.StartPoint = New-Object Windows.Point($x0, $y0); $g.EndPoint = New-Object Windows.Point($x1, $y1)
-    foreach ($st in $stops) { $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList $st[0], ([double]$st[1]))) }
-    $g.Freeze(); $g
-}
-function New-UiGlow($color, [double]$cx, [double]$cy, [double]$rx, [double]$ry) {
-    $g = New-Object Windows.Media.RadialGradientBrush
-    $g.Center = New-Object Windows.Point($cx, $cy); $g.GradientOrigin = $g.Center; $g.RadiusX = $rx; $g.RadiusY = $ry
-    $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList $color, 0.0))
-    $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList ([Windows.Media.Color]::FromArgb(0, $color.R, $color.G, $color.B)), 1.0))
-    $g.Freeze(); $g
-}
 function Set-UiTheme([string]$name) {
     if (-not $script:uiThemes.Contains($name)) { $name = 'Purple' }
     $p = $script:uiThemes[$name]; $r = $script:uiApp.Resources
     $roles = 'Bg', 'Side', 'Surface', 'Surface2', 'Surface3', 'Line', 'Line2', 'Text', 'Muted', 'Faint', 'Accent', 'Accent2', 'AccentFg'
     for ($i = 0; $i -lt $roles.Count; $i++) { $r[$roles[$i] + 'Brush'] = [Windows.Media.Brush](New-UiBrush $p[$i]) }
-    $acc = ConvertTo-UiColor $p[10]; $acc2 = ConvertTo-UiColor $p[11]
+    $acc = ConvertTo-UiColor $p[10]
     $r['AccentColor'] = [Windows.Media.Color]$acc
     $r['AccentSoftBrush'] = [Windows.Media.Brush](New-UiBrush $p[10] 0x26)
     $r['AccentFaintBrush'] = [Windows.Media.Brush](New-UiBrush $p[10] 0x12)
     $r['RowHoverBrush'] = [Windows.Media.Brush](New-UiBrush $p[7] 0x08)
-    $r['AccentGradBrush'] = [Windows.Media.Brush](New-UiGradient @(@($acc2, 0), @($acc, 1)) 0 0.5 1 0.5)
-    $r['AccentGradVBrush'] = [Windows.Media.Brush](New-UiGradient @(@($acc, 0), @($acc2, 1)) 0.5 0 0.5 1)
-    $r['GlowBrush'] = [Windows.Media.Brush](New-UiGlow (ConvertTo-UiColor $p[10] 0x24) 0.95 -0.05 0.7 0.85)
-    $r['Glow2Brush'] = [Windows.Media.Brush](New-UiGlow (ConvertTo-UiColor $p[11] 0x16) 0.02 1.05 0.6 0.7)
-    $r['HeroBrush'] = [Windows.Media.Brush](New-UiGradient @(@((ConvertTo-UiColor $p[11] 0x3A), 0), @((ConvertTo-UiColor $p[10] 0x1C), 0.5), @((ConvertTo-UiColor $p[10] 0x00), 1)) 0 0 1 1)
-    $r['GoodBrush'] = [Windows.Media.Brush](New-UiBrush '#4ADE80'); $r['GoodSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#4ADE80' 0x22)
-    $r['WarnBrush'] = [Windows.Media.Brush](New-UiBrush '#FBBF24'); $r['WarnSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#FBBF24' 0x22)
-    $r['BadBrush'] = [Windows.Media.Brush](New-UiBrush '#F87171'); $r['BadSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#F87171' 0x22)
+    # What is filled with the accent (accent buttons, toggles, the selected segment): the plain accent.
+    $r['AccentFillBrush'] = $r['AccentBrush']
+    $r['GoodBrush'] = [Windows.Media.Brush](New-UiBrush '#5CC08A'); $r['GoodSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#5CC08A' 0x1F)
+    $r['WarnBrush'] = [Windows.Media.Brush](New-UiBrush '#E3B341'); $r['WarnSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#E3B341' 0x1F)
+    $r['BadBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A'); $r['BadSoftBrush'] = [Windows.Media.Brush](New-UiBrush '#E5646A' 0x1F)
     $script:CurTheme = $name
-    if ($script:uiPlayGlow) { $script:uiPlayGlow.Color = $acc }
 }
 Set-UiTheme $(if ($s.Theme -in $script:uiThemes.Keys) { [string]$s.Theme } else { 'Purple' })
 
@@ -6777,7 +6875,7 @@ function New-Btn([string]$text, [string]$style = 'Btn', [string]$glyph = '') {
 }
 function New-Chip([string]$text, [string]$bg = 'Surface2Brush', [string]$fg = 'MutedBrush', [string]$glyph = '') {
     $b = New-Object Windows.Controls.Border
-    $b.CornerRadius = 8; $b.Padding = '9,3'; $b.Margin = '0,0,8,8'
+    $b.CornerRadius = 5; $b.Padding = '9,3'; $b.Margin = '0,0,8,8'
     Res $b 'Background' $bg
     $sp = New-Stack 'Horizontal'
     if ($glyph) { $g = New-Glyph $glyph 11 $fg; $g.Margin = '0,0,6,0'; [void]$sp.Children.Add($g) }
@@ -6851,12 +6949,12 @@ function New-UiDialog([string]$title, [double]$width, [double]$height = 0, [swit
     $ch.ResizeBorderThickness = New-Object Windows.Thickness $(if ($Resizable) { 6 } else { 0 })
     [Windows.Shell.WindowChrome]::SetWindowChrome($w, $ch)
     $ow = Get-UiOwner
-    if ($ow) { $w.Owner = $ow; $w.WindowStartupLocation = 'CenterOwner' } else { $w.WindowStartupLocation = 'CenterScreen' }
+    # (An owner whose window Windows no longer knows is left out: the dialog then opens in the middle of the screen.)
+    $w.WindowStartupLocation = 'CenterScreen'
+    if ($ow) { try { $w.Owner = $ow; $w.WindowStartupLocation = 'CenterOwner' } catch { } }
     $frame = New-Object Windows.Controls.Border
     $frame.BorderThickness = 1; Res $frame 'BorderBrush' 'Line2Brush'; Res $frame 'Background' 'BgBrush'
     $g = New-Grid @('*') @('54', '*', 'Auto')
-    $glow = New-Object Windows.Shapes.Rectangle; $glow.IsHitTestVisible = $false; Res $glow 'Fill' 'GlowBrush'
-    [Windows.Controls.Grid]::SetRowSpan($glow, 3); [void]$g.Children.Add($glow)
     $head = New-Grid @('*', 'Auto')
     $tt = New-Tb $title 15 'TextBrush' 'SemiBold'; $tt.FontFamily = Sty 'Display'; $tt.VerticalAlignment = 'Center'; $tt.Margin = '24,0,0,0'
     $tt.TextTrimming = 'CharacterEllipsis'
@@ -6894,7 +6992,7 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
     $dlg = New-UiDialog 'jaxe' 540
     $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
     $row = New-Grid @('Auto', '*')
-    $badge = New-Object Windows.Controls.Border; $badge.Width = 44; $badge.Height = 44; $badge.CornerRadius = 13; $badge.VerticalAlignment = 'Top'
+    $badge = New-Object Windows.Controls.Border; $badge.Width = 44; $badge.Height = 44; $badge.CornerRadius = 8; $badge.VerticalAlignment = 'Top'
     Res $badge 'Background' $look[2]; $badge.Child = (New-Glyph $look[0] 19 $look[1]); $badge.Child.HorizontalAlignment = 'Center'
     $msg = New-Tb ([string]$text) 14 'TextBrush' -Wrap; $msg.LineHeight = 21
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.6
@@ -6912,7 +7010,16 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
     $dlg.Win.Add_ContentRendered({ try { [void]$this.Activate() } catch { } })
     [void]$fb.Focus()
     $cur = [Windows.Input.Mouse]::OverrideCursor; [Windows.Input.Mouse]::OverrideCursor = $null
-    try { [void]$dlg.Win.ShowDialog() } finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
+    # Windows can refuse a window handle on the way in or out ('Invalid window handle', error 1400, seen after the
+    # launcher had been busy): an answer already given stands; a dialog that never showed becomes Windows' own box.
+    try { [void]$dlg.Win.ShowDialog() }
+    catch [ComponentModel.Win32Exception] {
+        if (-not $dlg.Win.Tag) {
+            try { $dlg.Win.Close() } catch { }
+            return [Windows.Forms.MessageBox]::Show([string]$text, 'jaxe', $buttons, $icon)
+        }
+    }
+    finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
     $res = [string]$dlg.Win.Tag
     if (-not $res) { $res = if ($set -contains 'Cancel') { 'Cancel' } elseif ($set -contains 'No') { 'No' } else { 'OK' } }
     [Windows.Forms.DialogResult]$res
@@ -7061,6 +7168,17 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
         ,@('JAXE_LOAD_RESET', '0', '0 turns off the automatic frame reset after loads (the launcher sets it on cards under 12 GB).')
         ,@('JAXE_HEAP_FIRST_LANE', '1', 'AMD crash fix, part 1: descriptor heap indices read as one value per wave. 0 forces it off.')
+        ,@('JAXE_TITLE_PRIO_CLAMP', '1', 'The title''s thread priorities held at above normal at most: the threads it lifts to the highest crowd out the ones it waits for (the priority inversion; in the reference build the frames over 50 ms fell from 13-28 % to 2 %). 0 turns it off.')
+        ,@('JAXE_SOUND_THREADS', '1', 'The title''s sound threads in Windows'' class for sound threads (Pro Audio): the mixer, what paces it and the XMA decoder. At normal priority the sound breaks up (130-190 holes of 10 ms in 10 s in the reference build, 6-22 in this class). 0 turns it off.')
+        ,@('JAXE_XMA_PRIORITY', '1', 'The XMA decoder thread''s priority: -2 to 2. Not given: the sound class and a time-critical priority.')
+        ,@('JAXE_OPT_FENCE_WAIT', '1', 'The title''s fence wait reads the fence''s value straight from the memory the card sees: a fence already reached costs one load instead of a kernel wait. 0 turns the detour off (use it if the game misbehaves).')
+        ,@('JAXE_UNIFORM_LOADS', '1', 'Shader translation: a compute program''s read at a wave-uniform place goes through the first lane, so the AMD compiler keeps it in scalar registers (one program: 198 -> 192 VGPRs, 7 -> 8 waves). 0 turns it off.')
+        ,@('JAXE_COHERENT_VIEWS', '1', 'Shader translation: on AMD, the UAVs of a compute program that hands data between its threads across its group barriers are made globally coherent (fixes torn reads, e.g. deformed NPC mouths). 0 turns it off.')
+        ,@('JAXE_NO_LIVE_QUADS', 'auto', 'Shader translation: the pixel programs whose killed lanes leave at the kill instead of going on with their quad. Unset: on an AMD card under Windows, where the console''s form removed the device (0x887A0006). 0 keeps the console''s form everywhere.')
+        ,@('JAXE_KILLS_GO_ON', '', 'Shader translation: the pixel programs whose every lane goes on past a kill (the killed ones until the export). Empty: none. all: every program. Or a list of program hashes.')
+        ,@('JAXE_RDNA_FLOAT', '13', 'Shader translation: the host''s own float forms on AMD RDNA (1 = the exact minimum and maximum, 13 = all the exact ones, the default). 0 turns them off.')
+        ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
+        ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
@@ -7095,7 +7213,7 @@ function Show-SwitchesGuide {
         $rec = [pscustomobject]@{ Name = $swN; Example = [string]$swR[1]; Desc = (TL ('sw.' + $swN) ([string]$swR[2])); Hw = [bool]$swHwSet.ContainsKey($swN); Stock = ''; Active = ''; Border = $null; ActiveTb = $null }
         $rec.Stock = if ($swStockEnv.Contains($swN)) { [string]$swStockEnv[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
         $rec.Active = if ($swAct.Contains($swN)) { [string]$swAct[$swN] } elseif ($script:swFallback.ContainsKey($swN)) { $script:swFallback[$swN] } else { '(not set)' }
-        $bd = New-Object Windows.Controls.Border; $bd.CornerRadius = 10; $bd.Padding = '12,9'; $bd.Cursor = 'Hand'; $bd.Background = [Windows.Media.Brushes]::Transparent
+        $bd = New-Object Windows.Controls.Border; $bd.CornerRadius = 6; $bd.Padding = '12,9'; $bd.Cursor = 'Hand'; $bd.Background = [Windows.Media.Brushes]::Transparent
         $rg = New-Grid $colW
         $n = New-Tb $swN 12.5 $(if ($rec.Hw) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'; $n.FontFamily = Sty 'Mono'; $n.TextTrimming = 'CharacterEllipsis'
         $st = New-Tb $rec.Stock 12.5 'MutedBrush'; $st.FontFamily = Sty 'Mono'; $st.TextTrimming = 'CharacterEllipsis'
@@ -7214,34 +7332,25 @@ $uiWinXaml = @'
   </WindowChrome.WindowChrome>
   <Grid x:Name="Frame" Background="{DynamicResource BgBrush}">
    <Grid x:Name="Root">
-    <Grid.ColumnDefinitions><ColumnDefinition Width="252"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Grid.ColumnDefinitions><ColumnDefinition Width="228"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
     <Grid.RowDefinitions><RowDefinition Height="60"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-
-    <Rectangle Grid.Column="1" Grid.RowSpan="3" IsHitTestVisible="False" Fill="{DynamicResource GlowBrush}"/>
-    <Rectangle Grid.Column="1" Grid.RowSpan="3" IsHitTestVisible="False" Fill="{DynamicResource Glow2Brush}"/>
 
     <!-- sidebar -->
     <Border Grid.RowSpan="3" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
       <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="26,15,0,22" Height="32">
-          <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource AccentGradBrush}">
-            <Grid>
-              <Border CornerRadius="10"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#33FFFFFF" Offset="0"/><GradientStop Color="#00FFFFFF" Offset="0.6"/></LinearGradientBrush></Border.Background></Border>
-              <TextBlock Text="j" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/>
-            </Grid>
-          </Border>
-          <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="Bold" Margin="1,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="24,18,0,24" Height="28">
+          <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="21" FontWeight="SemiBold" Margin="1,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
         </StackPanel>
-        <Border DockPanel.Dock="Bottom" Margin="16,0,16,18" Padding="16,12,10,12" CornerRadius="14" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+        <Border DockPanel.Dock="Bottom" Padding="24,12,12,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel VerticalAlignment="Center">
-              <TextBlock x:Name="VerLabel" Text="VERSION" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource FaintBrush}"/>
-              <TextBlock x:Name="VerText" FontSize="12.5" FontWeight="SemiBold" Margin="0,2,0,0" Foreground="{DynamicResource TextBrush}" FontFamily="{StaticResource Mono}"/>
+              <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
+              <TextBlock x:Name="VerText" FontSize="12.5" Margin="0,1,0,0" Foreground="{DynamicResource MutedBrush}" FontFamily="{StaticResource Mono}"/>
             </StackPanel>
-            <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="34" Padding="10,0" VerticalAlignment="Center">
-              <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="14"/>
+            <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
+              <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
             </Button>
           </Grid>
         </Border>
@@ -7252,7 +7361,7 @@ $uiWinXaml = @'
     <!-- title bar: search and the window buttons -->
     <Grid Grid.Column="1" Grid.Row="0">
       <Border x:Name="SearchBox" WindowChrome.IsHitTestVisibleInChrome="True" Width="460" Height="40" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="44,6,0,0"
-              CornerRadius="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+              CornerRadius="7" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
         <Grid>
           <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock Text="&#xE721;" FontFamily="{StaticResource Icons}" FontSize="14" Foreground="{DynamicResource MutedBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -7277,18 +7386,23 @@ $uiWinXaml = @'
     <Grid x:Name="Body" Grid.Column="1" Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspCol" Width="360"/></Grid.ColumnDefinitions>
       <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
-        <StackPanel x:Name="PagesHost" Margin="44,14,34,36" MaxWidth="1120"/>
+        <ScrollViewer.OpacityMask>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+            <GradientStop Color="Black" Offset="0"/><GradientStop Color="Black" Offset="0.96"/><GradientStop Color="Transparent" Offset="1"/>
+          </LinearGradientBrush>
+        </ScrollViewer.OpacityMask>
+        <StackPanel x:Name="PagesHost" Margin="44,14,34,24" MaxWidth="1120"/>
       </ScrollViewer>
-      <Border x:Name="Insp" Grid.Column="1" Margin="0,14,26,22" CornerRadius="18" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
+      <Border x:Name="Insp" Grid.Column="1" Margin="0,14,26,22" CornerRadius="10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1">
         <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
           <StackPanel x:Name="InspBody" Margin="26,24,24,24"/>
         </ScrollViewer>
       </Border>
-      <Border x:Name="Toast" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Padding="16,11,20,11" CornerRadius="14"
+      <Border x:Name="Toast" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,18" Padding="16,11,20,11" CornerRadius="8"
               Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Visibility="Collapsed" IsHitTestVisible="False">
         <Border.Effect><DropShadowEffect BlurRadius="26" ShadowDepth="8" Direction="270" Opacity="0.45" Color="Black"/></Border.Effect>
         <StackPanel Orientation="Horizontal">
-          <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource AccentGradBrush}" Margin="0,0,12,0">
+          <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource AccentFillBrush}" Margin="0,0,12,0">
             <TextBlock x:Name="ToastGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <TextBlock x:Name="ToastText" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
@@ -7296,7 +7410,7 @@ $uiWinXaml = @'
       </Border>
       <Grid x:Name="Busy" Grid.ColumnSpan="2" Visibility="Collapsed">
         <Rectangle Fill="{DynamicResource BgBrush}" Opacity="0.78"/>
-        <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="18" Padding="28,22,34,22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1">
+        <Border HorizontalAlignment="Center" VerticalAlignment="Center" CornerRadius="10" Padding="28,22,34,22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1">
           <StackPanel Orientation="Horizontal">
             <Grid Width="34" Height="34">
               <Ellipse Stroke="{DynamicResource Surface3Brush}" StrokeThickness="3.5"/>
@@ -7314,16 +7428,16 @@ $uiWinXaml = @'
     </Grid>
 
     <!-- launch dock -->
-    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,0,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
+    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,14,26,22" CornerRadius="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-        <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="14" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
+        <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="8" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
           <TextBlock x:Name="DockGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{DynamicResource GoodBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <StackPanel Grid.Column="1" Margin="16,0,22,0" VerticalAlignment="Center">
           <StackPanel Orientation="Horizontal">
             <TextBlock x:Name="DockEyebrow" Text="LAUNCH WITH" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource FaintBrush}"/>
-            <Border x:Name="TweakChip" Margin="10,0,0,0" CornerRadius="7" Padding="8,1,8,2" Background="{DynamicResource AccentSoftBrush}" Visibility="Collapsed" Cursor="Hand">
+            <Border x:Name="TweakChip" Margin="10,0,0,0" CornerRadius="5" Padding="8,1,8,2" Background="{DynamicResource AccentSoftBrush}" Visibility="Collapsed" Cursor="Hand">
               <TextBlock x:Name="TweakText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
             </Border>
           </StackPanel>
@@ -7331,9 +7445,9 @@ $uiWinXaml = @'
         </StackPanel>
         <Button x:Name="PlayBtn" Grid.Column="2" Style="{StaticResource PlayBtn}">
           <StackPanel Orientation="Horizontal">
-            <TextBlock Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
+            <TextBlock x:Name="PlayGlyph" Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
             <TextBlock x:Name="PlayText" Text="PLAY" FontFamily="{StaticResource Display}" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
-            <Grid Margin="16,0,0,0" VerticalAlignment="Center">
+            <Grid x:Name="PlayKey" Margin="16,0,0,0" VerticalAlignment="Center">
               <Border CornerRadius="6" Background="{DynamicResource AccentFgBrush}" Opacity="0.16"/>
               <TextBlock Text="F5" FontFamily="{StaticResource Mono}" FontSize="11" FontWeight="Bold" Margin="7,2"/>
             </Grid>
@@ -7348,13 +7462,13 @@ $uiWinXaml = @'
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
 foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
-    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayText') {
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
 }
 $f = $script:uiWin
 $script:uiWin.Title = "jaxe+ $Version".Trim()
 $uiVerText.Text = $(if ($Version) { $Version } else { 'unknown' })
-Reg-T $uiVerLabel 'ui.version' 'VERSION'
+Reg-T $uiVerLabel 'ui.version' 'Version' '' 'Text' { param($v) $v.Substring(0, 1).ToUpper() + $v.Substring(1).ToLower() }
 $uiUpdBtn.ToolTip = (TL 'tool.Check Updates' 'Check Updates')
 $uiUpdBtn.Add_Click({ Check-Update })
 $ico = Join-Path $Root 'jaxe.ico'
@@ -7396,10 +7510,6 @@ function Set-UiBusy([bool]$on, [string]$title = '', $sub = $null) {
 function Update-UiNow { try { $script:uiWin.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background) } catch { } }
 
 # Glow under Play in the accent colour.
-$script:uiPlayGlow = New-Object Windows.Media.Effects.DropShadowEffect
-$script:uiPlayGlow.BlurRadius = 30; $script:uiPlayGlow.ShadowDepth = 0; $script:uiPlayGlow.Opacity = 0.5
-$script:uiPlayGlow.Color = $script:uiApp.Resources['AccentColor']
-$uiPlayBtn.Effect = $script:uiPlayGlow
 Reg-T $uiPlayText 'btn.play' $null '' 'Text' { param($v) ($v -replace ('\s*[-' + [char]0x2013 + ']\s*F5\s*$'), '').Trim().ToUpper() }
 Reg-T $uiDockEyebrow 'footer.launchWith'
 Reg-T $uiSearchPh 'search.placeholder'
@@ -7492,16 +7602,22 @@ function New-UiPage([string]$key, [string]$sub, [string]$glyph, [bool]$settings 
 function New-NavItem($pg) {
     $rb = New-Object Windows.Controls.RadioButton
     $rb.Style = Sty 'Nav'; $rb.GroupName = 'jaxeNav'; $rb.Tag = $pg.Index
-    $g = New-Grid @('34', '*', 'Auto')
-    $ic = New-Glyph $pg.Glyph 16 ''
-    $tx = New-Object Windows.Controls.TextBlock; $tx.VerticalAlignment = 'Center'; $tx.FontWeight = 'SemiBold'
+    $g = New-Grid @('30', '*', 'Auto')
+    $ic = New-Glyph $pg.Glyph 15 ''
+    $tx = New-Object Windows.Controls.TextBlock; $tx.VerticalAlignment = 'Center'
     $tx.Text = T ('nav.' + $pg.Key)
-    $bd = New-Object Windows.Controls.Border; $bd.CornerRadius = 9; $bd.Padding = '7,1,7,2'; $bd.MinWidth = 22; $bd.Visibility = 'Collapsed'; $bd.VerticalAlignment = 'Center'
-    Res $bd 'Background' 'AccentSoftBrush'
-    $bt = New-Tb '' 11 'AccentBrush' 'Bold'; $bt.HorizontalAlignment = 'Center'; $bd.Child = $bt
+    # The number of settings changed on the page: plain text, right-aligned.
+    $bd = New-Object Windows.Controls.Border; $bd.Visibility = 'Collapsed'; $bd.VerticalAlignment = 'Center'
+    $bt = New-Tb '' 12 'FaintBrush'; $bt.HorizontalAlignment = 'Right'; $bd.Child = $bt
     [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $tx 1)); [void]$g.Children.Add((Set-Cell $bd 2))
     $rb.Content = $g
     $rb.Add_Checked({ if (-not $script:uiSetting) { Select-Page ([int]$this.Tag) } })
+    $grp = switch ($pg.Key) { 'Graphics' { @('nav.grpSettings', 'Settings') } 'Tools' { @('nav.grpMore', 'More') } default { $null } }
+    if ($grp) {
+        $gl = New-Tb $grp[1] 11.5 'FaintBrush' 'SemiBold'; $gl.Margin = '24,18,0,6'
+        Reg-T $gl $grp[0] $grp[1]
+        [void]$uiNavHost.Children.Add($gl)
+    }
     [void]$uiNavHost.Children.Add($rb)
     $pg.Nav = $rb; $pg.Badge = $bd; $pg.BadgeText = $bt; $pg.NavIcon = $ic; $pg.NavText = $tx
     $hk = $pg.Index + 1
@@ -7520,6 +7636,7 @@ function Select-Page($i) {
             $pg.Panel.Visibility = $(if ($on) { 'Visible' } else { 'Collapsed' })
             if ($pg.Nav.IsChecked -ne $on) { $pg.Nav.IsChecked = $on }
             Res $pg.NavIcon 'Foreground' $(if ($on) { 'AccentBrush' } else { 'FaintBrush' })
+            $pg.NavText.FontWeight = $(if ($on) { 'SemiBold' } else { 'Normal' })
         }
     } finally { $script:uiSetting = $prev }
     $pg = $script:uiPages[$i]
@@ -7605,7 +7722,7 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
             $sg = New-Object Windows.Controls.Grid
             $e1 = New-Object Windows.Shapes.Ellipse; $e1.Fill = New-UiBrush $p[2]; $e1.StrokeThickness = 1; $e1.Stroke = New-UiBrush $p[6]
             $e2 = New-Object Windows.Shapes.Ellipse; $e2.Width = 14; $e2.Height = 14
-            $e2.Fill = New-UiGradient @(@((ConvertTo-UiColor $p[11]), 0), @((ConvertTo-UiColor $p[10]), 1)) 0 0 1 1
+            $e2.Fill = New-UiBrush $p[10]
             [void](Add-Kids $sg @($e1, $e2))
             $li.Content = $sg
             [void]$c.Items.Add($li)
@@ -7764,50 +7881,77 @@ function Get-BaseVal([string]$key) {
 $pPl = New-UiPage 'Play' 'Your PC, the game folder and the profile.' 'E768'
 $pPlBody = $pPl.Body
 
-# Hero: whether the game is ready, and this PC.
+# Setup card: whether the game is ready, its folder and this PC, in one card at the top. Its title stands in for the
+# page's heading (hidden here), so the profiles, quick setup and saved setups fit without scrolling.
+$pPl | Add-Member -NotePropertyName NoHead -NotePropertyValue $true
+$pPl.Head.Visibility = 'Collapsed'
+# Text that may be cut short shows all of it as its tooltip (and follows it when the language changes).
+function Set-TipFromText($tb) {
+    $bnd = New-Object Windows.Data.Binding 'Text'; $bnd.RelativeSource = [Windows.Data.RelativeSource]::Self
+    [void]$tb.SetBinding([Windows.FrameworkElement]::ToolTipProperty, $bnd)
+}
 $uiHero = New-Object Windows.Controls.Border
-$uiHero.CornerRadius = 22; $uiHero.BorderThickness = 1; $uiHero.Margin = '0,0,0,26'; $uiHero.ClipToBounds = $true
+$uiHero.CornerRadius = 12; $uiHero.BorderThickness = 1; $uiHero.Margin = '0,4,0,20'; $uiHero.ClipToBounds = $true
 Res $uiHero 'Background' 'SurfaceBrush'; Res $uiHero 'BorderBrush' 'LineBrush'
 $heroG = New-Grid @('*')
-$heroFill = New-Object Windows.Shapes.Rectangle; Res $heroFill 'Fill' 'HeroBrush'; $heroFill.RadiusX = 22; $heroFill.RadiusY = 22
-$heroMark = New-Glyph 'E7FC' 210 'TextBrush'; $heroMark.Opacity = 0.035; $heroMark.HorizontalAlignment = 'Right'; $heroMark.VerticalAlignment = 'Bottom'; $heroMark.Margin = '0,0,-26,-58'
-$heroIn = New-Grid @('*', 'Auto') @('Auto', 'Auto'); $heroIn.Margin = '34,30,34,30'
-$heroL = New-Stack; $heroL.VerticalAlignment = 'Center'; $heroL.Margin = '0,0,30,0'
-$uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.HorizontalAlignment = 'Left'; $uiHeroState.Margin = '0,0,0,14'
-$uiHeroTitle = New-Tb '' 34 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextWrapping = 'Wrap'
-$uiHeroSub = New-Tb '' 14.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '0,8,0,0'; $uiHeroSub.MaxWidth = 520; $uiHeroSub.HorizontalAlignment = 'Left'
-$uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.HorizontalAlignment = 'Left'; $uiHeroGo.Margin = '0,20,0,0'; $uiHeroGo.MinHeight = 42
+$heroIn = New-Grid @('*', 'Auto') @('Auto', 'Auto'); $heroIn.Margin = '28,22,28,22'
+$heroL = New-Stack; $heroL.VerticalAlignment = 'Center'; $heroL.Margin = '0,0,28,0'
+# Title row: the state chip, the title and, only while no folder is set, the button that picks it.
+$heroTop = New-Grid @('Auto', '*', 'Auto')
+$uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.Margin = '0,0,14,0'; $uiHeroState.VerticalAlignment = 'Center'
+$uiHeroTitle = New-Tb '' 26 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextTrimming = 'CharacterEllipsis'; $uiHeroTitle.VerticalAlignment = 'Center'
+$uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.Margin = '14,0,0,0'; $uiHeroGo.MinHeight = 40; $uiHeroGo.VerticalAlignment = 'Center'
 $uiHeroGo.Add_Click({ Invoke-BrowseGame })
-[void](Add-Kids $heroL @($uiHeroState, $uiHeroTitle, $uiHeroSub, $uiHeroGo))
+[void]$heroTop.Children.Add($uiHeroState); [void]$heroTop.Children.Add((Set-Cell $uiHeroTitle 1)); [void]$heroTop.Children.Add((Set-Cell $uiHeroGo 2))
+$uiHeroSub = New-Tb '' 13.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '1,8,0,0'
+# The game folder: its path, Browse, and the two folders it opens.
+$lblGameFolder = New-Tb 'Game folder' 11.5 'FaintBrush' 'Bold'; $lblGameFolder.Margin = '2,18,0,7'
+Reg-T $lblGameFolder 'play.gameFolder' $null '' 'Text' { param($v) $v.ToUpper() }
+$fRow = New-Grid @('*', 'Auto', 'Auto', 'Auto')
+$gt = New-Object Windows.Controls.TextBox; $gt.Text = $s.GameDir; $gt.MinHeight = 38; $gt.FontFamily = Sty 'Mono'; $gt.FontSize = 12.5
+$gb = New-Btn 'Browse...' 'Btn' 'E838'; $gb.MinHeight = 38; $gb.Margin = '8,0,0,0'; Reg-T $gb.Label 'play.browse'
+$openGame = New-Btn 'Open Game Folder' 'BtnGhost' 'E8B7'; $openGame.Margin = '6,0,0,0'; Reg-T $openGame.Label 'play.openGame'
+$openSaves = New-Btn 'Open Saves/Data' 'BtnGhost' 'E74E'; $openSaves.Margin = '2,0,0,0'; Reg-T $openSaves.Label 'play.openSaves'
+# Icon only: the text (which follows the language) is the tooltip.
+foreach ($ib in @($openGame, $openSaves)) {
+    $ib.MinHeight = 38; $ib.MinWidth = 40; $ib.Padding = '11,0'; $ib.Label.Visibility = 'Collapsed'; $ib.Content.Children[0].Margin = '0'; $ib.Content.Children[0].FontSize = 15
+    $bnd = New-Object Windows.Data.Binding 'Text'; $bnd.Source = $ib.Label; [void]$ib.SetBinding([Windows.FrameworkElement]::ToolTipProperty, $bnd)
+}
+[void]$fRow.Children.Add($gt); [void]$fRow.Children.Add((Set-Cell $gb 1)); [void]$fRow.Children.Add((Set-Cell $openGame 2)); [void]$fRow.Children.Add((Set-Cell $openSaves 3))
+$fSt = New-Stack 'Horizontal'; $fSt.Margin = '2,10,0,0'
+$uiFolderGlyph = New-Glyph 'E73E' 13 'GoodBrush'; $uiFolderGlyph.Margin = '0,0,9,0'
+$folderStatus = New-Tb '' 13 'GoodBrush'; $folderStatus.TextTrimming = 'CharacterEllipsis'; Set-TipFromText $folderStatus
+[void](Add-Kids $fSt @($uiFolderGlyph, $folderStatus))
+[void](Add-Kids $heroL @($heroTop, $uiHeroSub, $lblGameFolder, $fRow, $fSt))
 # This PC, on the right.
-$heroR = New-Object Windows.Controls.Border; $heroR.CornerRadius = 16; $heroR.Padding = '20,18'; $heroR.Width = 380; $heroR.BorderThickness = 1; $heroR.VerticalAlignment = 'Center'
+$heroR = New-Object Windows.Controls.Border; $heroR.CornerRadius = 10; $heroR.Padding = '18,16'; $heroR.Width = 372; $heroR.BorderThickness = 1; $heroR.VerticalAlignment = 'Center'
 Res $heroR 'Background' 'Surface2Brush'; Res $heroR 'BorderBrush' 'LineBrush'
 $hwS = New-Stack
 $hwHead = New-Stack 'Horizontal'
-$hwIc = New-Object Windows.Controls.Border; $hwIc.Width = 34; $hwIc.Height = 34; $hwIc.CornerRadius = 10; Res $hwIc 'Background' 'AccentSoftBrush'
+$hwIc = New-Object Windows.Controls.Border; $hwIc.Width = 34; $hwIc.Height = 34; $hwIc.CornerRadius = 6; Res $hwIc 'Background' 'AccentSoftBrush'
 $hwIc.Child = New-Glyph 'E7F4' 15 'AccentBrush'; $hwIc.Child.HorizontalAlignment = 'Center'
 $hwNm = New-Stack; $hwNm.Margin = '12,0,0,0'; $hwNm.VerticalAlignment = 'Center'
 $hwT1 = New-Tb (TL 'ui.thisPc' 'THIS PC') 10.5 'FaintBrush' 'Bold'
-$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 290
-[void](Add-Kids $hwNm @($hwT1, $hwT2)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
+$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
+$hwCpu = New-Tb ([string]$hw.Cpu) 12 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.MaxWidth = 280; $hwCpu.Margin = '0,1,0,0'
+[void](Add-Kids $hwNm @($hwT1, $hwT2, $hwCpu)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
 $hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
 $vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { 'VRAM unknown' }
-foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { [void]$hwChips.Children.Add((New-Chip $ct 'Surface3Brush' 'TextBrush')) } }
-$hwCpu = New-Tb ([string]$hw.Cpu) 12.5 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.Margin = '2,0,0,0'
-$hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,14,0,12'; Res $hwSep 'Background' 'LineBrush'
+foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; [void]$hwChips.Children.Add($hc) } }
+$hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
-[void](Add-Kids $hwS @($hwHead, $hwChips, $hwCpu, $hwSep, $uiCacheLbl))
+[void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
-[void](Add-Kids $heroG @($heroFill, $heroMark, $heroIn))
+[void]$heroG.Children.Add($heroIn)
 $uiHero.Child = $heroG
 [void]$pPlBody.Children.Add($uiHero)
 
 # Narrow windows: the PC card goes under the text.
 $uiHero.Add_SizeChanged({
-    $narrow = ($this.ActualWidth -lt 820)
-    if ($narrow) { [Windows.Controls.Grid]::SetColumn($heroR, 0); [Windows.Controls.Grid]::SetRow($heroR, 1); $heroR.Margin = '0,24,0,0'; $heroR.HorizontalAlignment = 'Stretch'; $heroR.Width = [double]::NaN }
-    else { [Windows.Controls.Grid]::SetColumn($heroR, 1); [Windows.Controls.Grid]::SetRow($heroR, 0); $heroR.Margin = '0'; $heroR.Width = 380 }
+    $narrow = ($this.ActualWidth -lt 900)
+    if ($narrow) { [Windows.Controls.Grid]::SetColumn($heroR, 0); [Windows.Controls.Grid]::SetRow($heroR, 1); $heroR.Margin = '0,20,0,0'; $heroR.HorizontalAlignment = 'Stretch'; $heroR.Width = [double]::NaN }
+    else { [Windows.Controls.Grid]::SetColumn($heroR, 1); [Windows.Controls.Grid]::SetRow($heroR, 0); $heroR.Margin = '0'; $heroR.Width = 372 }
 })
 
 # Shader cache size (measured in the background so the window never waits) and active mods.
@@ -7850,30 +7994,6 @@ function Update-Status($force) {
     } catch { $script:cacheText = 'unknown'; Set-StatusLine }
 }
 
-# Game folder.
-$fCard = New-Card '24,20'; $fCard.Margin = '0,0,0,26'
-$fS = New-Stack
-$fHead = New-Grid @('*', 'Auto')
-$fHl = New-Stack 'Horizontal'
-$fHg = New-Glyph 'E8B7' 16 'AccentBrush'; $fHg.Margin = '0,0,12,0'
-$lblGameFolder = New-Tb 'Game folder' 16 'TextBrush' 'SemiBold'; Reg-T $lblGameFolder 'play.gameFolder'
-[void](Add-Kids $fHl @($fHg, $lblGameFolder))
-$fHr = New-Stack 'Horizontal'
-$openGame = New-Btn 'Open Game Folder' 'BtnGhost' 'E8A7'; $openGame.MinHeight = 32; Reg-T $openGame.Label 'play.openGame'
-$openSaves = New-Btn 'Open Saves/Data' 'BtnGhost' 'E8A7'; $openSaves.MinHeight = 32; $openSaves.Margin = '6,0,0,0'; Reg-T $openSaves.Label 'play.openSaves'
-[void](Add-Kids $fHr @($openGame, $openSaves))
-[void]$fHead.Children.Add($fHl); [void]$fHead.Children.Add((Set-Cell $fHr 1))
-$fRow = New-Grid @('*', 'Auto'); $fRow.Margin = '0,16,0,0'
-$gt = New-Object Windows.Controls.TextBox; $gt.Text = $s.GameDir; $gt.MinHeight = 42; $gt.FontFamily = Sty 'Mono'; $gt.FontSize = 12.5
-$gb = New-Btn 'Browse...' 'Btn' 'E838'; $gb.MinHeight = 42; $gb.Margin = '10,0,0,0'; Reg-T $gb.Label 'play.browse'
-[void]$fRow.Children.Add($gt); [void]$fRow.Children.Add((Set-Cell $gb 1))
-$fSt = New-Stack 'Horizontal'; $fSt.Margin = '2,12,0,0'
-$uiFolderGlyph = New-Glyph 'E73E' 13 'GoodBrush'; $uiFolderGlyph.Margin = '0,0,9,0'
-$folderStatus = New-Tb '' 13 'GoodBrush' -Wrap
-[void](Add-Kids $fSt @($uiFolderGlyph, $folderStatus))
-[void](Add-Kids $fS @($fHead, $fRow, $fSt))
-$fCard.Child = $fS
-[void]$pPlBody.Children.Add($fCard)
 function Invoke-BrowseGame {
     $start = $gt.Text.Trim(); if (-not $start) { $start = Split-Path $Root }
     $p = Select-Folder (TL 'ui.pickGame' "Pick the game's folder (the one with MicrosoftGame.Config)") $start
@@ -7931,16 +8051,18 @@ $profCards = @(
     @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
     @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
 )
-$uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 2; $uiProfGrid.Margin = '-7,0,-7,0'
+$uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 4; $uiProfGrid.Margin = '-6,0,-6,0'
 $script:uiProfCards = @()
 foreach ($pr in $profCards) {
-    $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '7'
+    $rb = New-Object Windows.Controls.RadioButton; $rb.Style = Sty 'PCard'; $rb.GroupName = 'jaxeProfile'; $rb.Tag = $pr.K; $rb.Margin = '6'
     $cs = New-Stack
-    $top = New-Stack 'Horizontal'
-    $nm = New-Tb '' 17 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
+    $top = New-Stack 'Horizontal'; $top.Margin = '0,0,30,0'
+    $nm = New-Tb '' 16 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
     [void]$top.Children.Add($nm)
-    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '12,2,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
-    $ds = New-Tb '' 13 'MutedBrush' -Wrap; $ds.Margin = '0,8,36,0'; $ds.LineHeight = 19
+    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
+    # Three lines at most; the rest is in the tooltip.
+    $ds = New-Tb '' 12.5 'MutedBrush' -Wrap; $ds.Margin = '0,8,0,0'; $ds.LineHeight = 18; $ds.MaxHeight = 54; $ds.TextTrimming = 'WordEllipsis'
+    Set-TipFromText $ds
     [void](Add-Kids $cs @($top, $ds))
     $rb.Content = $cs
     # The card's text (translated as one string 'name`ndescription'): the name on top, the rest under it.
@@ -7969,7 +8091,7 @@ function Update-ProfCardTexts {
 }
 Update-ProfCardTexts
 [void]$pPlBody.Children.Add($uiProfGrid)
-$profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 12; $profNote.Padding = '14,10'; $profNote.Margin = '0,10,0,0'; $profNote.Visibility = 'Collapsed'
+$profNote = New-Object Windows.Controls.Border; $profNote.CornerRadius = 7; $profNote.Padding = '14,10'; $profNote.Margin = '0,8,0,0'; $profNote.Visibility = 'Collapsed'
 Res $profNote 'Background' 'WarnSoftBrush'
 $pnS = New-Stack 'Horizontal'; $pnG = New-Glyph 'E946' 13 'WarnBrush'; $pnG.Margin = '0,0,10,0'
 $uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
@@ -7977,19 +8099,36 @@ $uiProfNoteText = New-Tb '' 13 'TextBrush' -Wrap
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
 
-# Quick setup: detect, tune, page file.
-$qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup'); $qsHead.Margin = '4,30,0,10'
-[void]$pPlBody.Children.Add($qsHead)
-$qsGrid = New-Object Windows.Controls.Primitives.UniformGrid; $qsGrid.Columns = 3; $qsGrid.Margin = '-7,0,-7,0'
+# Below the profiles, two columns: quick setup (detect, tune, page file) and the saved setups.
+$uiPlayLower = New-Grid @('1.15*', '24', '*') @('Auto', 'Auto'); $uiPlayLower.Margin = '0,20,0,0'
+$qsCol = New-Grid @('*') @('Auto', '*'); $slCol = New-Grid @('*') @('Auto', '*')
+[void]$uiPlayLower.Children.Add($qsCol); [void]$uiPlayLower.Children.Add((Set-Cell $slCol 2))
+# Narrow windows: the saved setups go under quick setup.
+function Set-PlayLowerLayout([bool]$narrow) {
+    if ($narrow) {
+        [Windows.Controls.Grid]::SetColumnSpan($qsCol, 3)
+        [Windows.Controls.Grid]::SetColumn($slCol, 0); [Windows.Controls.Grid]::SetColumnSpan($slCol, 3); [Windows.Controls.Grid]::SetRow($slCol, 1); $slCol.Margin = '0,24,0,0'
+    } else {
+        [Windows.Controls.Grid]::SetColumnSpan($qsCol, 1)
+        [Windows.Controls.Grid]::SetColumn($slCol, 2); [Windows.Controls.Grid]::SetColumnSpan($slCol, 1); [Windows.Controls.Grid]::SetRow($slCol, 0); $slCol.Margin = '0'
+    }
+}
+$qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup')
+[void]$qsCol.Children.Add($qsHead)
+$qsCard = New-Card '0'; $qsGrid = New-Stack; $qsCard.Child = $qsGrid
+[void]$qsCol.Children.Add((Set-Cell $qsCard 0 1))
+# One row of the quick setup card: icon, title, two lines of text at most (all of it in the tooltip), its control.
 function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
-    $c = New-Card '20,18'; $c.Margin = '7'
-    $g = New-Grid @('*') @('Auto', 'Auto', '*', 'Auto')
-    $ic = New-Object Windows.Controls.Border; $ic.Width = 38; $ic.Height = 38; $ic.CornerRadius = 11; $ic.HorizontalAlignment = 'Left'
-    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 16 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
-    $t = New-Tb $title 15 'TextBrush' 'SemiBold' -Wrap; $t.Margin = '0,14,0,0'
-    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,6,0,16'; $d.LineHeight = 18
-    $slot = New-Object Windows.Controls.ContentControl; $slot.Focusable = $false
-    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $t 0 1)); [void]$g.Children.Add((Set-Cell $d 0 2)); [void]$g.Children.Add((Set-Cell $slot 0 3))
+    $c = New-Object Windows.Controls.Border; $c.Padding = '18,9'; $c.BorderThickness = '0,1,0,0'; Res $c 'BorderBrush' 'LineBrush'
+    $g = New-Grid @('Auto', '*', 'Auto')
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 36; $ic.Height = 36; $ic.CornerRadius = 6; $ic.VerticalAlignment = 'Center'
+    Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 15 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
+    $tx = New-Stack; $tx.Margin = '14,0,16,0'; $tx.VerticalAlignment = 'Center'
+    $t = New-Tb $title 14 'TextBrush' 'SemiBold'; $t.TextTrimming = 'CharacterEllipsis'; Set-TipFromText $t
+    $d = New-Tb $desc 12.5 'MutedBrush' -Wrap; $d.Margin = '0,3,0,0'; $d.LineHeight = 17; $d.MaxHeight = 34; $d.TextTrimming = 'WordEllipsis'; Set-TipFromText $d
+    [void](Add-Kids $tx @($t, $d))
+    $slot = New-Object Windows.Controls.ContentControl; $slot.Focusable = $false; $slot.VerticalAlignment = 'Center'
+    [void]$g.Children.Add($ic); [void]$g.Children.Add((Set-Cell $tx 1)); [void]$g.Children.Add((Set-Cell $slot 2))
     $c.Child = $g
     $c | Add-Member -NotePropertyName Slot -NotePropertyValue $slot
     $c | Add-Member -NotePropertyName TitleTb -NotePropertyValue $t
@@ -7998,7 +8137,7 @@ function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
 }
 $acDetect = New-ActionCard 'E9D9' (T 'play.detect') (TL 'ui.detectDesc' "Reads this PC's graphics card, memory and processor and picks the profile, resolution, upscaler and frame-rate cap that suit it.")
 Reg-T $acDetect.TitleTb 'play.detect'
-$autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'; $autoBtn.HorizontalAlignment = 'Left'
+$autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'
 $autoBtn.Add_Click({
     $a = Get-AutoSettings $hw
     foreach ($k in @($boxes.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
@@ -8044,50 +8183,56 @@ Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; Maxi
     else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
 }
 $acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "A fixed page file on the Windows drive stops the out-of-memory crashes and stalls 16 GB PCs get. Needs admin rights and a restart.")
-$pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'; $pageBtn.HorizontalAlignment = 'Left'
+$pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'
 $pageBtn.Add_Click({ Set-Pagefile32 })
 $acPage.Slot.Content = $pageBtn
-[void](Add-Kids $qsGrid @($acDetect, $acTune, $acPage))
-[void]$pPlBody.Children.Add($qsGrid)
+$acDetect.BorderThickness = '0'
+$acBench = New-ActionCard 'E9D2' (TL 'ui.benchTitle' 'Test fps (benchmark)') (TL 'ui.benchDesc' "Starts the game once with fixed benchmark settings to measure fps. Your own settings stay as they are.")
+$benchBtn = New-Btn (TL 'ui.benchBtn' 'Run benchmark') 'Btn' 'E768'
+$benchBtn.Add_Click({ Read-Form; Start-Benchmark $s $hw | Out-Null })
+$acBench.Slot.Content = $benchBtn
+[void](Add-Kids $qsGrid @($acDetect, $acTune, $acBench, $acPage))
+[void]$pPlBody.Children.Add($uiPlayLower)
 
-# ---- Profile slots: Slot 1 to Slot 4 keep all of the launcher's choices in profiles.json beside this file ----
+# ---- Profile slots: Slot 1 to Slot 5 keep all of the launcher's choices in profiles.json beside this file ----
 $ProfFile = Join-Path $Root 'profiles.json'
-$slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups'); $slHead.Margin = '4,30,0,10'
-[void]$pPlBody.Children.Add($slHead)
-$slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 4; $slGrid.Margin = '-7,0,-7,0'
+$slHeadRow = New-Grid @('*', 'Auto')
+$slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups')
+$uiSlotNote = New-Tb '' 12 'MutedBrush'; $uiSlotNote.Margin = '0,0,4,10'; $uiSlotNote.VerticalAlignment = 'Bottom'
+[void]$slHeadRow.Children.Add($slHead); [void]$slHeadRow.Children.Add((Set-Cell $uiSlotNote 1))
+[void]$slCol.Children.Add($slHeadRow)
+$slCard = New-Card '0'; $slGrid = New-Object Windows.Controls.Primitives.UniformGrid; $slGrid.Columns = 1; $slCard.Child = $slGrid
+[void]$slCol.Children.Add((Set-Cell $slCard 0 1))
 function Get-ProfileSlots {
-    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null }
+    $slots = @{ Slot1 = $null; Slot2 = $null; Slot3 = $null; Slot4 = $null; Slot5 = $null }
     try {
         if (Test-Path -LiteralPath $ProfFile) {
             $o = Get-Content -LiteralPath $ProfFile -Raw | ConvertFrom-Json
-            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
+            foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($o.$nm -and $o.$nm.Settings) { $slots[$nm] = $o.$nm } }
         }
     } catch { }
     $slots
 }
 $script:uiSlots = @()
-for ($k = 1; $k -le 4; $k++) {
-    $c = New-Card '18,16'; $c.Margin = '7'
-    $cs = New-Stack
-    $top = New-Grid @('*', 'Auto')
-    $nm = New-Tb '' 15 'TextBrush' 'SemiBold'
-    $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'
-    [void]$top.Children.Add($nm); [void]$top.Children.Add((Set-Cell $dotE 1))
-    $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,4,0,14'; $st.TextTrimming = 'CharacterEllipsis'
-    $bt = New-Grid @('*', '8', '*')
-    $lb = New-Btn 'Load' 'Btn' 'E896'; $lb.MinHeight = 34; $lb.Padding = '8,0'; $lb.Tag = $k
-    $sb = New-Btn 'Save' 'Btn' 'E74E'; $sb.MinHeight = 34; $sb.Padding = '8,0'; $sb.Tag = $k
+for ($k = 1; $k -le 5; $k++) {
+    $c = New-Object Windows.Controls.Border; $c.Padding = '18,9'; $c.BorderThickness = $(if ($k -eq 1) { '0' } else { '0,1,0,0' }); Res $c 'BorderBrush' 'LineBrush'
+    $row = New-Grid @('Auto', '*', 'Auto')
+    $dotE = New-Object Windows.Shapes.Ellipse; $dotE.Width = 8; $dotE.Height = 8; $dotE.VerticalAlignment = 'Center'; $dotE.Margin = '0,0,14,0'
+    $cs = New-Stack; $cs.VerticalAlignment = 'Center'
+    $nm = New-Tb '' 14 'TextBrush' 'SemiBold'
+    $st = New-Tb '' 12.5 'MutedBrush'; $st.Margin = '0,2,0,0'; $st.TextTrimming = 'CharacterEllipsis'
+    [void](Add-Kids $cs @($nm, $st))
+    $bt = New-Stack 'Horizontal'; $bt.VerticalAlignment = 'Center'; $bt.Margin = '12,0,0,0'
+    $lb = New-Btn 'Load' 'Btn' 'E896'; $lb.MinHeight = 32; $lb.Padding = '12,0'; $lb.Tag = $k
+    $sb = New-Btn 'Save' 'BtnGhost' 'E74E'; $sb.MinHeight = 32; $sb.Padding = '12,0'; $sb.Margin = '6,0,0,0'; $sb.Tag = $k
     Reg-T $lb.Label 'slot.Load'; Reg-T $sb.Label 'slot.Save'
     $lb.Add_Click({ Restore-ProfileSlot ([int]$this.Tag) }); $sb.Add_Click({ Save-ProfileSlot ([int]$this.Tag) })
-    [void]$bt.Children.Add($lb); [void]$bt.Children.Add((Set-Cell $sb 2))
-    [void](Add-Kids $cs @($top, $st, $bt))
-    $c.Child = $cs
+    [void](Add-Kids $bt @($lb, $sb))
+    [void]$row.Children.Add($dotE); [void]$row.Children.Add((Set-Cell $cs 1)); [void]$row.Children.Add((Set-Cell $bt 2))
+    $c.Child = $row
     [void]$slGrid.Children.Add($c)
     $script:uiSlots += [pscustomobject]@{ Num = $k; Name = $nm; Dot = $dotE; State = $st; Load = $lb; Save = $sb }
 }
-[void]$pPlBody.Children.Add($slGrid)
-$uiSlotNote = New-Tb '' 13 'MutedBrush'; $uiSlotNote.Margin = '4,10,0,0'
-[void]$pPlBody.Children.Add($uiSlotNote)
 function Update-SlotButtons {
     $slots = Get-ProfileSlots
     foreach ($u in $script:uiSlots) {
@@ -8111,7 +8256,7 @@ function Save-ProfileSlot($num) {
     foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
     $slots = Get-ProfileSlots
     $all = [ordered]@{}
-    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
+    foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
     $extra = (@(($xt.Text -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
     $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
     try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
@@ -8269,7 +8414,7 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
     $grid = Get-ToolGroup $group
     $b = New-Object Windows.Controls.Button; $b.Style = Sty 'TCard'; $b.Margin = '7'; $b.Tag = $action
     $g = New-Grid @('Auto', '*', 'Auto')
-    $ic = New-Object Windows.Controls.Border; $ic.Width = 40; $ic.Height = 40; $ic.CornerRadius = 12; $ic.VerticalAlignment = 'Top'
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 40; $ic.Height = 40; $ic.CornerRadius = 7; $ic.VerticalAlignment = 'Top'
     Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph $glyph 16 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
     $tx = New-Stack; $tx.Margin = '16,0,10,0'
     $t = New-Tb $caption 14.5 'TextBrush' 'SemiBold' -Wrap; Reg-T $t "tool.$caption" $caption
@@ -8379,7 +8524,7 @@ Add-Tool 'Diagnostics and support' 'E895' 'Check Updates' "Look for a newer rele
 
 # =============================== Changelog ===============================
 $pgLog = New-UiPage 'Changelog' 'Custom launcher upgrades compared to stock jaxe' 'E81C'
-$logBar = New-Object Windows.Controls.Border; $logBar.CornerRadius = 12; $logBar.Padding = '4'; $logBar.HorizontalAlignment = 'Left'; $logBar.Margin = '0,0,0,18'; $logBar.BorderThickness = 1
+$logBar = New-Object Windows.Controls.Border; $logBar.CornerRadius = 7; $logBar.Padding = '4'; $logBar.HorizontalAlignment = 'Left'; $logBar.Margin = '0,0,0,18'; $logBar.BorderThickness = 1
 Res $logBar 'Background' 'SurfaceBrush'; Res $logBar 'BorderBrush' 'LineBrush'
 $logBarP = New-Stack 'Horizontal'; $logBar.Child = $logBarP
 $script:logToggle = @()
@@ -8408,7 +8553,7 @@ function Show-LogText([string]$text) {
             $t = New-Tb $Matches[1] 17 'TextBrush' 'SemiBold' -Wrap; $t.Margin = '0,22,0,8'
         } elseif ($ln -match '^(\d+)\.\s+(.*)$') {
             $sp = New-Stack 'Horizontal'; $sp.Margin = '0,24,0,10'
-            $nb = New-Object Windows.Controls.Border; $nb.Width = 28; $nb.Height = 28; $nb.CornerRadius = 9; Res $nb 'Background' 'AccentSoftBrush'
+            $nb = New-Object Windows.Controls.Border; $nb.Width = 28; $nb.Height = 28; $nb.CornerRadius = 6; Res $nb 'Background' 'AccentSoftBrush'
             $nt = New-Tb $Matches[1] 13 'AccentBrush' 'Bold'; $nt.HorizontalAlignment = 'Center'; $nt.VerticalAlignment = 'Center'; $nb.Child = $nt
             $ht = New-Tb $Matches[2] 17 'TextBrush' 'SemiBold' -Wrap; $ht.Margin = '12,0,0,0'; $ht.VerticalAlignment = 'Center'
             [void](Add-Kids $sp @($nb, $ht)); $t = $sp
@@ -8512,7 +8657,7 @@ function Update-FixRows {
 foreach ($fxItem in $FixList) {
     $fxCard = New-Card '20,18'; $fxCard.Margin = '0,0,0,12'
     $fxG = New-Grid @('Auto', '*', 'Auto')
-    $fxIc = New-Object Windows.Controls.Border; $fxIc.Width = 40; $fxIc.Height = 40; $fxIc.CornerRadius = 12; $fxIc.VerticalAlignment = 'Top'
+    $fxIc = New-Object Windows.Controls.Border; $fxIc.Width = 40; $fxIc.Height = 40; $fxIc.CornerRadius = 7; $fxIc.VerticalAlignment = 'Top'
     Res $fxIc 'Background' 'AccentSoftBrush'; $fxIc.Child = New-Glyph $fxItem.G 16 'AccentBrush'; $fxIc.Child.HorizontalAlignment = 'Center'
     $fxTx = New-Stack; $fxTx.Margin = '16,0,24,0'
     $fxTl = New-Tb $fxItem.T 15 'TextBrush' 'SemiBold' -Wrap
@@ -8561,7 +8706,7 @@ function Stop-GlobalSearch($restore) {
     $script:searchActive = $false
     $uiSearchHead.Visibility = 'Collapsed'
     foreach ($pg in $script:uiPages) {
-        $pg.Head.Visibility = 'Visible'; $pg.SearchHead.Visibility = 'Collapsed'
+        $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
         foreach ($sec in $pg.Sections) { $sec.Wrap.Visibility = 'Visible'; foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }; Update-RowLines $sec }
     }
     if ($restore) { Select-Page $script:searchPrev }
@@ -8644,7 +8789,7 @@ function Get-ValDisplay([string]$key, [string]$v) {
 function Clear-Desc {
     $script:uiDescKey = $null
     $b = $uiInspBody; $b.Children.Clear()
-    $ic = New-Object Windows.Controls.Border; $ic.Width = 48; $ic.Height = 48; $ic.CornerRadius = 14; $ic.HorizontalAlignment = 'Left'
+    $ic = New-Object Windows.Controls.Border; $ic.Width = 48; $ic.Height = 48; $ic.CornerRadius = 8; $ic.HorizontalAlignment = 'Left'
     Res $ic 'Background' 'AccentSoftBrush'; $ic.Child = New-Glyph 'E946' 20 'AccentBrush'; $ic.Child.HorizontalAlignment = 'Center'
     $t = New-Tb (TL 'ui.helpTitle' 'Settings help') 19 'TextBrush' 'SemiBold'; $t.FontFamily = Sty 'Display'; $t.Margin = '0,18,0,0'
     $d = New-Tb (TL 'ui.helpIdle' 'Point at any setting to see what it does, what it is set to and what it was by default.') 13.5 'MutedBrush' -Wrap; $d.Margin = '0,8,0,0'; $d.LineHeight = 21
@@ -8675,7 +8820,7 @@ function Set-Desc($key) {
     $vg = New-Grid @('*', '10', '*'); $vg.Margin = '0,18,0,0'
     $i = 0
     foreach ($pair in @(@((TL 'ui.now' 'NOW'), $cur, $mod), @((TL 'ui.default' 'DEFAULT'), $base, $false))) {
-        $vb = New-Object Windows.Controls.Border; $vb.CornerRadius = 12; $vb.Padding = '14,10'; $vb.BorderThickness = 1
+        $vb = New-Object Windows.Controls.Border; $vb.CornerRadius = 7; $vb.Padding = '14,10'; $vb.BorderThickness = 1
         Res $vb 'Background' $(if ($pair[2]) { 'AccentFaintBrush' } else { 'Surface2Brush' }); Res $vb 'BorderBrush' $(if ($pair[2]) { 'AccentBrush' } else { 'LineBrush' })
         $vs = New-Stack
         $l1 = New-Tb $pair[0] 10.5 'FaintBrush' 'Bold'
@@ -8752,6 +8897,17 @@ $script:uiWin.Add_SizeChanged({ if ([string]$s.UiScale -eq 'Auto' -or -not $s.Ui
 
 # =============================== the launch dock and Show-Tier ===============================
 function Update-PlayState {
+    if ($script:gameRunning) {
+        Res $uiDockIcon 'Background' 'Surface2Brush'; Res $uiDockGlyph 'Foreground' 'TextBrush'; $uiDockGlyph.Text = [string][char]0xE7FC
+        $uiDockIcon.ToolTip = TL 'ui.runTitle' 'Game running'
+        $uiHeroTitle.Text = TL 'ui.runTitle' 'Game running'
+        $when = if ($script:gameStart) { $script:gameStart.ToString('HH:mm') } else { '' }
+        $uiHeroSub.Text = (TL 'ui.runSub' 'Started at {0}. Changes you make here apply the next time you press Play.') -f $when
+        $uiHeroState.Label.Text = (TL 'ui.runChip' 'RUNNING'); Res $uiHeroState 'Background' 'Surface3Brush'; Res $uiHeroState.Label 'Foreground' 'TextBrush'
+        $uiHeroState.Child.Children[0].Text = [string][char]0xE7FC; Res $uiHeroState.Child.Children[0] 'Foreground' 'GoodBrush'
+        $uiHeroGo.Visibility = 'Collapsed'
+        return
+    }
     $ok = $script:uiFolderOk
     Res $uiDockIcon 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
     Res $uiDockGlyph 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
@@ -8759,6 +8915,69 @@ function Update-PlayState {
     $uiDockIcon.ToolTip = $(if ($ok) { TL 'ui.ready' 'Ready to play' } else { TL 'ui.setup' 'Choose your game folder' })
 }
 $uiDockIcon.Add_MouseLeftButtonUp({ Select-Page 0 })
+
+# ---- while the game runs: the launch bar, PLAY, the Play page's card and the window's title say so ----
+# (PLAY still works: it asks to end the game and start it again, as before.) Checked every 2 s and on activation.
+$script:gameRunning = $false; $script:gameStart = $null
+# A control's text back to what Reg-T gives it (the language's text for its key).
+function Reset-RegText($ctl) {
+    foreach ($e in @($script:trList)) {
+        if ($e.C -eq $ctl) { $v = $e.Pre + (T $e.K); if ($e.Fx) { $v = & $e.Fx $v }; $ctl.($e.Prop) = $v }
+    }
+}
+function Set-GameRunningLook([bool]$on) {
+    if ($on) {
+        $mins = [int][math]::Floor(((Get-Date) - $script:gameStart).TotalMinutes)
+        $for = if ($mins -lt 1) { TL 'ui.runJust' 'just started' }
+            elseif ($mins -lt 60) { (TL 'ui.runMin' '{0} min') -f $mins }
+            else { (TL 'ui.runHour' '{0} h {1} min') -f [int][math]::Floor($mins / 60), ($mins % 60) }
+        $uiDockEyebrow.Text = ((TL 'ui.runTitle' 'Game running') + '  ' + [char]0x00B7 + '  ' + $for).ToUpper()
+        Res $uiDockEyebrow 'Foreground' 'MutedBrush'
+        if ($uiPlayBtn.Style -ne (Sty 'PlayBtnLive')) { $uiPlayBtn.Style = Sty 'PlayBtnLive' }
+        # The F5 cap is drawn for the accent fill; on this neutral button it is left out (F5 still works).
+        $uiPlayGlyph.Visibility = 'Collapsed'; $uiPlayKey.Visibility = 'Collapsed'
+        $uiPlayText.Text = (TL 'ui.runChip' 'RUNNING').ToUpper()
+        $uiPlayBtn.ToolTip = TL 'ui.runTip' 'The game is running. Press (or F5) to end it and start it again.'
+        $script:uiWin.Title = ("jaxe+ $Version".Trim() + ' - ' + (TL 'ui.runTitle' 'Game running'))
+    } else {
+        Reset-RegText $uiDockEyebrow; Res $uiDockEyebrow 'Foreground' 'FaintBrush'
+        $uiPlayBtn.Style = Sty 'PlayBtn'
+        $uiPlayGlyph.Visibility = 'Visible'; $uiPlayKey.Visibility = 'Visible'
+        Reset-RegText $uiPlayText
+        $uiPlayBtn.ToolTip = $null
+        $script:uiWin.Title = "jaxe+ $Version".Trim()
+    }
+}
+function Update-GameRunning {
+    # The game is a jaxe.exe started as "run <the game's exe> --execute"; a
+    # shader compile is the same exe started as "precompile" (the one this
+    # launcher started is left out by its pid). Without the command line a
+    # compile started elsewhere (a console, a script) would be taken for the
+    # game, and the launcher would say "game running" with no game.
+    $p = $null
+    foreach ($proc in @(Get-Process jaxe -ErrorAction SilentlyContinue)) {
+        if ($proc.Id -eq $script:compilePid) { continue }
+        $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
+        if (-not $cmd) { continue }
+        # "run <the game's exe> --execute" is the game; "precompile" is a
+        # shader compile, and anything else is neither.
+        if (($cmd -match '(?i)(^|\s)run(\s|$)') -and ($cmd -notmatch '(?i)(^|\s)precompile(\s|$)')) {
+            $p = $proc
+            break
+        }
+    }
+    $on = [bool]$p
+    if ($on -and -not $script:gameStart) { $script:gameStart = try { $p.StartTime } catch { Get-Date } }
+    $changed = ($on -ne $script:gameRunning)
+    $script:gameRunning = $on
+    if (-not $on) { $script:gameStart = $null }
+    # The running time ticks on; the rest changes only when the game starts or ends.
+    if ($on -or $changed) { Set-GameRunningLook $on }
+    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder } }
+}
+$script:gameTimer = New-Object Windows.Threading.DispatcherTimer
+$script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
+$script:gameTimer.Add_Tick({ try { Update-GameRunning } catch { } })
 $uiTweakChip.Add_MouseLeftButtonUp({
     # The first page with changes.
     foreach ($pg in $script:uiPages) { if ($pg.Settings -and $pg.Badge.Visibility -eq 'Visible') { Select-Page $pg.Index; return } }
@@ -8845,6 +9064,7 @@ function Apply-Language {
     Show-Tier
     if ($script:searchActive) { Update-GlobalSearch $uiSearchText.Text }
     if ($boxes['Language']) { Set-Desc 'Language' }
+    if ($script:gameRunning) { Set-GameRunningLook $true; Update-PlayState }
 }
 
 # =============================== Play ===============================
@@ -8858,6 +9078,7 @@ $uiPlayBtn.Add_Click({
         if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
     Start-Game $s $hw | Out-Null
+    try { Update-GameRunning } catch { }
 })
 
 # =============================== keyboard ===============================
@@ -8999,20 +9220,20 @@ New-DesktopShortcut $s
 $uiPagesHost.Add_SizeChanged({
     $cols = $(if ($this.ActualWidth -lt 720) { 1 } else { 2 })
     foreach ($g in $script:uiToolGrids) { $g.Columns = $cols }
-    $uiProfGrid.Columns = $cols
-    $qsGrid.Columns = $(if ($this.ActualWidth -lt 820) { 1 } else { 3 })
-    $slGrid.Columns = $(if ($this.ActualWidth -lt 720) { 2 } else { 4 })
+    # The Play page: four profiles in a row, two under 900 px; saved setups under quick setup.
+    $uiProfGrid.Columns = $(if ($this.ActualWidth -lt 900) { 2 } else { 4 })
+    Set-PlayLowerLayout ($this.ActualWidth -lt 900)
 })
 # Window size and place (winpos.json): kept within the screen.
 $uiWork = [Windows.SystemParameters]::WorkArea
-$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Min(940, [math]::Floor($uiWork.Height * 0.9))
+$uiDefW = [math]::Min(1480, [math]::Floor($uiWork.Width * 0.88)); $uiDefH = [math]::Min(1020, [math]::Floor($uiWork.Height * 0.95))
 $script:uiWin.Width = $uiDefW; $script:uiWin.Height = $uiDefH
 $script:uiWin.MinWidth = [math]::Min(1020, $uiWork.Width); $script:uiWin.MinHeight = [math]::Min(660, $uiWork.Height)
 $uiWp = $null
 try { $uiWpFile = Join-Path $Root 'winpos.json'; if (Test-Path -LiteralPath $uiWpFile) { $uiWp = Get-Content -LiteralPath $uiWpFile -Raw | ConvertFrom-Json } } catch { $uiWp = $null }
 if ($uiWp -and $null -ne $uiWp.WinW -and $null -ne $uiWp.WinH -and $null -ne $uiWp.WinX -and $null -ne $uiWp.WinY -and $uiWp.Ui -eq 'wpf') {
     $rw = [math]::Min([math]::Max([double]$uiWp.WinW, $script:uiWin.MinWidth), $uiWork.Width)
-    $rh = [math]::Min([math]::Max([double]$uiWp.WinH, $script:uiWin.MinHeight), $uiWork.Height)
+    $rh = [math]::Min([math]::Max([double]$uiWp.WinH, $uiDefH), $uiWork.Height)
     $script:uiWin.Width = $rw; $script:uiWin.Height = $rh
     $script:uiWin.Left = [math]::Max($uiWork.X, [math]::Min([double]$uiWp.WinX, $uiWork.Right - $rw))
     $script:uiWin.Top = [math]::Max($uiWork.Y, [math]::Min([double]$uiWp.WinY, $uiWork.Bottom - $rh))
@@ -9031,7 +9252,7 @@ $script:uiWin.Add_Closing({
     try { Read-Form; Save-Settings $s } catch { }
 })
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
-$script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { } })
+$script:uiWin.Add_Activated({ try { [void](Sync-FromGame) } catch { }; try { Update-Status } catch { }; try { Update-GameRunning } catch { } })
 $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
@@ -9049,6 +9270,8 @@ $script:uiApp.Add_DispatcherUnhandledException({
 $script:ready = $true
 Update-Folder
 Update-SlotButtons
+try { Update-GameRunning } catch { }
+$script:gameTimer.Start()
 Clear-Desc
 Select-Page 0
 Show-Tier

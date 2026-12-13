@@ -20,9 +20,12 @@ pub mod clock;
 pub mod config;
 pub mod control;
 pub mod crowd;
+pub mod ctl;
 pub mod debug;
 pub mod elect;
+pub mod entry;
 pub mod events;
+pub mod host;
 pub mod natives;
 pub mod net;
 pub mod owner;
@@ -32,6 +35,7 @@ pub mod puppet;
 pub mod reckon;
 pub mod reliable;
 pub mod report;
+pub mod screen;
 pub mod session;
 pub mod smooth;
 pub mod speech;
@@ -39,10 +43,6 @@ pub mod stats;
 pub mod table;
 pub mod timing;
 pub mod ui;
-pub mod ctl;
-pub mod entry;
-pub mod host;
-pub mod screen;
 
 #[cfg(windows)]
 mod game;
@@ -80,10 +80,21 @@ pub fn start() {
         }
         // A variable set wins; else the menu's file; else the default.
         let settings = control::settings();
-        let get = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty()).or_else(|| settings.var(name));
+        let get = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .or_else(|| settings.var(name))
+        };
         let config = match config::Config::from(&get) {
             // In standby the role and address come with Host or Join: a guest's missing address is not an error yet.
-            Err(_) if standby() => config::Config::from(&|name: &str| if name == "JAXE_COOP_ROLE" { Some("host".into()) } else { get(name) }),
+            Err(_) if standby() => config::Config::from(&|name: &str| {
+                if name == "JAXE_COOP_ROLE" {
+                    Some("host".into())
+                } else {
+                    get(name)
+                }
+            }),
             other => other,
         };
         match config {
@@ -104,27 +115,32 @@ pub fn start() {
 
 /// Co-op's folder: `JAXE_COOP_DIR`, or `coop\` of the package (beside `bin\`).
 pub(crate) fn dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("JAXE_COOP_DIR").map(std::path::PathBuf::from).or_else(|| {
-        let exe = std::env::current_exe().ok()?;
-        Some(exe.parent()?.parent()?.join("coop"))
-    })
+    std::env::var_os("JAXE_COOP_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let exe = std::env::current_exe().ok()?;
+            Some(exe.parent()?.parent()?.join("coop"))
+        })
 }
 
 /// The address table: `addresses.tsv` in co-op's folder when there is one,
 /// else the one built in.
 fn table() -> Result<(table::Table, String), String> {
     if let Some(path) = dir().map(|d| d.join("addresses.tsv"))
-        && let Ok(text) = std::fs::read_to_string(&path) {
-            let table = table::Table::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-            return Ok((table, path.display().to_string()));
-        }
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        let table = table::Table::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok((table, path.display().to_string()));
+    }
     Ok((table::Table::parse(table::BUILT_IN)?, "built in".to_owned()))
 }
 
 /// The title is mapped at `base` and nothing of it runs yet: finds the
 /// natives and puts co-op's hook in. `hash` is the title's BLAKE3 in hex.
 pub fn title_mapped(base: usize, hash: &str) {
-    let Some(Some(config)) = CONFIG.get() else { return };
+    let Some(Some(config)) = CONFIG.get() else {
+        return;
+    };
     let (table, from) = match table() {
         Ok(found) => found,
         Err(why) => {
@@ -134,7 +150,12 @@ pub fn title_mapped(base: usize, hash: &str) {
             return;
         }
     };
-    tracing::info!(table = from, build = table.build, natives = table.natives.len(), "coop: address table");
+    tracing::info!(
+        table = from,
+        build = table.build,
+        natives = table.natives.len(),
+        "coop: address table"
+    );
     #[cfg(windows)]
     {
         // SAFETY: the caller's promise: the mapped title, before its threads run.

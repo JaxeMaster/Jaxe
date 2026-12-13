@@ -84,21 +84,37 @@ fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
 impl Buffer {
     /// A buffer shown `delay_ms` behind the newest update.
     pub fn with_delay(delay_ms: f64) -> Self {
-        Self { delay_ms: Some(delay_ms), ..Self::default() }
+        Self {
+            delay_ms: Some(delay_ms),
+            ..Self::default()
+        }
     }
 
     /// A buffer shown where the sender is now: see `predict`.
     pub fn predicting() -> Self {
-        Self { delay_ms: Some(0.0), predict: true, ..Self::default() }
+        Self {
+            delay_ms: Some(0.0),
+            predict: true,
+            ..Self::default()
+        }
     }
 
     /// A buffer shown where the sender is now, run on as `policy` says (see `reckon`).
     pub fn reckoning(policy: crate::reckon::Policy) -> Self {
-        Self { delay_ms: Some(0.0), reckon: Some(policy), ..Self::default() }
+        Self {
+            delay_ms: Some(0.0),
+            reckon: Some(policy),
+            ..Self::default()
+        }
     }
 
     pub fn clear(&mut self) {
-        *self = Self { delay_ms: self.delay_ms, predict: self.predict, reckon: self.reckon, ..Self::default() };
+        *self = Self {
+            delay_ms: self.delay_ms,
+            predict: self.predict,
+            reckon: self.reckon,
+            ..Self::default()
+        };
     }
 
     /// The acceleration between the last two updates (zero with fewer, or far apart).
@@ -115,7 +131,11 @@ impl Buffer {
         }
         let acc: [f32; 3] = std::array::from_fn(|i| (b.vel[i] - a.vel[i]) / dt);
         let size = acc.iter().map(|v| v * v).sum::<f32>().sqrt();
-        if size > PREDICT_ACCEL_MAX { acc.map(|v| v * PREDICT_ACCEL_MAX / size) } else { acc }
+        if size > PREDICT_ACCEL_MAX {
+            acc.map(|v| v * PREDICT_ACCEL_MAX / size)
+        } else {
+            acc
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -141,7 +161,9 @@ impl Buffer {
     pub fn push_tilted(&mut self, now_ms: u64, state: PlayerState, tilt: [f32; 2]) {
         let t = match self.snaps.last() {
             // The sender's 32-bit clock, continued past its wrap.
-            Some(&(last_t, last, _)) => last_t + i64::from(state.t_ms.wrapping_sub(last.t_ms) as i32),
+            Some(&(last_t, last, _)) => {
+                last_t + i64::from(state.t_ms.wrapping_sub(last.t_ms) as i32)
+            }
             None => i64::from(state.t_ms),
         };
         if self.snaps.last().is_some_and(|&(last_t, ..)| t <= last_t) {
@@ -152,7 +174,10 @@ impl Buffer {
             Some(offset) => (offset + OFFSET_CREEP_MS).min(sample),
             None => sample,
         });
-        let before = self.reckon.and_then(|_| self.sample(now_ms)).filter(|s| s.mode != Mode::Held);
+        let before = self
+            .reckon
+            .and_then(|_| self.sample(now_ms))
+            .filter(|s| s.mode != Mode::Held);
         self.last_arrival_ms = now_ms;
         self.snaps.push((t, state, tilt));
         if self.snaps.len() > KEEP {
@@ -162,7 +187,9 @@ impl Buffer {
         if let (Some(before), Some(after)) = (before, self.sample(now_ms)) {
             let err: [f32; 3] = std::array::from_fn(|i| before.pos[i] - after.pos[i]);
             let size = err.iter().map(|v| v * v).sum::<f32>().sqrt();
-            let turn = (before.heading - after.heading + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let turn = (before.heading - after.heading + std::f32::consts::PI)
+                .rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
             if size <= BLEND_MAX_M && err.iter().all(|v| v.is_finite()) && turn.is_finite() {
                 self.blend = Some((err, turn, now_ms));
             }
@@ -190,15 +217,29 @@ impl Buffer {
         };
         if let (Some(policy), true) = (self.reckon, at >= newest_t as f64) {
             use crate::reckon::Kin;
-            let kin = |t: i64, s: &PlayerState| Kin { t_ms: t as u32, pos: s.pos, vel: s.vel, heading: s.heading, mode: s.move_state };
+            let kin = |t: i64, s: &PlayerState| Kin {
+                t_ms: t as u32,
+                pos: s.pos,
+                vel: s.vel,
+                heading: s.heading,
+                mode: s.move_state,
+            };
             let n = self.snaps.len();
             let last = kin(newest_t, &newest);
             let prev = (n >= 2).then(|| kin(self.snaps[n - 2].0, &self.snaps[n - 2].1));
             let ahead = at - newest_t as f64;
             let held = ahead > f64::from(policy.horizon_ms);
             let guess = crate::reckon::predict(&policy, prev.as_ref(), &last, at as i64 as u32);
-            let mut out = whole(&newest, newest_tilt, if held { Mode::Held } else { Mode::Ahead });
-            (out.pos, out.vel, out.heading) = (guess.pos, if held { [0.0; 3] } else { guess.vel }, guess.heading);
+            let mut out = whole(
+                &newest,
+                newest_tilt,
+                if held { Mode::Held } else { Mode::Ahead },
+            );
+            (out.pos, out.vel, out.heading) = (
+                guess.pos,
+                if held { [0.0; 3] } else { guess.vel },
+                guess.heading,
+            );
             if let Some((err, turn, since)) = self.blend {
                 let left = 1.0 - now_ms.saturating_sub(since) as f32 / BLEND_MS as f32;
                 if left > 0.0 {
@@ -213,13 +254,29 @@ impl Buffer {
         if at >= newest_t as f64 {
             let ahead = at - newest_t as f64;
             let run = (ahead.min(EXTRAPOLATE_MS) / 1000.0) as f32;
-            let mut out = whole(&newest, newest_tilt, if ahead <= EXTRAPOLATE_MS { Mode::Ahead } else { Mode::Held });
+            let mut out = whole(
+                &newest,
+                newest_tilt,
+                if ahead <= EXTRAPOLATE_MS {
+                    Mode::Ahead
+                } else {
+                    Mode::Held
+                },
+            );
             if self.predict {
                 let acc = self.accel();
                 let speed = newest.vel.iter().map(|v| v * v).sum::<f32>().sqrt();
                 // Along the motion: braking stops it, never backs it.
-                let along = if speed > 0.01 { (0..3).map(|i| acc[i] * newest.vel[i]).sum::<f32>() / speed } else { 0.0 };
-                let t = if along < 0.0 && speed + along * run < 0.0 { speed / -along } else { run };
+                let along = if speed > 0.01 {
+                    (0..3).map(|i| acc[i] * newest.vel[i]).sum::<f32>() / speed
+                } else {
+                    0.0
+                };
+                let t = if along < 0.0 && speed + along * run < 0.0 {
+                    speed / -along
+                } else {
+                    run
+                };
                 for i in 0..3 {
                     out.pos[i] += newest.vel[i] * t + 0.5 * acc[i] * t * t;
                     out.vel[i] = newest.vel[i] + acc[i] * t;
@@ -237,7 +294,11 @@ impl Buffer {
             }
             return Some(out);
         }
-        let after = self.snaps.iter().position(|&(t, ..)| t as f64 > at).unwrap_or(self.snaps.len() - 1);
+        let after = self
+            .snaps
+            .iter()
+            .position(|&(t, ..)| t as f64 > at)
+            .unwrap_or(self.snaps.len() - 1);
         if after == 0 {
             return Some(whole(&self.snaps[0].1, self.snaps[0].2, Mode::Between));
         }
@@ -250,7 +311,10 @@ impl Buffer {
             out.vel[i] = lerp(a.vel[i], b.vel[i], f);
         }
         out.heading = lerp_angle(a.heading, b.heading, f);
-        out.tilt = [lerp_angle(a_tilt[0], b_tilt[0], f), lerp_angle(a_tilt[1], b_tilt[1], f)];
+        out.tilt = [
+            lerp_angle(a_tilt[0], b_tilt[0], f),
+            lerp_angle(a_tilt[1], b_tilt[1], f),
+        ];
         Some(out)
     }
 }
@@ -260,7 +324,13 @@ mod tests {
     #[test]
     fn a_reckoned_correction_is_eased_in() {
         let mut b = Buffer::reckoning(crate::reckon::Policy::of(crate::reckon::Kind::Car));
-        let st = |t: u32, x: f32, h: f32| PlayerState { t_ms: t, pos: [x, 0.0, 0.0], vel: [0.0; 3], heading: h, ..Default::default() };
+        let st = |t: u32, x: f32, h: f32| PlayerState {
+            t_ms: t,
+            pos: [x, 0.0, 0.0],
+            vel: [0.0; 3],
+            heading: h,
+            ..Default::default()
+        };
         b.push(1000, st(0, 0.0, 0.0));
         // The sender says it is 2 m on and turned: shown from where it was, eased over.
         b.push(1100, st(100, 2.0, 0.4));
@@ -268,9 +338,15 @@ mod tests {
         assert!(s.pos[0].abs() < 1e-3 && s.heading.abs() < 1e-3, "{s:?}");
         let s = b.sample(1100 + BLEND_MS / 2).unwrap();
         // (The guess itself turns on at the capped 2 rad/s: 0.4 + 0.25, less half of 0.4.)
-        assert!((s.pos[0] - 1.0).abs() < 0.05 && (s.heading - 0.45).abs() < 0.02, "{s:?}");
+        assert!(
+            (s.pos[0] - 1.0).abs() < 0.05 && (s.heading - 0.45).abs() < 0.02,
+            "{s:?}"
+        );
         let s = b.sample(1100 + BLEND_MS).unwrap();
-        assert!((s.pos[0] - 2.0).abs() < 1e-3 && (s.heading - 0.9).abs() < 1e-3, "{s:?}");
+        assert!(
+            (s.pos[0] - 2.0).abs() < 1e-3 && (s.heading - 0.9).abs() < 1e-3,
+            "{s:?}"
+        );
         // Far off: at once.
         b.push(1500, st(500, 20.0, 0.4));
         assert!((b.sample(1500).unwrap().pos[0] - 20.0).abs() < 1e-3);
@@ -279,7 +355,12 @@ mod tests {
     use super::*;
 
     fn state(t_ms: u32, x: f32) -> PlayerState {
-        PlayerState { t_ms, pos: [x, 0.0, 0.0], vel: [10.0, 0.0, 0.0], ..Default::default() }
+        PlayerState {
+            t_ms,
+            pos: [x, 0.0, 0.0],
+            vel: [10.0, 0.0, 0.0],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -290,7 +371,12 @@ mod tests {
         // Shown 100 ms behind: at 125 ms on our clock, halfway between the two.
         let s = buffer.sample(125).unwrap();
         assert_eq!(s.mode, Mode::Between);
-        assert!((s.pos[0] - 0.25).abs() < 1e-4 && (s.tilt[0] - 0.05).abs() < 1e-4 && (s.tilt[1] - 0.3).abs() < 1e-4, "{s:?}");
+        assert!(
+            (s.pos[0] - 0.25).abs() < 1e-4
+                && (s.tilt[0] - 0.05).abs() < 1e-4
+                && (s.tilt[1] - 0.3).abs() < 1e-4,
+            "{s:?}"
+        );
     }
 
     /// A sender moving at 10 m/s, 20 updates a second, each `lag` late.
@@ -343,7 +429,10 @@ mod tests {
             let s = buffer.sample(now).unwrap();
             assert!(s.pos[0] > last, "the copy went backwards at {now}");
             // 10 m/s for 16 ms is 0.16 m.
-            assert!(last == f32::MIN || (s.pos[0] - last - 0.16).abs() < 0.02, "uneven step at {now}");
+            assert!(
+                last == f32::MIN || (s.pos[0] - last - 0.16).abs() < 0.02,
+                "uneven step at {now}"
+            );
             last = s.pos[0];
         }
     }
@@ -369,8 +458,24 @@ mod tests {
     fn a_prediction_runs_on_with_the_acceleration_and_stops_without_backing() {
         // Speeding up 10 -> 12 m/s over 100 ms: 20 m/s².. capped at 12.
         let mut b = Buffer::predicting();
-        b.push(0, PlayerState { t_ms: 0, pos: [0.0; 3], vel: [10.0, 0.0, 0.0], ..Default::default() });
-        b.push(100, PlayerState { t_ms: 100, pos: [1.1, 0.0, 0.0], vel: [11.0, 0.0, 0.0], ..Default::default() });
+        b.push(
+            0,
+            PlayerState {
+                t_ms: 0,
+                pos: [0.0; 3],
+                vel: [10.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
+        b.push(
+            100,
+            PlayerState {
+                t_ms: 100,
+                pos: [1.1, 0.0, 0.0],
+                vel: [11.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
         // Shown now: 100 ms after the newest (no delay): 1.1 + 11*0.1 + 0.5*10*0.01.
         let s = b.sample(200).unwrap();
         assert_eq!(s.mode, Mode::Ahead);
@@ -378,8 +483,24 @@ mod tests {
         assert!((s.vel[0] - 12.0).abs() < 1e-3);
         // Braking 4 -> 2 m/s over 100 ms (-20, capped -12): stops after 1/6 s, not backwards.
         let mut b = Buffer::predicting();
-        b.push(0, PlayerState { t_ms: 0, pos: [0.0; 3], vel: [4.0, 0.0, 0.0], ..Default::default() });
-        b.push(100, PlayerState { t_ms: 100, pos: [0.3, 0.0, 0.0], vel: [2.0, 0.0, 0.0], ..Default::default() });
+        b.push(
+            0,
+            PlayerState {
+                t_ms: 0,
+                pos: [0.0; 3],
+                vel: [4.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
+        b.push(
+            100,
+            PlayerState {
+                t_ms: 100,
+                pos: [0.3, 0.0, 0.0],
+                vel: [2.0, 0.0, 0.0],
+                ..Default::default()
+            },
+        );
         let s = b.sample(350).unwrap();
         let stop = 0.3 + 2.0 * (2.0 / 12.0) - 0.5 * 12.0 * (2.0f32 / 12.0).powi(2);
         assert!((s.pos[0] - stop).abs() < 1e-3, "{:?} {stop}", s.pos);

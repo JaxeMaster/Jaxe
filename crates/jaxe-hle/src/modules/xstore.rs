@@ -423,4 +423,3 @@ static VTABLE: Methods<77> = Methods([
     product_page_ui_async as *const (),      // 0x258
     status as *const (),                     // 0x260
 ]);
-

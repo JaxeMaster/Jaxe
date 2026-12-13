@@ -17,7 +17,9 @@ struct RamPolicy {
 impl RamPolicy {
     fn from_installed_kib(kib: u64) -> Self {
         const LIMIT: u64 = 24 * 1024 * 1024;
-        Self { saver: (1..=LIMIT).contains(&kib) }
+        Self {
+            saver: (1..=LIMIT).contains(&kib),
+        }
     }
 }
 
@@ -74,7 +76,14 @@ mod tests {
 
     #[test]
     fn memory_saver_uses_installed_ram_through_24_gib() {
-        for (gib, saver) in [(0, false), (16, true), (24, true), (32, false), (48, false), (64, false)] {
+        for (gib, saver) in [
+            (0, false),
+            (16, true),
+            (24, true),
+            (32, false),
+            (48, false),
+            (64, false),
+        ] {
             let policy = RamPolicy::from_installed_kib(gib * 1024 * 1024);
             assert_eq!(policy.saver, saver, "{gib} GiB");
         }

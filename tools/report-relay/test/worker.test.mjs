@@ -129,7 +129,7 @@ const crash = (o = {}) => ({
     profile: 'Auto',
     lang: 'English',
     signature: 'eeca8e6de6ad8ed7',
-    summary: 'jaxe: unhandled exception at GTA6.exe+0x1a (x) @everyone `x` ```',
+    summary: 'jaxe: unhandled exception at app.exe+0x1a (x) @everyone `x` ```',
     message: '',
     ...o,
 });

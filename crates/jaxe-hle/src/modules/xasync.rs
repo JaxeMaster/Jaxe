@@ -851,7 +851,12 @@ pub fn pending_with(
                     Arc::increment_strong_count(state);
                     Arc::from_raw(state)
                 };
-                let work = worker_state.inner.lock().unwrap_or_else(|e| e.into_inner()).0.take();
+                let work = worker_state
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+                    .take();
                 let (block, context) = (data.block as usize, Arc::as_ptr(&worker_state) as usize);
                 std::thread::spawn(move || {
                     jaxe_tracy::thread_name("xasync: asynchronous work");
@@ -866,7 +871,11 @@ pub fn pending_with(
                         Err(hr) => (*hr, 0),
                     };
                     if let Ok(bytes) = result {
-                        worker_state.inner.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
+                        worker_state
+                            .inner
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .1 = bytes;
                     }
                     // `worker_state` stays alive across `complete_with_context`,
                     // so `context` cannot alias a newer call at the same `block`.
@@ -889,7 +898,13 @@ pub fn pending_with(
         cleaned: AtomicBool::new(false),
     });
     let context = Arc::into_raw(state);
-    let hr = XAsyncBegin(block, context.cast_mut().cast(), identity, std::ptr::null(), Some(provider));
+    let hr = XAsyncBegin(
+        block,
+        context.cast_mut().cast(),
+        identity,
+        std::ptr::null(),
+        Some(provider),
+    );
     if hr < 0 {
         // SAFETY: refused before the call existed; still ours.
         drop(unsafe { Arc::from_raw(context) });
@@ -1171,7 +1186,16 @@ mod tests {
         assert_eq!(XAsyncGetStatus(&mut *block, true), S_OK);
         let mut out = [0u8; 2];
         let mut used = 0usize;
-        assert_eq!(XAsyncGetResult(&mut *block, identity2, out.len(), out.as_mut_ptr().cast(), &mut used), S_OK);
+        assert_eq!(
+            XAsyncGetResult(
+                &mut *block,
+                identity2,
+                out.len(),
+                out.as_mut_ptr().cast(),
+                &mut used
+            ),
+            S_OK
+        );
         assert_eq!(used, 2);
         assert_eq!(out, [9, 8]);
         XTaskQueueCloseHandle(q);
@@ -1188,13 +1212,22 @@ mod tests {
                 callback: None,
                 internal: [0; 4],
             });
-            assert_eq!(finished_with(&mut *block, identity, Ok(vec![0xDE, 0xAD, 0xBE, 0xEF])), S_OK);
+            assert_eq!(
+                finished_with(&mut *block, identity, Ok(vec![0xDE, 0xAD, 0xBE, 0xEF])),
+                S_OK
+            );
             assert_eq!(XAsyncGetStatus(&mut *block, true), S_OK);
 
             // A too-small buffer must fail without consuming the call.
             let mut tiny = [0u8; 2];
             assert_eq!(
-                XAsyncGetResult(&mut *block, identity, tiny.len(), tiny.as_mut_ptr().cast(), std::ptr::null_mut()),
+                XAsyncGetResult(
+                    &mut *block,
+                    identity,
+                    tiny.len(),
+                    tiny.as_mut_ptr().cast(),
+                    std::ptr::null_mut()
+                ),
                 E_NOT_SUFFICIENT_BUFFER
             );
 
@@ -1216,12 +1249,20 @@ mod tests {
             });
             let mut buf2 = [0u8; 4];
             barrier.wait();
-            let hr2 = XAsyncGetResult(&mut *block, identity, buf2.len(), buf2.as_mut_ptr().cast(), std::ptr::null_mut());
+            let hr2 = XAsyncGetResult(
+                &mut *block,
+                identity,
+                buf2.len(),
+                buf2.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+            );
             let (hr1, buf1) = t1.join().unwrap();
 
             assert!(
                 (hr1 == S_OK && buf1 == [0xDE, 0xAD, 0xBE, 0xEF] && hr2 == E_ILLEGAL_METHOD_CALL)
-                    || (hr2 == S_OK && buf2 == [0xDE, 0xAD, 0xBE, 0xEF] && hr1 == E_ILLEGAL_METHOD_CALL),
+                    || (hr2 == S_OK
+                        && buf2 == [0xDE, 0xAD, 0xBE, 0xEF]
+                        && hr1 == E_ILLEGAL_METHOD_CALL),
                 "unexpected results: hr1={hr1:#x} hr2={hr2:#x}"
             );
         }
@@ -1239,18 +1280,34 @@ mod tests {
         let q = manual_queue();
         let state = Box::new(AtomicUsize::new(0));
         assert_eq!(
-            XTaskQueueSubmitDelayedCallback(q, WORK, 25, (&*state as *const AtomicUsize).cast_mut().cast(), Some(cb)),
+            XTaskQueueSubmitDelayedCallback(
+                q,
+                WORK,
+                25,
+                (&*state as *const AtomicUsize).cast_mut().cast(),
+                Some(cb)
+            ),
             S_OK
         );
-        assert_eq!(XTaskQueueTerminate(q, true, std::ptr::null_mut(), None), S_OK);
+        assert_eq!(
+            XTaskQueueTerminate(q, true, std::ptr::null_mut(), None),
+            S_OK
+        );
 
         // Wait for the delayed thread to wake and see termination.
         let deadline = std::time::Instant::now() + Duration::from_secs(1);
         while state.load(Ordering::Acquire) == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(state.load(Ordering::Acquire), 2, "delayed callback must run with canceled=true");
-        assert!(!XTaskQueueDispatch(q, WORK, 0), "terminated queue must not enqueue delayed task");
+        assert_eq!(
+            state.load(Ordering::Acquire),
+            2,
+            "delayed callback must run with canceled=true"
+        );
+        assert!(
+            !XTaskQueueDispatch(q, WORK, 0),
+            "terminated queue must not enqueue delayed task"
+        );
         XTaskQueueCloseHandle(q);
     }
 }

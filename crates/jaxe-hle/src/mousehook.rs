@@ -98,7 +98,9 @@ const MAP_CENTER_CURSOR_SITE: usize = 0x0232_3392;
 const MAP_ADD_TARGET_DELTA: usize = 0x022d_aac0;
 const MAP_ADD_TARGET_DELTA_PROLOGUE: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x60];
 const MAP_ZOOM_STEP_PIVOT: usize = 0x022d_af20;
-const MAP_ZOOM_STEP_PIVOT_PROLOGUE: [u8; 12] = [0x48, 0x83, 0xec, 0x28, 0x48, 0x83, 0xb9, 0xc0, 0x01, 0x00, 0x00, 0x00];
+const MAP_ZOOM_STEP_PIVOT_PROLOGUE: [u8; 12] = [
+    0x48, 0x83, 0xec, 0x28, 0x48, 0x83, 0xb9, 0xc0, 0x01, 0x00, 0x00, 0x00,
+];
 const MAP_SCREEN_NORM_TO_WORLD: usize = 0x022d_a8c0;
 const MAP_SCREEN_NORM_TO_WORLD_PROLOGUE: [u8; 8] = [0x56, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce];
 const MAP_SET_INTERIOR_MODE: usize = 0x022d_a980;
@@ -329,8 +331,14 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
         // SAFETY: `block` is the live `LookInputBlock` whose callee just
         // populated `+0x00..+0x38`; `base + ENGINE_TIME_MS` lies inside mapped `.data`.
         unsafe {
-            let zoom_x = (block as *const u8).add(0x30).cast::<f32>().read_unaligned();
-            let zoom_y = (block as *const u8).add(0x34).cast::<f32>().read_unaligned();
+            let zoom_x = (block as *const u8)
+                .add(0x30)
+                .cast::<f32>()
+                .read_unaligned();
+            let zoom_y = (block as *const u8)
+                .add(0x34)
+                .cast::<f32>()
+                .read_unaligned();
             let sx = if zoom_x.is_finite() && (0.02..=2.0).contains(&zoom_x) {
                 zoom_x
             } else {
@@ -358,8 +366,14 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             pitch_ptr.write_unaligned(new_p);
 
             let now_ms = ((base + ENGINE_TIME_MS) as *const u32).read_unaligned();
-            (block as *mut u8).add(0x8c).cast::<f32>().write_unaligned(1.0);
-            (block as *mut u8).add(0x90).cast::<u32>().write_unaligned(now_ms);
+            (block as *mut u8)
+                .add(0x8c)
+                .cast::<f32>()
+                .write_unaligned(1.0);
+            (block as *mut u8)
+                .add(0x90)
+                .cast::<u32>()
+                .write_unaligned(now_ms);
             (block as *mut u8).add(0x94).write(1);
         }
     });
@@ -403,9 +417,7 @@ unsafe fn apply_auto_center_hold(ac: u64, cur_h: f32, cur_p: f32) {
 unsafe extern "C" fn auto_center_before(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved volatile registers and stack return slot.
     let regs = unsafe { &mut *regs };
-    if !should_bypass_auto_center()
-        || (regs.rdx & 0xff) != 0
-        || vehicle_seat() == VehicleSeat::None
+    if !should_bypass_auto_center() || (regs.rdx & 0xff) != 0 || vehicle_seat() == VehicleSeat::None
     {
         return;
     }
@@ -514,13 +526,15 @@ fn map_drag_world_delta(
         0.0
     };
     let (sin_h, cos_h) = rad.sin_cos();
-    [(u * cos_h + v * sin_h) * scale, (v * cos_h - u * sin_h) * scale]
+    [
+        (u * cos_h + v * sin_h) * scale,
+        (v * cos_h - u * sin_h) * scale,
+    ]
 }
 
 fn clamp_drag_ray_pair(prev_norm: [f32; 2], cur_norm: [f32; 2]) -> ([f32; 2], [f32; 2]) {
-    let in_safe_viewport = |p: [f32; 2]| {
-        (0.02..=0.98).contains(&p[0]) && (0.12..=0.98).contains(&p[1])
-    };
+    let in_safe_viewport =
+        |p: [f32; 2]| (0.02..=0.98).contains(&p[0]) && (0.12..=0.98).contains(&p[1]);
     if in_safe_viewport(prev_norm) && in_safe_viewport(cur_norm) {
         return (prev_norm, cur_norm);
     }
@@ -560,10 +574,8 @@ unsafe fn raycast_map_drag_world_delta(
         if !z_plane.is_finite() {
             return None;
         }
-        type NormToWorldFn =
-            unsafe extern "C" fn(u64, *const [f32; 4], f32, *mut [f32; 4]) -> u8;
-        let to_world: NormToWorldFn =
-            std::mem::transmute(base + MAP_SCREEN_NORM_TO_WORLD);
+        type NormToWorldFn = unsafe extern "C" fn(u64, *const [f32; 4], f32, *mut [f32; 4]) -> u8;
+        let to_world: NormToWorldFn = std::mem::transmute(base + MAP_SCREEN_NORM_TO_WORLD);
         let (safe_prev, safe_cur) = clamp_drag_ray_pair(prev_norm, cur_norm);
         let a = AlignedVec4([safe_prev[0], safe_prev[1], 0.0, 0.0]);
         let b = AlignedVec4([safe_cur[0], safe_cur[1], 0.0, 0.0]);
@@ -578,10 +590,7 @@ unsafe fn raycast_map_drag_world_delta(
         let user_mul = (sens / 2.5) * sign;
         let dx = (wa.0[0] - wb.0[0]) * user_mul;
         let dy = (wa.0[1] - wb.0[1]) * user_mul;
-        if !dx.is_finite()
-            || !dy.is_finite()
-            || (dx == 0.0 && dy == 0.0)
-            || dx.hypot(dy) > 8_000.0
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) || dx.hypot(dy) > 8_000.0
         {
             return None;
         }
@@ -602,8 +611,7 @@ unsafe fn ensure_map_cursor_ready(base: usize, handler: u64) {
             type InitCursorFn = unsafe extern "C" fn(u64);
             type SetCursorActiveFn = unsafe extern "C" fn(u64, u8);
             let init_cursor: InitCursorFn = std::mem::transmute(base + MAP_INIT_CURSOR);
-            let set_active: SetCursorActiveFn =
-                std::mem::transmute(base + MAP_SET_CURSOR_ACTIVE);
+            let set_active: SetCursorActiveFn = std::mem::transmute(base + MAP_SET_CURSOR_ACTIVE);
             init_cursor(handler);
             set_active(handler, 1);
         }
@@ -891,7 +899,8 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
                     if factor.is_finite() && factor > 0.0 {
                         let [nx, ny] = gameinput::ui_cursor_norm();
                         let pivot = AlignedVec4([nx, ny, 0.0, 0.0]);
-                        type ZoomStepPivotFn = unsafe extern "C" fn(u64, f32, *const [f32; 4]) -> u8;
+                        type ZoomStepPivotFn =
+                            unsafe extern "C" fn(u64, f32, *const [f32; 4]) -> u8;
                         let zoom_step: ZoomStepPivotFn =
                             std::mem::transmute(base + MAP_ZOOM_STEP_PIVOT);
                         let _ = zoom_step(rax, factor, &pivot.0);
@@ -951,7 +960,8 @@ pub fn confirm_wanted() -> bool {
 /// (`crate::settings::ask_quit`), which takes the title's input from that poll on. Called from the input poll, at
 /// most every 16 ms. `JAXE_STORE_QUIT=0` leaves the store entry as it is.
 pub fn watch_store_page() {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("JAXE_STORE_QUIT").is_none_or(|v| v != "0"));
+    static ON: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("JAXE_STORE_QUIT").is_none_or(|v| v != "0"));
     static LAST_US: AtomicU64 = AtomicU64::new(0);
     static SINCE_US: AtomicU64 = AtomicU64::new(0);
     static NEXT_PRESS_US: AtomicU64 = AtomicU64::new(0);
@@ -1004,8 +1014,14 @@ fn quit_label() -> String {
     }
     let mut name = [0u16; 85];
     // SAFETY: fills at most `name.len()` characters.
-    let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultLocaleName(name.as_mut_ptr(), name.len() as i32) };
-    let locale = String::from_utf16_lossy(&name[..(n.max(1) as usize - 1).min(name.len())]).to_ascii_lowercase();
+    let n = unsafe {
+        windows_sys::Win32::Globalization::GetUserDefaultLocaleName(
+            name.as_mut_ptr(),
+            name.len() as i32,
+        )
+    };
+    let locale = String::from_utf16_lossy(&name[..(n.max(1) as usize - 1).min(name.len())])
+        .to_ascii_lowercase();
     let mut parts = locale.split('-');
     let language = parts.next().unwrap_or_default();
     let traditional = parts.any(|p| matches!(p, "tw" | "hk" | "mo" | "hant"));
@@ -1057,7 +1073,9 @@ fn rename_store_entry(now: u64) {
     if slot != 0 {
         NEXT_US.store(now + 2_000_000, Ordering::Relaxed);
         let ours = RENAMED_TO.load(Ordering::Relaxed);
-        if !read_own(slot as usize, 8).is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == ours) {
+        if !read_own(slot as usize, 8)
+            .is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == ours)
+        {
             RENAMED_SLOT.store(0, Ordering::Relaxed);
             TRIES.store(0, Ordering::Relaxed);
             NEXT_US.store(now + 5_000_000, Ordering::Relaxed);
@@ -1069,13 +1087,15 @@ fn rename_store_entry(now: u64) {
         return;
     }
     NEXT_US.store(now + 30_000_000, Ordering::Relaxed);
-    let spawned = std::thread::Builder::new().name("jaxe-store-entry".into()).spawn(|| {
-        find_and_rename();
-        if RENAMED_SLOT.load(Ordering::Relaxed) != 0 {
-            NEXT_US.store(gameinput::monotonic_us() + 2_000_000, Ordering::Relaxed);
-        }
-        BUSY.store(false, Ordering::Release);
-    });
+    let spawned = std::thread::Builder::new()
+        .name("jaxe-store-entry".into())
+        .spawn(|| {
+            find_and_rename();
+            if RENAMED_SLOT.load(Ordering::Relaxed) != 0 {
+                NEXT_US.store(gameinput::monotonic_us() + 2_000_000, Ordering::Relaxed);
+            }
+            BUSY.store(false, Ordering::Release);
+        });
     if spawned.is_err() {
         BUSY.store(false, Ordering::Release);
     }
@@ -1101,7 +1121,11 @@ fn read_own(at: usize, size: usize) -> Option<Vec<u8>> {
 /// The title's text table, found by its shape: the longest run of 16-byte entries (a pointer to the text, in the
 /// same region or null, and a value the same in all, outside the region). (offset of the first, count.)
 fn entry_run(bytes: &[u8], region: usize) -> Option<(usize, usize)> {
-    let inside = |v: u64| (v as usize).checked_sub(region).is_some_and(|o| o < bytes.len());
+    let inside = |v: u64| {
+        (v as usize)
+            .checked_sub(region)
+            .is_some_and(|o| o < bytes.len())
+    };
     let mut best: Option<(usize, usize)> = None;
     for phase in [0usize, 8] {
         let (mut start, mut n, mut tag) = (phase, 0usize, 0u64);
@@ -1136,7 +1160,13 @@ fn sample_has_entries(sample: &[u8], region: usize, size: usize) -> bool {
             let q0 = u64::from_le_bytes(e[..8].try_into().unwrap());
             let q1 = u64::from_le_bytes(e[8..].try_into().unwrap());
             let fits = q1 != 0 && !inside(q1) && (q0 == 0 || inside(q0));
-            n = if fits && n > 0 && q1 == tag { n + 1 } else if fits { 1 } else { 0 };
+            n = if fits && n > 0 && q1 == tag {
+                n + 1
+            } else if fits {
+                1
+            } else {
+                0
+            };
             tag = q1;
             n >= 64
         })
@@ -1147,7 +1177,9 @@ fn sample_has_entries(sample: &[u8], region: usize, size: usize) -> bool {
 /// sampled (4 KB every 256 KB; the game is loading or playing meanwhile, so it is kept light), and one that holds
 /// entries read whole.
 fn find_and_rename() {
-    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_READWRITE, VirtualQuery,
+    };
     let (k, count) = std::env::var("JAXE_STORE_ENTRY")
         .ok()
         .and_then(|v| {
@@ -1159,40 +1191,71 @@ fn find_and_rename() {
     while at < 0x7FFF_FFFF_0000 {
         // SAFETY: a query of our own address space into a local.
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+        if unsafe {
+            VirtualQuery(
+                at as *const _,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        } == 0
+        {
             break;
         }
         let (region, size) = (info.BaseAddress as usize, info.RegionSize);
         at = region + size;
-        if info.State != MEM_COMMIT || info.Type != MEM_PRIVATE || info.Protect != PAGE_READWRITE || !(1 << 20..=32 << 20).contains(&size) {
+        if info.State != MEM_COMMIT
+            || info.Type != MEM_PRIVATE
+            || info.Protect != PAGE_READWRITE
+            || !(1 << 20..=32 << 20).contains(&size)
+        {
             continue;
         }
         let sampled = (0..size).step_by(256 << 10).any(|off| {
-            read_own(region + off, 4096.min(size - off)).is_some_and(|sample| sample_has_entries(&sample, region, size))
+            read_own(region + off, 4096.min(size - off))
+                .is_some_and(|sample| sample_has_entries(&sample, region, size))
         });
         if !sampled {
             continue;
         }
-        let Some(bytes) = read_own(region, size) else { continue };
-        let Some((start, n)) = entry_run(&bytes, region) else { continue };
+        let Some(bytes) = read_own(region, size) else {
+            continue;
+        };
+        let Some((start, n)) = entry_run(&bytes, region) else {
+            continue;
+        };
         if n != count || k >= n {
             continue;
         }
         let slot_at = region + start + k * 16;
-        let old = u64::from_le_bytes(bytes[start + k * 16..start + k * 16 + 8].try_into().unwrap());
+        let old = u64::from_le_bytes(
+            bytes[start + k * 16..start + k * 16 + 8]
+                .try_into()
+                .unwrap(),
+        );
         // The entry's own text: a short name, as a menu entry's is.
-        let short = (old as usize).checked_sub(region).filter(|&o| o < bytes.len()).is_some_and(|o| {
-            bytes[o..].iter().position(|&b| b == 0).is_some_and(|len| (1..=48).contains(&len) && !bytes[o..o + len].contains(&b'~'))
-        });
+        let short = (old as usize)
+            .checked_sub(region)
+            .filter(|&o| o < bytes.len())
+            .is_some_and(|o| {
+                bytes[o..].iter().position(|&b| b == 0).is_some_and(|len| {
+                    (1..=48).contains(&len) && !bytes[o..o + len].contains(&b'~')
+                })
+            });
         if !short || slot_at % 8 != 0 {
             continue;
         }
         let text = quit_label();
         let kept: &'static [u8] = Box::leak([text.as_bytes(), &[0]].concat().into_boxed_slice());
         // SAFETY: an aligned 64-bit slot of the title's table, just read; changed only if it still holds what was read.
-        let swapped = read_own(slot_at, 8).is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == old)
+        let swapped = read_own(slot_at, 8)
+            .is_some_and(|b| u64::from_le_bytes(b.try_into().unwrap()) == old)
             && unsafe { &*(slot_at as *const AtomicU64) }
-                .compare_exchange(old, kept.as_ptr() as u64, Ordering::AcqRel, Ordering::Relaxed)
+                .compare_exchange(
+                    old,
+                    kept.as_ptr() as u64,
+                    Ordering::AcqRel,
+                    Ordering::Relaxed,
+                )
                 .is_ok();
         if swapped {
             RENAMED_SLOT.store(slot_at as u64, Ordering::Relaxed);
@@ -1259,8 +1322,7 @@ unsafe fn is_map_active_at(
         let map_cam = if ptr_ok(map_cam_override) && (map_cam_override & 0x0f) == 0 {
             map_cam_override
         } else {
-            let Some(cam) =
-                widget_from_holder(((handler + 0x30) as *const u64).read_unaligned())
+            let Some(cam) = widget_from_holder(((handler + 0x30) as *const u64).read_unaligned())
             else {
                 return false;
             };
@@ -1283,7 +1345,8 @@ pub fn is_map_active() -> bool {
     let handler = LIVE_MAP_HANDLER.load(Ordering::Acquire) as u64;
     let map_cam = LIVE_MAP_CAM.load(Ordering::Acquire) as u64;
     let last_us = LAST_MAP_UPDATE_US.load(Ordering::Acquire);
-    let recent = last_us != 0 && gameinput::monotonic_us().saturating_sub(last_us) <= MAP_UPDATE_STALE_US;
+    let recent =
+        last_us != 0 && gameinput::monotonic_us().saturating_sub(last_us) <= MAP_UPDATE_STALE_US;
     // SAFETY: `BASE` is non-zero only after matching the title's executable 1.0.2.1.
     unsafe { is_map_active_at(base, handler, map_cam, recent) }
 }
@@ -1493,7 +1556,8 @@ unsafe fn walk_focus_ctrl(
                 if !ptr_ok(child_ctrl) || !is_focus_input_active(child_ctrl) {
                     continue;
                 }
-                let Some(cw) = widget_from_holder(((child_ctrl + 0x30) as *const u64).read_unaligned())
+                let Some(cw) =
+                    widget_from_holder(((child_ctrl + 0x30) as *const u64).read_unaligned())
                 else {
                     continue;
                 };
@@ -1578,7 +1642,8 @@ unsafe fn walk_focus_mgr(
                 if !ptr_ok(child_mgr) || !is_focus_input_active(child_mgr) {
                     continue;
                 }
-                let Some(cw) = widget_from_holder(((child_mgr + 0x30) as *const u64).read_unaligned())
+                let Some(cw) =
+                    widget_from_holder(((child_mgr + 0x30) as *const u64).read_unaligned())
                 else {
                     continue;
                 };
@@ -1680,7 +1745,8 @@ unsafe extern "C" fn ui_screens_before(regs: *mut Regs) {
                 if !ptr_ok(obj) || !is_focus_input_active(obj) {
                     continue;
                 }
-                let Some(root_w) = widget_from_holder(((obj + 0x30) as *const u64).read_unaligned())
+                let Some(root_w) =
+                    widget_from_holder(((obj + 0x30) as *const u64).read_unaligned())
                 else {
                     continue;
                 };
@@ -1971,7 +2037,9 @@ unsafe fn ecs_slot_ptr(
     }
     // SAFETY: `map` and `pools` were validated with `ptr_ok_u16`/`ptr_ok`, and `comp_id < stride`.
     unsafe {
-        let slot = (map as *const u16).add(ent_idx * stride + comp_id).read_unaligned();
+        let slot = (map as *const u16)
+            .add(ent_idx * stride + comp_id)
+            .read_unaligned();
         if slot == 0xffff {
             return None;
         }
@@ -2322,7 +2390,11 @@ pub unsafe fn install(base: usize) {
 
     // SAFETY: caller's promise; `hook_entry` validates the exact 8-byte prologue.
     let map_update_ok = match unsafe {
-        callhook::hook_entry(base + MAP_UPDATE_ENTRY, &MAP_UPDATE_PROLOGUE, map_update_entered)
+        callhook::hook_entry(
+            base + MAP_UPDATE_ENTRY,
+            &MAP_UPDATE_PROLOGUE,
+            map_update_entered,
+        )
     } {
         Ok(()) => true,
         Err(e) => {
@@ -2356,15 +2428,22 @@ pub unsafe fn install(base: usize) {
         }
         // SAFETY: `hook_entry` validates the 6-byte prologue of MapInputHandler::dtor.
         if let Err(e) = unsafe {
-            callhook::hook_entry(base + MAP_DTOR_ENTRY, &MAP_DTOR_PROLOGUE, map_unbind_or_dtor_entered)
+            callhook::hook_entry(
+                base + MAP_DTOR_ENTRY,
+                &MAP_DTOR_PROLOGUE,
+                map_unbind_or_dtor_entered,
+            )
         } {
             tracing::warn!(error = %e, "map dtor hook skipped at 0x142322dc0");
         }
     }
 
     if map_update_ok
-        && bytes(base, MAP_ADD_TARGET_DELTA, MAP_ADD_TARGET_DELTA_PROLOGUE.len())
-            == MAP_ADD_TARGET_DELTA_PROLOGUE
+        && bytes(
+            base,
+            MAP_ADD_TARGET_DELTA,
+            MAP_ADD_TARGET_DELTA_PROLOGUE.len(),
+        ) == MAP_ADD_TARGET_DELTA_PROLOGUE
     {
         match callhook::after_stub(map_cam_returned) {
             Ok(map_stub) => {
@@ -2398,8 +2477,11 @@ pub unsafe fn install(base: usize) {
                         ) == MAP_SET_INTERIOR_MODE_PROLOGUE
                             && bytes(base, MAP_ON_DRAG_POST, MAP_ON_DRAG_POST_PROLOGUE.len())
                                 == MAP_ON_DRAG_POST_PROLOGUE
-                            && bytes(base, MAP_SET_CURSOR_NORM, MAP_SET_CURSOR_NORM_PROLOGUE.len())
-                                == MAP_SET_CURSOR_NORM_PROLOGUE
+                            && bytes(
+                                base,
+                                MAP_SET_CURSOR_NORM,
+                                MAP_SET_CURSOR_NORM_PROLOGUE.len(),
+                            ) == MAP_SET_CURSOR_NORM_PROLOGUE
                             && bytes(base, MAP_INIT_CURSOR, MAP_INIT_CURSOR_PROLOGUE.len())
                                 == MAP_INIT_CURSOR_PROLOGUE
                             && bytes(
@@ -2466,26 +2548,51 @@ pub unsafe fn install(base: usize) {
 
     let fwui_ok = bytes(base, FWUI_GET_BOUNDS, FWUI_GET_BOUNDS_PROLOGUE.len())
         == FWUI_GET_BOUNDS_PROLOGUE
-        && bytes(base, FWUI_IS_FOCUSABLE_1, FWUI_IS_FOCUSABLE_1_PROLOGUE.len())
-            == FWUI_IS_FOCUSABLE_1_PROLOGUE
-        && bytes(base, FWUI_IS_FOCUSABLE_2, FWUI_IS_FOCUSABLE_2_PROLOGUE.len())
-            == FWUI_IS_FOCUSABLE_2_PROLOGUE
-        && bytes(base, FWUI_DYN_LIST_WIDGET, FWUI_DYN_LIST_WIDGET_PROLOGUE.len())
-            == FWUI_DYN_LIST_WIDGET_PROLOGUE
+        && bytes(
+            base,
+            FWUI_IS_FOCUSABLE_1,
+            FWUI_IS_FOCUSABLE_1_PROLOGUE.len(),
+        ) == FWUI_IS_FOCUSABLE_1_PROLOGUE
+        && bytes(
+            base,
+            FWUI_IS_FOCUSABLE_2,
+            FWUI_IS_FOCUSABLE_2_PROLOGUE.len(),
+        ) == FWUI_IS_FOCUSABLE_2_PROLOGUE
+        && bytes(
+            base,
+            FWUI_DYN_LIST_WIDGET,
+            FWUI_DYN_LIST_WIDGET_PROLOGUE.len(),
+        ) == FWUI_DYN_LIST_WIDGET_PROLOGUE
         && bytes(base, FWUI_LIST_ITEM_ID0, FWUI_LIST_ITEM_ID0_PROLOGUE.len())
             == FWUI_LIST_ITEM_ID0_PROLOGUE
-        && bytes(base, FWUI_CTRL_PROCESS_FOCUS, FWUI_CTRL_PROCESS_FOCUS_PROLOGUE.len())
-            == FWUI_CTRL_PROCESS_FOCUS_PROLOGUE
-        && bytes(base, FWUI_CTRL_SET_TARGET, FWUI_CTRL_SET_TARGET_PROLOGUE.len())
-            == FWUI_CTRL_SET_TARGET_PROLOGUE
-        && bytes(base, FWUI_MGR_PROCESS_FOCUS, FWUI_MGR_PROCESS_FOCUS_PROLOGUE.len())
-            == FWUI_MGR_PROCESS_FOCUS_PROLOGUE
-        && bytes(base, FWUI_MGR_SET_TARGET, FWUI_MGR_SET_TARGET_PROLOGUE.len())
-            == FWUI_MGR_SET_TARGET_PROLOGUE;
+        && bytes(
+            base,
+            FWUI_CTRL_PROCESS_FOCUS,
+            FWUI_CTRL_PROCESS_FOCUS_PROLOGUE.len(),
+        ) == FWUI_CTRL_PROCESS_FOCUS_PROLOGUE
+        && bytes(
+            base,
+            FWUI_CTRL_SET_TARGET,
+            FWUI_CTRL_SET_TARGET_PROLOGUE.len(),
+        ) == FWUI_CTRL_SET_TARGET_PROLOGUE
+        && bytes(
+            base,
+            FWUI_MGR_PROCESS_FOCUS,
+            FWUI_MGR_PROCESS_FOCUS_PROLOGUE.len(),
+        ) == FWUI_MGR_PROCESS_FOCUS_PROLOGUE
+        && bytes(
+            base,
+            FWUI_MGR_SET_TARGET,
+            FWUI_MGR_SET_TARGET_PROLOGUE.len(),
+        ) == FWUI_MGR_SET_TARGET_PROLOGUE;
     if fwui_ok {
         // SAFETY: caller's promise; `hook_entry` validates the exact 7-byte prologue.
         match unsafe {
-            callhook::hook_entry(base + UI_SCREENS_LOOP, &UI_SCREENS_LOOP_PROLOGUE, ui_screens_before)
+            callhook::hook_entry(
+                base + UI_SCREENS_LOOP,
+                &UI_SCREENS_LOOP_PROLOGUE,
+                ui_screens_before,
+            )
         } {
             Ok(()) => tracing::info!(
                 at = format_args!("{:#x}", PREFERRED + UI_SCREENS_LOOP),
@@ -2565,16 +2672,41 @@ mod tests {
         let unloaded = make_comp(&vtbl, 1, 0, 0);
 
         let entries = [
-            HudEntry { hash: 0x01c4_6ad2, _pad: 0, comp: std::ptr::from_ref(&suppressed) as u64 },
-            HudEntry { hash: 0x1111_1111, _pad: 0, comp: std::ptr::from_ref(&visible_normal) as u64 },
-            HudEntry { hash: HUD_QUICK_SELECT, _pad: 0, comp: std::ptr::from_ref(&hidden_preloaded) as u64 },
-            HudEntry { hash: 0x3333_3333, _pad: 0, comp: std::ptr::from_ref(&visible_forced) as u64 },
-            HudEntry { hash: 0x4444_4444, _pad: 0, comp: std::ptr::from_ref(&unloaded) as u64 },
+            HudEntry {
+                hash: 0x01c4_6ad2,
+                _pad: 0,
+                comp: std::ptr::from_ref(&suppressed) as u64,
+            },
+            HudEntry {
+                hash: 0x1111_1111,
+                _pad: 0,
+                comp: std::ptr::from_ref(&visible_normal) as u64,
+            },
+            HudEntry {
+                hash: HUD_QUICK_SELECT,
+                _pad: 0,
+                comp: std::ptr::from_ref(&hidden_preloaded) as u64,
+            },
+            HudEntry {
+                hash: 0x3333_3333,
+                _pad: 0,
+                comp: std::ptr::from_ref(&visible_forced) as u64,
+            },
+            HudEntry {
+                hash: 0x4444_4444,
+                _pad: 0,
+                comp: std::ptr::from_ref(&unloaded) as u64,
+            },
         ];
         let ptr = entries.as_ptr() as u64;
 
         unsafe {
-            assert!(!hud_comp_visible(base, ptr, entries.len(), HUD_QUICK_SELECT));
+            assert!(!hud_comp_visible(
+                base,
+                ptr,
+                entries.len(),
+                HUD_QUICK_SELECT
+            ));
             assert!(hud_comp_visible(base, ptr, entries.len(), 0x1111_1111));
             assert!(hud_comp_visible(base, ptr, entries.len(), 0x3333_3333));
             assert!(!hud_comp_visible(base, ptr, entries.len(), 0x01c4_6ad2));
@@ -2636,7 +2768,11 @@ mod tests {
             ped_flags[ped_idx] = 0x8000_0000 | (ped_handle & 0x07fe_0000);
 
             ped_storage[other_ped_idx * 0x100 + 0x30] = ENTITY_TYPE_PED;
-            write_u32(&mut ped_storage, other_ped_idx * 0x100 + 0x9c, other_ped_handle);
+            write_u32(
+                &mut ped_storage,
+                other_ped_idx * 0x100 + 0x9c,
+                other_ped_handle,
+            );
             ped_flags[other_ped_idx] = 0x8000_0000 | (other_ped_handle & 0x07fe_0000);
 
             non_ped[0x30] = ENTITY_TYPE_VEHICLE;
@@ -2680,7 +2816,10 @@ mod tests {
 
             // 1. Null / non-ped / on-foot -> None.
             assert_eq!(vehicle_seat_for_player(base, 0), VehicleSeat::None);
-            assert_eq!(vehicle_seat_for_player(base, non_ped_ptr), VehicleSeat::None);
+            assert_eq!(
+                vehicle_seat_for_player(base, non_ped_ptr),
+                VehicleSeat::None
+            );
             assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::None);
 
             // 2. Seated in `CVehicle` (no model info yet) via `comp47` + `CSeatManager` -> Driver.
@@ -2688,7 +2827,10 @@ mod tests {
             write_u64(&mut comp47_pool, c47_off + 0x898, veh_ptr);
             seat_comp_pool[seat_mgr_off] = 1;
             write_u32(&mut seat_comp_pool, seat_mgr_off + 0x44 + 4, ped_handle);
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Driver);
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Driver
+            );
 
             // 2b. Wire `CVehicleModelInfo`: ground/water/rail types keep `Driver`; Plane(1)/Heli(5)/Blimp(6) -> `AircraftPilot`.
             write_u64(&mut veh.0, 0x20, model_info_ptr);
@@ -2712,19 +2854,39 @@ mod tests {
             // Wrong `MI_TYPE` at `+0x99` must not misclassify as aircraft.
             model_info.0[0x99] = 1;
             write_u32(&mut model_info.0, VEH_MODEL_TYPE_OFF as usize, 1);
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Driver);
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Driver
+            );
             model_info.0[0x99] = MODEL_TYPE_VEHICLE;
 
             // 3. Different ped in driver seat (even in an aircraft) -> Passenger.
-            write_u32(&mut seat_comp_pool, seat_mgr_off + 0x44 + 4, other_ped_handle);
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Passenger);
+            write_u32(
+                &mut seat_comp_pool,
+                seat_mgr_off + 0x44 + 4,
+                other_ped_handle,
+            );
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Passenger
+            );
             write_u32(&mut model_info.0, VEH_MODEL_TYPE_OFF as usize, 0);
 
             // 4. Empty / invalid driver seat while seated in vehicle -> Passenger.
-            write_u32(&mut seat_comp_pool, seat_mgr_off + 0x44 + 4, INVALID_HANDLE_IDX);
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Passenger);
+            write_u32(
+                &mut seat_comp_pool,
+                seat_mgr_off + 0x44 + 4,
+                INVALID_HANDLE_IDX,
+            );
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Passenger
+            );
             seat_comp_pool[seat_mgr_off] = 0xff;
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Passenger);
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Passenger
+            );
 
             // 5. Exited vehicle (`m_pLastVehicle` retained at `+0x898`, bit `0x20` cleared) -> None even if `seat_mgr` matches.
             seat_comp_pool[seat_mgr_off] = 1;
@@ -2738,7 +2900,10 @@ mod tests {
             write_u64(&mut comp46_pool, c46_off + 0xda0, veh_ptr);
             write_u64(&mut arena, PED_POOL, 0);
             write_u64(&mut arena, ENTITY_POOL_PED, ped_pool.as_ptr() as u64);
-            assert_eq!(vehicle_seat_for_player(base, player_ptr), VehicleSeat::Driver);
+            assert_eq!(
+                vehicle_seat_for_player(base, player_ptr),
+                VehicleSeat::Driver
+            );
         }
     }
 
@@ -2772,7 +2937,9 @@ mod tests {
 
     #[test]
     fn auto_center_hold_locks_outputs_and_zeros_spring_velocities() {
-        let mut ac = FakeAutoCenter { bytes: [0xff; 0x180] };
+        let mut ac = FakeAutoCenter {
+            bytes: [0xff; 0x180],
+        };
         ac.bytes[0x17c..0x180].copy_from_slice(&0.42f32.to_ne_bytes());
         let mut out_buf = [9.0f32, 8.0, 7.0, 6.0];
         let ac_ptr = std::ptr::from_mut(&mut ac) as u64;
@@ -2781,7 +2948,12 @@ mod tests {
             apply_auto_center_hold(ac_ptr, 1.25, -0.35);
 
             assert_eq!(out_buf, [1.25, -0.35, 0.0, 0.0]);
-            let f90 = ac.bytes.as_ptr().add(0xf0).cast::<[f32; 4]>().read_unaligned();
+            let f90 = ac
+                .bytes
+                .as_ptr()
+                .add(0xf0)
+                .cast::<[f32; 4]>()
+                .read_unaligned();
             assert_eq!(f90, [1.25, -0.35, 0.0, 0.0]);
 
             let read_f32 = |off: usize| ac.bytes.as_ptr().add(off).cast::<f32>().read_unaligned();
@@ -2810,7 +2982,11 @@ mod tests {
     #[test]
     fn vehicle_auto_center_toggle_flips_state_and_syncs_env() {
         // Test 1.5s delay threshold in `auto` mode, plus `on` and `off`.
-        assert!(!should_bypass_auto_center_at(AUTO_CENTER_MODE_AUTO, 0, 5_000_000));
+        assert!(!should_bypass_auto_center_at(
+            AUTO_CENTER_MODE_AUTO,
+            0,
+            5_000_000
+        ));
         assert!(should_bypass_auto_center_at(
             AUTO_CENTER_MODE_AUTO,
             5_000_000,
@@ -2821,8 +2997,16 @@ mod tests {
             5_000_000,
             6_500_000
         ));
-        assert!(!should_bypass_auto_center_at(AUTO_CENTER_MODE_ON, 5_000_000, 5_000_100));
-        assert!(should_bypass_auto_center_at(AUTO_CENTER_MODE_OFF, 0, 9_000_000));
+        assert!(!should_bypass_auto_center_at(
+            AUTO_CENTER_MODE_ON,
+            5_000_000,
+            5_000_100
+        ));
+        assert!(should_bypass_auto_center_at(
+            AUTO_CENTER_MODE_OFF,
+            0,
+            9_000_000
+        ));
 
         // F8 cycles auto -> off -> on -> auto and syncs env var.
         let initial = AUTO_CENTER_MODE.load(Ordering::SeqCst);
@@ -2854,7 +3038,11 @@ mod tests {
             assert!(!is_map_active_at(0, handler_ptr, 0, true));
             assert!(!is_map_active_at(base, 0, 0, true));
 
-            write_u64(&mut handler.0, 0x00, (base + MAP_INPUT_HANDLER_VTABLE) as u64);
+            write_u64(
+                &mut handler.0,
+                0x00,
+                (base + MAP_INPUT_HANDLER_VTABLE) as u64,
+            );
             handler.0[0x3c] = 1;
             write_u64(&mut handler.0, 0x48, input_state.0.as_ptr() as u64);
             // Notice `handler + 0x45` stays 0 just like real `MapInputHandler` instances.
@@ -2878,9 +3066,17 @@ mod tests {
             assert!(is_map_active_at(base, handler_ptr, 0, true));
 
             // Wrong handler vtable, inactive +0x3c == 0, or unbound +0x48 == 0 -> false.
-            write_u64(&mut handler.0, 0x00, (base + MAP_INPUT_HANDLER_VTABLE + 8) as u64);
+            write_u64(
+                &mut handler.0,
+                0x00,
+                (base + MAP_INPUT_HANDLER_VTABLE + 8) as u64,
+            );
             assert!(!is_map_active_at(base, handler_ptr, 0, true));
-            write_u64(&mut handler.0, 0x00, (base + MAP_INPUT_HANDLER_VTABLE) as u64);
+            write_u64(
+                &mut handler.0,
+                0x00,
+                (base + MAP_INPUT_HANDLER_VTABLE) as u64,
+            );
 
             std::ptr::write_volatile(&mut handler.0[0x3c], 0);
             assert!(!is_map_active_at(base, handler_ptr, 0, true));
@@ -2908,7 +3104,12 @@ mod tests {
             // Override MapCam works even when cam_holder has garbage, and misaligned -> false.
             write_u64(&mut cam_holder.0, 0x10, 0x123);
             assert!(!is_map_active_at(base, handler_ptr, 0, true));
-            assert!(is_map_active_at(base, handler_ptr, map_cam.0.as_ptr() as u64, true));
+            assert!(is_map_active_at(
+                base,
+                handler_ptr,
+                map_cam.0.as_ptr() as u64,
+                true
+            ));
         }
     }
 
@@ -2968,19 +3169,31 @@ mod tests {
         // Dragging right (+10 px) pulls map right -> camera target moves -10 X.
         // Dragging down (+20 px) pulls map down -> camera target moves +20 Y.
         let d0 = map_drag_world_delta(10, 20, 0.0, 2.0, 2.0, false);
-        assert!((d0[0] - (-10.0)).abs() < 1e-4 && (d0[1] - 20.0).abs() < 1e-4, "{d0:?}");
+        assert!(
+            (d0[0] - (-10.0)).abs() < 1e-4 && (d0[1] - 20.0).abs() < 1e-4,
+            "{d0:?}"
+        );
 
         // Zooming in 2x more (zoom 4.0) halves world delta per pixel.
         let d_zoom = map_drag_world_delta(10, 20, 0.0, 4.0, 2.0, false);
-        assert!((d_zoom[0] - (-5.0)).abs() < 1e-4 && (d_zoom[1] - 10.0).abs() < 1e-4, "{d_zoom:?}");
+        assert!(
+            (d_zoom[0] - (-5.0)).abs() < 1e-4 && (d_zoom[1] - 10.0).abs() < 1e-4,
+            "{d_zoom:?}"
+        );
 
         // 90 deg rotation: screen-up (+v) -> +X_world, screen-right (+u) -> -Y_world.
         let d90 = map_drag_world_delta(10, 20, 90.0, 2.0, 2.0, false);
-        assert!((d90[0] - 20.0).abs() < 1e-4 && (d90[1] - 10.0).abs() < 1e-4, "{d90:?}");
+        assert!(
+            (d90[0] - 20.0).abs() < 1e-4 && (d90[1] - 10.0).abs() < 1e-4,
+            "{d90:?}"
+        );
 
         // Invert flips both axes.
         let dinv = map_drag_world_delta(10, 20, 0.0, 2.0, 2.0, true);
-        assert!((dinv[0] - 10.0).abs() < 1e-4 && (dinv[1] - (-20.0)).abs() < 1e-4, "{dinv:?}");
+        assert!(
+            (dinv[0] - 10.0).abs() < 1e-4 && (dinv[1] - (-20.0)).abs() < 1e-4,
+            "{dinv:?}"
+        );
 
         // Degenerate/NaN zoom & heading degrade safely without NaN.
         let dnan = map_drag_world_delta(10, 0, f32::NAN, 0.0, 2.0, false);

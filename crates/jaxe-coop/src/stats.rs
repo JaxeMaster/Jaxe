@@ -16,11 +16,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// program is in, if there is one.
 pub fn path(role: &str, env: Option<&str>, exe: Option<&Path>) -> Option<PathBuf> {
     match env.map(str::trim) {
-        Some(off) if ["off", "0", "no", "false"].contains(&off.to_ascii_lowercase().as_str()) => None,
+        Some(off) if ["off", "0", "no", "false"].contains(&off.to_ascii_lowercase().as_str()) => {
+            None
+        }
         Some(file) if !file.is_empty() => Some(PathBuf::from(file)),
         _ => {
             let logs = exe?.parent()?.parent()?.join("logs");
-            logs.is_dir().then(|| logs.join(format!("coop-{role}.jsonl")))
+            logs.is_dir()
+                .then(|| logs.join(format!("coop-{role}.jsonl")))
         }
     }
 }
@@ -43,7 +46,9 @@ pub fn quote(text: &str) -> String {
 }
 
 fn unix_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[derive(Debug, Default)]
@@ -59,14 +64,19 @@ impl Recorder {
     pub fn open(role: &str) -> Self {
         let env = std::env::var("JAXE_COOP_STATS").ok();
         let exe = std::env::current_exe().ok();
-        let Some(path) = path(role, env.as_deref(), exe.as_deref()) else { return Self::default() };
+        let Some(path) = path(role, env.as_deref(), exe.as_deref()) else {
+            return Self::default();
+        };
         Self::at(path)
     }
 
     pub fn at(path: PathBuf) -> Self {
         // Loaded again (a live reload): the run goes on in the same file.
         let file = if crate::entry::resumed() {
-            std::fs::OpenOptions::new().append(true).create(true).open(&path)
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&path)
         } else {
             if path.is_file() {
                 let _ = std::fs::rename(&path, path.with_extension("prev.jsonl"));
@@ -74,7 +84,11 @@ impl Recorder {
             File::create(&path)
         };
         match file {
-            Ok(file) => Self { file: Some(BufWriter::new(file)), path: Some(path), lines: 0 },
+            Ok(file) => Self {
+                file: Some(BufWriter::new(file)),
+                path: Some(path),
+                lines: 0,
+            },
             Err(_) => Self::default(),
         }
     }
@@ -82,9 +96,18 @@ impl Recorder {
     /// One line: `{"unix_ms":...,"kind":"<kind>",<members>}`, written through at once (a
     /// game that stops has said all it knew).
     pub fn line(&mut self, kind: &str, members: &str) {
-        let Some(file) = self.file.as_mut() else { return };
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
         let comma = if members.is_empty() { "" } else { "," };
-        let ok = writeln!(file, "{{\"unix_ms\":{},\"kind\":{}{comma}{members}}}", unix_ms(), quote(kind)).is_ok() && file.flush().is_ok();
+        let ok = writeln!(
+            file,
+            "{{\"unix_ms\":{},\"kind\":{}{comma}{members}}}",
+            unix_ms(),
+            quote(kind)
+        )
+        .is_ok()
+            && file.flush().is_ok();
         if ok {
             self.lines += 1;
         } else {
@@ -94,7 +117,10 @@ impl Recorder {
 
     /// A thing that happened: `{"kind":"event","what":"<what>","detail":"<detail>"}`.
     pub fn event(&mut self, what: &str, detail: &str) {
-        self.line("event", &format!("\"what\":{},\"detail\":{}", quote(what), quote(detail)));
+        self.line(
+            "event",
+            &format!("\"what\":{},\"detail\":{}", quote(what), quote(detail)),
+        );
     }
 }
 
@@ -105,7 +131,10 @@ mod tests {
     #[test]
     fn the_file_goes_where_asked_or_beside_the_program_or_nowhere() {
         assert_eq!(path("host", Some("off"), None), None);
-        assert_eq!(path("host", Some("C:/x/y.jsonl"), None), Some(PathBuf::from("C:/x/y.jsonl")));
+        assert_eq!(
+            path("host", Some("C:/x/y.jsonl"), None),
+            Some(PathBuf::from("C:/x/y.jsonl"))
+        );
         assert_eq!(path("host", None, None), None);
         let root = std::env::temp_dir().join(format!("jaxe-coop-stats-{}", std::process::id()));
         std::fs::create_dir_all(root.join("bin")).expect("folder");
@@ -113,13 +142,17 @@ mod tests {
         // No `logs` beside `bin`: nowhere.
         assert_eq!(path("guest", None, Some(&exe)), None);
         std::fs::create_dir_all(root.join("logs")).expect("folder");
-        assert_eq!(path("guest", Some(" "), Some(&exe)), Some(root.join("logs").join("coop-guest.jsonl")));
+        assert_eq!(
+            path("guest", Some(" "), Some(&exe)),
+            Some(root.join("logs").join("coop-guest.jsonl"))
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn lines_are_json_and_the_run_before_is_kept() {
-        let root = std::env::temp_dir().join(format!("jaxe-coop-stats-lines-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jaxe-coop-stats-lines-{}", std::process::id()));
         std::fs::create_dir_all(&root).expect("folder");
         let file = root.join("coop-host.jsonl");
         let mut first = Recorder::at(file.clone());
@@ -129,13 +162,28 @@ mod tests {
         drop(first);
         let text = std::fs::read_to_string(&file).expect("file");
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].starts_with("{\"unix_ms\":") && lines[0].ends_with(",\"kind\":\"event\",\"what\":\"connected\",\"detail\":\"to \\\"Kite\\\"\\n\"}"), "{}", lines[0]);
+        assert!(
+            lines[0].starts_with("{\"unix_ms\":")
+                && lines[0].ends_with(
+                    ",\"kind\":\"event\",\"what\":\"connected\",\"detail\":\"to \\\"Kite\\\"\\n\"}"
+                ),
+            "{}",
+            lines[0]
+        );
         assert!(lines[1].ends_with(",\"kind\":\"second\",\"a\":1}"));
         let mut second = Recorder::at(file.clone());
         second.line("start", "");
         drop(second);
-        assert_eq!(std::fs::read_to_string(root.join("coop-host.prev.jsonl")).expect("kept"), text);
-        assert!(std::fs::read_to_string(&file).expect("file").trim_end().ends_with(",\"kind\":\"start\"}"));
+        assert_eq!(
+            std::fs::read_to_string(root.join("coop-host.prev.jsonl")).expect("kept"),
+            text
+        );
+        assert!(
+            std::fs::read_to_string(&file)
+                .expect("file")
+                .trim_end()
+                .ends_with(",\"kind\":\"start\"}")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

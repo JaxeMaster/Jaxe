@@ -51,14 +51,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESIDENCY_PRIORITY, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW, ID3D12Device, ID3D12Device1,
-    ID3D12Heap, ID3D12Pageable, ID3D12Resource,
+    D3D12_RESIDENCY_PRIORITY, D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW,
+    ID3D12Device, ID3D12Device1, ID3D12Heap, ID3D12Pageable, ID3D12Resource,
 };
 use windows::core::Interface;
 
 /// Halfway between `D3D12_RESIDENCY_PRIORITY_NORMAL` (`0x7800_0000`) and
 /// `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
-const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY = D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
+const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY =
+    D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
 
 /// A residency tier for a committed resource or a heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +85,10 @@ static SUPPORTED: AtomicBool = AtomicBool::new(true);
 
 fn flag_on(value: Option<&str>) -> bool {
     value.map(str::trim).is_none_or(|v| {
-        v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false") && !v.eq_ignore_ascii_case("no")
+        v != "0"
+            && !v.eq_ignore_ascii_case("off")
+            && !v.eq_ignore_ascii_case("false")
+            && !v.eq_ignore_ascii_case("no")
     })
 }
 
@@ -93,7 +97,10 @@ fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = flag_on(std::env::var("JAXE_RESIDENCY_PRIORITY").ok().as_deref());
-        tracing::info!(on, "residency: card memory priorities by kind (JAXE_RESIDENCY_PRIORITY)");
+        tracing::info!(
+            on,
+            "residency: card memory priorities by kind (JAXE_RESIDENCY_PRIORITY)"
+        );
         on
     })
 }
@@ -122,14 +129,22 @@ pub(crate) fn for_alias_heap_flags(flags: u32) -> Priority {
     // and `ALLOW_ONLY_NON_RT_DS_TEXTURES`, in neither `ALLOW_ONLY_RT_DS_TEXTURES`
     // nor `NONE`.
     const DENY_RT_DS_TEXTURES: u32 = 0x40;
-    if flags & DENY_RT_DS_TEXTURES != 0 { Priority::Elevated } else { Priority::Critical }
+    if flags & DENY_RT_DS_TEXTURES != 0 {
+        Priority::Elevated
+    } else {
+        Priority::Critical
+    }
 }
 
 /// The raw value of `priority` for a heap made by another's code (D3D12
 /// Memory Allocator's pools, `crate::texheap`), which sets it itself; 0
 /// (no priority set) when the priorities are off or not supported.
 pub(crate) fn raw_for_heaps(priority: Priority) -> i32 {
-    if enabled() && SUPPORTED.load(Ordering::Relaxed) { priority.raw().0 } else { 0 }
+    if enabled() && SUPPORTED.load(Ordering::Relaxed) {
+        priority.raw().0
+    } else {
+        0
+    }
 }
 
 /// Sets the priority of a committed resource (never a placed one: set its
@@ -183,7 +198,8 @@ fn set_pageable(device: &ID3D12Device, pageable: &ID3D12Pageable, priority: Prio
 mod tests {
     use super::{Priority, flag_on, for_texture_flags};
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_RESIDENCY_PRIORITY_MAXIMUM, D3D12_RESIDENCY_PRIORITY_MINIMUM, D3D12_RESIDENCY_PRIORITY_NORMAL,
+        D3D12_RESIDENCY_PRIORITY_MAXIMUM, D3D12_RESIDENCY_PRIORITY_MINIMUM,
+        D3D12_RESIDENCY_PRIORITY_NORMAL,
     };
 
     #[test]
@@ -207,7 +223,9 @@ mod tests {
             D3D12_RESIDENCY_PRIORITY_MAXIMUM,
         ]
         .map(|p| p.0 as u32);
-        assert!(min < low && low < normal && normal < elevated && elevated < critical && critical < max);
+        assert!(
+            min < low && low < normal && normal < elevated && elevated < critical && critical < max
+        );
     }
 
     #[test]
@@ -218,10 +236,22 @@ mod tests {
             D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES, D3D12_HEAP_FLAG_NONE,
         };
         // The heap of targets, and the one heap that holds every kind.
-        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES.0 as u32), Priority::Critical);
-        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_NONE.0 as u32), Priority::Critical);
-        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES.0 as u32), Priority::Elevated);
-        assert_eq!(for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS.0 as u32), Priority::Elevated);
+        assert_eq!(
+            for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES.0 as u32),
+            Priority::Critical
+        );
+        assert_eq!(
+            for_alias_heap_flags(D3D12_HEAP_FLAG_NONE.0 as u32),
+            Priority::Critical
+        );
+        assert_eq!(
+            for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES.0 as u32),
+            Priority::Elevated
+        );
+        assert_eq!(
+            for_alias_heap_flags(D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS.0 as u32),
+            Priority::Elevated
+        );
     }
 
     #[test]

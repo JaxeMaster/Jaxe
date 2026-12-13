@@ -25,7 +25,13 @@ pub struct Table {
 }
 
 fn hex(text: &str) -> Option<u64> {
-    u64::from_str_radix(text.trim().strip_prefix("0x").or_else(|| text.trim().strip_prefix("0X"))?, 16).ok()
+    u64::from_str_radix(
+        text.trim()
+            .strip_prefix("0x")
+            .or_else(|| text.trim().strip_prefix("0X"))?,
+        16,
+    )
+    .ok()
 }
 
 impl Table {
@@ -43,11 +49,15 @@ impl Table {
                 ["build", hash] => table.build = hash.trim().to_ascii_lowercase(),
                 ["native", name, id, rva] => {
                     let id = hex(id).ok_or_else(bad)?;
-                    let rva = hex(rva).and_then(|v| u32::try_from(v).ok()).ok_or_else(bad)?;
+                    let rva = hex(rva)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .ok_or_else(bad)?;
                     table.natives.insert((*name).to_owned(), (id, rva));
                 }
                 ["fn", name, rva] => {
-                    let rva = hex(rva).and_then(|v| u32::try_from(v).ok()).ok_or_else(bad)?;
+                    let rva = hex(rva)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .ok_or_else(bad)?;
                     table.functions.insert((*name).to_owned(), rva);
                 }
                 _ => return Err(bad()),
@@ -79,7 +89,9 @@ impl<'a> Code<'a> {
 pub fn native_id_at(code: Code<'_>, rva: u32, limit: Option<u32>) -> Option<u64> {
     let len = limit.unwrap_or(0x50).min(0x50) as usize;
     let head = code.at(rva, len)?;
-    let cmp = head.windows(4).position(|w| w == [0x83, 0x79, 0x10, 0x00])?;
+    let cmp = head
+        .windows(4)
+        .position(|w| w == [0x83, 0x79, 0x10, 0x00])?;
     let mut target = None;
     for k in cmp + 4..(cmp + 16).min(head.len().saturating_sub(6)) {
         if head[k] == 0x78 {
@@ -112,9 +124,10 @@ pub fn scan(code: Code<'_>, pdata: &[u8]) -> HashMap<u64, u32> {
             continue;
         }
         if let Some(id) = native_id_at(code, begin, Some(end - begin))
-            && found.insert(id, begin).is_some() {
-                twice.push(id);
-            }
+            && found.insert(id, begin).is_some()
+        {
+            twice.push(id);
+        }
     }
     for id in twice {
         found.remove(&id);
@@ -125,11 +138,22 @@ pub fn scan(code: Code<'_>, pdata: &[u8]) -> HashMap<u64, u32> {
 /// Whether `rva` starts a function of the image's function table (sorted by start).
 pub fn is_function_start(pdata: &[u8], rva: u32) -> bool {
     let count = pdata.len() / 12;
-    let begin = |i: usize| u32::from_le_bytes([pdata[i * 12], pdata[i * 12 + 1], pdata[i * 12 + 2], pdata[i * 12 + 3]]);
+    let begin = |i: usize| {
+        u32::from_le_bytes([
+            pdata[i * 12],
+            pdata[i * 12 + 1],
+            pdata[i * 12 + 2],
+            pdata[i * 12 + 3],
+        ])
+    };
     let (mut lo, mut hi) = (0, count);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        if begin(mid) < rva { lo = mid + 1 } else { hi = mid }
+        if begin(mid) < rva {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
     }
     lo < count && begin(lo) == rva
 }
@@ -141,7 +165,9 @@ pub(crate) mod tests {
     /// A handler shaped as the title's are, `len` bytes long, holding `id`.
     pub(crate) fn handler(id: u64, long_jump: bool) -> Vec<u8> {
         // push rsi; push rdi; push rbx; sub rsp,30h; cmp dword [rcx+10h],0; mov rsi,rcx
-        let mut c = vec![0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE];
+        let mut c = vec![
+            0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE,
+        ];
         let body = [0x90u8; 20];
         if long_jump {
             c.extend([0x0F, 0x88]);
@@ -163,7 +189,10 @@ pub(crate) mod tests {
     fn the_built_in_table_parses_and_is_for_build_1_0_2_1() {
         let table = Table::parse(BUILT_IN).unwrap();
         assert_eq!(table.build, "b99f876b74d4a77f");
-        assert_eq!(table.natives["PLAYER_PED_ID"], (0x6471_F11F_F69D_8A77, 0x450_4480));
+        assert_eq!(
+            table.natives["PLAYER_PED_ID"],
+            (0x6471_F11F_F69D_8A77, 0x450_4480)
+        );
         assert_eq!(table.functions["pin_object"], 0x381_A110);
         assert!(table.natives.len() >= 30);
         // No id and no address twice.
@@ -173,13 +202,22 @@ pub(crate) mod tests {
         rvas.sort_unstable();
         ids.dedup();
         rvas.dedup();
-        assert_eq!((ids.len(), rvas.len()), (table.natives.len(), table.natives.len()));
+        assert_eq!(
+            (ids.len(), rvas.len()),
+            (table.natives.len(), table.natives.len())
+        );
     }
 
     #[test]
     fn a_bad_line_is_named() {
-        assert_eq!(Table::parse("build\tabc\nnative\tX\tnothex\t0x10"), Err("line 2: \"native\\tX\\tnothex\\t0x10\"".into()));
-        assert_eq!(Table::parse("# only a comment\n"), Err("no build line".into()));
+        assert_eq!(
+            Table::parse("build\tabc\nnative\tX\tnothex\t0x10"),
+            Err("line 2: \"native\\tX\\tnothex\\t0x10\"".into())
+        );
+        assert_eq!(
+            Table::parse("# only a comment\n"),
+            Err("no build line".into())
+        );
     }
 
     #[test]
@@ -187,8 +225,14 @@ pub(crate) mod tests {
         for long_jump in [false, true] {
             let mut bytes = vec![0xCC; 0x40];
             bytes.extend(handler(0x1122_3344_5566_7788, long_jump));
-            let code = Code { rva: 0x1000, bytes: &bytes };
-            assert_eq!(native_id_at(code, 0x1040, None), Some(0x1122_3344_5566_7788));
+            let code = Code {
+                rva: 0x1000,
+                bytes: &bytes,
+            };
+            assert_eq!(
+                native_id_at(code, 0x1040, None),
+                Some(0x1122_3344_5566_7788)
+            );
             assert_eq!(native_id_at(code, 0x1000, None), None);
             assert_eq!(native_id_at(code, 0x0FF0, None), None, "before the code");
             assert_eq!(native_id_at(code, 0x1090, None), None, "past its end");
@@ -207,14 +251,31 @@ pub(crate) mod tests {
             pdata.extend(0u32.to_le_bytes());
         }
         assert!(is_function_start(&pdata, 0x1000) && is_function_start(&pdata, 0x1120));
-        assert!(!is_function_start(&pdata, 0x1001) && !is_function_start(&pdata, 0x2000) && !is_function_start(&pdata, 0));
+        assert!(
+            !is_function_start(&pdata, 0x1001)
+                && !is_function_start(&pdata, 0x2000)
+                && !is_function_start(&pdata, 0)
+        );
         // A function that is not a handler, and a function too short to be one.
-        pdata.extend([0x1000u32 + 0x20, 0x1000 + 0x40, 0].iter().flat_map(|v| v.to_le_bytes()));
+        pdata.extend(
+            [0x1000u32 + 0x20, 0x1000 + 0x40, 0]
+                .iter()
+                .flat_map(|v| v.to_le_bytes()),
+        );
         pdata.extend([0x1000u32, 0x1008, 0].iter().flat_map(|v| v.to_le_bytes()));
-        let found = scan(Code { rva: 0x1000, bytes: &bytes }, &pdata);
+        let found = scan(
+            Code {
+                rva: 0x1000,
+                bytes: &bytes,
+            },
+            &pdata,
+        );
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(found[&10], 0x1000);
         assert_eq!(found[&20], 0x1060);
-        assert!(!found.contains_key(&30), "an id held by two handlers binds to neither");
+        assert!(
+            !found.contains_key(&30),
+            "an id held by two handlers binds to neither"
+        );
     }
 }

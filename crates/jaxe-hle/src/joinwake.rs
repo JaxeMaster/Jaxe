@@ -43,26 +43,37 @@ const WAIT_END_AFTER: [u8; 2] = [0xeb, 0xb3];
 /// included), compared whole: it is called.
 const WAKE_WORKERS: usize = 0x04da_4240;
 const WAKE_BYTES: [u8; 150] = [
-    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x71, 0x14, 0x48, 0x85, 0xf6, //
-    0x74, 0x79, 0x48, 0x8b, 0x01, 0x39, 0xf2, 0x49, 0x89, 0xf0, 0x0f, 0x4d, 0xd6, 0x49, 0xc1, 0xe0, //
-    0x06, 0x45, 0x31, 0xc9, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, //
-    0x46, 0x8b, 0x54, 0x08, 0x10, 0x49, 0x83, 0xc1, 0x40, 0x44, 0x29, 0xd2, 0x4d, 0x39, 0xc8, 0x75, //
-    0xef, 0x85, 0xd2, 0x7e, 0x46, 0xbf, 0x01, 0x00, 0x00, 0x00, 0xbb, 0x10, 0x00, 0x00, 0x00, 0x48, //
-    0x8b, 0x01, 0x44, 0x8b, 0x04, 0x18, 0x45, 0x85, 0xc0, 0x75, 0x20, 0xc7, 0x04, 0x18, 0x01, 0x00, //
-    0x00, 0x00, 0xff, 0xca, 0x49, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x18, 0x08, 0x89, 0xd5, 0x48, 0x89, //
-    0xc1, 0xe8, 0x7a, 0x16, 0x26, 0xfb, 0x4c, 0x89, 0xf1, 0x89, 0xea, 0x48, 0x39, 0xf7, 0x73, 0x0b, //
-    0x48, 0xff, 0xc7, 0x48, 0x83, 0xc3, 0x40, 0x85, 0xd2, 0x7f, 0xc4, 0x48, 0x83, 0xc4, 0x20, 0x5b, //
+    0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x71, 0x14, 0x48, 0x85,
+    0xf6, //
+    0x74, 0x79, 0x48, 0x8b, 0x01, 0x39, 0xf2, 0x49, 0x89, 0xf0, 0x0f, 0x4d, 0xd6, 0x49, 0xc1,
+    0xe0, //
+    0x06, 0x45, 0x31, 0xc9, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00,
+    0x00, //
+    0x46, 0x8b, 0x54, 0x08, 0x10, 0x49, 0x83, 0xc1, 0x40, 0x44, 0x29, 0xd2, 0x4d, 0x39, 0xc8,
+    0x75, //
+    0xef, 0x85, 0xd2, 0x7e, 0x46, 0xbf, 0x01, 0x00, 0x00, 0x00, 0xbb, 0x10, 0x00, 0x00, 0x00,
+    0x48, //
+    0x8b, 0x01, 0x44, 0x8b, 0x04, 0x18, 0x45, 0x85, 0xc0, 0x75, 0x20, 0xc7, 0x04, 0x18, 0x01,
+    0x00, //
+    0x00, 0x00, 0xff, 0xca, 0x49, 0x89, 0xce, 0x48, 0x8b, 0x44, 0x18, 0x08, 0x89, 0xd5, 0x48,
+    0x89, //
+    0xc1, 0xe8, 0x7a, 0x16, 0x26, 0xfb, 0x4c, 0x89, 0xf1, 0x89, 0xea, 0x48, 0x39, 0xf7, 0x73,
+    0x0b, //
+    0x48, 0xff, 0xc7, 0x48, 0x83, 0xc3, 0x40, 0x85, 0xd2, 0x7f, 0xc4, 0x48, 0x83, 0xc4, 0x20,
+    0x5b, //
     0x5d, 0x5f, 0x5e, 0x41, 0x5e, 0xc3,
 ];
 /// Evidence of the pool layout read below (`Job_CreatePoolN`: pool i at
 /// title+0x71bfd00 + i * 0x40; the queue's push cursor +0, pop cursor +4).
 const CREATE_POOL: usize = 0x0582_cab0;
 const CREATE_POOL_BYTES: [u8; 21] = [
-    0x89, 0xc8, 0x49, 0x89, 0xd0, 0x89, 0xca, 0x48, 0x8d, 0x0d, 0x42, 0x32, 0x99, 0x01, 0x48, 0xc1, 0xe0, 0x06,
-    0x48, 0x01, 0xc1,
+    0x89, 0xc8, 0x49, 0x89, 0xd0, 0x89, 0xca, 0x48, 0x8d, 0x0d, 0x42, 0x32, 0x99, 0x01, 0x48, 0xc1,
+    0xe0, 0x06, 0x48, 0x01, 0xc1,
 ];
 const QUEUE_EMPTY: usize = 0x04d9_da50;
-const QUEUE_EMPTY_BYTES: [u8; 11] = [0x8b, 0x01, 0x8b, 0x49, 0x04, 0x39, 0xc8, 0x0f, 0x94, 0xc0, 0xc3];
+const QUEUE_EMPTY_BYTES: [u8; 11] = [
+    0x8b, 0x01, 0x8b, 0x49, 0x04, 0x39, 0xc8, 0x0f, 0x94, 0xc0, 0xc3,
+];
 const POOLS: usize = 0x071b_fd00;
 const POOL_STRIDE: usize = 0x40;
 /// The world join's return address (its call at title+0x67b774): the
@@ -118,14 +129,28 @@ fn pool(i: usize) -> Option<(u32, u32, u32)> {
         let index = ((p + 0x10) as *const u32).read_volatile();
         let n = ((p + 0x14) as *const u32).read_volatile();
         let levels = ((p + 0x18) as *const i32).read_volatile();
-        if workers == 0 || queues == 0 || index as usize != i || !(1..=64).contains(&n) || !(0..16).contains(&levels) {
+        if workers == 0
+            || queues == 0
+            || index as usize != i
+            || !(1..=64).contains(&n)
+            || !(0..16).contains(&levels)
+        {
             return None;
         }
-        let busy = (0..n as usize).map(|k| ((workers + k * 0x40 + 0x10) as *const u32).read_volatile().min(1)).sum();
+        let busy = (0..n as usize)
+            .map(|k| {
+                ((workers + k * 0x40 + 0x10) as *const u32)
+                    .read_volatile()
+                    .min(1)
+            })
+            .sum();
         let queued = (0..=levels as usize)
             .map(|l| {
                 let q = queues + l * 0x6008;
-                let (push, pop) = ((q as *const u32).read_volatile(), ((q + 4) as *const u32).read_volatile());
+                let (push, pop) = (
+                    (q as *const u32).read_volatile(),
+                    ((q + 4) as *const u32).read_volatile(),
+                );
                 push.wrapping_sub(pop)
             })
             .filter(|&d| d <= 2048)
@@ -153,7 +178,12 @@ unsafe extern "C" fn entered(regs: *mut Regs) {
     }
     // SAFETY: the graph the title is about to read +0x48 of; +0xb0 is in the
     // same object.
-    let (count, nodes) = unsafe { (((graph + 0x48) as *const u32).read_volatile(), ((graph + 0xb0) as *const u32).read_volatile()) };
+    let (count, nodes) = unsafe {
+        (
+            ((graph + 0x48) as *const u32).read_volatile(),
+            ((graph + 0xb0) as *const u32).read_volatile(),
+        )
+    };
     if count == 0 || nodes == 0 {
         return;
     }
@@ -161,11 +191,17 @@ unsafe extern "C" fn entered(regs: *mut Regs) {
     let m = mode();
     let mut helped = false;
     for i in 0..2 {
-        let Some((n, busy, queued)) = pool(i) else { continue };
+        let Some((n, busy, queued)) = pool(i) else {
+            continue;
+        };
         if queued > 0 && busy < n {
             helped = true;
         }
-        let ask = if m == Mode::All { n } else { (busy + queued).min(n) };
+        let ask = if m == Mode::All {
+            n
+        } else {
+            (busy + queued).min(n)
+        };
         if matches!(m, Mode::Queued | Mode::All) && ask > busy {
             COUNTS[2].fetch_add(1, Relaxed);
             COUNTS[3].fetch_add(u64::from(ask - busy), Relaxed);
@@ -173,7 +209,8 @@ unsafe extern "C" fn entered(regs: *mut Regs) {
             // SAFETY: the wake loop compared whole at install; the pool was
             // just read as made.
             unsafe {
-                let wake: Wake = std::mem::transmute::<usize, Wake>(BASE.load(Relaxed) + WAKE_WORKERS);
+                let wake: Wake =
+                    std::mem::transmute::<usize, Wake>(BASE.load(Relaxed) + WAKE_WORKERS);
                 wake((BASE.load(Relaxed) + POOLS + i * POOL_STRIDE) as u64, ask);
             }
         }
@@ -187,7 +224,9 @@ unsafe extern "C" fn entered(regs: *mut Regs) {
 unsafe extern "C" fn ended(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved registers.
     let graph = unsafe { (*regs).rcx };
-    let Ok((open, at)) = OPEN.try_with(Cell::get) else { return };
+    let Ok((open, at)) = OPEN.try_with(Cell::get) else {
+        return;
+    };
     if open == 0 || open != graph {
         return;
     }
@@ -206,17 +245,24 @@ unsafe extern "C" fn ended(regs: *mut Regs) {
 /// # Safety
 /// `base` is the mapped title image and no title code runs yet.
 pub unsafe fn install(blake3_hex: &str, base: usize) {
-    let m = match std::env::var("JAXE_JOIN_WAKE").ok().as_deref().map(str::trim) {
+    let m = match std::env::var("JAXE_JOIN_WAKE")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
         None | Some("" | "0" | "off") => return,
         Some("report") => Mode::Report,
         Some("1" | "on") => Mode::Queued,
         Some("all") => Mode::All,
         Some(other) => {
-            tracing::warn!("join wake (JAXE_JOIN_WAKE={other}): not report, 1 or all; nothing placed");
+            tracing::warn!(
+                "join wake (JAXE_JOIN_WAKE={other}): not report, 1 or all; nothing placed"
+            );
             return;
         }
     };
-    let refused = |why: String| tracing::warn!("join wake (JAXE_JOIN_WAKE): refused: {why}; nothing placed");
+    let refused =
+        |why: String| tracing::warn!("join wake (JAXE_JOIN_WAKE): refused: {why}; nothing placed");
     if !blake3_hex.eq_ignore_ascii_case(KNOWN_BLAKE3) {
         return refused(format!("the image {blake3_hex} is not the known build"));
     }
@@ -225,7 +271,11 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
         ("the queue-empty test", QUEUE_EMPTY, &QUEUE_EMPTY_BYTES),
         ("the wake loop", WAKE_WORKERS, &WAKE_BYTES),
         ("the join's end", WAIT_END, &WAIT_END_BYTES),
-        ("after the join's end", WAIT_END + WAIT_END_BYTES.len(), &WAIT_END_AFTER),
+        (
+            "after the join's end",
+            WAIT_END + WAIT_END_BYTES.len(),
+            &WAIT_END_AFTER,
+        ),
     ];
     for (what, off, want) in checks {
         // SAFETY: inside the mapped image (the caller's promise).
@@ -237,7 +287,9 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     BASE.store(base, Relaxed);
     let _ = STARTED.get_or_init(Instant::now);
     // SAFETY: the caller's promise; hook_entry compares the bytes again.
-    if let Err(e) = unsafe { callhook::hook_entry(base + WAIT_RESET, &WAIT_RESET_PROLOGUE, entered) } {
+    if let Err(e) =
+        unsafe { callhook::hook_entry(base + WAIT_RESET, &WAIT_RESET_PROLOGUE, entered) }
+    {
         return refused(format!("the join's entry not hooked ({e})"));
     }
     // SAFETY: as above. Without the end only the lengths are missing.

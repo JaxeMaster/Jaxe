@@ -29,8 +29,8 @@ use jaxe_game::hooks::SettingsManager;
 use jaxe_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, ask_quit, reset_frame, reset_test_thread, input, input_with_keys,
-    is_open,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, ask_quit,
+    input, input_with_keys, is_open, reset_frame, reset_test_thread,
 };
 
 /// An option's value: one of its choices, or `None`, the title's own (the
@@ -73,8 +73,10 @@ impl Opt {
                 When::Start("no hook of the condition of the settings manager's update")
             }
             When::Reset
-                if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale | Target::FsrVersion)
-                    && !jaxe_gpu::dlss::live() =>
+                if matches!(
+                    self.def.target,
+                    Target::Upscaler | Target::UpscalerScale | Target::FsrVersion
+                ) && !jaxe_gpu::dlss::live() =>
             {
                 When::Start("neither DLSS nor FSR is there, or no hook of the title's frame reset")
             }
@@ -103,7 +105,11 @@ impl Opt {
                     Target::Upscaler | Target::FrameGenerator => {
                         jaxe_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
-                    Target::FrameGen | Target::Ultrawide | Target::Borderless | Target::AntiLag | Target::FsrVersion => {
+                    Target::FrameGen
+                    | Target::Ultrawide
+                    | Target::Borderless
+                    | Target::AntiLag
+                    | Target::FsrVersion => {
                         jaxe_core::i18n::text("menu.default.as_launched").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
@@ -187,10 +193,54 @@ fn parse(s: &Setting, value: &str) -> Option<Pick> {
         .map(Some)
 }
 
+/// The monitor's own size, when `JAXE_MATCH_MONITOR` asks for it: the display's current
+/// mode's pixel size.
+fn monitor_size() -> Option<(u32, u32)> {
+    static SIZE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        if !std::env::var("JAXE_MATCH_MONITOR").is_ok_and(|v| !matches!(v.trim(), "" | "0")) {
+            return None;
+        }
+        use windows_sys::Win32::Graphics::Gdi::{
+            DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW,
+        };
+        // SAFETY: a plain query into a zeroed record of its own size.
+        let (w, h) = unsafe {
+            let mut mode: DEVMODEW = std::mem::zeroed();
+            mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+            if EnumDisplaySettingsW(std::ptr::null(), ENUM_CURRENT_SETTINGS, &mut mode) == 0 {
+                return None;
+            }
+            (mode.dmPelsWidth, mode.dmPelsHeight)
+        };
+        let size = (1280..3840).contains(&w).then_some((w, h));
+        tracing::info!(
+            ?size,
+            width = w,
+            height = h,
+            "settings: JAXE_MATCH_MONITOR asks for the monitor's size"
+        );
+        size
+    })
+}
+
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
-    let text = std::env::var(var).ok()?;
+    let text = if matches!(s.target, Target::UpscalerScale) {
+        // The render size stays what the default makes of a 4K output (1920 wide) while the
+        // output is the monitor's: the same picture as the reference build at fewer pixels.
+        std::env::var(var).ok().or_else(|| {
+            let explicit = ["JAXE_NATIVE_OUTPUT", "JAXE_NATIVE_SIZE", "JAXE_RESOLUTION"]
+                .into_iter()
+                .any(|name| std::env::var_os(name).is_some());
+            monitor_size()
+                .filter(|_| !explicit)
+                .map(|(w, _)| format!("{:.4}", 1920.0 / f64::from(w)))
+        })?
+    } else {
+        std::env::var(var).ok()?
+    };
     let value = match s.target {
         Target::UpscalerScale => text
             .trim()
@@ -211,7 +261,11 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "0" if s.target == Target::Upscaler => Some(0.0),
             "1" => Some(1.0),
             "2" => Some(2.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
         Target::Sharpening => match text.trim() {
@@ -221,14 +275,22 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::Borderless => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         Target::Exposure => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (-2.0..=2.0).contains(v)),
         },
         // One of the option's own values, by its text.
-        Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three.
         Target::FrameGeneration => match text.trim() {
@@ -236,21 +298,39 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "1" | "2" => Some(1.0),
             "3" => Some(2.0),
             "4" => Some(3.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         // One of the option's own values, by its text.
-        Target::FsrVersion | Target::FrameGen | Target::Ultrawide | Target::AntiLag | Target::DualSense => {
-            s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value)
-        }
+        Target::FsrVersion
+        | Target::FrameGen
+        | Target::Ultrawide
+        | Target::AntiLag
+        | Target::DualSense => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         // One of the title's sizes, by its text (`2560x1440`).
-        Target::OutputSize { .. } => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::OutputSize { .. } => s
+            .choices
+            .iter()
+            .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
+            .map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
         Target::TextureDetail | Target::FirstPerson => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
-            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value),
         },
         Target::Language => {
             let trimmed = text.trim();
@@ -323,10 +403,14 @@ fn ours(target: Target, value: Option<f64>) {
         Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
         // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
         // rates the title rounds to a whole fraction of the display (40, 45, 70, 75).
-        Target::Field { at: FRAME_RATE_AT, .. } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
+        Target::Field {
+            at: FRAME_RATE_AT, ..
+        } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
-        Target::DualSense => crate::modules::gameinput::set_dualsense_effects(value.is_none_or(|v| v >= 0.5)),
+        Target::DualSense => {
+            crate::modules::gameinput::set_dualsense_effects(value.is_none_or(|v| v >= 0.5))
+        }
         Target::Language => {
             const LANG_TAGS: [&str; 7] = ["en", "de", "fr", "pl", "tr", "zh-CN", "zh-TW"];
             let tag = match value {
@@ -344,11 +428,18 @@ const FRAME_RATE_AT: usize = 0x660;
 
 fn display_choice(target: Target, text: &str) -> String {
     if target == Target::Language {
-        return jaxe_core::i18n::language_name(text).unwrap_or(text).to_owned();
+        return jaxe_core::i18n::language_name(text)
+            .unwrap_or(text)
+            .to_owned();
     }
     // Products' names, as they are written; the frame-rate cap's 0, none.
     match (target, text) {
-        (Target::Field { at: FRAME_RATE_AT, .. }, "0") => return jaxe_core::i18n::text("menu.choice.uncapped").to_owned(),
+        (
+            Target::Field {
+                at: FRAME_RATE_AT, ..
+            },
+            "0",
+        ) => return jaxe_core::i18n::text("menu.choice.uncapped").to_owned(),
         (Target::FsrVersion, version @ ("3.1" | "4.1")) => return format!("FSR {version}"),
         (Target::FrameGen, "xess 2x") => return "XeSS 2x".to_owned(),
         (Target::FrameGen, "fsr 3.1 2x") => return "FSR 3.1 2x".to_owned(),
@@ -393,7 +484,11 @@ fn ours_status(target: Target) -> String {
             let status = jaxe_gpu::dlss::status();
             if rw > 0 && ow > 0 {
                 let sizes = jaxe_core::i18n::format("status.render_size", &[&rw, &rh, &ow, &oh]);
-                if status.is_empty() { sizes } else { format!("{sizes}  {status}") }
+                if status.is_empty() {
+                    sizes
+                } else {
+                    format!("{sizes}  {status}")
+                }
             } else {
                 status
             }
@@ -412,9 +507,10 @@ fn ours_status(target: Target) -> String {
         },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
         Target::DualSense => crate::modules::gameinput::dualsense_status(),
-        Target::Language | Target::FirstPerson | Target::Field { .. } | Target::OutputSize { .. } => {
-            String::new()
-        }
+        Target::Language
+        | Target::FirstPerson
+        | Target::Field { .. }
+        | Target::OutputSize { .. } => String::new(),
     }
 }
 
@@ -561,7 +657,10 @@ pub fn load(path: PathBuf) {
             format!("; fixed by the environment: {}", fixed.join(", "))
         }
     );
-    for o in opts.iter().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+    for o in opts
+        .iter()
+        .filter(|o| matches!(o.def.target, Target::OutputSize { .. }))
+    {
         let given = match (&o.env, o.running) {
             (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
             (None, Some(i)) => format!("{} from {}", o.def.choices[i].text, path.display()),
@@ -729,7 +828,10 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
     unsafe {
         match target {
             Target::Field { at, kind } => Some(read(block, at, kind)),
-            Target::OutputSize { width_at, height_at } => Some(size(
+            Target::OutputSize {
+                width_at,
+                height_at,
+            } => Some(size(
                 read(block, width_at, Kind::U32) as u32,
                 read(block, height_at, Kind::U32) as u32,
             )),
@@ -763,7 +865,10 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
     unsafe {
         match target {
             Target::Field { at, kind } => write(block, at, kind, v),
-            Target::OutputSize { width_at, height_at } => {
+            Target::OutputSize {
+                width_at,
+                height_at,
+            } => {
                 let (w, h) = size_of(v);
                 write(block, width_at, Kind::U32, f64::from(w));
                 write(block, height_at, Kind::U32, f64::from(h));

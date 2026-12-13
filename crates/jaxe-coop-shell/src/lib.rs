@@ -97,8 +97,18 @@ fn coop() -> Option<&'static Coop> {
 /// settings read, the overlay's and the menu's hand-off set.
 pub fn start() {
     jaxe_hle::coopui::set_present_hook(present);
-    jaxe_hle::settings::set_other_page(OtherPage { view: page_view, act: page_act });
-    let live = matches!(std::env::var("JAXE_COOP_LIVE").unwrap_or_default().trim().to_ascii_lowercase().as_str(), "on" | "1" | "yes");
+    jaxe_hle::settings::set_other_page(OtherPage {
+        view: page_view,
+        act: page_act,
+    });
+    let live = matches!(
+        std::env::var("JAXE_COOP_LIVE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "on" | "1" | "yes"
+    );
     if live && jaxe_coop::on() {
         #[cfg(windows)]
         match live::load("", "start") {
@@ -107,7 +117,9 @@ pub fn start() {
                 use_coop(coop, None);
                 return;
             }
-            Err(why) => tracing::error!("coop: live DLL not loaded, co-op built in runs instead: {why}"),
+            Err(why) => {
+                tracing::error!("coop: live DLL not loaded, co-op built in runs instead: {why}")
+            }
         }
         #[cfg(not(windows))]
         tracing::error!("coop: no live DLL on this system, co-op built in runs instead");
@@ -167,7 +179,9 @@ unsafe fn hook_entry(entry: usize, prologue: &[u8], before: Before) -> Result<()
     }
     TARGET[slot].store(before as usize, Ordering::Release);
     // SAFETY: the caller's promise.
-    if let Err(why) = unsafe { jaxe_loader::callhook::hook_entry(entry, prologue, FORWARD[slot / 16][slot % 16]) } {
+    if let Err(why) =
+        unsafe { jaxe_loader::callhook::hook_entry(entry, prologue, FORWARD[slot / 16][slot % 16]) }
+    {
         TARGET[slot].store(0, Ordering::Release);
         return Err(format!("{why:#}"));
     }
@@ -243,7 +257,9 @@ fn loaded() -> String {
     if LIVE.load(Ordering::Relaxed) {
         return live::describe();
     }
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let exe = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
     format!("built in: {exe}")
 }
 
@@ -256,7 +272,11 @@ fn reload_if_asked() {
     if !asked && !PENDING_SET.load(Ordering::Acquire) {
         return;
     }
-    let retry = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(_, at)| Instant::now() >= *at);
+    let retry = PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|(_, at)| Instant::now() >= *at);
     if !(asked || retry) || CLOSING.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -308,12 +328,17 @@ fn reload() {
                 if let Some((base, hash)) = TITLE.get() {
                     (coop.title_mapped)(*base, hash);
                 }
-                tracing::info!(ms = started.elapsed().as_millis() as u64, "coop: reloaded: {}", live::describe());
+                tracing::info!(
+                    ms = started.elapsed().as_millis() as u64,
+                    "coop: reloaded: {}",
+                    live::describe()
+                );
             }
             Err(why) => {
                 REQUEST.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
                 tracing::error!("coop: reload: the DLL not loaded ({why}); trying again in 2 s");
-                *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((resume, Instant::now() + Duration::from_secs(2)));
+                *PENDING.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((resume, Instant::now() + Duration::from_secs(2)));
                 PENDING_SET.store(true, Ordering::Release);
             }
         }
@@ -329,8 +354,12 @@ fn present() {
 }
 
 fn page_view() -> PageView {
-    let Some(_pass) = enter() else { return PageView::default() };
-    let Some(c) = coop() else { return PageView::default() };
+    let Some(_pass) = enter() else {
+        return PageView::default();
+    };
+    let Some(c) = coop() else {
+        return PageView::default();
+    };
     let mut view = (c.page_view)();
     // The menu keeps views; a `&'static str` of the DLL would not outlive it.
     for row in &mut view.rows {
@@ -373,10 +402,17 @@ pub unsafe fn status_into(buf: *mut u8, len: usize) -> usize {
 ///
 /// # Safety
 /// `line` is readable for `line_len` bytes; `out` is null or writable for `out_len` bytes.
-pub unsafe fn command_into(line: *const u8, line_len: usize, out: *mut u8, out_len: usize) -> usize {
+pub unsafe fn command_into(
+    line: *const u8,
+    line_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> usize {
     let Some(_pass) = enter() else { return 0 };
     // SAFETY: the caller's promise.
-    coop().map_or(0, |c| unsafe { (c.command_into)(line, line_len, out, out_len) })
+    coop().map_or(0, |c| unsafe {
+        (c.command_into)(line, line_len, out, out_len)
+    })
 }
 
 fn show(place: Place, panel: Panel) {

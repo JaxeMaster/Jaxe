@@ -57,8 +57,13 @@ pub(crate) fn submitter_is(thread: u32) {
 /// The last second's figures, `None` before the first second is counted.
 /// Starts the sampling thread if it is not running (the panel shows).
 pub(crate) fn figures(shown: fn() -> bool) -> Option<Figures> {
-    if RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        let spawned = std::thread::Builder::new().name("jaxe-f3-threads".into()).spawn(move || run(shown));
+    if RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let spawned = std::thread::Builder::new()
+            .name("jaxe-f3-threads".into())
+            .spawn(move || run(shown));
         if spawned.is_err() {
             RUNNING.store(false, Ordering::Release);
         }
@@ -79,7 +84,11 @@ fn run(shown: fn() -> bool) {
         RUNNING.store(false, Ordering::Release);
         // Shown again between the last look and the store above: no one
         // else starts a thread unless this one takes the flag back.
-        if !shown() || RUNNING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        if !shown()
+            || RUNNING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
             return;
         }
         sampler = Sampler::default();
@@ -110,17 +119,29 @@ impl Sampler {
         let percent = |used: u64| (used as f64 / wall * 100.0) as f32;
         let mut busy: Vec<(u32, f32)> = threads
             .iter()
-            .filter_map(|&(id, time)| before.get(&id).map(|&was| (id, percent(time.saturating_sub(was)))))
+            .filter_map(|&(id, time)| {
+                before
+                    .get(&id)
+                    .map(|&was| (id, percent(time.saturating_sub(was))))
+            })
             .collect();
         busy.sort_by(|a, b| b.1.total_cmp(&a.1));
         let submitter_id = SUBMITTER.load(Ordering::Relaxed);
-        let named = |(id, percent): (u32, f32)| Busy { id, name: label(id, submitter_id), percent };
+        let named = |(id, percent): (u32, f32)| Busy {
+            id,
+            name: label(id, submitter_id),
+            percent,
+        };
         let top: Vec<Busy> = busy.iter().take(SHOWN).map(|&b| named(b)).collect();
         let submitter = (submitter_id != 0)
             .then(|| busy.iter().find(|b| b.0 == submitter_id).map(|&b| named(b)))
             .flatten();
         let processors = std::thread::available_parallelism().map_or(1, |n| n.get()) as f32;
-        Some(Figures { process: percent(process.saturating_sub(process_before)) / processors, top, submitter })
+        Some(Figures {
+            process: percent(process.saturating_sub(process_before)) / processors,
+            top,
+            submitter,
+        })
     }
 }
 
@@ -130,7 +151,11 @@ fn label(id: u32, submitter: u32) -> String {
         return "jaxe submit".to_owned();
     }
     let name = name_of(id);
-    if name.trim().is_empty() { format!("thread {id}") } else { name }
+    if name.trim().is_empty() {
+        format!("thread {id}")
+    } else {
+        name
+    }
 }
 
 /// The process's threads and each one's CPU time (kernel and user, 100 ns
@@ -140,7 +165,9 @@ fn threads() -> Vec<(u32, u64)> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcessId, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
     let mut out = Vec::with_capacity(256);
     // SAFETY: a snapshot and handles opened and closed here; the entry is
     // sized as the calls ask.
@@ -177,7 +204,10 @@ fn threads() -> Vec<(u32, u64)> {
 unsafe fn thread_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::GetThreadTimes;
-    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: the caller's handle; four times written.
     (unsafe { GetThreadTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) } != 0)
@@ -188,10 +218,21 @@ unsafe fn thread_time(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<
 fn process_time() -> u64 {
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: the process's own pseudo handle; four times written.
-    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut exited, &mut kernel, &mut user) } != 0;
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    } != 0;
     if ok { ticks(kernel) + ticks(user) } else { 0 }
 }
 
@@ -202,7 +243,9 @@ fn ticks(t: windows_sys::Win32::Foundation::FILETIME) -> u64 {
 /// The name a thread was given (`SetThreadDescription`), if any.
 fn name_of(thread: u32) -> String {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
     // SAFETY: a handle opened and closed here; the description is the
     // system's string, freed with `LocalFree`.
     unsafe {

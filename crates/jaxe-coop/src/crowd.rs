@@ -52,7 +52,11 @@ pub fn spot_m(from: [f32; 3], vel: [f32; 3], at: [f32; 3]) -> f32 {
         return dist;
     }
     let cos = (d[0] * vel[0] + d[1] * vel[1]) / (flat * speed);
-    let weight = if cos >= 0.0 { SPOT_SIDE + (SPOT_AHEAD - SPOT_SIDE) * cos } else { SPOT_SIDE + (SPOT_SIDE - SPOT_BEHIND) * cos };
+    let weight = if cos >= 0.0 {
+        SPOT_SIDE + (SPOT_AHEAD - SPOT_SIDE) * cos
+    } else {
+        SPOT_SIDE + (SPOT_SIDE - SPOT_BEHIND) * cos
+    };
     dist * weight
 }
 
@@ -65,7 +69,9 @@ pub const PARKED_MOVED_M: f32 = 0.2;
 
 /// Whether a vehicle with nobody at its wheel stands still.
 pub fn parked(e: &CrowdEntry) -> bool {
-    e.kind == CROWD_VEHICLE && e.driver == 0 && e.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < PARKED_STILL_MS
+    e.kind == CROWD_VEHICLE
+        && e.driver == 0
+        && e.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < PARKED_STILL_MS
 }
 
 /// Whether entry `e` is sent this pass, given where and when it was last sent: every
@@ -75,7 +81,11 @@ pub fn send_due(e: &CrowdEntry, last: Option<([f32; 3], u64)>, now_ms: u64) -> b
     if !parked(e) {
         return true;
     }
-    let moved = (0..3).map(|i| (e.pos[i] - at[i]).powi(2)).sum::<f32>().sqrt() > PARKED_MOVED_M;
+    let moved = (0..3)
+        .map(|i| (e.pos[i] - at[i]).powi(2))
+        .sum::<f32>()
+        .sqrt()
+        > PARKED_MOVED_M;
     moved || now_ms.saturating_sub(sent) >= PARKED_RESEND_MS
 }
 
@@ -94,7 +104,11 @@ pub const ID_GRACE_MS: u64 = 5000;
 
 /// Whether the crowd is shared, from whether it was and how far apart the players are.
 pub fn sharing(was: bool, apart_m: f32) -> bool {
-    if was { apart_m <= SHARE_UNTIL_M } else { apart_m <= SHARE_FROM_M }
+    if was {
+        apart_m <= SHARE_UNTIL_M
+    } else {
+        apart_m <= SHARE_FROM_M
+    }
 }
 
 /// The host's numbers for what it sends: one per entity while it is seen, never 0.
@@ -108,7 +122,11 @@ pub struct Ids<K> {
 
 impl<K> Default for Ids<K> {
     fn default() -> Self {
-        Self { live: HashMap::new(), resting: Vec::new(), next: 1 }
+        Self {
+            live: HashMap::new(),
+            resting: Vec::new(),
+            next: 1,
+        }
     }
 }
 
@@ -116,13 +134,19 @@ impl<K: Hash + Eq + Copy> Ids<K> {
     /// The numbers for one look at the crowd, in its order (`None` when all are taken);
     /// the entities not in it give theirs up.
     pub fn look(&mut self, keys: &[K], now_ms: u64) -> Vec<Option<u16>> {
-        let gone: Vec<K> = self.live.keys().filter(|k| !keys.contains(k)).copied().collect();
+        let gone: Vec<K> = self
+            .live
+            .keys()
+            .filter(|k| !keys.contains(k))
+            .copied()
+            .collect();
         for key in gone {
             if let Some(id) = self.live.remove(&key) {
                 self.resting.push((id, now_ms));
             }
         }
-        self.resting.retain(|&(_, since)| now_ms.saturating_sub(since) < ID_GRACE_MS);
+        self.resting
+            .retain(|&(_, since)| now_ms.saturating_sub(since) < ID_GRACE_MS);
         keys.iter().map(|&key| self.id(key)).collect()
     }
 
@@ -133,8 +157,14 @@ impl<K: Hash + Eq + Copy> Ids<K> {
         for _ in 0..=u16::MAX {
             let id = self.next;
             // 1..=0x7FFF: the top bit says the guest minted it (owner::GUEST_ID_BIT).
-            self.next = if self.next >= 0x7FFF { 1 } else { self.next + 1 };
-            let taken = id == 0 || self.live.values().any(|&v| v == id) || self.resting.iter().any(|&(v, _)| v == id);
+            self.next = if self.next >= 0x7FFF {
+                1
+            } else {
+                self.next + 1
+            };
+            let taken = id == 0
+                || self.live.values().any(|&v| v == id)
+                || self.resting.iter().any(|&(v, _)| v == id);
             if !taken {
                 self.live.insert(key, id);
                 return Some(id);
@@ -155,10 +185,18 @@ impl<K: Hash + Eq + Copy> Ids<K> {
 /// One look at the crowd as datagram bodies: as many parts as it takes, the
 /// last marked (an empty crowd is one empty part).
 pub fn parts(entries: &[CrowdEntry], t_ms: u32, snapshot: u16) -> Vec<Crowd> {
-    let mut out = vec![Crowd { t_ms, snapshot, ..Crowd::default() }];
+    let mut out = vec![Crowd {
+        t_ms,
+        snapshot,
+        ..Crowd::default()
+    }];
     for &entry in entries {
         if out.last_mut().is_some_and(|c| c.push(entry).is_err()) {
-            let mut next = Crowd { t_ms, snapshot, ..Crowd::default() };
+            let mut next = Crowd {
+                t_ms,
+                snapshot,
+                ..Crowd::default()
+            };
             let _ = next.push(entry);
             out.push(next);
         }
@@ -193,11 +231,24 @@ pub struct Heards {
 /// How a crowd entry of `kind` is run on between its updates: the model the host sends by.
 pub fn reckon_policy(kind: u8) -> crate::reckon::Policy {
     use crate::reckon::{Kind, Policy};
-    Policy::of(if kind == crate::proto::CROWD_VEHICLE { Kind::CrowdCar } else { Kind::CrowdPed })
+    Policy::of(if kind == crate::proto::CROWD_VEHICLE {
+        Kind::CrowdCar
+    } else {
+        Kind::CrowdPed
+    })
 }
 
 fn state_of(t_ms: u32, e: &CrowdEntry) -> PlayerState {
-    PlayerState { t_ms, pos: e.pos, vel: e.vel, heading: e.heading, model: e.model, move_state: e.move_state, flags: 0, health: 0 }
+    PlayerState {
+        t_ms,
+        pos: e.pos,
+        vel: e.vel,
+        heading: e.heading,
+        model: e.model,
+        move_state: e.move_state,
+        flags: 0,
+        health: 0,
+    }
 }
 
 impl Heards {
@@ -205,21 +256,38 @@ impl Heards {
     /// another entity: heard anew.
     pub fn take(&mut self, now_ms: u64, crowd: &Crowd) {
         for e in crowd.entries() {
-            let buffer = || if e.kind == CROWD_VEHICLE { Buffer::with_delay(CAR_DELAY_MS) } else { Buffer::reckoning(reckon_policy(e.kind)) };
-            let fresh = || Heard { entry: *e, buffer: buffer(), last_ms: now_ms };
+            let buffer = || {
+                if e.kind == CROWD_VEHICLE {
+                    Buffer::with_delay(CAR_DELAY_MS)
+                } else {
+                    Buffer::reckoning(reckon_policy(e.kind))
+                }
+            };
+            let fresh = || Heard {
+                entry: *e,
+                buffer: buffer(),
+                last_ms: now_ms,
+            };
             let heard = self.by_id.entry(e.id).or_insert_with(fresh);
             if heard.entry.kind != e.kind || heard.entry.model != e.model {
                 *heard = fresh();
             }
             heard.entry = *e;
             heard.last_ms = now_ms;
-            heard.buffer.push_tilted(now_ms, state_of(crowd.t_ms, e), [e.pitch, e.roll]);
+            heard
+                .buffer
+                .push_tilted(now_ms, state_of(crowd.t_ms, e), [e.pitch, e.roll]);
         }
     }
 
     /// Forgets what has not been heard of for [`UNSEEN_MS`]: the ids.
     pub fn expire(&mut self, now_ms: u64) -> Vec<u16> {
-        let gone: Vec<u16> = self.by_id.iter().filter(|(_, h)| now_ms.saturating_sub(h.last_ms) > UNSEEN_MS).map(|(&id, _)| id).collect();
+        let gone: Vec<u16> = self
+            .by_id
+            .iter()
+            .filter(|(_, h)| now_ms.saturating_sub(h.last_ms) > UNSEEN_MS)
+            .map(|(&id, _)| id)
+            .collect();
         for id in &gone {
             self.by_id.remove(id);
         }
@@ -238,7 +306,11 @@ impl Heards {
     /// The ids nearest first, by [`spot_m`]: for a player moving at `vel`, those
     /// ahead before those beside and behind.
     pub fn spotlit(&self, from: [f32; 3], vel: [f32; 3]) -> Vec<u16> {
-        let mut ids: Vec<(f32, u16)> = self.by_id.iter().map(|(&id, h)| (spot_m(from, vel, h.entry.pos), id)).collect();
+        let mut ids: Vec<(f32, u16)> = self
+            .by_id
+            .iter()
+            .map(|(&id, h)| (spot_m(from, vel, h.entry.pos), id))
+            .collect();
         ids.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         ids.into_iter().map(|(_, id)| id).collect()
     }
@@ -261,7 +333,12 @@ mod tests {
 
     #[test]
     fn parked_cars_are_sent_now_and_then_moving_ones_every_pass() {
-        let car = CrowdEntry { kind: CROWD_VEHICLE, model: 1, pos: [10.0, 0.0, 0.0], ..CrowdEntry::default() };
+        let car = CrowdEntry {
+            kind: CROWD_VEHICLE,
+            model: 1,
+            pos: [10.0, 0.0, 0.0],
+            ..CrowdEntry::default()
+        };
         // Never sent: now.
         assert!(send_due(&car, None, 5000));
         // Parked, sent 500 ms ago where it stands: not yet; 1000 ms ago: again.
@@ -270,10 +347,28 @@ mod tests {
         // Pushed half a metre: at once.
         assert!(send_due(&car, Some(([10.5, 0.0, 0.0], 4900)), 5000));
         // Someone at its wheel, or moving: every pass.
-        assert!(send_due(&CrowdEntry { driver: 7, ..car }, Some((car.pos, 4900)), 5000));
-        assert!(send_due(&CrowdEntry { vel: [3.0, 0.0, 0.0], ..car }, Some((car.pos, 4900)), 5000));
+        assert!(send_due(
+            &CrowdEntry { driver: 7, ..car },
+            Some((car.pos, 4900)),
+            5000
+        ));
+        assert!(send_due(
+            &CrowdEntry {
+                vel: [3.0, 0.0, 0.0],
+                ..car
+            },
+            Some((car.pos, 4900)),
+            5000
+        ));
         // Peds are not held back here.
-        assert!(send_due(&CrowdEntry { kind: crate::proto::CROWD_PED, ..car }, Some((car.pos, 4900)), 5000));
+        assert!(send_due(
+            &CrowdEntry {
+                kind: crate::proto::CROWD_PED,
+                ..car
+            },
+            Some((car.pos, 4900)),
+            5000
+        ));
     }
 
     #[test]
@@ -294,7 +389,14 @@ mod tests {
     use crate::proto::{CROWD_ENTRIES, CROWD_PED};
 
     fn entry(id: u16, x: f32) -> CrowdEntry {
-        CrowdEntry { id, kind: CROWD_PED, model: 9, pos: [x, 0.0, 0.0], vel: [1.0, 0.0, 0.0], ..Default::default() }
+        CrowdEntry {
+            id,
+            kind: CROWD_PED,
+            model: 9,
+            pos: [x, 0.0, 0.0],
+            vel: [1.0, 0.0, 0.0],
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -314,7 +416,10 @@ mod tests {
         // a is gone; its number is not given to d, nor after the counter wraps.
         assert_eq!(ids.look(&['b', 'c', 'd'], 200), [Some(2), Some(3), Some(4)]);
         ids.next = u16::MAX;
-        assert_eq!(ids.look(&['b', 'c', 'd', 'e', 'f'], 300), [Some(2), Some(3), Some(4), Some(u16::MAX), Some(5)]);
+        assert_eq!(
+            ids.look(&['b', 'c', 'd', 'e', 'f'], 300),
+            [Some(2), Some(3), Some(4), Some(u16::MAX), Some(5)]
+        );
         // After the grace it may be given again.
         ids.next = 1;
         assert_eq!(ids.look(&['g'], 300 + ID_GRACE_MS)[0], Some(1));
@@ -325,8 +430,14 @@ mod tests {
     fn a_look_is_split_into_parts_with_the_last_marked() {
         let entries: Vec<CrowdEntry> = (1..=50).map(|i| entry(i, f32::from(i))).collect();
         let parts = parts(&entries, 7, 3);
-        assert_eq!(parts.iter().map(|p| p.count as usize).collect::<Vec<_>>(), [CROWD_ENTRIES, CROWD_ENTRIES, 2]);
-        assert_eq!(parts.iter().map(|p| p.last).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!(
+            parts.iter().map(|p| p.count as usize).collect::<Vec<_>>(),
+            [CROWD_ENTRIES, CROWD_ENTRIES, 2]
+        );
+        assert_eq!(
+            parts.iter().map(|p| p.last).collect::<Vec<_>>(),
+            [false, false, true]
+        );
         assert!(parts.iter().all(|p| p.t_ms == 7 && p.snapshot == 3));
         let empty = super::parts(&[], 1, 1);
         assert_eq!((empty.len(), empty[0].count, empty[0].last), (1, 0, true));
@@ -336,7 +447,10 @@ mod tests {
     fn the_guest_hears_moves_and_forgets() {
         let mut heards = Heards::default();
         for (t, now) in [(0u32, 1000u64), (100, 1100), (200, 1200)] {
-            let mut crowd = Crowd { t_ms: t, ..Crowd::default() };
+            let mut crowd = Crowd {
+                t_ms: t,
+                ..Crowd::default()
+            };
             crowd.push(entry(5, t as f32 / 100.0)).expect("room");
             crowd.push(entry(6, 50.0)).expect("room");
             heards.take(now, &crowd);
@@ -344,11 +458,21 @@ mod tests {
         assert_eq!(heards.nearest([0.0; 3]), [5, 6]);
         // Shown where the host has it now, once the last correction is eased in:
         // BLEND_MS past its newest (2.0, at 1 m/s).
-        let s = heards.sample(5, 1200 + crate::smooth::BLEND_MS).expect("a sample");
+        let s = heards
+            .sample(5, 1200 + crate::smooth::BLEND_MS)
+            .expect("a sample");
         assert!((s.pos[0] - 2.25).abs() < 1e-3, "{:?}", s.pos);
         // Another model under the same number is another entity.
-        let mut crowd = Crowd { t_ms: 300, ..Crowd::default() };
-        crowd.push(CrowdEntry { model: 10, ..entry(6, 50.0) }).expect("room");
+        let mut crowd = Crowd {
+            t_ms: 300,
+            ..Crowd::default()
+        };
+        crowd
+            .push(CrowdEntry {
+                model: 10,
+                ..entry(6, 50.0)
+            })
+            .expect("room");
         heards.take(1300, &crowd);
         assert_eq!(heards.by_id[&6].buffer.len(), 1);
         assert!(heards.expire(1200 + UNSEEN_MS).is_empty());

@@ -45,6 +45,11 @@ zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
 walkdir = "2.5.1"
 # Opus decoding for the console's audio decoder (BSD-3-Clause, pure Rust).
 opus-pure = "0.2.4"
+# The `jaxe` binary's global allocator (MIT; Microsoft's mimalloc, built
+# from source as the `mimalloc` crate bundles it). Its per-thread heaps keep
+# the translation workers and the title's threads from queueing on the system
+# heap's locks.
+mimalloc = { version = "0.1.52", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -66,11 +66,18 @@ pub const CAR_STOPPED: f32 = 0.5;
 pub fn car_lead(pos: [f32; 3], vel: [f32; 3], heading: f32) -> [f32; 3] {
     let speed = (vel[0].powi(2) + vel[1].powi(2)).sqrt();
     let (dir, run) = if speed > CAR_STOPPED {
-        ([vel[0] / speed, vel[1] / speed], (speed * CAR_LEAD_S).max(CAR_LEAD_MIN_M))
+        (
+            [vel[0] / speed, vel[1] / speed],
+            (speed * CAR_LEAD_S).max(CAR_LEAD_MIN_M),
+        )
     } else {
         ([-heading.sin(), heading.cos()], CAR_LEAD_MIN_M)
     };
-    [pos[0] + dir[0] * run, pos[1] + dir[1] * run, pos[2] + vel[2] * CAR_LEAD_S]
+    [
+        pos[0] + dir[0] * run,
+        pos[1] + dir[1] * run,
+        pos[2] + vel[2] * CAR_LEAD_S,
+    ]
 }
 
 /// Whether the car is so far from where it should be that it is placed there.
@@ -81,7 +88,12 @@ pub fn car_snaps(off: f32, speed: f32) -> bool {
 /// The velocity to give the car: the shown one plus a pull toward the shown
 /// place. Height is left to the car's own physics (its current vertical
 /// speed) unless it is a metre or more off.
-pub fn car_velocity(target: [f32; 3], target_vel: [f32; 3], at: [f32; 3], current_vel: [f32; 3]) -> [f32; 3] {
+pub fn car_velocity(
+    target: [f32; 3],
+    target_vel: [f32; 3],
+    at: [f32; 3],
+    current_vel: [f32; 3],
+) -> [f32; 3] {
     let mut pull: [f32; 3] = std::array::from_fn(|i| (target[i] - at[i]) * CAR_GAIN);
     let size = pull.iter().map(|v| v * v).sum::<f32>().sqrt();
     if size > CAR_PULL_MAX {
@@ -122,7 +134,13 @@ const CAR_NUDGE_UNTIL_M: f32 = 0.5;
 /// being nudged (for the next frame). Stopped: none within `CAR_SETTLE_M`, else a slow
 /// glide. Moving: the shown velocity plus a pull (from `CAR_NUDGE_M` until
 /// `CAR_NUDGE_UNTIL_M`), never backwards along the way it goes.
-pub fn car_command(target: [f32; 3], target_vel: [f32; 3], at: [f32; 3], current_vel: [f32; 3], nudging: bool) -> (Option<[f32; 3]>, bool) {
+pub fn car_command(
+    target: [f32; 3],
+    target_vel: [f32; 3],
+    at: [f32; 3],
+    current_vel: [f32; 3],
+    nudging: bool,
+) -> (Option<[f32; 3]>, bool) {
     let off = distance(target, at);
     let speed = (target_vel[0].powi(2) + target_vel[1].powi(2)).sqrt();
     if speed < CAR_STOPPED {
@@ -133,7 +151,11 @@ pub fn car_command(target: [f32; 3], target_vel: [f32; 3], at: [f32; 3], current
             // Toward the stop, at most as fast as it goes and as fast as stops it there;
             // past it (rolling away), what is left of its speed is cut.
             let toward = (current_vel[0] * d[0] + current_vel[1] * d[1]) / level;
-            let speed = if toward > 0.0 { rolling.min((2.0 * CAR_BRAKE_DECEL * level).sqrt()) } else { rolling * 0.5 };
+            let speed = if toward > 0.0 {
+                rolling.min((2.0 * CAR_BRAKE_DECEL * level).sqrt())
+            } else {
+                rolling * 0.5
+            };
             let k = if toward > 0.0 { speed / level } else { 0.0 };
             let v = if toward > 0.0 {
                 [d[0] * k, d[1] * k, current_vel[2]]
@@ -149,7 +171,11 @@ pub fn car_command(target: [f32; 3], target_vel: [f32; 3], at: [f32; 3], current
         let v = [d[0] * k, d[1] * k, current_vel[2]];
         return (Some(v), true);
     }
-    let nudging = if nudging { off > CAR_NUDGE_UNTIL_M } else { off > CAR_NUDGE_M };
+    let nudging = if nudging {
+        off > CAR_NUDGE_UNTIL_M
+    } else {
+        off > CAR_NUDGE_M
+    };
     if !nudging {
         return (None, false);
     }
@@ -187,7 +213,13 @@ const INPUT_AHEAD_M: f32 = 1.0;
 /// closes on the player's car at `target` facing `target_heading`: steering toward it,
 /// more throttle when behind, less when ahead. Reversing (a negative throttle), the
 /// brake and the handbrake are left as pressed.
-pub fn car_input_toward(input: CarInput, target: [f32; 3], target_heading: f32, at: [f32; 3], heading: f32) -> CarInput {
+pub fn car_input_toward(
+    input: CarInput,
+    target: [f32; 3],
+    target_heading: f32,
+    at: [f32; 3],
+    heading: f32,
+) -> CarInput {
     use std::f32::consts::{PI, TAU};
     let apart = (target_heading - heading + PI).rem_euclid(TAU) - PI;
     let rel = [target[0] - at[0], target[1] - at[1]];
@@ -196,14 +228,17 @@ pub fn car_input_toward(input: CarInput, target: [f32; 3], target_heading: f32, 
     let left = [-heading.cos(), -heading.sin()];
     let along = rel[0] * forward[0] + rel[1] * forward[1];
     let side = rel[0] * left[0] + rel[1] * left[1];
-    let bend = (apart * INPUT_STEER_PER_RAD + side * INPUT_STEER_PER_M).clamp(-INPUT_STEER_MAX, INPUT_STEER_MAX);
+    let bend = (apart * INPUT_STEER_PER_RAD + side * INPUT_STEER_PER_M)
+        .clamp(-INPUT_STEER_MAX, INPUT_STEER_MAX);
     let mut out = input;
     out.steer = (input.steer + bend).clamp(-1.0, 1.0);
     if input.brake == 0.0 && input.throttle > 0.0 {
         if along > 0.0 {
-            out.throttle = (input.throttle + (along * INPUT_THROTTLE_PER_M).min(INPUT_THROTTLE_MAX)).min(1.0);
+            out.throttle =
+                (input.throttle + (along * INPUT_THROTTLE_PER_M).min(INPUT_THROTTLE_MAX)).min(1.0);
         } else if along < -INPUT_AHEAD_M {
-            out.throttle = input.throttle * (1.0 - ((-along - INPUT_AHEAD_M) * INPUT_THROTTLE_PER_M).min(1.0));
+            out.throttle =
+                input.throttle * (1.0 - ((-along - INPUT_AHEAD_M) * INPUT_THROTTLE_PER_M).min(1.0));
         }
     }
     out
@@ -285,8 +320,17 @@ pub struct Steer {
 impl Steer {
     /// What to do with the copy this frame. `ghost` is where the copy is and
     /// its heading, `on_screen` whether the camera sees it.
-    pub fn step(&mut self, mode: Puppet, sample: &Sample, ghost: Option<([f32; 3], f32)>, on_screen: bool, now: u64) -> Step {
-        let (Puppet::Task, Some((at, heading))) = (mode, ghost) else { return Step::Place };
+    pub fn step(
+        &mut self,
+        mode: Puppet,
+        sample: &Sample,
+        ghost: Option<([f32; 3], f32)>,
+        on_screen: bool,
+        now: u64,
+    ) -> Step {
+        let (Puppet::Task, Some((at, heading))) = (mode, ghost) else {
+            return Step::Place;
+        };
         if sample.latest.move_state == MOVE_VEHICLE {
             // In a vehicle the copy is not yet seated in: it goes where the player is.
             return self.place();
@@ -320,10 +364,18 @@ impl Steer {
             self.last_task_ms = now;
             let (target, ratio) = if moving {
                 let target = std::array::from_fn(|i| sample.pos[i] + sample.vel[i] * LEAD_S);
-                let ratio = move_ratio(sample.latest.move_state).unwrap_or_else(|| ratio_for_speed(speed));
+                let ratio =
+                    move_ratio(sample.latest.move_state).unwrap_or_else(|| ratio_for_speed(speed));
                 // Behind where it should be: it moves faster until it has caught up.
-                let behind = (0..2).map(|i| (sample.pos[i] - at[i]) * sample.vel[i]).sum::<f32>() > 0.0;
-                let ratio = if behind { (ratio + (off - CATCH_UP_FROM_M).max(0.0) * CATCH_UP_GAIN).min(3.0) } else { ratio };
+                let behind = (0..2)
+                    .map(|i| (sample.pos[i] - at[i]) * sample.vel[i])
+                    .sum::<f32>()
+                    > 0.0;
+                let ratio = if behind {
+                    (ratio + (off - CATCH_UP_FROM_M).max(0.0) * CATCH_UP_GAIN).min(3.0)
+                } else {
+                    ratio
+                };
                 (target, ratio)
             } else {
                 // Standing, but the copy is behind: it walks there, or runs if far.
@@ -337,9 +389,13 @@ impl Steer {
             self.last_turn_ms = now;
             return Step::Stand;
         }
-        if angle_between(heading, sample.heading) > TURN_BEYOND && now.saturating_sub(self.last_turn_ms) >= TURN_EVERY_MS {
+        if angle_between(heading, sample.heading) > TURN_BEYOND
+            && now.saturating_sub(self.last_turn_ms) >= TURN_EVERY_MS
+        {
             self.last_turn_ms = now;
-            return Step::Turn { heading: sample.heading };
+            return Step::Turn {
+                heading: sample.heading,
+            };
         }
         Step::Keep
     }
@@ -434,14 +490,26 @@ impl Errors {
 
     /// Mean, worst and how many since the last take; that window starts again.
     pub fn take(&mut self) -> (f32, f32, u32) {
-        let out = (if self.count == 0 { 0.0 } else { (self.sum / f64::from(self.count)) as f32 }, self.max, self.count);
+        let out = (
+            if self.count == 0 {
+                0.0
+            } else {
+                (self.sum / f64::from(self.count)) as f32
+            },
+            self.max,
+            self.count,
+        );
         (self.sum, self.max, self.count) = (0.0, 0.0, 0);
         out
     }
 
     /// As [`Errors::take`], for the other window.
     pub fn take_second(&mut self) -> (f32, f32, u32) {
-        let mean = if self.second_count == 0 { 0.0 } else { (self.second_sum / f64::from(self.second_count)) as f32 };
+        let mean = if self.second_count == 0 {
+            0.0
+        } else {
+            (self.second_sum / f64::from(self.second_count)) as f32
+        };
         let out = (mean, self.second_max, self.second_count);
         (self.second_sum, self.second_max, self.second_count) = (0.0, 0.0, 0);
         out
@@ -450,13 +518,18 @@ impl Errors {
 
 /// The host's clock minus the guest's in game seconds, the short way round midnight.
 pub fn clock_ahead(host: &WorldState, own: &WorldState) -> i32 {
-    let seconds = |w: &WorldState| i32::from(w.hour) * 3600 + i32::from(w.minute) * 60 + i32::from(w.second);
+    let seconds =
+        |w: &WorldState| i32::from(w.hour) * 3600 + i32::from(w.minute) * 60 + i32::from(w.second);
     (seconds(host) - seconds(own) + 43_200).rem_euclid(86_400) - 43_200
 }
 
 /// The weather type that makes up most of the sky.
 pub fn main_weather(w: &WorldState) -> u32 {
-    if w.blend < 0.5 { w.weather_prev } else { w.weather_next }
+    if w.blend < 0.5 {
+        w.weather_prev
+    } else {
+        w.weather_next
+    }
 }
 
 #[cfg(test)]
@@ -471,7 +544,10 @@ mod tests {
             vel,
             heading: 0.0,
             tilt: [0.0; 2],
-            latest: PlayerState { move_state, ..Default::default() },
+            latest: PlayerState {
+                move_state,
+                ..Default::default()
+            },
             mode: Mode::Between,
             age_ms: 0,
         }
@@ -482,8 +558,15 @@ mod tests {
     #[test]
     fn warp_mode_places_every_frame() {
         let s = sample(MOVE_RUN, [4.0, 0.0, 0.0]);
-        assert_eq!(Steer::default().step(Puppet::Warp, &s, Some((s.pos, 0.0)), SCREEN, 0), Step::Place);
-        assert_eq!(Steer::default().step(Puppet::Task, &s, None, SCREEN, 0), Step::Place, "nowhere yet");
+        assert_eq!(
+            Steer::default().step(Puppet::Warp, &s, Some((s.pos, 0.0)), SCREEN, 0),
+            Step::Place
+        );
+        assert_eq!(
+            Steer::default().step(Puppet::Task, &s, None, SCREEN, 0),
+            Step::Place,
+            "nowhere yet"
+        );
     }
 
     #[test]
@@ -492,27 +575,79 @@ mod tests {
         let near = ([99.0, 200.0, 30.0], 0.0);
         let mut steer = Steer::default();
         // 1 m behind: it runs a little faster to catch up.
-        let Step::Walk { target, ratio } = steer.step(Puppet::Task, &s, Some(near), SCREEN, 1000) else { panic!("walks") };
+        let Step::Walk { target, ratio } = steer.step(Puppet::Task, &s, Some(near), SCREEN, 1000)
+        else {
+            panic!("walks")
+        };
         assert_eq!(target, [102.0, 200.0, 30.0]);
         assert!((ratio - 2.35).abs() < 1e-4, "{ratio}");
         // Where it should be: the way the player moves.
-        assert_eq!(Steer::default().step(Puppet::Task, &s, Some((s.pos, 0.0)), SCREEN, 1000), Step::Walk { target: [102.0, 200.0, 30.0], ratio: 2.0 });
+        assert_eq!(
+            Steer::default().step(Puppet::Task, &s, Some((s.pos, 0.0)), SCREEN, 1000),
+            Step::Walk {
+                target: [102.0, 200.0, 30.0],
+                ratio: 2.0
+            }
+        );
         // Ahead of where it should be: no faster.
-        assert!(matches!(Steer::default().step(Puppet::Task, &s, Some(([101.0, 200.0, 30.0], 0.0)), SCREEN, 1000), Step::Walk { ratio: 2.0, .. }));
-        assert_eq!(steer.step(Puppet::Task, &s, Some(([99.5, 200.0, 30.0], 0.0)), SCREEN, 1100), Step::Keep, "its destination is fresh");
-        assert!(matches!(steer.step(Puppet::Task, &s, Some(([100.0, 200.0, 30.0], 0.0)), SCREEN, 1150), Step::Walk { .. }));
+        assert!(matches!(
+            Steer::default().step(
+                Puppet::Task,
+                &s,
+                Some(([101.0, 200.0, 30.0], 0.0)),
+                SCREEN,
+                1000
+            ),
+            Step::Walk { ratio: 2.0, .. }
+        ));
+        assert_eq!(
+            steer.step(
+                Puppet::Task,
+                &s,
+                Some(([99.5, 200.0, 30.0], 0.0)),
+                SCREEN,
+                1100
+            ),
+            Step::Keep,
+            "its destination is fresh"
+        );
+        assert!(matches!(
+            steer.step(
+                Puppet::Task,
+                &s,
+                Some(([100.0, 200.0, 30.0], 0.0)),
+                SCREEN,
+                1150
+            ),
+            Step::Walk { .. }
+        ));
         // No way of moving reported: the ratio comes from the speed.
         let s = sample(MOVE_STILL, [6.0, 0.0, 0.0]);
-        assert!(matches!(Steer::default().step(Puppet::Task, &s, Some(near), SCREEN, 1000), Step::Walk { ratio: 3.0, .. }));
+        assert!(matches!(
+            Steer::default().step(Puppet::Task, &s, Some(near), SCREEN, 1000),
+            Step::Walk { ratio: 3.0, .. }
+        ));
     }
 
     #[test]
     fn a_lost_copy_is_placed_but_only_far_or_unseen() {
         let s = sample(MOVE_RUN, [4.0, 0.0, 0.0]);
         let behind = |x: f32| Some(([100.0 - x, 200.0, 30.0], 0.0));
-        assert!(matches!(Steer::default().step(Puppet::Task, &s, behind(10.0), SCREEN, 1000), Step::Walk { .. }), "seen: it runs to catch up");
-        assert_eq!(Steer::default().step(Puppet::Task, &s, behind(10.0), !SCREEN, 1000), Step::Place);
-        assert_eq!(Steer::default().step(Puppet::Task, &s, behind(40.0), SCREEN, 1000), Step::Place);
+        assert!(
+            matches!(
+                Steer::default().step(Puppet::Task, &s, behind(10.0), SCREEN, 1000),
+                Step::Walk { .. }
+            ),
+            "seen: it runs to catch up"
+        );
+        assert_eq!(
+            Steer::default().step(Puppet::Task, &s, behind(10.0), !SCREEN, 1000),
+            Step::Place
+        );
+        assert_eq!(
+            Steer::default().step(Puppet::Task, &s, behind(40.0), SCREEN, 1000),
+            Step::Place
+        );
     }
 
     #[test]
@@ -522,9 +657,24 @@ mod tests {
         // Moving each time (not stuck), but always 5 m behind.
         for (i, t) in [1000u64, 2000, 3000].into_iter().enumerate() {
             let at = Some(([100.0, 194.0 + i as f32 * 0.5, 30.0], 0.0));
-            assert!(matches!(steer.step(Puppet::Task, &s, at, SCREEN, t), Step::Walk { .. }), "{t}");
+            assert!(
+                matches!(
+                    steer.step(Puppet::Task, &s, at, SCREEN, t),
+                    Step::Walk { .. }
+                ),
+                "{t}"
+            );
         }
-        assert_eq!(steer.step(Puppet::Task, &s, Some(([100.0, 195.0, 30.0], 0.0)), SCREEN, 3600), Step::Place);
+        assert_eq!(
+            steer.step(
+                Puppet::Task,
+                &s,
+                Some(([100.0, 195.0, 30.0], 0.0)),
+                SCREEN,
+                3600
+            ),
+            Step::Place
+        );
     }
 
     #[test]
@@ -532,9 +682,18 @@ mod tests {
         let s = sample(MOVE_WALK, [1.5, 0.0, 0.0]);
         let stuck = Some(([97.0, 200.0, 30.0], 0.0));
         let mut steer = Steer::default();
-        assert!(matches!(steer.step(Puppet::Task, &s, stuck, SCREEN, 1000), Step::Walk { .. }));
-        assert!(matches!(steer.step(Puppet::Task, &s, stuck, SCREEN, 2000), Step::Walk { .. }));
-        assert_eq!(steer.step(Puppet::Task, &s, stuck, SCREEN, 2500), Step::Place);
+        assert!(matches!(
+            steer.step(Puppet::Task, &s, stuck, SCREEN, 1000),
+            Step::Walk { .. }
+        ));
+        assert!(matches!(
+            steer.step(Puppet::Task, &s, stuck, SCREEN, 2000),
+            Step::Walk { .. }
+        ));
+        assert_eq!(
+            steer.step(Puppet::Task, &s, stuck, SCREEN, 2500),
+            Step::Place
+        );
     }
 
     #[test]
@@ -542,29 +701,72 @@ mod tests {
         let s = sample(MOVE_STILL, [0.0; 3]);
         let mut steer = Steer::default();
         let close = |heading| Some(([100.2, 200.0, 30.0], heading));
-        assert_eq!(steer.step(Puppet::Task, &s, close(0.0), SCREEN, 1000), Step::Stand);
-        assert_eq!(steer.step(Puppet::Task, &s, close(0.0), SCREEN, 1100), Step::Keep, "left alone: its idle plays");
-        assert_eq!(steer.step(Puppet::Task, &s, close(1.0), SCREEN, 1500), Step::Keep, "turned not long ago");
-        assert_eq!(steer.step(Puppet::Task, &s, close(1.0), SCREEN, 2000), Step::Turn { heading: 0.0 });
-        assert_eq!(steer.step(Puppet::Task, &s, close(6.2), SCREEN, 4000), Step::Keep, "6.2 rad is 5 degrees from 0");
+        assert_eq!(
+            steer.step(Puppet::Task, &s, close(0.0), SCREEN, 1000),
+            Step::Stand
+        );
+        assert_eq!(
+            steer.step(Puppet::Task, &s, close(0.0), SCREEN, 1100),
+            Step::Keep,
+            "left alone: its idle plays"
+        );
+        assert_eq!(
+            steer.step(Puppet::Task, &s, close(1.0), SCREEN, 1500),
+            Step::Keep,
+            "turned not long ago"
+        );
+        assert_eq!(
+            steer.step(Puppet::Task, &s, close(1.0), SCREEN, 2000),
+            Step::Turn { heading: 0.0 }
+        );
+        assert_eq!(
+            steer.step(Puppet::Task, &s, close(6.2), SCREEN, 4000),
+            Step::Keep,
+            "6.2 rad is 5 degrees from 0"
+        );
         // Behind a standing player: it walks there.
         assert_eq!(
-            Steer::default().step(Puppet::Task, &s, Some(([98.0, 200.0, 30.0], 0.0)), SCREEN, 1000),
-            Step::Walk { target: s.pos, ratio: 1.0 }
+            Steer::default().step(
+                Puppet::Task,
+                &s,
+                Some(([98.0, 200.0, 30.0], 0.0)),
+                SCREEN,
+                1000
+            ),
+            Step::Walk {
+                target: s.pos,
+                ratio: 1.0
+            }
         );
         let driving = sample(MOVE_VEHICLE, [20.0, 0.0, 0.0]);
-        assert_eq!(Steer::default().step(Puppet::Task, &driving, close(0.0), SCREEN, 1000), Step::Place);
+        assert_eq!(
+            Steer::default().step(Puppet::Task, &driving, close(0.0), SCREEN, 1000),
+            Step::Place
+        );
     }
 
     #[test]
     fn a_car_is_pulled_toward_its_place_not_placed() {
-        let v = car_velocity([10.0, 0.0, 5.0], [20.0, 0.0, 0.0], [9.0, 0.5, 5.2], [19.0, 0.0, -0.4]);
-        assert!((v[0] - 24.0).abs() < 1e-4 && (v[1] + 2.0).abs() < 1e-4, "{v:?}");
+        let v = car_velocity(
+            [10.0, 0.0, 5.0],
+            [20.0, 0.0, 0.0],
+            [9.0, 0.5, 5.2],
+            [19.0, 0.0, -0.4],
+        );
+        assert!(
+            (v[0] - 24.0).abs() < 1e-4 && (v[1] + 2.0).abs() < 1e-4,
+            "{v:?}"
+        );
         assert_eq!(v[2], -0.4, "height left to its suspension");
         // A big gap pulls at most 15 m/s.
         let v = car_velocity([20.0, 0.0, 0.0], [0.0; 3], [0.0; 3], [0.0; 3]);
         assert!((v[0] - 15.0).abs() < 1e-4);
-        assert!(!car_snaps(5.0, 0.0) && car_snaps(6.5, 0.0) && !car_snaps(10.0, 40.0) && car_snaps(13.0, 40.0));
+        assert!(
+            !car_snaps(5.0, 0.0)
+                && car_snaps(6.5, 0.0)
+                && !car_snaps(10.0, 40.0)
+                && car_snaps(13.0, 40.0)
+        );
     }
 
     #[test]
@@ -574,7 +776,10 @@ mod tests {
         let lead = car_lead([0.0, 0.0, 0.0], [2.0, 0.0, 0.0], 0.0);
         assert!((lead[0] - 4.0).abs() < 1e-4, "at least 4 m ahead");
         let lead = car_lead([0.0, 0.0, 0.0], [0.0; 3], 0.0);
-        assert!((lead[1] - 4.0).abs() < 1e-4, "stopped: along its heading, +y");
+        assert!(
+            (lead[1] - 4.0).abs() < 1e-4,
+            "stopped: along its heading, +y"
+        );
     }
 
     #[test]
@@ -609,7 +814,12 @@ mod tests {
 
     #[test]
     fn clocks_compare_across_midnight() {
-        let at = |hour, minute, second| WorldState { hour, minute, second, ..Default::default() };
+        let at = |hour, minute, second| WorldState {
+            hour,
+            minute,
+            second,
+            ..Default::default()
+        };
         assert_eq!(clock_ahead(&at(12, 0, 30), &at(12, 0, 0)), 30);
         assert_eq!(clock_ahead(&at(0, 1, 0), &at(23, 59, 0)), 120);
         assert_eq!(clock_ahead(&at(23, 59, 0), &at(0, 1, 0)), -120);
@@ -618,7 +828,12 @@ mod tests {
 
     #[test]
     fn the_main_weather_is_the_larger_share() {
-        let w = WorldState { weather_prev: 1, weather_next: 2, blend: 0.4, ..Default::default() };
+        let w = WorldState {
+            weather_prev: 1,
+            weather_next: 2,
+            blend: 0.4,
+            ..Default::default()
+        };
         assert_eq!(main_weather(&w), 1);
         assert_eq!(main_weather(&WorldState { blend: 0.6, ..w }), 2);
     }
@@ -658,19 +873,59 @@ mod car_command_tests {
     #[test]
     fn a_moving_car_is_nudged_with_a_margin_and_never_backwards() {
         // 1 m behind at 10 m/s: not yet nudged; 2 m: nudged; then until 0.5 m.
-        assert_eq!(car_command([1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0; 3], [10.0, 0.0, 0.0], false).1, false);
-        assert!(car_command([2.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0; 3], [10.0, 0.0, 0.0], false).1);
-        assert!(car_command([1.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0; 3], [10.0, 0.0, 0.0], true).1);
+        assert_eq!(
+            car_command(
+                [1.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [0.0; 3],
+                [10.0, 0.0, 0.0],
+                false
+            )
+            .1,
+            false
+        );
+        assert!(
+            car_command(
+                [2.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [0.0; 3],
+                [10.0, 0.0, 0.0],
+                false
+            )
+            .1
+        );
+        assert!(
+            car_command(
+                [1.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [0.0; 3],
+                [10.0, 0.0, 0.0],
+                true
+            )
+            .1
+        );
         // 5 m ahead of where it should be at 2 m/s: slowed to a stop along the way, not reversed.
-        let (v, _) = car_command([0.0; 3], [2.0, 0.0, 0.0], [5.0, 0.0, 0.0], [2.0, 0.0, 0.0], false);
+        let (v, _) = car_command(
+            [0.0; 3],
+            [2.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            false,
+        );
         assert!(v.unwrap()[0].abs() < 1e-4, "{v:?}");
     }
 
     #[test]
     fn car_inputs_are_bent_toward_the_players_car() {
-        let gas = CarInput { throttle: 0.5, ..CarInput::default() };
+        let gas = CarInput {
+            throttle: 0.5,
+            ..CarInput::default()
+        };
         // Facing +y (heading 0), the player's car straight ahead and level: left as pressed.
-        assert_eq!(car_input_toward(gas, [0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0], 0.0), gas);
+        assert_eq!(
+            car_input_toward(gas, [0.0, 0.0, 0.0], 0.0, [0.0, 0.0, 0.0], 0.0),
+            gas
+        );
         // Two metres behind it: more throttle.
         let behind = car_input_toward(gas, [0.0, 2.0, 0.0], 0.0, [0.0, 0.0, 0.0], 0.0);
         assert!((behind.throttle - 0.8).abs() < 1e-5, "{behind:?}");
@@ -684,8 +939,13 @@ mod car_command_tests {
         let turned = car_input_toward(gas, [0.0, 0.0, 0.0], 1.0, [0.0, 0.0, 0.0], 0.0);
         assert!((turned.steer - 0.5).abs() < 1e-5, "{turned:?}");
         // Braking is left alone.
-        let brake = CarInput { brake: 1.0, ..CarInput::default() };
-        assert_eq!(car_input_toward(brake, [0.0, 5.0, 0.0], 0.0, [0.0, 0.0, 0.0], 0.0).throttle, 0.0);
+        let brake = CarInput {
+            brake: 1.0,
+            ..CarInput::default()
+        };
+        assert_eq!(
+            car_input_toward(brake, [0.0, 5.0, 0.0], 0.0, [0.0, 0.0, 0.0], 0.0).throttle,
+            0.0
+        );
     }
-
 }

@@ -13,8 +13,8 @@
 //! host's. Every step is timed ([`crate::timing`]).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use jaxe_abi::regs::Regs;
@@ -22,13 +22,19 @@ use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use crate::config::{Config, Weather};
+use crate::crowd;
 use crate::debug::Debug;
 use crate::elect::{Election, Verdict};
-use crate::natives::{Args, EntityRef, Found, Native, NativeContext, Natives, Ret, call_at, find_all};
 use crate::events::{Event as Happening, What};
+use crate::natives::{
+    Args, EntityRef, Found, Native, NativeContext, Natives, Ret, call_at, find_all,
+};
 use crate::net::{Heard, Net, NetConfig};
-use crate::crowd;
-use crate::proto::{FLAG_CUTSCENE, FLAG_FADED, FLAG_SWITCH, CROWD_PED, CarInput, CROWD_VEHICLE, Crowd, CrowdEntry, CrowdOutfit, Hello, LOOK_CROWD, LOOK_PLAYER_CAR, Look, MOVE_RUN, MOVE_SPRINT, MOVE_STILL, MOVE_VEHICLE, MOVE_WALK, Outfit, PlayerState, VehicleState, WorldState};
+use crate::proto::{
+    CROWD_PED, CROWD_VEHICLE, CarInput, Crowd, CrowdEntry, CrowdOutfit, FLAG_CUTSCENE, FLAG_FADED,
+    FLAG_SWITCH, Hello, LOOK_CROWD, LOOK_PLAYER_CAR, Look, MOVE_RUN, MOVE_SPRINT, MOVE_STILL,
+    MOVE_VEHICLE, MOVE_WALK, Outfit, PlayerState, VehicleState, WorldState,
+};
 use crate::puppet::{self, Step, distance};
 use crate::session::Role;
 use crate::smooth::{Mode, Sample};
@@ -85,12 +91,16 @@ const PLACES_EVERY_MS: u64 = 250;
 /// peds, two for vehicles, as Menyoo DX12 v3.1.0's `rvas.json` gives them (kb/offsets.tsv).
 /// The `..._THIS_FRAME` natives zero only three of the ped ones and none of these vehicle
 /// ones (seen in the game), and the crowd comes back with them alone.
-const DENSITY_RVAS: [usize; 8] = [0x6dd5894, 0x6dd58a0, 0x6dd58b8, 0x6dd5880, 0x6dd5888, 0x6dd588c, 0x6dc9b8c, 0x6dc9b98];
+const DENSITY_RVAS: [usize; 8] = [
+    0x6dd5894, 0x6dd58a0, 0x6dd58b8, 0x6dd5880, 0x6dd5888, 0x6dd588c, 0x6dc9b8c, 0x6dc9b98,
+];
 
 /// The tick's count and its step now, for the watchdog: a freeze names where it was.
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static STEP: AtomicUsize = AtomicUsize::new(usize::MAX);
-const STEP_NAMES: [&str; 7] = ["read", "share", "ghost", "world", "outfit", "vehicle", "crowd"];
+const STEP_NAMES: [&str; 7] = [
+    "read", "share", "ghost", "world", "outfit", "vehicle", "crowd",
+];
 
 /// Logs, once a freeze, where co-op's tick was when it stopped advancing for 8 s
 /// (in a native or not). Started once; [`watchdog_stop`] ends it.
@@ -241,19 +251,38 @@ static GAME: Mutex<Option<Game>> = Mutex::new(None);
 
 enum Ghost {
     /// None in the world; the next try is not before `retry_ms`.
-    Absent { retry_ms: u64 },
+    Absent {
+        retry_ms: u64,
+    },
     /// Being created: the task is held until it finishes.
-    Pending { holder: Box<[u64; 4]>, frames: u32, model: u64, started: Instant },
-    Live { entity: EntityRef, model: u64 },
+    Pending {
+        holder: Box<[u64; 4]>,
+        frames: u32,
+        model: u64,
+        started: Instant,
+    },
+    Live {
+        entity: EntityRef,
+        model: u64,
+    },
     /// Given up for this run.
     Off,
 }
 
 /// The other player's vehicle here.
 enum Car {
-    Absent { retry_ms: u64 },
-    Pending { holder: Box<[u64; 4]>, frames: u32, model: u64 },
-    Live { entity: EntityRef, model: u64 },
+    Absent {
+        retry_ms: u64,
+    },
+    Pending {
+        holder: Box<[u64; 4]>,
+        frames: u32,
+        model: u64,
+    },
+    Live {
+        entity: EntityRef,
+        model: u64,
+    },
 }
 
 /// A copy being made, made, or to be asked for again.
@@ -355,7 +384,8 @@ impl CrowdCopy {
     }
 
     fn pending(&self) -> bool {
-        matches!(self.body, Made::Pending { .. }) || matches!(self.driver, Some(Made::Pending { .. }))
+        matches!(self.body, Made::Pending { .. })
+            || matches!(self.driver, Some(Made::Pending { .. }))
     }
 }
 
@@ -393,7 +423,11 @@ fn still_known(heards: &crowd::Heards, unheard: &mut HashMap<u16, u64>, id: u16,
 
 enum DressPoll {
     Going(Dress),
-    Worn { entity: EntityRef, outfit: Outfit, ms: u64 },
+    Worn {
+        entity: EntityRef,
+        outfit: Outfit,
+        ms: u64,
+    },
     /// Why, if it is worth saying (not when the entity went away).
     Failed(Option<String>),
 }
@@ -674,7 +708,15 @@ pub(crate) fn peek_bytes(addr: usize, out: &mut [u8]) -> bool {
     }
     let mut read = 0usize;
     // SAFETY: reads our own process into a buffer of ours; a bad address is an error return.
-    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), addr as _, out.as_mut_ptr().cast(), out.len(), &mut read) };
+    let ok = unsafe {
+        ReadProcessMemory(
+            GetCurrentProcess(),
+            addr as _,
+            out.as_mut_ptr().cast(),
+            out.len(),
+            &mut read,
+        )
+    };
     ok != 0 && read == out.len()
 }
 
@@ -694,8 +736,12 @@ pub(crate) fn title_tls_block() -> Option<usize> {
     let index = crate::host::title_tls_index()? as usize;
     let array: usize;
     // SAFETY: the thread's TLS array pointer (TEB+0x58), a plain load.
-    unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
-    peek_u64(array + index * 8).map(|v| v as usize).filter(|&v| v != 0)
+    unsafe {
+        std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags))
+    };
+    peek_u64(array + index * 8)
+        .map(|v| v as usize)
+        .filter(|&v| v != 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -724,7 +770,10 @@ fn image_of(base: usize) -> Option<Image> {
     let optional = pe + 24;
     let first = optional + u16_at(pe + 20)? as usize;
     let size = u32_at(optional + 56)? as usize;
-    let pdata = (u32_at(optional + 112 + 3 * 8)?, u32_at(optional + 112 + 3 * 8 + 4)?);
+    let pdata = (
+        u32_at(optional + 112 + 3 * 8)?,
+        u32_at(optional + 112 + 3 * 8 + 4)?,
+    );
     let mut text = None;
     for i in 0..sections.min(64) {
         let at = first + i * 40;
@@ -736,7 +785,12 @@ fn image_of(base: usize) -> Option<Image> {
             text = Some((u32_at(at + 12)?, u32_at(at + 8)?));
         }
     }
-    let inside = |(rva, len): (u32, u32)| len != 0 && (rva as usize).checked_add(len as usize).is_some_and(|e| e <= size);
+    let inside = |(rva, len): (u32, u32)| {
+        len != 0
+            && (rva as usize)
+                .checked_add(len as usize)
+                .is_some_and(|e| e <= size)
+    };
     let text = text.filter(|&t| inside(t))?;
     inside(pdata).then_some(Image { size, text, pdata })
 }
@@ -750,20 +804,41 @@ fn image_of(base: usize) -> Option<Image> {
 ///
 /// # Safety
 /// `base` is the mapped title, and no title thread runs yet.
-pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Table) -> Result<String, String> {
+pub(crate) unsafe fn install(
+    base: usize,
+    hash: &str,
+    config: Config,
+    table: &Table,
+) -> Result<String, String> {
     if !hash.starts_with(&table.build) {
-        return Err(format!("the title is not the build its address table is for ({})", table.build));
+        return Err(format!(
+            "the title is not the build its address table is for ({})",
+            table.build
+        ));
     }
     let image = image_of(base).ok_or("the title's headers could not be read")?;
     // SAFETY: both ranges lie inside the mapped image (`image_of` checked them against its size).
     let (text, pdata) = unsafe {
         (
-            std::slice::from_raw_parts((base + image.text.0 as usize) as *const u8, image.text.1 as usize),
-            std::slice::from_raw_parts((base + image.pdata.0 as usize) as *const u8, image.pdata.1 as usize),
+            std::slice::from_raw_parts(
+                (base + image.text.0 as usize) as *const u8,
+                image.text.1 as usize,
+            ),
+            std::slice::from_raw_parts(
+                (base + image.pdata.0 as usize) as *const u8,
+                image.pdata.1 as usize,
+            ),
         )
     };
     let started = Instant::now();
-    let found = find_all(table, Code { rva: image.text.0, bytes: text }, pdata);
+    let found = find_all(
+        table,
+        Code {
+            rva: image.text.0,
+            bytes: text,
+        },
+        pdata,
+    );
     let (mut moved, mut missing) = (Vec::new(), Vec::new());
     for &(native, how) in &found {
         match how {
@@ -780,19 +855,38 @@ pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Ta
         "coop: natives checked against the title's code"
     );
     if !moved.is_empty() {
-        tracing::warn!(moved = moved.join(", "), "coop: natives not where the table says, found by id");
+        tracing::warn!(
+            moved = moved.join(", "),
+            "coop: natives not where the table says, found by id"
+        );
     }
     if !missing.is_empty() {
-        tracing::warn!(missing = missing.join(", "), "coop: natives not found; what needs them stays off");
+        tracing::warn!(
+            missing = missing.join(", "),
+            "coop: natives not found; what needs them stays off"
+        );
     }
     let natives = Natives::new(base, &found);
     watchdog();
-    for needed in [Native::PLAYER_PED_ID, Native::GET_FRAME_COUNT, Native::GET_ID_OF_THIS_THREAD, Native::GET_ENTITY_COORDS] {
+    for needed in [
+        Native::PLAYER_PED_ID,
+        Native::GET_FRAME_COUNT,
+        Native::GET_ID_OF_THIS_THREAD,
+        Native::GET_ENTITY_COORDS,
+    ] {
         if !natives.has(needed) {
-            return Err(format!("the native {} was not found in the title", needed.name()));
+            return Err(format!(
+                "the native {} was not found in the title",
+                needed.name()
+            ));
         }
     }
-    let engine = |name: &str| table.functions.get(name).map_or(0, |&rva| base + rva as usize);
+    let engine = |name: &str| {
+        table
+            .functions
+            .get(name)
+            .map_or(0, |&rva| base + rva as usize)
+    };
     let build = u64::from_str_radix(hash.get(..16).unwrap_or_default(), 16).unwrap_or(0);
     let net = switch::open_net(&config, build)?;
     let summary = match (config.role, config.host) {
@@ -807,7 +901,11 @@ pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Ta
         natives,
         pin: engine("pin_object"),
         unpin: engine("unpin_object"),
-        ghost: if config.ghost { Ghost::Absent { retry_ms: 0 } } else { Ghost::Off },
+        ghost: if config.ghost {
+            Ghost::Absent { retry_ms: 0 }
+        } else {
+            Ghost::Off
+        },
         config,
         net,
         election: Election::default(),
@@ -830,7 +928,9 @@ pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Ta
         clock_off: puppet::Errors::default(),
         weather_set: None,
         weather_sets: 0,
-        timing: Timing::new(["read", "share", "ghost", "world", "outfit", "vehicle", "crowd"]),
+        timing: Timing::new([
+            "read", "share", "ghost", "world", "outfit", "vehicle", "crowd",
+        ]),
         car: Car::Absent { retry_ms: 0 },
         seated: None,
         own_car: None,
@@ -952,7 +1052,11 @@ pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Ta
                 game.spot = read_spot();
                 game.calm = true;
                 let port = debug.addr.port();
-                tracing::info!(port, natives = game.all.len(), "coop: debug port open on loopback");
+                tracing::info!(
+                    port,
+                    natives = game.all.len(),
+                    "coop: debug port open on loopback"
+                );
                 println!("coop           debug port on {}", debug.addr);
                 game.debug = Some(debug);
             }
@@ -969,7 +1073,10 @@ pub(crate) unsafe fn install(base: usize, hash: &str, config: Config, table: &Ta
         *GAME.lock().unwrap_or_else(|e| e.into_inner()) = None; // closes the socket
         return Err(format!("hook on PLAYER_PED_ID: {e:#}"));
     }
-    Ok(format!("{summary}, hook on PLAYER_PED_ID at title+{:#x}", hook_at - base))
+    Ok(format!(
+        "{summary}, hook on PLAYER_PED_ID at title+{:#x}",
+        hook_at - base
+    ))
 }
 
 /// Runs before the `PLAYER_PED_ID` handler, in whichever script thread calls it.
@@ -977,7 +1084,11 @@ unsafe extern "C" fn before(regs: *mut Regs) {
     // SAFETY: the thunk's saved registers; rcx is the native's context.
     let ctx = unsafe { (*regs).rcx } as *const NativeContext;
     // SAFETY: the context the title's script VM passes its natives.
-    if ctx.is_null() || unsafe { (*ctx).argc } < 0 || DEAD.load(Ordering::Relaxed) || crate::entry::reloading() {
+    if ctx.is_null()
+        || unsafe { (*ctx).argc } < 0
+        || DEAD.load(Ordering::Relaxed)
+        || crate::entry::reloading()
+    {
         return;
     }
     // Our own PLAYER_PED_ID call comes through here too: never a tick inside a tick.
@@ -986,10 +1097,11 @@ unsafe extern "C" fn before(regs: *mut Regs) {
     }
     let outcome = std::panic::catch_unwind(|| {
         if let Ok(mut game) = GAME.try_lock()
-            && let Some(game) = game.as_mut() {
-                // SAFETY: on a game script thread, inside a native call of the title's own.
-                unsafe { game.tick() };
-            }
+            && let Some(game) = game.as_mut()
+        {
+            // SAFETY: on a game script thread, inside a native call of the title's own.
+            unsafe { game.tick() };
+        }
     });
     if outcome.is_err() {
         DEAD.store(true, Ordering::Relaxed);
@@ -1038,7 +1150,13 @@ impl Game {
                 Verdict::No => return,
                 Verdict::Yes => {}
                 Verdict::Chosen { frames, candidates } => {
-                    tracing::info!(thread, frames, candidates, frame, "coop: its tick runs in this game script thread");
+                    tracing::info!(
+                        thread,
+                        frames,
+                        candidates,
+                        frame,
+                        "coop: its tick runs in this game script thread"
+                    );
                 }
             }
             self.last_frame = frame;
@@ -1058,7 +1176,9 @@ impl Game {
             let t = Instant::now();
             STEP.store(SHARE, Ordering::Relaxed);
             let own_vehicle = match &local {
-                Some(local) if local.move_state == MOVE_VEHICLE && self.vehicles() => self.read_vehicle(local),
+                Some(local) if local.move_state == MOVE_VEHICLE && self.vehicles() => {
+                    self.read_vehicle(local)
+                }
                 _ => {
                     // On foot: no vehicle of this player's now. Left set, the one got out of
                     // still counted as this player's: when the other got into it, it was
@@ -1069,7 +1189,20 @@ impl Game {
                 }
             };
             let happenings = self.happen_out(now, local.as_ref());
-            let (sample, connected, epoch, world_in, outfit_in, car_sample, car_in, crowd_in, looks_in, crowd_outfits_in, heard, peer_now) = {
+            let (
+                sample,
+                connected,
+                epoch,
+                world_in,
+                outfit_in,
+                car_sample,
+                car_in,
+                crowd_in,
+                looks_in,
+                crowd_outfits_in,
+                heard,
+                peer_now,
+            ) = {
                 let mut shared = self.net.shared();
                 shared.local = local;
                 shared.vehicle_out = own_vehicle;
@@ -1103,14 +1236,30 @@ impl Game {
                 }
                 self.report_first(frame, thread, local.as_ref());
             }
-            if let (Some(until), Some(spot), Some(local)) = (self.spot_until, self.spot, local.as_ref()) {
-                let off = (0..3).map(|i| (local.pos[i] - spot[i]).powi(2)).sum::<f32>().sqrt();
+            if let (Some(until), Some(spot), Some(local)) =
+                (self.spot_until, self.spot, local.as_ref())
+            {
+                let off = (0..3)
+                    .map(|i| (local.pos[i] - spot[i]).powi(2))
+                    .sum::<f32>()
+                    .sqrt();
                 if off > 5.0 {
                     let me = self.call(Native::PLAYER_PED_ID, Args::new()).entity();
-                    let args = Args::new().entity(me).vec3(spot).flag(false).flag(false).flag(false).float(-1.0);
+                    let args = Args::new()
+                        .entity(me)
+                        .vec3(spot)
+                        .flag(false)
+                        .flag(false)
+                        .flag(false)
+                        .float(-1.0);
                     self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, args);
                     self.spot_frames = 0;
-                    tracing::info!("coop: debug: player put in the debug zone at ({:.1}, {:.1}, {:.1})", spot[0], spot[1], spot[2]);
+                    tracing::info!(
+                        "coop: debug: player put in the debug zone at ({:.1}, {:.1}, {:.1})",
+                        spot[0],
+                        spot[1],
+                        spot[2]
+                    );
                 } else {
                     self.spot_frames += 1;
                 }
@@ -1128,17 +1277,37 @@ impl Game {
 
             let t = Instant::now();
             STEP.store(VEHICLE, Ordering::Relaxed);
-            self.vehicle_step(now, connected, sample.as_ref(), car_sample.as_ref(), car_in, own_vehicle);
+            self.vehicle_step(
+                now,
+                connected,
+                sample.as_ref(),
+                car_sample.as_ref(),
+                car_in,
+                own_vehicle,
+            );
             self.look_step(now, connected, own_vehicle.as_ref(), looks_in);
             self.timed(VEHICLE, t);
 
             let t = Instant::now();
             STEP.store(CROWD, Ordering::Relaxed);
-            self.crowd_step(now, sample.as_ref().filter(|_| connected), local.as_ref(), crowd_in);
+            self.crowd_step(
+                now,
+                sample.as_ref().filter(|_| connected),
+                local.as_ref(),
+                crowd_in,
+            );
             self.timed(CROWD, t);
-            if now.saturating_sub(self.places_ms) >= PLACES_EVERY_MS && self.recorder.path.is_some() {
+            if now.saturating_sub(self.places_ms) >= PLACES_EVERY_MS && self.recorder.path.is_some()
+            {
                 self.places_ms = now;
-                self.places(now, peer_now, local.as_ref(), own_vehicle.as_ref(), sample.as_ref(), car_sample.as_ref());
+                self.places(
+                    now,
+                    peer_now,
+                    local.as_ref(),
+                    own_vehicle.as_ref(),
+                    sample.as_ref(),
+                    car_sample.as_ref(),
+                );
             }
 
             let t = Instant::now();
@@ -1164,7 +1333,9 @@ impl Game {
                 self.meet_step(sample.as_ref().filter(|_| connected));
             }
             self.timing.end_tick();
-            self.tick_worst_us = self.tick_worst_us.max(tick_started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
+            self.tick_worst_us = self
+                .tick_worst_us
+                .max(tick_started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32);
             if self.measured.elapsed().as_millis() >= 1000 {
                 self.measure(now, connected, local.as_ref(), sample.as_ref());
             }
@@ -1187,16 +1358,33 @@ impl Game {
             if me.is_none() {
                 return None;
             }
-            let pos = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(me).flag(false)).vec3();
-            let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(me)).float();
-            let vel = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(me).flag(false)).vec3();
+            let pos = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(me).flag(false),
+                )
+                .vec3();
+            let heading = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(me))
+                .float();
+            let vel = self
+                .call(
+                    Native::GET_ENTITY_SPEED_VECTOR,
+                    Args::new().entity(me).flag(false),
+                )
+                .vec3();
             if self.model == 0 || self.ticks.is_multiple_of(60) {
-                self.model = self.call(Native::GET_ENTITY_MODEL, Args::new().entity(me)).u64();
+                self.model = self
+                    .call(Native::GET_ENTITY_MODEL, Args::new().entity(me))
+                    .u64();
             }
             let on = |native| self.call(native, Args::new().entity(me)).flag();
             let speed = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt();
             let in_vehicle = self
-                .call(Native::IS_PED_IN_ANY_VEHICLE, Args::new().entity(me).flag(false).flag(false).flag(false))
+                .call(
+                    Native::IS_PED_IN_ANY_VEHICLE,
+                    Args::new().entity(me).flag(false).flag(false).flag(false),
+                )
                 .flag();
             let move_state = if in_vehicle {
                 MOVE_VEHICLE
@@ -1208,27 +1396,53 @@ impl Game {
                 MOVE_WALK
             } else if !self.natives.has(Native::IS_PED_WALKING) && speed > 0.5 {
                 // Without the natives, from the speed alone.
-                if speed > 5.5 { MOVE_SPRINT } else if speed > 2.5 { MOVE_RUN } else { MOVE_WALK }
+                if speed > 5.5 {
+                    MOVE_SPRINT
+                } else if speed > 2.5 {
+                    MOVE_RUN
+                } else {
+                    MOVE_WALK
+                }
             } else {
                 MOVE_STILL
             };
-            let health = self.call(Native::GET_ENTITY_HEALTH, Args::new().entity(me)).int().clamp(0, 0xFFFF) as u16;
+            let health = self
+                .call(Native::GET_ENTITY_HEALTH, Args::new().entity(me))
+                .int()
+                .clamp(0, 0xFFFF) as u16;
             let finite = pos.iter().chain(&vel).all(|v| v.is_finite()) && heading.is_finite();
             if now.saturating_sub(self.scene_read_ms) >= SCENE_READ_MS {
                 self.scene_read_ms = now;
                 let mut flags = 0;
-                for (native, flag) in [(Native::IS_SCREEN_FADED_OUT, FLAG_FADED), (Native::IS_CUTSCENE_PLAYING, FLAG_CUTSCENE), (Native::IS_PLAYER_SWITCH_IN_PROGRESS, FLAG_SWITCH)] {
+                for (native, flag) in [
+                    (Native::IS_SCREEN_FADED_OUT, FLAG_FADED),
+                    (Native::IS_CUTSCENE_PLAYING, FLAG_CUTSCENE),
+                    (Native::IS_PLAYER_SWITCH_IN_PROGRESS, FLAG_SWITCH),
+                ] {
                     if self.natives.has(native) && self.call(native, Args::new()).flag() {
                         flags |= flag;
                     }
                 }
                 if flags != self.scene_flags {
-                    tracing::info!(from = self.scene_flags, to = flags, "coop: scene flags (1 faded, 2 cutscene, 4 switch)");
+                    tracing::info!(
+                        from = self.scene_flags,
+                        to = flags,
+                        "coop: scene flags (1 faded, 2 cutscene, 4 switch)"
+                    );
                 }
                 self.scene_flags = flags;
             }
             let flags = self.scene_flags;
-            finite.then_some(PlayerState { t_ms: now as u32, pos, vel, heading, model: self.model, move_state, flags, health })
+            finite.then_some(PlayerState {
+                t_ms: now as u32,
+                pos,
+                vel,
+                heading,
+                model: self.model,
+                move_state,
+                flags,
+                health,
+            })
         }
     }
 
@@ -1247,14 +1461,26 @@ impl Game {
             Ghost::Absent { retry_ms } => match wanted {
                 Some(sample) if now >= retry_ms => {
                     let model = self.wanted_model(sample);
-                    match unsafe { self.spawn_begin(model, ped_made_at(sample.pos), sample.heading) } {
-                        Ok(holder) => Ghost::Pending { holder, frames: 0, model, started: Instant::now() },
+                    match unsafe {
+                        self.spawn_begin(model, ped_made_at(sample.pos), sample.heading)
+                    } {
+                        Ok(holder) => Ghost::Pending {
+                            holder,
+                            frames: 0,
+                            model,
+                            started: Instant::now(),
+                        },
                         Err(why) => self.spawn_failed(now, &why),
                     }
                 }
                 _ => Ghost::Absent { retry_ms },
             },
-            Ghost::Pending { holder, frames, model, started } => match unsafe { self.spawn_poll(&holder) } {
+            Ghost::Pending {
+                holder,
+                frames,
+                model,
+                started,
+            } => match unsafe { self.spawn_poll(&holder) } {
                 Ok(Some(entity)) => {
                     self.spawns += 1;
                     // A new copy holds nothing yet.
@@ -1269,10 +1495,22 @@ impl Game {
                     );
                     unsafe {
                         self.show(entity);
-                        self.call(Native::SET_ENTITY_INVINCIBLE, Args::new().entity(entity).flag(true));
-                        self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(entity).flag(true).flag(true));
-                        self.call(Native::TASK_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, Args::new().entity(entity).flag(true));
-                        for native in [Native::SET_PED_KEEP_TASK, Native::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT] {
+                        self.call(
+                            Native::SET_ENTITY_INVINCIBLE,
+                            Args::new().entity(entity).flag(true),
+                        );
+                        self.call(
+                            Native::SET_ENTITY_AS_MISSION_ENTITY,
+                            Args::new().entity(entity).flag(true).flag(true),
+                        );
+                        self.call(
+                            Native::TASK_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS,
+                            Args::new().entity(entity).flag(true),
+                        );
+                        for native in [
+                            Native::SET_PED_KEEP_TASK,
+                            Native::SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT,
+                        ] {
                             if self.natives.has(native) {
                                 let on = native == Native::SET_PED_KEEP_TASK;
                                 self.call(native, Args::new().entity(entity).flag(on));
@@ -1282,7 +1520,12 @@ impl Game {
                     self.ped_ctl.steer = puppet::Steer::default();
                     Ghost::Live { entity, model }
                 }
-                Ok(None) if frames < SPAWN_FRAMES => Ghost::Pending { holder, frames: frames + 1, model, started },
+                Ok(None) if frames < SPAWN_FRAMES => Ghost::Pending {
+                    holder,
+                    frames: frames + 1,
+                    model,
+                    started,
+                },
                 Ok(None) => {
                     // Releasing a task that still runs corrupts the script heap: it stays held.
                     std::mem::forget(holder);
@@ -1293,21 +1536,34 @@ impl Game {
             Ghost::Live { entity, model } => match wanted {
                 None => {
                     unsafe { self.delete(entity) };
-                    tracing::info!("coop: the other player's ped was removed (no longer connected)");
+                    tracing::info!(
+                        "coop: the other player's ped was removed (no longer connected)"
+                    );
                     Ghost::Absent { retry_ms: now }
                 }
                 Some(sample) => {
                     let gone = self.ticks.is_multiple_of(30)
                         && self.natives.has(Native::DOES_ENTITY_EXIST)
-                        && !unsafe { self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity)) }.flag();
+                        && !unsafe {
+                            self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity))
+                        }
+                        .flag();
                     let other_model = self.wanted_model(sample) != model;
                     if gone {
-                        tracing::warn!("coop: the other player's ped is gone from the world (the game removed it); creating it again");
-                        Ghost::Absent { retry_ms: now + 2000 }
+                        tracing::warn!(
+                            "coop: the other player's ped is gone from the world (the game removed it); creating it again"
+                        );
+                        Ghost::Absent {
+                            retry_ms: now + 2000,
+                        }
                     } else if other_model {
                         unsafe { self.delete(entity) };
-                        tracing::info!("coop: the other player changed character; creating their ped again");
-                        Ghost::Absent { retry_ms: now + 500 }
+                        tracing::info!(
+                            "coop: the other player changed character; creating their ped again"
+                        );
+                        Ghost::Absent {
+                            retry_ms: now + 500,
+                        }
                     } else {
                         // In the other player's vehicle the copy goes where the vehicle goes.
                         let seated = self.seated.is_some_and(|(ped, ..)| ped == entity);
@@ -1335,11 +1591,21 @@ impl Game {
     fn spawn_failed(&mut self, now: u64, why: &str) -> Ghost {
         self.spawn_failures += 1;
         if self.spawn_failures >= SPAWN_TRIES {
-            tracing::error!(why, tries = self.spawn_failures, "coop: the other player's ped could not be created; no more tries this run");
+            tracing::error!(
+                why,
+                tries = self.spawn_failures,
+                "coop: the other player's ped could not be created; no more tries this run"
+            );
             Ghost::Off
         } else {
-            tracing::warn!(why, tries = self.spawn_failures, "coop: the other player's ped was not created; trying again in 10 s");
-            Ghost::Absent { retry_ms: now + SPAWN_RETRY_MS }
+            tracing::warn!(
+                why,
+                tries = self.spawn_failures,
+                "coop: the other player's ped was not created; trying again in 10 s"
+            );
+            Ghost::Absent {
+                retry_ms: now + SPAWN_RETRY_MS,
+            }
         }
     }
 
@@ -1350,11 +1616,15 @@ impl Game {
     /// As [`Game::tick`].
     unsafe fn current_program(&self) -> Result<usize, String> {
         let block = title_tls_block().ok_or("no title TLS block on this thread")?;
-        let context = peek_u64(block + 0x1478).filter(|&c| c != 0).ok_or("no script context on this thread")? as usize;
+        let context = peek_u64(block + 0x1478)
+            .filter(|&c| c != 0)
+            .ok_or("no script context on this thread")? as usize;
         let vtable = peek_u64(context).ok_or("script context unreadable")? as usize;
         let getter = peek_u64(vtable + 0x20).ok_or("script context vtable unreadable")? as usize;
         if !(self.base..self.end).contains(&getter) {
-            return Err(format!("script context's program getter {getter:#x} is outside the title"));
+            return Err(format!(
+                "script context's program getter {getter:#x} is outside the title"
+            ));
         }
         // SAFETY: the title's own virtual call on its own object, as its task builder
         // (RVA 0x192D3C0) makes it on this thread.
@@ -1362,7 +1632,11 @@ impl Game {
             let getter: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(getter);
             getter(context)
         };
-        if program == 0 { Err("the script thread has no program".into()) } else { Ok(program) }
+        if program == 0 {
+            Err("the script thread has no program".into())
+        } else {
+            Ok(program)
+        }
     }
 
     /// The token `program` knows the ped task type by: its type ranges are
@@ -1386,7 +1660,9 @@ impl Game {
             let module = u64::from_le_bytes(entry[0..8].try_into().unwrap_or_default()) as usize;
             let first = u32::from_le_bytes(entry[16..20].try_into().unwrap_or_default());
             let end = u32::from_le_bytes(entry[20..24].try_into().unwrap_or_default());
-            let Some(types) = peek_u64(module + 0x30).map(|v| v as usize) else { continue };
+            let Some(types) = peek_u64(module + 0x30).map(|v| v as usize) else {
+                continue;
+            };
             if end < first || end - first > 1_000_000 {
                 continue;
             }
@@ -1398,7 +1674,11 @@ impl Game {
                 }
                 searched += n as u32;
                 for k in 0..n {
-                    let hash = u64::from_le_bytes(records[k * 136 + 0x10..k * 136 + 0x18].try_into().unwrap_or_default());
+                    let hash = u64::from_le_bytes(
+                        records[k * 136 + 0x10..k * 136 + 0x18]
+                            .try_into()
+                            .unwrap_or_default(),
+                    );
                     if hash == wanted {
                         let token = at + k as u32;
                         self.tokens.insert((program, wanted), token);
@@ -1428,7 +1708,12 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn spawn_begin(&mut self, model: u64, pos: [f32; 3], heading: f32) -> Result<Box<[u64; 4]>, String> {
+    unsafe fn spawn_begin(
+        &mut self,
+        model: u64,
+        pos: [f32; 3],
+        heading: f32,
+    ) -> Result<Box<[u64; 4]>, String> {
         if model == 0 {
             return Err("no model to create yet".into());
         }
@@ -1488,10 +1773,13 @@ impl Game {
     unsafe fn spawn_poll(&mut self, holder: &[u64; 4]) -> Result<Option<EntityRef>, String> {
         let handle = holder[0] as u32;
         let block = title_tls_block().ok_or("no title TLS block on this thread")?;
-        let heap = peek_u64(block + 0x1470).filter(|&h| h != 0).ok_or("no script heap on this thread")? as usize;
+        let heap = peek_u64(block + 0x1470)
+            .filter(|&h| h != 0)
+            .ok_or("no script heap on this thread")? as usize;
         let slots = peek_u64(heap + 0x1610).ok_or("script heap unreadable")? as usize;
         let stride = peek_u32(heap + 0x161C).ok_or("script heap unreadable")? as usize;
-        let slot = peek_u64(slots + ((handle >> 4) & 0xFF_FFFF) as usize * stride).ok_or("handle slot unreadable")?;
+        let slot = peek_u64(slots + ((handle >> 4) & 0xFF_FFFF) as usize * stride)
+            .ok_or("handle slot unreadable")?;
         let task = (slot & 0x00FF_FFFF_FFFF_FFFF) as usize;
         let mut bytes = [0u8; 0x40];
         if task == 0 || !peek_bytes(task, &mut bytes) {
@@ -1513,7 +1801,11 @@ impl Game {
             return Err("the game refused the create request (error in the task)".into());
         }
         let entity = EntityRef([cell(0x28), cell(0x30)]);
-        if entity.is_none() { Err("the finished task holds no entity".into()) } else { Ok(Some(entity)) }
+        if entity.is_none() {
+            Err("the finished task holds no entity".into())
+        } else {
+            Ok(Some(entity))
+        }
     }
 
     fn vehicles(&self) -> bool {
@@ -1544,41 +1836,97 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             let me = self.call(Native::PLAYER_PED_ID, Args::new()).entity();
-            let vehicle = self.call(Native::GET_VEHICLE_PED_IS_USING, Args::new().entity(me).flag(false)).entity();
+            let vehicle = self
+                .call(
+                    Native::GET_VEHICLE_PED_IS_USING,
+                    Args::new().entity(me).flag(false),
+                )
+                .entity();
             if vehicle.is_none() {
                 self.own_car = None;
                 return None;
             }
-            let known = self.own_car.filter(|&(entity, ..)| entity == vehicle && !self.ticks.is_multiple_of(60));
+            let known = self
+                .own_car
+                .filter(|&(entity, ..)| entity == vehicle && !self.ticks.is_multiple_of(60));
             let (model, seat) = match known {
                 Some((_, model, seat)) => (model, seat),
                 None => {
-                    let model = self.call(Native::GET_ENTITY_MODEL, Args::new().entity(vehicle)).u64();
+                    let model = self
+                        .call(Native::GET_ENTITY_MODEL, Args::new().entity(vehicle))
+                        .u64();
                     let seat = (-1..=6i8)
-                        .find(|&s| self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(vehicle).int(i32::from(s))).entity() == me)
+                        .find(|&s| {
+                            self.call(
+                                Native::GET_PED_IN_VEHICLE_SEAT,
+                                Args::new().entity(vehicle).int(i32::from(s)),
+                            )
+                            .entity()
+                                == me
+                        })
                         .unwrap_or(-1);
                     self.own_car = Some((vehicle, model, seat));
                     self.last_car = Some((vehicle, model));
                     (model, seat)
                 }
             };
-            let pos = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(vehicle).flag(false)).vec3();
-            let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(vehicle)).float();
-            let vel = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(vehicle).flag(false)).vec3();
-            let rot = self.call(Native::GET_ENTITY_ROTATION, Args::new().entity(vehicle).int(2)).vec3();
+            let pos = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(vehicle).flag(false),
+                )
+                .vec3();
+            let heading = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(vehicle))
+                .float();
+            let vel = self
+                .call(
+                    Native::GET_ENTITY_SPEED_VECTOR,
+                    Args::new().entity(vehicle).flag(false),
+                )
+                .vec3();
+            let rot = self
+                .call(
+                    Native::GET_ENTITY_ROTATION,
+                    Args::new().entity(vehicle).int(2),
+                )
+                .vec3();
             let steer = if self.natives.has(Native::GET_VEHICLE_STEERING_ANGLE) {
-                self.call(Native::GET_VEHICLE_STEERING_ANGLE, Args::new().entity(vehicle)).float()
+                self.call(
+                    Native::GET_VEHICLE_STEERING_ANGLE,
+                    Args::new().entity(vehicle),
+                )
+                .float()
             } else {
                 0.0
             };
-            let input = if seat == -1 { self.car_input(vehicle) } else { None };
-            let ok = pos.iter().chain(&vel).chain(&rot).all(|v| v.is_finite()) && heading.is_finite() && model != 0;
+            let input = if seat == -1 {
+                self.car_input(vehicle)
+            } else {
+                None
+            };
+            let ok = pos.iter().chain(&vel).chain(&rot).all(|v| v.is_finite())
+                && heading.is_finite()
+                && model != 0;
             ok.then_some(VehicleState {
-                state: PlayerState { t_ms: local.t_ms, pos, vel, heading, model, move_state: MOVE_VEHICLE, flags: 0, health: 0 },
+                state: PlayerState {
+                    t_ms: local.t_ms,
+                    pos,
+                    vel,
+                    heading,
+                    model,
+                    move_state: MOVE_VEHICLE,
+                    flags: 0,
+                    health: 0,
+                },
                 pitch: rot[0],
                 roll: rot[1],
                 seat,
-                steer: if steer.is_finite() { steer.clamp(-1.5, 1.5) } else { 0.0 },
+                steer: if steer.is_finite() {
+                    steer.clamp(-1.5, 1.5)
+                } else {
+                    0.0
+                },
                 input,
             })
         }
@@ -1589,12 +1937,18 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn car_input(&self, vehicle: EntityRef) -> Option<CarInput> {
-        if !self.natives.has(Native::TRY_GET_VEHICLE_CONTROL_INPUT_VALUE) {
+        if !self
+            .natives
+            .has(Native::TRY_GET_VEHICLE_CONTROL_INPUT_VALUE)
+        {
             return None;
         }
         let read = |key: u32| {
             let mut cell = 0u64;
-            let args = Args::new().entity(vehicle).cell(u64::from(key)).cell(&mut cell as *mut u64 as u64);
+            let args = Args::new()
+                .entity(vehicle)
+                .cell(u64::from(key))
+                .cell(&mut cell as *mut u64 as u64);
             // SAFETY: as `tick`; the out cell lives across the call.
             let ok = unsafe { self.call(Native::TRY_GET_VEHICLE_CONTROL_INPUT_VALUE, args) }.flag();
             let v = f32::from_bits(cell as u32);
@@ -1613,9 +1967,23 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn set_car_input(&self, vehicle: EntityRef, input: &CarInput) {
-        for (key, v) in [(INPUT_THROTTLE, input.throttle), (INPUT_BRAKE, input.brake), (INPUT_STEER, input.steer), (INPUT_HANDBRAKE, input.handbrake)] {
+        for (key, v) in [
+            (INPUT_THROTTLE, input.throttle),
+            (INPUT_BRAKE, input.brake),
+            (INPUT_STEER, input.steer),
+            (INPUT_HANDBRAKE, input.handbrake),
+        ] {
             // SAFETY: as `tick`.
-            unsafe { self.call(Native::SET_VEHICLE_CONTROL_INPUT_FLOAT, Args::new().entity(vehicle).cell(u64::from(key)).float(v).int(0)) };
+            unsafe {
+                self.call(
+                    Native::SET_VEHICLE_CONTROL_INPUT_FLOAT,
+                    Args::new()
+                        .entity(vehicle)
+                        .cell(u64::from(key))
+                        .float(v)
+                        .int(0),
+                )
+            };
         }
     }
 
@@ -1625,7 +1993,12 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn vehicle_begin(&mut self, model: u64, pos: [f32; 3], heading: f32) -> Result<Box<[u64; 4]>, String> {
+    unsafe fn vehicle_begin(
+        &mut self,
+        model: u64,
+        pos: [f32; 3],
+        heading: f32,
+    ) -> Result<Box<[u64; 4]>, String> {
         if model == 0 {
             return Err("no vehicle model".into());
         }
@@ -1633,7 +2006,8 @@ impl Game {
         unsafe {
             let program = self.current_program()?;
             let token = self.token_for(program, VEHICLE_TASK_TYPE)?;
-            let pair = |low: f32, high: f32| u64::from(low.to_bits()) | u64::from(high.to_bits()) << 32;
+            let pair =
+                |low: f32, high: f32| u64::from(low.to_bits()) | u64::from(high.to_bits()) << 32;
             let mut cells = [0u64; 14];
             cells[0] = model;
             cells[3] = 0xFFFF_FFFF_0000_0000; // -1 at +0x1C
@@ -1657,10 +2031,17 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn unseat(&mut self) {
-        let Some((ped, ..)) = self.seated.take() else { return };
+        let Some((ped, ..)) = self.seated.take() else {
+            return;
+        };
         if matches!(&self.ghost, Ghost::Live { entity, .. } if *entity == ped) {
             // SAFETY: as `tick`. On foot again, the next frame's walk puts it where they are.
-            unsafe { self.call(Native::CLEAR_PED_TASKS_IMMEDIATELY, Args::new().entity(ped).flag(false).flag(false)) };
+            unsafe {
+                self.call(
+                    Native::CLEAR_PED_TASKS_IMMEDIATELY,
+                    Args::new().entity(ped).flag(false).flag(false),
+                )
+            };
             self.ped_ctl.steer = puppet::Steer::default();
         }
     }
@@ -1676,9 +2057,16 @@ impl Game {
             _ => None,
         };
         match self.seated {
-            Some((ped, ..)) if Some(ped) == ghost && self.natives.has(Native::TASK_LEAVE_ANY_VEHICLE) => {
+            Some((ped, ..))
+                if Some(ped) == ghost && self.natives.has(Native::TASK_LEAVE_ANY_VEHICLE) =>
+            {
                 // SAFETY: as `tick`.
-                unsafe { self.call(Native::TASK_LEAVE_ANY_VEHICLE, Args::new().entity(ped).int(0).int(0)) };
+                unsafe {
+                    self.call(
+                        Native::TASK_LEAVE_ANY_VEHICLE,
+                        Args::new().entity(ped).int(0).int(0),
+                    )
+                };
                 self.seated = None;
                 self.happen.hold_until = now + LEAVE_MS;
                 self.ped_ctl.steer = puppet::Steer::default();
@@ -1703,67 +2091,149 @@ impl Game {
         let t_ms = local.t_ms;
         let mut send = |what: What, happen: &mut Happen| {
             happen.sent[usize::from(what.kind()).min(6)] += 1;
-            out.push(Happening { id: 0, t_ms, subject: 0, what });
+            out.push(Happening {
+                id: 0,
+                t_ms,
+                subject: 0,
+                what,
+            });
         };
         // SAFETY (the calls below): as `tick`.
         unsafe {
             let me = self.call(Native::PLAYER_PED_ID, Args::new()).entity();
             let has = |n| self.natives.has(n);
             if has(Native::IS_PED_RAGDOLL) {
-                let ragdoll = self.call(Native::IS_PED_RAGDOLL, Args::new().entity(me)).flag();
-                if ragdoll && (!self.happen.ragdoll || now.saturating_sub(self.happen.ragdoll_sent_ms) >= RAGDOLL_RESEND_MS) {
+                let ragdoll = self
+                    .call(Native::IS_PED_RAGDOLL, Args::new().entity(me))
+                    .flag();
+                if ragdoll
+                    && (!self.happen.ragdoll
+                        || now.saturating_sub(self.happen.ragdoll_sent_ms) >= RAGDOLL_RESEND_MS)
+                {
                     self.happen.ragdoll_sent_ms = now;
-                    send(What::Ragdoll { start: true, min_ms: RAGDOLL_PIECE_MS, max_ms: RAGDOLL_PIECE_MS, push: [0.0; 3] }, &mut self.happen);
+                    send(
+                        What::Ragdoll {
+                            start: true,
+                            min_ms: RAGDOLL_PIECE_MS,
+                            max_ms: RAGDOLL_PIECE_MS,
+                            push: [0.0; 3],
+                        },
+                        &mut self.happen,
+                    );
                 } else if !ragdoll && self.happen.ragdoll {
-                    send(What::Ragdoll { start: false, min_ms: 0, max_ms: 0, push: [0.0; 3] }, &mut self.happen);
+                    send(
+                        What::Ragdoll {
+                            start: false,
+                            min_ms: 0,
+                            max_ms: 0,
+                            push: [0.0; 3],
+                        },
+                        &mut self.happen,
+                    );
                 }
                 self.happen.ragdoll = ragdoll;
             }
             if has(Native::IS_PED_SHOOTING)
                 && now.saturating_sub(self.happen.shot_ms) >= SHOT_GAP_MS
-                && self.call(Native::IS_PED_SHOOTING, Args::new().entity(me)).flag()
+                && self
+                    .call(Native::IS_PED_SHOOTING, Args::new().entity(me))
+                    .flag()
             {
                 self.happen.shot_ms = now;
                 let mut weapon = 0u64;
                 if has(Native::GET_CURRENT_PED_WEAPON) {
-                    let args = Args::new().entity(me).cell(&mut weapon as *mut u64 as u64).int(0).flag(false);
+                    let args = Args::new()
+                        .entity(me)
+                        .cell(&mut weapon as *mut u64 as u64)
+                        .int(0)
+                        .flag(false);
                     self.call(Native::GET_CURRENT_PED_WEAPON, args);
                 }
                 let mut hit = [0u64; 2];
                 let impact = has(Native::GET_PED_LAST_WEAPON_IMPACT_COORD)
-                    && self.call(Native::GET_PED_LAST_WEAPON_IMPACT_COORD, Args::new().entity(me).cell(hit.as_mut_ptr() as u64)).flag();
+                    && self
+                        .call(
+                            Native::GET_PED_LAST_WEAPON_IMPACT_COORD,
+                            Args::new().entity(me).cell(hit.as_mut_ptr() as u64),
+                        )
+                        .flag();
                 let target = if impact {
-                    [f32::from_bits(hit[0] as u32), f32::from_bits((hit[0] >> 32) as u32), f32::from_bits(hit[1] as u32)]
+                    [
+                        f32::from_bits(hit[0] as u32),
+                        f32::from_bits((hit[0] >> 32) as u32),
+                        f32::from_bits(hit[1] as u32),
+                    ]
                 } else {
                     // Nothing hit (or unknown): a point far along where the player faces.
-                    [local.pos[0] - local.heading.sin() * 50.0, local.pos[1] + local.heading.cos() * 50.0, local.pos[2] + 0.5]
+                    [
+                        local.pos[0] - local.heading.sin() * 50.0,
+                        local.pos[1] + local.heading.cos() * 50.0,
+                        local.pos[2] + 0.5,
+                    ]
                 };
                 if target.iter().all(|v| v.is_finite()) {
-                    send(What::Shot { weapon: weapon as u32, target }, &mut self.happen);
+                    send(
+                        What::Shot {
+                            weapon: weapon as u32,
+                            target,
+                        },
+                        &mut self.happen,
+                    );
                 }
             }
             if has(Native::IS_PED_GETTING_INTO_A_VEHICLE) {
-                let getting_in = self.call(Native::IS_PED_GETTING_INTO_A_VEHICLE, Args::new().entity(me)).flag();
+                let getting_in = self
+                    .call(
+                        Native::IS_PED_GETTING_INTO_A_VEHICLE,
+                        Args::new().entity(me),
+                    )
+                    .flag();
                 if getting_in && !self.happen.getting_in {
                     let seat = if has(Native::GET_SEAT_PED_IS_TRYING_TO_ENTER) {
-                        self.call(Native::GET_SEAT_PED_IS_TRYING_TO_ENTER, Args::new().entity(me)).int().clamp(-1, 15) as i8
+                        self.call(
+                            Native::GET_SEAT_PED_IS_TRYING_TO_ENTER,
+                            Args::new().entity(me),
+                        )
+                        .int()
+                        .clamp(-1, 15) as i8
                     } else {
                         -1
                     };
                     self.happen.seat = seat;
-                    send(What::Enter { vehicle: 0, seat, warp: false }, &mut self.happen);
+                    send(
+                        What::Enter {
+                            vehicle: 0,
+                            seat,
+                            warp: false,
+                        },
+                        &mut self.happen,
+                    );
                 }
                 self.happen.getting_in = getting_in;
             }
             let in_vehicle = local.move_state == MOVE_VEHICLE;
             if self.happen.in_vehicle && !in_vehicle {
-                send(What::Exit { seat: self.happen.seat, warp: false }, &mut self.happen);
+                send(
+                    What::Exit {
+                        seat: self.happen.seat,
+                        warp: false,
+                    },
+                    &mut self.happen,
+                );
             }
             self.happen.in_vehicle = in_vehicle;
             if let Some(before) = self.happen.health
-                && local.health < before {
-                    send(What::Damage { health: local.health, armour: 0, weapon: 0 }, &mut self.happen);
-                }
+                && local.health < before
+            {
+                send(
+                    What::Damage {
+                        health: local.health,
+                        armour: 0,
+                        weapon: 0,
+                    },
+                    &mut self.happen,
+                );
+            }
             self.happen.health = Some(local.health);
         }
         // SAFETY: as `tick`.
@@ -1780,8 +2250,14 @@ impl Game {
     unsafe fn speech_out(&mut self, now: u64, local: &PlayerState) -> Vec<Happening> {
         use crate::speech::{MUTE_AFTER_MS, POLL_MS, RADIUS_M};
         let mut out = Vec::new();
-        let needed = [Native::_GET_LAST_PLAYED_SPEECH_FOR_PED, Native::_GET_PLAYING_SPEECH_CONTEXT];
-        if !self.config.speech || now < self.speech_next_ms || !needed.iter().all(|&n| self.natives.has(n)) {
+        let needed = [
+            Native::_GET_LAST_PLAYED_SPEECH_FOR_PED,
+            Native::_GET_PLAYING_SPEECH_CONTEXT,
+        ];
+        if !self.config.speech
+            || now < self.speech_next_ms
+            || !needed.iter().all(|&n| self.natives.has(n))
+        {
             return out;
         }
         self.speech_next_ms = now + POLL_MS;
@@ -1791,15 +2267,31 @@ impl Game {
             let mut peds = vec![(0u32, me)];
             if self.config.role == Role::Host {
                 let ghost_at = match &self.ghost {
-                    Ghost::Live { entity, .. } => Some(self.call(Native::GET_ENTITY_COORDS, Args::new().entity(*entity).flag(false)).vec3()),
+                    Ghost::Live { entity, .. } => Some(
+                        self.call(
+                            Native::GET_ENTITY_COORDS,
+                            Args::new().entity(*entity).flag(false),
+                        )
+                        .vec3(),
+                    ),
                     _ => None,
                 };
                 for &(id, ped) in &self.crowd_sent_keys {
-                    if id == 0 || !self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped)).flag() {
+                    if id == 0
+                        || !self
+                            .call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped))
+                            .flag()
+                    {
                         continue;
                     }
-                    let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(ped).flag(false)).vec3();
-                    let near = puppet::distance(at, local.pos) <= RADIUS_M || ghost_at.is_some_and(|g| puppet::distance(at, g) <= RADIUS_M);
+                    let at = self
+                        .call(
+                            Native::GET_ENTITY_COORDS,
+                            Args::new().entity(ped).flag(false),
+                        )
+                        .vec3();
+                    let near = puppet::distance(at, local.pos) <= RADIUS_M
+                        || ghost_at.is_some_and(|g| puppet::distance(at, g) <= RADIUS_M);
                     if near {
                         peds.push((u32::from(id), ped));
                     }
@@ -1810,17 +2302,38 @@ impl Game {
                 let playing = read(Native::_GET_PLAYING_SPEECH_CONTEXT);
                 let last = read(Native::_GET_LAST_PLAYED_SPEECH_FOR_PED);
                 // The voice hash (voice_hash): the copy is given it before it says the line.
-                let voice = if playing != 0 { self.voice_hash(ped) } else { 0 };
+                let voice = if playing != 0 {
+                    self.voice_hash(ped)
+                } else {
+                    0
+                };
                 if let Some(line) = self.speech_watch.look(now, subject, playing, last, voice) {
-                    tracing::info!(subject, context = format!("{:#x}", line.context), "coop: speech out");
-                    out.push(Happening { id: 0, t_ms: local.t_ms, subject, what: What::Speech { voice, context: line.context, line: 0 } });
+                    tracing::info!(
+                        subject,
+                        context = format!("{:#x}", line.context),
+                        "coop: speech out"
+                    );
+                    out.push(Happening {
+                        id: 0,
+                        t_ms: local.t_ms,
+                        subject,
+                        what: What::Speech {
+                            voice,
+                            context: line.context,
+                            line: 0,
+                        },
+                    });
                 }
             }
-            self.speech_watch.forget_older(now.saturating_sub(MUTE_AFTER_MS));
+            self.speech_watch
+                .forget_older(now.saturating_sub(MUTE_AFTER_MS));
             if self.config.role == Role::Guest && self.natives.has(Native::STOP_PED_SPEAKING) {
                 for subject in self.speech_say.to_mute(now) {
                     if let Some(ped) = self.speech_ped(subject) {
-                        self.call(Native::STOP_PED_SPEAKING, Args::new().entity(ped).flag(true));
+                        self.call(
+                            Native::STOP_PED_SPEAKING,
+                            Args::new().entity(ped).flag(true),
+                        );
                     }
                 }
             }
@@ -1838,7 +2351,10 @@ impl Game {
             };
         }
         let id = u16::try_from(subject).ok()?;
-        self.copies.get(&id).filter(|c| !c.vehicle).and_then(|c| c.body.entity())
+        self.copies
+            .get(&id)
+            .filter(|c| !c.vehicle)
+            .and_then(|c| c.body.entity())
     }
 
     /// Every audio metadata object of manager 0 (`[0x14764E3A0]`): address -> hash, the
@@ -1847,13 +2363,19 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     #[allow(clippy::type_complexity)]
-    unsafe fn audio_objects(&self) -> Result<(HashMap<u64, u32>, String, HashMap<u8, u32>, u32), &'static str> {
+    unsafe fn audio_objects(
+        &self,
+    ) -> Result<(HashMap<u64, u32>, String, HashMap<u8, u32>, u32), &'static str> {
         let table = self.base + 0x764_E3A0;
-        let mgr = peek_u64(table).filter(|&m| m != 0).ok_or("no audio manager 0")? as usize;
+        let mgr = peek_u64(table)
+            .filter(|&m| m != 0)
+            .ok_or("no audio manager 0")? as usize;
         let chunks = peek_u64(mgr + 0x58).ok_or("no chunks")? as usize;
         let count = peek_u32(mgr + 0x60).ok_or("no count")? & 0xFFFF;
-        let mut rows = String::from("hash	chunk	value	type	object
-");
+        let mut rows = String::from(
+            "hash	chunk	value	type	object
+",
+        );
         let mut objects: HashMap<u64, u32> = HashMap::new();
         let mut kinds: HashMap<u8, u32> = HashMap::new();
         for c in 0..count as usize {
@@ -1872,11 +2394,17 @@ impl Game {
                 let value = u64::from(u32::from_le_bytes(e[4..8].try_into().unwrap()));
                 let object = data + value as usize;
                 let mut kind = [0u8; 1];
-                let kind = if peek_bytes(object, &mut kind) { kind[0] } else { 0xFF };
+                let kind = if peek_bytes(object, &mut kind) {
+                    kind[0]
+                } else {
+                    0xFF
+                };
                 *kinds.entry(kind).or_default() += 1;
                 objects.insert(object as u64, hash);
-                rows += &format!("{hash:#010x}	{c}	{value:#x}	{kind:#04x}	{object:#x}
-");
+                rows += &format!(
+                    "{hash:#010x}	{c}	{value:#x}	{kind:#04x}	{object:#x}
+"
+                );
             }
         }
         Ok((objects, rows, kinds, count))
@@ -1890,18 +2418,28 @@ impl Game {
     /// As [`Game::tick`]; `ped` a live ped.
     unsafe fn voice_object(&self, ped: EntityRef) -> (usize, usize, usize, u64) {
         unsafe {
-            let cped_of: unsafe extern "C" fn(*const [u64; 2]) -> usize = std::mem::transmute(self.base + 0x526_E340);
-            let comp_of: unsafe extern "C" fn(usize, u32) -> usize = std::mem::transmute(self.base + 0xA6_0AF0);
+            let cped_of: unsafe extern "C" fn(*const [u64; 2]) -> usize =
+                std::mem::transmute(self.base + 0x526_E340);
+            let comp_of: unsafe extern "C" fn(usize, u32) -> usize =
+                std::mem::transmute(self.base + 0xA6_0AF0);
             let cped = cped_of(&ped.0);
             let comp = if cped != 0 { comp_of(cped, 8) } else { 0 };
-            let slot = match (comp != 0).then(|| peek_u64(comp)).flatten().and_then(|vt| peek_u64(vt as usize + 0x48)) {
+            let slot = match (comp != 0)
+                .then(|| peek_u64(comp))
+                .flatten()
+                .and_then(|vt| peek_u64(vt as usize + 0x48))
+            {
                 Some(f) if (self.base..self.end).contains(&(f as usize)) => {
                     let f: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(f as usize);
                     f(comp)
                 }
                 _ => 0,
             };
-            let voice = if slot != 0 { peek_u64(slot + 0x20).unwrap_or(0) } else { 0 };
+            let voice = if slot != 0 {
+                peek_u64(slot + 0x20).unwrap_or(0)
+            } else {
+                0
+            };
             (cped, comp, slot, voice)
         }
     }
@@ -1916,7 +2454,10 @@ impl Game {
                 self.voice_hashes = Some(self.audio_objects().map(|t| t.0).unwrap_or_default());
             }
             let (_, _, _, object) = self.voice_object(ped);
-            self.voice_hashes.as_ref().and_then(|m| m.get(&object).copied()).unwrap_or(0)
+            self.voice_hashes
+                .as_ref()
+                .and_then(|m| m.get(&object).copied())
+                .unwrap_or(0)
         }
     }
 
@@ -1924,12 +2465,23 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn speech_in(&mut self, now: u64, subject: u32, voice: u32, context: u32, line: u32) -> bool {
+    unsafe fn speech_in(
+        &mut self,
+        now: u64,
+        subject: u32,
+        voice: u32,
+        context: u32,
+        line: u32,
+    ) -> bool {
         if !self.config.speech || !self.natives.has(Native::PLAY_PED_AMBIENT_SPEECH_NATIVE) {
             return false;
         }
         let Some(ped) = self.speech_ped(subject) else {
-            tracing::info!(subject, context = format!("{context:#x}"), "coop: speech in, no copy to say it");
+            tracing::info!(
+                subject,
+                context = format!("{context:#x}"),
+                "coop: speech in, no copy to say it"
+            );
             return false;
         };
         if !self.speech_say.admit(now, subject, context) {
@@ -1938,7 +2490,10 @@ impl Game {
         // SAFETY (the calls below): as `tick`.
         unsafe {
             if self.natives.has(Native::STOP_PED_SPEAKING) {
-                self.call(Native::STOP_PED_SPEAKING, Args::new().entity(ped).flag(false));
+                self.call(
+                    Native::STOP_PED_SPEAKING,
+                    Args::new().entity(ped).flag(false),
+                );
             }
         }
         // Said at the next tick: in the same frame as the unmute the game refuses it
@@ -1953,10 +2508,18 @@ impl Game {
     /// As [`Game::tick`].
     unsafe fn speech_say_pending(&mut self) {
         for (subject, voice, context, line) in std::mem::take(&mut self.speech_pending) {
-            let Some(ped) = self.speech_ped(subject) else { continue };
+            let Some(ped) = self.speech_ped(subject) else {
+                continue;
+            };
             // SAFETY: as `tick`.
             let said = unsafe { self.say(ped, context, voice, line) };
-            tracing::info!(subject, said, voice = format!("{voice:#x}"), context = format!("{context:#x}"), "coop: speech in");
+            tracing::info!(
+                subject,
+                said,
+                voice = format!("{voice:#x}"),
+                context = format!("{context:#x}"),
+                "coop: speech in"
+            );
         }
     }
 
@@ -1967,14 +2530,24 @@ impl Game {
     unsafe fn say(&self, ped: EntityRef, context: u32, voice: u32, line: u32) -> bool {
         unsafe {
             if voice != 0 && self.natives.has(Native::SET_AMBIENT_VOICE_NAME) {
-                self.call(Native::SET_AMBIENT_VOICE_NAME, Args::new().entity(ped).cell(u64::from(voice)));
+                self.call(
+                    Native::SET_AMBIENT_VOICE_NAME,
+                    Args::new().entity(ped).cell(u64::from(voice)),
+                );
             }
             if self.natives.has(Native::STOP_PED_SPEAKING) {
-                self.call(Native::STOP_PED_SPEAKING, Args::new().entity(ped).flag(false));
+                self.call(
+                    Native::STOP_PED_SPEAKING,
+                    Args::new().entity(ped).flag(false),
+                );
             }
             let request = crate::speech::request(context, voice, line as i32);
             // The request is read during the call only.
-            self.call(Native::PLAY_PED_AMBIENT_SPEECH_NATIVE, Args::new().entity(ped).cell(request.as_ptr() as u64)).flag()
+            self.call(
+                Native::PLAY_PED_AMBIENT_SPEECH_NATIVE,
+                Args::new().entity(ped).cell(request.as_ptr() as u64),
+            )
+            .flag()
         }
     }
 
@@ -1998,7 +2571,12 @@ impl Game {
             let event = h.event;
             let play = age <= event.what.max_age_ms();
             if !play {
-                tracing::info!(kind = event.what.kind(), age, on_arrival = h.age_ms, "coop: a happening came too late to play");
+                tracing::info!(
+                    kind = event.what.kind(),
+                    age,
+                    on_arrival = h.age_ms,
+                    "coop: a happening came too late to play"
+                );
             }
             if !play && !event.what.apply_late() {
                 self.happen.stale += 1;
@@ -2007,65 +2585,127 @@ impl Game {
             if !play {
                 self.happen.late_applied += 1;
             }
-            if let What::Speech { voice, context, line } = event.what {
+            if let What::Speech {
+                voice,
+                context,
+                line,
+            } = event.what
+            {
                 // SAFETY: as `tick`.
                 if play && unsafe { self.speech_in(now, event.subject, voice, context, line) } {
                     self.happen.played[6] += 1;
                 }
                 continue;
             }
-            let Some(ped) = ghost.filter(|_| event.subject == 0) else { continue };
+            let Some(ped) = ghost.filter(|_| event.subject == 0) else {
+                continue;
+            };
             let kind = usize::from(event.what.kind()).min(6);
             // SAFETY (the calls below): as `tick`.
             let done = unsafe {
                 match event.what {
-                    What::Ragdoll { start: true, min_ms, max_ms, .. } if play && self.seated.is_none() => self.ragdoll(ped, min_ms, max_ms, now),
-                    What::Damage { health: 0, .. } if self.seated.is_none() => self.ragdoll(ped, DEAD_RAGDOLL_MS, DEAD_RAGDOLL_MS, now),
-                    What::Shot { weapon, target } if play && self.natives.has(Native::SHOOT_SINGLE_BULLET_BETWEEN_COORDS) => {
+                    What::Ragdoll {
+                        start: true,
+                        min_ms,
+                        max_ms,
+                        ..
+                    } if play && self.seated.is_none() => self.ragdoll(ped, min_ms, max_ms, now),
+                    What::Damage { health: 0, .. } if self.seated.is_none() => {
+                        self.ragdoll(ped, DEAD_RAGDOLL_MS, DEAD_RAGDOLL_MS, now)
+                    }
+                    What::Shot { weapon, target }
+                        if play && self.natives.has(Native::SHOOT_SINGLE_BULLET_BETWEEN_COORDS) =>
+                    {
                         self.arm(ped, weapon);
-                        let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(ped).flag(false)).vec3();
+                        let at = self
+                            .call(
+                                Native::GET_ENTITY_COORDS,
+                                Args::new().entity(ped).flag(false),
+                            )
+                            .vec3();
                         // From just out of the copy's body (towards the target), so the
                         // bullet does not stop in it.
-                        let d = [target[0] - at[0], target[1] - at[1], target[2] - at[2] - 0.6];
+                        let d = [
+                            target[0] - at[0],
+                            target[1] - at[1],
+                            target[2] - at[2] - 0.6,
+                        ];
                         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(0.01);
                         let out = (0.8 / len).min(1.0);
-                        let from = [at[0] + d[0] * out, at[1] + d[1] * out, at[2] + 0.6 + d[2] * out];
+                        let from = [
+                            at[0] + d[0] * out,
+                            at[1] + d[1] * out,
+                            at[2] + 0.6 + d[2] * out,
+                        ];
                         // No damage: only the shooter's own game deals it. No owner either:
                         // a bullet owned by the copy is never fired (seen in game: no hit,
                         // no impact), one owned by nobody is.
                         let nobody = EntityRef([0, 0]);
-                        let args = Args::new().vec3(from).vec3(target).int(0).flag(true).cell(u64::from(weapon)).entity(nobody).flag(true).float(-1.0).flag(false);
+                        let args = Args::new()
+                            .vec3(from)
+                            .vec3(target)
+                            .int(0)
+                            .flag(true)
+                            .cell(u64::from(weapon))
+                            .entity(nobody)
+                            .flag(true)
+                            .float(-1.0)
+                            .flag(false);
                         self.call(Native::SHOOT_SINGLE_BULLET_BETWEEN_COORDS, args);
                         true
                     }
-                    What::Enter { seat, warp: false, .. } if play && self.seated.is_none() && self.natives.has(Native::TASK_ENTER_VEHICLE) => match &self.car {
-                        Car::Live { entity, .. } => {
-                            let args = Args::new().entity(ped).entity(*entity).int(ENTER_MS as i32).int(i32::from(seat)).float(1.0).int(0);
-                            self.call(Native::TASK_ENTER_VEHICLE, args);
-                            self.happen.entering_until = now + ENTER_MS;
-                            self.happen.hold_until = now + ENTER_MS;
-                            true
-                        }
-                        // No copy of their car yet (they get into one of the world's): the copy
-                        // gets into the vehicle beside it, which becomes their copy when the
-                        // vehicle's updates come (a world car is taken over, a crowd copy too).
-                        _ => match self.vehicle_beside(ped) {
-                            Some(vehicle) => {
-                                let args = Args::new().entity(ped).entity(vehicle).int(ENTER_MS as i32).int(i32::from(seat)).float(1.0).int(0);
+                    What::Enter {
+                        seat, warp: false, ..
+                    } if play
+                        && self.seated.is_none()
+                        && self.natives.has(Native::TASK_ENTER_VEHICLE) =>
+                    {
+                        match &self.car {
+                            Car::Live { entity, .. } => {
+                                let args = Args::new()
+                                    .entity(ped)
+                                    .entity(*entity)
+                                    .int(ENTER_MS as i32)
+                                    .int(i32::from(seat))
+                                    .float(1.0)
+                                    .int(0);
                                 self.call(Native::TASK_ENTER_VEHICLE, args);
                                 self.happen.entering_until = now + ENTER_MS;
                                 self.happen.hold_until = now + ENTER_MS;
                                 true
                             }
-                            None => false,
-                        },
-                    },
+                            // No copy of their car yet (they get into one of the world's): the copy
+                            // gets into the vehicle beside it, which becomes their copy when the
+                            // vehicle's updates come (a world car is taken over, a crowd copy too).
+                            _ => match self.vehicle_beside(ped) {
+                                Some(vehicle) => {
+                                    let args = Args::new()
+                                        .entity(ped)
+                                        .entity(vehicle)
+                                        .int(ENTER_MS as i32)
+                                        .int(i32::from(seat))
+                                        .float(1.0)
+                                        .int(0);
+                                    self.call(Native::TASK_ENTER_VEHICLE, args);
+                                    self.happen.entering_until = now + ENTER_MS;
+                                    self.happen.hold_until = now + ENTER_MS;
+                                    true
+                                }
+                                None => false,
+                            },
+                        }
+                    }
                     _ => false,
                 }
             };
             if done {
                 self.happen.played[kind] += 1;
-            } else if play && matches!(event.what, What::Ragdoll { start: true, .. } | What::Shot { .. }) {
+            } else if play
+                && matches!(
+                    event.what,
+                    What::Ragdoll { start: true, .. } | What::Shot { .. }
+                )
+            {
                 self.happen.failed += 1;
             }
         }
@@ -2082,34 +2722,71 @@ impl Game {
         const REASON: u32 = 0x0665_32DD; // joaat("LoadOut")
         const UNARMED: u32 = 0x5595_784F;
         let n = |x| self.natives.has(x);
-        if !(n(Native::GIVE_WEAPON_COLLECTION_TO_PED) && n(Native::SET_CURRENT_PED_WEAPON) && n(Native::GET_BEST_PED_WEAPON)) {
+        if !(n(Native::GIVE_WEAPON_COLLECTION_TO_PED)
+            && n(Native::SET_CURRENT_PED_WEAPON)
+            && n(Native::GET_BEST_PED_WEAPON))
+        {
             return;
         }
         // SAFETY (the calls below): as `tick`.
         unsafe {
             if !self.happen.armed {
                 self.happen.armed = true;
-                self.call(Native::GIVE_WEAPON_COLLECTION_TO_PED, Args::new().entity(ped).cell(u64::from(LOADOUT)).cell(u64::from(REASON)));
+                self.call(
+                    Native::GIVE_WEAPON_COLLECTION_TO_PED,
+                    Args::new()
+                        .entity(ped)
+                        .cell(u64::from(LOADOUT))
+                        .cell(u64::from(REASON)),
+                );
             }
             // What it holds, asked each time: the set is given over a frame or more, so an
             // equip right after giving it can find nothing yet.
             let held = || {
                 let mut held = 0u64;
-                self.call(Native::GET_CURRENT_PED_WEAPON, Args::new().entity(ped).cell(&mut held as *mut u64 as u64).int(0).flag(false));
+                self.call(
+                    Native::GET_CURRENT_PED_WEAPON,
+                    Args::new()
+                        .entity(ped)
+                        .cell(&mut held as *mut u64 as u64)
+                        .int(0)
+                        .flag(false),
+                );
                 held as u32
             };
             if !n(Native::GET_CURRENT_PED_WEAPON) {
                 return;
             }
-            let equip = |w: u32| self.call(Native::SET_CURRENT_PED_WEAPON, Args::new().entity(ped).cell(u64::from(w)).flag(true).int(0).flag(false).flag(false).int(4));
+            let equip = |w: u32| {
+                self.call(
+                    Native::SET_CURRENT_PED_WEAPON,
+                    Args::new()
+                        .entity(ped)
+                        .cell(u64::from(w))
+                        .flag(true)
+                        .int(0)
+                        .flag(false)
+                        .flag(false)
+                        .int(4),
+                )
+            };
             let now_held = held();
-            let wanted = if weapon != 0 && weapon != UNARMED { weapon } else { now_held };
+            let wanted = if weapon != 0 && weapon != UNARMED {
+                weapon
+            } else {
+                now_held
+            };
             if now_held == wanted && now_held != UNARMED {
                 return;
             }
             equip(wanted);
             if held() != wanted {
-                let best = self.call(Native::GET_BEST_PED_WEAPON, Args::new().entity(ped).flag(false).flag(true)).u64() as u32;
+                let best = self
+                    .call(
+                        Native::GET_BEST_PED_WEAPON,
+                        Args::new().entity(ped).flag(false).flag(true),
+                    )
+                    .u64() as u32;
                 if best != 0 && best != UNARMED {
                     equip(best);
                 }
@@ -2131,9 +2808,18 @@ impl Game {
         block[0] = 0x4349_E22B | u64::from(min_ms) << 32;
         block[1] = u64::from(max_ms.max(min_ms));
         // SAFETY: as `tick`; the block lives across the call.
-        let ok = unsafe { self.call(Native::REQUEST_RAGDOLL_FOR_PED, Args::new().entity(ped).cell(block.as_mut_ptr() as u64)) }.flag();
+        let ok = unsafe {
+            self.call(
+                Native::REQUEST_RAGDOLL_FOR_PED,
+                Args::new().entity(ped).cell(block.as_mut_ptr() as u64),
+            )
+        }
+        .flag();
         if ok {
-            self.happen.hold_until = self.happen.hold_until.max(now + u64::from(max_ms.max(min_ms)) + 300);
+            self.happen.hold_until = self
+                .happen
+                .hold_until
+                .max(now + u64::from(max_ms.max(min_ms)) + 300);
             self.ped_ctl.steer = puppet::Steer::default();
         }
         ok
@@ -2145,13 +2831,20 @@ impl Game {
     /// As [`Game::tick`].
     unsafe fn no_crowd(&mut self) {
         let found = self.densities.get_or_insert_with(|| {
-            let read: Vec<f32> = DENSITY_RVAS.iter().filter_map(|&rva| peek_u32(self.base + rva).map(f32::from_bits)).collect();
-            let sane = read.len() == DENSITY_RVAS.len() && read.iter().all(|v| (0.0..=10.0).contains(v));
+            let read: Vec<f32> = DENSITY_RVAS
+                .iter()
+                .filter_map(|&rva| peek_u32(self.base + rva).map(f32::from_bits))
+                .collect();
+            let sane =
+                read.len() == DENSITY_RVAS.len() && read.iter().all(|v| (0.0..=10.0).contains(v));
             if sane {
                 tracing::info!(?read, "coop: the density multipliers");
                 read
             } else {
-                tracing::warn!(?read, "coop: the density multipliers are not where they were: left alone");
+                tracing::warn!(
+                    ?read,
+                    "coop: the density multipliers are not where they were: left alone"
+                );
                 Vec::new()
             }
         });
@@ -2196,12 +2889,24 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             let mission = |e: EntityRef| {
-                self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(e).flag(true).flag(true));
+                self.call(
+                    Native::SET_ENTITY_AS_MISSION_ENTITY,
+                    Args::new().entity(e).flag(true).flag(true),
+                );
             };
             if vehicle {
                 for seat in -1..=6 {
-                    let ped = self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(entity).int(seat)).entity();
-                    if !ped.is_none() && !self.call(Native::IS_PED_A_PLAYER, Args::new().entity(ped)).flag() {
+                    let ped = self
+                        .call(
+                            Native::GET_PED_IN_VEHICLE_SEAT,
+                            Args::new().entity(entity).int(seat),
+                        )
+                        .entity();
+                    if !ped.is_none()
+                        && !self
+                            .call(Native::IS_PED_A_PLAYER, Args::new().entity(ped))
+                            .flag()
+                    {
                         mission(ped);
                         self.delete(ped);
                     }
@@ -2230,16 +2935,38 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             for seat in -1..=6 {
-                let ped = self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(entity).int(seat)).entity();
-                if !ped.is_none() && Some(ped) != ghost && !self.call(Native::IS_PED_A_PLAYER, Args::new().entity(ped)).flag() {
-                    self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(ped).flag(true).flag(true));
+                let ped = self
+                    .call(
+                        Native::GET_PED_IN_VEHICLE_SEAT,
+                        Args::new().entity(entity).int(seat),
+                    )
+                    .entity();
+                if !ped.is_none()
+                    && Some(ped) != ghost
+                    && !self
+                        .call(Native::IS_PED_A_PLAYER, Args::new().entity(ped))
+                        .flag()
+                {
+                    self.call(
+                        Native::SET_ENTITY_AS_MISSION_ENTITY,
+                        Args::new().entity(ped).flag(true).flag(true),
+                    );
                     self.delete(ped);
                 }
             }
-            self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(entity).flag(true).flag(true));
-            self.call(Native::SET_ENTITY_INVINCIBLE, Args::new().entity(entity).flag(true));
+            self.call(
+                Native::SET_ENTITY_AS_MISSION_ENTITY,
+                Args::new().entity(entity).flag(true).flag(true),
+            );
+            self.call(
+                Native::SET_ENTITY_INVINCIBLE,
+                Args::new().entity(entity).flag(true),
+            );
             if self.natives.has(Native::SET_VEHICLE_ENGINE_ON) {
-                self.call(Native::SET_VEHICLE_ENGINE_ON, Args::new().entity(entity).flag(true).flag(true).flag(false));
+                self.call(
+                    Native::SET_VEHICLE_ENGINE_ON,
+                    Args::new().entity(entity).flag(true).flag(true).flag(false),
+                );
             }
         }
     }
@@ -2247,7 +2974,12 @@ impl Game {
     unsafe fn delete_vehicle(&self, entity: EntityRef) {
         let mut reference = entity.0;
         // SAFETY: as `tick`; DELETE_VEHICLE takes a pointer to the reference.
-        unsafe { self.call(Native::DELETE_VEHICLE, Args::new().cell(reference.as_mut_ptr() as u64)) };
+        unsafe {
+            self.call(
+                Native::DELETE_VEHICLE,
+                Args::new().cell(reference.as_mut_ptr() as u64),
+            )
+        };
     }
 
     /// Keeps the other player's vehicle here while they are in one: made when
@@ -2307,12 +3039,19 @@ impl Game {
             _ => None,
         };
         let shared = match (wanted, own, self.own_car) {
-            (Some((sample, _)), Some(mine), Some((vehicle, model, my_seat))) if sample.latest.model == model && replica != Some(vehicle) => {
+            (Some((sample, _)), Some(mine), Some((vehicle, model, my_seat)))
+                if sample.latest.model == model && replica != Some(vehicle) =>
+            {
                 let speed = (mine.state.vel[0].powi(2) + mine.state.vel[1].powi(2)).sqrt();
                 // Once riding along, a wider margin to stop (the copy's place lags theirs).
                 let riding = self.seated.is_some_and(|(_, v, _)| v == vehicle);
-                let margin = if riding { 8.0 + speed * 0.6 } else { 4.0 + speed * 0.4 };
-                (puppet::distance(sample.pos, mine.state.pos) < margin).then_some((vehicle, my_seat))
+                let margin = if riding {
+                    8.0 + speed * 0.6
+                } else {
+                    4.0 + speed * 0.4
+                };
+                (puppet::distance(sample.pos, mine.state.pos) < margin)
+                    .then_some((vehicle, my_seat))
             }
             _ => None,
         };
@@ -2320,11 +3059,23 @@ impl Game {
             // No copy of the vehicle is made, ghost or not yet.
             if let Some(ped) = ghost
                 && newest.seat != my_seat
-                && self.seated != Some((ped, vehicle, newest.seat)) {
+                && self.seated != Some((ped, vehicle, newest.seat))
+            {
                 // SAFETY: as `tick`.
-                unsafe { self.call(Native::SET_PED_INTO_VEHICLE, Args::new().entity(ped).entity(vehicle).int(i32::from(newest.seat))) };
+                unsafe {
+                    self.call(
+                        Native::SET_PED_INTO_VEHICLE,
+                        Args::new()
+                            .entity(ped)
+                            .entity(vehicle)
+                            .int(i32::from(newest.seat)),
+                    )
+                };
                 self.seated = Some((ped, vehicle, newest.seat));
-                tracing::info!(seat = newest.seat, "coop: the other player's ped was put in this player's vehicle (they ride along)");
+                tracing::info!(
+                    seat = newest.seat,
+                    "coop: the other player's ped was put in this player's vehicle (they ride along)"
+                );
             }
             return;
         }
@@ -2332,8 +3083,10 @@ impl Game {
         // SAFETY (the calls below): as `tick`.
         self.car = match car {
             Car::Absent { retry_ms } => match wanted {
-                Some((sample, _)) if now >= retry_ms
-                    && let Some(car) = unsafe { self.taken_from_us(sample.latest.model, sample.pos) } =>
+                Some((sample, _))
+                    if now >= retry_ms
+                        && let Some(car) =
+                            unsafe { self.taken_from_us(sample.latest.model, sample.pos) } =>
                 {
                     // They drove off in a vehicle of this world (the one this player left, or
                     // one of the crowd): it becomes their copy, so the copy that got in stays
@@ -2342,12 +3095,24 @@ impl Game {
                     if self.last_car.is_some_and(|(c, _)| c == car) {
                         self.last_car = None;
                     }
-                    tracing::info!("coop: the other player took a vehicle of ours: it is their copy now");
-                    (self.car_ctl.placed, self.car_ctl.far_since, self.car_ctl.task_ms, self.car_ctl.braking) = (false, None, 0, false);
-                    Car::Live { entity: car, model: sample.latest.model }
+                    tracing::info!(
+                        "coop: the other player took a vehicle of ours: it is their copy now"
+                    );
+                    (
+                        self.car_ctl.placed,
+                        self.car_ctl.far_since,
+                        self.car_ctl.task_ms,
+                        self.car_ctl.braking,
+                    ) = (false, None, 0, false);
+                    Car::Live {
+                        entity: car,
+                        model: sample.latest.model,
+                    }
                 }
-                Some((sample, _)) if now >= retry_ms
-                    && let Some(id) = self.copy_of_model_near(sample.latest.model, sample.pos) =>
+                Some((sample, _))
+                    if now >= retry_ms
+                        && let Some(id) =
+                            self.copy_of_model_near(sample.latest.model, sample.pos) =>
                 {
                     // They got into a vehicle of the crowd: its copy here becomes theirs (no
                     // second one made beside it).
@@ -2358,27 +3123,55 @@ impl Game {
                     if let Some(Made::Live(ped)) = copy.driver.take() {
                         unsafe { self.delete(ped) };
                     }
-                    tracing::info!(id, "coop: the other player got into a crowd vehicle: its copy is theirs now");
-                    (self.car_ctl.placed, self.car_ctl.far_since, self.car_ctl.task_ms, self.car_ctl.braking) = (false, None, 0, false);
-                    Car::Live { entity, model: sample.latest.model }
+                    tracing::info!(
+                        id,
+                        "coop: the other player got into a crowd vehicle: its copy is theirs now"
+                    );
+                    (
+                        self.car_ctl.placed,
+                        self.car_ctl.far_since,
+                        self.car_ctl.task_ms,
+                        self.car_ctl.braking,
+                    ) = (false, None, 0, false);
+                    Car::Live {
+                        entity,
+                        model: sample.latest.model,
+                    }
                 }
                 // A vehicle of this player's of their model near where they are, still driven
                 // by this player (getting out, or their copy of it a few metres off): the one
                 // they are in. Waited for (taken above once this player is out), not made anew
                 // beside it.
-                Some((sample, _)) if now >= retry_ms && unsafe { self.ours_near(sample.latest.model, sample.pos) } => {
-                    Car::Absent { retry_ms: now + 250 }
+                Some((sample, _))
+                    if now >= retry_ms
+                        && unsafe { self.ours_near(sample.latest.model, sample.pos) } =>
+                {
+                    Car::Absent {
+                        retry_ms: now + 250,
+                    }
                 }
-                Some((sample, _)) if now >= retry_ms => match unsafe { self.vehicle_begin(sample.latest.model, sample.pos, sample.heading) } {
-                    Ok(holder) => Car::Pending { holder, frames: 0, model: sample.latest.model },
+                Some((sample, _)) if now >= retry_ms => match unsafe {
+                    self.vehicle_begin(sample.latest.model, sample.pos, sample.heading)
+                } {
+                    Ok(holder) => Car::Pending {
+                        holder,
+                        frames: 0,
+                        model: sample.latest.model,
+                    },
                     Err(why) => {
                         tracing::warn!("coop: the other player's vehicle: {why}");
-                        Car::Absent { retry_ms: now + SPAWN_RETRY_MS }
+                        Car::Absent {
+                            retry_ms: now + SPAWN_RETRY_MS,
+                        }
                     }
                 },
                 _ => Car::Absent { retry_ms },
             },
-            Car::Pending { holder, frames, model } => match unsafe { self.spawn_poll(&holder) } {
+            Car::Pending {
+                holder,
+                frames,
+                model,
+            } => match unsafe { self.spawn_poll(&holder) } {
                 Ok(Some(entity)) => {
                     self.cars += 1;
                     tracing::info!(
@@ -2389,59 +3182,112 @@ impl Game {
                     );
                     unsafe {
                         self.show(entity);
-                        self.call(Native::SET_ENTITY_INVINCIBLE, Args::new().entity(entity).flag(true));
-                        self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(entity).flag(true).flag(true));
+                        self.call(
+                            Native::SET_ENTITY_INVINCIBLE,
+                            Args::new().entity(entity).flag(true),
+                        );
+                        self.call(
+                            Native::SET_ENTITY_AS_MISSION_ENTITY,
+                            Args::new().entity(entity).flag(true).flag(true),
+                        );
                         if self.natives.has(Native::SET_VEHICLE_ENGINE_ON) {
-                            self.call(Native::SET_VEHICLE_ENGINE_ON, Args::new().entity(entity).flag(true).flag(true).flag(false));
+                            self.call(
+                                Native::SET_VEHICLE_ENGINE_ON,
+                                Args::new().entity(entity).flag(true).flag(true).flag(false),
+                            );
                         }
                     }
-                    (self.car_ctl.placed, self.car_ctl.far_since, self.car_ctl.task_ms, self.car_ctl.braking) = (false, None, 0, false);
+                    (
+                        self.car_ctl.placed,
+                        self.car_ctl.far_since,
+                        self.car_ctl.task_ms,
+                        self.car_ctl.braking,
+                    ) = (false, None, 0, false);
                     Car::Live { entity, model }
                 }
-                Ok(None) if frames < SPAWN_FRAMES => Car::Pending { holder, frames: frames + 1, model },
+                Ok(None) if frames < SPAWN_FRAMES => Car::Pending {
+                    holder,
+                    frames: frames + 1,
+                    model,
+                },
                 Ok(None) => {
                     std::mem::forget(holder);
-                    tracing::warn!("coop: the other player's vehicle: the create task did not finish (left held)");
-                    Car::Absent { retry_ms: now + SPAWN_RETRY_MS }
+                    tracing::warn!(
+                        "coop: the other player's vehicle: the create task did not finish (left held)"
+                    );
+                    Car::Absent {
+                        retry_ms: now + SPAWN_RETRY_MS,
+                    }
                 }
                 Err(why) => {
                     tracing::warn!("coop: the other player's vehicle: {why}");
-                    Car::Absent { retry_ms: now + SPAWN_RETRY_MS }
+                    Car::Absent {
+                        retry_ms: now + SPAWN_RETRY_MS,
+                    }
                 }
             },
             Car::Live { entity, model } => {
                 let gone = self.ticks.is_multiple_of(30)
                     && self.natives.has(Native::DOES_ENTITY_EXIST)
-                    && !unsafe { self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity)) }.flag();
+                    && !unsafe { self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity)) }
+                        .flag();
                 match wanted {
                     _ if gone => {
                         self.seated = None;
-                        tracing::warn!("coop: the other player's vehicle is gone from the world (the game removed it)");
-                        Car::Absent { retry_ms: now + 2000 }
+                        tracing::warn!(
+                            "coop: the other player's vehicle is gone from the world (the game removed it)"
+                        );
+                        Car::Absent {
+                            retry_ms: now + 2000,
+                        }
                     }
-                    _ if self.own_car.is_some_and(|(car, ..)| car == entity) && !matches!(wanted, Some((s, _)) if s.latest.model == model && self.seated.is_some_and(|(_, v, _)| v == entity)) => {
+                    _ if self.own_car.is_some_and(|(car, ..)| car == entity)
+                        && !matches!(wanted, Some((s, _)) if s.latest.model == model && self.seated.is_some_and(|(_, v, _)| v == entity)) =>
+                    {
                         // This player got into the copy (the other has left it): it is this
                         // player's vehicle now, kept and no longer moved.
                         self.taken_copies += 1;
-                        tracing::info!("coop: this player took the other player's parked vehicle; it is theirs now");
-                        Car::Absent { retry_ms: now + SPAWN_RETRY_MS }
+                        tracing::info!(
+                            "coop: this player took the other player's parked vehicle; it is theirs now"
+                        );
+                        Car::Absent {
+                            retry_ms: now + SPAWN_RETRY_MS,
+                        }
                     }
                     _ if !connected => {
                         unsafe {
                             self.unseat();
                             self.delete_vehicle(entity);
                         }
-                        tracing::info!("coop: the other player's vehicle was removed (no longer connected)");
+                        tracing::info!(
+                            "coop: the other player's vehicle was removed (no longer connected)"
+                        );
                         Car::Absent { retry_ms: now }
                     }
                     // They got out (the copy was taken out above): it stays where they left it.
                     None => {
                         if let Some(park) = self.car_park.take() {
-                            let place = Args::new().entity(entity).vec3(park.state.pos).flag(false).flag(false).flag(false).float(-1.0);
+                            let place = Args::new()
+                                .entity(entity)
+                                .vec3(park.state.pos)
+                                .flag(false)
+                                .flag(false)
+                                .flag(false)
+                                .float(-1.0);
                             unsafe {
                                 self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, place);
-                                self.call(Native::SET_ENTITY_ROTATION, Args::new().entity(entity).vec3([park.pitch, park.roll, park.state.heading]).int(2).flag(false));
-                                self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3([0.0; 3]));
+                                self.call(
+                                    Native::SET_ENTITY_ROTATION,
+                                    Args::new()
+                                        .entity(entity)
+                                        .vec3([park.pitch, park.roll, park.state.heading])
+                                        .int(2)
+                                        .flag(false),
+                                );
+                                self.call(
+                                    Native::SET_ENTITY_VELOCITY,
+                                    Args::new().entity(entity).vec3([0.0; 3]),
+                                );
                             }
                         }
                         Car::Live { entity, model }
@@ -2459,23 +3305,40 @@ impl Game {
                             // Nothing new for a while: the car runs on under its own physics
                             // (not pinned, not stopped in the air) until updates come again.
                             if sample.mode != Mode::Held {
-                                let driver = self.seated.filter(|&(_, car, seat)| car == entity && seat == -1).map(|(ped, ..)| ped);
+                                let driver = self
+                                    .seated
+                                    .filter(|&(_, car, seat)| car == entity && seat == -1)
+                                    .map(|(ped, ..)| ped);
                                 let mut ctl = std::mem::take(&mut self.car_ctl);
                                 self.drive_car(&mut ctl, entity, driver, newest.input, sample, now);
                                 self.car_ctl = ctl;
                             }
                             // Walking to it and getting in: left to that (a while), not put in.
-                            let entering = |ped| now < self.happen.entering_until
-                                && self.natives.has(Native::IS_PED_GETTING_INTO_A_VEHICLE)
-                                && self.call(Native::IS_PED_GETTING_INTO_A_VEHICLE, Args::new().entity(ped)).flag();
+                            let entering = |ped| {
+                                now < self.happen.entering_until
+                                    && self.natives.has(Native::IS_PED_GETTING_INTO_A_VEHICLE)
+                                    && self
+                                        .call(
+                                            Native::IS_PED_GETTING_INTO_A_VEHICLE,
+                                            Args::new().entity(ped),
+                                        )
+                                        .flag()
+                            };
                             if let Some(ped) = ghost
                                 && self.seated != Some((ped, entity, newest.seat))
-                                && !entering(ped) {
-                                    let args = Args::new().entity(ped).entity(entity).int(i32::from(newest.seat));
-                                    self.call(Native::SET_PED_INTO_VEHICLE, args);
-                                    self.seated = Some((ped, entity, newest.seat));
-                                    tracing::info!(seat = newest.seat, "coop: the other player's ped was put in their vehicle");
-                                }
+                                && !entering(ped)
+                            {
+                                let args = Args::new()
+                                    .entity(ped)
+                                    .entity(entity)
+                                    .int(i32::from(newest.seat));
+                                self.call(Native::SET_PED_INTO_VEHICLE, args);
+                                self.seated = Some((ped, entity, newest.seat));
+                                tracing::info!(
+                                    seat = newest.seat,
+                                    "coop: the other player's ped was put in their vehicle"
+                                );
+                            }
                         }
                         Car::Live { entity, model }
                     }
@@ -2495,15 +3358,31 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn drive_car(&self, ctl: &mut puppet::CarCtl, entity: EntityRef, driver: Option<EntityRef>, input: Option<CarInput>, sample: &Sample, now: u64) {
+    unsafe fn drive_car(
+        &self,
+        ctl: &mut puppet::CarCtl,
+        entity: EntityRef,
+        driver: Option<EntityRef>,
+        input: Option<CarInput>,
+        sample: &Sample,
+        now: u64,
+    ) {
         let dt_s = (now.saturating_sub(ctl.frame_ms) as f32 / 1000.0).min(0.1);
         ctl.frame_ms = now;
         // SAFETY: as `tick`.
         unsafe {
-            let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(entity).flag(false)).vec3();
+            let at = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
             let off = puppet::distance(at, sample.pos);
             ctl.errors.add(off);
-            let on_screen = self.natives.has(Native::IS_ENTITY_ON_SCREEN) && self.call(Native::IS_ENTITY_ON_SCREEN, Args::new().entity(entity)).flag();
+            let on_screen = self.natives.has(Native::IS_ENTITY_ON_SCREEN)
+                && self
+                    .call(Native::IS_ENTITY_ON_SCREEN, Args::new().entity(entity))
+                    .flag();
             let speed = sample.vel.iter().map(|v| v * v).sum::<f32>().sqrt();
             // Frozen while its car stands (put there, not left to fall: where the ground under
             // it is not loaded here, a standing copy fell 9 m and was put back each second, and
@@ -2512,7 +3391,10 @@ impl Game {
                 if speed < puppet::CAR_STOPPED && off <= puppet::CAR_SETTLED_M.max(1.0) {
                     return;
                 }
-                self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(false));
+                self.call(
+                    Native::FREEZE_ENTITY_POSITION,
+                    Args::new().entity(entity).flag(false),
+                );
                 ctl.frozen = false;
                 if speed < puppet::CAR_STOPPED {
                     ctl.placed = false; // moved while standing: put where it stands now
@@ -2524,12 +3406,24 @@ impl Game {
                 ctl.far_since = None;
             }
             // In sight it is given longer to be pulled back before it counts as stuck.
-            let stuck_ms = if on_screen { puppet::CAR_STUCK_SEEN_MS } else { puppet::CAR_STUCK_MS };
-            let stuck = ctl.far_since.is_some_and(|since| now.saturating_sub(since) >= stuck_ms);
+            let stuck_ms = if on_screen {
+                puppet::CAR_STUCK_SEEN_MS
+            } else {
+                puppet::CAR_STUCK_MS
+            };
+            let stuck = ctl
+                .far_since
+                .is_some_and(|since| now.saturating_sub(since) >= stuck_ms);
             // In sight, a car put back outright is seen to jump and turn: it is pulled back
             // by its velocity instead, unless very far off (or stuck, below).
-            let far = puppet::car_snaps(off, speed) && (!on_screen || off > puppet::CAR_SNAP_SEEN_M);
-            let current = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(entity).flag(false)).vec3();
+            let far =
+                puppet::car_snaps(off, speed) && (!on_screen || off > puppet::CAR_SNAP_SEEN_M);
+            let current = self
+                .call(
+                    Native::GET_ENTITY_SPEED_VECTOR,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
             // Both standing, a little apart: put where the car stands, unseen.
             let copy_still = (current[0].powi(2) + current[1].powi(2)).sqrt() < puppet::CAR_STOPPED;
             if speed < puppet::CAR_STOPPED && copy_still && off > puppet::CAR_SETTLED_M {
@@ -2537,7 +3431,9 @@ impl Game {
             } else {
                 ctl.still_since = None;
             }
-            let settled = ctl.still_since.is_some_and(|since| now.saturating_sub(since) >= puppet::CAR_SETTLED_MS)
+            let settled = ctl
+                .still_since
+                .is_some_and(|since| now.saturating_sub(since) >= puppet::CAR_SETTLED_MS)
                 && self.natives.has(Native::IS_ENTITY_ON_SCREEN)
                 && !on_screen;
             if !ctl.placed || stuck || far || settled {
@@ -2546,7 +3442,11 @@ impl Game {
                 if ctl.placed && only_settled {
                     ctl.snaps_settled += 1;
                 } else if ctl.placed {
-                    if stuck { ctl.snaps_stuck += 1 } else { ctl.snaps_far += 1 }
+                    if stuck {
+                        ctl.snaps_stuck += 1
+                    } else {
+                        ctl.snaps_far += 1
+                    }
                     if now.saturating_sub(ctl.snap_logged_ms) >= 1000 {
                         ctl.snap_logged_ms = now;
                         tracing::info!(
@@ -2561,12 +3461,27 @@ impl Game {
                 }
                 // Rotation first: setting it stops the car (seen in the game), so the velocity goes last.
                 // Never left frozen from before (a pooled car taken again keeps it).
-                self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(false));
-                let place = Args::new().entity(entity).vec3(sample.pos).flag(false).flag(false).flag(false).float(-1.0);
+                self.call(
+                    Native::FREEZE_ENTITY_POSITION,
+                    Args::new().entity(entity).flag(false),
+                );
+                let place = Args::new()
+                    .entity(entity)
+                    .vec3(sample.pos)
+                    .flag(false)
+                    .flag(false)
+                    .flag(false)
+                    .float(-1.0);
                 self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, place);
                 let rotation = [sample.tilt[0], sample.tilt[1], sample.heading];
-                self.call(Native::SET_ENTITY_ROTATION, Args::new().entity(entity).vec3(rotation).int(2).flag(false));
-                self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(sample.vel));
+                self.call(
+                    Native::SET_ENTITY_ROTATION,
+                    Args::new().entity(entity).vec3(rotation).int(2).flag(false),
+                );
+                self.call(
+                    Native::SET_ENTITY_VELOCITY,
+                    Args::new().entity(entity).vec3(sample.vel),
+                );
                 if ctl.placed && !only_settled {
                     ctl.snaps += 1;
                 }
@@ -2575,7 +3490,10 @@ impl Game {
                 ctl.task_ms = 0;
                 ctl.nudging = false;
                 if speed < puppet::CAR_STOPPED {
-                    self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(true));
+                    self.call(
+                        Native::FREEZE_ENTITY_POSITION,
+                        Args::new().entity(entity).flag(true),
+                    );
                     ctl.frozen = true;
                 }
                 return;
@@ -2583,30 +3501,57 @@ impl Game {
             // Its car's tilt, when far from the copy's (flipped, on its side, up a ramp), now
             // and then: the rotation call stops the car, so its velocity is given back.
             if now.saturating_sub(ctl.tilted_ms) >= 250 {
-                let rot = self.call(Native::GET_ENTITY_ROTATION, Args::new().entity(entity).int(2)).vec3();
+                let rot = self
+                    .call(
+                        Native::GET_ENTITY_ROTATION,
+                        Args::new().entity(entity).int(2),
+                    )
+                    .vec3();
                 let apart = |a: f32, b: f32| puppet::angle_between(a, b);
-                if apart(rot[0], sample.tilt[0]) > puppet::CAR_TILT_FROM || apart(rot[1], sample.tilt[1]) > puppet::CAR_TILT_FROM {
+                if apart(rot[0], sample.tilt[0]) > puppet::CAR_TILT_FROM
+                    || apart(rot[1], sample.tilt[1]) > puppet::CAR_TILT_FROM
+                {
                     ctl.tilted_ms = now;
                     let rotation = [sample.tilt[0], sample.tilt[1], sample.heading];
-                    self.call(Native::SET_ENTITY_ROTATION, Args::new().entity(entity).vec3(rotation).int(2).flag(false));
-                    self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(current));
+                    self.call(
+                        Native::SET_ENTITY_ROTATION,
+                        Args::new().entity(entity).vec3(rotation).int(2).flag(false),
+                    );
+                    self.call(
+                        Native::SET_ENTITY_VELOCITY,
+                        Args::new().entity(entity).vec3(current),
+                    );
                 }
             }
-            let (command, nudging) = puppet::car_command(sample.pos, sample.vel, at, current, ctl.nudging);
-            if let (Some(_), Some(input)) = (driver, input.filter(|_| self.natives.has(Native::SET_VEHICLE_CONTROL_INPUT_FLOAT))) {
-                let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(entity)).float();
-                let input = puppet::car_input_toward(input, sample.pos, sample.heading, at, heading);
+            let (command, nudging) =
+                puppet::car_command(sample.pos, sample.vel, at, current, ctl.nudging);
+            if let (Some(_), Some(input)) = (
+                driver,
+                input.filter(|_| self.natives.has(Native::SET_VEHICLE_CONTROL_INPUT_FLOAT)),
+            ) {
+                let heading = self
+                    .call(Native::GET_ENTITY_HEADING, Args::new().entity(entity))
+                    .float();
+                let input =
+                    puppet::car_input_toward(input, sample.pos, sample.heading, at, heading);
                 self.set_car_input(entity, &input);
                 self.ease_heading(entity, sample.heading, dt_s);
                 ctl.inputs += 1;
                 ctl.nudging = nudging;
                 if let Some(velocity) = command {
                     ctl.nudged += 1;
-                    self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(velocity));
+                    self.call(
+                        Native::SET_ENTITY_VELOCITY,
+                        Args::new().entity(entity).vec3(velocity),
+                    );
                 }
                 return;
             }
-            let tasks = driver.is_some() && self.natives.has(Native::TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT) && self.natives.has(Native::TASK_VEHICLE_TEMP_ACTION);
+            let tasks = driver.is_some()
+                && self
+                    .natives
+                    .has(Native::TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT)
+                && self.natives.has(Native::TASK_VEHICLE_TEMP_ACTION);
             ctl.nudging = nudging;
             if nudging {
                 ctl.nudged += 1;
@@ -2617,13 +3562,23 @@ impl Game {
                     if speed < puppet::CAR_STOPPED {
                         if !ctl.braking {
                             ctl.braking = true;
-                            self.call(Native::TASK_VEHICLE_TEMP_ACTION, Args::new().entity(ped).entity(entity).int(27).int(10_000));
+                            self.call(
+                                Native::TASK_VEHICLE_TEMP_ACTION,
+                                Args::new().entity(ped).entity(entity).int(27).int(10_000),
+                            );
                             ctl.tasks += 1;
                         }
                     } else {
                         ctl.braking = false;
                         let lead = puppet::car_lead(sample.pos, sample.vel, sample.heading);
-                        let args = Args::new().entity(ped).entity(entity).vec3(lead).float(speed).float(2.0).cell(0).flag(false);
+                        let args = Args::new()
+                            .entity(ped)
+                            .entity(entity)
+                            .vec3(lead)
+                            .float(speed)
+                            .float(2.0)
+                            .cell(0)
+                            .flag(false);
                         self.call(Native::TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT, args);
                         ctl.tasks += 1;
                     }
@@ -2633,21 +3588,35 @@ impl Game {
                 // also turned to the way the car faces, eased (the heading keeps the velocity).
                 self.ease_heading(entity, sample.heading, dt_s);
                 if let Some(velocity) = command {
-                    self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(velocity));
+                    self.call(
+                        Native::SET_ENTITY_VELOCITY,
+                        Args::new().entity(entity).vec3(velocity),
+                    );
                 }
             } else {
                 // Nobody at the wheel: its velocity is all that moves it.
-                let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(entity)).float();
-                let heading = puppet::car_yaw(heading, sample.heading, dt_s).rem_euclid(std::f32::consts::TAU);
+                let heading = self
+                    .call(Native::GET_ENTITY_HEADING, Args::new().entity(entity))
+                    .float();
+                let heading = puppet::car_yaw(heading, sample.heading, dt_s)
+                    .rem_euclid(std::f32::consts::TAU);
                 // The heading keeps the velocity (the rotation does not), so it goes first anyway.
-                self.call(Native::SET_ENTITY_HEADING, Args::new().entity(entity).float(heading));
+                self.call(
+                    Native::SET_ENTITY_HEADING,
+                    Args::new().entity(entity).float(heading),
+                );
                 let velocity = match command {
                     Some(v) => Some(v),
-                    None if speed >= puppet::CAR_STOPPED => Some([sample.vel[0], sample.vel[1], current[2]]),
+                    None if speed >= puppet::CAR_STOPPED => {
+                        Some([sample.vel[0], sample.vel[1], current[2]])
+                    }
                     None => None,
                 };
                 if let Some(velocity) = velocity {
-                    self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(velocity));
+                    self.call(
+                        Native::SET_ENTITY_VELOCITY,
+                        Args::new().entity(entity).vec3(velocity),
+                    );
                 }
             }
         }
@@ -2667,13 +3636,25 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             if !ctl.frozen {
-                self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(true));
+                self.call(
+                    Native::FREEZE_ENTITY_POSITION,
+                    Args::new().entity(entity).flag(true),
+                );
                 ctl.frozen = true;
             }
-            let place = Args::new().entity(entity).vec3(sample.pos).flag(false).flag(false).flag(false).float(-1.0);
+            let place = Args::new()
+                .entity(entity)
+                .vec3(sample.pos)
+                .flag(false)
+                .flag(false)
+                .flag(false)
+                .float(-1.0);
             self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, place);
             let rotation = [sample.tilt[0], sample.tilt[1], sample.heading];
-            self.call(Native::SET_ENTITY_ROTATION, Args::new().entity(entity).vec3(rotation).int(2).flag(false));
+            self.call(
+                Native::SET_ENTITY_ROTATION,
+                Args::new().entity(entity).vec3(rotation).int(2).flag(false),
+            );
             ctl.placed = true;
         }
     }
@@ -2682,14 +3663,24 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             // A car (nearly) standing is left to its wheels: turned in place it jitters.
-            let v = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(entity).flag(false)).vec3();
+            let v = self
+                .call(
+                    Native::GET_ENTITY_SPEED_VECTOR,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
             if (v[0] * v[0] + v[1] * v[1]).sqrt() < puppet::CAR_TURN_FROM {
                 return;
             }
-            let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(entity)).float();
+            let heading = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(entity))
+                .float();
             if puppet::angle_between(heading, target) > puppet::CAR_HEADING_FREE {
                 let to = puppet::car_yaw(heading, target, dt_s).rem_euclid(std::f32::consts::TAU);
-                self.call(Native::SET_ENTITY_HEADING, Args::new().entity(entity).float(to));
+                self.call(
+                    Native::SET_ENTITY_HEADING,
+                    Args::new().entity(entity).float(to),
+                );
             }
         }
     }
@@ -2700,10 +3691,13 @@ impl Game {
     fn task_done(&self, holder: &[u64; 4]) -> Result<Option<[u8; 0x40]>, String> {
         let handle = holder[0] as u32;
         let block = title_tls_block().ok_or("no title TLS block on this thread")?;
-        let heap = peek_u64(block + 0x1470).filter(|&h| h != 0).ok_or("no script heap on this thread")? as usize;
+        let heap = peek_u64(block + 0x1470)
+            .filter(|&h| h != 0)
+            .ok_or("no script heap on this thread")? as usize;
         let slots = peek_u64(heap + 0x1610).ok_or("script heap unreadable")? as usize;
         let stride = peek_u32(heap + 0x161C).ok_or("script heap unreadable")? as usize;
-        let slot = peek_u64(slots + ((handle >> 4) & 0xFF_FFFF) as usize * stride).ok_or("handle slot unreadable")?;
+        let slot = peek_u64(slots + ((handle >> 4) & 0xFF_FFFF) as usize * stride)
+            .ok_or("handle slot unreadable")?;
         let task = (slot & 0x00FF_FFFF_FFFF_FFFF) as usize;
         let mut bytes = [0u8; 0x40];
         if task == 0 || !peek_bytes(task, &mut bytes) || bytes[0x12] != 5 {
@@ -2728,7 +3722,11 @@ impl Game {
             let pin: unsafe extern "C" fn(*mut u64, usize) = std::mem::transmute(self.pin);
             pin(holder.as_mut_ptr(), task);
         }
-        if holder[0] as u32 == 0 { Err("the task could not be held".into()) } else { Ok(holder) }
+        if holder[0] as u32 == 0 {
+            Err("the task could not be held".into())
+        } else {
+            Ok(holder)
+        }
     }
 
     /// Lets a finished task go.
@@ -2771,17 +3769,33 @@ impl Game {
         // element size at +0x10, elements from +0x28), read before this tick ends:
         // nothing holds it afterwards.
         unsafe {
-            let collection = self.call(Native::REQUEST_OUTFIT_COLLECTION, Args::new()).u64() as u32;
+            let collection = self
+                .call(Native::REQUEST_OUTFIT_COLLECTION, Args::new())
+                .u64() as u32;
             if collection as u16 == 0xFFFF {
                 return None;
             }
             let mut out = [0u64; 4];
-            let copied = self.call(Native::COPY_PED_OUTFIT_TO_COLLECTION, Args::new().entity(ped).cell(u64::from(collection))).flag();
+            let copied = self
+                .call(
+                    Native::COPY_PED_OUTFIT_TO_COLLECTION,
+                    Args::new().entity(ped).cell(u64::from(collection)),
+                )
+                .flag();
             let listed = copied
                 && self
-                    .call(Native::GET_ELEMENTS_OF_OUTFIT, Args::new().cell(u64::from(collection)).cell(out.as_mut_ptr() as u64).int(1))
+                    .call(
+                        Native::GET_ELEMENTS_OF_OUTFIT,
+                        Args::new()
+                            .cell(u64::from(collection))
+                            .cell(out.as_mut_ptr() as u64)
+                            .int(1),
+                    )
                     .flag();
-            self.call(Native::RELEASE_OUTFIT_COLLECTION, Args::new().cell(u64::from(collection)));
+            self.call(
+                Native::RELEASE_OUTFIT_COLLECTION,
+                Args::new().cell(u64::from(collection)),
+            );
             if !listed {
                 return None;
             }
@@ -2794,8 +3808,11 @@ impl Game {
             if !peek_bytes(array + 0x28, &mut bytes) {
                 return None;
             }
-            let items: Vec<u64> =
-                bytes.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default())).filter(|&i| i != 0).collect();
+            let items: Vec<u64> = bytes
+                .chunks_exact(8)
+                .map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default()))
+                .filter(|&i| i != 0)
+                .collect();
             (!items.is_empty()).then(|| Outfit::new(&items))
         }
     }
@@ -2812,7 +3829,10 @@ impl Game {
         // SAFETY: as `tick`; the array is the script heap's, read before this tick ends.
         unsafe {
             let mut out = [0u64; 4];
-            self.call(Native::GET_MOD_ITEMS_ON_VEHICLE, Args::new().entity(vehicle).cell(out.as_mut_ptr() as u64));
+            self.call(
+                Native::GET_MOD_ITEMS_ON_VEHICLE,
+                Args::new().entity(vehicle).cell(out.as_mut_ptr() as u64),
+            );
             let array = out[0] as usize;
             if array == 0 {
                 return None;
@@ -2820,14 +3840,24 @@ impl Game {
             let count = peek_u32(array + 8)? as usize;
             let stride = peek_u32(array + 0x10)? as usize;
             if !(4..=0x10).contains(&stride) || count > 256 {
-                tracing::warn!(count, stride, "coop: a vehicle's mod item list is not as expected");
+                tracing::warn!(
+                    count,
+                    stride,
+                    "coop: a vehicle's mod item list is not as expected"
+                );
                 return None;
             }
             let mut bytes = vec![0u8; count * stride];
             if !peek_bytes(array + 0x28, &mut bytes) {
                 return None;
             }
-            Some(bytes.chunks_exact(stride).map(|c| u32::from_le_bytes(c[..4].try_into().unwrap_or_default())).filter(|&i| i != 0).collect())
+            Some(
+                bytes
+                    .chunks_exact(stride)
+                    .map(|c| u32::from_le_bytes(c[..4].try_into().unwrap_or_default()))
+                    .filter(|&i| i != 0)
+                    .collect(),
+            )
         }
     }
 
@@ -2840,11 +3870,16 @@ impl Game {
         unsafe {
             let items = self.mod_items(vehicle)?;
             let dirt = if self.natives.has(Native::GET_VEHICLE_DIRT_LEVEL) {
-                self.call(Native::GET_VEHICLE_DIRT_LEVEL, Args::new().entity(vehicle)).float()
+                self.call(Native::GET_VEHICLE_DIRT_LEVEL, Args::new().entity(vehicle))
+                    .float()
             } else {
                 0.0
             };
-            let dirt = if dirt.is_finite() { dirt.clamp(0.0, 1.0) } else { 0.0 };
+            let dirt = if dirt.is_finite() {
+                dirt.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
             Some(Look::new(kind, id, model, dirt, &items))
         }
     }
@@ -2856,24 +3891,37 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn apply_look(&self, vehicle: EntityRef, look: &Look) -> usize {
-        if !self.natives.has(Native::ADD_MOD_ITEM_TO_VEHICLE) || !self.natives.has(Native::REMOVE_MOD_ITEM_FROM_VEHICLE) {
+        if !self.natives.has(Native::ADD_MOD_ITEM_TO_VEHICLE)
+            || !self.natives.has(Native::REMOVE_MOD_ITEM_FROM_VEHICLE)
+        {
             return 0;
         }
         // SAFETY: as `tick`.
         unsafe {
-            let Some(now) = self.mod_items(vehicle) else { return 0 };
+            let Some(now) = self.mod_items(vehicle) else {
+                return 0;
+            };
             let want = look.items();
             let mut changed = 0;
             for &item in now.iter().filter(|i| !want.contains(i)) {
-                self.call(Native::REMOVE_MOD_ITEM_FROM_VEHICLE, Args::new().entity(vehicle).int(item as i32));
+                self.call(
+                    Native::REMOVE_MOD_ITEM_FROM_VEHICLE,
+                    Args::new().entity(vehicle).int(item as i32),
+                );
                 changed += 1;
             }
             for &item in want.iter().filter(|i| !now.contains(i)) {
-                self.call(Native::ADD_MOD_ITEM_TO_VEHICLE, Args::new().entity(vehicle).int(item as i32).flag(false));
+                self.call(
+                    Native::ADD_MOD_ITEM_TO_VEHICLE,
+                    Args::new().entity(vehicle).int(item as i32).flag(false),
+                );
                 changed += 1;
             }
             if self.natives.has(Native::SET_VEHICLE_DIRT_LEVEL) {
-                self.call(Native::SET_VEHICLE_DIRT_LEVEL, Args::new().entity(vehicle).float(look.dirt));
+                self.call(
+                    Native::SET_VEHICLE_DIRT_LEVEL,
+                    Args::new().entity(vehicle).float(look.dirt),
+                );
             }
             changed
         }
@@ -2885,7 +3933,11 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     pub(crate) unsafe fn nearby(&self, ped: EntityRef, vehicles: bool) -> Vec<EntityRef> {
-        let native = if vehicles { Native::GET_PED_NEARBY_VEHICLES } else { Native::GET_PED_NEARBY_PEDS };
+        let native = if vehicles {
+            Native::GET_PED_NEARBY_VEHICLES
+        } else {
+            Native::GET_PED_NEARBY_PEDS
+        };
         if !self.natives.has(native) {
             return Vec::new();
         }
@@ -2899,7 +3951,9 @@ impl Game {
             if array == 0 {
                 return Vec::new();
             }
-            let (Some(count), Some(stride)) = (peek_u32(array + 8), peek_u32(array + 0x10)) else { return Vec::new() };
+            let (Some(count), Some(stride)) = (peek_u32(array + 8), peek_u32(array + 0x10)) else {
+                return Vec::new();
+            };
             if stride != 0x10 || count > 256 {
                 return Vec::new();
             }
@@ -2909,7 +3963,12 @@ impl Game {
             }
             bytes
                 .chunks_exact(16)
-                .map(|c| EntityRef([u64::from_le_bytes(c[..8].try_into().unwrap_or_default()), u64::from_le_bytes(c[8..].try_into().unwrap_or_default())]))
+                .map(|c| {
+                    EntityRef([
+                        u64::from_le_bytes(c[..8].try_into().unwrap_or_default()),
+                        u64::from_le_bytes(c[8..].try_into().unwrap_or_default()),
+                    ])
+                })
                 .filter(|e| e.0[1] != 0)
                 .collect()
         }
@@ -2924,20 +3983,41 @@ impl Game {
         unsafe {
             let program = self.current_program()?;
             let token = self.token_for(program, OUTFIT_TASK_TYPE)?;
-            let collection = self.call(Native::REQUEST_OUTFIT_COLLECTION, Args::new()).u64() as u32;
+            let collection = self
+                .call(Native::REQUEST_OUTFIT_COLLECTION, Args::new())
+                .u64() as u32;
             if collection as u16 == 0xFFFF {
                 return Err("the game gave no outfit collection".into());
             }
             for &item in outfit.items() {
                 // False for a kit or state this game does not know: the rest still goes on.
-                self.call(Native::INSERT_OUTFIT_COLLECTION_ITEM, Args::new().cell(u64::from(collection)).cell(item));
+                self.call(
+                    Native::INSERT_OUTFIT_COLLECTION_ITEM,
+                    Args::new().cell(u64::from(collection)).cell(item),
+                );
             }
-            let args = Args::new().cell(u64::from(collection)).cell(0).cell(u64::from(token));
-            let task = self.call(Native::FETCH_OUTFIT_COLLECTION_KITS_ASYNC, args).u64() as usize;
+            let args = Args::new()
+                .cell(u64::from(collection))
+                .cell(0)
+                .cell(u64::from(token));
+            let task = self
+                .call(Native::FETCH_OUTFIT_COLLECTION_KITS_ASYNC, args)
+                .u64() as usize;
             match self.hold(task) {
-                Ok(holder) => Ok(Dress { holder, collection, outfit, entity, adding: false, frames: 0, started: Instant::now() }),
+                Ok(holder) => Ok(Dress {
+                    holder,
+                    collection,
+                    outfit,
+                    entity,
+                    adding: false,
+                    frames: 0,
+                    started: Instant::now(),
+                }),
                 Err(why) => {
-                    self.call(Native::RELEASE_OUTFIT_COLLECTION, Args::new().cell(u64::from(collection)));
+                    self.call(
+                        Native::RELEASE_OUTFIT_COLLECTION,
+                        Args::new().cell(u64::from(collection)),
+                    );
                     Err(why)
                 }
             }
@@ -2953,7 +4033,11 @@ impl Game {
         if !self.outfits() {
             return;
         }
-        if in_world && self.outfit_read_ms.is_none_or(|at| now.saturating_sub(at) >= OUTFIT_READ_MS) {
+        if in_world
+            && self
+                .outfit_read_ms
+                .is_none_or(|at| now.saturating_sub(at) >= OUTFIT_READ_MS)
+        {
             self.outfit_read_ms = Some(now);
             // SAFETY: as `tick`.
             let own = unsafe {
@@ -2975,7 +4059,11 @@ impl Game {
                 DressPoll::Going(dress) => self.dress = Some(dress),
                 DressPoll::Worn { entity, outfit, ms } => {
                     self.outfit_worn = Some((entity, outfit));
-                    tracing::info!(items = outfit.count, ms, "coop: the other player's ped wears the other player's outfit");
+                    tracing::info!(
+                        items = outfit.count,
+                        ms,
+                        "coop: the other player's ped wears the other player's outfit"
+                    );
                 }
                 DressPoll::Failed(why) => {
                     self.dress_retry_ms = now + DRESS_RETRY_MS;
@@ -2989,7 +4077,9 @@ impl Game {
         if self.crowd_dress.is_some() {
             return;
         }
-        let (Some(entity), Some(outfit)) = (live, outfit_in) else { return };
+        let (Some(entity), Some(outfit)) = (live, outfit_in) else {
+            return;
+        };
         if self.outfit_worn == Some((entity, outfit)) || now < self.dress_retry_ms {
             return;
         }
@@ -3027,27 +4117,57 @@ impl Game {
                 // The task's result is the collection it worked on; 0xFFFF in its low
                 // half says it did not.
                 let result = u16::from_le_bytes([bytes[0x28], bytes[0x29]]);
-                let Dress { holder, collection, outfit, entity, adding, started, .. } = dress;
+                let Dress {
+                    holder,
+                    collection,
+                    outfit,
+                    entity,
+                    adding,
+                    started,
+                    ..
+                } = dress;
                 // SAFETY: as `tick`; the task is done.
                 unsafe { self.let_go(holder) };
                 let release = |game: &Self| {
                     // SAFETY: as `tick`.
-                    unsafe { game.call(Native::RELEASE_OUTFIT_COLLECTION, Args::new().cell(u64::from(collection))) };
+                    unsafe {
+                        game.call(
+                            Native::RELEASE_OUTFIT_COLLECTION,
+                            Args::new().cell(u64::from(collection)),
+                        )
+                    };
                 };
                 if result == 0xFFFF || !alive {
                     release(self);
-                    DressPoll::Failed(alive.then(|| format!("the game refused the outfit (adding {adding})")))
+                    DressPoll::Failed(
+                        alive.then(|| format!("the game refused the outfit (adding {adding})")),
+                    )
                 } else if !adding {
                     // SAFETY: as `tick`.
                     let next = unsafe {
-                        self.current_program().and_then(|program| self.token_for(program, OUTFIT_TASK_TYPE)).and_then(|token| {
-                            let args = Args::new().entity(entity).cell(u64::from(collection)).cell(0).cell(u64::from(token));
-                            let task = self.call(Native::ADD_INVENTORY_ITEM_TO_PED, args).u64() as usize;
-                            self.hold(task)
-                        })
+                        self.current_program()
+                            .and_then(|program| self.token_for(program, OUTFIT_TASK_TYPE))
+                            .and_then(|token| {
+                                let args = Args::new()
+                                    .entity(entity)
+                                    .cell(u64::from(collection))
+                                    .cell(0)
+                                    .cell(u64::from(token));
+                                let task = self.call(Native::ADD_INVENTORY_ITEM_TO_PED, args).u64()
+                                    as usize;
+                                self.hold(task)
+                            })
                     };
                     match next {
-                        Ok(holder) => DressPoll::Going(Dress { holder, collection, outfit, entity, adding: true, frames: 0, started }),
+                        Ok(holder) => DressPoll::Going(Dress {
+                            holder,
+                            collection,
+                            outfit,
+                            entity,
+                            adding: true,
+                            frames: 0,
+                            started,
+                        }),
                         Err(why) => {
                             release(self);
                             DressPoll::Failed(Some(why))
@@ -3055,7 +4175,11 @@ impl Game {
                     }
                 } else {
                     release(self);
-                    DressPoll::Worn { entity, outfit, ms: started.elapsed().as_millis() as u64 }
+                    DressPoll::Worn {
+                        entity,
+                        outfit,
+                        ms: started.elapsed().as_millis() as u64,
+                    }
                 }
             }
         }
@@ -3074,9 +4198,13 @@ impl Game {
             self.crowd_outfits.insert(o.id, o);
         }
         let (heards, unheard) = (&self.heards, &mut self.crowd_unheard);
-        self.crowd_outfits.retain(|&id, _| still_known(heards, unheard, id, now));
+        self.crowd_outfits
+            .retain(|&id, _| still_known(heards, unheard, id, now));
         if let Some((id, dress)) = self.crowd_dress.take() {
-            let alive = self.copies.get(&id).is_some_and(|c| c.body.entity() == Some(dress.entity));
+            let alive = self
+                .copies
+                .get(&id)
+                .is_some_and(|c| c.body.entity() == Some(dress.entity));
             // SAFETY: as `tick`.
             match unsafe { self.dress_poll(dress, alive) } {
                 DressPoll::Going(dress) => self.crowd_dress = Some((id, dress)),
@@ -3107,7 +4235,11 @@ impl Game {
         let next = self.copies.iter().find_map(|(&id, c)| {
             let o = self.crowd_outfits.get(&id)?;
             let entity = c.body.entity()?;
-            (!c.vehicle && o.model == c.model && c.worn != Some(o.outfit) && c.dress_tries < CROWD_DRESS_TRIES && now >= c.dress_retry_ms)
+            (!c.vehicle
+                && o.model == c.model
+                && c.worn != Some(o.outfit)
+                && c.dress_tries < CROWD_DRESS_TRIES
+                && now >= c.dress_retry_ms)
                 .then_some((id, entity, o.outfit))
         });
         let Some((id, entity, outfit)) = next else {
@@ -3122,18 +4254,35 @@ impl Game {
                     // SAFETY: as `tick`.
                     let on = unsafe { self.read_outfit(entity) };
                     let has = |item: &u64| on.as_ref().is_some_and(|o| o.items().contains(item));
-                    let lacking: Vec<u64> = worn.items().iter().copied().filter(|item| !has(item)).collect();
+                    let lacking: Vec<u64> = worn
+                        .items()
+                        .iter()
+                        .copied()
+                        .filter(|item| !has(item))
+                        .collect();
                     let missing = lacking.len();
                     let tries = self.copies.get(&id).map_or(0, |c| c.dress_tries);
                     if missing > 0 {
                         self.outfits_read_wrong += 1;
                         if self.outfits_read_wrong <= 5 {
-                            tracing::warn!(id, missing, of = worn.count, on = on.map_or(0, |o| o.count), tries, "coop: a crowd copy does not wear what it was dressed in");
+                            tracing::warn!(
+                                id,
+                                missing,
+                                of = worn.count,
+                                on = on.map_or(0, |o| o.count),
+                                tries,
+                                "coop: a crowd copy does not wear what it was dressed in"
+                            );
                         }
-                        let names: Vec<String> = lacking.iter().take(8).map(|h| format!("{h:#x}")).collect();
+                        let names: Vec<String> =
+                            lacking.iter().take(8).map(|h| format!("{h:#x}")).collect();
                         self.recorder.event(
                             "outfit not on",
-                            &format!("id {id}: {missing} of {} items missing after try {tries} ({})", worn.count, names.join(" ")),
+                            &format!(
+                                "id {id}: {missing} of {} items missing after try {tries} ({})",
+                                worn.count,
+                                names.join(" ")
+                            ),
                         );
                     }
                     if let Some(copy) = self.copies.get_mut(&id) {
@@ -3181,8 +4330,14 @@ impl Game {
     unsafe fn show(&self, entity: EntityRef) {
         // SAFETY: as `tick`.
         unsafe {
-            self.call(Native::SET_ENTITY_VISIBLE, Args::new().entity(entity).flag(true));
-            self.call(Native::SET_ENTITY_ALPHA, Args::new().entity(entity).int(255).flag(false));
+            self.call(
+                Native::SET_ENTITY_VISIBLE,
+                Args::new().entity(entity).flag(true),
+            );
+            self.call(
+                Native::SET_ENTITY_ALPHA,
+                Args::new().entity(entity).int(255).flag(false),
+            );
         }
     }
 
@@ -3191,7 +4346,12 @@ impl Game {
     unsafe fn delete(&self, entity: EntityRef) {
         let mut reference = entity.0;
         // SAFETY: as `tick`; DELETE_PED takes a pointer to the reference.
-        unsafe { self.call(Native::DELETE_PED, Args::new().cell(reference.as_mut_ptr() as u64)) };
+        unsafe {
+            self.call(
+                Native::DELETE_PED,
+                Args::new().cell(reference.as_mut_ptr() as u64),
+            )
+        };
     }
 
     /// Moves the copy for this frame.
@@ -3201,22 +4361,54 @@ impl Game {
     unsafe fn drive(&self, ctl: &mut puppet::PedCtl, entity: EntityRef, sample: &Sample, now: u64) {
         // SAFETY: as `tick`.
         unsafe {
-            let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(entity).flag(false)).vec3();
+            let at = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
             ctl.errors.add(puppet::distance(at, sample.pos));
-            let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(entity)).float();
-            let on_screen = !self.natives.has(Native::IS_ENTITY_ON_SCREEN) || self.call(Native::IS_ENTITY_ON_SCREEN, Args::new().entity(entity)).flag();
-            let stand = self.natives.has(Native::TASK_STAND_STILL) && self.natives.has(Native::TASK_ACHIEVE_HEADING);
-            match ctl.steer.step(self.config.puppet, sample, Some((at, heading)), on_screen, now) {
+            let heading = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(entity))
+                .float();
+            let on_screen = !self.natives.has(Native::IS_ENTITY_ON_SCREEN)
+                || self
+                    .call(Native::IS_ENTITY_ON_SCREEN, Args::new().entity(entity))
+                    .flag();
+            let stand = self.natives.has(Native::TASK_STAND_STILL)
+                && self.natives.has(Native::TASK_ACHIEVE_HEADING);
+            match ctl.steer.step(
+                self.config.puppet,
+                sample,
+                Some((at, heading)),
+                on_screen,
+                now,
+            ) {
                 Step::Place => {
-                    let args = Args::new().entity(entity).vec3(sample.pos).flag(false).flag(false).flag(false).float(-1.0);
+                    let args = Args::new()
+                        .entity(entity)
+                        .vec3(sample.pos)
+                        .flag(false)
+                        .flag(false)
+                        .flag(false)
+                        .float(-1.0);
                     self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, args);
-                    self.call(Native::SET_ENTITY_HEADING, Args::new().entity(entity).float(sample.heading));
-                    self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(sample.vel));
+                    self.call(
+                        Native::SET_ENTITY_HEADING,
+                        Args::new().entity(entity).float(sample.heading),
+                    );
+                    self.call(
+                        Native::SET_ENTITY_VELOCITY,
+                        Args::new().entity(entity).vec3(sample.vel),
+                    );
                     ctl.placed += 1;
                 }
                 Step::Walk { target, ratio } => {
                     let block = puppet::go_straight_block(target, ratio);
-                    self.call(Native::TASK_GO_STRAIGHT_TO_COORD, Args::new().entity(entity).bytes(&block));
+                    self.call(
+                        Native::TASK_GO_STRAIGHT_TO_COORD,
+                        Args::new().entity(entity).bytes(&block),
+                    );
                     ctl.walked += 1;
                 }
                 Step::Stand if stand => {
@@ -3224,12 +4416,18 @@ impl Game {
                     ctl.stood += 1;
                 }
                 Step::Turn { heading } if stand => {
-                    self.call(Native::TASK_ACHIEVE_HEADING, Args::new().entity(entity).float(heading).int(-1));
+                    self.call(
+                        Native::TASK_ACHIEVE_HEADING,
+                        Args::new().entity(entity).float(heading).int(-1),
+                    );
                     ctl.turned += 1;
                 }
                 // Without those natives: face the right way at once.
                 Step::Stand | Step::Turn { .. } => {
-                    self.call(Native::SET_ENTITY_HEADING, Args::new().entity(entity).float(sample.heading));
+                    self.call(
+                        Native::SET_ENTITY_HEADING,
+                        Args::new().entity(entity).float(sample.heading),
+                    );
                 }
                 Step::Keep => {}
             }
@@ -3249,13 +4447,25 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             let me = self.call(Native::PLAYER_PED_ID, Args::new()).entity();
-            let own = self.call(Native::GET_VEHICLE_PED_IS_USING, Args::new().entity(me).flag(false)).entity();
+            let own = self
+                .call(
+                    Native::GET_VEHICLE_PED_IS_USING,
+                    Args::new().entity(me).flag(false),
+                )
+                .entity();
             let mut ours = vec![me, own];
             ours.extend(self.last_car.map(|(car, _)| car));
             ours.extend(["car", "ghost"].iter().filter_map(|w| self.named(w)));
             ours.extend(self.extras.iter().map(|e| e.0));
             for copy in self.copies.values() {
-                ours.extend([copy.body.entity(), copy.driver.as_ref().and_then(Made::entity)].into_iter().flatten());
+                ours.extend(
+                    [
+                        copy.body.entity(),
+                        copy.driver.as_ref().and_then(Made::entity),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
             }
             ours.extend(self.pool.entities());
             ours.retain(|e| !e.is_none());
@@ -3268,25 +4478,33 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn look_step(&mut self, now: u64, connected: bool, own: Option<&VehicleState>, looks_in: Vec<Look>) {
+    unsafe fn look_step(
+        &mut self,
+        now: u64,
+        connected: bool,
+        own: Option<&VehicleState>,
+        looks_in: Vec<Look>,
+    ) {
         if !self.vehicles() || !self.natives.has(Native::GET_MOD_ITEMS_ON_VEHICLE) {
             return;
         }
         // SAFETY: as `tick`.
         unsafe {
             if let (true, Some(own)) = (connected, own)
-                && now.saturating_sub(self.own_look_ms) >= LOOK_EVERY_MS {
-                    self.own_look_ms = now;
-                    if let Some(vehicle) = self.named("mine")
-                        && let Some(look) = self.read_look(LOOK_PLAYER_CAR, 0, vehicle, own.state.model) {
-                            let hash = look_hash(&look);
-                            // Sent until heard, so only when it changed.
-                            if hash != self.own_look_sent.0 {
-                                self.own_look_sent = (hash, now);
-                                self.net.shared().looks_out.push(look);
-                            }
-                        }
+                && now.saturating_sub(self.own_look_ms) >= LOOK_EVERY_MS
+            {
+                self.own_look_ms = now;
+                if let Some(vehicle) = self.named("mine")
+                    && let Some(look) = self.read_look(LOOK_PLAYER_CAR, 0, vehicle, own.state.model)
+                {
+                    let hash = look_hash(&look);
+                    // Sent until heard, so only when it changed.
+                    if hash != self.own_look_sent.0 {
+                        self.own_look_sent = (hash, now);
+                        self.net.shared().looks_out.push(look);
+                    }
                 }
+            }
             for look in looks_in {
                 match look.kind {
                     LOOK_PLAYER_CAR => self.car_look = Some(look),
@@ -3299,28 +4517,41 @@ impl Game {
             let mut budget = LOOKS_PER_TICK;
             // The other player's vehicle.
             if let (Car::Live { entity, model }, Some(look)) = (&self.car, self.car_look.as_ref())
-                && look.model == *model {
-                    let (entity, look) = (*entity, *look);
-                    let mut state = match self.car_look_applied {
-                        Some((e, state)) if e == entity => state,
-                        _ => LookApplied::default(),
-                    };
-                    if self.look_due(&mut state, entity, &look, now) {
-                        budget -= 1;
-                    }
-                    self.car_look_applied = Some((entity, state));
+                && look.model == *model
+            {
+                let (entity, look) = (*entity, *look);
+                let mut state = match self.car_look_applied {
+                    Some((e, state)) if e == entity => state,
+                    _ => LookApplied::default(),
+                };
+                if self.look_due(&mut state, entity, &look, now) {
+                    budget -= 1;
                 }
+                self.car_look_applied = Some((entity, state));
+            }
             // The crowd's vehicles.
             let (heards, unheard) = (&self.heards, &mut self.crowd_unheard);
-            self.crowd_looks.retain(|&id, _| still_known(heards, unheard, id, now));
-            let ids: Vec<u16> = self.copies.iter().filter(|(_, c)| c.vehicle && matches!(c.body, Made::Live(_))).map(|(&id, _)| id).collect();
+            self.crowd_looks
+                .retain(|&id, _| still_known(heards, unheard, id, now));
+            let ids: Vec<u16> = self
+                .copies
+                .iter()
+                .filter(|(_, c)| c.vehicle && matches!(c.body, Made::Live(_)))
+                .map(|(&id, _)| id)
+                .collect();
             for id in ids {
                 if budget == 0 {
                     break;
                 }
-                let Some(look) = self.crowd_looks.get(&id).copied() else { continue };
-                let Some(copy) = self.copies.get(&id) else { continue };
-                let (Made::Live(entity), mut state) = (&copy.body, copy.look) else { continue };
+                let Some(look) = self.crowd_looks.get(&id).copied() else {
+                    continue;
+                };
+                let Some(copy) = self.copies.get(&id) else {
+                    continue;
+                };
+                let (Made::Live(entity), mut state) = (&copy.body, copy.look) else {
+                    continue;
+                };
                 if look.model != copy.model {
                     continue;
                 }
@@ -3340,10 +4571,19 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn look_due(&mut self, state: &mut LookApplied, vehicle: EntityRef, look: &Look, now: u64) -> bool {
+    unsafe fn look_due(
+        &mut self,
+        state: &mut LookApplied,
+        vehicle: EntityRef,
+        look: &Look,
+        now: u64,
+    ) -> bool {
         let hash = look_hash(look);
         if state.hash != hash {
-            *state = LookApplied { hash, ..LookApplied::default() };
+            *state = LookApplied {
+                hash,
+                ..LookApplied::default()
+            };
         }
         if state.done || (state.tries > 0 && now < state.check_ms) {
             return false;
@@ -3363,8 +4603,23 @@ impl Game {
                 }
                 if state.tries >= LOOK_TRIES {
                     state.done = true;
-                    tracing::info!(id = look.id, kind = look.kind, on = on.len(), want = want.len(), "coop: a vehicle copy's look did not take whole");
-                    self.recorder.event("look not whole", &format!("id {} kind {}: {} items on, {} wanted", look.id, look.kind, on.len(), want.len()));
+                    tracing::info!(
+                        id = look.id,
+                        kind = look.kind,
+                        on = on.len(),
+                        want = want.len(),
+                        "coop: a vehicle copy's look did not take whole"
+                    );
+                    self.recorder.event(
+                        "look not whole",
+                        &format!(
+                            "id {} kind {}: {} items on, {} wanted",
+                            look.id,
+                            look.kind,
+                            on.len(),
+                            want.len()
+                        ),
+                    );
                     return false;
                 }
             }
@@ -3382,23 +4637,54 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn crowd_step(&mut self, now: u64, other: Option<&Sample>, local: Option<&PlayerState>, parts: Vec<(u64, Crowd)>) {
+    unsafe fn crowd_step(
+        &mut self,
+        now: u64,
+        other: Option<&Sample>,
+        local: Option<&PlayerState>,
+        parts: Vec<(u64, Crowd)>,
+    ) {
         let apart = match (other, local) {
-            (Some(o), Some(l)) if o.age_ms < crate::session::TIMEOUT_MS => puppet::distance(o.pos, l.pos),
+            (Some(o), Some(l)) if o.age_ms < crate::session::TIMEOUT_MS => {
+                puppet::distance(o.pos, l.pos)
+            }
             _ => f32::INFINITY,
         };
         let was = self.crowd_sharing;
         // A guest whose menu turned the crowd off keeps its own.
-        self.crowd_sharing = crowd::sharing(was, apart) && (self.config.crowd || self.config.role == Role::Host);
+        self.crowd_sharing =
+            crowd::sharing(was, apart) && (self.config.crowd || self.config.role == Role::Host);
         if self.crowd_sharing != was {
-            tracing::info!(apart, sharing = self.crowd_sharing, "coop: the crowd is {}", if self.crowd_sharing { "shared" } else { "each player's own" });
-            self.recorder.event(if self.crowd_sharing { "crowd shared" } else { "crowd own" }, &format!("{apart:.0} m apart"));
+            tracing::info!(
+                apart,
+                sharing = self.crowd_sharing,
+                "coop: the crowd is {}",
+                if self.crowd_sharing {
+                    "shared"
+                } else {
+                    "each player's own"
+                }
+            );
+            self.recorder.event(
+                if self.crowd_sharing {
+                    "crowd shared"
+                } else {
+                    "crowd own"
+                },
+                &format!("{apart:.0} m apart"),
+            );
         }
         let own = self.config.own;
         self.own_view = match (own && self.crowd_sharing, other, local) {
             (true, Some(o), Some(l)) => Some(match self.config.role {
-                Role::Host => crate::owner::View { host: l.pos, guest: o.pos },
-                Role::Guest => crate::owner::View { host: o.pos, guest: l.pos },
+                Role::Host => crate::owner::View {
+                    host: l.pos,
+                    guest: o.pos,
+                },
+                Role::Guest => crate::owner::View {
+                    host: o.pos,
+                    guest: l.pos,
+                },
             }),
             _ => None,
         };
@@ -3435,25 +4721,54 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn places(&mut self, now: u64, peer_now: Option<u32>, local: Option<&PlayerState>, own_vehicle: Option<&crate::proto::VehicleState>, sample: Option<&crate::smooth::Sample>, car_sample: Option<&crate::smooth::Sample>) {
+    unsafe fn places(
+        &mut self,
+        now: u64,
+        peer_now: Option<u32>,
+        local: Option<&PlayerState>,
+        own_vehicle: Option<&crate::proto::VehicleState>,
+        sample: Option<&crate::smooth::Sample>,
+        car_sample: Option<&crate::smooth::Sample>,
+    ) {
         let f = |p: [f32; 3], h: f32| format!("[{:.2},{:.2},{:.2},{:.3}]", p[0], p[1], p[2], h);
         let state = |s: Option<&PlayerState>| s.map_or("null".to_string(), |s| f(s.pos, s.heading));
         // SAFETY: as `tick`.
         let at = |e: EntityRef| unsafe {
-            if !self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(e)).flag() {
+            if !self
+                .call(Native::DOES_ENTITY_EXIST, Args::new().entity(e))
+                .flag()
+            {
                 return None;
             }
-            let p = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false)).vec3();
-            let h = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(e)).float();
+            let p = self
+                .call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false))
+                .vec3();
+            let h = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(e))
+                .float();
             Some((p, h))
         };
         // SAFETY: as `tick`.
-        let entity = |w: &str| unsafe { self.named(w) }.and_then(at).map_or("null".to_string(), |(p, h)| f(p, h));
+        let entity = |w: &str| {
+            unsafe { self.named(w) }
+                .and_then(at)
+                .map_or("null".to_string(), |(p, h)| f(p, h))
+        };
         let crowd = |list: &mut dyn Iterator<Item = (u16, EntityRef)>| {
-            list.filter_map(|(id, e)| at(e).map(|(p, h)| format!("[{id},{:.2},{:.2},{:.2},{h:.3}]", p[0], p[1], p[2]))).collect::<Vec<_>>().join(",")
+            list.filter_map(|(id, e)| {
+                at(e).map(|(p, h)| format!("[{id},{:.2},{:.2},{:.2},{h:.3}]", p[0], p[1], p[2]))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
         };
         let sent = crowd(&mut self.crowd_sent_keys.iter().copied());
-        let copies = crowd(&mut self.copies.iter().filter_map(|(&id, c)| if let Made::Live(e) = c.body { Some((id, e)) } else { None }));
+        let copies = crowd(&mut self.copies.iter().filter_map(|(&id, c)| {
+            if let Made::Live(e) = c.body {
+                Some((id, e))
+            } else {
+                None
+            }
+        }));
         let members = format!(
             "\"t\":{now},\"peer_t\":{},\"me\":{},\"my_car\":{},\"ghost\":{},\"ghost_target\":{},\"their_car\":{},\"car_target\":{},\"sent\":[{sent}],\"copies\":[{copies}]",
             peer_now.map_or("null".to_string(), |t| t.to_string()),
@@ -3489,24 +4804,56 @@ impl Game {
                     }
                 }
             }
-            let from = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(me).flag(false)).vec3();
-            let other_at = other.map(|g| self.call(Native::GET_ENTITY_COORDS, Args::new().entity(g).flag(false)).vec3());
+            let from = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(me).flag(false),
+                )
+                .vec3();
+            let other_at = other.map(|g| {
+                self.call(Native::GET_ENTITY_COORDS, Args::new().entity(g).flag(false))
+                    .vec3()
+            });
             let mut kept_all = std::mem::take(&mut self.crowd_kept);
             let mut near: [Vec<([u64; 2], f32)>; 2] = [Vec::new(), Vec::new()];
             kept_all.retain(|&e, (vehicle, seen)| {
                 let key = e;
                 let e = EntityRef(e);
-                if now.saturating_sub(*seen) > CROWD_UNLISTED_MS || !self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(e)).flag() {
+                if now.saturating_sub(*seen) > CROWD_UNLISTED_MS
+                    || !self
+                        .call(Native::DOES_ENTITY_EXIST, Args::new().entity(e))
+                        .flag()
+                {
                     return false;
                 }
-                let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false)).vec3();
-                let d = other_at.map_or(puppet::distance(from, at), |o| puppet::distance(from, at).min(puppet::distance(o, at)));
+                let at = self
+                    .call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false))
+                    .vec3();
+                let d = other_at.map_or(puppet::distance(from, at), |o| {
+                    puppet::distance(from, at).min(puppet::distance(o, at))
+                });
                 // Parked vehicles farther: they cost a send a second, not ten.
                 let keep = d <= CROWD_KEEP_M
                     || (*vehicle
                         && d <= CROWD_PARKED_KEEP_M
-                        && self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(e).int(-1)).entity().is_none()
-                        && self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(e).flag(false)).vec3().iter().map(|v| v * v).sum::<f32>().sqrt() < crowd::PARKED_STILL_MS);
+                        && self
+                            .call(
+                                Native::GET_PED_IN_VEHICLE_SEAT,
+                                Args::new().entity(e).int(-1),
+                            )
+                            .entity()
+                            .is_none()
+                        && self
+                            .call(
+                                Native::GET_ENTITY_SPEED_VECTOR,
+                                Args::new().entity(e).flag(false),
+                            )
+                            .vec3()
+                            .iter()
+                            .map(|v| v * v)
+                            .sum::<f32>()
+                            .sqrt()
+                            < crowd::PARKED_STILL_MS);
                 if keep {
                     near[usize::from(*vehicle)].push((key, d));
                 }
@@ -3514,49 +4861,85 @@ impl Game {
             });
             // The nearest of each kind only.
             let [peds, vehicles] = near;
-            let wanted: std::collections::HashSet<[u64; 2]> = crowd::nearest_of(vehicles, CROWD_KEEP_VEHICLES)
-                .into_iter()
-                .chain(crowd::nearest_of(peds, CROWD_KEEP_PEDS))
-                .collect();
+            let wanted: std::collections::HashSet<[u64; 2]> =
+                crowd::nearest_of(vehicles, CROWD_KEEP_VEHICLES)
+                    .into_iter()
+                    .chain(crowd::nearest_of(peds, CROWD_KEEP_PEDS))
+                    .collect();
             kept_all.retain(|e, _| wanted.contains(e));
             self.crowd_kept = kept_all;
             let kept = |vehicles: bool| -> Vec<EntityRef> {
-                self.crowd_kept.iter().filter(|(_, (v, _))| *v == vehicles).map(|(&e, _)| EntityRef(e)).collect()
+                self.crowd_kept
+                    .iter()
+                    .filter(|(_, (v, _))| *v == vehicles)
+                    .map(|(&e, _)| EntityRef(e))
+                    .collect()
             };
             let mut last_at = std::mem::take(&mut self.crowd_last_at);
-            let player = |e: EntityRef| self.call(Native::IS_PED_A_PLAYER, Args::new().entity(e)).flag();
+            let player = |e: EntityRef| {
+                self.call(Native::IS_PED_A_PLAYER, Args::new().entity(e))
+                    .flag()
+            };
             let mut keys = Vec::new();
             let mut entries = Vec::new();
             for v in kept(true) {
                 if ours.contains(&v) {
                     continue;
                 }
-                let at_wheel = self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(v).int(-1)).entity();
+                let at_wheel = self
+                    .call(
+                        Native::GET_PED_IN_VEHICLE_SEAT,
+                        Args::new().entity(v).int(-1),
+                    )
+                    .entity();
                 let driver = if at_wheel.is_none() {
                     0
                 } else if ours.contains(&at_wheel) || player(at_wheel) {
                     continue; // a player's vehicle: theirs to send
                 } else {
-                    self.call(Native::GET_ENTITY_MODEL, Args::new().entity(at_wheel)).u64()
+                    self.call(Native::GET_ENTITY_MODEL, Args::new().entity(at_wheel))
+                        .u64()
                 };
-                let rot = self.call(Native::GET_ENTITY_ROTATION, Args::new().entity(v).int(2)).vec3();
-                let pos = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false)).vec3();
-                let said = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(v).flag(false)).vec3();
+                let rot = self
+                    .call(Native::GET_ENTITY_ROTATION, Args::new().entity(v).int(2))
+                    .vec3();
+                let pos = self
+                    .call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false))
+                    .vec3();
+                let said = self
+                    .call(
+                        Native::GET_ENTITY_SPEED_VECTOR,
+                        Args::new().entity(v).flag(false),
+                    )
+                    .vec3();
                 let last = last_at.insert(v.0, (pos, now));
                 let vel = moved_velocity(said, pos, last, now);
                 // Only with someone at the wheel: it reads the vehicle's control
                 // inputs, absent for some world vehicles (seen in the game: an
                 // access violation reading +0x1c of null as sharing started).
-                let steer = if driver == 0 { 0.0 } else { self.call(Native::GET_VEHICLE_STEERING_ANGLE, Args::new().entity(v)).float() };
+                let steer = if driver == 0 {
+                    0.0
+                } else {
+                    self.call(Native::GET_VEHICLE_STEERING_ANGLE, Args::new().entity(v))
+                        .float()
+                };
                 let entry = CrowdEntry {
                     kind: CROWD_VEHICLE,
-                    model: self.call(Native::GET_ENTITY_MODEL, Args::new().entity(v)).u64(),
+                    model: self
+                        .call(Native::GET_ENTITY_MODEL, Args::new().entity(v))
+                        .u64(),
                     pos,
                     vel,
-                    heading: self.call(Native::GET_ENTITY_HEADING, Args::new().entity(v)).float(),
+                    heading: self
+                        .call(Native::GET_ENTITY_HEADING, Args::new().entity(v))
+                        .float(),
                     pitch: rot[0],
                     roll: rot[1],
-                    steer: if steer.is_finite() { steer.clamp(-1.5, 1.5) } else { 0.0 },
+                    steer: if steer.is_finite() {
+                        steer.clamp(-1.5, 1.5)
+                    } else {
+                        0.0
+                    },
                     driver,
                     ..CrowdEntry::default()
                 };
@@ -3564,11 +4947,21 @@ impl Game {
                 entries.push(entry);
             }
             for p in kept(false) {
-                let in_vehicle = self.call(Native::IS_PED_IN_ANY_VEHICLE, Args::new().entity(p).flag(false).flag(false).flag(false)).flag();
+                let in_vehicle = self
+                    .call(
+                        Native::IS_PED_IN_ANY_VEHICLE,
+                        Args::new().entity(p).flag(false).flag(false).flag(false),
+                    )
+                    .flag();
                 if ours.contains(&p) || in_vehicle || player(p) {
                     continue;
                 }
-                let vel = self.call(Native::GET_ENTITY_SPEED_VECTOR, Args::new().entity(p).flag(false)).vec3();
+                let vel = self
+                    .call(
+                        Native::GET_ENTITY_SPEED_VECTOR,
+                        Args::new().entity(p).flag(false),
+                    )
+                    .vec3();
                 let speed = (vel[0] * vel[0] + vel[1] * vel[1]).sqrt();
                 let move_state = if speed < 0.3 {
                     MOVE_STILL
@@ -3582,10 +4975,16 @@ impl Game {
                 let entry = CrowdEntry {
                     kind: CROWD_PED,
                     move_state,
-                    model: self.call(Native::GET_ENTITY_MODEL, Args::new().entity(p)).u64(),
-                    pos: self.call(Native::GET_ENTITY_COORDS, Args::new().entity(p).flag(false)).vec3(),
+                    model: self
+                        .call(Native::GET_ENTITY_MODEL, Args::new().entity(p))
+                        .u64(),
+                    pos: self
+                        .call(Native::GET_ENTITY_COORDS, Args::new().entity(p).flag(false))
+                        .vec3(),
                     vel,
-                    heading: self.call(Native::GET_ENTITY_HEADING, Args::new().entity(p)).float(),
+                    heading: self
+                        .call(Native::GET_ENTITY_HEADING, Args::new().entity(p))
+                        .float(),
                     ..CrowdEntry::default()
                 };
                 keys.push(p.0);
@@ -3596,12 +4995,22 @@ impl Game {
             // Ownership: only this side's zone (the host's mission people and cars always).
             let host = self.config.role == Role::Host;
             if let Some(view) = self.own_view {
-                let me = if host { crate::owner::Side::Host } else { crate::owner::Side::Guest };
+                let me = if host {
+                    crate::owner::Side::Host
+                } else {
+                    crate::owner::Side::Guest
+                };
                 let before = keys.len();
                 let mut kept_keys = Vec::new();
                 let mut kept_entries = Vec::new();
                 for (key, e) in keys.into_iter().zip(entries) {
-                    let mission = host && self.call(Native::IS_ENTITY_A_MISSION_ENTITY, Args::new().entity(EntityRef(key))).flag();
+                    let mission = host
+                        && self
+                            .call(
+                                Native::IS_ENTITY_A_MISSION_ENTITY,
+                                Args::new().entity(EntityRef(key)),
+                            )
+                            .flag();
                     if mission || crate::owner::zone_owner(None, e.pos, &view) == me {
                         kept_keys.push(key);
                         kept_entries.push(e);
@@ -3616,7 +5025,11 @@ impl Game {
                     *id |= crate::owner::GUEST_ID_BIT;
                 }
             }
-            self.crowd_sent_keys = keys.iter().zip(&ids).filter_map(|(&key, id)| Some(((*id)?, EntityRef(key)))).collect();
+            self.crowd_sent_keys = keys
+                .iter()
+                .zip(&ids)
+                .filter_map(|(&key, id)| Some(((*id)?, EntityRef(key))))
+                .collect();
             // Looks: a few vehicles a pass, those never sent (or longest ago) first.
             let mut due: Vec<(u64, u16, EntityRef, u64)> = keys
                 .iter()
@@ -3624,7 +5037,14 @@ impl Game {
                 .zip(&entries)
                 .filter_map(|((&key, id), e)| {
                     let id = (*id)?;
-                    (e.kind == CROWD_VEHICLE).then(|| (self.crowd_look_sent.get(&id).map_or(0, |s| s.0), id, EntityRef(key), e.model))
+                    (e.kind == CROWD_VEHICLE).then(|| {
+                        (
+                            self.crowd_look_sent.get(&id).map_or(0, |s| s.0),
+                            id,
+                            EntityRef(key),
+                            e.model,
+                        )
+                    })
                 })
                 .filter(|&(read, ..)| read == 0 || now.saturating_sub(read) >= LOOK_RESEND_MS)
                 .collect();
@@ -3650,7 +5070,14 @@ impl Game {
                     .zip(&entries)
                     .filter_map(|((&key, id), e)| {
                         let id = (*id)?;
-                        (e.kind == CROWD_PED).then(|| (self.crowd_outfit_sent.get(&id).map_or(0, |s| s.0), id, EntityRef(key), e.model))
+                        (e.kind == CROWD_PED).then(|| {
+                            (
+                                self.crowd_outfit_sent.get(&id).map_or(0, |s| s.0),
+                                id,
+                                EntityRef(key),
+                                e.model,
+                            )
+                        })
                     })
                     .filter(|&(read, ..)| read == 0 || now.saturating_sub(read) >= OUTFIT_RESEND_MS)
                     .collect();
@@ -3661,7 +5088,12 @@ impl Game {
                     if let Some(outfit) = self.read_outfit(ped) {
                         worn = Some(outfit);
                         if worn != was {
-                            self.net.shared().crowd_outfits_out.push(CrowdOutfit { rid: 0, id, model, outfit });
+                            self.net.shared().crowd_outfits_out.push(CrowdOutfit {
+                                rid: 0,
+                                id,
+                                model,
+                                outfit,
+                            });
                         }
                     }
                     self.crowd_outfit_sent.insert(id, (now, worn));
@@ -3670,7 +5102,11 @@ impl Game {
             let live: std::collections::HashSet<u16> = ids.iter().flatten().copied().collect();
             self.crowd_look_sent.retain(|id, _| live.contains(id));
             self.crowd_outfit_sent.retain(|id, _| live.contains(id));
-            let sane = |e: &CrowdEntry| e.model != 0 && e.pos.iter().chain(&e.vel).all(|v| v.is_finite()) && e.heading.is_finite();
+            let sane = |e: &CrowdEntry| {
+                e.model != 0
+                    && e.pos.iter().chain(&e.vel).all(|v| v.is_finite())
+                    && e.heading.is_finite()
+            };
             let entries: Vec<CrowdEntry> = entries
                 .into_iter()
                 .zip(ids)
@@ -3691,7 +5127,11 @@ impl Game {
                 })
                 .collect();
             self.crowd_sent_at = sent_at;
-            let entries = if self.config.reckon { self.crowd_reckon(entries, from, now) } else { entries };
+            let entries = if self.config.reckon {
+                self.crowd_reckon(entries, from, now)
+            } else {
+                entries
+            };
             self.crowd_sent += entries.len() as u64;
             self.crowd_last_sent = entries.len() as u32;
             self.crowd_snapshot = self.crowd_snapshot.wrapping_add(1);
@@ -3704,7 +5144,12 @@ impl Game {
     /// it ([`crate::reckon`]), would be off by more than its kind allows (looser the farther
     /// from this player), changed what it does, or was not told for a second. The rest
     /// are held back: the copy's guess is good enough.
-    fn crowd_reckon(&mut self, entries: Vec<CrowdEntry>, from: [f32; 3], now: u64) -> Vec<CrowdEntry> {
+    fn crowd_reckon(
+        &mut self,
+        entries: Vec<CrowdEntry>,
+        from: [f32; 3],
+        now: u64,
+    ) -> Vec<CrowdEntry> {
         use crate::reckon::{Kin, Why, decide};
         let t_ms = now as u32;
         // Ids no longer listed are gone: their tracks too (a new one is told from the start).
@@ -3719,8 +5164,18 @@ impl Game {
                 out.push(e);
                 continue;
             }
-            let mode = if e.kind == CROWD_VEHICLE { u8::from(e.driver != 0) } else { e.move_state };
-            let kin = Kin { t_ms, pos: e.pos, vel: e.vel, heading: e.heading, mode };
+            let mode = if e.kind == CROWD_VEHICLE {
+                u8::from(e.driver != 0)
+            } else {
+                e.move_state
+            };
+            let kin = Kin {
+                t_ms,
+                pos: e.pos,
+                vel: e.vel,
+                heading: e.heading,
+                mode,
+            };
             let policy = crowd::reckon_policy(e.kind).at_distance(puppet::distance(from, e.pos));
             let track = self.crowd_tracks.entry(e.id).or_default();
             match decide(&policy, track, &kin) {
@@ -3748,7 +5203,12 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn crowd_show(&mut self, now: u64, local: Option<&PlayerState>, parts: Vec<(u64, Crowd)>) {
+    unsafe fn crowd_show(
+        &mut self,
+        now: u64,
+        local: Option<&PlayerState>,
+        parts: Vec<(u64, Crowd)>,
+    ) {
         for (at, part) in &parts {
             self.heards.take(*at, part);
         }
@@ -3802,7 +5262,9 @@ impl Game {
                 if self.copies.contains_key(&id) {
                     continue;
                 }
-                let Some(heard) = self.heards.by_id.get(&id) else { continue };
+                let Some(heard) = self.heards.by_id.get(&id) else {
+                    continue;
+                };
                 // One parked to reuse costs nothing; a new one waits its turn.
                 let parked = self.pooling() && self.pool.has(heard.is_vehicle(), heard.entry.model);
                 if !parked {
@@ -3813,7 +5275,8 @@ impl Game {
                     self.crowd_begun_ms = now;
                     let_in = true;
                 }
-                let copy = CrowdCopy::new(heard.is_vehicle(), heard.entry.model, heard.entry.driver);
+                let copy =
+                    CrowdCopy::new(heard.is_vehicle(), heard.entry.model, heard.entry.driver);
                 self.copies.insert(id, copy);
                 room -= 1;
             }
@@ -3841,7 +5304,10 @@ impl Game {
     /// As [`Game::tick`].
     /// A walking copy's model, loaded already: what a driver far off is made of.
     fn stand_in_model(&self) -> Option<u64> {
-        self.copies.values().find(|c| !c.vehicle && matches!(c.body, Made::Live(_))).map(|c| c.model)
+        self.copies
+            .values()
+            .find(|c| !c.vehicle && matches!(c.body, Made::Live(_)))
+            .map(|c| c.model)
     }
 
     /// A vehicle of this world (not a copy, not one this player drives) of `model` near
@@ -3859,17 +5325,41 @@ impl Game {
             if me.is_none() {
                 return None;
             }
-            let copies: Vec<EntityRef> = self.copies.values().filter_map(|c| c.body.entity()).collect();
-            let ours: Vec<EntityRef> = self.own_car.map(|(c, ..)| c).into_iter().chain(self.last_car.map(|(c, _)| c)).collect();
+            let copies: Vec<EntityRef> = self
+                .copies
+                .values()
+                .filter_map(|c| c.body.entity())
+                .collect();
+            let ours: Vec<EntityRef> = self
+                .own_car
+                .map(|(c, ..)| c)
+                .into_iter()
+                .chain(self.last_car.map(|(c, _)| c))
+                .collect();
             let mut candidates = ours.clone();
             candidates.extend(self.nearby(me, true));
             candidates.into_iter().find(|&v| {
                 let within = if ours.contains(&v) { OURS_NEAR_M } else { 6.0 };
                 !copies.contains(&v)
-                    && self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(v)).flag()
-                    && self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(v).int(-1)).entity() != me
-                    && self.call(Native::GET_ENTITY_MODEL, Args::new().entity(v)).u64() == model
-                    && puppet::distance(self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false)).vec3(), pos) < within
+                    && self
+                        .call(Native::DOES_ENTITY_EXIST, Args::new().entity(v))
+                        .flag()
+                    && self
+                        .call(
+                            Native::GET_PED_IN_VEHICLE_SEAT,
+                            Args::new().entity(v).int(-1),
+                        )
+                        .entity()
+                        != me
+                    && self
+                        .call(Native::GET_ENTITY_MODEL, Args::new().entity(v))
+                        .u64()
+                        == model
+                    && puppet::distance(
+                        self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false))
+                            .vec3(),
+                        pos,
+                    ) < within
             })
         }
     }
@@ -3881,12 +5371,22 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn ours_near(&self, model: u64, pos: [f32; 3]) -> bool {
-        let ours = self.own_car.map(|(c, m, _)| (c, m)).into_iter().chain(self.last_car);
+        let ours = self
+            .own_car
+            .map(|(c, m, _)| (c, m))
+            .into_iter()
+            .chain(self.last_car);
         // SAFETY: as `tick`.
         ours.into_iter().any(|(v, m)| unsafe {
             m == model
-                && self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(v)).flag()
-                && puppet::distance(self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false)).vec3(), pos) < OURS_NEAR_M
+                && self
+                    .call(Native::DOES_ENTITY_EXIST, Args::new().entity(v))
+                    .flag()
+                && puppet::distance(
+                    self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false))
+                        .vec3(),
+                    pos,
+                ) < OURS_NEAR_M
         })
     }
 
@@ -3898,14 +5398,39 @@ impl Game {
     unsafe fn vehicle_beside(&self, ped: EntityRef) -> Option<EntityRef> {
         // SAFETY: as `tick`.
         unsafe {
-            let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(ped).flag(false)).vec3();
+            let at = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(ped).flag(false),
+                )
+                .vec3();
             let own = self.own_car.map(|(c, ..)| c);
-            let mut candidates: Vec<EntityRef> = self.copies.values().filter(|c| c.vehicle && !c.taken).filter_map(|c| c.body.entity()).collect();
+            let mut candidates: Vec<EntityRef> = self
+                .copies
+                .values()
+                .filter(|c| c.vehicle && !c.taken)
+                .filter_map(|c| c.body.entity())
+                .collect();
             candidates.extend(self.nearby(ped, true));
             candidates
                 .into_iter()
-                .filter(|&v| Some(v) != own && !v.is_none() && self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(v)).flag())
-                .map(|v| (puppet::distance(self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false)).vec3(), at), v))
+                .filter(|&v| {
+                    Some(v) != own
+                        && !v.is_none()
+                        && self
+                            .call(Native::DOES_ENTITY_EXIST, Args::new().entity(v))
+                            .flag()
+                })
+                .map(|v| {
+                    (
+                        puppet::distance(
+                            self.call(Native::GET_ENTITY_COORDS, Args::new().entity(v).flag(false))
+                                .vec3(),
+                            at,
+                        ),
+                        v,
+                    )
+                })
                 .filter(|&(d, _)| d < 6.0)
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .map(|(_, v)| v)
@@ -3916,7 +5441,12 @@ impl Game {
     fn copy_of_model_near(&self, model: u64, pos: [f32; 3]) -> Option<u16> {
         self.copies.iter().find_map(|(&id, c)| {
             let live = c.vehicle && c.model == model && !c.taken && c.body.entity().is_some();
-            let near = self.heards.by_id.get(&id).and_then(|h| h.buffer.newest()).is_some_and(|s| puppet::distance(s.pos, pos) < 6.0);
+            let near = self
+                .heards
+                .by_id
+                .get(&id)
+                .and_then(|h| h.buffer.newest())
+                .is_some_and(|s| puppet::distance(s.pos, pos) < 6.0);
             (live && near).then_some(id)
         })
     }
@@ -3924,16 +5454,21 @@ impl Game {
     unsafe fn crowd_copy_step(&mut self, id: u16, copy: &mut CrowdCopy, now: u64, me: [f32; 3]) {
         // A copy this player got into is theirs now: the sync no longer moves it.
         if let (Made::Live(entity), Some((car, ..))) = (&copy.body, self.own_car)
-            && *entity == car {
-                if !copy.taken {
-                    copy.taken = true;
-                    self.taken_copies += 1;
-                    tracing::info!(id, "coop: this player got into a crowd copy: let go of it");
-                }
-                return;
+            && *entity == car
+        {
+            if !copy.taken {
+                copy.taken = true;
+                self.taken_copies += 1;
+                tracing::info!(id, "coop: this player got into a crowd copy: let go of it");
             }
-        let Some(heard) = self.heards.by_id.get(&id) else { return };
-        let Some(sample) = heard.buffer.sample(now) else { return };
+            return;
+        }
+        let Some(heard) = self.heards.by_id.get(&id) else {
+            return;
+        };
+        let Some(sample) = heard.buffer.sample(now) else {
+            return;
+        };
         // Far ones every third tick (each its own), once made.
         let far = puppet::distance(me, sample.pos) > CROWD_NEAR_M;
         if far && matches!(copy.body, Made::Live(_)) && (self.ticks + u64::from(id)) % 3 != 0 {
@@ -3948,8 +5483,14 @@ impl Game {
                 && matches!(copy.body, Made::Failed { retry_ms } if now >= retry_ms)
                 && let Some(rest) = self.pool.take_driven(copy.model, copy.driver_model)
             {
-                let driver = rest.driver.map(|(_, ped)| ped).filter(|&ped| self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped)).flag());
-                if self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(rest.entity)).flag() {
+                let driver = rest.driver.map(|(_, ped)| ped).filter(|&ped| {
+                    self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped))
+                        .flag()
+                });
+                if self
+                    .call(Native::DOES_ENTITY_EXIST, Args::new().entity(rest.entity))
+                    .flag()
+                {
                     self.unpark(rest.entity, &sample);
                     copy.body = Made::Live(rest.entity);
                     (copy.origin, copy.live_ms) = ("pool with driver", now);
@@ -3965,20 +5506,38 @@ impl Game {
             let made = std::mem::replace(&mut copy.body, Made::Failed { retry_ms: 0 });
             let (was_live, reused) = (matches!(made, Made::Live(_)), self.pool.reused);
             copy.body = self.made_step(made, copy.vehicle, copy.model, &sample, now);
-            let Made::Live(entity) = copy.body else { return };
+            let Made::Live(entity) = copy.body else {
+                return;
+            };
             if !was_live {
-                (copy.origin, copy.live_ms) = (if self.pool.reused != reused { "pool" } else { "made" }, now);
+                (copy.origin, copy.live_ms) = (
+                    if self.pool.reused != reused {
+                        "pool"
+                    } else {
+                        "made"
+                    },
+                    now,
+                );
             }
             if copy.vehicle {
                 if copy.driver_model != 0 {
                     // The driver is a stand-in of a model already loaded, unless the player is
                     // near enough to meet it: then (with the car standing) the true one.
                     let near = puppet::distance(me, sample.pos) <= DRIVER_TRUE_M;
-                    let standing = sample.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < puppet::CAR_STOPPED;
+                    let standing =
+                        sample.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < puppet::CAR_STOPPED;
                     if copy.driver_shown == 0 {
-                        copy.driver_shown = if near { copy.driver_model } else { self.stand_in_model().unwrap_or(copy.driver_model) };
+                        copy.driver_shown = if near {
+                            copy.driver_model
+                        } else {
+                            self.stand_in_model().unwrap_or(copy.driver_model)
+                        };
                         self.drivers_stand_in += u32::from(copy.driver_shown != copy.driver_model);
-                    } else if copy.driver_shown != copy.driver_model && near && standing && !matches!(copy.driver, Some(Made::Pending { .. })) {
+                    } else if copy.driver_shown != copy.driver_model
+                        && near
+                        && standing
+                        && !matches!(copy.driver, Some(Made::Pending { .. }))
+                    {
                         if let Some(Made::Live(ped)) = copy.driver.take() {
                             self.delete(ped);
                         }
@@ -3991,28 +5550,44 @@ impl Game {
                     // Drivers come last: only on a turn no copy is waiting for, one per turn
                     // (only seen, they matter least).
                     let begins = matches!(driver, Made::Failed { retry_ms } if now >= retry_ms);
-                    let turn = !self.crowd_waiting && now.saturating_sub(self.crowd_begun_ms) >= CROWD_BEGIN_GAP_MS;
+                    let turn = !self.crowd_waiting
+                        && now.saturating_sub(self.crowd_begun_ms) >= CROWD_BEGIN_GAP_MS;
                     if begins && turn {
                         self.crowd_begun_ms = now;
                     }
-                    let driver = if begins && !turn { driver } else { self.made_step(driver, false, copy.driver_shown, &sample, now) };
+                    let driver = if begins && !turn {
+                        driver
+                    } else {
+                        self.made_step(driver, false, copy.driver_shown, &sample, now)
+                    };
                     if let Made::Live(ped) = driver
-                        && !copy.seated {
-                        self.call(Native::SET_PED_INTO_VEHICLE, Args::new().entity(ped).entity(entity).int(-1));
+                        && !copy.seated
+                    {
+                        self.call(
+                            Native::SET_PED_INTO_VEHICLE,
+                            Args::new().entity(ped).entity(entity).int(-1),
+                        );
                         copy.seated = true;
                     }
                     copy.driver = Some(driver);
                 }
-                let driver = copy.driver.as_ref().and_then(Made::entity).filter(|_| copy.seated);
+                let driver = copy
+                    .driver
+                    .as_ref()
+                    .and_then(Made::entity)
+                    .filter(|_| copy.seated);
                 // Held (nothing new heard for a while): a standing car is still set right; a moving one is left.
-                let standing = sample.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < puppet::CAR_STOPPED;
+                let standing =
+                    sample.vel.iter().map(|v| v * v).sum::<f32>().sqrt() < puppet::CAR_STOPPED;
                 // Trains, and anything moving with nobody at its wheel (a trailer, a carriage,
                 // a car pushed), are put on their path each frame, not driven: driven apart
                 // from the truck that tows it, a trailer fought it (seen in the game).
                 let train = match self.trains.get(&copy.model) {
                     Some(&known) => known,
                     None => {
-                        let known = self.by_name("IS_THIS_MODEL_A_TRAIN", Args::new().cell(copy.model)).is_ok_and(|r| r.int() & 0xff != 0);
+                        let known = self
+                            .by_name("IS_THIS_MODEL_A_TRAIN", Args::new().cell(copy.model))
+                            .is_ok_and(|r| r.int() & 0xff != 0);
                         self.trains.insert(copy.model, known);
                         known
                     }
@@ -4035,7 +5610,14 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn made_step(&mut self, made: Made, vehicle: bool, model: u64, sample: &Sample, now: u64) -> Made {
+    unsafe fn made_step(
+        &mut self,
+        made: Made,
+        vehicle: bool,
+        model: u64,
+        sample: &Sample,
+        now: u64,
+    ) -> Made {
         // SAFETY: as `tick`.
         unsafe {
             match made {
@@ -4045,7 +5627,10 @@ impl Game {
                         if let Some((_, ped)) = rest.driver {
                             self.delete(ped);
                         }
-                        if self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(rest.entity)).flag() {
+                        if self
+                            .call(Native::DOES_ENTITY_EXIST, Args::new().entity(rest.entity))
+                            .flag()
+                        {
                             self.unpark(rest.entity, sample);
                             return Made::Live(rest.entity);
                         }
@@ -4060,7 +5645,9 @@ impl Game {
                         Err(why) => {
                             self.crowd_failed += 1;
                             tracing::debug!("coop: a crowd copy of {model:#x}: {why}");
-                            Made::Failed { retry_ms: now + SPAWN_RETRY_MS }
+                            Made::Failed {
+                                retry_ms: now + SPAWN_RETRY_MS,
+                            }
                         }
                     }
                 }
@@ -4071,22 +5658,35 @@ impl Game {
                         self.copy_setup(entity, vehicle);
                         Made::Live(entity)
                     }
-                    Ok(None) if frames < SPAWN_FRAMES => Made::Pending { holder, frames: frames + 1 },
+                    Ok(None) if frames < SPAWN_FRAMES => Made::Pending {
+                        holder,
+                        frames: frames + 1,
+                    },
                     Ok(None) => {
                         // Releasing a task that still runs corrupts the script heap: it stays held.
                         std::mem::forget(holder);
                         self.crowd_failed += 1;
-                        Made::Failed { retry_ms: now + SPAWN_RETRY_MS }
+                        Made::Failed {
+                            retry_ms: now + SPAWN_RETRY_MS,
+                        }
                     }
                     Err(why) => {
                         self.crowd_failed += 1;
                         tracing::debug!("coop: a crowd copy of {model:#x}: {why}");
-                        Made::Failed { retry_ms: now + SPAWN_RETRY_MS }
+                        Made::Failed {
+                            retry_ms: now + SPAWN_RETRY_MS,
+                        }
                     }
                 },
-                Made::Live(entity) if !self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity)).flag() => {
+                Made::Live(entity)
+                    if !self
+                        .call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity))
+                        .flag() =>
+                {
                     self.crowd_vanished += 1;
-                    Made::Failed { retry_ms: now + 500 }
+                    Made::Failed {
+                        retry_ms: now + 500,
+                    }
                 }
                 other => other,
             }
@@ -4100,7 +5700,12 @@ impl Game {
     unsafe fn hd_force(&self, vehicle: EntityRef, on: bool) {
         if self.natives.has(Native::SET_FORCE_HD_VEHICLE) {
             // SAFETY: as `tick`.
-            unsafe { self.call(Native::SET_FORCE_HD_VEHICLE, Args::new().entity(vehicle).flag(on)) };
+            unsafe {
+                self.call(
+                    Native::SET_FORCE_HD_VEHICLE,
+                    Args::new().entity(vehicle).flag(on),
+                )
+            };
         }
     }
 
@@ -4118,9 +5723,15 @@ impl Game {
         let ask = self.natives.has(Native::REQUEST_VEHICLE_HIGH_DETAIL_MODEL);
         let ids: Vec<u16> = self.copies.keys().copied().collect();
         for id in ids {
-            let Some(at) = self.heards.by_id.get(&id).map(|h| h.entry.pos) else { continue };
-            let Some(copy) = self.copies.get(&id) else { continue };
-            let (true, false, Made::Live(entity)) = (copy.vehicle, copy.taken, &copy.body) else { continue };
+            let Some(at) = self.heards.by_id.get(&id).map(|h| h.entry.pos) else {
+                continue;
+            };
+            let Some(copy) = self.copies.get(&id) else {
+                continue;
+            };
+            let (true, false, Made::Live(entity)) = (copy.vehicle, copy.taken, &copy.body) else {
+                continue;
+            };
             let entity = *entity;
             let d = puppet::distance(me, at);
             let force = on && (d < CROWD_HD_ON_M || (copy.hd_forced && d < CROWD_HD_OFF_M));
@@ -4128,7 +5739,10 @@ impl Game {
             // SAFETY: as `tick`.
             unsafe {
                 if on && ask && !asked {
-                    self.call(Native::REQUEST_VEHICLE_HIGH_DETAIL_MODEL, Args::new().entity(entity));
+                    self.call(
+                        Native::REQUEST_VEHICLE_HIGH_DETAIL_MODEL,
+                        Args::new().entity(entity),
+                    );
                 }
                 if force != forced {
                     self.hd_force(entity, force);
@@ -4146,7 +5760,9 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     unsafe fn crowd_remove(&mut self, id: u16) {
-        let Some(mut copy) = self.copies.remove(&id) else { return };
+        let Some(mut copy) = self.copies.remove(&id) else {
+            return;
+        };
         if copy.taken {
             // This player's vehicle now: left in the world as it is.
             return;
@@ -4158,13 +5774,23 @@ impl Game {
                 self.hd_force(*entity, false);
             }
             if let (true, Made::Live(entity)) = (self.pooling(), &copy.body)
-                && self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(*entity)).flag()
+                && self
+                    .call(Native::DOES_ENTITY_EXIST, Args::new().entity(*entity))
+                    .flag()
             {
                 let entity = *entity;
                 // Its driver stays at the wheel if seated; one not yet there is removed as before.
                 let driver = match copy.driver.take() {
-                    Some(Made::Live(ped)) if copy.seated && self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped)).flag() => {
-                        self.call(Native::SET_ENTITY_VISIBLE, Args::new().entity(ped).flag(false));
+                    Some(Made::Live(ped))
+                        if copy.seated
+                            && self
+                                .call(Native::DOES_ENTITY_EXIST, Args::new().entity(ped))
+                                .flag() =>
+                    {
+                        self.call(
+                            Native::SET_ENTITY_VISIBLE,
+                            Args::new().entity(ped).flag(false),
+                        );
                         Some((copy.driver_model, ped))
                     }
                     Some(Made::Live(ped)) => {
@@ -4178,7 +5804,13 @@ impl Game {
                     _ => None,
                 };
                 self.park(entity);
-                let rest = crate::pool::Rest { vehicle: copy.vehicle, model: copy.model, entity, driver, since_ms: self.net.now_ms() };
+                let rest = crate::pool::Rest {
+                    vehicle: copy.vehicle,
+                    model: copy.model,
+                    entity,
+                    driver,
+                    since_ms: self.net.now_ms(),
+                };
                 if let Some(gone) = self.pool.put(rest) {
                     self.rest_delete(gone);
                 }
@@ -4193,7 +5825,9 @@ impl Game {
                             self.delete(entity);
                         }
                     }
-                    Some(Made::Pending { holder, .. }) => self.crowd_orphans.push((holder, vehicle)),
+                    Some(Made::Pending { holder, .. }) => {
+                        self.crowd_orphans.push((holder, vehicle))
+                    }
                     _ => {}
                 }
             }
@@ -4208,16 +5842,31 @@ impl Game {
     unsafe fn copy_setup(&self, entity: EntityRef, vehicle: bool) {
         // SAFETY: as `tick`.
         unsafe {
-            self.call(Native::SET_ENTITY_AS_MISSION_ENTITY, Args::new().entity(entity).flag(true).flag(true));
-            self.call(Native::SET_ENTITY_INVINCIBLE, Args::new().entity(entity).flag(true));
+            self.call(
+                Native::SET_ENTITY_AS_MISSION_ENTITY,
+                Args::new().entity(entity).flag(true).flag(true),
+            );
+            self.call(
+                Native::SET_ENTITY_INVINCIBLE,
+                Args::new().entity(entity).flag(true),
+            );
             if vehicle {
                 if self.natives.has(Native::SET_VEHICLE_ENGINE_ON) {
-                    self.call(Native::SET_VEHICLE_ENGINE_ON, Args::new().entity(entity).flag(true).flag(true).flag(false));
+                    self.call(
+                        Native::SET_VEHICLE_ENGINE_ON,
+                        Args::new().entity(entity).flag(true).flag(true).flag(false),
+                    );
                 }
             } else {
-                self.call(Native::TASK_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, Args::new().entity(entity).flag(true));
+                self.call(
+                    Native::TASK_SET_BLOCKING_OF_NON_TEMPORARY_EVENTS,
+                    Args::new().entity(entity).flag(true),
+                );
                 if self.natives.has(Native::SET_PED_KEEP_TASK) {
-                    self.call(Native::SET_PED_KEEP_TASK, Args::new().entity(entity).flag(true));
+                    self.call(
+                        Native::SET_PED_KEEP_TASK,
+                        Args::new().entity(entity).flag(true),
+                    );
                 }
             }
         }
@@ -4236,18 +5885,40 @@ impl Game {
         // SAFETY: as `tick`.
         unsafe {
             let taken = if vehicle {
-                !self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(entity).int(-1)).entity().is_none()
+                !self
+                    .call(
+                        Native::GET_PED_IN_VEHICLE_SEAT,
+                        Args::new().entity(entity).int(-1),
+                    )
+                    .entity()
+                    .is_none()
             } else {
-                self.call(Native::IS_PED_IN_ANY_VEHICLE, Args::new().entity(entity).flag(false).flag(false).flag(false)).flag()
+                self.call(
+                    Native::IS_PED_IN_ANY_VEHICLE,
+                    Args::new()
+                        .entity(entity)
+                        .flag(false)
+                        .flag(false)
+                        .flag(false),
+                )
+                .flag()
             };
-            let model = self.call(Native::GET_ENTITY_MODEL, Args::new().entity(entity)).u64();
+            let model = self
+                .call(Native::GET_ENTITY_MODEL, Args::new().entity(entity))
+                .u64();
             if taken || model == 0 {
                 return false;
             }
             self.copy_setup(entity, vehicle);
             self.park(entity);
             // Room was asked for above: none goes for this one.
-            let _ = self.pool.put(crate::pool::Rest { vehicle, model, entity, driver: None, since_ms: self.net.now_ms() });
+            let _ = self.pool.put(crate::pool::Rest {
+                vehicle,
+                model,
+                entity,
+                driver: None,
+                since_ms: self.net.now_ms(),
+            });
             true
         }
     }
@@ -4264,12 +5935,35 @@ impl Game {
     unsafe fn park(&self, entity: EntityRef) {
         // SAFETY: as `tick`.
         unsafe {
-            let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(entity).flag(false)).vec3();
-            self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3([0.0; 3]));
-            self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(true));
-            self.call(Native::SET_ENTITY_VISIBLE, Args::new().entity(entity).flag(false));
+            let at = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
+            self.call(
+                Native::SET_ENTITY_VELOCITY,
+                Args::new().entity(entity).vec3([0.0; 3]),
+            );
+            self.call(
+                Native::FREEZE_ENTITY_POSITION,
+                Args::new().entity(entity).flag(true),
+            );
+            self.call(
+                Native::SET_ENTITY_VISIBLE,
+                Args::new().entity(entity).flag(false),
+            );
             let under = [at[0], at[1], at[2] - PARK_UNDER_M];
-            self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, Args::new().entity(entity).vec3(under).flag(false).flag(false).flag(false).float(-1.0));
+            self.call(
+                Native::SET_ENTITY_COORDS_NO_OFFSET,
+                Args::new()
+                    .entity(entity)
+                    .vec3(under)
+                    .flag(false)
+                    .flag(false)
+                    .flag(false)
+                    .float(-1.0),
+            );
         }
     }
 
@@ -4280,10 +5974,28 @@ impl Game {
     unsafe fn unpark(&self, entity: EntityRef, sample: &Sample) {
         // SAFETY: as `tick`.
         unsafe {
-            self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(entity).flag(false));
-            self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, Args::new().entity(entity).vec3(sample.pos).flag(false).flag(false).flag(false).float(-1.0));
-            self.call(Native::SET_ENTITY_HEADING, Args::new().entity(entity).float(sample.heading));
-            self.call(Native::SET_ENTITY_VELOCITY, Args::new().entity(entity).vec3(sample.vel));
+            self.call(
+                Native::FREEZE_ENTITY_POSITION,
+                Args::new().entity(entity).flag(false),
+            );
+            self.call(
+                Native::SET_ENTITY_COORDS_NO_OFFSET,
+                Args::new()
+                    .entity(entity)
+                    .vec3(sample.pos)
+                    .flag(false)
+                    .flag(false)
+                    .flag(false)
+                    .float(-1.0),
+            );
+            self.call(
+                Native::SET_ENTITY_HEADING,
+                Args::new().entity(entity).float(sample.heading),
+            );
+            self.call(
+                Native::SET_ENTITY_VELOCITY,
+                Args::new().entity(entity).vec3(sample.vel),
+            );
             self.show(entity);
         }
     }
@@ -4338,9 +6050,17 @@ impl Game {
     /// it, or when the host jumps more than [`FOLLOW_JUMP_M`] between two updates (a fast
     /// travel, a mission's skip), the player is put beside the host if more than
     /// [`FOLLOW_NEAR_M`] away. The mission itself runs only in the host's game.
-    unsafe fn follow_step(&mut self, connected: bool, sample: Option<&Sample>, local: Option<&PlayerState>) {
-        let host = sample.filter(|s| connected && self.config.follow && self.config.role == Role::Guest && s.age_ms < 5000);
-        let hold = host.is_some_and(|s| s.latest.flags & (FLAG_FADED | FLAG_CUTSCENE | FLAG_SWITCH) != 0);
+    unsafe fn follow_step(
+        &mut self,
+        connected: bool,
+        sample: Option<&Sample>,
+        local: Option<&PlayerState>,
+    ) {
+        let host = sample.filter(|s| {
+            connected && self.config.follow && self.config.role == Role::Guest && s.age_ms < 5000
+        });
+        let hold =
+            host.is_some_and(|s| s.latest.flags & (FLAG_FADED | FLAG_CUTSCENE | FLAG_SWITCH) != 0);
         // SAFETY (each call): as `tick`; the player's own ped.
         let me = unsafe { self.call(Native::PLAYER_PED_ID, Args::new()) }.entity();
         if me.is_none() {
@@ -4349,10 +6069,25 @@ impl Game {
         if hold != self.follow.held {
             self.follow.held = hold;
             self.follow.reason = host.map_or(0, |s| s.latest.flags);
-            tracing::info!(hold, flags = self.follow.reason, "coop: follow: {}", if hold { "the host is in a scene: held" } else { "let go" });
+            tracing::info!(
+                hold,
+                flags = self.follow.reason,
+                "coop: follow: {}",
+                if hold {
+                    "the host is in a scene: held"
+                } else {
+                    "let go"
+                }
+            );
             unsafe {
-                self.call(Native::FREEZE_ENTITY_POSITION, Args::new().entity(me).flag(hold));
-                self.call(Native::SET_ENTITY_INVINCIBLE, Args::new().entity(me).flag(hold));
+                self.call(
+                    Native::FREEZE_ENTITY_POSITION,
+                    Args::new().entity(me).flag(hold),
+                );
+                self.call(
+                    Native::SET_ENTITY_INVINCIBLE,
+                    Args::new().entity(me).flag(hold),
+                );
             }
             if !hold {
                 self.follow.beside = true;
@@ -4364,48 +6099,79 @@ impl Game {
         };
         let latest = host.latest.pos;
         if let Some(before) = self.follow.last_host
-            && distance(before, latest) > FOLLOW_JUMP_M {
-                tracing::info!(m = distance(before, latest), "coop: follow: the host jumped");
-                self.follow.beside = true;
-            }
+            && distance(before, latest) > FOLLOW_JUMP_M
+        {
+            tracing::info!(
+                m = distance(before, latest),
+                "coop: follow: the host jumped"
+            );
+            self.follow.beside = true;
+        }
         self.follow.last_host = Some(latest);
         if self.follow.beside && !hold {
             self.follow.beside = false;
             if let Some(local) = local
-                && distance(local.pos, latest) > FOLLOW_NEAR_M {
-                    let to = [latest[0] + 2.0, latest[1] + 2.0, latest[2]];
-                    tracing::info!(from = ?local.pos, ?to, "coop: follow: put beside the host");
-                    self.follow.moved += 1;
-                    let args = Args::new().entity(me).vec3(to).flag(false).flag(false).flag(false).float(-1.0);
-                    unsafe { self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, args) };
-                }
+                && distance(local.pos, latest) > FOLLOW_NEAR_M
+            {
+                let to = [latest[0] + 2.0, latest[1] + 2.0, latest[2]];
+                tracing::info!(from = ?local.pos, ?to, "coop: follow: put beside the host");
+                self.follow.moved += 1;
+                let args = Args::new()
+                    .entity(me)
+                    .vec3(to)
+                    .flag(false)
+                    .flag(false)
+                    .flag(false)
+                    .float(-1.0);
+                unsafe { self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, args) };
+            }
         }
     }
 
-    unsafe fn blip_step(&mut self, now: u64, connected: bool, sample: Option<&Sample>, car: Option<&Sample>) {
+    unsafe fn blip_step(
+        &mut self,
+        now: u64,
+        connected: bool,
+        sample: Option<&Sample>,
+        car: Option<&Sample>,
+    ) {
         // SAFETY (each call): in the game script thread the tick runs in, with blip handles
         // this blip_step made.
         use crate::blips::{Act, Target};
         /// blip_style_objective.
         const STYLE: u64 = 0x1857_A152;
-        let want = sample.filter(|s| self.config.blips && connected && s.age_ms < 5000).map(|s| {
-            let in_vehicle = s.latest.move_state == MOVE_VEHICLE;
-            let at = car.filter(|_| in_vehicle).unwrap_or(s);
-            Target { pos: at.pos, heading: at.heading, in_vehicle }
-        });
-        if let Some(handle) = self.blips.handle()
-            && now.saturating_sub(self.blip_checked_ms) >= 1000 {
-                self.blip_checked_ms = now;
-                if !unsafe { self.call(Native::DOES_BLIP_EXIST, Args::new().int(handle as i32)) }.flag() {
-                    tracing::info!(handle, "coop: the other player's blip is gone; made again");
-                    self.blips.gone(now);
+        let want = sample
+            .filter(|s| self.config.blips && connected && s.age_ms < 5000)
+            .map(|s| {
+                let in_vehicle = s.latest.move_state == MOVE_VEHICLE;
+                let at = car.filter(|_| in_vehicle).unwrap_or(s);
+                Target {
+                    pos: at.pos,
+                    heading: at.heading,
+                    in_vehicle,
                 }
+            });
+        if let Some(handle) = self.blips.handle()
+            && now.saturating_sub(self.blip_checked_ms) >= 1000
+        {
+            self.blip_checked_ms = now;
+            if !unsafe { self.call(Native::DOES_BLIP_EXIST, Args::new().int(handle as i32)) }.flag()
+            {
+                tracing::info!(handle, "coop: the other player's blip is gone; made again");
+                self.blips.gone(now);
             }
+        }
         let mut acts = self.blips.step(now, want.as_ref());
         while let Some(act) = acts.pop() {
             match act {
                 Act::Create { pos, heading, .. } => {
-                    let handle = unsafe { self.call(Native::BLIP_ADD_FOR_COORDS, Args::new().cell(STYLE).vec3(pos)) }.int() as u32 as u64;
+                    let handle = unsafe {
+                        self.call(
+                            Native::BLIP_ADD_FOR_COORDS,
+                            Args::new().cell(STYLE).vec3(pos),
+                        )
+                    }
+                    .int() as u32 as u64;
                     if handle == 0 {
                         tracing::warn!("coop: no blip for the other player");
                         self.blips.failed(now);
@@ -4415,7 +6181,12 @@ impl Game {
                     }
                 }
                 Act::Move { handle, pos, .. } => {
-                    unsafe { self.call(Native::SET_BLIP_COORDS, Args::new().int(handle as i32).vec3(pos)) };
+                    unsafe {
+                        self.call(
+                            Native::SET_BLIP_COORDS,
+                            Args::new().int(handle as i32).vec3(pos),
+                        )
+                    };
                 }
                 Act::Remove { handle } => unsafe { self.blip_remove(handle) },
             }
@@ -4428,7 +6199,12 @@ impl Game {
         // REMOVE_BLIP takes the handle's address (and zeroes it).
         let mut cell = Box::new(handle);
         // SAFETY: the caller's promise.
-        unsafe { self.call(Native::REMOVE_BLIP, Args::new().cell(&mut *cell as *mut u64 as u64)) };
+        unsafe {
+            self.call(
+                Native::REMOVE_BLIP,
+                Args::new().cell(&mut *cell as *mut u64 as u64),
+            )
+        };
     }
 
     /// The other player's blip taken off the map (co-op turning off, or reloading: the next
@@ -4465,24 +6241,43 @@ impl Game {
                         continue;
                     }
                     let player_in = if vehicles {
-                        let at_wheel = self.call(Native::GET_PED_IN_VEHICLE_SEAT, Args::new().entity(e).int(-1)).entity();
-                        !at_wheel.is_none() && (ours.contains(&at_wheel) || self.call(Native::IS_PED_A_PLAYER, Args::new().entity(at_wheel)).flag())
+                        let at_wheel = self
+                            .call(
+                                Native::GET_PED_IN_VEHICLE_SEAT,
+                                Args::new().entity(e).int(-1),
+                            )
+                            .entity();
+                        !at_wheel.is_none()
+                            && (ours.contains(&at_wheel)
+                                || self
+                                    .call(Native::IS_PED_A_PLAYER, Args::new().entity(at_wheel))
+                                    .flag())
                     } else {
-                        self.call(Native::IS_PED_A_PLAYER, Args::new().entity(e)).flag()
+                        self.call(Native::IS_PED_A_PLAYER, Args::new().entity(e))
+                            .flag()
                     };
                     if player_in {
                         self.crowd_clear_last[k][2] += 1;
                         continue;
                     }
                     // A mission's people and cars are the mission's: never removed.
-                    if self.call(Native::IS_ENTITY_A_MISSION_ENTITY, Args::new().entity(e)).flag() {
+                    if self
+                        .call(Native::IS_ENTITY_A_MISSION_ENTITY, Args::new().entity(e))
+                        .flag()
+                    {
                         self.crowd_clear_last[k][2] += 1;
                         continue;
                     }
                     // Ownership: only what is in the other's zone.
                     if let Some(view) = self.own_view {
-                        let me = if self.config.role == Role::Host { crate::owner::Side::Host } else { crate::owner::Side::Guest };
-                        let pos = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false)).vec3();
+                        let me = if self.config.role == Role::Host {
+                            crate::owner::Side::Host
+                        } else {
+                            crate::owner::Side::Guest
+                        };
+                        let pos = self
+                            .call(Native::GET_ENTITY_COORDS, Args::new().entity(e).flag(false))
+                            .vec3();
                         if crate::owner::zone_owner(None, pos, &view) == me {
                             self.own_spared += 1;
                             continue;
@@ -4518,7 +6313,10 @@ impl Game {
         unsafe {
             let clock = |native| self.call(native, Args::new()).int().clamp(0, 59) as u8;
             let (mut prev, mut next, mut blend) = (0u64, 0u64, 0u64);
-            let out = Args::new().cell(&raw mut prev as u64).cell(&raw mut next as u64).cell(&raw mut blend as u64);
+            let out = Args::new()
+                .cell(&raw mut prev as u64)
+                .cell(&raw mut next as u64)
+                .cell(&raw mut blend as u64);
             self.call(Native::GET_CURR_WEATHER_STATE, out);
             let blend = f32::from_bits(blend as u32);
             Some(WorldState {
@@ -4527,18 +6325,35 @@ impl Game {
                 second: clock(Native::GET_CLOCK_SECONDS),
                 weather_prev: prev as u32,
                 weather_next: next as u32,
-                blend: if blend.is_finite() { blend.clamp(0.0, 1.0) } else { 0.0 },
+                blend: if blend.is_finite() {
+                    blend.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                },
             })
         }
     }
 
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn world_step(&mut self, now: u64, connected: bool, epoch: u64, world_in: Option<(u64, WorldState)>) {
+    unsafe fn world_step(
+        &mut self,
+        now: u64,
+        connected: bool,
+        epoch: u64,
+        world_in: Option<(u64, WorldState)>,
+    ) {
         // SAFETY (the calls below): as `tick`.
         if epoch != self.epoch {
             self.epoch = epoch;
-            self.recorder.event(if connected { "connected" } else { "disconnected" }, &format!("epoch {epoch}"));
+            self.recorder.event(
+                if connected {
+                    "connected"
+                } else {
+                    "disconnected"
+                },
+                &format!("epoch {epoch}"),
+            );
             // Another connection has heard none of the looks and outfits: all are new to it.
             self.crowd_look_sent.clear();
             self.crowd_outfit_sent.clear();
@@ -4560,10 +6375,12 @@ impl Game {
                 }
             }
             Role::Guest => {
-                let seconds = |h: u8, m: u8, s: u8| i32::from(h) * 3600 + i32::from(m) * 60 + i32::from(s);
+                let seconds =
+                    |h: u8, m: u8, s: u8| i32::from(h) * 3600 + i32::from(m) * 60 + i32::from(s);
                 let new = world_in.filter(|&(count, _)| connected && count != self.world_seen);
                 if let Some((_, host)) = new {
-                    self.host_clock.heard(now, seconds(host.hour, host.minute, host.second));
+                    self.host_clock
+                        .heard(now, seconds(host.hour, host.minute, host.second));
                 }
                 // The clock: where the host's is now, looked at a few times a second.
                 if connected
@@ -4575,35 +6392,61 @@ impl Game {
                     self.clock_checked_ms = now;
                     // SAFETY: as `tick`.
                     let own = unsafe {
-                        let clock = |native| self.call(native, Args::new()).int().clamp(0, 59) as u8;
-                        seconds(clock(Native::GET_CLOCK_HOURS).min(23), clock(Native::GET_CLOCK_MINUTES), clock(Native::GET_CLOCK_SECONDS))
+                        let clock =
+                            |native| self.call(native, Args::new()).int().clamp(0, 59) as u8;
+                        seconds(
+                            clock(Native::GET_CLOCK_HOURS).min(23),
+                            clock(Native::GET_CLOCK_MINUTES),
+                            clock(Native::GET_CLOCK_SECONDS),
+                        )
                     };
                     let ahead = crate::clock::ahead_s(want, own);
                     self.clock_off.add(ahead.abs() as f32);
                     if ahead.abs() > puppet::CLOCK_SLACK_S {
-                        let args = Args::new().int((want / 3600).into()).int((want / 60 % 60).into()).int((want % 60).into()).flag(false);
+                        let args = Args::new()
+                            .int((want / 3600).into())
+                            .int((want / 60 % 60).into())
+                            .int((want % 60).into())
+                            .flag(false);
                         unsafe { self.call(Native::SET_CLOCK_TIME, args) };
                         self.clock_sets += 1;
-                        self.recorder.event("clock set", &format!("{ahead} s apart"));
+                        self.recorder
+                            .event("clock set", &format!("{ahead} s apart"));
                         if self.clock_sets <= 5 {
                             tracing::info!(
                                 "coop: clock set to where the host's is, {:02}:{:02}:{:02} (was {:02}:{:02}:{:02}, {ahead} s apart)",
-                                want / 3600, want / 60 % 60, want % 60, own / 3600, own / 60 % 60, own % 60
+                                want / 3600,
+                                want / 60 % 60,
+                                want % 60,
+                                own / 3600,
+                                own / 60 % 60,
+                                own % 60
                             );
                         }
                     }
                 }
                 let Some((count, host)) = new else { return };
                 self.world_seen = count;
-                let Some(own) = (unsafe { self.read_world() }) else { return };
+                let Some(own) = (unsafe { self.read_world() }) else {
+                    return;
+                };
                 match self.config.weather {
                     Weather::Off => {}
                     Weather::Type => {
                         let want = puppet::main_weather(&host);
                         // Set again only if the game has not followed after 10 s.
-                        let recently = self.weather_set.is_some_and(|(set, at)| set == want && now.saturating_sub(at) < 10_000);
+                        let recently = self.weather_set.is_some_and(|(set, at)| {
+                            set == want && now.saturating_sub(at) < 10_000
+                        });
                         if want != 0 && want != puppet::main_weather(&own) && !recently {
-                            let args = Args::new().cell(want.into()).flag(true).flag(false).flag(true).float(0.0).flag(false).flag(false);
+                            let args = Args::new()
+                                .cell(want.into())
+                                .flag(true)
+                                .flag(false)
+                                .flag(true)
+                                .float(0.0)
+                                .flag(false)
+                                .flag(false);
                             unsafe { self.call(Native::SET_WEATHER_TYPE, args) };
                             self.note_weather(want, now, &own);
                         }
@@ -4611,11 +6454,18 @@ impl Game {
                     Weather::State => {
                         // Other weathers: set at once. Only the blend apart (a change under way,
                         // each game running its own): set when well apart, and not again for 10 s.
-                        let other = host.weather_prev != own.weather_prev || host.weather_next != own.weather_next;
+                        let other = host.weather_prev != own.weather_prev
+                            || host.weather_next != own.weather_next;
                         let blend_apart = (host.blend - own.blend).abs() > WEATHER_BLEND_SLACK;
-                        let recently = self.weather_set.is_some_and(|(_, at)| now.saturating_sub(at) < 10_000);
+                        let recently = self
+                            .weather_set
+                            .is_some_and(|(_, at)| now.saturating_sub(at) < 10_000);
                         if (other || (blend_apart && !recently)) && host.weather_prev != 0 {
-                            let args = Args::new().cell(host.weather_prev.into()).cell(host.weather_next.into()).float(host.blend).flag(false);
+                            let args = Args::new()
+                                .cell(host.weather_prev.into())
+                                .cell(host.weather_next.into())
+                                .float(host.blend)
+                                .flag(false);
                             unsafe { self.call(Native::SET_CURR_WEATHER_STATE, args) };
                             self.note_weather(puppet::main_weather(&host), now, &own);
                         }
@@ -4631,7 +6481,9 @@ impl Game {
         if self.weather_sets <= 5 {
             tracing::info!(
                 "coop: weather set to the host's {want:#010x} (was {:#010x} > {:#010x} at {:.2})",
-                own.weather_prev, own.weather_next, own.blend
+                own.weather_prev,
+                own.weather_next,
+                own.blend
             );
         }
     }
@@ -4666,7 +6518,10 @@ impl Game {
                             if t.car.is_none() {
                                 t.car = Some(e);
                             } else {
-                                self.call(Native::SET_PED_INTO_VEHICLE, Args::new().entity(e).entity(t.car.unwrap_or(e)).int(-1));
+                                self.call(
+                                    Native::SET_PED_INTO_VEHICLE,
+                                    Args::new().entity(e).entity(t.car.unwrap_or(e)).int(-1),
+                                );
                                 t.driver = Some(e);
                             }
                         }
@@ -4686,8 +6541,16 @@ impl Game {
                     if making {
                         continue; // one create task at a time
                     }
-                    let at = [t.center[0] + t.radius * theta0.cos(), t.center[1] + t.radius * theta0.sin(), t.center[2] + 0.5];
-                    let heading = if t.dir > 0.0 { theta0 } else { theta0 + std::f32::consts::PI };
+                    let at = [
+                        t.center[0] + t.radius * theta0.cos(),
+                        t.center[1] + t.radius * theta0.sin(),
+                        t.center[2] + 0.5,
+                    ];
+                    let heading = if t.dir > 0.0 {
+                        theta0
+                    } else {
+                        theta0 + std::f32::consts::PI
+                    };
                     let begun = if t.car.is_none() {
                         self.vehicle_begin(TRAFFIC_CAR, at, heading)
                     } else {
@@ -4705,15 +6568,26 @@ impl Game {
                     }
                     continue;
                 }
-                let (Some(car), Some(ped)) = (t.car, t.driver) else { continue };
+                let (Some(car), Some(ped)) = (t.car, t.driver) else {
+                    continue;
+                };
                 if now.saturating_sub(t.driven_ms) < 500 {
                     continue;
                 }
                 t.driven_ms = now;
                 // Seated again until the game says the driver is in (a ped just made is not
                 // always taken in at once: seen standing beside its car, sent as a walker).
-                if !self.call(Native::IS_PED_IN_ANY_VEHICLE, Args::new().entity(ped).flag(false).flag(false).flag(false)).flag() {
-                    self.call(Native::SET_PED_INTO_VEHICLE, Args::new().entity(ped).entity(car).int(-1));
+                if !self
+                    .call(
+                        Native::IS_PED_IN_ANY_VEHICLE,
+                        Args::new().entity(ped).flag(false).flag(false).flag(false),
+                    )
+                    .flag()
+                {
+                    self.call(
+                        Native::SET_PED_INTO_VEHICLE,
+                        Args::new().entity(ped).entity(car).int(-1),
+                    );
                     continue;
                 }
                 // The game's own driver steers (forcing the heading each frame made the cars
@@ -4722,15 +6596,35 @@ impl Game {
                 if TRAFFIC_STOP_MS.contains(&phase) {
                     if t.now_speed > 0.0 {
                         t.now_speed = 0.0;
-                        self.call(Native::TASK_VEHICLE_TEMP_ACTION, Args::new().entity(ped).entity(car).int(27).int(10_000));
+                        self.call(
+                            Native::TASK_VEHICLE_TEMP_ACTION,
+                            Args::new().entity(ped).entity(car).int(27).int(10_000),
+                        );
                     }
                     continue;
                 }
                 t.now_speed = t.speed;
-                let p = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(car).flag(false)).vec3();
-                let theta = (p[1] - t.center[1]).atan2(p[0] - t.center[0]) + t.dir * 15.0 / t.radius;
-                let to = [t.center[0] + t.radius * theta.cos(), t.center[1] + t.radius * theta.sin(), t.center[2]];
-                let args = Args::new().entity(ped).entity(car).vec3(to).float(t.speed).float(2.0).cell(0).flag(false);
+                let p = self
+                    .call(
+                        Native::GET_ENTITY_COORDS,
+                        Args::new().entity(car).flag(false),
+                    )
+                    .vec3();
+                let theta =
+                    (p[1] - t.center[1]).atan2(p[0] - t.center[0]) + t.dir * 15.0 / t.radius;
+                let to = [
+                    t.center[0] + t.radius * theta.cos(),
+                    t.center[1] + t.radius * theta.sin(),
+                    t.center[2],
+                ];
+                let args = Args::new()
+                    .entity(ped)
+                    .entity(car)
+                    .vec3(to)
+                    .float(t.speed)
+                    .float(2.0)
+                    .cell(0)
+                    .flag(false);
                 self.call(Native::TASK_VEHICLE_DRIVE_STRAIGHT_TO_POINT, args);
             }
         }
@@ -4738,9 +6632,13 @@ impl Game {
     }
 
     unsafe fn debug_step(&mut self) {
-        let Some(debug) = self.debug.clone() else { return };
+        let Some(debug) = self.debug.clone() else {
+            return;
+        };
         for _ in 0..8 {
-            let Some((line, answer)) = debug.next() else { break };
+            let Some((line, answer)) = debug.next() else {
+                break;
+            };
             // `every MS LINE...`: the line is run again each tick for MS milliseconds (inputs a
             // game resets each frame, held); `every off` stops them all.
             let text = if let Some(rest) = line.strip_prefix("every ") {
@@ -4753,7 +6651,8 @@ impl Game {
                     let until = self.net.now_ms() + ms;
                     self.repeating.push((again.to_owned(), until));
                     // SAFETY: as `tick`.
-                    let first = unsafe { self.command(again) }.unwrap_or_else(|why| format!("error: {why}"));
+                    let first = unsafe { self.command(again) }
+                        .unwrap_or_else(|why| format!("error: {why}"));
                     format!("each tick for {ms} ms: {again} (first: {first})")
                 } else {
                     "every MS LINE... | every off".to_owned()
@@ -4779,15 +6678,33 @@ impl Game {
             // SAFETY: as `tick`.
             unsafe {
                 let _ = self.by_name("SET_CAM_ACTIVE", Args::new().cell(cam).flag(true));
-                let _ = self.by_name("RENDER_SCRIPT_CAMS", Args::new().flag(true).flag(false).int(0).flag(true).flag(false).int(0));
+                let _ = self.by_name(
+                    "RENDER_SCRIPT_CAMS",
+                    Args::new()
+                        .flag(true)
+                        .flag(false)
+                        .int(0)
+                        .flag(true)
+                        .flag(false)
+                        .int(0),
+                );
             }
         }
-        if let (Some(cam), true, Some((entity, offset))) = (self.cam, self.cam_on, self.cam_follow) {
+        if let (Some(cam), true, Some((entity, offset))) = (self.cam, self.cam_on, self.cam_follow)
+        {
             // SAFETY: as `tick`.
             unsafe {
-                let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(entity).flag(false)).vec3();
+                let at = self
+                    .call(
+                        Native::GET_ENTITY_COORDS,
+                        Args::new().entity(entity).flag(false),
+                    )
+                    .vec3();
                 let from = [at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]];
-                let _ = self.by_name("SET_CAM_COORD", Args::new().cell(cam).vec3(from).flag(false));
+                let _ = self.by_name(
+                    "SET_CAM_COORD",
+                    Args::new().cell(cam).vec3(from).flag(false),
+                );
             }
         }
         if !self.traffic.is_empty() {
@@ -4799,12 +6716,17 @@ impl Game {
             // SAFETY: as `tick`.
             match unsafe { self.spawn_poll(&holder) } {
                 Ok(Some(entity)) => {
-                    tracing::info!("coop: debug: ped x{} of model {model:#018x} is in the world after {frames} frames", self.extras.len());
+                    tracing::info!(
+                        "coop: debug: ped x{} of model {model:#018x} is in the world after {frames} frames",
+                        self.extras.len()
+                    );
                     // SAFETY: as `tick`.
                     unsafe { self.show(entity) };
                     self.extras.push((entity, model));
                 }
-                Ok(None) if frames < SPAWN_FRAMES => self.extra_pending.push((holder, frames + 1, model)),
+                Ok(None) if frames < SPAWN_FRAMES => {
+                    self.extra_pending.push((holder, frames + 1, model))
+                }
                 Ok(None) => {
                     std::mem::forget(holder);
                     tracing::warn!("coop: debug: ped of model {model:#018x} never came");
@@ -4825,10 +6747,16 @@ impl Game {
         unsafe {
             let Some(me) = self.named("me") else { return };
             let _ = self.by_name("CLEAR_PLAYER_WANTED_LEVEL", Args::new().entity(me));
-            let _ = self.by_name("_SET_DISABLE_PLAYER_WANTED_LEVEL", Args::new().entity(me).flag(true));
+            let _ = self.by_name(
+                "_SET_DISABLE_PLAYER_WANTED_LEVEL",
+                Args::new().entity(me).flag(true),
+            );
             if self.calm_frames % 30 == 0 {
                 let _ = self.by_name("SET_MAX_WANTED_LEVEL", Args::new().int(0));
-                let _ = self.by_name("SET_POLICE_IGNORE_PLAYER", Args::new().entity(me).flag(true));
+                let _ = self.by_name(
+                    "SET_POLICE_IGNORE_PLAYER",
+                    Args::new().entity(me).flag(true),
+                );
             }
         }
         self.calm_frames = self.calm_frames.wrapping_add(1);
@@ -4840,11 +6768,29 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`], with the native's own layout.
     unsafe fn by_name(&self, name: &str, args: Args) -> Result<Ret, String> {
-        let &(id, rva, ..) = self.all.get(name).ok_or_else(|| format!("{name} is not in natives.tsv"))?;
+        let &(id, rva, ..) = self
+            .all
+            .get(name)
+            .ok_or_else(|| format!("{name} is not in natives.tsv"))?;
         // SAFETY: the title's mapped code.
-        let text = unsafe { std::slice::from_raw_parts((self.base + self.text.0 as usize) as *const u8, self.text.1 as usize) };
-        if native_id_at(Code { rva: self.text.0, bytes: text }, rva, None) != Some(id) {
-            return Err(format!("{name}: the code at {rva:#x} is not the handler of {id:#x}"));
+        let text = unsafe {
+            std::slice::from_raw_parts(
+                (self.base + self.text.0 as usize) as *const u8,
+                self.text.1 as usize,
+            )
+        };
+        if native_id_at(
+            Code {
+                rva: self.text.0,
+                bytes: text,
+            },
+            rva,
+            None,
+        ) != Some(id)
+        {
+            return Err(format!(
+                "{name}: the code at {rva:#x} is not the handler of {id:#x}"
+            ));
         }
         // SAFETY: the caller's promise.
         Ok(unsafe { call_at(self.base + rva as usize, args) })
@@ -4871,7 +6817,11 @@ impl Game {
                 // SAFETY: as `tick`.
                 let v = unsafe {
                     let me = self.call(Native::PLAYER_PED_ID, Args::new()).entity();
-                    self.call(Native::GET_VEHICLE_PED_IS_USING, Args::new().entity(me).flag(false)).entity()
+                    self.call(
+                        Native::GET_VEHICLE_PED_IS_USING,
+                        Args::new().entity(me).flag(false),
+                    )
+                    .entity()
                 };
                 (!v.is_none()).then_some(v)
             }
@@ -4890,11 +6840,24 @@ impl Game {
     unsafe fn describe(&self, entity: EntityRef) -> String {
         // SAFETY: as `tick`.
         unsafe {
-            let pos = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(entity).flag(false)).vec3();
-            let heading = self.call(Native::GET_ENTITY_HEADING, Args::new().entity(entity)).float();
-            let exists = self.call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity)).flag();
-            let model = self.call(Native::GET_ENTITY_MODEL, Args::new().entity(entity)).u64();
-            let health = self.call(Native::GET_ENTITY_HEALTH, Args::new().entity(entity)).int();
+            let pos = self
+                .call(
+                    Native::GET_ENTITY_COORDS,
+                    Args::new().entity(entity).flag(false),
+                )
+                .vec3();
+            let heading = self
+                .call(Native::GET_ENTITY_HEADING, Args::new().entity(entity))
+                .float();
+            let exists = self
+                .call(Native::DOES_ENTITY_EXIST, Args::new().entity(entity))
+                .flag();
+            let model = self
+                .call(Native::GET_ENTITY_MODEL, Args::new().entity(entity))
+                .u64();
+            let health = self
+                .call(Native::GET_ENTITY_HEALTH, Args::new().entity(entity))
+                .int();
             format!(
                 "e:{:x}:{:x} exists {exists} at ({:.2}, {:.2}, {:.2}) heading {heading:.3} model {model:#018x} health {health}",
                 entity.0[0], entity.0[1], pos[0], pos[1], pos[2]
@@ -5711,8 +7674,22 @@ impl Game {
             "coop: first tick: frame {frame}, script thread {thread}, player at ({:.2}, {:.2}, {:.2}) heading {:.3} rad, \
              velocity ({:.2}, {:.2}, {:.2}), model {:#018x}, move state {}, health {}, clock {:02}:{:02}:{:02}, \
              weather {:#010x} > {:#010x} at {:.2}, script program {}",
-            p.pos[0], p.pos[1], p.pos[2], p.heading, p.vel[0], p.vel[1], p.vel[2], p.model, p.move_state, p.health,
-            world.hour, world.minute, world.second, world.weather_prev, world.weather_next, world.blend,
+            p.pos[0],
+            p.pos[1],
+            p.pos[2],
+            p.heading,
+            p.vel[0],
+            p.vel[1],
+            p.vel[2],
+            p.model,
+            p.move_state,
+            p.health,
+            world.hour,
+            world.minute,
+            world.second,
+            world.weather_prev,
+            world.weather_next,
+            world.blend,
             match program {
                 Ok(program) => format!("{program:#x}"),
                 Err(why) => format!("not found ({why})"),
@@ -5733,7 +7710,16 @@ impl Game {
             // SAFETY: the caller's promise.
             unsafe {
                 let _ = self.by_name("SET_CAM_ACTIVE", Args::new().cell(cam).flag(false));
-                let _ = self.by_name("RENDER_SCRIPT_CAMS", Args::new().flag(false).flag(false).int(0).flag(true).flag(false).int(0));
+                let _ = self.by_name(
+                    "RENDER_SCRIPT_CAMS",
+                    Args::new()
+                        .flag(false)
+                        .flag(false)
+                        .int(0)
+                        .flag(true)
+                        .flag(false)
+                        .int(0),
+                );
                 let _ = self.by_name("DESTROY_CAM", Args::new().cell(cam).flag(false));
             }
         }
@@ -5749,9 +7735,17 @@ impl Game {
             return;
         };
         // SAFETY: the caller's promise; this player's own ped.
-        let Some(me) = (unsafe { self.named("me") }) else { return };
+        let Some(me) = (unsafe { self.named("me") }) else {
+            return;
+        };
         let pos = [other.pos[0] + 2.0, other.pos[1], other.pos[2]];
-        let args = Args::new().entity(me).vec3(pos).flag(false).flag(false).flag(false).float(-1.0);
+        let args = Args::new()
+            .entity(me)
+            .vec3(pos)
+            .flag(false)
+            .flag(false)
+            .flag(false)
+            .float(-1.0);
         // SAFETY: as above.
         unsafe { self.call(Native::SET_ENTITY_COORDS_NO_OFFSET, args) };
         tracing::info!(?pos, "coop: went to the other player");
@@ -5763,20 +7757,34 @@ impl Game {
     /// As [`Game::tick`].
     unsafe fn tag_step(&mut self, local: Option<&PlayerState>) {
         let tag = match (&self.ghost, local) {
-            (Ghost::Live { entity, .. }, Some(local)) if self.natives.has(Native::GET_SCREEN_COORD_FROM_WORLD_COORD) => {
+            (Ghost::Live { entity, .. }, Some(local))
+                if self.natives.has(Native::GET_SCREEN_COORD_FROM_WORLD_COORD) =>
+            {
                 // SAFETY: as `tick`; the native writes a float through each pointer.
                 unsafe {
-                    let at = self.call(Native::GET_ENTITY_COORDS, Args::new().entity(*entity).flag(false)).vec3();
+                    let at = self
+                        .call(
+                            Native::GET_ENTITY_COORDS,
+                            Args::new().entity(*entity).flag(false),
+                        )
+                        .vec3();
                     let over = [at[0], at[1], at[2] + TAG_OVER_M];
                     let (mut x, mut y) = (0u64, 0u64);
-                    let args = Args::new().vec3(over).cell(&raw mut x as u64).cell(&raw mut y as u64);
-                    let on_screen = self.call(Native::GET_SCREEN_COORD_FROM_WORLD_COORD, args).flag();
+                    let args = Args::new()
+                        .vec3(over)
+                        .cell(&raw mut x as u64)
+                        .cell(&raw mut y as u64);
+                    let on_screen = self
+                        .call(Native::GET_SCREEN_COORD_FROM_WORLD_COORD, args)
+                        .flag();
                     let (x, y) = (f32::from_bits(x as u32), f32::from_bits(y as u32));
-                    (on_screen && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then(|| crate::ui::Tag {
-                        name: self.peer_name.clone(),
-                        x,
-                        y,
-                        distance_m: puppet::distance(at, local.pos),
+                    (on_screen && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y)).then(|| {
+                        crate::ui::Tag {
+                            name: self.peer_name.clone(),
+                            x,
+                            y,
+                            distance_m: puppet::distance(at, local.pos),
+                        }
                     })
                 }
             }
@@ -5790,33 +7798,71 @@ impl Game {
     ///
     /// # Safety
     /// As [`Game::tick`].
-    unsafe fn measure(&mut self, now: u64, connected: bool, local: Option<&PlayerState>, sample: Option<&Sample>) {
+    unsafe fn measure(
+        &mut self,
+        now: u64,
+        connected: bool,
+        local: Option<&PlayerState>,
+        sample: Option<&Sample>,
+    ) {
         use crate::report::{F, Report};
         let seconds = self.measured.elapsed().as_secs_f64().max(0.001);
         self.measured = Instant::now();
         self.measures += 1;
         if self.measures == 1 {
-            self.recorder = crate::stats::Recorder::open(if self.config.role == Role::Host { "host" } else { "guest" });
+            self.recorder = crate::stats::Recorder::open(if self.config.role == Role::Host {
+                "host"
+            } else {
+                "guest"
+            });
             tracing::info!(file = ?self.recorder.path, "coop: numbers file");
-            self.recorder.line("start", &format!("\"role\":{},\"name\":{}", crate::stats::quote(&format!("{:?}", self.config.role).to_lowercase()), crate::stats::quote(&self.config.name)));
+            self.recorder.line(
+                "start",
+                &format!(
+                    "\"role\":{},\"name\":{}",
+                    crate::stats::quote(&format!("{:?}", self.config.role).to_lowercase()),
+                    crate::stats::quote(&self.config.name)
+                ),
+            );
         }
-        let mut r = Report { t_ms: now as u32, ..Report::default() };
+        let mut r = Report {
+            t_ms: now as u32,
+            ..Report::default()
+        };
         // SAFETY: as `tick`.
         if let Some(w) = unsafe { self.read_world() } {
-            r.set(F::ClockS, i64::from(w.hour) * 3600 + i64::from(w.minute) * 60 + i64::from(w.second));
+            r.set(
+                F::ClockS,
+                i64::from(w.hour) * 3600 + i64::from(w.minute) * 60 + i64::from(w.second),
+            );
             r.set(F::WeatherPrev, i64::from(w.weather_prev as i32));
             r.set(F::WeatherNext, i64::from(w.weather_next as i32));
             r.set(F::BlendPermille, (w.blend * 1000.0) as i64);
         }
-        r.set(F::TicksX10, ((self.ticks - self.second_ticks) as f64 / seconds * 10.0) as i64);
-        let frames = if self.second_frame < 0 { 0 } else { self.last_frame.wrapping_sub(self.second_frame) };
+        r.set(
+            F::TicksX10,
+            ((self.ticks - self.second_ticks) as f64 / seconds * 10.0) as i64,
+        );
+        let frames = if self.second_frame < 0 {
+            0
+        } else {
+            self.last_frame.wrapping_sub(self.second_frame)
+        };
         r.set(F::FramesX10, (f64::from(frames) / seconds * 10.0) as i64);
         (self.second_ticks, self.second_frame) = (self.ticks, self.last_frame);
-        r.set(F::TickWorstUs, i64::from(std::mem::take(&mut self.tick_worst_us)));
+        r.set(
+            F::TickWorstUs,
+            i64::from(std::mem::take(&mut self.tick_worst_us)),
+        );
         r.set(F::InWorld, i64::from(local.is_some()));
-        r.set(F::InVehicle, i64::from(local.is_some_and(|l| l.move_state == MOVE_VEHICLE)));
+        r.set(
+            F::InVehicle,
+            i64::from(local.is_some_and(|l| l.move_state == MOVE_VEHICLE)),
+        );
         let apart = match (local, sample) {
-            (Some(l), Some(s)) if connected && s.age_ms < crate::session::TIMEOUT_MS => puppet::distance(l.pos, s.pos) as i64,
+            (Some(l), Some(s)) if connected && s.age_ms < crate::session::TIMEOUT_MS => {
+                puppet::distance(l.pos, s.pos) as i64
+            }
             _ => -1,
         };
         r.set(F::ApartM, apart);
@@ -5832,19 +7878,34 @@ impl Game {
             r.set(F::CarLive, 1);
             r.set(F::CarMeanCm, cm(mean));
             r.set(F::CarWorstCm, cm(worst));
-            r.set(F::CarSnaps, i64::from(self.car_ctl.snaps.wrapping_sub(self.second_snaps)));
+            r.set(
+                F::CarSnaps,
+                i64::from(self.car_ctl.snaps.wrapping_sub(self.second_snaps)),
+            );
         }
         self.second_snaps = self.car_ctl.snaps;
         r.set(F::Sharing, i64::from(self.crowd_sharing));
         if self.config.role == Role::Host {
-            r.set(F::CrowdHeard, if self.crowd_sharing { i64::from(self.crowd_last_sent) } else { 0 });
+            r.set(
+                F::CrowdHeard,
+                if self.crowd_sharing {
+                    i64::from(self.crowd_last_sent)
+                } else {
+                    0
+                },
+            );
         } else {
-            let (mut live, mut off, mut sum, mut measured, mut worst_all) = (0i64, 0i64, 0f64, 0u32, 0f32);
+            let (mut live, mut off, mut sum, mut measured, mut worst_all) =
+                (0i64, 0i64, 0f64, 0u32, 0f32);
             let (mut looks, mut outfits) = ([0i64; 3], [0i64; 3]);
             let mut far_off: Vec<(f32, String)> = Vec::new();
             let me = local.map(|l| l.pos);
             for (id, copy) in &mut self.copies {
-                let (mean, worst, n) = if copy.vehicle { copy.car.errors.take_second() } else { copy.ped.errors.take_second() };
+                let (mean, worst, n) = if copy.vehicle {
+                    copy.car.errors.take_second()
+                } else {
+                    copy.ped.errors.take_second()
+                };
                 if !matches!(copy.body, Made::Live(_)) {
                     continue;
                 }
@@ -5856,8 +7917,14 @@ impl Game {
                     off += i64::from(mean > 1.0);
                     if mean > 1.0 {
                         let s = self.heards.by_id.get(id).and_then(|h| h.buffer.sample(now));
-                        let speed = s.as_ref().map_or(-1.0, |s| s.vel.iter().map(|v| v * v).sum::<f32>().sqrt());
-                        let (apart, up) = s.as_ref().map_or((-1.0, 0.0), |s| me.map_or((-1.0, 0.0), |me| (puppet::distance(me, s.pos), s.pos[2] - me[2])));
+                        let speed = s
+                            .as_ref()
+                            .map_or(-1.0, |s| s.vel.iter().map(|v| v * v).sum::<f32>().sqrt());
+                        let (apart, up) = s.as_ref().map_or((-1.0, 0.0), |s| {
+                            me.map_or((-1.0, 0.0), |me| {
+                                (puppet::distance(me, s.pos), s.pos[2] - me[2])
+                            })
+                        });
                         far_off.push((
                             mean,
                             format!(
@@ -5873,31 +7940,58 @@ impl Game {
                     }
                 }
                 if copy.vehicle {
-                    if self.crowd_looks.get(id).is_some_and(|l| l.model == copy.model) {
+                    if self
+                        .crowd_looks
+                        .get(id)
+                        .is_some_and(|l| l.model == copy.model)
+                    {
                         looks[0] += 1;
                         looks[1] += i64::from(copy.look.done && copy.look.ok);
                         looks[2] += i64::from(copy.look.done && !copy.look.ok);
                     }
-                } else if let Some(o) = self.crowd_outfits.get(id).filter(|o| o.model == copy.model) {
+                } else if let Some(o) = self.crowd_outfits.get(id).filter(|o| o.model == copy.model)
+                {
                     outfits[0] += 1;
-                    let gave_up = copy.worn != Some(o.outfit) && copy.dress_tries >= CROWD_DRESS_TRIES;
-                    outfits[1] += i64::from(copy.worn == Some(o.outfit) && copy.outfit_ok == Some(true));
-                    outfits[2] += i64::from(gave_up || (copy.worn == Some(o.outfit) && copy.outfit_ok == Some(false)));
+                    let gave_up =
+                        copy.worn != Some(o.outfit) && copy.dress_tries >= CROWD_DRESS_TRIES;
+                    outfits[1] +=
+                        i64::from(copy.worn == Some(o.outfit) && copy.outfit_ok == Some(true));
+                    outfits[2] += i64::from(
+                        gave_up || (copy.worn == Some(o.outfit) && copy.outfit_ok == Some(false)),
+                    );
                 }
             }
             far_off.sort_by(|a, b| b.0.total_cmp(&a.0));
-            self.far_off = far_off.into_iter().take(6).map(|(_, s)| s).collect::<Vec<_>>().join(",");
+            self.far_off = far_off
+                .into_iter()
+                .take(6)
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+                .join(",");
             r.set(F::CrowdHeard, self.heards.by_id.len() as i64);
             r.set(F::CrowdLive, live);
             r.set(F::CrowdWithin1m, live - off);
-            r.set(F::CrowdMeanCm, if measured == 0 { 0 } else { cm((sum / f64::from(measured)) as f32) });
+            r.set(
+                F::CrowdMeanCm,
+                if measured == 0 {
+                    0
+                } else {
+                    cm((sum / f64::from(measured)) as f32)
+                },
+            );
             r.set(F::CrowdWorstCm, cm(worst_all));
             r.set(F::CrowdMade, i64::from(self.crowd_made));
             r.set(F::CrowdFailed, i64::from(self.crowd_failed));
-            for (f, v) in [F::LooksKnown, F::LooksRight, F::LooksWrong].into_iter().zip(looks) {
+            for (f, v) in [F::LooksKnown, F::LooksRight, F::LooksWrong]
+                .into_iter()
+                .zip(looks)
+            {
                 r.set(f, v);
             }
-            for (f, v) in [F::OutfitsKnown, F::OutfitsRight, F::OutfitsWrong].into_iter().zip(outfits) {
+            for (f, v) in [F::OutfitsKnown, F::OutfitsRight, F::OutfitsWrong]
+                .into_iter()
+                .zip(outfits)
+            {
                 r.set(f, v);
             }
             r.set(F::PoolParked, self.pool.len() as i64);
@@ -5906,28 +8000,55 @@ impl Game {
         }
         let (name, rtt, stats, peer) = {
             let shared = self.net.shared();
-            (shared.peer_name.clone(), shared.rtt_ms, shared.stats, shared.report_in)
+            (
+                shared.peer_name.clone(),
+                shared.rtt_ms,
+                shared.stats,
+                shared.report_in,
+            )
         };
         // Loss over this second: of what the other side sent, what did not come.
-        let (received, lost) = (stats.received - self.second_net.0.min(stats.received), stats.lost.saturating_sub(self.second_net.1));
+        let (received, lost) = (
+            stats.received - self.second_net.0.min(stats.received),
+            stats.lost.saturating_sub(self.second_net.1),
+        );
         self.second_net = (stats.received, stats.lost);
-        let lost_permille = if received + lost == 0 { 0 } else { lost * 1000 / (received + lost) };
+        let lost_permille = if received + lost == 0 {
+            0
+        } else {
+            lost * 1000 / (received + lost)
+        };
         r.set(F::LostPermille, lost_permille as i64);
         r.set(F::RttMs, rtt.map_or(-1, i64::from));
         self.net.shared().report_out = Some(r);
         self.peer_name = name;
         // The other side's newest, if it is of the last few seconds: its clock run on to now.
-        let peer = peer.filter(|&(at, _)| connected && now.saturating_sub(at) < 3000).map(|(at, mut p)| {
-            let run_on = (self.host_clock.rate() * now.saturating_sub(at) as f64) as i32;
-            p.set(F::ClockS, i64::from((p.get(F::ClockS) + run_on).rem_euclid(86_400)));
-            p
-        });
-        let checks = peer.map(|p| crate::report::checks(self.config.role, &r, &p)).unwrap_or_default();
+        let peer = peer
+            .filter(|&(at, _)| connected && now.saturating_sub(at) < 3000)
+            .map(|(at, mut p)| {
+                let run_on = (self.host_clock.rate() * now.saturating_sub(at) as f64) as i32;
+                p.set(
+                    F::ClockS,
+                    i64::from((p.get(F::ClockS) + run_on).rem_euclid(86_400)),
+                );
+                p
+            });
+        let checks = peer
+            .map(|p| crate::report::checks(self.config.role, &r, &p))
+            .unwrap_or_default();
         // Said when a check turns wrong or right again, and all of them every fifth second.
-        let wrong: Vec<String> = checks.iter().filter(|c| !c.ok).map(|c| c.name.clone()).collect();
-        for c in checks.iter().filter(|c| !c.ok && !self.wrong.contains(&c.name)) {
+        let wrong: Vec<String> = checks
+            .iter()
+            .filter(|c| !c.ok)
+            .map(|c| c.name.clone())
+            .collect();
+        for c in checks
+            .iter()
+            .filter(|c| !c.ok && !self.wrong.contains(&c.name))
+        {
             tracing::warn!("coop: check: {} WRONG ({})", c.name, c.detail);
-            self.recorder.event("check wrong", &format!("{}: {}", c.name, c.detail));
+            self.recorder
+                .event("check wrong", &format!("{}: {}", c.name, c.detail));
         }
         for name in self.wrong.iter().filter(|n| !wrong.contains(n)) {
             tracing::info!("coop: check: {name} ok again");
@@ -5942,8 +8063,17 @@ impl Game {
             }
         }
         let quote = crate::stats::quote;
-        let checks_json: Vec<String> =
-            checks.iter().map(|c| format!("{{\"name\":{},\"ok\":{},\"detail\":{}}}", quote(&c.name), c.ok, quote(&c.detail))).collect();
+        let checks_json: Vec<String> = checks
+            .iter()
+            .map(|c| {
+                format!(
+                    "{{\"name\":{},\"ok\":{},\"detail\":{}}}",
+                    quote(&c.name),
+                    c.ok,
+                    quote(&c.detail)
+                )
+            })
+            .collect();
         self.recorder.line(
             "second",
             &format!(
@@ -5965,17 +8095,38 @@ impl Game {
         );
         let mut checks = checks;
         if self.follow.held {
-            let why = if self.follow.reason & FLAG_CUTSCENE != 0 { "in a cutscene" } else if self.follow.reason & FLAG_SWITCH != 0 { "switching character" } else { "faded out" };
-            checks.insert(0, crate::ui::Check { name: "mission".into(), ok: true, detail: format!("the host is {why}: you wait") });
+            let why = if self.follow.reason & FLAG_CUTSCENE != 0 {
+                "in a cutscene"
+            } else if self.follow.reason & FLAG_SWITCH != 0 {
+                "switching character"
+            } else {
+                "faded out"
+            };
+            checks.insert(
+                0,
+                crate::ui::Check {
+                    name: "mission".into(),
+                    ok: true,
+                    detail: format!("the host is {why}: you wait"),
+                },
+            );
         }
         crate::ui::set_status(Some(crate::ui::Status {
-            role: if self.config.role == Role::Host { "host" } else { "guest" },
+            role: if self.config.role == Role::Host {
+                "host"
+            } else {
+                "guest"
+            },
             connected,
             peer: self.peer_name.clone(),
             rtt_ms: rtt,
             loss_percent: lost_permille as f32 / 10.0,
             sharing: self.crowd_sharing,
-            crowd: if self.config.role == Role::Host { self.crowd_last_sent } else { self.copies.len() as u32 },
+            crowd: if self.config.role == Role::Host {
+                self.crowd_last_sent
+            } else {
+                self.copies.len() as u32
+            },
             apart_m: (apart >= 0).then_some(apart as f32),
             ticks_per_s: r.get(F::TicksX10) as f32 / 10.0,
             checks,
@@ -5989,7 +8140,11 @@ impl Game {
         let frames = format!(
             "{} ticks in {} frames, some script called on {}",
             self.ticks - self.reported_ticks,
-            if self.reported_frame < 0 { 0 } else { self.last_frame.wrapping_sub(self.reported_frame) },
+            if self.reported_frame < 0 {
+                0
+            } else {
+                self.last_frame.wrapping_sub(self.reported_frame)
+            },
             self.any_frames - self.reported_any
         );
         self.reported_frame = self.last_frame;
@@ -5998,10 +8153,18 @@ impl Game {
         self.reported_ticks = self.ticks;
         let (connected, name, rtt, stats) = {
             let shared = self.net.shared();
-            (shared.connected, shared.peer_name.clone(), shared.rtt_ms, shared.stats)
+            (
+                shared.connected,
+                shared.peer_name.clone(),
+                shared.rtt_ms,
+                shared.stats,
+            )
         };
         let me = local.map_or("not in the world".to_owned(), |p| {
-            format!("({:.1}, {:.1}, {:.1}) move {}", p.pos[0], p.pos[1], p.pos[2], p.move_state)
+            format!(
+                "({:.1}, {:.1}, {:.1}) move {}",
+                p.pos[0], p.pos[1], p.pos[2], p.move_state
+            )
         });
         let (mean, worst, samples) = self.ped_ctl.errors.take();
         let ghost = match &self.ghost {
@@ -6014,7 +8177,10 @@ impl Game {
                 self.ped_ctl.walked,
                 self.ped_ctl.stood,
                 self.ped_ctl.turned,
-                sample.map_or("no update".to_owned(), |s| format!("{:?} {} ms old", s.mode, s.age_ms)),
+                sample.map_or("no update".to_owned(), |s| format!(
+                    "{:?} {} ms old",
+                    s.mode, s.age_ms
+                )),
             ),
         };
         self.ped_ctl.placed = 0;
@@ -6030,7 +8196,13 @@ impl Game {
                 let out = format!(
                     "live, off by {mean:.2} m mean {worst:.2} m worst over {frames} frames, nudged {} frames, placed outright {} far {} stuck, \
                      driving tasks {}, driven with their controls {} frames, braking {}, seated {}",
-                    c.nudged, c.snaps_far, c.snaps_stuck, c.tasks, c.inputs, c.braking, self.seated.is_some()
+                    c.nudged,
+                    c.snaps_far,
+                    c.snaps_stuck,
+                    c.tasks,
+                    c.inputs,
+                    c.braking,
+                    self.seated.is_some()
                 );
                 (c.nudged, c.snaps_far, c.snaps_stuck, c.tasks, c.inputs) = (0, 0, 0, 0, 0);
                 out
@@ -6041,17 +8213,29 @@ impl Game {
             if self.crowd_sharing { "shared" } else { "own" },
             self.heards.by_id.len(),
             self.copies.len(),
-            self.copies.values().filter(|c| matches!(c.body, Made::Live(_))).count(),
+            self.copies
+                .values()
+                .filter(|c| matches!(c.body, Made::Live(_)))
+                .count(),
             self.crowd_made,
             self.crowd_vanished,
             self.crowd_cleared,
             self.crowd_clear_last[0],
             self.crowd_clear_last[1],
-            self.copies.values().map(|c| c.car.snaps_settled).sum::<u32>(),
+            self.copies
+                .values()
+                .map(|c| c.car.snaps_settled)
+                .sum::<u32>(),
             self.drivers_stand_in,
             self.drivers_made_true,
-            self.copies.values().filter(|c| c.vehicle && c.driver_model != 0 && matches!(c.body, Made::Live(_))).count(),
-            self.copies.values().filter(|c| c.vehicle && c.seated && matches!(c.body, Made::Live(_))).count(),
+            self.copies
+                .values()
+                .filter(|c| c.vehicle && c.driver_model != 0 && matches!(c.body, Made::Live(_)))
+                .count(),
+            self.copies
+                .values()
+                .filter(|c| c.vehicle && c.seated && matches!(c.body, Made::Live(_)))
+                .count(),
             self.crowd_looks.len() + usize::from(self.car_look.is_some()),
             self.looks_applied,
             self.look_items_changed,
@@ -6084,11 +8268,28 @@ impl Game {
         tracing::info!(
             "coop: {} | sent {} received {} lost {} late {} stale {} foreign {} malformed {} send failed {} | by type sent/received: {} | me {me} | ghost {ghost} (created {}) | \
              car {car} | crowd {crowd} | clock sets {} (off by {clock_off}) weather sets {} | {rate:.1} ticks/s in thread {thread} ({frames}), elections {} | us mean/worst: {}",
-            if connected { format!("connected to {name:?}, rtt {} ms", rtt.map_or("?".into(), |r| r.to_string())) } else { "not connected".to_owned() },
-            stats.sent, stats.received, stats.lost, stats.late, stats.stale, stats.foreign, stats.malformed,
+            if connected {
+                format!(
+                    "connected to {name:?}, rtt {} ms",
+                    rtt.map_or("?".into(), |r| r.to_string())
+                )
+            } else {
+                "not connected".to_owned()
+            },
+            stats.sent,
+            stats.received,
+            stats.lost,
+            stats.late,
+            stats.stale,
+            stats.foreign,
+            stats.malformed,
             crate::net::SEND_FAILED.load(std::sync::atomic::Ordering::Relaxed),
             stats.by_type(),
-            self.spawns, self.clock_sets, self.weather_sets, self.election.elections, self.timing.take()
+            self.spawns,
+            self.clock_sets,
+            self.weather_sets,
+            self.election.elections,
+            self.timing.take()
         );
     }
 }
@@ -6101,16 +8302,32 @@ fn hex(text: &str) -> Option<u64> {
 /// every native known by name, for the debug port.
 fn all_natives() -> HashMap<String, (u64, u32, String, String)> {
     let mut all = HashMap::new();
-    let Some(path) = crate::dir().map(|d| d.join("natives.tsv")) else { return all };
+    let Some(path) = crate::dir().map(|d| d.join("natives.tsv")) else {
+        return all;
+    };
     let Ok(text) = std::fs::read_to_string(&path) else {
         tracing::warn!("coop: debug: no {} (call knows no native)", path.display());
         return all;
     };
     for line in text.lines().skip(1) {
         let mut cols = line.split('\t');
-        let (Some(id), Some(rva), Some(name)) = (cols.next().and_then(hex), cols.next().and_then(hex), cols.next()) else { continue };
+        let (Some(id), Some(rva), Some(name)) = (
+            cols.next().and_then(hex),
+            cols.next().and_then(hex),
+            cols.next(),
+        ) else {
+            continue;
+        };
         if rva != 0 && !name.is_empty() {
-            all.insert(name.to_owned(), (id, rva as u32, cols.next().unwrap_or_default().to_owned(), cols.next().unwrap_or_default().to_owned()));
+            all.insert(
+                name.to_owned(),
+                (
+                    id,
+                    rva as u32,
+                    cols.next().unwrap_or_default().to_owned(),
+                    cols.next().unwrap_or_default().to_owned(),
+                ),
+            );
         }
     }
     all
@@ -6120,10 +8337,13 @@ fn all_natives() -> HashMap<String, (u64, u32, String, String)> {
 fn read_spot() -> Option<[f32; 3]> {
     let text = std::fs::read_to_string(crate::dir()?.join("debug-spot.txt")).ok()?;
     let mut numbers = text.split_whitespace().map(str::parse::<f32>);
-    let spot = [numbers.next()?.ok()?, numbers.next()?.ok()?, numbers.next()?.ok()?];
+    let spot = [
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+        numbers.next()?.ok()?,
+    ];
     spot.iter().all(|v| v.is_finite()).then_some(spot)
 }
-
 
 /// How often the scene flags are read (ms).
 const SCENE_READ_MS: u64 = 250;
@@ -6152,16 +8372,29 @@ struct Follow {
 /// or stopped by a wall reads the velocity last set while it stands (seen in the game: a
 /// car stopped dead read 12 m/s, its copy ran on 10 m and was placed outright). Then the
 /// velocity measured from the places.
-fn moved_velocity(said: [f32; 3], pos: [f32; 3], last: Option<([f32; 3], u64)>, now: u64) -> [f32; 3] {
+fn moved_velocity(
+    said: [f32; 3],
+    pos: [f32; 3],
+    last: Option<([f32; 3], u64)>,
+    now: u64,
+) -> [f32; 3] {
     let Some((was, read)) = last else { return said };
     let dt = now.saturating_sub(read);
     if !(50..=400).contains(&dt) {
         return said;
     }
     let dt = dt as f32 / 1000.0;
-    let moved = [(pos[0] - was[0]) / dt, (pos[1] - was[1]) / dt, (pos[2] - was[2]) / dt];
+    let moved = [
+        (pos[0] - was[0]) / dt,
+        (pos[1] - was[1]) / dt,
+        (pos[2] - was[2]) / dt,
+    ];
     let flat = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1]).sqrt();
-    if (flat(said) - flat(moved)).abs() > 3.0 { moved } else { said }
+    if (flat(said) - flat(moved)).abs() > 3.0 {
+        moved
+    } else {
+        said
+    }
 }
 
 #[cfg(test)]
@@ -6170,10 +8403,23 @@ mod moved_velocity_tests {
 
     #[test]
     fn a_car_that_stood_while_saying_it_moved_sends_what_it_did() {
-        let v = moved_velocity([12.0, 0.0, 0.0], [10.05, 0.0, 0.0], Some(([10.0, 0.0, 0.0], 1000)), 1100);
+        let v = moved_velocity(
+            [12.0, 0.0, 0.0],
+            [10.05, 0.0, 0.0],
+            Some(([10.0, 0.0, 0.0], 1000)),
+            1100,
+        );
         assert!(v[0] < 1.0, "{v:?}");
-        let v = moved_velocity([12.0, 0.0, 0.0], [11.2, 0.0, 0.0], Some(([10.0, 0.0, 0.0], 1000)), 1100);
+        let v = moved_velocity(
+            [12.0, 0.0, 0.0],
+            [11.2, 0.0, 0.0],
+            Some(([10.0, 0.0, 0.0], 1000)),
+            1100,
+        );
         assert_eq!(v, [12.0, 0.0, 0.0]);
-        assert_eq!(moved_velocity([5.0, 0.0, 0.0], [10.0; 3], None, 1100), [5.0, 0.0, 0.0]);
+        assert_eq!(
+            moved_velocity([5.0, 0.0, 0.0], [10.0; 3], None, 1100),
+            [5.0, 0.0, 0.0]
+        );
     }
 }

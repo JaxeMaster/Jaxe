@@ -9,8 +9,8 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{Sender, channel};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -52,21 +52,32 @@ impl Debug {
             clients: Mutex::new(Vec::new()),
         });
         let shared = debug.clone();
-        let listening = std::thread::Builder::new().name("jaxe-coop-debug".into()).spawn(move || {
-            for stream in listener.incoming().flatten() {
-                if shared.stopping.load(Ordering::Acquire) {
-                    return;
+        let listening = std::thread::Builder::new()
+            .name("jaxe-coop-debug".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    if shared.stopping.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let Ok(kept) = stream.try_clone() else {
+                        continue;
+                    };
+                    let client = shared.clone();
+                    if let Ok(thread) = std::thread::Builder::new()
+                        .name("jaxe-coop-debug-client".into())
+                        .spawn(move || client.serve(stream))
+                    {
+                        let mut clients = shared.clients.lock().unwrap_or_else(|e| e.into_inner());
+                        clients.retain(|(_, t)| !t.is_finished());
+                        clients.push((kept, thread));
+                    }
                 }
-                let Ok(kept) = stream.try_clone() else { continue };
-                let client = shared.clone();
-                if let Ok(thread) = std::thread::Builder::new().name("jaxe-coop-debug-client".into()).spawn(move || client.serve(stream)) {
-                    let mut clients = shared.clients.lock().unwrap_or_else(|e| e.into_inner());
-                    clients.retain(|(_, t)| !t.is_finished());
-                    clients.push((kept, thread));
-                }
-            }
-        })?;
-        debug.threads.lock().unwrap_or_else(|e| e.into_inner()).push(listening);
+            })?;
+        debug
+            .threads
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(listening);
         Ok(debug)
     }
 
@@ -81,14 +92,18 @@ impl Debug {
         }
         // Lines waiting for the tick are answered no more: their clients go on.
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        for (stream, thread) in std::mem::take(&mut *self.clients.lock().unwrap_or_else(|e| e.into_inner())) {
+        for (stream, thread) in
+            std::mem::take(&mut *self.clients.lock().unwrap_or_else(|e| e.into_inner()))
+        {
             let _ = stream.shutdown(std::net::Shutdown::Both);
             let _ = thread.join();
         }
     }
 
     fn serve(&self, stream: TcpStream) {
-        let Ok(mut writer) = stream.try_clone() else { return };
+        let Ok(mut writer) = stream.try_clone() else {
+            return;
+        };
         for line in BufReader::new(stream).lines() {
             let Ok(line) = line else { return };
             let line = line.trim().to_owned();
@@ -96,8 +111,13 @@ impl Debug {
                 continue;
             }
             let (tx, rx) = channel();
-            self.asked.lock().unwrap_or_else(|e| e.into_inner()).push_back((line, tx));
-            let answer = rx.recv_timeout(ANSWER_WITHIN).unwrap_or_else(|_| "no answer: the game's tick is not running".to_owned());
+            self.asked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back((line, tx));
+            let answer = rx
+                .recv_timeout(ANSWER_WITHIN)
+                .unwrap_or_else(|_| "no answer: the game's tick is not running".to_owned());
             if writeln!(writer, "{}", answer.replace('\n', " | ")).is_err() {
                 return;
             }
@@ -106,7 +126,10 @@ impl Debug {
 
     /// The next line asked, with where its answer goes.
     pub fn next(&self) -> Option<Asked> {
-        self.asked.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+        self.asked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
     }
 }
 
@@ -166,7 +189,10 @@ mod tests {
                 }
             })
         };
-        assert_eq!(ask(port, "  hello there ").unwrap(), "you said hello there | second line");
+        assert_eq!(
+            ask(port, "  hello there ").unwrap(),
+            "you said hello there | second line"
+        );
         taker.join().unwrap();
     }
 }

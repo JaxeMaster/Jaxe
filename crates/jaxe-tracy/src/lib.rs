@@ -52,7 +52,10 @@ pub fn connected() -> bool {
 pub fn wait_for_profiler() {
     #[cfg(feature = "tracy")]
     {
-        let Some(seconds) = std::env::var("JAXE_TRACY_WAIT").ok().and_then(|v| v.parse::<f64>().ok()) else {
+        let Some(seconds) = std::env::var("JAXE_TRACY_WAIT")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+        else {
             return;
         };
         let started = std::time::Instant::now();
@@ -62,7 +65,11 @@ pub fn wait_for_profiler() {
         }
         eprintln!(
             "tracy: {} after {:.1} s",
-            if connected() { "profiler connected" } else { "no profiler" },
+            if connected() {
+                "profiler connected"
+            } else {
+                "no profiler"
+            },
             started.elapsed().as_secs_f64()
         );
     }
@@ -140,7 +147,8 @@ impl Zone {
         {
             if connected() {
                 return Zone {
-                    span: tracy_client::Client::running().map(|c| c.span_alloc(Some(name), "", "", 0, 0)),
+                    span: tracy_client::Client::running()
+                        .map(|c| c.span_alloc(Some(name), "", "", 0, 0)),
                 };
             }
         }
@@ -151,7 +159,11 @@ impl Zone {
     /// [`Zone::at`] if the fine zones are on ([`fine`]).
     #[inline(always)]
     pub fn fine_at(location: &'static Location) -> Zone {
-        if fine() { Zone::at(location) } else { Zone::off() }
+        if fine() {
+            Zone::at(location)
+        } else {
+            Zone::off()
+        }
     }
 
     /// Whether the zone is being recorded (a text for it is worth making).
@@ -203,7 +215,10 @@ struct Text {
 #[cfg(feature = "tracy")]
 impl Default for Text {
     fn default() -> Self {
-        Text { bytes: [0; 255], len: 0 }
+        Text {
+            bytes: [0; 255],
+            len: 0,
+        }
     }
 }
 
@@ -461,8 +476,18 @@ impl CardRow {
         #[cfg(feature = "tracy")]
         {
             let client = tracy_client::Client::running()?;
-            let context = client.new_gpu_context(Some(name), tracy_client::GpuContextType::Direct3D12, now, tick_ns).ok()?;
-            Some(CardRow { context, next: std::sync::atomic::AtomicU16::new(0) })
+            let context = client
+                .new_gpu_context(
+                    Some(name),
+                    tracy_client::GpuContextType::Direct3D12,
+                    now,
+                    tick_ns,
+                )
+                .ok()?;
+            Some(CardRow {
+                context,
+                next: std::sync::atomic::AtomicU16::new(0),
+            })
         }
         #[cfg(not(feature = "tracy"))]
         {

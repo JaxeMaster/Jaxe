@@ -49,7 +49,8 @@ pub fn active() -> bool {
 /// end (not waited for: [`stop`] does at the reload).
 pub fn set(overlay: Overlay) {
     match overlay.resolved() {
-        Overlay::Window | Overlay::Auto => {
+        Overlay::Window | Overlay::Auto =>
+        {
             #[cfg(windows)]
             if win::start() {
                 ACTIVE.store(true, Ordering::Release);

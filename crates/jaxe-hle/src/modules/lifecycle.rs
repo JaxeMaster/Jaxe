@@ -218,7 +218,9 @@ fn hook(hwnd: HWND) {
         // The title's top-level window is where the picture is shown (even though the title leaves it hidden): our
         // procedure in front of it is the one that sees the mouse on the map and in menus (the wheel's zoom, drags,
         // hover, clicks), which a window of the layer's never passed on.
-        if wm::GetParent(hwnd).is_null() && (wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32) & wm::WS_CHILD == 0 {
+        if wm::GetParent(hwnd).is_null()
+            && (wm::GetWindowLongPtrW(hwnd, wm::GWL_STYLE) as u32) & wm::WS_CHILD == 0
+        {
             jaxe_gpu::note_title_window(hwnd);
         }
     }
@@ -234,7 +236,10 @@ extern "system" fn window_proc(
 ) -> LRESULT {
     // A user close (close button, Alt+F4, window or taskbar menu); a
     // console title never sees one, nor a WM_CLOSE from it.
-    if (message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize) || message == wm::WM_CLOSE || message == wm::WM_DESTROY {
+    if (message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_CLOSE as usize)
+        || message == wm::WM_CLOSE
+        || message == wm::WM_DESTROY
+    {
         super::gameinput::on_window_unfocused(hwnd);
         // Gone from the screen at once; the process ends a moment later, once compiled pipelines are on disk.
         // SAFETY: our own window, on its thread.
@@ -282,7 +287,9 @@ extern "system" fn window_proc(
     {
         return 0;
     }
-    if !super::gameinput::native_mouse_enabled() && super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam) {
+    if !super::gameinput::native_mouse_enabled()
+        && super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam)
+    {
         return 0;
     }
     let menu_open = crate::settings::menu_open();
@@ -292,7 +299,8 @@ extern "system" fn window_proc(
                 // The pointer over the picture: hidden while playing (mouse aiming or a controller), the four-way
                 // arrow while dragging the map, the arrow only where it is used (F10, pause and shop menus, map).
                 let in_menu = menu_open
-                    || (super::gameinput::native_mouse_enabled() && crate::mousehook::is_menu_or_paused());
+                    || (super::gameinput::native_mouse_enabled()
+                        && crate::mousehook::is_menu_or_paused());
                 // SAFETY: plain cursor calls on the window's thread.
                 unsafe {
                     if super::gameinput::mouse_captured() || !in_menu {

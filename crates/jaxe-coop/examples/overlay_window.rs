@@ -30,10 +30,14 @@ mod stand_in {
     use windows_sys::Win32::Graphics::Gdi::CreateSolidBrush;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
-    use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GetClassNameW, GetWindowThreadProcessId,
-        MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_SHOWNOACTIVATE, ShowWindow, SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_NOACTIVATE, TranslateMessage, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows,
+        GetClassNameW, GetWindowThreadProcessId, HWND_TOPMOST, MSG, PM_REMOVE, PeekMessageW,
+        RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+        ShowWindow, TranslateMessage, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
 
     static START: OnceLock<Instant> = OnceLock::new();
@@ -43,11 +47,18 @@ mod stand_in {
     }
 
     fn span(column: u16, text: &str, tone: Tone) -> Span {
-        Span { column, text: text.into(), tone }
+        Span {
+            column,
+            text: text.into(),
+            tone,
+        }
     }
 
     fn line(name: &str, value: &str, tone: Tone) -> Row {
-        Row { band: Band::Plain, spans: vec![span(1, name, Tone::Dim), span(16, value, tone)] }
+        Row {
+            band: Band::Plain,
+            spans: vec![span(1, name, Tone::Dim), span(16, value, tone)],
+        }
     }
 
     fn status() -> Option<Panel> {
@@ -55,11 +66,17 @@ mod stand_in {
         Some(Panel {
             columns: 34,
             rows: vec![
-                Row { band: Band::Title, spans: vec![span(1, "CO-OP host - coop overlay", Tone::Heading)] },
+                Row {
+                    band: Band::Title,
+                    spans: vec![span(1, "CO-OP host - coop overlay", Tone::Heading)],
+                },
                 line("player", "Kite", Tone::Text),
                 line("state", "connected", Tone::Now),
                 line("ping", &ping, Tone::Value),
-                Row { band: Band::Rule, spans: vec![] },
+                Row {
+                    band: Band::Rule,
+                    spans: vec![],
+                },
                 line("crowd", "host's", Tone::Value),
                 line("clock", "13:42", Tone::Fixed),
             ],
@@ -69,7 +86,11 @@ mod stand_in {
     fn tag() -> Option<Tag> {
         let a = t() * std::f32::consts::TAU / 6.0;
         let metres = (12.0 + 8.0 * a.sin()).round() as u32;
-        Some(Tag { text: format!("Kite  {metres} m  {} ms", 20 + (t() as u32 % 7)), x: 0.5 + 0.25 * a.cos(), y: 0.55 + 0.2 * a.sin() })
+        Some(Tag {
+            text: format!("Kite  {metres} m  {} ms", 20 + (t() as u32 % 7)),
+            x: 0.5 + 0.25 * a.cos(),
+            y: 0.55 + 0.2 * a.sin(),
+        })
     }
 
     /// A notice every 6 s: in over 0.3 s, 3 s on the screen, out over 0.3 s.
@@ -83,7 +104,11 @@ mod stand_in {
             _ => return None,
         };
         let text = format!("Kite joined ({n})");
-        Some(Slid { number: n, panel: (n != last).then(|| jaxe_coop::screen::menu::toast_panel(&[text])), off })
+        Some(Slid {
+            number: n,
+            panel: (n != last).then(|| jaxe_coop::screen::menu::toast_panel(&[text])),
+            off,
+        })
     }
 
     unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -101,8 +126,11 @@ mod stand_in {
                 let mut pid = 0;
                 GetWindowThreadProcessId(hwnd, &mut pid);
                 let mut class = [0u16; 64];
-                let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
-                if pid == GetCurrentProcessId() && String::from_utf16_lossy(&class[..len]).starts_with("jaxe-coop-overlay-") {
+                let len =
+                    GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+                if pid == GetCurrentProcessId()
+                    && String::from_utf16_lossy(&class[..len]).starts_with("jaxe-coop-overlay-")
+                {
                     *(l as *mut u32) += 1;
                 }
             }
@@ -114,7 +142,12 @@ mod stand_in {
     }
 
     pub fn main() {
-        let arg = |n: usize, default: i32| std::env::args().nth(n).and_then(|v| v.parse().ok()).unwrap_or(default);
+        let arg = |n: usize, default: i32| {
+            std::env::args()
+                .nth(n)
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
         let seconds = arg(1, 20).max(1) as u64;
         let (x, y) = (arg(2, 100), arg(3, 100));
         START.get_or_init(Instant::now);
@@ -148,7 +181,15 @@ mod stand_in {
             );
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             // Above every other window, still without focus, so that it can be seen.
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
             hwnd
         };
         println!("stand-in game window {game:?} at {x}, {y}");

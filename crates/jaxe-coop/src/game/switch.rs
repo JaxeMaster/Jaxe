@@ -23,7 +23,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 /// A reload asked (the debug port's `reload`): taken at the next control step.
 pub(super) static RELOAD_ASKED: AtomicBool = AtomicBool::new(false);
 /// The DLL a reload asked for ("" the usual one) and who asked.
-pub(super) static RELOAD_FROM: std::sync::Mutex<(String, String)> = std::sync::Mutex::new((String::new(), String::new()));
+pub(super) static RELOAD_FROM: std::sync::Mutex<(String, String)> =
+    std::sync::Mutex::new((String::new(), String::new()));
 
 /// Hands over to the program for a reload: no tick runs after this, and the next
 /// instance starts with `resume`.
@@ -67,8 +68,14 @@ pub(super) fn open_net(config: &Config, build: u64) -> Result<Net, String> {
     if crate::standby() {
         return Ok(Net::idle(Instant::now()));
     }
-    Net::start(NetConfig { role: config.role, bind: config.bind, host: config.host, hello: Hello::new(build, &config.name), reckon: config.reckon })
-        .map_err(|e| format!("UDP socket on {}: {e}", config.bind))
+    Net::start(NetConfig {
+        role: config.role,
+        bind: config.bind,
+        host: config.host,
+        hello: Hello::new(build, &config.name),
+        reckon: config.reckon,
+    })
+    .map_err(|e| format!("UDP socket on {}: {e}", config.bind))
 }
 
 /// The address to bind for a role (as [`crate::config::Config::from`] chooses it).
@@ -76,7 +83,9 @@ fn bind_for(role: Role, host: Option<SocketAddr>, port: u16) -> SocketAddr {
     match (role, host) {
         (Role::Host, _) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port),
         (Role::Guest, Some(h)) if h.ip().is_loopback() => SocketAddr::new(h.ip(), 0),
-        (Role::Guest, Some(SocketAddr::V6(_))) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+        (Role::Guest, Some(SocketAddr::V6(_))) => {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+        }
         (Role::Guest, _) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
     }
 }
@@ -88,24 +97,32 @@ impl Game {
     /// # Safety
     /// As [`Game::tick`].
     pub(super) unsafe fn control_step(&mut self) -> bool {
-        let mut run = RUN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_else(|| Run {
-            active: self.net.running(),
-            stopping: None,
-            then: None,
-            was_connected: false,
-            phase: Phase::Standby,
-            since: Instant::now(),
-            published: Instant::now(),
-            bytes: (0, 0),
-            reload: None,
-        });
+        let mut run = RUN
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_else(|| Run {
+                active: self.net.running(),
+                stopping: None,
+                then: None,
+                was_connected: false,
+                phase: Phase::Standby,
+                since: Instant::now(),
+                published: Instant::now(),
+                bytes: (0, 0),
+                reload: None,
+            });
         // SAFETY (the whole body): as `tick`.
         unsafe {
             for cmd in control::take() {
                 self.apply(&mut run, cmd);
             }
             if RELOAD_ASKED.swap(false, Ordering::AcqRel) && run.reload.is_none() {
-                let resume = if run.active { self.resume_line() } else { String::new() };
+                let resume = if run.active {
+                    self.resume_line()
+                } else {
+                    String::new()
+                };
                 tracing::info!(resume, "coop: reload asked: tidying the world first");
                 run.then = None;
                 if run.active {
@@ -205,7 +222,16 @@ impl Game {
         let bind = bind_for(role, host, port);
         self.config.name = crate::config::shown_name(role, &settings.name);
         let hello = Hello::new(BUILD.load(Ordering::Relaxed), &self.config.name);
-        match Net::start_at(NetConfig { role, bind, host, hello, reckon: self.config.reckon }, self.net.started()) {
+        match Net::start_at(
+            NetConfig {
+                role,
+                bind,
+                host,
+                hello,
+                reckon: self.config.reckon,
+            },
+            self.net.started(),
+        ) {
             Ok(net) => {
                 tracing::info!(?role, ?host, local = %net.local_addr(), "coop: started from the menu");
                 self.net = net;
@@ -231,7 +257,11 @@ impl Game {
         // SAFETY (the whole body): as `tick`.
         unsafe {
             self.unseat();
-            let next = if self.config.ghost { Ghost::Absent { retry_ms: 0 } } else { Ghost::Off };
+            let next = if self.config.ghost {
+                Ghost::Absent { retry_ms: 0 }
+            } else {
+                Ghost::Off
+            };
             self.ghost_remove(next);
             self.blips_clear();
             match std::mem::replace(&mut self.car, Car::Absent { retry_ms: 0 }) {
@@ -265,7 +295,11 @@ impl Game {
                 // The host's weather was held: the game's own again.
                 self.call(Native::CLEAR_WEATHER_TYPE_PERSIST, Args::new());
             }
-            tracing::info!(copies, pending = self.crowd_orphans.len(), "coop: copies removed, the crowd given back");
+            tracing::info!(
+                copies,
+                pending = self.crowd_orphans.len(),
+                "coop: copies removed, the crowd given back"
+            );
         }
         self.crowd_quiet = false;
         self.quiet = false;
@@ -314,7 +348,10 @@ impl Game {
             for (holder, _) in std::mem::take(&mut self.crowd_orphans) {
                 std::mem::forget(holder);
             }
-            tracing::warn!(left, "coop: creations still running when co-op went off: left held");
+            tracing::warn!(
+                left,
+                "coop: creations still running when co-op went off: left held"
+            );
         }
         run.stopping = None;
         tracing::info!(frames, "coop: off; standby");
@@ -341,13 +378,20 @@ impl Game {
 
     /// Creations and dressings still under way.
     fn left(&self) -> u32 {
-        (self.crowd_orphans.len() + usize::from(self.dress.is_some()) + usize::from(self.crowd_dress.is_some())) as u32
+        (self.crowd_orphans.len()
+            + usize::from(self.dress.is_some())
+            + usize::from(self.crowd_dress.is_some())) as u32
     }
 
     fn publish_live(&mut self, run: &mut Run) {
         let (connected, rtt_ms, stats, peer) = {
             let shared = self.net.shared();
-            (shared.connected, shared.rtt_ms, shared.stats, shared.peer_name.clone())
+            (
+                shared.connected,
+                shared.rtt_ms,
+                shared.stats,
+                shared.peer_name.clone(),
+            )
         };
         run.was_connected |= connected;
         let role = run.active.then_some(self.config.role);
@@ -360,14 +404,21 @@ impl Game {
         }
         let seconds = run.published.elapsed().as_secs_f32().max(0.001);
         let kbps = |now: u64, was: u64| now.saturating_sub(was) as f32 * 8.0 / 1000.0 / seconds;
-        let (kbps_out, kbps_in) = (kbps(stats.bytes_sent, run.bytes.0), kbps(stats.bytes_received, run.bytes.1));
+        let (kbps_out, kbps_in) = (
+            kbps(stats.bytes_sent, run.bytes.0),
+            kbps(stats.bytes_received, run.bytes.1),
+        );
         run.bytes = (stats.bytes_sent, stats.bytes_received);
         run.published = Instant::now();
         control::publish(Live {
             phase,
             role,
             local: self.net.running().then(|| self.net.local_addr()),
-            host: if self.config.role == Role::Guest { self.config.host } else { None },
+            host: if self.config.role == Role::Guest {
+                self.config.host
+            } else {
+                None
+            },
             peer,
             for_s: run.since.elapsed().as_secs(),
             rtt_ms: rtt_ms.filter(|_| connected),
@@ -392,9 +443,21 @@ mod tests {
 
     #[test]
     fn each_role_binds_where_config_would() {
-        assert_eq!(bind_for(Role::Host, None, 7800), "0.0.0.0:7800".parse().unwrap());
-        assert_eq!(bind_for(Role::Guest, Some("127.0.0.1:7790".parse().unwrap()), 0), "127.0.0.1:0".parse().unwrap());
-        assert_eq!(bind_for(Role::Guest, Some("[2001:db8::1]:7790".parse().unwrap()), 0), "[::]:0".parse().unwrap());
-        assert_eq!(bind_for(Role::Guest, Some("203.0.113.9:7790".parse().unwrap()), 0), "0.0.0.0:0".parse().unwrap());
+        assert_eq!(
+            bind_for(Role::Host, None, 7800),
+            "0.0.0.0:7800".parse().unwrap()
+        );
+        assert_eq!(
+            bind_for(Role::Guest, Some("127.0.0.1:7790".parse().unwrap()), 0),
+            "127.0.0.1:0".parse().unwrap()
+        );
+        assert_eq!(
+            bind_for(Role::Guest, Some("[2001:db8::1]:7790".parse().unwrap()), 0),
+            "[::]:0".parse().unwrap()
+        );
+        assert_eq!(
+            bind_for(Role::Guest, Some("203.0.113.9:7790".parse().unwrap()), 0),
+            "0.0.0.0:0".parse().unwrap()
+        );
     }
 }

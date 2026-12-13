@@ -206,12 +206,14 @@ impl At {
     }
 
     unsafe fn lock_mutex(&self) {
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(self.f(self.w.calls.lock_mutex)) };
+        let f: extern "system" fn(usize) =
+            unsafe { std::mem::transmute(self.f(self.w.calls.lock_mutex)) };
         f(self.g(self.w.globals.script_mutex));
     }
 
     unsafe fn unlock_mutex(&self) {
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(self.f(self.w.calls.unlock_mutex)) };
+        let f: extern "system" fn(usize) =
+            unsafe { std::mem::transmute(self.f(self.w.calls.unlock_mutex)) };
         f(self.g(self.w.globals.script_mutex));
     }
 
@@ -222,11 +224,17 @@ impl At {
     }
 
     unsafe fn get_ms_per_game_min(&self) -> i32 {
-        let f: extern "system" fn() -> i32 = unsafe { std::mem::transmute(self.f(self.w.calls.get_ms_per_game_min)) };
+        let f: extern "system" fn() -> i32 =
+            unsafe { std::mem::transmute(self.f(self.w.calls.get_ms_per_game_min)) };
         f()
     }
 
-    unsafe fn eval_dynamic_at_date(&self, dt: *mut DateTime, sd: *mut SeasonDayState, out: *mut WeatherEvalOut) {
+    unsafe fn eval_dynamic_at_date(
+        &self,
+        dt: *mut DateTime,
+        sd: *mut SeasonDayState,
+        out: *mut WeatherEvalOut,
+    ) {
         let f: extern "system" fn(*mut DateTime, *mut SeasonDayState, *mut WeatherEvalOut) -> u64 =
             unsafe { std::mem::transmute(self.f(self.w.calls.eval_dynamic_at_date)) };
         f(dt, sd, out);
@@ -413,8 +421,17 @@ unsafe fn ensure_season_map(t: &At) -> &'static RuntimeSeasonMap {
 }
 
 /// Scans the active subseason's generic `arr_a` slots directly for `type_idx`.
-unsafe fn find_in_season_array_a(t: &At, type_idx: i32, out_day_off: *mut i32, out_time_off: *mut f32) -> bool {
-    if type_idx < 0 || out_day_off.is_null() || out_time_off.is_null() || !unsafe { weather_tables_ready(t) } {
+unsafe fn find_in_season_array_a(
+    t: &At,
+    type_idx: i32,
+    out_day_off: *mut i32,
+    out_time_off: *mut f32,
+) -> bool {
+    if type_idx < 0
+        || out_day_off.is_null()
+        || out_time_off.is_null()
+        || !unsafe { weather_tables_ready(t) }
+    {
         return false;
     }
     let g = &t.w.globals;
@@ -444,7 +461,11 @@ unsafe fn find_in_season_array_a(t: &At, type_idx: i32, out_day_off: *mut i32, o
             continue;
         }
         let pat = unsafe { *pats.add(pat_idx) };
-        if pat.arr_a.is_null() || pat.cum_times.is_null() || pat.count_a == 0 || pat.count_t < pat.count_a {
+        if pat.arr_a.is_null()
+            || pat.cum_times.is_null()
+            || pat.count_a == 0
+            || pat.count_t < pat.count_a
+        {
             continue;
         }
         let mut found = false;
@@ -496,7 +517,11 @@ unsafe fn query_story_min_rank(t: &At) -> i32 {
 // ---------------------------------------------------------------------------
 
 /// Fix 2a: Season-suffix / runtime `DayPattern` lookup + non-negative `day_offset`.
-extern "system" fn hook_find_weather_in_season(type_idx: i32, out_day_off: *mut i32, out_time_off: *mut f32) -> u8 {
+extern "system" fn hook_find_weather_in_season(
+    type_idx: i32,
+    out_day_off: *mut i32,
+    out_time_off: *mut f32,
+) -> u8 {
     let t = at();
     let orig: extern "system" fn(i32, *mut i32, *mut f32) -> u8 =
         unsafe { std::mem::transmute(ORIG_FIND_WEATHER_IN_SEASON.load(Ordering::Acquire)) };
@@ -512,18 +537,31 @@ extern "system" fn hook_find_weather_in_season(type_idx: i32, out_day_off: *mut 
             // 1. Direct scan of the active subseason's generic `arr_a` slots.
             if find_in_season_array_a(t, type_idx, out_day_off, out_time_off) {
                 ok = 1;
-                tracing::debug!("weather: matched type #{type_idx} via active subseason arr_a (cycle={ci}, sub={si})");
+                tracing::debug!(
+                    "weather: matched type #{type_idx} via active subseason arr_a (cycle={ci}, sub={si})"
+                );
             }
 
             // 2. Runtime equivalence graph across loaded `DayPattern` tables.
-            if ok == 0 && type_idx >= 0 && (type_idx as usize) < MAX_WEATHER_TYPES && rank < MAX_SUBSEASONS {
+            if ok == 0
+                && type_idx >= 0
+                && (type_idx as usize) < MAX_WEATHER_TYPES
+                && rank < MAX_SUBSEASONS
+            {
                 let map = ensure_season_map(t);
                 let mut candidate = i32::from(map.a_to_b[type_idx as usize][rank]);
                 if candidate < 0 {
                     let canon = map.b_to_a[type_idx as usize];
                     if canon >= 0 && (canon as usize) < MAX_WEATHER_TYPES {
                         candidate = i32::from(map.a_to_b[canon as usize][rank]);
-                        if candidate < 0 && find_in_season_array_a(t, i32::from(canon), out_day_off, out_time_off) {
+                        if candidate < 0
+                            && find_in_season_array_a(
+                                t,
+                                i32::from(canon),
+                                out_day_off,
+                                out_time_off,
+                            )
+                        {
                             ok = 1;
                             tracing::debug!(
                                 "weather: remapped type #{type_idx} via canonical #{canon} in arr_a (cycle={ci}, sub={si})"
@@ -579,7 +617,9 @@ extern "system" fn hook_handoff_to_dynamic(type_idx: i32, allow_fallback: u8) {
         let force = get::<i32>(t.g(g.force_type_idx));
         let over = get::<i32>(t.g(g.over_type_idx));
         if allow_fallback == 0 && force >= 0 && over == -1 {
-            tracing::debug!("weather: unmapped handoff for type #{type_idx}, falling back to dynamic");
+            tracing::debug!(
+                "weather: unmapped handoff for type #{type_idx}, falling back to dynamic"
+            );
             orig(type_idx, 1);
             if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1 {
                 t.clear_forced_weather();
@@ -738,10 +778,13 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
                 let handoff: extern "system" fn(i32, u8) =
                     std::mem::transmute(ORIG_HANDOFF_TO_DYNAMIC.load(Ordering::Acquire));
                 handoff(over_before, 1);
-                if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1 {
+                if get::<i32>(t.g(g.force_type_idx)) >= 0 && get::<i32>(t.g(g.over_type_idx)) == -1
+                {
                     t.clear_forced_weather();
                 }
-                tracing::debug!("weather: released unmapped overtime handoff for type #{over_before}");
+                tracing::debug!(
+                    "weather: released unmapped overtime handoff for type #{over_before}"
+                );
             }
             return done;
         }
@@ -824,7 +867,10 @@ extern "system" fn hook_update_overtime(allow_complete: u8) -> u8 {
             if t.diff_seconds(&shifted_now, &hold_date) < 0 {
                 t.add_days(&mut hold_date, 1);
             }
-            put::<i32>(t.g(g.hold_until_epoch_sec), t.epoch_seconds(&hold_date, 1970));
+            put::<i32>(
+                t.g(g.hold_until_epoch_sec),
+                t.epoch_seconds(&hold_date, 1970),
+            );
         }
 
         tracing::debug!(
@@ -878,7 +924,9 @@ unsafe fn release_weather_lock_on_game_thread(t: &At, reason: &str) {
             }
         }
         t.unlock_mutex();
-        tracing::info!("weather: released orphaned lock (force=#{old_force}, frozen={old_freeze}) — {reason}");
+        tracing::info!(
+            "weather: released orphaned lock (force=#{old_force}, frozen={old_freeze}) — {reason}"
+        );
     }
 }
 
@@ -934,7 +982,10 @@ extern "system" fn hook_update_dynamic() {
                 let hold64 = i64::from(hold);
                 if hold64 < now_sec || hold64 > now_sec + 86_400 {
                     put::<i32>(t.g(g.hold_until_epoch_sec), 0);
-                    tracing::debug!("weather: cleared stale/mismatched hold timer ({:+}h)", (hold64 - now_sec) / 3600);
+                    tracing::debug!(
+                        "weather: cleared stale/mismatched hold timer ({:+}h)",
+                        (hold64 - now_sec) / 3600
+                    );
                 }
             }
         }
@@ -1030,8 +1081,10 @@ extern "system" fn hook_update_dynamic() {
 
             // Fix 7: Free-roam orphaned-lock / freeze watchdog.
             let has_lock = force_type >= 0 || frozen != 0;
-            let in_freeroam =
-                on_mission == 0 && active_presets == 0 && !release_in_flight && !script_trans_active;
+            let in_freeroam = on_mission == 0
+                && active_presets == 0
+                && !release_in_flight
+                && !script_trans_active;
             if has_lock && in_freeroam {
                 if force_type != wd.tracked_lock_type || frozen != wd.tracked_frozen {
                     wd.tracked_lock_type = force_type;
@@ -1114,7 +1167,10 @@ pub fn install(blake3_hex: &str, base: usize) {
     // `base`, and no title code runs yet; `patch` checks `p.old` before writing.
     match unsafe { jaxe_loader::patch(base + p.rva, p.old, p.new) } {
         Ok(()) => placed += 1,
-        Err(e) => tracing::warn!("weather: overtime persist patch at title+{:#x} skipped: {e}", p.rva),
+        Err(e) => tracing::warn!(
+            "weather: overtime persist patch at title+{:#x} skipped: {e}",
+            p.rva
+        ),
     }
 
     let detours: [(&str, Function, usize, &AtomicUsize); 10] = [
@@ -1183,7 +1239,8 @@ pub fn install(blake3_hex: &str, base: usize) {
     for (name, f, hook, original) in detours {
         // SAFETY: exact build image mapped at `base`, before any title thread
         // starts; `detour` verifies `f.entry` before patching.
-        match unsafe { jaxe_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) } {
+        match unsafe { jaxe_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, original) }
+        {
             Ok(()) => placed += 1,
             Err(e) => tracing::warn!("weather: {name} at title+{:#x} not detoured: {e}", f.rva),
         }

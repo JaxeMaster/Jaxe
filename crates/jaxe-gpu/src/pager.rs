@@ -207,7 +207,8 @@ const SAID_MENU_LENT: u8 = 4;
 
 static MENU_PAUSED: OnceLock<fn() -> bool> = OnceLock::new();
 static MENU_LOOKED: AtomicU64 = AtomicU64::new(0);
-static MENU_LOOKED_PAUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MENU_LOOKED_PAUSED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 static MENU_LOOKED_FROM: OnceLock<std::time::Instant> = OnceLock::new();
 #[cfg(test)]
 static TEST_MENU_PAUSED: AtomicU8 = AtomicU8::new(0);
@@ -229,7 +230,11 @@ fn menu_paused_now() -> bool {
     let Some(probe) = MENU_PAUSED.get() else {
         return false;
     };
-    let ms = MENU_LOOKED_FROM.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1;
+    let ms = MENU_LOOKED_FROM
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1;
     let last = MENU_LOOKED.load(Relaxed);
     if last != 0 && ms < last + 200 {
         return MENU_LOOKED_PAUSED.load(Relaxed);
@@ -309,7 +314,12 @@ fn lower_budget() {
         let process = crate::cardmem::figures().map_or(0, |f| f.budget);
         let cap = small_card_cap(physical, process);
         if cap < asked {
-            tracing::info!(card_mb = physical >> 20, from_mb = asked >> 20, to_mb = cap >> 20, "streamed memory: a card under 10 GB starts the pool at a third of its memory");
+            tracing::info!(
+                card_mb = physical >> 20,
+                from_mb = asked >> 20,
+                to_mb = cap >> 20,
+                "streamed memory: a card under 10 GB starts the pool at a third of its memory"
+            );
             asked = cap;
         }
     }
@@ -319,7 +329,10 @@ fn lower_budget() {
     if own != 0 && asked >= own & !0xFFFF && auto::on() {
         for i in 0..CATEGORIES {
             // SAFETY: as below.
-            CATEGORY_OWN[i].store(unsafe { ((t.categories + i * 8) as *const u64).read_volatile() }, Relaxed);
+            CATEGORY_OWN[i].store(
+                unsafe { ((t.categories + i * 8) as *const u64).read_volatile() },
+                Relaxed,
+            );
         }
         OWN.store(own, Relaxed);
         LOWERED.store(asked, Relaxed);
@@ -354,7 +367,13 @@ fn lower_budget() {
         CATEGORY_OWN[i].store(c[0], Relaxed);
     }
     start_management(own, asked, physical);
-    let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
+    let mb = |i: usize| {
+        categories
+            .iter()
+            .map(|c| format!("{:.1}", c[i] as f64 / 1048576.0))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     tracing::info!(
         "streamed memory: the title's pool budget lowered from {} MB to {} MB (--stream-budget), its category budgets from {} MB to {} MB",
         own >> 20,
@@ -416,7 +435,11 @@ fn small_card_cap(physical: u64, process: u64) -> u64 {
     if !is_small_card(physical) {
         return u64::MAX;
     }
-    let base = if process == 0 { physical } else { process.min(physical) };
+    let base = if process == 0 {
+        physical
+    } else {
+        process.min(physical)
+    };
     let floor = (physical / 4).min(1536 << 20);
     (base / 3).max(floor).min(physical / 3) & !0xFFFF
 }
@@ -460,7 +483,14 @@ mod auto {
     /// card's overshoot and a step while the card is over its target (never under `floor`); up a step only while the
     /// pool is full (the title waits for room, the world loads late) and the card has [`HEADROOM`] to spare, never
     /// over the title's `own`; else as it is.
-    pub(super) fn next(now: u64, own: u64, floor: u64, pool_used: u64, used: u64, target: u64) -> u64 {
+    pub(super) fn next(
+        now: u64,
+        own: u64,
+        floor: u64,
+        pool_used: u64,
+        used: u64,
+        target: u64,
+    ) -> u64 {
         let floor = floor.min(own);
         let to = if used > target {
             now.saturating_sub(used - target + STEP).max(floor)
@@ -576,7 +606,9 @@ pub fn not_reserved(len: usize) {
 }
 
 fn title() -> &'static Title {
-    TITLE.get().expect("the allocator is installed before the title runs")
+    TITLE
+        .get()
+        .expect("the allocator is installed before the title runs")
 }
 
 /// The title's lock, held while this lives.
@@ -645,7 +677,8 @@ impl Locked {
         // under the title's own lock of its pause requests: a read without
         // it sees the byte before or after a change, either of which is a
         // state the title was in.
-        self.0.pause != 0 && unsafe { (self.0.pause as *const u8).read_volatile() } & STREAMING_PAUSE != 0
+        self.0.pause != 0
+            && unsafe { (self.0.pause as *const u8).read_volatile() } & STREAMING_PAUSE != 0
     }
 
     /// Whether the title is on a pause menu, map, or front-end screen while in
@@ -729,7 +762,11 @@ impl Locked {
         }
         let used = self.used();
         let fresh = loan_ceiling(used, OWN.load(Relaxed), Some(room));
-        let ceiling = if ceiling == 0 { fresh } else { ceiling.min(fresh).max(used) };
+        let ceiling = if ceiling == 0 {
+            fresh
+        } else {
+            ceiling.min(fresh).max(used)
+        };
         CEILING.store(ceiling, Relaxed);
         CEILING_LOOK.store(look, Relaxed);
         ceiling
@@ -800,14 +837,25 @@ impl Locked {
                     mb(budget),
                     mb(self.used()),
                     mb(lowered),
-                    if budget > lowered { " as the use falls" } else { "" }
+                    if budget > lowered {
+                        " as the use falls"
+                    } else {
+                        ""
+                    }
                 );
             }
-            let to = if budget < lowered { lowered } else { repaid(budget, lowered, self.used()) };
+            let to = if budget < lowered {
+                lowered
+            } else {
+                repaid(budget, lowered, self.used())
+            };
             if to != budget {
                 self.set_budget(to);
                 if budget > lowered && to == lowered {
-                    tracing::info!("streamed memory: the budget lent is back at {} MB", mb(lowered));
+                    tracing::info!(
+                        "streamed memory: the budget lent is back at {} MB",
+                        mb(lowered)
+                    );
                 }
             }
             return Pause::Off;
@@ -863,7 +911,11 @@ enum Pause {
 fn loan(used: u64, asked: u64, budget: u64, ceiling: u64) -> Option<u64> {
     let ceiling = ceiling & !0xFFFF;
     let need = used.checked_add(asked)?;
-    (need <= ceiling).then(|| (need.saturating_add(LOAN_STEP) & !0xFFFF).max(budget).min(ceiling))
+    (need <= ceiling).then(|| {
+        (need.saturating_add(LOAN_STEP) & !0xFFFF)
+            .max(budget)
+            .min(ceiling)
+    })
 }
 
 /// The most the pool may hold in a streaming pause, at a look at the card:
@@ -969,8 +1021,9 @@ impl Buddy {
 
     /// A block of 2^`order` pages: the lowest free one that fits.
     fn take(&mut self, order: usize) -> Option<u32> {
-        let (mut k, at) =
-            (order..=MAX_ORDER).filter_map(|k| Some((k, *self.free[k].first()?))).min_by_key(|&(_, at)| at)?;
+        let (mut k, at) = (order..=MAX_ORDER)
+            .filter_map(|k| Some((k, *self.free[k].first()?)))
+            .min_by_key(|&(_, at)| at)?;
         self.free[k].remove(&at);
         while k > order {
             k -= 1;
@@ -1057,7 +1110,9 @@ impl State {
     /// `page`. Asks the scheduler's destination index with the allocator's
     /// lock held: counted, with its time.
     fn written(&self, page: u32, order: usize) -> bool {
-        let Some(f) = IN_FLIGHT.get() else { return false };
+        let Some(f) = IN_FLIGHT.get() else {
+            return false;
+        };
         let started = std::time::Instant::now();
         let written = f(self.address(page), PAGE << order);
         add(IN_FLIGHT_ASKS, 1);
@@ -1159,7 +1214,14 @@ impl State {
             add(REFUSED_ROOM, 1);
             return None;
         }
-        self.blocks.insert(page, Block { order: order as u8, kind, committed });
+        self.blocks.insert(
+            page,
+            Block {
+                order: order as u8,
+                kind,
+                committed,
+            },
+        );
         self.counted += round64k(bytes);
         Some(self.address(page))
     }
@@ -1167,9 +1229,13 @@ impl State {
     /// Gives back the block at `address` that was handed out as `kind` for
     /// `bytes`: its bytes counted, or None (said) if no such block is live.
     fn unblock(&mut self, address: usize, bytes: u64, kind: Kind, what: &str) -> Option<Block> {
-        let page = self.page_of(address).filter(|&p| self.address(p) == address);
+        let page = self
+            .page_of(address)
+            .filter(|&p| self.address(p) == address);
         let Some((page, b)) = page.and_then(|p| Some((p, *self.blocks.get(&p)?))) else {
-            breach(format_args!("{what}: {address:#x}+{bytes:#x} is no block handed out; nothing is given back"));
+            breach(format_args!(
+                "{what}: {address:#x}+{bytes:#x} is no block handed out; nothing is given back"
+            ));
             return None;
         };
         if b.kind != kind || (PAGE << b.order) < round64k(bytes) as usize {
@@ -1192,7 +1258,11 @@ impl State {
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
+        let run = if s.used == u16::MAX {
+            0
+        } else {
+            longest_free(s.used).1
+        } as usize;
         if run == 0 {
             return;
         }
@@ -1221,7 +1291,8 @@ impl State {
                 .min();
             if let Some(page) = found {
                 let mut s = self.small[&page];
-                let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                let slot =
+                    first_fit(s.used, n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Some(self.address(page) + slot as usize * SLOT);
@@ -1246,7 +1317,13 @@ impl State {
         }
         t.set_used(t.used() + PAGE as u64);
         self.counted += PAGE as u64;
-        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
+        self.set_small(
+            page,
+            Small {
+                gpu,
+                used: ((1u32 << n) - 1) as u16,
+            },
+        );
         add(SMALL_PAGES, 1);
         Some(self.address(page))
     }
@@ -1257,7 +1334,9 @@ impl State {
     /// emptied goes back, and takes 64 KiB from the title's count.
     fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str) {
         let Some(page) = self.page_of(address) else {
-            breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
+            breach(format_args!(
+                "{what}: {address:#x} is outside the arena; nothing is given back"
+            ));
             return;
         };
         let slot = ((address - self.address(page)) / SLOT) as u32;
@@ -1273,7 +1352,13 @@ impl State {
                     let gpu = b.kind == Kind::Gpu;
                     self.blocks.remove(&page);
                     // Its 64 KiB stay counted, as the small page's.
-                    self.set_small(page, Small { gpu, used: u16::MAX });
+                    self.set_small(
+                        page,
+                        Small {
+                            gpu,
+                            used: u16::MAX,
+                        },
+                    );
                     add(MADE_SMALL, 1);
                 }
                 _ => {
@@ -1351,7 +1436,8 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
 /// As [`alloc_map`].
 unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
     // SAFETY: the map's header and chunks, by the contract.
-    let (virtuals, physicals) = unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
+    let (virtuals, physicals) =
+        unsafe { (usize::from(map.read()), usize::from(map.add(1).read())) };
     let count = virtuals + physicals;
     // SAFETY: as above.
     let size = |i: usize| unsafe { chunk(map, i).add(2).read_unaligned() };
@@ -1381,7 +1467,9 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
     let mut g = state();
     let Some(st) = g.as_mut() else {
         t.unlend(before);
-        breach(format_args!("a resource map's hand-out before the arena was opened; it is refused"));
+        breach(format_args!(
+            "a resource map's hand-out before the arena was opened; it is refused"
+        ));
         return false;
     };
     let mut done = 0;
@@ -1432,7 +1520,11 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
     t.peak();
     // SAFETY: as above; the title's map takes its first chunk's address as
     // its base (whatever +24 holds when the map is empty).
-    unsafe { map.add(8).cast::<u64>().write_unaligned(map.add(24).cast::<u64>().read_unaligned()) };
+    unsafe {
+        map.add(8)
+            .cast::<u64>()
+            .write_unaligned(map.add(24).cast::<u64>().read_unaligned())
+    };
     true
 }
 
@@ -1452,13 +1544,20 @@ fn slots_for(size: u64) -> u32 {
 pub unsafe fn free_map(map: *mut u8) {
     let t = Locked::take();
     // SAFETY: the map's header, by the contract.
-    let (mut virtuals, physicals, kept) =
-        unsafe { (usize::from(map.read()), usize::from(map.add(1).read()), map.add(2).cast::<u16>().read_unaligned()) };
+    let (mut virtuals, physicals, kept) = unsafe {
+        (
+            usize::from(map.read()),
+            usize::from(map.add(1).read()),
+            map.add(2).cast::<u16>().read_unaligned(),
+        )
+    };
     // SAFETY: the map's chunks.
     let field = |i: usize, f: usize| unsafe { chunk(map, i).add(f).read_unaligned() };
     let mut g = state();
     let Some(st) = g.as_mut() else {
-        breach(format_args!("a resource map's release before the arena was opened; nothing is given back"));
+        breach(format_args!(
+            "a resource map's release before the arena was opened; nothing is given back"
+        ));
         return;
     };
     // The first physical chunk, as the header says.
@@ -1469,7 +1568,9 @@ pub unsafe fn free_map(map: *mut u8) {
         trim(st, &t, at, size, kept);
         virtuals -= 1;
     } else if kept != 0 {
-        breach(format_args!("a map with a page count and no virtual chunk; the count is not read"));
+        breach(format_args!(
+            "a map with a page count and no virtual chunk; the count is not read"
+        ));
     }
     if kept != 0 && physicals != 0 {
         breach(format_args!(
@@ -1482,11 +1583,26 @@ pub unsafe fn free_map(map: *mut u8) {
         let gpu = i >= first_physical;
         if size < BIG {
             st.unslot(&t, at, slots_for(size), "a map's small chunk");
-            add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
+            add(
+                if gpu {
+                    FREED_SLOTS_GPU
+                } else {
+                    FREED_SLOTS_CPU
+                },
+                1,
+            );
             continue;
         }
         let bytes = round64k(size);
-        if st.unblock(at, bytes, if gpu { Kind::Gpu } else { Kind::Cpu }, "a map's chunk").is_none() {
+        if st
+            .unblock(
+                at,
+                bytes,
+                if gpu { Kind::Gpu } else { Kind::Cpu },
+                "a map's chunk",
+            )
+            .is_none()
+        {
             continue;
         }
         t.set_used(t.used().wrapping_sub(bytes));
@@ -1508,11 +1624,15 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) {
     let gone = (size.wrapping_add(4095) & !0xFFFF).wrapping_sub(keep);
     if size >= BIG {
         let Some(page) = st.page_of(at).filter(|&p| st.address(p) == at) else {
-            breach(format_args!("a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"));
+            breach(format_args!(
+                "a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"
+            ));
             return;
         };
         let Some(b) = st.blocks.get(&page).copied() else {
-            breach(format_args!("a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"));
+            breach(format_args!(
+                "a trim of {at:#x}+{size:#x}, which is no block; nothing is given back"
+            ));
             return;
         };
         if b.order != 0 || gone != 0 {
@@ -1526,7 +1646,12 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) {
             return;
         }
         if kept & 0xF != 0 {
-            st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim");
+            st.unslot(
+                t,
+                at + (usize::from(kept) << 12),
+                16 - u32::from(kept & 0xF),
+                "a trim",
+            );
         }
         return;
     }
@@ -1542,7 +1667,12 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) {
     }
     let n = slots_for(size);
     if u32::from(kept) < n {
-        st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk");
+        st.unslot(
+            t,
+            at + (usize::from(kept) << 12),
+            n - u32::from(kept),
+            "a trim of a small chunk",
+        );
     }
 }
 
@@ -1552,9 +1682,14 @@ fn breach(what: std::fmt::Arguments) {
     const SAID: u64 = 64;
     let n = BREACHES.fetch_add(1, Relaxed);
     if n < SAID {
-        tracing::error!("streamed memory: {what} (an invariant of the allocator broken; {} so far)", n + 1);
+        tracing::error!(
+            "streamed memory: {what} (an invariant of the allocator broken; {} so far)",
+            n + 1
+        );
     } else if n == SAID {
-        tracing::error!("streamed memory: further broken invariants are counted in the report only");
+        tracing::error!(
+            "streamed memory: further broken invariants are counted in the report only"
+        );
     }
 }
 
@@ -1603,13 +1738,21 @@ pub(crate) fn line(frames: f64) {
     let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
     // The registry walk and allocator lock below are only for the debug
     // line. Do not stop a title present or streaming worker for a hidden line.
-    if !tracing::enabled!(tracing::Level::DEBUG) { return; }
-    let (counted, resting) = state().as_ref().map_or((0, 0), |s| (s.counted, s.resting.len()));
+    if !tracing::enabled!(tracing::Level::DEBUG) {
+        return;
+    }
+    let (counted, resting) = state()
+        .as_ref()
+        .map_or((0, 0), |s| (s.counted, s.resting.len()));
     let t = title();
     // SAFETY: the title's counters, eight bytes each in its image; read
     // without its lock, for the log.
-    let (used, budget) =
-        unsafe { ((t.used as *const u64).read_volatile(), (t.budget as *const u64).read_volatile()) };
+    let (used, budget) = unsafe {
+        (
+            (t.used as *const u64).read_volatile(),
+            (t.budget as *const u64).read_volatile(),
+        )
+    };
     let mb = |b: u64| b as f64 / (1 << 20) as f64;
     let (textures, texture_bytes, texture_pages) =
         crate::texevents::placed_in(ARENA[0].load(Relaxed) as u64, ARENA[1].load(Relaxed) as u64);
@@ -1690,22 +1833,43 @@ mod tests {
         // Room: one step up when >= 2 GiB headroom, never past the title's own.
         let floor = 3600 * MIB;
         // Pool full, card with >= 2 GiB room: one step up, never past the title's own.
-        assert_eq!(super::auto::next(3600 * MIB, own, floor, 3500 * MIB, 11500 * MIB, target), 3856 * MIB);
-        assert_eq!(super::auto::next(6200 * MIB, own, floor, 6200 * MIB, 11500 * MIB, target), own);
+        assert_eq!(
+            super::auto::next(3600 * MIB, own, floor, 3500 * MIB, 11500 * MIB, target),
+            3856 * MIB
+        );
+        assert_eq!(
+            super::auto::next(6200 * MIB, own, floor, 6200 * MIB, 11500 * MIB, target),
+            own
+        );
         // Room on the card but the pool not full: stays (a bigger pool costs frame rate).
-        assert_eq!(super::auto::next(3600 * MIB, own, floor, 2000 * MIB, 10000 * MIB, target), 3600 * MIB);
+        assert_eq!(
+            super::auto::next(3600 * MIB, own, floor, 2000 * MIB, 10000 * MIB, target),
+            3600 * MIB
+        );
         // Under 2 GiB headroom: stays (e.g. 1.5 GiB left).
-        assert_eq!(super::auto::next(4000 * MIB, own, floor, 4000 * MIB, 12500 * MIB, target), 4000 * MIB);
+        assert_eq!(
+            super::auto::next(4000 * MIB, own, floor, 4000 * MIB, 12500 * MIB, target),
+            4000 * MIB
+        );
         // Over: down by the overshoot and a step, never under the floor.
-        assert_eq!(super::auto::next(5000 * MIB, own, floor, 5000 * MIB, 14500 * MIB, target), 4244 * MIB);
-        assert_eq!(super::auto::next(3700 * MIB, own, floor, 3700 * MIB, 16000 * MIB, target), floor);
+        assert_eq!(
+            super::auto::next(5000 * MIB, own, floor, 5000 * MIB, 14500 * MIB, target),
+            4244 * MIB
+        );
+        assert_eq!(
+            super::auto::next(3700 * MIB, own, floor, 3700 * MIB, 16000 * MIB, target),
+            floor
+        );
     }
 
     #[test]
     fn small_cards_cap_and_small_categories_keep_their_budget() {
         assert_eq!(small_card_cap(16 << 30, 15 << 30), u64::MAX);
         assert_eq!(small_card_cap(0, 8 << 30), u64::MAX);
-        assert_eq!(small_card_cap(8 << 30, 7 << 30), ((7u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(
+            small_card_cap(8 << 30, 7 << 30),
+            ((7u64 << 30) / 3) & !0xFFFF
+        );
         assert_eq!(small_card_cap(8 << 30, 0), ((8u64 << 30) / 3) & !0xFFFF);
         assert_eq!(small_card_cap(8 << 30, 3 << 30), 1536 * MIB);
         assert!(!manage_dynamically(true, 8 << 30));
@@ -1717,8 +1881,14 @@ mod tests {
         assert_eq!(scaled(64 * MIB, 2366 * MIB, 6236 * MIB), 64 * MIB);
         assert_eq!(scaled(80 * MIB, 3118 * MIB, 6236 * MIB), 40 * MIB);
         assert_eq!(scaled(1000 * MIB, 3118 * MIB, 6236 * MIB), 500 * MIB);
-        assert_eq!(auto_ceiling(6236 * MIB, 3600 * MIB, 12 << 30), ((12u64 << 30) / 3) & !0xFFFF);
-        assert_eq!(auto_ceiling(6236 * MIB, 2000 * MIB, 12 << 30), ((12u64 << 30) / 3) & !0xFFFF);
+        assert_eq!(
+            auto_ceiling(6236 * MIB, 3600 * MIB, 12 << 30),
+            ((12u64 << 30) / 3) & !0xFFFF
+        );
+        assert_eq!(
+            auto_ceiling(6236 * MIB, 2000 * MIB, 12 << 30),
+            ((12u64 << 30) / 3) & !0xFFFF
+        );
         assert_eq!(auto_ceiling(3977 * MIB, 2000 * MIB, 12 << 30), 3977 * MIB);
         assert_eq!(auto_ceiling(6236 * MIB, 3600 * MIB, 16 << 30), 6236 * MIB);
     }
@@ -1734,35 +1904,60 @@ mod tests {
     fn a_loan_fits_the_hand_out_and_a_step_up_to_the_ceiling() {
         // The pool full at a budget of 2000 MB (#1523): a hand-out of 4 MB
         // raises it by what it needs and the step.
-        assert_eq!(loan(2000 * MIB, 4 * MIB, 2000 * MIB, 3977 * MIB), Some(2068 * MIB));
+        assert_eq!(
+            loan(2000 * MIB, 4 * MIB, 2000 * MIB, 3977 * MIB),
+            Some(2068 * MIB)
+        );
         // Near the ceiling: up to it and no further.
-        assert_eq!(loan(3950 * MIB, 4 * MIB, 3950 * MIB, 3977 * MIB), Some(3977 * MIB));
+        assert_eq!(
+            loan(3950 * MIB, 4 * MIB, 3950 * MIB, 3977 * MIB),
+            Some(3977 * MIB)
+        );
         // Past it: refused, as with no loan.
         assert_eq!(loan(3975 * MIB, 4 * MIB, 3975 * MIB, 3977 * MIB), None);
         // Never under the budget.
-        assert_eq!(loan(2000 * MIB, 4 * MIB, 3000 * MIB, 3977 * MIB), Some(3000 * MIB));
+        assert_eq!(
+            loan(2000 * MIB, 4 * MIB, 3000 * MIB, 3977 * MIB),
+            Some(3000 * MIB)
+        );
         // A garbage estimate that overflows is refused.
         assert_eq!(loan(u64::MAX, 1, 0, u64::MAX), None);
         // Review on 487fafd (#2203): a budget over the ceiling (a new look
         // lowered it), with a hand-out that fits under the ceiling: the
         // ceiling, never the budget over it.
-        assert_eq!(loan(2000 * MIB, 64 * MIB, 2164 * MIB, 2100 * MIB), Some(2100 * MIB));
+        assert_eq!(
+            loan(2000 * MIB, 64 * MIB, 2164 * MIB, 2100 * MIB),
+            Some(2100 * MIB)
+        );
         // And past the ceiling, refused.
         assert_eq!(loan(2000 * MIB, 200 * MIB, 2164 * MIB, 2100 * MIB), None);
         // A use and a ceiling off the title's 64 KiB: the ceiling is taken
         // down to 64 KiB first, so a hand-out between the two is refused,
         // never lent a budget rounded under it.
         let k64 = 64 << 10;
-        assert_eq!(loan(2000 * MIB + k64 / 2, k64, 2000 * MIB, 2000 * MIB + 7 * k64 / 4), None);
-        assert_eq!(loan(2000 * MIB, k64, 2000 * MIB, 2000 * MIB + k64 + 1), Some(2000 * MIB + k64));
+        assert_eq!(
+            loan(
+                2000 * MIB + k64 / 2,
+                k64,
+                2000 * MIB,
+                2000 * MIB + 7 * k64 / 4
+            ),
+            None
+        );
+        assert_eq!(
+            loan(2000 * MIB, k64, 2000 * MIB, 2000 * MIB + k64 + 1),
+            Some(2000 * MIB + k64)
+        );
     }
-
 
     #[test]
     fn a_budget_lent_steps_back_with_the_use_and_never_under_it() {
         assert_eq!(repaid(3000 * MIB, 2000 * MIB, 2500 * MIB), 2500 * MIB);
         // The use in 64 KiB, as the title counts it.
-        assert_eq!(repaid(3000 * MIB, 2000 * MIB, 2500 * MIB + 1), 2500 * MIB + 0x10000);
+        assert_eq!(
+            repaid(3000 * MIB, 2000 * MIB, 2500 * MIB + 1),
+            2500 * MIB + 0x10000
+        );
         assert_eq!(repaid(3000 * MIB, 2000 * MIB, 1800 * MIB), 2000 * MIB);
         // Never up.
         assert_eq!(repaid(2500 * MIB, 2000 * MIB, 2600 * MIB), 2500 * MIB);
@@ -1935,23 +2130,38 @@ mod tests {
     /// again for that later chunk alone, which is lent for and stays lent.
     #[test]
     fn a_map_refused_after_its_loan_gives_the_loan_back() {
-        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+        use windows_sys::Win32::System::Memory::{
+            MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
         let _serial = title_of_statics(2000 * MIB, 2000 * MIB);
         T_PAUSE.store(STREAMING_PAUSE, Relaxed);
         // An arena of two pages: the small page takes the first, and a block
         // of two pages then finds no room.
         // SAFETY: a new reservation, the test's own.
-        let base = unsafe { VirtualAlloc(std::ptr::null(), 2 * PAGE, MEM_RESERVE, PAGE_READWRITE) } as usize;
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 2 * PAGE, MEM_RESERVE, PAGE_READWRITE) }
+            as usize;
         assert_ne!(base, 0, "the test's arena was reserved");
         *state() = Some(State::new(base, 2));
 
         let mut map = map_of(&[4096, 2 * PAGE as u64]);
         // SAFETY: a map of the title's shape, the test's own for the call.
         assert!(!unsafe { alloc_map(map.as_mut_ptr()) });
-        assert_eq!(T_USED.load(Relaxed), 2000 * MIB, "the small page went back with the map");
-        assert_eq!(T_BUDGET.load(Relaxed), 2000 * MIB, "the map's loan went back with it");
+        assert_eq!(
+            T_USED.load(Relaxed),
+            2000 * MIB,
+            "the small page went back with the map"
+        );
+        assert_eq!(
+            T_BUDGET.load(Relaxed),
+            2000 * MIB,
+            "the map's loan went back with it"
+        );
         assert_eq!(LOANS.load(Relaxed), 0);
-        assert!(state().as_ref().is_some_and(|s| s.small.is_empty() && s.blocks.is_empty()));
+        assert!(
+            state()
+                .as_ref()
+                .is_some_and(|s| s.small.is_empty() && s.blocks.is_empty())
+        );
 
         // The block alone fits the arena now: lent for, handed out, kept.
         let mut map = map_of(&[2 * PAGE as u64]);

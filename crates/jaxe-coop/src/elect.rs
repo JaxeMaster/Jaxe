@@ -66,13 +66,24 @@ impl Election {
             return Verdict::No;
         }
         // Most frames; of equals, the lowest thread id.
-        let Some(&(best, frames, _)) = self.seen.iter().max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))) else {
+        let Some(&(best, frames, _)) = self
+            .seen
+            .iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        else {
             return Verdict::No;
         };
         self.chosen = Some(best);
         self.chosen_seen = frame;
         self.elections += 1;
-        if best == thread { Verdict::Chosen { frames, candidates: self.seen.len() } } else { Verdict::No }
+        if best == thread {
+            Verdict::Chosen {
+                frames,
+                candidates: self.seen.len(),
+            }
+        } else {
+            Verdict::No
+        }
     }
 }
 

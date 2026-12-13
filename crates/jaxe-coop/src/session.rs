@@ -11,9 +11,12 @@
 
 use std::net::SocketAddr;
 
+use crate::proto::{
+    Acks, Body, Crowd, CrowdOutfit, Hello, KINDS, Look, Outfit, Packet, PlayerState, REFUSE_BUILD,
+    REFUSE_BUSY, VehicleState, WorldState, newer,
+};
 use crate::reckon;
 use crate::reliable::{Incoming, Outgoing};
-use crate::proto::{Acks, Body, Crowd, CrowdOutfit, Hello, KINDS, Look, Outfit, Packet, PlayerState, REFUSE_BUILD, REFUSE_BUSY, VehicleState, WorldState, newer};
 
 pub const PLAYER_INTERVAL_MS: u64 = 33;
 pub const WORLD_INTERVAL_MS: u64 = 1000;
@@ -31,9 +34,16 @@ pub enum Role {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Connected { name: String, session: u32 },
-    Disconnected { why: &'static str },
-    Refused { reason: u8 },
+    Connected {
+        name: String,
+        session: u32,
+    },
+    Disconnected {
+        why: &'static str,
+    },
+    Refused {
+        reason: u8,
+    },
     Player(PlayerState),
     World(WorldState),
     Outfit(Outfit),
@@ -84,8 +94,17 @@ impl Stats {
             .filter(|&k| self.sent_by[k] != 0 || self.received_by[k] != 0)
             .map(|k| {
                 let bytes = self.bytes_sent_by[k];
-                let size = if bytes >= 10_000 { format!(" ({} kB)", bytes / 1000) } else { String::new() };
-                format!("{} {}/{}{size}", crate::proto::kind_name(k), self.sent_by[k], self.received_by[k])
+                let size = if bytes >= 10_000 {
+                    format!(" ({} kB)", bytes / 1000)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{} {}/{}{size}",
+                    crate::proto::kind_name(k),
+                    self.sent_by[k],
+                    self.received_by[k]
+                )
             })
             .collect();
         parts.join(", ")
@@ -179,7 +198,9 @@ impl Session {
             return true;
         }
         let kin = kin(state, state.move_state);
-        let changed = self.sent_player.is_none_or(|p| p.model != state.model || p.flags != state.flags || p.health != state.health);
+        let changed = self.sent_player.is_none_or(|p| {
+            p.model != state.model || p.flags != state.flags || p.health != state.health
+        });
         let policy = reckon::Policy::of(reckon::Kind::Walker);
         if changed || reckon::decide(&policy, &self.player_track, &kin).is_some() {
             self.player_track.accept(kin);
@@ -202,7 +223,12 @@ impl Session {
                 || v.state.health != vehicle.state.health
                 || !near(v.steer, vehicle.steer)
                 || match (v.input, vehicle.input) {
-                    (Some(a), Some(b)) => !(near(a.throttle, b.throttle) && near(a.brake, b.brake) && near(a.steer, b.steer) && near(a.handbrake, b.handbrake)),
+                    (Some(a), Some(b)) => {
+                        !(near(a.throttle, b.throttle)
+                            && near(a.brake, b.brake)
+                            && near(a.steer, b.steer)
+                            && near(a.handbrake, b.handbrake))
+                    }
                     (a, b) => a.is_some() != b.is_some(),
                 }
         });
@@ -271,12 +297,18 @@ impl Session {
 
     fn send(&mut self, to: SocketAddr, body: Body, out: &mut Outbox) {
         self.tx_seq = self.tx_seq.wrapping_add(1);
-        let bytes = Packet { session: self.session, seq: self.tx_seq, body }.encode();
+        let bytes = Packet {
+            session: self.session,
+            seq: self.tx_seq,
+            body,
+        }
+        .encode();
         self.stats.sent += 1;
         self.stats.bytes_sent += bytes.len() as u64;
         let kind = crate::proto::kind_of(&bytes);
         self.stats.sent_by[kind] = self.stats.sent_by[kind].wrapping_add(1);
-        self.stats.bytes_sent_by[kind] = self.stats.bytes_sent_by[kind].wrapping_add(bytes.len() as u32);
+        self.stats.bytes_sent_by[kind] =
+            self.stats.bytes_sent_by[kind].wrapping_add(bytes.len() as u32);
         out.push((to, bytes));
     }
 
@@ -296,7 +328,14 @@ impl Session {
         events.push(Event::Disconnected { why });
     }
 
-    fn connect(&mut self, now_ms: u64, from: SocketAddr, name: String, session: u32, events: &mut Vec<Event>) {
+    fn connect(
+        &mut self,
+        now_ms: u64,
+        from: SocketAddr,
+        name: String,
+        session: u32,
+        events: &mut Vec<Event>,
+    ) {
         self.peer = Some(from);
         self.connected = true;
         self.session = session;
@@ -321,7 +360,14 @@ impl Session {
     }
 
     /// A datagram that arrived from `from` at `now_ms`.
-    pub fn on_datagram(&mut self, now_ms: u64, from: SocketAddr, data: &[u8], out: &mut Outbox, events: &mut Vec<Event>) {
+    pub fn on_datagram(
+        &mut self,
+        now_ms: u64,
+        from: SocketAddr,
+        data: &[u8],
+        out: &mut Outbox,
+        events: &mut Vec<Event>,
+    ) {
         self.stats.received += 1;
         self.stats.bytes_received += data.len() as u64;
         let kind = crate::proto::kind_of(data);
@@ -333,11 +379,17 @@ impl Session {
         match packet.body {
             Body::Hello(hello) => self.on_hello(now_ms, from, hello, out, events),
             Body::Welcome(hello) => {
-                if self.role == Role::Guest && !self.connected && self.peer == Some(from) && packet.session != 0 {
+                if self.role == Role::Guest
+                    && !self.connected
+                    && self.peer == Some(from)
+                    && packet.session != 0
+                {
                     if hello.build == self.hello.build {
                         self.connect(now_ms, from, hello.name(), packet.session, events);
                     } else {
-                        events.push(Event::Refused { reason: REFUSE_BUILD });
+                        events.push(Event::Refused {
+                            reason: REFUSE_BUILD,
+                        });
                     }
                 }
             }
@@ -363,10 +415,11 @@ impl Session {
                 match body {
                     Body::Player(state) => {
                         if let Some(last) = self.last_player_seq
-                            && !newer(packet.seq, last) {
-                                self.stats.stale += 1;
-                                return;
-                            }
+                            && !newer(packet.seq, last)
+                        {
+                            self.stats.stale += 1;
+                            return;
+                        }
                         self.last_player_seq = Some(packet.seq);
                         events.push(Event::Player(state));
                     }
@@ -405,16 +458,35 @@ impl Session {
         }
     }
 
-    fn on_hello(&mut self, now_ms: u64, from: SocketAddr, hello: Hello, out: &mut Outbox, events: &mut Vec<Event>) {
+    fn on_hello(
+        &mut self,
+        now_ms: u64,
+        from: SocketAddr,
+        hello: Hello,
+        out: &mut Outbox,
+        events: &mut Vec<Event>,
+    ) {
         if self.role != Role::Host {
             return;
         }
         if hello.build != self.hello.build {
-            self.send(from, Body::Refuse { reason: REFUSE_BUILD }, out);
+            self.send(
+                from,
+                Body::Refuse {
+                    reason: REFUSE_BUILD,
+                },
+                out,
+            );
             return;
         }
         if self.connected && self.peer != Some(from) {
-            self.send(from, Body::Refuse { reason: REFUSE_BUSY }, out);
+            self.send(
+                from,
+                Body::Refuse {
+                    reason: REFUSE_BUSY,
+                },
+                out,
+            );
             return;
         }
         if self.connected {
@@ -425,7 +497,11 @@ impl Session {
             self.last_rx_ms = now_ms;
         } else {
             let session = self.next_session;
-            self.next_session = self.next_session.wrapping_mul(1_664_525).wrapping_add(1_013_904_223) | 1;
+            self.next_session = self
+                .next_session
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223)
+                | 1;
             self.connect(now_ms, from, hello.name(), session, events);
         }
         self.send(from, Body::Welcome(self.hello), out);
@@ -434,7 +510,14 @@ impl Session {
     /// What is due at `now_ms`. `local` is this player's own state, `world`
     /// the host's clock and weather; either may be missing (not in the world
     /// yet).
-    pub fn poll(&mut self, now_ms: u64, local: Option<&PlayerState>, world: Option<&WorldState>, out: &mut Outbox, events: &mut Vec<Event>) {
+    pub fn poll(
+        &mut self,
+        now_ms: u64,
+        local: Option<&PlayerState>,
+        world: Option<&WorldState>,
+        out: &mut Outbox,
+        events: &mut Vec<Event>,
+    ) {
         if self.connected && now_ms.saturating_sub(self.last_rx_ms) >= TIMEOUT_MS {
             self.drop_connection("nothing heard for 5 s", events);
         }
@@ -454,51 +537,63 @@ impl Session {
         // again says nothing (the game's frames can be fewer than the sends).
         if let Some(state) = local
             && self.sent_player_t != Some(state.t_ms)
-            && paced(&mut self.last_player_ms, now_ms, PLAYER_INTERVAL_MS) {
-                self.sent_player_t = Some(state.t_ms);
-                if self.player_due(state) {
-                    self.send(peer, Body::Player(*state), out);
-                } else {
-                    self.held[0] += 1;
-                }
+            && paced(&mut self.last_player_ms, now_ms, PLAYER_INTERVAL_MS)
+        {
+            self.sent_player_t = Some(state.t_ms);
+            if self.player_due(state) {
+                self.send(peer, Body::Player(*state), out);
+            } else {
+                self.held[0] += 1;
             }
+        }
         if let (Role::Host, Some(world)) = (self.role, world)
-            && due(self.last_world_ms, now_ms, WORLD_INTERVAL_MS) {
-                self.last_world_ms = Some(now_ms);
-                self.send(peer, Body::World(*world), out);
-            }
+            && due(self.last_world_ms, now_ms, WORLD_INTERVAL_MS)
+        {
+            self.last_world_ms = Some(now_ms);
+            self.send(peer, Body::World(*world), out);
+        }
         if let Some(vehicle) = self.vehicle
             && self.sent_vehicle_t != Some(vehicle.state.t_ms)
-            && paced(&mut self.last_vehicle_ms, now_ms, PLAYER_INTERVAL_MS) {
-                self.sent_vehicle_t = Some(vehicle.state.t_ms);
-                if self.vehicle_due(&vehicle) {
-                    self.send(peer, Body::Vehicle(vehicle), out);
-                } else {
-                    self.held[1] += 1;
-                }
+            && paced(&mut self.last_vehicle_ms, now_ms, PLAYER_INTERVAL_MS)
+        {
+            self.sent_vehicle_t = Some(vehicle.state.t_ms);
+            if self.vehicle_due(&vehicle) {
+                self.send(peer, Body::Vehicle(vehicle), out);
+            } else {
+                self.held[1] += 1;
             }
+        }
         for part in crowd {
             self.send(peer, Body::Crowd(part), out);
         }
         if let Some(report) = self.report
-            && self.sent_report_t != Some(report.t_ms) {
-                self.sent_report_t = Some(report.t_ms);
-                self.send(peer, Body::Report(report), out);
-            }
+            && self.sent_report_t != Some(report.t_ms)
+        {
+            self.sent_report_t = Some(report.t_ms);
+            self.send(peer, Body::Report(report), out);
+        }
         // Sent until heard: each with its number, those not yet acknowledged again.
         for o in crowd_outfits {
-            let body = self.rel_out.push(2 << 32 | u64::from(o.id), now_ms, |rid| Body::CrowdOutfit(CrowdOutfit { rid, ..o }));
+            let body = self.rel_out.push(2 << 32 | u64::from(o.id), now_ms, |rid| {
+                Body::CrowdOutfit(CrowdOutfit { rid, ..o })
+            });
             self.send(peer, body, out);
         }
         for look in looks {
             let key = 1 << 32 | u64::from(look.kind) << 16 | u64::from(look.id);
-            let body = self.rel_out.push(key, now_ms, |rid| Body::Look(Look { rid, ..look }));
+            let body = self
+                .rel_out
+                .push(key, now_ms, |rid| Body::Look(Look { rid, ..look }));
             self.send(peer, body, out);
         }
         // Each happening its own key: none replaces another still waiting.
         for e in happenings {
             self.happening_key = self.happening_key.wrapping_add(1);
-            let body = self.rel_out.push(3 << 32 | u64::from(self.happening_key), now_ms, |id| Body::Event(crate::events::Event { id, ..e }));
+            let body = self
+                .rel_out
+                .push(3 << 32 | u64::from(self.happening_key), now_ms, |id| {
+                    Body::Event(crate::events::Event { id, ..e })
+                });
             self.send(peer, body, out);
         }
         for (_, body) in self.rel_out.due(now_ms, self.rtt_ms) {
@@ -516,13 +611,20 @@ impl Session {
         self.stats.reliable_acked = self.rel_out.acked;
         self.stats.reliable_gave_up = self.rel_out.gave_up;
         if let Some(outfit) = self.outfit
-            && due(self.last_outfit_ms, now_ms, OUTFIT_INTERVAL_MS) {
-                self.last_outfit_ms = Some(now_ms);
-                self.send(peer, Body::Outfit(outfit), out);
-            }
+            && due(self.last_outfit_ms, now_ms, OUTFIT_INTERVAL_MS)
+        {
+            self.last_outfit_ms = Some(now_ms);
+            self.send(peer, Body::Outfit(outfit), out);
+        }
         if due(self.last_ping_ms, now_ms, PING_INTERVAL_MS) {
             self.last_ping_ms = Some(now_ms);
-            self.send(peer, Body::Ping { t_ms: now_ms as u32 }, out);
+            self.send(
+                peer,
+                Body::Ping {
+                    t_ms: now_ms as u32,
+                },
+                out,
+            );
         }
     }
 
@@ -581,22 +683,53 @@ mod tests {
         /// One step at `now`: both sides send what is due, and every datagram
         /// `keep` lets through is delivered (answers too).
         fn step(&mut self, now: u64, keep: &dyn Fn(u64) -> bool) {
-            let local = PlayerState { t_ms: now as u32, pos: [now as f32, 0.0, 0.0], ..Default::default() };
-            let world = WorldState { hour: 12, ..Default::default() };
+            let local = PlayerState {
+                t_ms: now as u32,
+                pos: [now as f32, 0.0, 0.0],
+                ..Default::default()
+            };
+            let world = WorldState {
+                hour: 12,
+                ..Default::default()
+            };
             let (mut to_guest, mut to_host) = (Outbox::new(), Outbox::new());
-            self.host.poll(now, Some(&local), Some(&world), &mut to_guest, &mut self.host_events);
-            self.guest.poll(now, Some(&local), None, &mut to_host, &mut self.guest_events);
+            self.host.poll(
+                now,
+                Some(&local),
+                Some(&world),
+                &mut to_guest,
+                &mut self.host_events,
+            );
+            self.guest.poll(
+                now,
+                Some(&local),
+                None,
+                &mut to_host,
+                &mut self.guest_events,
+            );
             while !to_guest.is_empty() || !to_host.is_empty() {
                 for (_, data) in std::mem::take(&mut to_guest) {
                     self.carried += 1;
                     if keep(self.carried) {
-                        self.guest.on_datagram(now, addr(HOST), &data, &mut to_host, &mut self.guest_events);
+                        self.guest.on_datagram(
+                            now,
+                            addr(HOST),
+                            &data,
+                            &mut to_host,
+                            &mut self.guest_events,
+                        );
                     }
                 }
                 for (_, data) in std::mem::take(&mut to_host) {
                     self.carried += 1;
                     if keep(self.carried) {
-                        self.host.on_datagram(now, addr(GUEST), &data, &mut to_guest, &mut self.host_events);
+                        self.host.on_datagram(
+                            now,
+                            addr(GUEST),
+                            &data,
+                            &mut to_guest,
+                            &mut self.host_events,
+                        );
                     }
                 }
             }
@@ -610,18 +743,31 @@ mod tests {
     }
 
     fn players(events: &[Event]) -> usize {
-        events.iter().filter(|e| matches!(e, Event::Player(_))).count()
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::Player(_)))
+            .count()
     }
 
     #[test]
     fn each_side_sends_the_crowd_it_is_given() {
         let mut pair = Pair::new();
         pair.run(0, 500, &|_| true);
-        let part = Crowd { t_ms: 1, count: 0, last: true, ..Crowd::default() };
+        let part = Crowd {
+            t_ms: 1,
+            count: 0,
+            last: true,
+            ..Crowd::default()
+        };
         pair.host.crowd = vec![part, part];
         pair.guest.crowd = vec![part];
         pair.run(500, 520, &|_| true);
-        let crowds = |events: &[Event]| events.iter().filter(|e| matches!(e, Event::Crowd(_))).count();
+        let crowds = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Crowd(_)))
+                .count()
+        };
         assert_eq!(crowds(&pair.guest_events), 2);
         // The guest's own (crowd ownership on; the game gives it none otherwise).
         assert_eq!(crowds(&pair.host_events), 1);
@@ -634,14 +780,31 @@ mod tests {
         pair.run(0, 2000, &|_| true);
         assert!(pair.host.connected() && pair.guest.connected());
         assert!(matches!(&pair.host_events[0], Event::Connected { name, .. } if name == "guest"));
-        assert!(matches!(&pair.guest_events[0], Event::Connected { name, session } if name == "host" && *session != 0));
+        assert!(
+            matches!(&pair.guest_events[0], Event::Connected { name, session } if name == "host" && *session != 0)
+        );
         // 30 a second each way at most, for 2 s (the test's 20 ms steps make it every 40 ms).
         let near = |n: usize| (45..=62).contains(&n);
-        assert!(near(players(&pair.host_events)), "{}", players(&pair.host_events));
+        assert!(
+            near(players(&pair.host_events)),
+            "{}",
+            players(&pair.host_events)
+        );
         assert!(near(players(&pair.guest_events)));
         // The world goes to the guest only.
-        assert_eq!(pair.guest_events.iter().filter(|e| matches!(e, Event::World(_))).count(), 2);
-        assert!(!pair.host_events.iter().any(|e| matches!(e, Event::World(_))));
+        assert_eq!(
+            pair.guest_events
+                .iter()
+                .filter(|e| matches!(e, Event::World(_)))
+                .count(),
+            2
+        );
+        assert!(
+            !pair
+                .host_events
+                .iter()
+                .any(|e| matches!(e, Event::World(_)))
+        );
         assert_eq!(pair.host.rtt_ms, Some(0));
         assert_eq!(pair.guest.rtt_ms, Some(0));
     }
@@ -652,20 +815,55 @@ mod tests {
         pair.run(0, 500, &|_| true);
         assert!(pair.host.connected() && pair.guest.connected());
         // Every datagram is lost for a while after the look and the outfit are handed over.
-        pair.host.looks.push(Look::new(crate::proto::LOOK_CROWD, 7, 9, 0.5, &[1, 2, 3]));
-        pair.host.crowd_outfits.push(CrowdOutfit { rid: 0, id: 8, model: 3, outfit: crate::proto::Outfit::new(&[4, 5]) });
+        pair.host
+            .looks
+            .push(Look::new(crate::proto::LOOK_CROWD, 7, 9, 0.5, &[1, 2, 3]));
+        pair.host.crowd_outfits.push(CrowdOutfit {
+            rid: 0,
+            id: 8,
+            model: 3,
+            outfit: crate::proto::Outfit::new(&[4, 5]),
+        });
         pair.host_events.clear();
         pair.guest_events.clear();
         pair.run(500, 900, &|_| false);
-        let looks = |events: &[Event]| events.iter().filter(|e| matches!(e, Event::Look(_))).count();
-        let outfits = |events: &[Event]| events.iter().filter(|e| matches!(e, Event::CrowdOutfit(_))).count();
-        assert_eq!((looks(&pair.guest_events), outfits(&pair.guest_events)), (0, 0));
+        let looks = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Look(_)))
+                .count()
+        };
+        let outfits = |events: &[Event]| {
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::CrowdOutfit(_)))
+                .count()
+        };
+        assert_eq!(
+            (looks(&pair.guest_events), outfits(&pair.guest_events)),
+            (0, 0)
+        );
         assert!(pair.host.stats.reliable_waiting == 2);
         pair.run(900, 2000, &|_| true);
-        assert_eq!((looks(&pair.guest_events), outfits(&pair.guest_events)), (1, 1));
-        assert_eq!((pair.host.stats.reliable_waiting, pair.host.stats.reliable_acked), (0, 2));
+        assert_eq!(
+            (looks(&pair.guest_events), outfits(&pair.guest_events)),
+            (1, 1)
+        );
+        assert_eq!(
+            (
+                pair.host.stats.reliable_waiting,
+                pair.host.stats.reliable_acked
+            ),
+            (0, 2)
+        );
         assert!(pair.host.stats.reliable_resent >= 2);
-        let Some(Event::Look(look)) = pair.guest_events.iter().find(|e| matches!(e, Event::Look(_))) else { panic!() };
+        let Some(Event::Look(look)) = pair
+            .guest_events
+            .iter()
+            .find(|e| matches!(e, Event::Look(_)))
+        else {
+            panic!()
+        };
         assert_eq!((look.id, look.items()), (7, &[1u32, 2, 3][..]));
     }
 
@@ -673,11 +871,18 @@ mod tests {
     fn half_the_datagrams_lost_still_connects_and_flows() {
         let mut pair = Pair::new();
         // About half, in no regular pattern (a regular one can lose every datagram of one kind).
-        pair.run(0, 10_000, &|n| (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) & 1 == 0);
+        pair.run(0, 10_000, &|n| {
+            (n.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) & 1 == 0
+        });
         assert!(pair.host.connected() && pair.guest.connected());
         assert!(players(&pair.host_events) > 50);
         assert!(players(&pair.guest_events) > 50);
-        assert!(!pair.host_events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
+        assert!(
+            !pair
+                .host_events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnected { .. }))
+        );
     }
 
     #[test]
@@ -686,8 +891,16 @@ mod tests {
         pair.run(0, 1000, &|_| true);
         pair.run(1000, 6500, &|_| false);
         assert!(!pair.host.connected() && !pair.guest.connected());
-        assert!(pair.host_events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
-        assert!(pair.guest_events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
+        assert!(
+            pair.host_events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnected { .. }))
+        );
+        assert!(
+            pair.guest_events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnected { .. }))
+        );
         assert_eq!(pair.host.peer(), None);
         let first = match &pair.guest_events[0] {
             Event::Connected { session, .. } => *session,
@@ -696,19 +909,31 @@ mod tests {
         pair.guest_events.clear();
         pair.run(6500, 8000, &|_| true);
         assert!(pair.host.connected() && pair.guest.connected());
-        assert!(matches!(&pair.guest_events[0], Event::Connected { session, .. } if *session != first));
+        assert!(
+            matches!(&pair.guest_events[0], Event::Connected { session, .. } if *session != first)
+        );
     }
 
     #[test]
     fn another_build_is_refused() {
         let mut host = Session::new(Role::Host, None, Hello::new(BUILD, "host"), 1);
-        let mut guest = Session::new(Role::Guest, Some(addr(HOST)), Hello::new(BUILD + 1, "guest"), 0);
+        let mut guest = Session::new(
+            Role::Guest,
+            Some(addr(HOST)),
+            Hello::new(BUILD + 1, "guest"),
+            0,
+        );
         let (mut to_host, mut to_guest, mut events) = (Outbox::new(), Outbox::new(), Vec::new());
         guest.poll(0, None, None, &mut to_host, &mut events);
         host.on_datagram(0, addr(GUEST), &to_host[0].1, &mut to_guest, &mut events);
         assert!(!host.connected());
         guest.on_datagram(0, addr(HOST), &to_guest[0].1, &mut to_host, &mut events);
-        assert_eq!(events, [Event::Refused { reason: REFUSE_BUILD }]);
+        assert_eq!(
+            events,
+            [Event::Refused {
+                reason: REFUSE_BUILD
+            }]
+        );
     }
 
     #[test]
@@ -718,9 +943,20 @@ mod tests {
         let mut third = Session::new(Role::Guest, Some(addr(HOST)), Hello::new(BUILD, "third"), 0);
         let (mut to_host, mut to_third, mut events) = (Outbox::new(), Outbox::new(), Vec::new());
         third.poll(500, None, None, &mut to_host, &mut events);
-        pair.host.on_datagram(500, addr(GUEST + 1), &to_host[0].1, &mut to_third, &mut pair.host_events);
+        pair.host.on_datagram(
+            500,
+            addr(GUEST + 1),
+            &to_host[0].1,
+            &mut to_third,
+            &mut pair.host_events,
+        );
         third.on_datagram(500, addr(HOST), &to_third[0].1, &mut to_host, &mut events);
-        assert_eq!(events, [Event::Refused { reason: REFUSE_BUSY }]);
+        assert_eq!(
+            events,
+            [Event::Refused {
+                reason: REFUSE_BUSY
+            }]
+        );
         assert_eq!(pair.host.peer(), Some(addr(GUEST)));
     }
 
@@ -729,16 +965,42 @@ mod tests {
         let mut pair = Pair::new();
         pair.run(0, 500, &|_| true);
         let before = players(&pair.host_events);
-        let state = PlayerState { pos: [9.0; 3], ..Default::default() };
+        let state = PlayerState {
+            pos: [9.0; 3],
+            ..Default::default()
+        };
         let mut out = Outbox::new();
         // The right session from the wrong address.
-        let forged = Packet { session: pair.host.session, seq: 1_000_000, body: Body::Player(state) }.encode();
-        pair.host.on_datagram(500, addr(GUEST + 1), &forged, &mut out, &mut pair.host_events);
+        let forged = Packet {
+            session: pair.host.session,
+            seq: 1_000_000,
+            body: Body::Player(state),
+        }
+        .encode();
+        pair.host.on_datagram(
+            500,
+            addr(GUEST + 1),
+            &forged,
+            &mut out,
+            &mut pair.host_events,
+        );
         // The right address with the wrong session.
-        let stale = Packet { session: pair.host.session ^ 2, seq: 1_000_000, body: Body::Player(state) }.encode();
-        pair.host.on_datagram(500, addr(GUEST), &stale, &mut out, &mut pair.host_events);
+        let stale = Packet {
+            session: pair.host.session ^ 2,
+            seq: 1_000_000,
+            body: Body::Player(state),
+        }
+        .encode();
+        pair.host
+            .on_datagram(500, addr(GUEST), &stale, &mut out, &mut pair.host_events);
         // Not a datagram of ours at all.
-        pair.host.on_datagram(500, addr(GUEST), b"hello there", &mut out, &mut pair.host_events);
+        pair.host.on_datagram(
+            500,
+            addr(GUEST),
+            b"hello there",
+            &mut out,
+            &mut pair.host_events,
+        );
         assert_eq!(players(&pair.host_events), before);
         assert_eq!(pair.host.stats.foreign, 2);
         assert_eq!(pair.host.stats.malformed, 1);
@@ -750,8 +1012,19 @@ mod tests {
         let mut pair = Pair::new();
         pair.run(0, 500, &|_| true);
         let before = players(&pair.host_events);
-        let old = Packet { session: pair.host.session, seq: 1, body: Body::Player(PlayerState::default()) }.encode();
-        pair.host.on_datagram(500, addr(GUEST), &old, &mut Outbox::new(), &mut pair.host_events);
+        let old = Packet {
+            session: pair.host.session,
+            seq: 1,
+            body: Body::Player(PlayerState::default()),
+        }
+        .encode();
+        pair.host.on_datagram(
+            500,
+            addr(GUEST),
+            &old,
+            &mut Outbox::new(),
+            &mut pair.host_events,
+        );
         assert_eq!(players(&pair.host_events), before);
         assert_eq!(pair.host.stats.stale, 1);
     }
@@ -767,7 +1040,12 @@ mod tests {
         pair.run(1000, 2000, &|_| true);
         assert!(pair.guest.connected());
         assert!(players(&pair.host_events) >= before + 18);
-        assert!(!pair.host_events.iter().any(|e| matches!(e, Event::Disconnected { .. })));
+        assert!(
+            !pair
+                .host_events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnected { .. }))
+        );
     }
 
     #[test]
@@ -776,12 +1054,26 @@ mod tests {
         pair.run(0, 500, &|_| true);
         let mut out = Outbox::new();
         pair.guest.bye(&mut out);
-        pair.host.on_datagram(500, addr(GUEST), &out[0].1, &mut Outbox::new(), &mut pair.host_events);
+        pair.host.on_datagram(
+            500,
+            addr(GUEST),
+            &out[0].1,
+            &mut Outbox::new(),
+            &mut pair.host_events,
+        );
         assert!(!pair.host.connected());
-        assert!(pair.host_events.contains(&Event::Disconnected { why: "the other player left" }));
+        assert!(pair.host_events.contains(&Event::Disconnected {
+            why: "the other player left"
+        }));
     }
 }
 
 fn kin(state: &PlayerState, mode: u8) -> reckon::Kin {
-    reckon::Kin { t_ms: state.t_ms, pos: state.pos, vel: state.vel, heading: state.heading, mode }
+    reckon::Kin {
+        t_ms: state.t_ms,
+        pos: state.pos,
+        vel: state.vel,
+        heading: state.heading,
+        mode,
+    }
 }

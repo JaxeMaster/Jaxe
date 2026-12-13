@@ -18,11 +18,11 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
     DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM,
 };
-use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_HDR_METADATA_HDR10, DXGI_HDR_METADATA_TYPE_HDR10, DXGI_OUTPUT_DESC1,
     IDXGIFactory1, IDXGIOutput6, IDXGISwapChain3, IDXGISwapChain4,
@@ -72,7 +72,11 @@ pub struct Display {
 
 impl Display {
     fn from_nits([min_nits, max_nits, max_full_frame_nits]: [f32; 3]) -> Display {
-        Display { min_nits, max_nits, max_full_frame_nits }
+        Display {
+            min_nits,
+            max_nits,
+            max_full_frame_nits,
+        }
     }
 }
 
@@ -162,7 +166,8 @@ pub fn display_info() -> Option<[f32; 3]> {
         } else {
             1000.0
         };
-        let mut max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite() {
+        let mut max_full = if d.MaxFullFrameLuminance > 100.0 && d.MaxFullFrameLuminance.is_finite()
+        {
             d.MaxFullFrameLuminance
         } else {
             max
@@ -202,7 +207,11 @@ fn luminances(desc: &DXGI_OUTPUT_DESC1) -> Display {
     } else {
         0.0
     };
-    Display { min_nits: min, max_nits: max, max_full_frame_nits: full }
+    Display {
+        min_nits: min,
+        max_nits: max,
+        max_full_frame_nits: full,
+    }
 }
 
 fn outputs(factory: &IDXGIFactory1) -> Vec<DXGI_OUTPUT_DESC1> {
@@ -215,7 +224,9 @@ fn outputs(factory: &IDXGIFactory1) -> Vec<DXGI_OUTPUT_DESC1> {
         // SAFETY: the adapter is live for the whole walk.
         while let Ok(output) = unsafe { adapter.EnumOutputs(output_index) } {
             output_index += 1;
-            let Ok(output6) = output.cast::<IDXGIOutput6>() else { continue };
+            let Ok(output6) = output.cast::<IDXGIOutput6>() else {
+                continue;
+            };
             // SAFETY: the output is live and the call fills a value we own.
             if let Ok(desc) = unsafe { output6.GetDesc1() } {
                 found.push(desc);
@@ -258,7 +269,13 @@ pub struct Follow {
 
 impl Follow {
     pub fn new() -> Follow {
-        Follow { factory: None, monitor: None, presents: 0, state: None, said_restart: false }
+        Follow {
+            factory: None,
+            monitor: None,
+            presents: 0,
+            state: None,
+            said_restart: false,
+        }
     }
 
     /// The last state read, if there is one.
@@ -285,7 +302,11 @@ impl Follow {
             return None;
         }
         // SAFETY: plain queries of our own objects; plain factory creation.
-        if self.factory.as_ref().is_none_or(|factory| !unsafe { factory.IsCurrent() }.as_bool()) {
+        if self
+            .factory
+            .as_ref()
+            .is_none_or(|factory| !unsafe { factory.IsCurrent() }.as_bool())
+        {
             self.factory = unsafe { CreateDXGIFactory1().ok() };
         }
         let factory = self.factory.as_ref()?;
@@ -295,7 +316,9 @@ impl Follow {
         let shown = luminances(&desc);
         if !title_hdr() && hdr10 && !self.said_restart {
             self.said_restart = true;
-            tracing::info!("HDR: this display reports HDR10 now, but the title was told SDR at the start; start again for HDR");
+            tracing::info!(
+                "HDR: this display reports HDR10 now, but the title was told SDR at the start; start again for HDR"
+            );
         }
         let changed = self.state != Some((hdr10, shown));
         self.state = Some((hdr10, shown));

@@ -26,7 +26,8 @@ struct What {
 }
 
 fn unix(t: std::time::SystemTime) -> u64 {
-    t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    t.duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// `secs` since 1970 as `YYYY-MM-DD HH:MM:SS` UTC.
@@ -42,11 +43,18 @@ fn utc(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
 }
 
 fn fnv64(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// What runs now, on one line.
@@ -93,7 +101,11 @@ fn copies_dir() -> PathBuf {
 /// Loads a fresh copy of the DLL at `path` (empty: the usual one), asked by `by`: its entry
 /// points.
 pub(crate) fn load(path: &str, by: &str) -> Result<&'static Coop, String> {
-    let built = if path.is_empty() { built()? } else { PathBuf::from(path) };
+    let built = if path.is_empty() {
+        built()?
+    } else {
+        PathBuf::from(path)
+    };
     if !built.is_file() {
         return Err(format!("{} is not there", built.display()));
     }
@@ -102,7 +114,9 @@ pub(crate) fn load(path: &str, by: &str) -> Result<&'static Coop, String> {
     let copy = dir.join(format!("jaxe_coop_live-{}-{n}.dll", std::process::id()));
     let bytes = std::fs::read(&built).map_err(|e| format!("reading {}: {e}", built.display()))?;
     std::fs::write(&copy, &bytes).map_err(|e| format!("writing {}: {e}", copy.display()))?;
-    let written = std::fs::metadata(&built).and_then(|m| m.modified()).map_or(0, unix);
+    let written = std::fs::metadata(&built)
+        .and_then(|m| m.modified())
+        .map_or(0, unix);
     // Its symbols beside it, for a debugger's stacks.
     let pdb = built.with_extension("pdb");
     if pdb.is_file() {
@@ -112,13 +126,23 @@ pub(crate) fn load(path: &str, by: &str) -> Result<&'static Coop, String> {
     // SAFETY: a NUL-ended path.
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };
     if module.is_null() {
-        return Err(format!("LoadLibrary {}: {}", copy.display(), std::io::Error::last_os_error()));
+        return Err(format!(
+            "LoadLibrary {}: {}",
+            copy.display(),
+            std::io::Error::last_os_error()
+        ));
     }
     match entry_of(module) {
         Ok(coop) => {
             *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = Some(module as usize);
-            *WHAT.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(What { from: built.clone(), hash: fnv64(&bytes), written, at: unix(std::time::SystemTime::now()), by: by.to_owned(), copy: n });
+            *WHAT.lock().unwrap_or_else(|e| e.into_inner()) = Some(What {
+                from: built.clone(),
+                hash: fnv64(&bytes),
+                written,
+                at: unix(std::time::SystemTime::now()),
+                by: by.to_owned(),
+                copy: n,
+            });
             tracing::info!(dll = %copy.display(), "coop: live DLL loaded");
             Ok(coop)
         }
@@ -132,14 +156,18 @@ pub(crate) fn load(path: &str, by: &str) -> Result<&'static Coop, String> {
 
 fn entry_of(module: HMODULE) -> Result<&'static Coop, String> {
     // SAFETY: a loaded module and NUL-ended names.
-    let abi = unsafe { GetProcAddress(module, c"jaxe_coop_abi".as_ptr().cast()) }.ok_or("no jaxe_coop_abi export")?;
+    let abi = unsafe { GetProcAddress(module, c"jaxe_coop_abi".as_ptr().cast()) }
+        .ok_or("no jaxe_coop_abi export")?;
     // SAFETY: as above.
-    let entry = unsafe { GetProcAddress(module, c"jaxe_coop_entry".as_ptr().cast()) }.ok_or("no jaxe_coop_entry export")?;
+    let entry = unsafe { GetProcAddress(module, c"jaxe_coop_entry".as_ptr().cast()) }
+        .ok_or("no jaxe_coop_entry export")?;
     // SAFETY: the DLL's `extern "C" fn() -> u64`.
     let abi: extern "C" fn() -> u64 = unsafe { std::mem::transmute(abi) };
     let theirs = abi();
     if theirs != ABI {
-        return Err(format!("the DLL is for interface {theirs:#x}, jaxe.exe for {ABI:#x}: restart the game with a matching jaxe.exe"));
+        return Err(format!(
+            "the DLL is for interface {theirs:#x}, jaxe.exe for {ABI:#x}: restart the game with a matching jaxe.exe"
+        ));
     }
     // SAFETY: the DLL's `extern "C" fn() -> *const Coop`, same interface.
     let entry: extern "C" fn() -> *const Coop = unsafe { std::mem::transmute(entry) };
@@ -156,7 +184,10 @@ pub(crate) fn unload() {
     if let Some(module) = LOADED.lock().unwrap_or_else(|e| e.into_inner()).take() {
         // SAFETY: loaded by `load`; the caller's promise.
         if unsafe { FreeLibrary(module as HMODULE) } == 0 {
-            tracing::warn!("coop: FreeLibrary of the live DLL: {}", std::io::Error::last_os_error());
+            tracing::warn!(
+                "coop: FreeLibrary of the live DLL: {}",
+                std::io::Error::last_os_error()
+            );
         }
     }
 }

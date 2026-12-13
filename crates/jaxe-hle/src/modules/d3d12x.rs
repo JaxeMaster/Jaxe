@@ -52,7 +52,9 @@ pub fn use_shader_cache(dir: std::path::PathBuf) {
     jaxe_gpu::shader_cache::use_shader_cache(dir);
 }
 
-pub use jaxe_gpu::pipeline::{precompile, save_pipeline_cache, stacks_at_stall, wait_until_all_made};
+pub use jaxe_gpu::pipeline::{
+    precompile, save_pipeline_cache, stacks_at_stall, wait_until_all_made,
+};
 /// Our own compiled shaders in place of translations, for the run's start and the offline
 /// translator.
 pub use jaxe_gpu::shader_replace;

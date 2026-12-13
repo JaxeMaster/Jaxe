@@ -184,9 +184,15 @@ fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("JAXE_OWNED_SLAB").is_ok_and(|v| {
-            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
         });
-        tracing::info!(on, "owned copies: small ones placed in shared heaps (JAXE_OWNED_SLAB)");
+        tracing::info!(
+            on,
+            "owned copies: small ones placed in shared heaps (JAXE_OWNED_SLAB)"
+        );
         on
     })
 }
@@ -348,9 +354,13 @@ mod tests {
 /// `resource`, placed in `heap`, holds it until the host destroys it (no
 /// alias-pool generation: these copies are no pool placement). `false`
 /// where it cannot be made to: the caller commits the copy on its own.
-pub(crate) fn hold(resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource, heap: &ID3D12Heap) -> bool {
+pub(crate) fn hold(
+    resource: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    heap: &ID3D12Heap,
+) -> bool {
     // {3C6E9A1F-2B47-4D8E-B5F0-7A1C9E2D4B63}
-    const KEY: windows::core::GUID = windows::core::GUID::from_u128(0x3c6e9a1f_2b47_4d8e_b5f0_7a1c9e2d4b63);
+    const KEY: windows::core::GUID =
+        windows::core::GUID::from_u128(0x3c6e9a1f_2b47_4d8e_b5f0_7a1c9e2d4b63);
     // SAFETY: a plain call on a live object; the host takes its own reference
     // to the heap and releases it when it destroys the resource.
     unsafe { resource.SetPrivateDataInterface(&KEY, heap) }.is_ok()

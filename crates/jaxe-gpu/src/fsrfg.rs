@@ -92,7 +92,9 @@ fn pinned_version() -> Option<(u64, String)> {
     static PINNED: std::sync::OnceLock<Option<(u64, String)>> = std::sync::OnceLock::new();
     // The F10 menu's frame generation line (FSR 3.1 2x) pins its version for the contexts made after it.
     if let Some(asked) = LIVE_PIN.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-        let found = ffx::versions(ffx::CREATE_FRAMEGENERATION).into_iter().find(|(_, name)| name.contains(asked.as_str()));
+        let found = ffx::versions(ffx::CREATE_FRAMEGENERATION)
+            .into_iter()
+            .find(|(_, name)| name.contains(asked.as_str()));
         if found.is_some() {
             return found;
         }
@@ -253,7 +255,10 @@ impl Drop for Context {
         // SAFETY: a context the runtime made.
         let result = unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
         if result != OK {
-            tracing::warn!(result, "FSR frame generation: the context could not be destroyed");
+            tracing::warn!(
+                result,
+                "FSR frame generation: the context could not be destroyed"
+            );
         }
     }
 }
@@ -297,17 +302,41 @@ pub(crate) struct Frame<'a> {
 impl Context {
     /// A context for pictures of `size` and `format`, from inputs of
     /// `render` at most, with creation `flags` ([`flags`]).
-    pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
+    pub(crate) fn make(
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+        render: [u32; 2],
+        flags: u32,
+    ) -> Result<Context, String> {
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
         // One creation, with the chain made anew for it: the version of the headers, the
         // pinned version if any (`JAXE_FSR_FG_VERSION`), the backend.
         let create = |pin: Option<u64>| -> Result<(u32, ffx::Context), String> {
             let mut backend = ffx::backend().ok_or("no host device")?;
-            let mut over = OverrideVersion { header: Header { kind: ffx::OVERRIDE_VERSION, next: &mut backend.header }, id: pin.unwrap_or(0) };
-            let after: *mut Header = if pin.is_some() { &mut over.header } else { &mut backend.header };
-            let mut version = CreateVersion { header: Header { kind: ffx::CREATE_FRAMEGENERATION_VERSION, next: after }, version: HEADERS_VERSION };
+            let mut over = OverrideVersion {
+                header: Header {
+                    kind: ffx::OVERRIDE_VERSION,
+                    next: &mut backend.header,
+                },
+                id: pin.unwrap_or(0),
+            };
+            let after: *mut Header = if pin.is_some() {
+                &mut over.header
+            } else {
+                &mut backend.header
+            };
+            let mut version = CreateVersion {
+                header: Header {
+                    kind: ffx::CREATE_FRAMEGENERATION_VERSION,
+                    next: after,
+                },
+                version: HEADERS_VERSION,
+            };
             let mut desc = CreateDesc {
-                header: Header { kind: ffx::CREATE_FRAMEGENERATION, next: &mut version.header },
+                header: Header {
+                    kind: ffx::CREATE_FRAMEGENERATION,
+                    next: &mut version.header,
+                },
                 flags,
                 display: size,
                 max_render: render,
@@ -323,23 +352,44 @@ impl Context {
         let (mut result, mut handle) = create(pinned.as_ref().map(|(id, _)| *id))?;
         if pinned.is_some() && (result != OK || handle.is_null()) {
             // The pin refused: the runtime's own pick, as without the switch.
-            tracing::warn!(result, "FSR frame generation: the pinned version was refused; made with the newest instead");
+            tracing::warn!(
+                result,
+                "FSR frame generation: the pinned version was refused; made with the newest instead"
+            );
             (result, handle) = create(None)?;
         }
         if result != OK || handle.is_null() {
-            return Err(format!("the context could not be made (FidelityFX {result})"));
+            return Err(format!(
+                "the context could not be made (FidelityFX {result})"
+            ));
         }
         let provider = ffx::provider(&mut handle).unwrap_or_else(|| "?".to_owned());
         let mut usage = MemoryUsage::default();
-        let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
+        let mut query = MemoryQuery {
+            header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE),
+            usage: &mut usage,
+        };
         // SAFETY: a context the runtime made; it writes the usage.
-        let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { handle, next: AtomicU64::new(0), provider, memory })
+        let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK {
+            usage.total
+        } else {
+            0
+        };
+        Ok(Context {
+            handle,
+            next: AtomicU64::new(0),
+            provider,
+            memory,
+        })
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
     /// Err: the call that failed and its code.
-    pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
+    pub(crate) fn generate(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        f: &Frame,
+    ) -> Result<(), String> {
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
@@ -353,7 +403,9 @@ impl Context {
             generation_callback_context: std::ptr::null_mut(),
             enabled: true,
             allow_async: false,
-            hudless: f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
+            hudless: f.hudless.map_or(Resource::NONE, |t| {
+                ffx::resource(t, ffx::STATE_COMPUTE_READ)
+            }),
             flags: NO_SWAP_CHAIN,
             only_generated: false,
             rect,

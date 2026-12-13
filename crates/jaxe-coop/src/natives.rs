@@ -176,7 +176,10 @@ impl Default for Args {
 
 impl Args {
     pub fn new() -> Self {
-        Self { cells: [0; 16], len: 0 }
+        Self {
+            cells: [0; 16],
+            len: 0,
+        }
     }
 
     pub fn cell(mut self, value: u64) -> Self {
@@ -202,7 +205,8 @@ impl Args {
     }
 
     pub fn vec3(self, v: [f32; 3]) -> Self {
-        self.cell(u64::from(v[0].to_bits()) | u64::from(v[1].to_bits()) << 32).cell(u64::from(v[2].to_bits()))
+        self.cell(u64::from(v[0].to_bits()) | u64::from(v[1].to_bits()) << 32)
+            .cell(u64::from(v[2].to_bits()))
     }
 
     /// Raw bytes as whole cells (a struct a native takes by value).
@@ -241,7 +245,11 @@ impl Ret {
         EntityRef([self.0[0], self.0[1]])
     }
     pub fn vec3(&self) -> [f32; 3] {
-        [f32::from_bits(self.0[0] as u32), f32::from_bits((self.0[0] >> 32) as u32), f32::from_bits(self.0[1] as u32)]
+        [
+            f32::from_bits(self.0[0] as u32),
+            f32::from_bits((self.0[0] >> 32) as u32),
+            f32::from_bits(self.0[1] as u32),
+        ]
     }
 }
 
@@ -262,12 +270,18 @@ pub fn find_all(table: &Table, code: Code<'_>, pdata: &[u8]) -> Vec<(Native, Fou
     Native::ALL
         .iter()
         .map(|&native| {
-            let Some(&(id, rva)) = table.natives.get(native.name()) else { return (native, Found::Missing) };
+            let Some(&(id, rva)) = table.natives.get(native.name()) else {
+                return (native, Found::Missing);
+            };
             if is_function_start(pdata, rva) && native_id_at(code, rva, None) == Some(id) {
                 return (native, Found::AtTable(rva));
             }
             let all = scanned.get_or_insert_with(|| scan(code, pdata));
-            (native, all.get(&id).map_or(Found::Missing, |&rva| Found::Moved(rva)))
+            (
+                native,
+                all.get(&id)
+                    .map_or(Found::Missing, |&rva| Found::Moved(rva)),
+            )
         })
         .collect()
 }
@@ -307,7 +321,10 @@ impl Natives {
         if addr == 0 {
             return None;
         }
-        LAST_NATIVE.store(native as u32 | IN_NATIVE, std::sync::atomic::Ordering::Relaxed);
+        LAST_NATIVE.store(
+            native as u32 | IN_NATIVE,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // SAFETY: the caller's promise.
         let ret = unsafe { call_at(addr, args) };
         LAST_NATIVE.store(native as u32, std::sync::atomic::Ordering::Relaxed);
@@ -323,7 +340,9 @@ pub const IN_NATIVE: u32 = 1 << 31;
 /// The native's name from [`LAST_NATIVE`]'s value, and whether it was still running.
 pub fn last_native() -> (&'static str, bool) {
     let v = LAST_NATIVE.load(std::sync::atomic::Ordering::Relaxed);
-    let name = Native::ALL.get((v & !IN_NATIVE) as usize).map_or("none", |n| n.name());
+    let name = Native::ALL
+        .get((v & !IN_NATIVE) as usize)
+        .map_or("none", |n| n.name());
     (name, v & IN_NATIVE != 0)
 }
 
@@ -335,7 +354,12 @@ pub unsafe fn call_at(addr: usize, args: Args) -> Ret {
     {
         let mut cells = args.cells;
         let mut ret = [0u64; 4];
-        let mut ctx = NativeContext { args: cells.as_mut_ptr(), ret: ret.as_mut_ptr(), argc: args.len as i32, retc: 4 };
+        let mut ctx = NativeContext {
+            args: cells.as_mut_ptr(),
+            ret: ret.as_mut_ptr(),
+            argc: args.len as i32,
+            retc: 4,
+        };
         // SAFETY: a native handler of the title (its id was read from its code), called as
         // the title's script VM calls it; the caller's promise covers the rest.
         unsafe {
@@ -355,25 +379,49 @@ mod tests {
     fn every_native_called_is_in_the_built_in_table() {
         let table = Table::parse(crate::table::BUILT_IN).unwrap();
         for native in Native::ALL {
-            assert!(table.natives.contains_key(native.name()), "{} is not in addresses.tsv", native.name());
+            assert!(
+                table.natives.contains_key(native.name()),
+                "{} is not in addresses.tsv",
+                native.name()
+            );
         }
-        assert_eq!(table.natives.len(), Native::ALL.len(), "addresses.tsv has natives nothing calls");
+        assert_eq!(
+            table.natives.len(),
+            Native::ALL.len(),
+            "addresses.tsv has natives nothing calls"
+        );
     }
 
     #[test]
     fn cells_are_laid_out_as_the_handlers_read_them() {
         let e = EntityRef([0x1111, 0x2222]);
-        let args = Args::new().entity(e).vec3([1.0, 2.0, 3.0]).flag(true).int(-1).float(-1.0);
+        let args = Args::new()
+            .entity(e)
+            .vec3([1.0, 2.0, 3.0])
+            .flag(true)
+            .int(-1)
+            .float(-1.0);
         assert_eq!(
             args.cells(),
-            [0x1111, 0x2222, 0x4000_0000_3F80_0000, 0x4040_0000, 1, 0xFFFF_FFFF, 0xBF80_0000]
+            [
+                0x1111,
+                0x2222,
+                0x4000_0000_3F80_0000,
+                0x4040_0000,
+                1,
+                0xFFFF_FFFF,
+                0xBF80_0000
+            ]
         );
         let ret = Ret([0x4000_0000_3F80_0000, 0x4040_0000, 0, 0]);
         assert_eq!(ret.vec3(), [1.0, 2.0, 3.0]);
         assert_eq!(Ret([0xFFFF_FFFF_FFFF_FFFE, 0, 0, 0]).int(), -2);
         assert!(!Ret([0x1_0000_0000, 0, 0, 0]).flag());
         assert_eq!(Ret([e.0[0], e.0[1], 0, 0]).entity(), e);
-        assert_eq!(Args::new().bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9]).cells(), [0x0807_0605_0403_0201, 9]);
+        assert_eq!(
+            Args::new().bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9]).cells(),
+            [0x0807_0605_0403_0201, 9]
+        );
     }
 
     #[test]
@@ -384,15 +432,34 @@ mod tests {
         for id in [0xAAu64, 0xBB, 0xCC] {
             let begin = 0x1000 + bytes.len() as u32;
             bytes.extend(handler(id, false));
-            pdata.extend([begin, begin + 0x60, 0].iter().flat_map(|v| v.to_le_bytes()));
+            pdata.extend(
+                [begin, begin + 0x60, 0]
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes()),
+            );
         }
-        let code = Code { rva: 0x1000, bytes: &bytes };
-        let mut table = Table { build: "x".into(), ..Default::default() };
+        let code = Code {
+            rva: 0x1000,
+            bytes: &bytes,
+        };
+        let mut table = Table {
+            build: "x".into(),
+            ..Default::default()
+        };
         table.natives.insert("PLAYER_PED_ID".into(), (0xAA, 0x1000)); // right
-        table.natives.insert("GET_FRAME_COUNT".into(), (0xCC, 0x1060)); // another native is there
-        table.natives.insert("GET_ENTITY_COORDS".into(), (0xDD, 0x10C0)); // no such id anywhere
-        table.natives.insert("GET_ENTITY_HEADING".into(), (0xBB, 0x1064)); // not a function's start
-        let found: HashMap<&str, Found> = find_all(&table, code, &pdata).into_iter().map(|(n, f)| (n.name(), f)).collect();
+        table
+            .natives
+            .insert("GET_FRAME_COUNT".into(), (0xCC, 0x1060)); // another native is there
+        table
+            .natives
+            .insert("GET_ENTITY_COORDS".into(), (0xDD, 0x10C0)); // no such id anywhere
+        table
+            .natives
+            .insert("GET_ENTITY_HEADING".into(), (0xBB, 0x1064)); // not a function's start
+        let found: HashMap<&str, Found> = find_all(&table, code, &pdata)
+            .into_iter()
+            .map(|(n, f)| (n.name(), f))
+            .collect();
         assert_eq!(found["PLAYER_PED_ID"], Found::AtTable(0x1000));
         assert_eq!(found["GET_FRAME_COUNT"], Found::Moved(0x10C0));
         assert_eq!(found["GET_ENTITY_COORDS"], Found::Missing);
@@ -421,6 +488,9 @@ mod tests {
         let ret = unsafe { natives.call(Native::GET_FRAME_COUNT, Args::new().int(41)) };
         assert_eq!(ret.map(|r| r.int()), Some(42));
         // SAFETY: not found, so nothing is called.
-        assert_eq!(unsafe { natives.call(Native::DELETE_PED, Args::new()) }, None);
+        assert_eq!(
+            unsafe { natives.call(Native::DELETE_PED, Args::new()) },
+            None
+        );
     }
 }

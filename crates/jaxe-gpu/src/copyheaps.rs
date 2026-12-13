@@ -113,7 +113,10 @@ fn place(size: u64) -> Option<(ID3D12Heap, u64)> {
     }
     let mut cutter = Cutter::default();
     let offset = cutter.cut(size)?;
-    *filling = Some(Filling { heap: heap.clone(), cutter });
+    *filling = Some(Filling {
+        heap: heap.clone(),
+        cutter,
+    });
     Some((heap, offset))
 }
 
@@ -121,11 +124,15 @@ fn place(size: u64) -> Option<(ID3D12Heap, u64)> {
 /// with other copies at the offset given, where copies are packed
 /// (`crate::cardmem::pack_copies`) and it is small enough. `None` where it
 /// is not packed: the caller makes it committed.
-pub(crate) fn buffer(size: u64, make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID3D12Resource>) -> Option<ID3D12Resource> {
+pub(crate) fn buffer(
+    size: u64,
+    make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID3D12Resource>,
+) -> Option<ID3D12Resource> {
     if !packed(size) || !crate::cardmem::pack_copies() {
         return None;
     }
-    let placed = place(size).and_then(|(heap, offset)| make(&heap, offset).filter(|buffer| hold(buffer, &heap)));
+    let placed = place(size)
+        .and_then(|(heap, offset)| make(&heap, offset).filter(|buffer| hold(buffer, &heap)));
     match placed {
         Some(_) => PLACED.fetch_add(1, Relaxed),
         None => REFUSED.fetch_add(1, Relaxed),
@@ -137,7 +144,11 @@ pub(crate) fn buffer(size: u64, make: impl FnOnce(&ID3D12Heap, u64) -> Option<ID
 /// copies' lines).
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) fn counts() -> [u64; 3] {
-    [PLACED.load(Relaxed), HEAPS.load(Relaxed), REFUSED.load(Relaxed)]
+    [
+        PLACED.load(Relaxed),
+        HEAPS.load(Relaxed),
+        REFUSED.load(Relaxed),
+    ]
 }
 
 /// `buffer`, placed in `heap`, holds it until the host destroys it.
@@ -145,7 +156,8 @@ pub(crate) fn counts() -> [u64; 3] {
 /// buffer go and makes the copy committed.
 fn hold(buffer: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
     // {3C7B1E52-9A40-4F0D-8B6E-2D5A91C0F7A3}
-    const KEY: windows::core::GUID = windows::core::GUID::from_u128(0x3c7b1e52_9a40_4f0d_8b6e_2d5a91c0f7a3);
+    const KEY: windows::core::GUID =
+        windows::core::GUID::from_u128(0x3c7b1e52_9a40_4f0d_8b6e_2d5a91c0f7a3);
     // SAFETY: a plain call on a live object; the host takes a reference of
     // its own to the heap and releases it when it destroys the buffer.
     match unsafe { buffer.SetPrivateDataInterface(&KEY, heap) } {
@@ -213,7 +225,11 @@ mod tests {
             let mut c = Cutter::default();
             assert_eq!(c.cut(K64), Some(0));
             assert_eq!(c.cut(size), None, "{size:#x}");
-            assert_eq!(c.cut(K64), Some(K64), "a refused size leaves the heap as it was");
+            assert_eq!(
+                c.cut(K64),
+                Some(K64),
+                "a refused size leaves the heap as it was"
+            );
         }
     }
 }

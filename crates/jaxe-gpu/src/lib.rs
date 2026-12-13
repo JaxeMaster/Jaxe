@@ -15,132 +15,139 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
-mod submitzones;
-mod prof;
-pub mod framewaits;
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
+pub mod antilag;
 mod askwhy;
-mod texheap;
 mod barriers;
-mod byteviews;
-mod pix;
-mod made;
-mod heaps;
-mod sparse;
-pub mod cardmem;
-mod hostmem;
-mod poolheap;
-mod ownedslab;
-mod copyheaps;
-pub mod heapfeed;
-/// What ends the host's render passes, counted.
-#[cfg(feature = "diagnostics")]
-mod passes;
-pub mod pager;
-pub mod pieces;
-pub mod perflog;
-/// Streamed mip levels on the card, under handles (in the title's memory's place).
-pub mod mips;
-/// The programs translated with `JAXE_SHADER_OPT` bit 4096, named at a GPU failure.
-mod minmax_watch;
 mod bufobj;
-/// The title's freed view slots, held back from its pool while lists in flight can name them.
-pub mod slotfree;
-/// Diagnostics: what each host descriptor shows, and those that show a destroyed object.
-mod shows;
-/// Diagnostics: the slots a material's texture-index table names, by what each names.
-#[cfg(feature = "diagnostics")]
-pub mod tableslots;
 pub mod bvh;
+mod byteviews;
+pub mod capture;
+pub mod cardmem;
+pub mod console;
+#[cfg(feature = "diagnostics")]
+mod constcheck;
+pub mod copyback;
+mod copyheaps;
+#[cfg(feature = "diagnostics")]
+mod copystat;
 pub mod dlss;
 pub mod dlssfg;
 pub mod ffx;
+pub mod framewaits;
 pub mod fsr;
-pub mod xess;
-pub mod antilag;
-mod xefg;
 mod fsrfg;
-pub mod capture;
-pub mod console;
-pub mod copyback;
+pub mod heapfeed;
+mod heaps;
+mod hostmem;
+mod made;
+/// The programs translated with `JAXE_SHADER_OPT` bit 4096, named at a GPU failure.
+mod minmax_watch;
+/// Streamed mip levels on the card, under handles (in the title's memory's place).
+pub mod mips;
+mod ownedslab;
+pub mod pager;
+/// What ends the host's render passes, counted.
 #[cfg(feature = "diagnostics")]
-mod constcheck;
+mod passes;
 #[cfg(feature = "diagnostics")]
 pub mod passrec;
+pub mod perflog;
+pub mod pieces;
+mod pix;
+mod poolheap;
+mod prof;
+/// Diagnostics: what each host descriptor shows, and those that show a destroyed object.
+mod shows;
+/// The title's freed view slots, held back from its pool while lists in flight can name them.
+pub mod slotfree;
+mod sparse;
+mod submitzones;
+/// Diagnostics: the slots a material's texture-index table names, by what each names.
 #[cfg(feature = "diagnostics")]
-mod copystat;
+pub mod tableslots;
+mod texheap;
+mod xefg;
+pub mod xess;
+#[cfg(feature = "diagnostics")]
+pub use copystat::Counting;
 pub mod descriptor;
 pub mod device;
 mod display_awake;
 mod draw;
 mod perf_flags;
+pub use perf_flags::opt_fence_wait;
+pub mod cardzones;
 pub mod dxgi;
 pub mod fence;
-pub mod frame;
-mod finals;
-pub mod cardzones;
 mod fillclose;
+mod finals;
 mod formatviews;
+pub mod frame;
 mod halves;
 pub mod hdr;
-pub(crate) mod hudless;
 mod host;
+pub(crate) mod hudless;
 pub use host::{note_title_window, set_cursor_wanted, set_on_close};
 mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod memory;
+pub mod memory_saver;
+mod nodof;
+#[cfg(feature = "diagnostics")]
+mod nullviews;
 pub mod object;
 pub mod overlay;
+#[cfg(feature = "diagnostics")]
+mod pickwatch;
 pub mod pipeline;
+pub mod planes;
 mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
 pub mod reflex;
 pub mod regions;
+mod residency;
 pub mod resource;
 pub mod root;
 pub mod rootsize;
-mod residency;
 mod rt;
-mod nodof;
+mod rtfast;
+mod safecopy;
 mod sampler;
 pub mod screenshot;
 pub mod shader_cache;
 pub mod shader_replace;
-pub mod sharpen;
-mod memory;
-pub mod memory_saver;
 mod shadow;
-mod safecopy;
-mod staging;
-#[cfg(feature = "diagnostics")]
-mod nullviews;
+pub mod sharpen;
+pub mod signature;
 #[cfg(feature = "diagnostics")]
 mod skinstat;
-pub mod signature;
+mod staging;
+mod stall;
+pub mod streamed;
+pub mod tablefill;
 pub mod texevents;
-#[cfg(feature = "diagnostics")]
-mod pickwatch;
 #[cfg(feature = "diagnostics")]
 mod texlevels;
 mod texture;
 mod titleviews;
-pub mod planes;
-mod stall;
-pub mod streamed;
-pub mod tablefill;
 mod vmcalls;
 mod watch;
-pub mod wcheap;
 pub mod wcdemand;
+pub mod wcheap;
 #[cfg(feature = "diagnostics")]
 mod writers;
 
-pub use host::{alt_enter, ask_borderless, borderless_status, on_every_report, on_failure, on_frame_thread, on_hang, on_report};
+pub use host::{
+    alt_enter, ask_borderless, borderless_status, on_every_report, on_failure, on_frame_thread,
+    on_hang, on_report,
+};
 pub use hostmem::title_wc_heap;
 pub use titleviews::title_memory_view;
 /// For the runtime's changes of mapping (`jaxe-hle` xmem): `f`, a call
@@ -152,7 +159,13 @@ pub fn mapping_call<T>(unmap: bool, f: impl FnOnce() -> T) -> T {
     } else {
         jaxe_tracy::zone!("title memory: map a view")
     };
-    vmcalls::timed(f, |_| if unmap { vmcalls::Vm::Unmap } else { vmcalls::Vm::Map })
+    vmcalls::timed(f, |_| {
+        if unmap {
+            vmcalls::Vm::Unmap
+        } else {
+            vmcalls::Vm::Map
+        }
+    })
 }
 /// The runtime's memory-map calls other than mapping a view into a
 /// placeholder and taking one away ([`mapping_call`]).
@@ -165,7 +178,11 @@ pub enum MappingCall {
 /// For the runtime's other memory-map calls: `f`, a call of kind `kind`,
 /// timed with our own memory-map calls in diagnostics builds; `ok` says
 /// whether it did what it was asked (a split that failed is counted apart).
-pub fn mapping_call_of<T>(kind: MappingCall, f: impl FnOnce() -> T, ok: impl FnOnce(&T) -> bool) -> T {
+pub fn mapping_call_of<T>(
+    kind: MappingCall,
+    f: impl FnOnce() -> T,
+    ok: impl FnOnce(&T) -> bool,
+) -> T {
     let _zone = match kind {
         MappingCall::Split => jaxe_tracy::zone!("title memory: split a placeholder"),
     };
@@ -205,6 +222,11 @@ pub fn mapping_change(origin: MappingOrigin, map: bool, pages: u64) {
 }
 pub use watch::{
     ViewShort, kernel_write_begins, kernel_wrote, title_memory_reading, title_memory_remapped,
-    title_memory_remapping,
-    title_memory_view_again, title_memory_view_call, title_memory_view_cut, title_memory_view_short,
+    title_memory_remapping, title_memory_view_again, title_memory_view_call, title_memory_view_cut,
+    title_memory_view_short,
 };
+
+/// Draws run on the host so far (the moving benchmark's "world reached" test, `jaxe_hle::benchfly`).
+pub fn draws_so_far() -> u64 {
+    draw::drawn()
+}

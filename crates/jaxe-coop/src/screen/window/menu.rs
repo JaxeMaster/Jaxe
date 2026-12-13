@@ -52,7 +52,12 @@ enum Tab {
     Screen,
 }
 
-const TABS: [(Tab, &str); 4] = [(Tab::Session, "Session"), (Tab::Player, "Player"), (Tab::Sync, "Sync"), (Tab::Screen, "Screen")];
+const TABS: [(Tab, &str); 4] = [
+    (Tab::Session, "Session"),
+    (Tab::Player, "Player"),
+    (Tab::Sync, "Sync"),
+    (Tab::Screen, "Screen"),
+];
 
 /// What Enter on an item does.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,7 +65,11 @@ enum Act {
     /// A command line.
     Send(String),
     /// The next of a setting's picks (`set KEY PICK`).
-    Cycle { key: &'static str, picks: &'static [&'static str], at: usize },
+    Cycle {
+        key: &'static str,
+        picks: &'static [&'static str],
+        at: usize,
+    },
     /// Typing starts; Enter sends the line made of it.
     Type(Typed),
     Leave,
@@ -84,14 +93,32 @@ struct Item {
 }
 
 fn info(label: impl Into<String>, value: impl Into<String>, tone: Tone) -> Item {
-    Item { label: label.into(), value: value.into(), tone, about: "", act: None }
+    Item {
+        label: label.into(),
+        value: value.into(),
+        tone,
+        about: "",
+        act: None,
+    }
 }
 
 fn item(label: impl Into<String>, value: impl Into<String>, about: &'static str, act: Act) -> Item {
-    Item { label: label.into(), value: value.into(), tone: Tone::Value, about, act: Some(act) }
+    Item {
+        label: label.into(),
+        value: value.into(),
+        tone: Tone::Value,
+        about,
+        act: Some(act),
+    }
 }
 
-fn cycle(label: &str, key: &'static str, picks: &'static [&'static str], now: &str, about: &'static str) -> Item {
+fn cycle(
+    label: &str,
+    key: &'static str,
+    picks: &'static [&'static str],
+    now: &str,
+    about: &'static str,
+) -> Item {
     let at = picks.iter().position(|p| *p == now).unwrap_or(0);
     item(label, picks[at], about, Act::Cycle { key, picks, at })
 }
@@ -147,7 +174,11 @@ impl Menu {
 
     /// Asks co-op again when it is time (or `force`); whether it was.
     pub(crate) fn refresh(&mut self, now: Instant, force: bool) -> bool {
-        if !force && self.viewed.is_some_and(|at| now.saturating_duration_since(at) < VIEW_EVERY) {
+        if !force
+            && self
+                .viewed
+                .is_some_and(|at| now.saturating_duration_since(at) < VIEW_EVERY)
+        {
             return false;
         }
         self.viewed = Some(now);
@@ -175,7 +206,10 @@ impl Menu {
     }
 
     fn running(&self) -> bool {
-        matches!(self.phase(), "hosting" | "connecting" | "connected" | "reconnecting")
+        matches!(
+            self.phase(),
+            "hosting" | "connecting" | "connected" | "reconnecting"
+        )
     }
 
     fn connected(&self) -> bool {
@@ -184,8 +218,18 @@ impl Menu {
 
     /// The address to give the other player: this PC's LAN address and the port.
     fn my_address(&self) -> String {
-        let port = self.status.get("local").rsplit(':').next().unwrap_or("").to_owned();
-        let port = if port.is_empty() { self.status.get("set.port").to_owned() } else { port };
+        let port = self
+            .status
+            .get("local")
+            .rsplit(':')
+            .next()
+            .unwrap_or("")
+            .to_owned();
+        let port = if port.is_empty() {
+            self.status.get("set.port").to_owned()
+        } else {
+            port
+        };
         match self.status.get("lan") {
             "" => format!(":{port}"),
             ip => format!("{ip}:{port}"),
@@ -199,24 +243,65 @@ impl Menu {
             Tab::Session => {
                 let mut v = Vec::new();
                 if self.running() {
-                    let leave = if self.confirm_until.is_some() { "Enter again" } else if s.get("role") == "guest" { "disconnect" } else { "stop" };
-                    v.push(item("Leave", leave, "Ends co-op: what it made goes, the crowd comes back.", Act::Leave));
+                    let leave = if self.confirm_until.is_some() {
+                        "Enter again"
+                    } else if s.get("role") == "guest" {
+                        "disconnect"
+                    } else {
+                        "stop"
+                    };
+                    v.push(item(
+                        "Leave",
+                        leave,
+                        "Ends co-op: what it made goes, the crowd comes back.",
+                        Act::Leave,
+                    ));
                     v.push(info("Role", s.get("role"), Tone::Text));
                     if s.get("role") == "host" {
                         let addr = self.my_address();
-                        v.push(item("My address", addr.clone(), "Give this to the other player. Enter copies it.", Act::CopyAddress(addr)));
+                        v.push(item(
+                            "My address",
+                            addr.clone(),
+                            "Give this to the other player. Enter copies it.",
+                            Act::CopyAddress(addr),
+                        ));
                     } else {
                         v.push(info("Host", s.get("host"), Tone::Text));
                     }
                 } else {
-                    v.push(item("Host a game", format!(":{}", set.port), "Waits for the other player on this port.", Act::Send("host".into())));
-                    v.push(item("Join an address", "type it", "Enter, then the host's address (and port), then Enter.", Act::Type(Typed::Join)));
-                    v.push(item("Join from the clipboard", "Enter", "Joins the address copied last.", Act::Clipboard));
+                    v.push(item(
+                        "Host a game",
+                        format!(":{}", set.port),
+                        "Waits for the other player on this port.",
+                        Act::Send("host".into()),
+                    ));
+                    v.push(item(
+                        "Join an address",
+                        "type it",
+                        "Enter, then the host's address (and port), then Enter.",
+                        Act::Type(Typed::Join),
+                    ));
+                    v.push(item(
+                        "Join from the clipboard",
+                        "Enter",
+                        "Joins the address copied last.",
+                        Act::Clipboard,
+                    ));
                     for addr in set.recent.iter().take(4) {
-                        v.push(item(format!("Join {addr}"), "Enter", "A host joined before.", Act::Send(format!("join {addr}"))));
+                        v.push(item(
+                            format!("Join {addr}"),
+                            "Enter",
+                            "A host joined before.",
+                            Act::Send(format!("join {addr}")),
+                        ));
                     }
                 }
-                v.push(item("Your name", set.name.clone(), "The name over your head on the other screen.", Act::Type(Typed::Name)));
+                v.push(item(
+                    "Your name",
+                    set.name.clone(),
+                    "The name over your head on the other screen.",
+                    Act::Type(Typed::Name),
+                ));
                 v
             }
             Tab::Player => {
@@ -227,26 +312,95 @@ impl Menu {
                 let apart = s.get("apart_m");
                 let mut v = vec![
                     info("Name", peer, Tone::Heading),
-                    info("Distance", if apart.is_empty() { "-".to_owned() } else { format!("{apart} m") }, Tone::Value),
-                    info("Ping", ping_text(s.get("rtt_ms")), ping_tone(s.get("rtt_ms"))),
+                    info(
+                        "Distance",
+                        if apart.is_empty() {
+                            "-".to_owned()
+                        } else {
+                            format!("{apart} m")
+                        },
+                        Tone::Value,
+                    ),
+                    info(
+                        "Ping",
+                        ping_text(s.get("rtt_ms")),
+                        ping_tone(s.get("rtt_ms")),
+                    ),
                     info("Lost", format!("{} %", s.get("loss")), Tone::Value),
-                    info("Data in / out", format!("{} / {} kB/s", kb(s.get("kbps_in")), kb(s.get("kbps_out"))), Tone::Value),
+                    info(
+                        "Data in / out",
+                        format!("{} / {} kB/s", kb(s.get("kbps_in")), kb(s.get("kbps_out"))),
+                        Tone::Value,
+                    ),
                     info("Crowd", s.get("crowd"), Tone::Value),
                 ];
-                v.push(item("Teleport to them", "Enter", "Puts you two metres beside them.", Act::Send("meet".into())));
+                v.push(item(
+                    "Teleport to them",
+                    "Enter",
+                    "Puts you two metres beside them.",
+                    Act::Send("meet".into()),
+                ));
                 v
             }
             Tab::Sync => vec![
-                cycle("Their crowd", "crowd", &["on", "off"], on_off(set.crowd), "Guest: the host's people and cars near you, in place of yours."),
-                cycle("Their clock", "time", &["on", "off"], on_off(set.time), "Guest: the host's time of day."),
-                cycle("Their weather", "weather", &["state", "type", "off"], control::weather_word(set.weather), "Guest: the host's weather (state: as it changes; type: the kind only)."),
-                cycle("Their character", "ghost", &["on", "off"], on_off(set.ghost), "The other player's character in your world."),
-                cycle("How they move", "puppet", &["task", "warp"], control::puppet_word(set.puppet), "task: walks and drives to where they are; warp: put there."),
+                cycle(
+                    "Their crowd",
+                    "crowd",
+                    &["on", "off"],
+                    on_off(set.crowd),
+                    "Guest: the host's people and cars near you, in place of yours.",
+                ),
+                cycle(
+                    "Their clock",
+                    "time",
+                    &["on", "off"],
+                    on_off(set.time),
+                    "Guest: the host's time of day.",
+                ),
+                cycle(
+                    "Their weather",
+                    "weather",
+                    &["state", "type", "off"],
+                    control::weather_word(set.weather),
+                    "Guest: the host's weather (state: as it changes; type: the kind only).",
+                ),
+                cycle(
+                    "Their character",
+                    "ghost",
+                    &["on", "off"],
+                    on_off(set.ghost),
+                    "The other player's character in your world.",
+                ),
+                cycle(
+                    "How they move",
+                    "puppet",
+                    &["task", "warp"],
+                    control::puppet_word(set.puppet),
+                    "task: walks and drives to where they are; warp: put there.",
+                ),
             ],
             Tab::Screen => vec![
-                cycle("Status panel", "hud", &["full", "compact", "off"], control::hud_word(set.hud), "The panel in the top right corner."),
-                cycle("Notices", "toasts", &["on", "off"], on_off(set.toasts), "Joined, left, lost: sliding in under the status."),
-                cycle("Panels drawn in", "overlay", &["auto", "window", "host"], control::overlay_word(set.overlay), "auto: the program's overlay where it has one, else co-op's own windows; window; host."),
+                cycle(
+                    "Status panel",
+                    "hud",
+                    &["full", "compact", "off"],
+                    control::hud_word(set.hud),
+                    "The panel in the top right corner.",
+                ),
+                cycle(
+                    "Notices",
+                    "toasts",
+                    &["on", "off"],
+                    on_off(set.toasts),
+                    "Joined, left, lost: sliding in under the status.",
+                ),
+                cycle(
+                    "Panels drawn in",
+                    "overlay",
+                    &["auto", "window", "host"],
+                    control::overlay_word(set.overlay),
+                    "auto: the program's overlay where it has one, else co-op's own windows; window; host.",
+                ),
                 info("Menu key", super::MENU_KEY_NAME, Tone::Value),
             ],
         }
@@ -256,7 +410,11 @@ impl Menu {
     pub(crate) fn key(&mut self, key: Key) -> bool {
         if let Some((what, text)) = self.typing.as_mut() {
             match key {
-                Key::Char(c) if text.chars().count() < TYPED_MAX && (c.is_ascii_graphic() || c == ' ') => text.push(c),
+                Key::Char(c)
+                    if text.chars().count() < TYPED_MAX && (c.is_ascii_graphic() || c == ' ') =>
+                {
+                    text.push(c)
+                }
                 Key::Backspace => {
                     text.pop();
                 }
@@ -274,12 +432,20 @@ impl Menu {
         match key {
             Key::Up | Key::Down if n > 0 => {
                 let at = &mut self.at[self.tab];
-                *at = if key == Key::Down { (*at + 1) % n } else { (*at + n - 1) % n };
+                *at = if key == Key::Down {
+                    (*at + 1) % n
+                } else {
+                    (*at + n - 1) % n
+                };
                 self.confirm_until = None;
             }
             Key::Left | Key::Right => {
                 let k = TABS.len();
-                self.tab = if key == Key::Right { (self.tab + 1) % k } else { (self.tab + k - 1) % k };
+                self.tab = if key == Key::Right {
+                    (self.tab + 1) % k
+                } else {
+                    (self.tab + k - 1) % k
+                };
                 self.confirm_until = None;
                 self.note = None;
                 let n = self.items().len();
@@ -293,17 +459,28 @@ impl Menu {
     }
 
     fn enter(&mut self) {
-        let Some(act) = self.items().get(self.at[self.tab]).and_then(|i| i.act.clone()) else { return };
+        let Some(act) = self
+            .items()
+            .get(self.at[self.tab])
+            .and_then(|i| i.act.clone())
+        else {
+            return;
+        };
         let addr = self.my_address();
         match act {
             Act::Send(line) => self.send(line),
             Act::Cycle { key, picks, at } => {
                 let next = picks[(at + 1) % picks.len()];
                 // Away from co-op's own windows closes this menu: asked twice.
-                let away = key == "overlay" && control::overlay(next).is_some_and(|o| o.resolved() == control::Overlay::Host);
+                let away = key == "overlay"
+                    && control::overlay(next)
+                        .is_some_and(|o| o.resolved() == control::Overlay::Host);
                 if away && self.confirm_until.is_none() {
                     self.confirm_until = Some(Instant::now() + CONFIRM_FOR);
-                    self.note = Some(("Press Enter again for jaxe's overlay (closes this menu).".into(), Tone::Later));
+                    self.note = Some((
+                        "Press Enter again for jaxe's overlay (closes this menu).".into(),
+                        Tone::Later,
+                    ));
                     return;
                 }
                 self.confirm_until = None;
@@ -313,7 +490,10 @@ impl Menu {
             Act::Leave => {
                 if self.connected() && self.confirm_until.is_none() {
                     self.confirm_until = Some(Instant::now() + CONFIRM_FOR);
-                    self.note = Some(("Press Enter again to leave (any other key: no).".into(), Tone::Later));
+                    self.note = Some((
+                        "Press Enter again to leave (any other key: no).".into(),
+                        Tone::Later,
+                    ));
                     return;
                 }
                 self.confirm_until = None;
@@ -329,7 +509,14 @@ impl Menu {
         match what {
             Typed::Join => match address_in(text) {
                 Some(addr) => self.send(format!("join {addr}")),
-                None => self.note = Some((format!("{text:?} is not an address (like 192.168.1.20 or 203.0.113.5:7790)"), BAD)),
+                None => {
+                    self.note = Some((
+                        format!(
+                            "{text:?} is not an address (like 192.168.1.20 or 203.0.113.5:7790)"
+                        ),
+                        BAD,
+                    ))
+                }
             },
             Typed::Name if !text.is_empty() => self.send(format!("set name {text}")),
             Typed::Name => {}
@@ -349,7 +536,11 @@ impl Menu {
         let mut title = vec![span(1, "CO-OP", Tone::Heading)];
         let mut column = TABS_FROM;
         for (i, (_, name)) in TABS.iter().enumerate() {
-            let (text, tone) = if i == self.tab { (format!("[{name}]"), Tone::Value) } else { (format!(" {name} "), Tone::Dim) };
+            let (text, tone) = if i == self.tab {
+                (format!("[{name}]"), Tone::Value)
+            } else {
+                (format!(" {name} "), Tone::Dim)
+            };
             let width = text.len() as u16 + 1;
             title.push(span(column, text, tone));
             column += width;
@@ -380,7 +571,16 @@ impl Menu {
         if self.pings.is_empty() {
             rows.push(row(Band::Plain, Vec::new()));
         } else {
-            let bars = self.pings.iter().map(|&ms| ((ms.min(PING_TOP_MS) * 255 / PING_TOP_MS).max(8) as u8, ping_tone(&ms.to_string()))).collect();
+            let bars = self
+                .pings
+                .iter()
+                .map(|&ms| {
+                    (
+                        (ms.min(PING_TOP_MS) * 255 / PING_TOP_MS).max(8) as u8,
+                        ping_tone(&ms.to_string()),
+                    )
+                })
+                .collect();
             rows.push(row(Band::Bars(bars), Vec::new()));
         }
         rows.push(row(Band::Rule, Vec::new()));
@@ -397,9 +597,25 @@ impl Menu {
                 Some((_, text)) if selected => format!("{text}_"),
                 _ => it.value.clone(),
             };
-            let label_tone = if selected { Tone::Heading } else if it.act.is_some() { Tone::Text } else { Tone::Dim };
-            let spans = vec![span(LABEL_AT, it.label.as_str(), label_tone), span(VALUE_AT, value, it.tone)];
-            rows.push(row(if selected { Band::Selected } else { Band::Plain }, spans));
+            let label_tone = if selected {
+                Tone::Heading
+            } else if it.act.is_some() {
+                Tone::Text
+            } else {
+                Tone::Dim
+            };
+            let spans = vec![
+                span(LABEL_AT, it.label.as_str(), label_tone),
+                span(VALUE_AT, value, it.tone),
+            ];
+            rows.push(row(
+                if selected {
+                    Band::Selected
+                } else {
+                    Band::Plain
+                },
+                spans,
+            ));
         }
         rows.push(row(Band::Rule, Vec::new()));
         let about = items.get(at).map_or("", |i| i.about);
@@ -420,15 +636,25 @@ impl Menu {
         let hints = if self.typing.is_some() {
             "Type it   Enter done   Esc cancel".to_owned()
         } else {
-            format!("Enter: do   Arrows: move, Left/Right: tab   Esc/{}: close", super::MENU_KEY_NAME)
+            format!(
+                "Enter: do   Arrows: move, Left/Right: tab   Esc/{}: close",
+                super::MENU_KEY_NAME
+            )
         };
         rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-        Panel { columns: COLUMNS, rows }
+        Panel {
+            columns: COLUMNS,
+            rows,
+        }
     }
 }
 
 fn ping_text(ms: &str) -> String {
-    if ms.is_empty() { "-".to_owned() } else { format!("{ms} ms") }
+    if ms.is_empty() {
+        "-".to_owned()
+    } else {
+        format!("{ms} ms")
+    }
 }
 
 fn ping_tone(ms: &str) -> Tone {
@@ -442,11 +668,16 @@ fn ping_tone(ms: &str) -> Tone {
 
 /// Kilobits a second as kilobytes.
 fn kb(kbps: &str) -> String {
-    kbps.parse::<f32>().map_or_else(|_| "-".to_owned(), |k| format!("{:.1}", k / 8.0))
+    kbps.parse::<f32>()
+        .map_or_else(|_| "-".to_owned(), |k| format!("{:.1}", k / 8.0))
 }
 
 fn span(column: u16, text: impl Into<String>, tone: Tone) -> Span {
-    Span { column, text: text.into(), tone }
+    Span {
+        column,
+        text: text.into(),
+        tone,
+    }
 }
 
 fn row(band: Band, spans: Vec<Span>) -> Row {
@@ -480,7 +711,9 @@ mod tests {
     static SENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     fn connected() -> Status {
-        Status::parse("loaded=1\nphase=connected\nrole=host\nlocal=0.0.0.0:7790\nlan=192.168.1.5\npeer=Kite\nrtt_ms=23\napart_m=12\nloss=0.0\nkbps_in=80\nkbps_out=96\ncrowd=shared 12\nset.port=7790\n")
+        Status::parse(
+            "loaded=1\nphase=connected\nrole=host\nlocal=0.0.0.0:7790\nlan=192.168.1.5\npeer=Kite\nrtt_ms=23\napart_m=12\nloss=0.0\nkbps_in=80\nkbps_out=96\ncrowd=shared 12\nset.port=7790\n",
+        )
     }
 
     fn sent(d: Do, _: String) {
@@ -494,7 +727,12 @@ mod tests {
     }
 
     fn menu_to(act: fn(Do, String)) -> Menu {
-        let mut m = Menu::new(Source { status: connected, settings: control::Settings::default, said: || None, act });
+        let mut m = Menu::new(Source {
+            status: connected,
+            settings: control::Settings::default,
+            said: || None,
+            act,
+        });
         m.refresh(Instant::now(), true);
         m
     }
@@ -523,7 +761,10 @@ mod tests {
             m.key(Key::Char(c));
         }
         m.key(Key::Enter);
-        assert_eq!(*SENT.lock().unwrap(), ["off", "meet", "set crowd off", "set name Ann"]);
+        assert_eq!(
+            *SENT.lock().unwrap(),
+            ["off", "meet", "set crowd off", "set name Ann"]
+        );
         assert!(!m.key(Key::Back), "Esc closes");
     }
 
@@ -535,6 +776,11 @@ mod tests {
         let head = panel.rows.iter().find(|r| r.band == Band::Head).unwrap();
         assert_eq!(head.spans[0].text, "CONNECTED");
         assert!(head.spans[1].text.contains("Kite") && head.spans[1].text.contains("23 ms"));
-        assert!(panel.rows.iter().any(|r| matches!(&r.band, Band::Bars(b) if b.len() == 1)));
+        assert!(
+            panel
+                .rows
+                .iter()
+                .any(|r| matches!(&r.band, Band::Bars(b) if b.len() == 1))
+        );
     }
 }

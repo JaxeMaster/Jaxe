@@ -61,7 +61,12 @@ struct Shown {
     toast: u64,
 }
 
-static SHOWN: Mutex<Shown> = Mutex::new(Shown { asked: None, status: None, tag: None, toast: 0 });
+static SHOWN: Mutex<Shown> = Mutex::new(Shown {
+    asked: None,
+    status: None,
+    tag: None,
+    toast: 0,
+});
 
 /// Where the panels are put.
 pub trait Sink {
@@ -143,7 +148,12 @@ pub(crate) fn reset(hide_host: bool) {
             host::hide(Place::Tag);
         }
     }
-    *shown = Shown { asked: None, status: None, tag: None, toast: 0 };
+    *shown = Shown {
+        asked: None,
+        status: None,
+        tag: None,
+        toast: 0,
+    };
 }
 
 fn drive(sink: &mut dyn Sink, own: bool) {
@@ -154,7 +164,10 @@ fn drive(sink: &mut dyn Sink, own: bool) {
         return;
     }
     let now = Instant::now();
-    if shown.asked.is_none_or(|at| now.duration_since(at) >= STATUS_EVERY) {
+    if shown
+        .asked
+        .is_none_or(|at| now.duration_since(at) >= STATUS_EVERY)
+    {
         shown.asked = Some(now);
         let status = (feed.status)();
         if status != shown.status {
@@ -189,7 +202,11 @@ fn tag_panel(text: &str) -> Panel {
         columns: text.chars().count().min(usize::from(u16::MAX)) as u16,
         rows: vec![Row {
             band: Band::Plain,
-            spans: vec![Span { column: 0, text: text.to_owned(), tone: Tone::Heading }],
+            spans: vec![Span {
+                column: 0,
+                text: text.to_owned(),
+                tone: Tone::Heading,
+            }],
         }],
     }
 }

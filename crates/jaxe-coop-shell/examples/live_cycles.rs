@@ -7,9 +7,15 @@
 
 fn main() {
     tracing_subscriber_lite();
-    let cycles: u32 = std::env::args().nth(1).and_then(|n| n.parse().ok()).unwrap_or(50);
+    let cycles: u32 = std::env::args()
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(50);
     jaxe_coop_shell::start();
-    assert!(jaxe_coop_shell::live(), "not live: set JAXE_COOP=standby JAXE_COOP_LIVE=on JAXE_COOP_DLL");
+    assert!(
+        jaxe_coop_shell::live(),
+        "not live: set JAXE_COOP=standby JAXE_COOP_LIVE=on JAXE_COOP_DLL"
+    );
     let mut buf = vec![0u8; 64 * 1024];
     let started = std::time::Instant::now();
     let mut unloaded = 0;
@@ -19,7 +25,9 @@ fn main() {
         assert!(len > 0, "cycle {n}: no status");
         assert!(jaxe_coop_shell::reload_now(), "cycle {n}: not loaded again");
         // The copy before is unloaded for good: its file can be removed.
-        let before = std::env::temp_dir().join("jaxe-coop-live").join(format!("jaxe_coop_live-{}-{n}.dll", std::process::id()));
+        let before = std::env::temp_dir()
+            .join("jaxe-coop-live")
+            .join(format!("jaxe_coop_live-{}-{n}.dll", std::process::id()));
         if std::fs::remove_file(&before).is_ok() {
             unloaded += 1;
         }
@@ -29,12 +37,21 @@ fn main() {
     let usual = std::env::var("JAXE_COOP_DLL").expect("JAXE_COOP_DLL");
     let other = std::env::temp_dir().join("live_cycles_other.dll");
     std::fs::copy(&usual, &other).expect("a copy of the DLL");
-    assert!(jaxe_coop_shell::reload_now_from(&other.display().to_string()), "not loaded from the other path");
+    assert!(
+        jaxe_coop_shell::reload_now_from(&other.display().to_string()),
+        "not loaded from the other path"
+    );
     let said = jaxe_coop_shell::loaded_now();
-    assert!(said.contains("live_cycles_other.dll") && said.contains("by harness"), "{said}");
+    assert!(
+        said.contains("live_cycles_other.dll") && said.contains("by harness"),
+        "{said}"
+    );
     println!("{said}");
     // A path that is not there: the old copy is shut down, the load fails and is tried again later.
-    assert!(!jaxe_coop_shell::reload_now_from("C:/nowhere/jaxe_coop_live.dll"), "a missing DLL loaded");
+    assert!(
+        !jaxe_coop_shell::reload_now_from("C:/nowhere/jaxe_coop_live.dll"),
+        "a missing DLL loaded"
+    );
     // SAFETY: as above.
     let len = unsafe { jaxe_coop_shell::status_into(buf.as_mut_ptr(), buf.len()) };
     println!(

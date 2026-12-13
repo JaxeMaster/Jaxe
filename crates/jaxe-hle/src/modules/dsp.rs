@@ -107,7 +107,9 @@ pub mod conv {
                         (a.cos() as f32, a.sin() as f32)
                     })
                     .collect(),
-                reversed: (0..N as u32).map(|i| i.reverse_bits() >> (32 - bits)).collect(),
+                reversed: (0..N as u32)
+                    .map(|i| i.reverse_bits() >> (32 - bits))
+                    .collect(),
             }
         })
     }

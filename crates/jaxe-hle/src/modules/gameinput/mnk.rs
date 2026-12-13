@@ -393,7 +393,10 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         wm::WM_MBUTTONUP => (4, false),
         wm::WM_XBUTTONDOWN | wm::WM_XBUTTONUP => {
             let which = ((wparam >> 16) & 0xffff) as u16;
-            (if which == 2 { 6 } else { 5 }, message == wm::WM_XBUTTONDOWN)
+            (
+                if which == 2 { 6 } else { 5 },
+                message == wm::WM_XBUTTONDOWN,
+            )
         }
         _ => return false,
     };
@@ -505,10 +508,7 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
         return;
     }
     // SAFETY: plain foreground window query.
-    if enabled()
-        && !crate::settings::menu_open()
-        && unsafe { wm::GetForegroundWindow() } == hwnd
-    {
+    if enabled() && !crate::settings::menu_open() && unsafe { wm::GetForegroundWindow() } == hwnd {
         wheel().scroll(delta);
     }
 }
@@ -743,7 +743,10 @@ impl Bindings {
         );
         let on_off = |b: bool| if b { "on" } else { "off" };
         out.push_str(&format!("Enabled = {}\n", on_off(self.enabled)));
-        out.push_str(&format!("MouseSensitivity = {:.5}\n", self.mouse_sensitivity));
+        out.push_str(&format!(
+            "MouseSensitivity = {:.5}\n",
+            self.mouse_sensitivity
+        ));
         out.push_str(&format!("InvertY = {}\n", on_off(self.invert_y)));
         out.push_str(&format!(
             "VehicleAutoCenter = {}\n",
@@ -943,7 +946,10 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     // map's View goes to M (where nothing else sat).
     if !seen_camera {
         b.camera.push(b'V');
-        let view_bit = BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case("View")).map(|(_, bit)| *bit);
+        let view_bit = BUTTONS
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case("View"))
+            .map(|(_, bit)| *bit);
         if let Some(bit) = view_bit {
             for (vk, bt) in b.buttons.iter_mut() {
                 if *bt == bit && *vk == b'V' {
@@ -953,7 +959,12 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         }
         // The old defaults' Ctrl on the left stick click (crouch only in the Classic layout) and R on B: Ctrl crouches
         // on B and R reloads on X in the title's default layout.
-        let bit_of = |name: &str| BUTTONS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, bit)| *bit);
+        let bit_of = |name: &str| {
+            BUTTONS
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, bit)| *bit)
+        };
         if let (Some(ls), Some(bb), Some(xb)) = (bit_of("LS"), bit_of("B"), bit_of("X")) {
             for (vk, bt) in b.buttons.iter_mut() {
                 if *bt == ls && *vk == 0x11 {
@@ -1251,7 +1262,11 @@ pub fn prompt_keys() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
             }
             // B (back, phone down, hold for auto drive in the cinematic camera) names a key that is not Ctrl: in a
             // vehicle Ctrl is the stick's lean and presses no B, so its prompt read "Ctrl" where only Backspace worked.
-            if ctrl == C::B && keys.iter().any(|vk| !matches!(*vk, 0x10 | 0x11 | 0xA0..=0xA3)) {
+            if ctrl == C::B
+                && keys
+                    .iter()
+                    .any(|vk| !matches!(*vk, 0x10 | 0x11 | 0xA0..=0xA3))
+            {
                 keys.sort_by_key(|&vk| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3));
             }
             (ctrl, keys)
@@ -1269,11 +1284,15 @@ pub fn prompt_keys_driving() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
     let b = current();
     let modifier = |vk: &u8| matches!(*vk, 0x10 | 0x11 | 0xA0..=0xA3);
     let keyboard = |vk: &u8| !is_mouse_button(*vk);
-    let without = |keys: Vec<u8>, drop: &dyn Fn(&u8) -> bool| keys.into_iter().filter(|vk| !drop(vk)).collect::<Vec<u8>>();
+    let without = |keys: Vec<u8>, drop: &dyn Fn(&u8) -> bool| {
+        keys.into_iter().filter(|vk| !drop(vk)).collect::<Vec<u8>>()
+    };
     let handbrake = b.handbrake.clone();
     let mut a = handbrake.clone();
     a.extend(without(b.keys_for("A"), &modifier));
-    let x = without(b.keys_for("X"), &|vk| modifier(vk) || handbrake.contains(vk));
+    let x = without(b.keys_for("X"), &|vk| {
+        modifier(vk) || handbrake.contains(vk)
+    });
     let mut lt = without(b.keys_for("LT"), &|vk| !keyboard(vk));
     lt.splice(0..0, b.keys_for("MoveDown"));
     let mut rt = without(b.keys_for("RT"), &|vk| !keyboard(vk));

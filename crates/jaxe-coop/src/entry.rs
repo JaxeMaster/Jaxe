@@ -74,11 +74,17 @@ fn init(host: Host, resume: Option<String>) {
 
 fn title_mapped_and_resume(base: usize, hash: &str) {
     crate::title_mapped(base, hash);
-    let resume = RESUME_IN.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    let resume = RESUME_IN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .unwrap_or_default();
     if !resume.is_empty() {
         match crate::control::command_literal(&resume) {
             Ok(said) => tracing::info!("coop: started again as before the reload: {said}"),
-            Err(why) => tracing::warn!("coop: could not start again as before the reload ({resume}): {why}"),
+            Err(why) => {
+                tracing::warn!("coop: could not start again as before the reload ({resume}): {why}")
+            }
         }
     }
 }

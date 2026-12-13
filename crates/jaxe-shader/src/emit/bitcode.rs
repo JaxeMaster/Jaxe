@@ -10,6 +10,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 
 pub mod opt;
 mod pairs;
+mod uniform;
 
 /// Fast, deterministic non-cryptographic hasher (FxHash) for internal lookup
 /// tables that are never iterated (so output ordering never depends on hashes).
@@ -818,7 +819,9 @@ impl Module {
             b = idom[b];
         };
         for &u in rpo {
-            let Some(Term::CondBr(c, t, f)) = self.blocks[u].term else { continue };
+            let Some(Term::CondBr(c, t, f)) = self.blocks[u].term else {
+                continue;
+            };
             if t == f || !dominates(t, u) || !dominates(f, u) {
                 continue;
             }
@@ -860,7 +863,11 @@ impl Module {
             b = idom[b];
         };
         for &h in rpo {
-            let mut back: Vec<usize> = preds[h].iter().copied().filter(|&u| dominates(h, u)).collect();
+            let mut back: Vec<usize> = preds[h]
+                .iter()
+                .copied()
+                .filter(|&u| dominates(h, u))
+                .collect();
             back.sort_unstable();
             back.dedup();
             if back.len() < 2 {
@@ -870,9 +877,14 @@ impl Module {
             self.terminate(latch, Term::Br(h));
             for p in self.blocks[h].phis.clone() {
                 let ty = self.insts[p as usize].ty;
-                let Op::Phi(incoming) = self.insts[p as usize].op.clone() else { continue };
-                let (round, mut kept): (Vec<_>, Vec<_>) = incoming.into_iter().partition(|x| back.contains(&x.1));
-                let Some(&(first, _)) = round.first() else { continue };
+                let Op::Phi(incoming) = self.insts[p as usize].op.clone() else {
+                    continue;
+                };
+                let (round, mut kept): (Vec<_>, Vec<_>) =
+                    incoming.into_iter().partition(|x| back.contains(&x.1));
+                let Some(&(first, _)) = round.first() else {
+                    continue;
+                };
                 let v = if round.iter().all(|x| x.0 == first) {
                     first
                 } else {
@@ -970,7 +982,11 @@ impl Module {
     /// writes it with 16-bit types on; every other module the
     /// minimum-precision layout.
     fn layout(&self) -> &'static [u8] {
-        if self.types.iter().any(|t| matches!(t, TypeDef::Half | TypeDef::Int(16))) {
+        if self
+            .types
+            .iter()
+            .any(|t| matches!(t, TypeDef::Half | TypeDef::Int(16)))
+        {
             b"e-m:e-p:32:32-i1:32-i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"
         } else {
             b"e-m:e-p:32:32-i1:32-i8:32-i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"
@@ -1569,7 +1585,9 @@ mod tests {
         assert!(matches!(m.blocks[b0].term, Some(Term::CondBr(_, t, f)) if t == j && f == b2));
         assert!(matches!(m.blocks[b2].term, Some(Term::Br(t)) if t == j));
         let V::Inst(pi) = p else { unreachable!() };
-        let Op::Phi(inc) = &m.insts[pi as usize].op else { panic!() };
+        let Op::Phi(inc) = &m.insts[pi as usize].op else {
+            panic!()
+        };
         assert_eq!(inc.iter().map(|&(_, b)| b).collect::<Vec<_>>(), [b0, b2]);
         assert!(matches!(m.blocks[j].term, Some(Term::CondBr(_, t, f)) if t == e3 && f == k));
         assert!(matches!(m.blocks[e3].term, Some(Term::Br(t)) if t == k));
@@ -1582,9 +1600,15 @@ mod tests {
     fn layout_follows_16_bit_types() {
         let mut m = Module::default();
         let _ = m.float();
-        assert!(m.layout().ends_with(b"i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64"));
+        assert!(
+            m.layout()
+                .ends_with(b"i16:32-i32:32-i64:64-f16:32-f32:32-f64:64-n8:16:32:64")
+        );
         let _ = m.half();
-        assert!(m.layout().ends_with(b"i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64"));
+        assert!(
+            m.layout()
+                .ends_with(b"i8:8-i16:16-i32:32-i64:64-f16:16-f32:32-f64:64-n8:16:32:64")
+        );
     }
 
     #[test]
@@ -1626,7 +1650,16 @@ mod tests {
         let i1t = m.int(1);
         let i8t = m.int(8);
         let void = m.void();
-        assert_eq!(m.types, vec![TypeDef::Float, TypeDef::Int(32), TypeDef::Int(1), TypeDef::Int(8), TypeDef::Void]);
+        assert_eq!(
+            m.types,
+            vec![
+                TypeDef::Float,
+                TypeDef::Int(32),
+                TypeDef::Int(1),
+                TypeDef::Int(8),
+                TypeDef::Void
+            ]
+        );
         assert_eq!(m.float(), f);
         assert_eq!(m.int(32), i32t);
         assert_eq!(m.int(1), i1t);

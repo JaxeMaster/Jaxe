@@ -9,13 +9,13 @@
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use super::{
-    A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER, RIGHT_STICK,
-    UP, VIEW, X, Y, KeyState,
+    A, B, DOWN, KeyState, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
+    RIGHT_STICK, UP, VIEW, X, Y,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -170,9 +170,15 @@ fn key_held(keys: &[KeyState], vk: u8) -> bool {
     // `gameinput::host::keys()` intentionally omits generic VK_SHIFT/CONTROL/MENU
     // (0x10..=0x12) and reports left/right virtual keys (0xA0..=0xA5) instead.
     match vk {
-        0x10 => keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1)),
-        0x11 => keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)),
-        0x12 => keys.iter().any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5)),
+        0x10 => keys
+            .iter()
+            .any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1)),
+        0x11 => keys
+            .iter()
+            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)),
+        0x12 => keys
+            .iter()
+            .any(|k| matches!(k.virtual_key, 0x12 | 0xA4 | 0xA5)),
         _ => keys.iter().any(|k| k.virtual_key == vk),
     }
 }
@@ -185,12 +191,11 @@ fn load_config() -> &'static Bindings {
             .and_then(|s| s.trim().parse::<f32>().ok())
             .filter(|v| v.is_finite() && *v > 0.05)
             .unwrap_or(1.0);
-        let mut invert_y = std::env::var("JAXE_MOUSE_INVERT_Y")
-            .is_ok_and(|v| v.trim() == "1");
-        let mut wheel_inv = std::env::var("JAXE_WHEEL_SCROLL_INVERT")
-            .is_ok_and(|v| v.trim() == "1");
-        let mut auto_center = std::env::var("JAXE_VEHICLE_AUTO_CENTER")
-            .map_or(true, |v| v.trim() != "0");
+        let mut invert_y = std::env::var("JAXE_MOUSE_INVERT_Y").is_ok_and(|v| v.trim() == "1");
+        let mut wheel_inv =
+            std::env::var("JAXE_WHEEL_SCROLL_INVERT").is_ok_and(|v| v.trim() == "1");
+        let mut auto_center =
+            std::env::var("JAXE_VEHICLE_AUTO_CENTER").map_or(true, |v| v.trim() != "0");
 
         let mut custom: HashMap<String, String> = HashMap::new();
         let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -297,7 +302,10 @@ fn load_config() -> &'static Bindings {
         buttons.push((b'4', RIGHT));
 
         let single_key = |names: &[&str], default: u8| -> u8 {
-            key_for(names, default).into_iter().next().unwrap_or(default)
+            key_for(names, default)
+                .into_iter()
+                .next()
+                .unwrap_or(default)
         };
 
         tracing::info!(
@@ -358,11 +366,22 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
         if capture {
             let mut rc = RECT::default();
             if GetClientRect(hwnd, &mut rc) != 0 {
-                let mut tl = windows_sys::Win32::Foundation::POINT { x: rc.left, y: rc.top };
-                let mut br = windows_sys::Win32::Foundation::POINT { x: rc.right, y: rc.bottom };
+                let mut tl = windows_sys::Win32::Foundation::POINT {
+                    x: rc.left,
+                    y: rc.top,
+                };
+                let mut br = windows_sys::Win32::Foundation::POINT {
+                    x: rc.right,
+                    y: rc.bottom,
+                };
                 ClientToScreen(hwnd, &mut tl);
                 ClientToScreen(hwnd, &mut br);
-                let clip = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+                let clip = RECT {
+                    left: tl.x,
+                    top: tl.y,
+                    right: br.x,
+                    bottom: br.y,
+                };
                 ClipCursor(&clip);
             }
             while ShowCursor(0) >= 0 {}
@@ -477,7 +496,9 @@ pub fn handle_window_message(
         }
         wm::WM_KEYDOWN => {
             // Alt+M or F10 releases mouse capture cleanly
-            if wparam == 0x79 /* VK_F10 */ {
+            if wparam == 0x79
+            /* VK_F10 */
+            {
                 set_capture(hwnd, false);
             }
             false
@@ -577,13 +598,7 @@ fn smooth_mouse_stick(dx: f32, dy: f32, sens: f32, invert_y: bool) -> (f32, f32)
 /// Builds a `PadState` from PC Mouse & Keyboard when `JAXE_CONTROLS=mnk` or mouse is captured.
 pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cfg = load_config();
-    let on = |vk: u8| -> f32 {
-        if key_held(keys, vk) {
-            1.0
-        } else {
-            0.0
-        }
-    };
+    let on = |vk: u8| -> f32 { if key_held(keys, vk) { 1.0 } else { 0.0 } };
 
     let mut buttons = cfg
         .buttons
@@ -613,8 +628,16 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         buttons |= RIGHT;
     }
 
-    let left_trigger = if mb & MB_RIGHT != 0 { 1.0 } else { on(cfg.left_trigger_vk) };
-    let right_trigger = if mb & MB_LEFT != 0 { 1.0 } else { on(cfg.right_trigger_vk) };
+    let left_trigger = if mb & MB_RIGHT != 0 {
+        1.0
+    } else {
+        on(cfg.left_trigger_vk)
+    };
+    let right_trigger = if mb & MB_LEFT != 0 {
+        1.0
+    } else {
+        on(cfg.right_trigger_vk)
+    };
 
     let dx = RAW_DX.swap(0, Ordering::Relaxed) as f32;
     let dy = RAW_DY.swap(0, Ordering::Relaxed) as f32;
@@ -670,8 +693,14 @@ mod tests {
         // Host reports VK_LSHIFT (0xA0), VK_RCONTROL (0xA3), VK_LMENU (0xA4)
         let keys = [ks(0xA0), ks(0xA3), ks(0xA4)];
         assert!(key_held(&keys, 0x10), "generic SHIFT must match VK_LSHIFT");
-        assert!(key_held(&keys, 0xA0), "explicit LSHIFT must match VK_LSHIFT");
-        assert!(!key_held(&keys, 0xA1), "explicit RSHIFT must not match VK_LSHIFT");
+        assert!(
+            key_held(&keys, 0xA0),
+            "explicit LSHIFT must match VK_LSHIFT"
+        );
+        assert!(
+            !key_held(&keys, 0xA1),
+            "explicit RSHIFT must not match VK_LSHIFT"
+        );
         assert!(key_held(&keys, 0x11), "generic CTRL must match VK_RCONTROL");
         assert!(key_held(&keys, 0x12), "generic ALT must match VK_LMENU");
     }

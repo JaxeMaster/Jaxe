@@ -35,7 +35,9 @@ fn on() -> bool {
 
 /// The list's file, in the shader cache folder.
 fn file() -> Option<std::path::PathBuf> {
-    std::env::var_os("JAXE_CACHE_DIR").filter(|d| !d.is_empty()).map(|d| std::path::PathBuf::from(d).join("minmax-equal-programs.txt"))
+    std::env::var_os("JAXE_CACHE_DIR")
+        .filter(|d| !d.is_empty())
+        .map(|d| std::path::PathBuf::from(d).join("minmax-equal-programs.txt"))
 }
 
 /// The programs known to have the form: hash, maxima and minima in it.
@@ -85,7 +87,11 @@ pub(crate) fn translated(hash: &str) {
     }
     known.insert(hash.to_owned(), made);
     if let Some(f) = file() {
-        let written = std::fs::OpenOptions::new().create(true).append(true).open(&f).and_then(|mut out| writeln!(out, "{hash} {made}"));
+        let written = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&f)
+            .and_then(|mut out| writeln!(out, "{hash} {made}"));
         if let Err(e) = written {
             tracing::warn!(error = %e, file = %f.display(), "JAXE_SHADER_OPT bit 4096: its list of programs was not written");
         }
@@ -110,11 +116,18 @@ fn note_of(text: &str, known: &HashMap<String, u32>, opt: u32, seen: (u64, u64))
     // Program hashes: runs of exactly 16 hexadecimal digits.
     let mut named: Vec<&str> = text
         .split(|c: char| !c.is_ascii_hexdigit())
-        .filter(|w| w.len() == 16 && w.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .filter(|w| {
+            w.len() == 16
+                && w.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
         .collect();
     named.sort_unstable();
     named.dedup();
-    let with: Vec<String> = named.iter().filter_map(|h| known.get(*h).map(|n| format!("{h} ({n})"))).collect();
+    let with: Vec<String> = named
+        .iter()
+        .filter_map(|h| known.get(*h).map(|n| format!("{h} ({n})")))
+        .collect();
     // The bit off and every other bit as it is: 511 (said here before) also turned the plain legacy multiply on
     // (256, a bit for measuring that is not exact) and the launcher's 16-bit bits off.
     let without = opt & !jaxe_shader::emit::OPT_MINMAX_EQUAL;
@@ -160,13 +173,24 @@ mod tests {
         // A pipeline (32 digits) is no program; programs are 16.
         let text = "make of c5a2f2be0b44dd6810dc66864694f62b [mesh 34defc7404df1a0c, pixel c9ad2037b4311fa6]";
         let said = note_of(text, &known, 200_959, (0, 0));
-        assert!(said.contains("1 of the 2 programs") && said.contains("34defc7404df1a0c (3)"), "{said}");
-        let said = note_of("make of x [mesh 94f077dd4f70f816, pixel 783a25aa42135082]", &known, 200_959, (0, 0));
+        assert!(
+            said.contains("1 of the 2 programs") && said.contains("34defc7404df1a0c (3)"),
+            "{said}"
+        );
+        let said = note_of(
+            "make of x [mesh 94f077dd4f70f816, pixel 783a25aa42135082]",
+            &known,
+            200_959,
+            (0, 0),
+        );
         assert!(said.contains("none of the 2 programs"), "{said}");
         let said = note_of("device removed: 0x887A0020", &known, 200_959, (0, 0));
         assert!(said.contains("names no program"), "{said}");
         // The value without the bit here too, not 511.
-        assert!(said.contains("JAXE_SHADER_OPT=196863 (the bit off") && !said.contains("=511"), "{said}");
+        assert!(
+            said.contains("JAXE_SHADER_OPT=196863 (the bit off") && !said.contains("=511"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -176,7 +200,10 @@ mod tests {
         let said = note_of(text, &known, 200_959, (1000, 520));
         assert!(said.contains("of the 1000 programs this run translated, 52% have it, of those the failure names 50%"), "{said}");
         // The launcher's value (200959) less 4096: the plain legacy multiply (256) stays off.
-        assert!(said.contains("set JAXE_SHADER_OPT=196863 (the bit off"), "{said}");
+        assert!(
+            said.contains("set JAXE_SHADER_OPT=196863 (the bit off"),
+            "{said}"
+        );
         assert_eq!(196_863 & jaxe_shader::emit::OPT_PLAIN_LEGACY_MUL, 0);
         assert!(!said.contains("=511"), "{said}");
         // No programs counted (a failure before any translation): no share said.

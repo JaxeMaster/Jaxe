@@ -250,7 +250,11 @@ pub(crate) fn display_size() -> (u32, u32) {
             .and_then(parse_resolution)
             .or_else(|| ASKED_SIZE.get().copied())
             .unwrap_or((3840, 2160));
-        tracing::info!(width = size.0, height = size.1, "display: the mode reported to the title");
+        tracing::info!(
+            width = size.0,
+            height = size.1,
+            "display: the mode reported to the title"
+        );
         size
     })
 }
@@ -299,7 +303,10 @@ extern "system" fn modes(
 /// "uncapped" bench at 60 fps. Not in the play build.
 fn display_hz() -> u32 {
     if cfg!(feature = "bench") {
-        if let Some(hz) = std::env::var("JAXE_BENCH_DISPLAY_HZ").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        if let Some(hz) = std::env::var("JAXE_BENCH_DISPLAY_HZ")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        {
             if (30..=240).contains(&hz) {
                 return hz;
             }

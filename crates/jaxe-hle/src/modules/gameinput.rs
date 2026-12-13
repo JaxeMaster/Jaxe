@@ -24,9 +24,9 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod haptics;
 pub mod mnk;
 pub mod mouse;
-mod haptics;
 mod native_mouse;
 pub mod padcfg;
 mod playstation;
@@ -126,7 +126,8 @@ pub fn set_dualsense_trigger_intensity(spec: &str) {
 /// The F10 menu's "DualSense (PS5) effects" line (`crate::settings`): off releases the adaptive triggers (and with
 /// them the R2 notch) and stops the haptics at once; on gives them back as the start set them. The plain rumble
 /// stays either way. Nothing to do where the launcher started without them (its "DualSense (PS5)" Off).
-static DUALSENSE_EFFECTS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DUALSENSE_EFFECTS_OFF: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_dualsense_effects(on: bool) {
     let was_off = DUALSENSE_EFFECTS_OFF.swap(!on, Ordering::Relaxed);
@@ -287,9 +288,16 @@ impl PadState {
     /// Whether anything on the pad is pressed or held off its rest.
     fn pressed(&self) -> bool {
         self.buttons != 0
-            || [self.left_trigger, self.right_trigger, self.left_x, self.left_y, self.right_x, self.right_y]
-                .iter()
-                .any(|v| v.abs() > 0.25)
+            || [
+                self.left_trigger,
+                self.right_trigger,
+                self.left_x,
+                self.left_y,
+                self.right_x,
+                self.right_y,
+            ]
+            .iter()
+            .any(|v| v.abs() > 0.25)
     }
 }
 
@@ -343,7 +351,10 @@ impl Packets {
         }
         if !HOST_PAD_USED.load(Ordering::Relaxed) && pad.pressed() {
             HOST_PAD_USED.store(true, Ordering::Relaxed);
-            tracing::debug!(slot, "input: a host pad is in use, the keyboard no longer presses the pads");
+            tracing::debug!(
+                slot,
+                "input: a host pad is in use, the keyboard no longer presses the pads"
+            );
         }
     }
 
@@ -456,13 +467,18 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     let held = keys.iter().any(|k| k.virtual_key == F9);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
         // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
-        if keys.iter().any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3)) {
+        if keys
+            .iter()
+            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
+        {
             jaxe_gpu::perflog::mark();
         } else {
             jaxe_gpu::overlay::perf::toggle();
         }
     }
-    let shift = keys.iter().any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1));
+    let shift = keys
+        .iter()
+        .any(|k| matches!(k.virtual_key, 0x10 | 0xA0 | 0xA1));
     let two = keys.iter().any(|k| k.virtual_key == TWO);
     let was_two = TWO_HELD.swap(two, Ordering::Relaxed);
     if !two {
@@ -483,7 +499,8 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 #[cfg(feature = "diagnostics")]
 fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const KEYS: [u8; 2] = [0x76, 0x77];
-    static HELD: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
+    static HELD: [std::sync::atomic::AtomicBool; 2] =
+        [const { std::sync::atomic::AtomicBool::new(false) }; 2];
     let taken = [true, jaxe_gpu::passrec::on()];
     for (i, key) in KEYS.into_iter().enumerate() {
         if !taken[i] {
@@ -498,14 +515,22 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
             }
         }
     }
-    keys.retain(|k| !KEYS.iter().zip(taken).any(|(&key, taken)| taken && k.virtual_key == key));
+    keys.retain(|k| {
+        !KEYS
+            .iter()
+            .zip(taken)
+            .any(|(&key, taken)| taken && k.virtual_key == key)
+    });
     keys
 }
 
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads and keyboard. While the menu takes the input
 /// the title gets pads at rest and no keys.
-fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+fn menu_input(
+    pads: [Option<PadState>; PADS],
+    keys: Vec<KeyState>,
+) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     use crate::settings as menu;
     // Virtual keys: F10, the arrows, Enter, Escape, Tab, Page Up, Page Down. (F7 no longer switches first person: V
     // reaches it, and a mod menu's F7 (favorite) would switch it too.)
@@ -545,9 +570,17 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
         {
             held |= menu::TOGGLE;
         }
-        held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+        held |= BUTTONS
+            .iter()
+            .filter(|(bit, _)| pad.buttons & bit != 0)
+            .fold(0, |all, (_, action)| all | action);
         // The left stick as a d-pad.
-        for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
+        for (on, action) in [
+            (pad.left_y > 0.5, menu::UP),
+            (pad.left_y < -0.5, menu::DOWN),
+            (pad.left_x < -0.5, menu::LEFT),
+            (pad.left_x > 0.5, menu::RIGHT),
+        ] {
             if on {
                 held |= action;
             }
@@ -575,7 +608,11 @@ fn menu_input(pads: [Option<PadState>; PADS], keys: Vec<KeyState>) -> ([Option<P
 }
 
 /// Takes from `pads` and `keys` what `held` (held at the menu's close) still holds; forgets what was let go.
-fn keep_held_at_close(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>, held: &mut ([u32; PADS], Vec<u8>)) {
+fn keep_held_at_close(
+    pads: &mut [Option<PadState>; PADS],
+    keys: &mut Vec<KeyState>,
+    held: &mut ([u32; PADS], Vec<u8>),
+) {
     let (buttons, vks) = held;
     for (pad, mask) in pads.iter_mut().zip(buttons.iter_mut()) {
         match pad {
@@ -594,7 +631,8 @@ fn keep_held_at_close(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeySta
 
 /// What [`menu_input`] keeps from the title after the settings menu closed: per pad the buttons, and the keys,
 /// held at the close and not let go since.
-static HELD_AT_CLOSE: std::sync::Mutex<([u32; PADS], Vec<u8>)> = std::sync::Mutex::new(([0; PADS], Vec::new()));
+static HELD_AT_CLOSE: std::sync::Mutex<([u32; PADS], Vec<u8>)> =
+    std::sync::Mutex::new(([0; PADS], Vec::new()));
 
 #[cfg(test)]
 mod held_at_close_tests {
@@ -605,19 +643,42 @@ mod held_at_close_tests {
         let mut held = ([0; PADS], vec![0x79]);
         held.0[0] = VIEW | MENU;
         let mut pads = [None; PADS];
-        pads[0] = Some(PadState { buttons: VIEW | MENU | A, right_trigger: 1.0, left_x: 0.4, ..PadState::default() });
-        let mut keys = vec![KeyState { virtual_key: 0x79, ..KeyState::default() }, KeyState { virtual_key: 0x57, ..KeyState::default() }];
+        pads[0] = Some(PadState {
+            buttons: VIEW | MENU | A,
+            right_trigger: 1.0,
+            left_x: 0.4,
+            ..PadState::default()
+        });
+        let mut keys = vec![
+            KeyState {
+                virtual_key: 0x79,
+                ..KeyState::default()
+            },
+            KeyState {
+                virtual_key: 0x57,
+                ..KeyState::default()
+            },
+        ];
         keep_held_at_close(&mut pads, &mut keys, &mut held);
         let p = pads[0].expect("pad");
         assert_eq!(p.buttons, A);
         assert_eq!(p.right_trigger, 1.0);
         assert_eq!(p.left_x, 0.4);
-        assert_eq!(keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(), vec![0x57]);
+        assert_eq!(
+            keys.iter().map(|k| k.virtual_key).collect::<Vec<_>>(),
+            vec![0x57]
+        );
         // VIEW let go: pressed again, it reaches the title; MENU still held, still kept.
-        pads[0] = Some(PadState { buttons: MENU, ..PadState::default() });
+        pads[0] = Some(PadState {
+            buttons: MENU,
+            ..PadState::default()
+        });
         keep_held_at_close(&mut pads, &mut Vec::new(), &mut held);
         assert_eq!(pads[0].expect("pad").buttons, 0);
-        pads[0] = Some(PadState { buttons: VIEW | MENU, ..PadState::default() });
+        pads[0] = Some(PadState {
+            buttons: VIEW | MENU,
+            ..PadState::default()
+        });
         keep_held_at_close(&mut pads, &mut Vec::new(), &mut held);
         assert_eq!(pads[0].expect("pad").buttons, VIEW);
     }
@@ -627,7 +688,9 @@ mod held_at_close_tests {
 /// rest and no keys (`jaxe_gpu::pipeline::holding_input`): it stands at
 /// its menu, and its world starts with a press made after the last
 /// pipeline. The layer's own menu and keys are served before this.
-fn held_at_menu((pads, keys): ([Option<PadState>; PADS], Vec<KeyState>)) -> ([Option<PadState>; PADS], Vec<KeyState>) {
+fn held_at_menu(
+    (pads, keys): ([Option<PadState>; PADS], Vec<KeyState>),
+) -> ([Option<PadState>; PADS], Vec<KeyState>) {
     if jaxe_gpu::pipeline::holding_input() {
         (pads.map(|p| p.map(|_| PadState::default())), Vec::new())
     } else {
@@ -701,7 +764,11 @@ impl Device {
             supported_input: kind(index),
             // Low and high frequency.
             rumble_motors: if index < PADS {
-                if playstation::hooks_enabled() { 0xF } else { 0x3 }
+                if playstation::hooks_enabled() {
+                    0xF
+                } else {
+                    0x3
+                }
             } else {
                 0
             },
@@ -954,7 +1021,15 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let (pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
+        let (mut pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
+        // JAXE_DRIVE_BENCH's presses (off: one load). With no pad plugged in (keyboard players) the bench's presses
+        // need a pad of their own: without it Enter never reached the menus and the run sat there.
+        if pads[0].is_none() && crate::benchfly::on() {
+            pads[0] = Some(PadState::default());
+        }
+        if let Some(pad) = pads[0].as_mut() {
+            crate::benchfly::pad_hold(&mut pad.buttons, &mut pad.left_y, A);
+        }
         // F10 > Pad: the buttons as the player bound them, the sticks past its dead zone (after the menu, which reads
         // the pad as it is).
         let pads = padcfg::apply(pads);
@@ -1080,7 +1155,15 @@ impl State {
         static LAST_PAD: AtomicU64 = AtomicU64::new(0);
         static LAST_KEY: AtomicU64 = AtomicU64::new(0);
         let pad_pressed = pads.iter().flatten().any(PadState::pressed);
-        let keyboard = keyboard_value(mouse::controls_mode(), any_pad, pad_pressed, now, keys, &LAST_PAD, &LAST_KEY);
+        let keyboard = keyboard_value(
+            mouse::controls_mode(),
+            any_pad,
+            pad_pressed,
+            now,
+            keys,
+            &LAST_PAD,
+            &LAST_KEY,
+        );
         self.update(devices, KEYBOARD, keyboard, now, &mut events);
         events
     }
@@ -1118,7 +1201,11 @@ impl State {
             }));
         }
         if was != slot.connected {
-            tracing::debug!(device = index, connected = !was, "input device: connection changed");
+            tracing::debug!(
+                device = index,
+                connected = !was,
+                "input device: connection changed"
+            );
             let (current, previous) = if was {
                 (0, STATUS_CONNECTED)
             } else {
@@ -1462,7 +1549,10 @@ extern "system" fn unregister_callback(this: This, token: u64, timeout: u64) -> 
             return true;
         }
         state = match deadline {
-            None => hub.returned.wait(state).unwrap_or_else(PoisonError::into_inner),
+            None => hub
+                .returned
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner),
             Some(deadline) => {
                 let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                     return false;
@@ -1588,10 +1678,12 @@ pub fn test_rumble() {
     let hub: &'static Hub = *HUB;
     let speed = u64::from((padcfg::scaled(0.6).clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16);
     hub.rumble[0].store(RUMBLE_SET | speed << 16 | speed, Ordering::Relaxed);
-    let _ = std::thread::Builder::new().name("gameinput: rumble test".to_owned()).spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
-        hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
-    });
+    let _ = std::thread::Builder::new()
+        .name("gameinput: rumble test".to_owned())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            hub.rumble[0].store(RUMBLE_SET, Ordering::Relaxed);
+        });
 }
 extern "system" fn unsupported<const SLOT: usize>(_: *const c_void) -> HRESULT {
     tracing::warn!(
@@ -1762,7 +1854,8 @@ mod host {
     /// ([`empty_slots`]); the poll thread asks only about slots with a pad.
     const EMPTY_SLOT_RECHECK: Duration = Duration::from_secs(1);
     /// Per host slot: a pad was there when it was last asked about.
-    static CONNECTED: [std::sync::atomic::AtomicBool; PADS] = [const { std::sync::atomic::AtomicBool::new(false) }; PADS];
+    static CONNECTED: [std::sync::atomic::AtomicBool; PADS] =
+        [const { std::sync::atomic::AtomicBool::new(false) }; PADS];
     /// A trigger pressed past this counts as down in the edge lines.
     const TRIGGER_DOWN: u8 = 128;
 
@@ -1817,7 +1910,10 @@ mod host {
 
     /// Our button bits as XInput's.
     pub(super) fn xinput_buttons(buttons: u32) -> u16 {
-        BUTTONS.iter().filter(|(_, bit)| buttons & bit != 0).fold(0, |all, (host, _)| all | host)
+        BUTTONS
+            .iter()
+            .filter(|(_, bit)| buttons & bit != 0)
+            .fold(0, |all, (host, _)| all | host)
     }
 
     /// Native PlayStation HID pad IDs currently assigned to each slot.
@@ -1953,7 +2049,6 @@ mod host {
             process == GetCurrentProcessId()
         }
     }
-
 }
 
 /// `JAXE_TRAINER=1` (off by default): a page shared with a mod menu running inside the title
@@ -1989,9 +2084,18 @@ mod menu_share {
 
     #[cfg(windows)]
     fn map() -> Option<&'static Page> {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc,
+        };
         // SAFETY: a fresh committed page at a fixed address, or null if it is taken.
-        let at = unsafe { VirtualAlloc(ADDRESS as *const _, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let at = unsafe {
+            VirtualAlloc(
+                ADDRESS as *const _,
+                4096,
+                MEM_RESERVE | MEM_COMMIT,
+                PAGE_READWRITE,
+            )
+        };
         if at as usize != ADDRESS {
             tracing::info!("trainer menu page not mapped (address taken)");
             return None;
@@ -2022,7 +2126,10 @@ mod menu_share {
         if last.0 != beat || last.1.is_none() {
             *last = (beat, Some(now));
         }
-        if last.1.is_some_and(|t| now.duration_since(t) > Duration::from_secs(1)) {
+        if last
+            .1
+            .is_some_and(|t| now.duration_since(t) > Duration::from_secs(1))
+        {
             return 0;
         }
         MENU_BUTTONS
@@ -2049,7 +2156,8 @@ fn keyboard_value(
         mouse::ControlsMode::Pad => None,
         mouse::ControlsMode::Mnk => Some(Value::Keys(keys)),
         mouse::ControlsMode::Auto => {
-            let pad_in_use = any_pad && last_pad.load(Ordering::Relaxed) > last_key.load(Ordering::Relaxed);
+            let pad_in_use =
+                any_pad && last_pad.load(Ordering::Relaxed) > last_key.load(Ordering::Relaxed);
             (!pad_in_use).then_some(Value::Keys(keys))
         }
     }
@@ -2060,22 +2168,60 @@ mod keyboard_value_tests {
     use super::*;
 
     fn key_a() -> KeyState {
-        KeyState { scan_code: 0x1E, code_point: b'a' as u32, virtual_key: b'A', dead_key: false }
+        KeyState {
+            scan_code: 0x1E,
+            code_point: b'a' as u32,
+            virtual_key: b'A',
+            dead_key: false,
+        }
     }
 
     #[test]
     fn pad_mode_never_connects_keyboard() {
         let lp = AtomicU64::new(0);
         let lk = AtomicU64::new(0);
-        assert!(keyboard_value(mouse::ControlsMode::Pad, true, false, 10, vec![key_a()], &lp, &lk).is_none());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Pad,
+                true,
+                false,
+                10,
+                vec![key_a()],
+                &lp,
+                &lk
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn mnk_mode_keeps_keyboard_even_when_pad_pressed() {
         let lp = AtomicU64::new(0);
         let lk = AtomicU64::new(0);
-        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 10, Vec::new(), &lp, &lk).is_some());
-        assert!(keyboard_value(mouse::ControlsMode::Mnk, true, true, 20, vec![key_a()], &lp, &lk).is_some());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Mnk,
+                true,
+                true,
+                10,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_some()
+        );
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Mnk,
+                true,
+                true,
+                20,
+                vec![key_a()],
+                &lp,
+                &lk
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -2083,14 +2229,80 @@ mod keyboard_value_tests {
         let lp = AtomicU64::new(0);
         let lk = AtomicU64::new(0);
         // Initially connected.
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 10, Vec::new(), &lp, &lk).is_some());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                false,
+                10,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_some()
+        );
         // Pad input disconnects keyboard and keeps it disconnected when stick returns to rest.
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 20, Vec::new(), &lp, &lk).is_none());
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 30, Vec::new(), &lp, &lk).is_none());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                true,
+                20,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_none()
+        );
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                false,
+                30,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_none()
+        );
         // Any key reconnects it, and key release stays connected.
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 40, vec![key_a()], &lp, &lk).is_some());
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, false, 50, Vec::new(), &lp, &lk).is_some());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                false,
+                40,
+                vec![key_a()],
+                &lp,
+                &lk
+            )
+            .is_some()
+        );
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                false,
+                50,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_some()
+        );
         // Pressing pad again disconnects it again.
-        assert!(keyboard_value(mouse::ControlsMode::Auto, true, true, 60, Vec::new(), &lp, &lk).is_none());
+        assert!(
+            keyboard_value(
+                mouse::ControlsMode::Auto,
+                true,
+                true,
+                60,
+                Vec::new(),
+                &lp,
+                &lk
+            )
+            .is_none()
+        );
     }
 }

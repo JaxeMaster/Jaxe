@@ -1142,6 +1142,17 @@ pub struct Speech {
     pub prepare_with_dsp: Function,
 }
 
+/// The title's fence wait and its default comparison helper.
+#[derive(Debug, Clone, Copy)]
+pub struct FenceWait {
+    /// The title's wait for a fence (`obj`, expected value, descriptor, mode).
+    pub wait: Function,
+    /// Offset in the image of the title's default comparison helper: the
+    /// descriptor's compare entry must be this function for the wait to be
+    /// the ordinary one (the title passes the helper's address).
+    pub default_compare: usize,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1241,12 +1252,33 @@ pub struct Hooks {
     /// two allocations are taken to be adjacent, and a page that fills
     /// earlier is followed by a new one. With 100h the constants lie on
     /// 256 bytes, which a constant buffer view on the PC must.
+    /// The title's wait for a fence (`obj`, expected value, descriptor, mode)
+    /// and its default comparison helper: the wait is detoured so that a
+    /// fence that is already reached costs one load of its value instead of
+    /// a kernel wait (`apps/jaxe` `hooks.rs` `fence_wait`).
+    pub fence_wait: Option<FenceWait>,
     pub constant_alignments: &'static [usize],
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
-    constant_alignments: &[0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D],
+    fence_wait: Some(FenceWait {
+        wait: Function {
+            rva: 0x4FB_0AD0,
+            // Eight pushes and the frame's allocation.
+            entry: &[
+                0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83,
+                0xEC, 0x58,
+            ],
+            rip_relative: &[],
+        },
+        // The title's default comparison helper (`sub rcx, rdx; bt rcx, 37h;
+        // setae al`), which the descriptor's compare entry must name.
+        default_compare: 0x10_A330,
+    }),
+    constant_alignments: &[
+        0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D,
+    ],
     pieces: Some(Pieces {
         create: Function {
             rva: 0x006_DC20,
@@ -1286,30 +1318,82 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         loads: &[
             // sub_140033CC0, twice.
-            Load { rva: 0x003_3EF9, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
-            Load { rva: 0x003_433E, old: &[0x49, 0x8B, 0x51, 0x18], new: &[0x49, 0x8B, 0x51, 0x38] },
+            Load {
+                rva: 0x003_3EF9,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
+            Load {
+                rva: 0x003_433E,
+                old: &[0x49, 0x8B, 0x51, 0x18],
+                new: &[0x49, 0x8B, 0x51, 0x38],
+            },
             // sub_1409D3540.
-            Load { rva: 0x09D_3995, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x09D_3995,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
             // xmem_vglass_draw_vertex_copy_q.
-            Load { rva: 0x0EF_5F6F, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x0EF_5F6F,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
             // sub_14141F930.
-            Load { rva: 0x142_01C5, old: &[0x48, 0x8B, 0x56, 0x18], new: &[0x48, 0x8B, 0x56, 0x38] },
+            Load {
+                rva: 0x142_01C5,
+                old: &[0x48, 0x8B, 0x56, 0x18],
+                new: &[0x48, 0x8B, 0x56, 0x38],
+            },
             // sub_1439DAA00.
-            Load { rva: 0x39D_B069, old: &[0x49, 0x8B, 0x57, 0x18], new: &[0x49, 0x8B, 0x57, 0x38] },
+            Load {
+                rva: 0x39D_B069,
+                old: &[0x49, 0x8B, 0x57, 0x18],
+                new: &[0x49, 0x8B, 0x57, 0x38],
+            },
             // xmem_vglass_entry_draw_vertex_copy_q.
-            Load { rva: 0x39D_B2F6, old: &[0x48, 0x8B, 0x57, 0x18], new: &[0x48, 0x8B, 0x57, 0x38] },
+            Load {
+                rva: 0x39D_B2F6,
+                old: &[0x48, 0x8B, 0x57, 0x18],
+                new: &[0x48, 0x8B, 0x57, 0x38],
+            },
             // gbuf_thread_ring_draw_all_q.
-            Load { rva: 0x3A0_0EFC, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x3A0_0EFC,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
             // pass_geom_draw_vb_override_q (displacement at +4).
-            Load { rva: 0x43C_5937, old: &[0x49, 0x8B, 0x54, 0x24, 0x18], new: &[0x49, 0x8B, 0x54, 0x24, 0x38] },
+            Load {
+                rva: 0x43C_5937,
+                old: &[0x49, 0x8B, 0x54, 0x24, 0x18],
+                new: &[0x49, 0x8B, 0x54, 0x24, 0x38],
+            },
             // gctx_bind_vpull_vb_and_ib_q.
-            Load { rva: 0x4B9_5C27, old: &[0x48, 0x8B, 0x57, 0x18], new: &[0x48, 0x8B, 0x57, 0x38] },
+            Load {
+                rva: 0x4B9_5C27,
+                old: &[0x48, 0x8B, 0x57, 0x18],
+                new: &[0x48, 0x8B, 0x57, 0x38],
+            },
             // pass_vfxvbuffer_draw_geom_cb.
-            Load { rva: 0x4E9_6CBB, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x4E9_6CBB,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
             // sub_144F80120.
-            Load { rva: 0x4F8_01C6, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x4F8_01C6,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
             // The compute setter's one caller.
-            Load { rva: 0x325_A33B, old: &[0x48, 0x8B, 0x50, 0x18], new: &[0x48, 0x8B, 0x50, 0x38] },
+            Load {
+                rva: 0x325_A33B,
+                old: &[0x48, 0x8B, 0x50, 0x18],
+                new: &[0x48, 0x8B, 0x50, 0x38],
+            },
         ],
         calls: PiecesCalls {
             alloc_gpu_memory: 0x247_4690,
@@ -1369,20 +1453,48 @@ const HOOKS: &[Hooks] = &[Hooks {
         window_b: 0x9E1_DAD0,
         // Each begins with four pushes (r15, r14, r13, r12).
         vertex_copy_fills: [
-            Function { rva: 0x9B_1CC0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
-            Function { rva: 0xF8_33E0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
-            Function { rva: 0x336_1680, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+            Function {
+                rva: 0x9B_1CC0,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
+            Function {
+                rva: 0xF8_33E0,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
+            Function {
+                rva: 0x336_1680,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
         ],
     }),
     stream_pager: Some(StreamPager {
         // Four pushes (r15, r14, r13, r12).
-        init: Function { rva: 0x1E6_C110, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+        init: Function {
+            rva: 0x1E6_C110,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+            rip_relative: &[],
+        },
         // Four pushes (r14, rsi, rdi, rbx).
-        alloc_map: Function { rva: 0x14_C640, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        alloc_map: Function {
+            rva: 0x14_C640,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
         // Three pushes (r15, r14, r13).
-        free_map: Function { rva: 0x4F8_ED40, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        free_map: Function {
+            rva: 0x4F8_ED40,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // Four pushes (r14, rsi, rdi, rbx).
-        span_encode: Function { rva: 0x4FF_D920, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        span_encode: Function {
+            rva: 0x4FF_D920,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
         // Six pushes (r15, r14, rsi, rdi, rbp, rbx).
         readback_dest: Function {
             rva: 0x97_99E0,
@@ -1418,19 +1530,33 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     // `push r15`, `push r14`, `push rsi`, `push rdi`; `push rbx` and
     // `sub rsp, 40h` follow.
-    render_phases_create: Some(Function { rva: 0x1D8_7EF0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] }),
+    render_phases_create: Some(Function {
+        rva: 0x1D8_7EF0,
+        entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57],
+        rip_relative: &[],
+    }),
     // `push rsi`, `sub rsp, 30h`; `mov rsi, rcx` and a call follow.
-    ingame_tick: Some(Function { rva: 0x81_2620, entry: &[0x56, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] }),
+    ingame_tick: Some(Function {
+        rva: 0x81_2620,
+        entry: &[0x56, 0x48, 0x83, 0xEC, 0x30],
+        rip_relative: &[],
+    }),
     // `sub rsp, 58h`, `mov rax, cs:g_frame_index`.
     post_frame_token: Some(Function {
         rva: 0x248_44D0,
-        entry: &[0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x05, 0x2D, 0x9E, 0x86, 0x04],
+        entry: &[
+            0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x05, 0x2D, 0x9E, 0x86, 0x04,
+        ],
         rip_relative: &[7],
     }),
     render_phases: Some(RenderPhases {
         // Two loads from the record (`mov edx, [rcx+18h]`, `mov rax,
         // [rcx+8]`); a third and a jump follow.
-        invoke: Function { rva: 0x43C_3890, entry: &[0x8B, 0x51, 0x18, 0x48, 0x8B, 0x41, 0x08], rip_relative: &[] },
+        invoke: Function {
+            rva: 0x43C_3890,
+            entry: &[0x8B, 0x51, 0x18, 0x48, 0x8B, 0x41, 0x08],
+            rip_relative: &[],
+        },
         id: 0x1C,
         names: &[
             (1, "lighting"),
@@ -1484,8 +1610,16 @@ const HOOKS: &[Hooks] = &[Hooks {
     global_tables: Some(GlobalTables {
         // Each begins with four pushes (r15, r14, r13, r12).
         binds: [
-            Function { rva: 0x4D_5880, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
-            Function { rva: 0x10_2830, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+            Function {
+                rva: 0x4D_5880,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
+            Function {
+                rva: 0x10_2830,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
         ],
         written: 0x765_1190,
         blocks: 62,
@@ -1494,8 +1628,16 @@ const HOOKS: &[Hooks] = &[Hooks {
         // Each begins with eight pushes and the frame's allocation; the
         // first four pushes (r15, r14, r13, r12) are displaced.
         fills: [
-            Function { rva: 0x4D9_EFD0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
-            Function { rva: 0x4EE_C8E0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+            Function {
+                rva: 0x4D9_EFD0,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
+            Function {
+                rva: 0x4EE_C8E0,
+                entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+                rip_relative: &[],
+            },
         ],
         objects: 0x765_0D90,
         count: 124,
@@ -1606,7 +1748,11 @@ const HOOKS: &[Hooks] = &[Hooks {
             rip_relative: &[],
         },
         // Three pushes and the frame's allocation.
-        wc_heap_free: Function { rva: 0x53E_A000, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        wc_heap_free: Function {
+            rva: 0x53E_A000,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         alias_pages: [(0x1D4_88AC, 0xB8, 0x1290), (0x1D4_88B1, 0xBE, 0x2C60)],
         alias_page_table: 0x75E_AEE0,
         alias_page_table_uses: [
@@ -1618,7 +1764,11 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     range_allocator: Some(RangeAllocator {
         // push rsi; push rdi; push rbp; push rbx; sub rsp, 28h.
-        slot_ensure: Function { rva: 0xBC_0380, entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28], rip_relative: &[] },
+        slot_ensure: Function {
+            rva: 0xBC_0380,
+            entry: &[0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
         lock: 0x76B_8E70,
         lock_fn: 0x4B40,
         unlock_fn: 0x4D9_DAB0,
@@ -1628,7 +1778,9 @@ const HOOKS: &[Hooks] = &[Hooks {
             rva: 0x7E_93F0,
             // The frame's allocation and the compare of the caps' guard
             // byte, RIP-relative (an 8-bit immediate after it).
-            entry: &[0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0x6D, 0xF0, 0x3A, 0x07, 0x00],
+            entry: &[
+                0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0x6D, 0xF0, 0x3A, 0x07, 0x00,
+            ],
             rip_relative: &[6],
         },
         caps: 0x7B9_846C,
@@ -1647,9 +1799,17 @@ const HOOKS: &[Hooks] = &[Hooks {
         reset_request: 0x75D_E420,
     }),
     // sub rsp, 28h; mov dl, 1.
-    bvh_alloc: Some(Function { rva: 0x56A_BF90, entry: &[0x48, 0x83, 0xEC, 0x28, 0xB2, 0x01], rip_relative: &[] }),
+    bvh_alloc: Some(Function {
+        rva: 0x56A_BF90,
+        entry: &[0x48, 0x83, 0xEC, 0x28, 0xB2, 0x01],
+        rip_relative: &[],
+    }),
     // A push and the frame's allocation.
-    bvh_free: Some(Function { rva: 0xBF_AFB0, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] }),
+    bvh_free: Some(Function {
+        rva: 0xBF_AFB0,
+        entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+        rip_relative: &[],
+    }),
     bvh_arena: Some(0x842_0808),
     bvh_alloc_fail: Some(0x840_DB20),
     // mov rax, rcx; sub rax, [the pool's base], RIP-relative.
@@ -1660,18 +1820,32 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     // test r8d, r8d; jz short (compared only: the function is replaced, not
     // run).
-    stream_band: Some(Function { rva: 0x4F5_0520, entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C], rip_relative: &[] }),
+    stream_band: Some(Function {
+        rva: 0x4F5_0520,
+        entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C],
+        rip_relative: &[],
+    }),
     settings: Some(SettingsManager {
         apply: Function {
             rva: 0x1D7_0C40,
             // push r15, r14, r13, r12, rsi, rdi, rbp, rbx.
-            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53],
+            entry: &[
+                0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53,
+            ],
             rip_relative: &[],
         },
         // push rsi; sub rsp, 20h.
-        update: Function { rva: 0xCA_B420, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        update: Function {
+            rva: 0xCA_B420,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         // mov edx, [rcx+840h]; mov al, 1.
-        needs_update: Function { rva: 0x4F_6C90, entry: &[0x8B, 0x91, 0x40, 0x08, 0x00, 0x00, 0xB0, 0x01], rip_relative: &[] },
+        needs_update: Function {
+            rva: 0x4F_6C90,
+            entry: &[0x8B, 0x91, 0x40, 0x08, 0x00, 0x00, 0xB0, 0x01],
+            rip_relative: &[],
+        },
         current_at: 0x848,
         pending_flag_at: 0x2488,
         restart_flag_at: 0x248B,
@@ -1679,25 +1853,54 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     copy_back: Some(CopyBack {
         // push rsi, rdi, rbx; sub rsp, 20h.
-        view_init: Function { rva: 0x1FE_2E30, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        view_init: Function {
+            rva: 0x1FE_2E30,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         // push r15, r14, rsi, rdi, rbp, rbx.
-        views_setup: Function { rva: 0x4F4_1850, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
+        views_setup: Function {
+            rva: 0x4F4_1850,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
         // push rsi, rdi; sub rsp, 38h.
-        target_create: Function { rva: 0x291_3410, entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38], rip_relative: &[] },
+        target_create: Function {
+            rva: 0x291_3410,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38],
+            rip_relative: &[],
+        },
         // sub rsp, 28h; movsxd rax, [rip+disp] (never run again: its
         // displacement needs no fixing).
         targets_a_clear: Function {
             rva: 0x5EB_EA10,
-            entry: &[0x48, 0x83, 0xEC, 0x28, 0x48, 0x63, 0x05, 0xBD, 0x57, 0x7F, 0x01],
+            entry: &[
+                0x48, 0x83, 0xEC, 0x28, 0x48, 0x63, 0x05, 0xBD, 0x57, 0x7F, 0x01,
+            ],
             rip_relative: &[],
         },
         // push rsi, rdi, rbx; sub rsp, 30h.
-        copy_from_texture: Function { rva: 0x97_9650, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
+        copy_from_texture: Function {
+            rva: 0x97_9650,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30],
+            rip_relative: &[],
+        },
         // push rsi; sub rsp, 20h.
-        free_copy_dest: Function { rva: 0x1F7_9130, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        free_copy_dest: Function {
+            rva: 0x1F7_9130,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         // push rsi, rdi, rbx; sub rsp, 30h.
-        query_item_create: Function { rva: 0x292_60E0, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
-        query_read: CallSite { rva: 0x149_1356, bytes: [0xE8, 0xE5, 0x15, 0xB4, 0x03] },
+        query_item_create: Function {
+            rva: 0x292_60E0,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30],
+            rip_relative: &[],
+        },
+        query_read: CallSite {
+            rva: 0x149_1356,
+            bytes: [0xE8, 0xE5, 0x15, 0xB4, 0x03],
+        },
         calls: CopyBackCalls {
             bits_per_element: 0x4D9_F3C0,
             thread_id: 0x63F0,
@@ -1722,35 +1925,79 @@ const HOOKS: &[Hooks] = &[Hooks {
             tls_thread_id_set: 0x1440,
         },
         // push r15, r14, r13, r12.
-        region_sample: Function { rva: 0x51D_CFF0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rip_relative: &[] },
+        region_sample: Function {
+            rva: 0x51D_CFF0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+            rip_relative: &[],
+        },
         // push r14, rsi, rdi, rbp, rbx.
-        set_b_sample: Function { rva: 0x4_7640, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
+        set_b_sample: Function {
+            rva: 0x4_7640,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
         set_b: WaterSetB {
             slot: 0x7B9_9A38,
-            kinds: [(0x7B9_96B0, 0x40, 1), (0x7B9_9770, 0x78, 2), (0x7B9_98D8, 0x40, 1)],
+            kinds: [
+                (0x7B9_96B0, 0x40, 1),
+                (0x7B9_9770, 0x78, 2),
+                (0x7B9_98D8, 0x40, 1),
+            ],
             record: 0x38,
             pointers: [0x10, 0x28],
             written: 0x30,
         },
         // push r15, r14, r13.
-        set_a_sample: Function { rva: 0x124_E100, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        set_a_sample: Function {
+            rva: 0x124_E100,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         set_a_pointers: &[0x20, 0x38, 0x60, 0x78, 0xA0, 0xB8],
     }),
     mip_counts: Some(MipCounts {
         // push r15, r14, r13.
-        add_entry: Function { rva: 0xF_CFB0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        add_entry: Function {
+            rva: 0xF_CFB0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push rsi; push rdi; and ecx, 0FFFh.
-        eligible: Function { rva: 0xF_CF00, entry: &[0x56, 0x57, 0x81, 0xE1, 0xFF, 0x0F, 0x00, 0x00], rip_relative: &[] },
+        eligible: Function {
+            rva: 0xF_CF00,
+            entry: &[0x56, 0x57, 0x81, 0xE1, 0xFF, 0x0F, 0x00, 0x00],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        lower_caps: Function { rva: 0x3E4_5000, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        lower_caps: Function {
+            rva: 0x3E4_5000,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        expire: Function { rva: 0x4E4_63F0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        expire: Function {
+            rva: 0x4E4_63F0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push rsi; sub rsp, 20h.
-        release: Function { rva: 0x4E3_AF50, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        release: Function {
+            rva: 0x4E3_AF50,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         // push r14, rsi, rdi, rbp.
-        record_init: Function { rva: 0x51A_C1F0, entry: &[0x41, 0x56, 0x56, 0x57, 0x55], rip_relative: &[] },
+        record_init: Function {
+            rva: 0x51A_C1F0,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, rsi, rdi.
-        set_band: Function { rva: 0x4DA_C230, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57], rip_relative: &[] },
+        set_band: Function {
+            rva: 0x4DA_C230,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57],
+            rip_relative: &[],
+        },
         slots: 0x9C3_E108,
         classes: 0x9C3_E1D0,
         limits: 0x9C3_E1C0,
@@ -1767,7 +2014,11 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     video_planes: Some(VideoPlanes {
         // push rsi, rdi, rbx; sub rsp, 20h.
-        writeback: Function { rva: 0x532_F140, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+        writeback: Function {
+            rva: 0x532_F140,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
         no_textures_at: 408,
         state_at: 452,
         playing: 9,
@@ -1780,42 +2031,114 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     heap_events: Some(HeapEvents {
         // lea rax, [rdx+rcx-1].
-        writeback: Function { rva: 0x4E4_B670, entry: &[0x48, 0x8D, 0x44, 0x0A, 0xFF], rip_relative: &[] },
+        writeback: Function {
+            rva: 0x4E4_B670,
+            entry: &[0x48, 0x8D, 0x44, 0x0A, 0xFF],
+            rip_relative: &[],
+        },
         // movzx eax, byte [rip+...] (a buffer index), RIP-relative.
-        flip: Function { rva: 0x267_84B0, entry: &[0x0F, 0xB6, 0x05, 0x4D, 0x5E, 0x13, 0x05], rip_relative: &[3] },
+        flip: Function {
+            rva: 0x267_84B0,
+            entry: &[0x0F, 0xB6, 0x05, 0x4D, 0x5E, 0x13, 0x05],
+            rip_relative: &[3],
+        },
         // push r15, r14, r13.
-        enqueue_lists: Function { rva: 0x2A_42D0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        enqueue_lists: Function {
+            rva: 0x2A_42D0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        enqueue_batch: Function { rva: 0x60_7530, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        enqueue_batch: Function {
+            rva: 0x60_7530,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        discard_batch: Function { rva: 0x1F_6130, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        discard_batch: Function {
+            rva: 0x1F_6130,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, rsi.
-        kick: Function { rva: 0x5_7300, entry: &[0x41, 0x57, 0x41, 0x56, 0x56], rip_relative: &[] },
+        kick: Function {
+            rva: 0x5_7300,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56],
+            rip_relative: &[],
+        },
         // push r15, r14, rsi.
-        kick_async: Function { rva: 0x9_4460, entry: &[0x41, 0x57, 0x41, 0x56, 0x56], rip_relative: &[] },
+        kick_async: Function {
+            rva: 0x9_4460,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56],
+            rip_relative: &[],
+        },
         // push rsi, rbx; sub rsp, 28h.
-        end_phase_submit: Function { rva: 0x6_0780, entry: &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x28], rip_relative: &[] },
+        end_phase_submit: Function {
+            rva: 0x6_0780,
+            entry: &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        material_create: Function { rva: 0x4F9_66A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        material_create: Function {
+            rva: 0x4F9_66A0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        material_set_param: Function { rva: 0x4F9_6890, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        material_set_param: Function {
+            rva: 0x4F9_6890,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r12.
-        material_copy_param: Function { rva: 0x128_08C0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
+        material_copy_param: Function {
+            rva: 0x128_08C0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54],
+            rip_relative: &[],
+        },
         // push r15, r14, r12.
-        material_set_texture: Function { rva: 0x4F6_69B0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
+        material_set_texture: Function {
+            rva: 0x4F6_69B0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54],
+            rip_relative: &[],
+        },
         // push rbp, r15, r14.
-        material_rebuild_textures: Function { rva: 0x249_A790, entry: &[0x55, 0x41, 0x57, 0x41, 0x56], rip_relative: &[] },
+        material_rebuild_textures: Function {
+            rva: 0x249_A790,
+            entry: &[0x55, 0x41, 0x57, 0x41, 0x56],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        material_bind: Function { rva: 0x4DA_8BD0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        material_bind: Function {
+            rva: 0x4DA_8BD0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        hit_record: Function { rva: 0x4EE_0570, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        hit_record: Function {
+            rva: 0x4EE_0570,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         hit_table_at: 64,
         // push r14, rsi, rdi, rbx.
-        record_rebuild: Function { rva: 0x4F3_F640, entry: &[0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        record_rebuild: Function {
+            rva: 0x4F3_F640,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        drawpacket_build: Function { rva: 0x35A_3B80, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        drawpacket_build: Function {
+            rva: 0x35A_3B80,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         // push r15, r14, r13.
-        view_finish: Function { rva: 0x3_1890, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        view_finish: Function {
+            rva: 0x3_1890,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
         view_items: ViewItems {
             view_at: 0x184,
             lists: 0x856_3F08,
@@ -1910,10 +2233,20 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
-        prepare: Function { rva: 0x200_E050, entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38], rip_relative: &[] },
+        prepare: Function {
+            rva: 0x200_E050,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x38],
+            rip_relative: &[],
+        },
         reads: [
-            CallSite { rva: 0x359_DEFD, bytes: [0xE8, 0x2E, 0xB5, 0xC0, 0xFD] },
-            CallSite { rva: 0x359_DF10, bytes: [0xE8, 0x1B, 0xB5, 0xC0, 0xFD] },
+            CallSite {
+                rva: 0x359_DEFD,
+                bytes: [0xE8, 0x2E, 0xB5, 0xC0, 0xFD],
+            },
+            CallSite {
+                rva: 0x359_DF10,
+                bytes: [0xE8, 0x1B, 0xB5, 0xC0, 0xFD],
+            },
         ],
         range_at: 0xF50,
     }),
@@ -2045,13 +2378,29 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     speech: Some(Speech {
         // push r15, r14, r13 / push r15, r14, r12 / push r14, rsi, rdi, rbp, rbx.
-        line_play: Function { rva: 0x1AA_9BB0, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
-        prepare_sound: Function { rva: 0x2A9_B810, entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54], rip_relative: &[] },
-        prepare_with_dsp: Function { rva: 0x2A9_C100, entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53], rip_relative: &[] },
+        line_play: Function {
+            rva: 0x1AA_9BB0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
+        prepare_sound: Function {
+            rva: 0x2A9_B810,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54],
+            rip_relative: &[],
+        },
+        prepare_with_dsp: Function {
+            rva: 0x2A9_C100,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
     }),
     first_person: Some(FirstPerson {
         // push r15, r14, rsi, rdi, rbx.
-        select: Function { rva: 0x83_17A0, entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53], rip_relative: &[] },
+        select: Function {
+            rva: 0x83_17A0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
@@ -2086,7 +2435,9 @@ pub struct FirstPerson {
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.
 pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
-    HOOKS.iter().find(|h| h.blake3.eq_ignore_ascii_case(blake3_hex))
+    HOOKS
+        .iter()
+        .find(|h| h.blake3.eq_ignore_ascii_case(blake3_hex))
 }
 
 /// Dynamic weather progression and seasonal schedule fixes (`apps/jaxe` `weather.rs`).
@@ -2172,17 +2523,22 @@ mod weather_tests {
         let w = hooks("b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93")
             .and_then(|h| h.weather)
             .expect("the build's weather entry");
-        assert_eq!(w.overtime_persist_patch.old.len(), w.overtime_persist_patch.new.len());
+        assert_eq!(
+            w.overtime_persist_patch.old.len(),
+            w.overtime_persist_patch.new.len()
+        );
         assert_eq!(w.overtime_persist_patch.old, &[0x41, 0xB0, 0x01]);
         assert_eq!(w.overtime_persist_patch.new, &[0x41, 0x88, 0xD8]);
 
         // CLEAR_WEATHER_TYPE_PERSIST loads force_type_idx at entry+2.
-        let disp = i32::from_le_bytes(w.clear_weather_persist.entry[2..6].try_into().unwrap()) as isize;
+        let disp =
+            i32::from_le_bytes(w.clear_weather_persist.entry[2..6].try_into().unwrap()) as isize;
         let target = (w.clear_weather_persist.rva + 6).wrapping_add_signed(disp);
         assert_eq!(target, w.globals.force_type_idx);
 
         // GetPrevDayPattern loads weather_sets_ptr at entry+5.
-        let disp = i32::from_le_bytes(w.get_prev_day_pattern.entry[5..9].try_into().unwrap()) as isize;
+        let disp =
+            i32::from_le_bytes(w.get_prev_day_pattern.entry[5..9].try_into().unwrap()) as isize;
         let target = (w.get_prev_day_pattern.rva + 9).wrapping_add_signed(disp);
         assert_eq!(target, w.globals.weather_sets_ptr);
     }

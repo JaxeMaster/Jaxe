@@ -34,7 +34,12 @@ pub unsafe fn status_into(buf: *mut u8, len: usize) -> usize {
 
 /// # Safety
 /// `line` is readable for `line_len` bytes; `out` is null or writable for `out_len` bytes.
-pub unsafe fn command_into(line: *const u8, line_len: usize, out: *mut u8, out_len: usize) -> usize {
+pub unsafe fn command_into(
+    line: *const u8,
+    line_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> usize {
     let line = if line.is_null() {
         String::new()
     } else {

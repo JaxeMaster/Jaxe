@@ -35,7 +35,10 @@ const SLOTS_N: usize = 32;
 #[allow(clippy::declare_interior_mutable_const)]
 const FREE: RwLock<Option<Point>> = RwLock::new(None);
 static SLOTS: [RwLock<Option<Point>>; SLOTS_N] = [FREE; SLOTS_N];
-static HOOKS: [Before; SLOTS_N] = [t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31];
+static HOOKS: [Before; SLOTS_N] = [
+    t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20,
+    t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31,
+];
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static END: AtomicUsize = AtomicUsize::new(0);
 
@@ -46,7 +49,9 @@ static END: AtomicUsize = AtomicUsize::new(0);
 pub unsafe fn install(base: usize, end: usize, all: &Natives) {
     BASE.store(base, Ordering::Relaxed);
     END.store(end, Ordering::Relaxed);
-    let Ok(names) = std::env::var("JAXE_COOP_TRACE") else { return };
+    let Ok(names) = std::env::var("JAXE_COOP_TRACE") else {
+        return;
+    };
     for name in names.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         // SAFETY: the caller's promise.
         match unsafe { add(name, all) } {
@@ -66,7 +71,8 @@ fn resolve(spec: &str, all: &Natives) -> Result<(usize, Option<String>), String>
         return Err("the title is not mapped yet".into());
     }
     if let Some(hex) = spec.strip_prefix('@') {
-        let rva = usize::from_str_radix(hex.trim_start_matches("0x"), 16).map_err(|_| "@RVA in hex".to_owned())?;
+        let rva = usize::from_str_radix(hex.trim_start_matches("0x"), 16)
+            .map_err(|_| "@RVA in hex".to_owned())?;
         let entry = base + rva;
         if entry >= END.load(Ordering::Relaxed) {
             return Err("outside the title".into());
@@ -83,7 +89,11 @@ fn resolve(spec: &str, all: &Natives) -> Result<(usize, Option<String>), String>
 /// The title is mapped and its code is the build the table is for.
 pub unsafe fn add(spec: &str, all: &Natives) -> Result<String, String> {
     let (entry, params) = resolve(spec, all)?;
-    if SLOTS.iter().any(|s| s.read().ok().is_some_and(|p| p.as_ref().is_some_and(|p| p.entry == entry))) {
+    if SLOTS.iter().any(|s| {
+        s.read()
+            .ok()
+            .is_some_and(|p| p.as_ref().is_some_and(|p| p.entry == entry))
+    }) {
         return Err("already hooked".into());
     }
     let (mut cells, mut pointers) = (0usize, Vec::new());
@@ -93,8 +103,18 @@ pub unsafe fn add(spec: &str, all: &Natives) -> Result<String, String> {
         }
         cells += if c == 'e' || c == 'v' { 2 } else { 1 };
     }
-    let i = SLOTS.iter().position(|s| s.read().ok().is_some_and(|p| p.is_none())).ok_or(format!("all {SLOTS_N} hooks in use"))?;
-    let point = Point { name: spec.to_owned(), cells: cells.min(16), pointers, seen: AtomicU32::new(0), raw: params.is_none(), entry };
+    let i = SLOTS
+        .iter()
+        .position(|s| s.read().ok().is_some_and(|p| p.is_none()))
+        .ok_or(format!("all {SLOTS_N} hooks in use"))?;
+    let point = Point {
+        name: spec.to_owned(),
+        cells: cells.min(16),
+        pointers,
+        seen: AtomicU32::new(0),
+        raw: params.is_none(),
+        entry,
+    };
     *SLOTS[i].write().map_err(|_| "poisoned")? = Some(point);
     // SAFETY: the caller's promise; with no prologue given, `hook_entry` takes the first
     // instructions it can move (and refuses, writing nothing, if there are none).
@@ -102,12 +122,19 @@ pub unsafe fn add(spec: &str, all: &Natives) -> Result<String, String> {
         *SLOTS[i].write().map_err(|_| "poisoned")? = None;
         return Err(e);
     }
-    Ok(format!("watching {spec} at title+{:#x} (hook {i})", entry - BASE.load(Ordering::Relaxed)))
+    Ok(format!(
+        "watching {spec} at title+{:#x} (hook {i})",
+        entry - BASE.load(Ordering::Relaxed)
+    ))
 }
 
 /// Unhooks `spec`, or every hook with `*`.
 pub fn remove(spec: &str, all: &Natives) -> Result<String, String> {
-    let entry = if spec == "*" { None } else { Some(resolve(spec, all)?.0) };
+    let entry = if spec == "*" {
+        None
+    } else {
+        Some(resolve(spec, all)?.0)
+    };
     let mut gone = Vec::new();
     for slot in &SLOTS {
         let Ok(mut p) = slot.write() else { continue };
@@ -117,7 +144,11 @@ pub fn remove(spec: &str, all: &Natives) -> Result<String, String> {
             *p = None;
         }
     }
-    if gone.is_empty() { Err("not hooked".into()) } else { Ok(format!("unhooked {}", gone.join(", "))) }
+    if gone.is_empty() {
+        Err("not hooked".into())
+    } else {
+        Ok(format!("unhooked {}", gone.join(", ")))
+    }
 }
 
 /// The hooks in place, with how many calls each has seen.
@@ -125,9 +156,18 @@ pub fn list() -> String {
     let rows: Vec<String> = SLOTS
         .iter()
         .enumerate()
-        .filter_map(|(i, s)| s.read().ok()?.as_ref().map(|p| format!("{i}: {} ({} calls)", p.name, p.seen.load(Ordering::Relaxed))))
+        .filter_map(|(i, s)| {
+            s.read()
+                .ok()?
+                .as_ref()
+                .map(|p| format!("{i}: {} ({} calls)", p.name, p.seen.load(Ordering::Relaxed)))
+        })
         .collect();
-    if rows.is_empty() { "no hooks".into() } else { rows.join(" | ") }
+    if rows.is_empty() {
+        "no hooks".into()
+    } else {
+        rows.join(" | ")
+    }
 }
 
 /// The hash of the type `token` names in the script program of this thread.
@@ -171,11 +211,18 @@ fn dump(at: usize, len: usize) -> Option<Vec<u64>> {
         return None;
     }
     let mut bytes = vec![0u8; len];
-    peek_bytes(at, &mut bytes).then(|| bytes.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect())
+    peek_bytes(at, &mut bytes).then(|| {
+        bytes
+            .chunks(8)
+            .map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8])))
+            .collect()
+    })
 }
 
 fn seen(i: usize, regs: *mut Regs) {
-    let Ok(guard) = SLOTS[i].try_read() else { return };
+    let Ok(guard) = SLOTS[i].try_read() else {
+        return;
+    };
     let Some(point) = guard.as_ref() else { return };
     let n = point.seen.fetch_add(1, Ordering::Relaxed);
     if n >= MOST {
@@ -186,7 +233,14 @@ fn seen(i: usize, regs: *mut Regs) {
         let r = unsafe { &*regs };
         let base = BASE.load(Ordering::Relaxed);
         let from = r.ret.wrapping_sub(base as u64);
-        tracing::info!("coop: trace: {} #{n} from title+{from:#x} rcx {:#x} rdx {:#x} r8 {:#x} r9 {:#x}", point.name, r.rcx, r.rdx, r.r8, r.r9);
+        tracing::info!(
+            "coop: trace: {} #{n} from title+{from:#x} rcx {:#x} rdx {:#x} r8 {:#x} r9 {:#x}",
+            point.name,
+            r.rcx,
+            r.rdx,
+            r.r8,
+            r.r9
+        );
         for (reg, at) in [("rcx", r.rcx), ("rdx", r.rdx), ("r8", r.r8)] {
             if let Some(words) = dump(at as usize, 0xC0) {
                 tracing::info!("coop: trace: {} #{n} {reg} -> {words:x?}", point.name);
@@ -204,9 +258,15 @@ fn seen(i: usize, regs: *mut Regs) {
     if argc < 0 {
         return;
     }
-    let cells: Vec<u64> = (0..point.cells).map(|k| peek_u64(args + k * 8).unwrap_or(0)).collect();
+    let cells: Vec<u64> = (0..point.cells)
+        .map(|k| peek_u64(args + k * 8).unwrap_or(0))
+        .collect();
     let last = cells.last().copied().unwrap_or(0) as u32;
-    let hash = if last < 0x8000_0000 { type_hash(last) } else { None };
+    let hash = if last < 0x8000_0000 {
+        type_hash(last)
+    } else {
+        None
+    };
     tracing::info!(
         "coop: trace: {} #{n} argc {argc} cells {cells:x?} last cell as a type token: {}",
         point.name,
@@ -214,13 +274,29 @@ fn seen(i: usize, regs: *mut Regs) {
     );
     for &k in &point.pointers {
         let Some(&at) = cells.get(k) else { continue };
-        let Some(words) = dump(at as usize, 0x60) else { continue };
-        tracing::info!("coop: trace: {} #{n} cell {k} -> {at:#x}: {words:x?}", point.name);
+        let Some(words) = dump(at as usize, 0x60) else {
+            continue;
+        };
+        tracing::info!(
+            "coop: trace: {} #{n} cell {k} -> {at:#x}: {words:x?}",
+            point.name
+        );
         for (i, &w) in words.iter().enumerate() {
             if let Some(inner) = dump(w as usize, 0x40) {
                 let mut text = [0u8; 0x40];
-                let printable = peek_bytes(w as usize, &mut text).then(|| text.iter().take_while(|&&b| (0x20..0x7f).contains(&b)).map(|&b| b as char).collect::<String>()).unwrap_or_default();
-                tracing::info!("coop: trace: {} #{n}   +{:#x} -> {w:#x}: {inner:x?} text {printable:?}", point.name, i * 8);
+                let printable = peek_bytes(w as usize, &mut text)
+                    .then(|| {
+                        text.iter()
+                            .take_while(|&&b| (0x20..0x7f).contains(&b))
+                            .map(|&b| b as char)
+                            .collect::<String>()
+                    })
+                    .unwrap_or_default();
+                tracing::info!(
+                    "coop: trace: {} #{n}   +{:#x} -> {w:#x}: {inner:x?} text {printable:?}",
+                    point.name,
+                    i * 8
+                );
             }
         }
     }

@@ -11,23 +11,35 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use jaxe_abi::panel::Panel;
-use windows_sys::Win32::Foundation::{FILETIME, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    FILETIME, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC, HGDIOBJ, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP, HDC,
+    HGDIOBJ, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleHandleExW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleHandleExW,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetThreadTimes};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThread, GetCurrentThreadId, GetThreadTimes,
+};
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDPREV, GW_OWNER, GetClientRect, HWND_TOP, SWP_NOMOVE, SWP_NOOWNERZORDER, GetWindow,
-    GetWindowThreadProcessId, HTTRANSPARENT, IsIconic, IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects,
-    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SetWindowPos, ShowWindow, ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WM_CHAR, WM_KEYDOWN, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_NULL, WM_SYSKEYDOWN, GetForegroundWindow, SetForegroundWindow, SW_SHOW,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDPREV,
+    GW_OWNER, GetClientRect, GetForegroundWindow, GetWindow, GetWindowThreadProcessId,
+    HTTRANSPARENT, HWND_TOP, IsIconic, IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG,
+    MsgWaitForMultipleObjects, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW,
+    QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+    ULW_ALPHA, UnregisterClassW, UpdateLayeredWindow, WM_CHAR, WM_KEYDOWN, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_NULL, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::menu::{self, Key, Menu};
@@ -59,7 +71,12 @@ const STILL: Duration = Duration::from_millis(100);
 const AWAY: Duration = Duration::from_millis(250);
 
 pub(super) fn cost() -> (u64, u64, u64, u64) {
-    (CPU.load(Ordering::Relaxed) / 10_000, DRAWN.load(Ordering::Relaxed), MOVED.load(Ordering::Relaxed), FRAMES.load(Ordering::Relaxed))
+    (
+        CPU.load(Ordering::Relaxed) / 10_000,
+        DRAWN.load(Ordering::Relaxed),
+        MOVED.load(Ordering::Relaxed),
+        FRAMES.load(Ordering::Relaxed),
+    )
 }
 
 /// Starts the thread unless it runs; whether it runs.
@@ -77,7 +94,10 @@ pub(super) fn start() -> bool {
     let quit = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
     let q = quit.clone();
-    let handle = match std::thread::Builder::new().name("coop-overlay".into()).spawn(move || run(q, tx)) {
+    let handle = match std::thread::Builder::new()
+        .name("coop-overlay".into())
+        .spawn(move || run(q, tx))
+    {
         Ok(h) => h,
         Err(e) => {
             tracing::warn!("coop: no overlay thread: {e}");
@@ -155,8 +175,14 @@ fn run(quit: Arc<AtomicBool>, ready: mpsc::Sender<Option<u32>>) {
             procedure as *const u16,
             &mut module,
         );
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
-        let class = wide(&format!("jaxe-coop-overlay-{}-{stamp:x}-{}", GetCurrentProcessId(), LOADS.fetch_add(1, Ordering::Relaxed)));
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_micros());
+        let class = wide(&format!(
+            "jaxe-coop-overlay-{}-{stamp:x}-{}",
+            GetCurrentProcessId(),
+            LOADS.fetch_add(1, Ordering::Relaxed)
+        ));
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(procedure),
@@ -199,7 +225,10 @@ fn run(quit: Arc<AtomicBool>, ready: mpsc::Sender<Option<u32>>) {
 fn say_cost(over: Duration) {
     let (cpu_ms, drawn, moved, frames) = cost();
     let restacked = RESTACKED.load(Ordering::Relaxed);
-    tracing::info!("coop: overlay windows: {cpu_ms} ms of CPU in {} s ({frames} frames, {drawn} panels drawn, {moved} moves, {restacked} restacks)", over.as_secs());
+    tracing::info!(
+        "coop: overlay windows: {cpu_ms} ms of CPU in {} s ({frames} frames, {drawn} panels drawn, {moved} moves, {restacked} restacks)",
+        over.as_secs()
+    );
 }
 
 /// This thread's CPU time so far, in 100 ns.
@@ -207,7 +236,8 @@ fn thread_time() -> u64 {
     let ft = |f: FILETIME| u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime);
     // SAFETY: four out-parameters of this thread's times.
     unsafe {
-        let (mut a, mut b, mut kernel, mut user) = std::mem::zeroed::<(FILETIME, FILETIME, FILETIME, FILETIME)>();
+        let (mut a, mut b, mut kernel, mut user) =
+            std::mem::zeroed::<(FILETIME, FILETIME, FILETIME, FILETIME)>();
         GetThreadTimes(GetCurrentThread(), &mut a, &mut b, &mut kernel, &mut user);
         ft(kernel) + ft(user)
     }
@@ -244,7 +274,8 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             0
         }
         WM_CHAR => {
-            if let Some(c) = char::from_u32(w as u32).filter(|c| c.is_ascii_graphic() || *c == ' ') {
+            if let Some(c) = char::from_u32(w as u32).filter(|c| c.is_ascii_graphic() || *c == ' ')
+            {
                 KEYS.with(|k| k.borrow_mut().0.push(Key::Char(c)));
             }
             0
@@ -273,7 +304,15 @@ impl Picture {
             raster_bare(panel, Look::bare(look.scale()))
         } else {
             let picture = raster(panel, look);
-            (picture.width, picture.height, picture.pixels.into_iter().map(|[r, g, b]| [b, g, r, 255]).collect())
+            (
+                picture.width,
+                picture.height,
+                picture
+                    .pixels
+                    .into_iter()
+                    .map(|[r, g, b]| [b, g, r, 255])
+                    .collect(),
+            )
         };
         // SAFETY: a memory DC and a DIB section of `width` x `height` 32-bit pixels,
         // written through the bits pointer it gives, before anything reads it.
@@ -295,15 +334,29 @@ impl Picture {
                 ..std::mem::zeroed()
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            let bitmap = CreateDIBSection(
+                dc,
+                &info,
+                DIB_RGB_COLORS,
+                &mut bits,
+                std::ptr::null_mut(),
+                0,
+            );
             if bitmap.is_null() || bits.is_null() {
                 DeleteDC(dc);
                 return None;
             }
-            let out = std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (width * height) as usize);
+            let out =
+                std::slice::from_raw_parts_mut(bits as *mut [u8; 4], (width * height) as usize);
             out.copy_from_slice(&pixels);
             let old = SelectObject(dc, bitmap as HGDIOBJ);
-            Some(Picture { dc, bitmap, old, width, height })
+            Some(Picture {
+                dc,
+                bitmap,
+                old,
+                width,
+                height,
+            })
         }
     }
 }
@@ -330,7 +383,13 @@ struct Window {
 }
 
 impl Window {
-    const NONE: Window = Window { hwnd: std::ptr::null_mut(), panel: None, changed: false, picture: None, at: None };
+    const NONE: Window = Window {
+        hwnd: std::ptr::null_mut(),
+        panel: None,
+        changed: false,
+        picture: None,
+        at: None,
+    };
 }
 
 /// The places drawn, the status before the notices under it.
@@ -384,7 +443,11 @@ impl Sink for Scene {
         self.tag_at = (x, y);
     }
     fn slide(&mut self, off: f32) {
-        self.off = if off.is_finite() { off.clamp(0.0, 1.0) } else { 0.0 };
+        self.off = if off.is_finite() {
+            off.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
     }
 }
 
@@ -423,9 +486,21 @@ unsafe fn just_above(hwnd: HWND, game: HWND) {
     // SAFETY: the caller's promise.
     unsafe {
         let above = GetWindow(game, GW_HWNDPREV);
-        let after = if above.is_null() || above == hwnd { HWND_TOP } else { above };
+        let after = if above.is_null() || above == hwnd {
+            HWND_TOP
+        } else {
+            above
+        };
         if above != hwnd {
-            SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            SetWindowPos(
+                hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
         }
     }
 }
@@ -433,7 +508,11 @@ unsafe fn just_above(hwnd: HWND, game: HWND) {
 fn find_game() -> HWND {
     // SAFETY: the callback reads `best` only during the call.
     unsafe {
-        let mut best = Best { pid: GetCurrentProcessId(), hwnd: std::ptr::null_mut(), area: -1 };
+        let mut best = Best {
+            pid: GetCurrentProcessId(),
+            hwnd: std::ptr::null_mut(),
+            area: -1,
+        };
         EnumWindows(Some(each), &mut best as *mut Best as LPARAM);
         best.hwnd
     }
@@ -465,7 +544,10 @@ impl Scene {
                 self.game = std::ptr::null_mut();
             }
             if self.game.is_null() {
-                if self.looked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+                if self
+                    .looked
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+                {
                     return AWAY;
                 }
                 self.looked = Some(Instant::now());
@@ -498,7 +580,10 @@ impl Scene {
                 let w = &mut self.windows[index(place)];
                 let drawn = std::mem::take(&mut w.changed);
                 if drawn {
-                    w.picture = w.panel.as_ref().and_then(|p| Picture::draw(p, look, place == Place::Tag));
+                    w.picture = w
+                        .panel
+                        .as_ref()
+                        .and_then(|p| Picture::draw(p, look, place == Place::Tag));
                 }
                 let target = w.picture.as_ref().and_then(|p| {
                     let (pw, ph) = (p.width, p.height);
@@ -526,7 +611,7 @@ impl Scene {
                         _ => 0,
                     };
                 }
-                let target = target.map(|(x, y, width, )| {
+                let target = target.map(|(x, y, width)| {
                     let height = w.picture.as_ref().map_or(0, |p| p.height);
                     (origin.x + x as i32, origin.y + y as i32, width, height)
                 });
@@ -537,7 +622,8 @@ impl Scene {
             if self.menu.is_some() {
                 return MOVING;
             }
-            let moving = self.windows[index(Place::Tag)].at.is_some() || self.windows[index(Place::Toast)].at.is_some();
+            let moving = self.windows[index(Place::Tag)].at.is_some()
+                || self.windows[index(Place::Toast)].at.is_some();
             if moving { MOVING } else { STILL }
         }
     }
@@ -555,7 +641,9 @@ impl Scene {
                 }
                 return;
             };
-            let Some(picture) = w.picture.as_ref() else { return };
+            let Some(picture) = w.picture.as_ref() else {
+                return;
+            };
             if w.hwnd.is_null() {
                 w.hwnd = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -575,16 +663,43 @@ impl Scene {
                     return;
                 }
             }
-            let resized = w.at.is_none_or(|(_, _, ow, oh)| (ow, oh) != (width, height));
+            let resized =
+                w.at.is_none_or(|(_, _, ow, oh)| (ow, oh) != (width, height));
             if drawn || resized {
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
                 let at = POINT { x, y };
-                let size = SIZE { cx: width.min(picture.width) as i32, cy: height as i32 };
+                let size = SIZE {
+                    cx: width.min(picture.width) as i32,
+                    cy: height as i32,
+                };
                 let from = POINT { x: 0, y: 0 };
-                UpdateLayeredWindow(w.hwnd, std::ptr::null_mut(), &at, &size, picture.dc, &from, 0, &blend, ULW_ALPHA);
+                UpdateLayeredWindow(
+                    w.hwnd,
+                    std::ptr::null_mut(),
+                    &at,
+                    &size,
+                    picture.dc,
+                    &from,
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
                 if drawn { &DRAWN } else { &MOVED }.fetch_add(1, Ordering::Relaxed);
             } else if w.at.is_some_and(|(ox, oy, ..)| (ox, oy) != (x, y)) {
-                SetWindowPos(w.hwnd, std::ptr::null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                SetWindowPos(
+                    w.hwnd,
+                    std::ptr::null_mut(),
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 MOVED.fetch_add(1, Ordering::Relaxed);
             }
             if w.at.is_none() {
@@ -600,14 +715,24 @@ impl Scene {
         // SAFETY: this thread's windows and the game's.
         unsafe {
             let menu = self.menu.as_ref().map_or(std::ptr::null_mut(), |m| m.hwnd);
-            let shown = |h: HWND| (!h.is_null() && h == menu) || self.windows.iter().any(|w| w.at.is_some() && w.hwnd == h);
-            if !self.windows.iter().any(|w| w.at.is_some()) || shown(GetWindow(self.game, GW_HWNDPREV)) {
+            let shown = |h: HWND| {
+                (!h.is_null() && h == menu)
+                    || self.windows.iter().any(|w| w.at.is_some() && w.hwnd == h)
+            };
+            if !self.windows.iter().any(|w| w.at.is_some())
+                || shown(GetWindow(self.game, GW_HWNDPREV))
+            {
                 return;
             }
             // Each is put just above the game's, under the one put before: the menu first,
             // so that it stays over the panels.
             let menu = (!menu.is_null()).then_some(menu);
-            for hwnd in menu.into_iter().chain(self.windows.iter().filter(|w| w.at.is_some()).map(|w| w.hwnd)) {
+            for hwnd in menu.into_iter().chain(
+                self.windows
+                    .iter()
+                    .filter(|w| w.at.is_some())
+                    .map(|w| w.hwnd),
+            ) {
                 just_above(hwnd, self.game);
             }
             RESTACKED.fetch_add(1, Ordering::Relaxed);
@@ -626,7 +751,8 @@ impl Scene {
                 (std::mem::take(&mut k.0), std::mem::take(&mut k.1))
             });
             let Some(open) = self.menu.as_mut() else {
-                let down = front == self.game && GetAsyncKeyState(super::MENU_KEY) as u16 & 0x8000 != 0;
+                let down =
+                    front == self.game && GetAsyncKeyState(super::MENU_KEY) as u16 & 0x8000 != 0;
                 let asked = super::OPEN_ASKED.swap(false, Ordering::AcqRel);
                 let pressed = (down && !self.key_was_down) || asked;
                 self.key_was_down = down;
@@ -652,13 +778,36 @@ impl Scene {
                 open.picture = Picture::draw(&panel, look, false);
                 open.shown = Some(panel);
             }
-            let Some(p) = open.picture.as_ref() else { return };
-            let at = POINT { x: origin.x + (cw as i32 - p.width as i32) / 2, y: origin.y + (ch as i32 - p.height as i32) / 2 };
+            let Some(p) = open.picture.as_ref() else {
+                return;
+            };
+            let at = POINT {
+                x: origin.x + (cw as i32 - p.width as i32) / 2,
+                y: origin.y + (ch as i32 - p.height as i32) / 2,
+            };
             let _ = ch;
             if drawn {
-                let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-                let size = SIZE { cx: p.width as i32, cy: p.height as i32 };
-                UpdateLayeredWindow(open.hwnd, std::ptr::null_mut(), &at, &size, p.dc, &POINT { x: 0, y: 0 }, 0, &blend, ULW_ALPHA);
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let size = SIZE {
+                    cx: p.width as i32,
+                    cy: p.height as i32,
+                };
+                UpdateLayeredWindow(
+                    open.hwnd,
+                    std::ptr::null_mut(),
+                    &at,
+                    &size,
+                    p.dc,
+                    &POINT { x: 0, y: 0 },
+                    0,
+                    &blend,
+                    ULW_ALPHA,
+                );
                 DRAWN.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -688,7 +837,13 @@ impl Scene {
             KEYS.with(|k| *k.borrow_mut() = (Vec::new(), false));
             let mut menu = Menu::new(menu::COOP);
             menu.refresh(Instant::now(), true);
-            self.menu = Some(Open { hwnd, menu, picture: None, shown: None, had_keyboard: false });
+            self.menu = Some(Open {
+                hwnd,
+                menu,
+                picture: None,
+                shown: None,
+                had_keyboard: false,
+            });
             ShowWindow(hwnd, SW_SHOW);
             // Over the game's window, and the panels under it.
             just_above(hwnd, self.game);

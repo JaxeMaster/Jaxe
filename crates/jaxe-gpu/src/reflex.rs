@@ -154,7 +154,9 @@ pub fn status() -> String {
         return jaxe_core::i18n::text("status.reflex_next_frame").to_owned();
     }
     match API.get() {
-        Some(Err(why)) if wanted != Mode::Off as u8 => jaxe_core::i18n::format("status.not_there", &[why]),
+        Some(Err(why)) if wanted != Mode::Off as u8 => {
+            jaxe_core::i18n::format("status.not_there", &[why])
+        }
         _ if wanted != Mode::Off as u8 && !ACTIVE.load(Relaxed) => {
             jaxe_core::i18n::text("status.reflex_refused").to_owned()
         }
@@ -169,7 +171,11 @@ fn api() -> Option<&'static Api> {
     if GIVEN.load(Relaxed) != wanted {
         give(wanted);
     }
-    if ACTIVE.load(Relaxed) { API.get()?.as_ref().ok() } else { None }
+    if ACTIVE.load(Relaxed) {
+        API.get()?.as_ref().ok()
+    } else {
+        None
+    }
 }
 
 /// Gives the mode asked for to the driver: one thread at a time.
@@ -182,7 +188,11 @@ fn give(wanted: u8) {
     }
     let on = wanted != Mode::Off as u8;
     // Off with NVAPI never loaded: nothing to tell the driver.
-    let api = if on { Some(API.get_or_init(load)) } else { API.get() };
+    let api = if on {
+        Some(API.get_or_init(load))
+    } else {
+        API.get()
+    };
     let active = match api {
         None => false,
         Some(Err(why)) => {
@@ -207,7 +217,10 @@ fn give(wanted: u8) {
             // takes it.
             let status = unsafe { (api.set_sleep_mode)(api.device as *mut c_void, &mut mode) };
             if status != 0 {
-                tracing::warn!(status, "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)");
+                tracing::warn!(
+                    status,
+                    "Reflex: NvAPI_D3D_SetSleepMode refused the low latency mode (status -3: the driver has none)"
+                );
                 false
             } else if on {
                 tracing::info!(
@@ -243,22 +256,31 @@ fn load() -> Result<Api, String> {
     let find = |id: u32, name: &str| {
         // SAFETY: as above.
         let f = unsafe { query(id) };
-        if f.is_null() { Err(format!("NVAPI has no {name}")) } else { Ok(f) }
+        if f.is_null() {
+            Err(format!("NVAPI has no {name}"))
+        } else {
+            Ok(f)
+        }
     };
     // SAFETY: each is NVAPI's function of that number, with its signature
     // from NVAPI's header.
     let (initialize, set_sleep_mode, sleep, marker) = unsafe {
         (
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(INITIALIZE, "NvAPI_Initialize")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32>(find(
-                SET_SLEEP_MODE,
-                "NvAPI_D3D_SetSleepMode",
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn() -> i32>(find(
+                INITIALIZE,
+                "NvAPI_Initialize",
             )?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(SLEEP, "NvAPI_D3D_Sleep")?),
-            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(find(
-                SET_LATENCY_MARKER,
-                "NvAPI_D3D_SetLatencyMarker",
+            std::mem::transmute::<
+                *mut c_void,
+                unsafe extern "C" fn(*mut c_void, *mut SleepMode) -> i32,
+            >(find(SET_SLEEP_MODE, "NvAPI_D3D_SetSleepMode")?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void) -> i32>(find(
+                SLEEP,
+                "NvAPI_D3D_Sleep",
             )?),
+            std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut Marker) -> i32>(
+                find(SET_LATENCY_MARKER, "NvAPI_D3D_SetLatencyMarker")?,
+            ),
         )
     };
     // SAFETY: NVAPI's initialisation, which takes nothing.
@@ -266,7 +288,12 @@ fn load() -> Result<Api, String> {
     if status != 0 {
         return Err(format!("NvAPI_Initialize: status {status}"));
     }
-    Ok(Api { device: host.device.as_raw() as usize, set_sleep_mode, sleep, marker })
+    Ok(Api {
+        device: host.device.as_raw() as usize,
+        set_sleep_mode,
+        sleep,
+        marker,
+    })
 }
 
 /// The counter the frames' numbers come from (the first is 1).
@@ -303,7 +330,10 @@ const POSTED: usize = 4;
 
 fn submitting() -> std::sync::MutexGuard<'static, Submitting> {
     static SUBMITTING: OnceLock<Mutex<Submitting>> = OnceLock::new();
-    SUBMITTING.get_or_init(Mutex::default).lock().unwrap_or_else(PoisonError::into_inner)
+    SUBMITTING
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Since the last line: sleeps, their microseconds and the longest; presents
@@ -320,7 +350,13 @@ static NOT_RUN: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
 fn mark(api: &Api, frame: u64, kind: Kind) {
-    let mut marker = Marker { version: version::<Marker>(), frame, kind: kind as u32, reserved0: 0, reserved: [0; 56] };
+    let mut marker = Marker {
+        version: version::<Marker>(),
+        frame,
+        kind: kind as u32,
+        reserved0: 0,
+        reserved: [0; 56],
+    };
     // SAFETY: the host device and a structure of the version it names.
     if unsafe { (api.marker)(api.device as *mut c_void, &mut marker) } != 0 {
         REFUSED.fetch_add(1, Relaxed);
@@ -381,7 +417,11 @@ pub fn frame_posted(token: u64) {
     if !ACTIVE.load(Relaxed) {
         return;
     }
-    let frame = if built != 0 { (built, true) } else { (number(), false) };
+    let frame = if built != 0 {
+        (built, true)
+    } else {
+        (number(), false)
+    };
     let mut submitting = submitting();
     submitting.posted.push_back(frame);
     while submitting.posted.len() > POSTED {
@@ -396,7 +436,10 @@ pub(crate) fn submit_begin() {
     let Some(api) = api() else { return };
     let frame = {
         let mut submitting = submitting();
-        let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
+        let frame = submitting
+            .posted
+            .pop_front()
+            .unwrap_or_else(|| (number(), false));
         submitting.current = Some(frame);
         frame.0
     };
@@ -407,7 +450,10 @@ pub(crate) fn submit_begin() {
 /// begins with, for [`present_end`]; 0 without the mode.
 pub(crate) fn present_begin() -> u64 {
     let Some(api) = api() else { return 0 };
-    let (frame, ticked) = submitting().current.take().unwrap_or_else(|| (number(), false));
+    let (frame, ticked) = submitting()
+        .current
+        .take()
+        .unwrap_or_else(|| (number(), false));
     if ticked { &OF_A_TICK } else { &OF_THEIR_OWN }.fetch_add(1, Relaxed);
     mark(api, frame, Kind::SubmitEnd);
     mark(api, frame, Kind::PresentStart);

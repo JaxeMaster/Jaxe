@@ -233,7 +233,11 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
         Code::Pause if matches!(bytes, [0xf3, 0x90, 0x90, ..]) => Some(Op::Replaced),
         // A zeroing loop replaced while this thread faulted on its `clzero` ([`replace_zero_loop`]): the jump to
         // its code.
-        Code::Jmp_rel32_64 if bytes.first() == Some(&0xe9) && in_arena(ins.near_branch_target()) => Some(Op::Replaced),
+        Code::Jmp_rel32_64
+            if bytes.first() == Some(&0xe9) && in_arena(ins.near_branch_target()) =>
+        {
+            Some(Op::Replaced)
+        }
         _ => None,
     };
     Decoded { op, next, short }
@@ -500,7 +504,8 @@ static REPLACING: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static KINDS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 #[cfg(windows)]
-static SITES: [(AtomicU64, AtomicU64); 512] = [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 512];
+static SITES: [(AtomicU64, AtomicU64); 512] =
+    [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 512];
 
 #[cfg(windows)]
 fn count_site(rip: u64, bit: u32) {
@@ -512,7 +517,12 @@ fn count_site(rip: u64, bit: u32) {
     for _ in 0..16 {
         let (addr, n) = &SITES[i % SITES.len()];
         let a = addr.load(Relaxed);
-        if a == key || (a == 0 && addr.compare_exchange(0, key, Relaxed, Relaxed).map_or_else(|x| x == key, |_| true)) {
+        if a == key
+            || (a == 0
+                && addr
+                    .compare_exchange(0, key, Relaxed, Relaxed)
+                    .map_or_else(|x| x == key, |_| true))
+        {
             n.fetch_add(1, Relaxed);
             return;
         }
@@ -522,10 +532,22 @@ fn count_site(rip: u64, bit: u32) {
 
 #[cfg(windows)]
 fn sites_text() -> String {
-    let mut all: Vec<(u64, u64)> = SITES.iter().map(|(a, n)| (a.load(Relaxed), n.load(Relaxed))).filter(|s| s.0 != 0).collect();
+    let mut all: Vec<(u64, u64)> = SITES
+        .iter()
+        .map(|(a, n)| (a.load(Relaxed), n.load(Relaxed)))
+        .filter(|s| s.0 != 0)
+        .collect();
     all.sort_by_key(|s| std::cmp::Reverse(s.1));
-    let kinds: Vec<String> = KINDS.iter().enumerate().map(|(i, k)| format!("{i}:{}", k.load(Relaxed))).collect();
-    let top: Vec<String> = all.iter().take(12).map(|(a, n)| format!("{:#x}/k{} {n}", a & ((1 << 56) - 1), a >> 56)).collect();
+    let kinds: Vec<String> = KINDS
+        .iter()
+        .enumerate()
+        .map(|(i, k)| format!("{i}:{}", k.load(Relaxed)))
+        .collect();
+    let top: Vec<String> = all
+        .iter()
+        .take(12)
+        .map(|(a, n)| format!("{:#x}/k{} {n}", a & ((1 << 56) - 1), a >> 56))
+        .collect();
     format!("kinds {} | sites {}", kinds.join(" "), top.join(", "))
 }
 
@@ -888,7 +910,10 @@ fn zero_loop_stub(limit: usize, stub: u64, end: u64) -> Option<([u8; 96], usize)
             self.len
         }
     }
-    let mut code = Code96 { bytes: [0; 96], len: 0 };
+    let mut code = Code96 {
+        bytes: [0; 96],
+        len: 0,
+    };
     code.extend_from_slice(&[0x9c, 0x51, 0x57, 0x52]); // pushfq; push rcx; push rdi; push rdx
     code.extend_from_slice(&[0x48 | high, 0x8b, 0xd0 | low]); // mov rdx, <limit>
     code.extend_from_slice(&[0x48, 0x89, 0xd1]); // mov rcx, rdx
@@ -925,7 +950,11 @@ static ARENAS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
 
 /// Whether `at` is in a block of replaced zeroing loops' code.
 fn in_arena(at: u64) -> bool {
-    ARENAS.iter().map(|a| a.load(std::sync::atomic::Ordering::Acquire)).take_while(|&a| a != 0).any(|a| at.wrapping_sub(a) < ARENA_LEN)
+    ARENAS
+        .iter()
+        .map(|a| a.load(std::sync::atomic::Ordering::Acquire))
+        .take_while(|&a| a != 0)
+        .any(|a| at.wrapping_sub(a) < ARENA_LEN)
 }
 /// Zeroing loops replaced so far.
 #[cfg(windows)]
@@ -944,7 +973,12 @@ fn branched_into(head: u64) -> Option<&'static str> {
         // (The title's image: Windows has no table for it; its own `.pdata` is read.)
         function_in_image(head)
     } else {
-        Some(unsafe { (image + u64::from((*entry).BeginAddress), image + u64::from((*entry).EndAddress)) })
+        Some(unsafe {
+            (
+                image + u64::from((*entry).BeginAddress),
+                image + u64::from((*entry).EndAddress),
+            )
+        })
     };
     let Some((begin, end)) = found else {
         return Some("no function table entry");
@@ -979,7 +1013,12 @@ fn function_in_image(at: u64) -> Option<(u64, u64)> {
     // SAFETY: queries, then reads of the image's headers and exception table, checked to lie inside the image.
     unsafe {
         let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-        if VirtualQuery(at as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
+        if VirtualQuery(
+            at as *const _,
+            &mut info,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        ) == 0
+        {
             return None;
         }
         let base = info.AllocationBase as u64;
@@ -998,12 +1037,18 @@ fn function_in_image(at: u64) -> Option<(u64, u64)> {
             return None;
         }
         let size = u64::from(u32_at(optional + 56));
-        let (table, table_len) = (u64::from(u32_at(optional + 112 + 3 * 8)), u64::from(u32_at(optional + 112 + 3 * 8 + 4)));
+        let (table, table_len) = (
+            u64::from(u32_at(optional + 112 + 3 * 8)),
+            u64::from(u32_at(optional + 112 + 3 * 8 + 4)),
+        );
         if at - base >= size || table == 0 || table + table_len > size {
             return None;
         }
         let rva = (at - base) as u32;
-        let entries = std::slice::from_raw_parts((base + table) as *const [u32; 3], (table_len / 12) as usize);
+        let entries = std::slice::from_raw_parts(
+            (base + table) as *const [u32; 3],
+            (table_len / 12) as usize,
+        );
         let next = entries.partition_point(|e| e[0] <= rva);
         let i = next.checked_sub(1)?;
         let [begin, end, _] = entries[i];
@@ -1020,7 +1065,10 @@ fn function_in_image(at: u64) -> Option<(u64, u64)> {
 fn refused(head: u64, bit: u32, why: &str) {
     static SAID: AtomicU32 = AtomicU32::new(0);
     if SAID.fetch_or(1 << bit, Relaxed) & 1 << bit == 0 {
-        tracing::debug!(at = format_args!("{head:#x}"), "console instruction: zeroing loop kept: {why}");
+        tracing::debug!(
+            at = format_args!("{head:#x}"),
+            "console instruction: zeroing loop kept: {why}"
+        );
     }
 }
 
@@ -1068,7 +1116,16 @@ unsafe fn replace_zero_loop(head: u64, limit: usize, end: u64) {
         };
         let mut protect = 0;
         // SAFETY: our fresh block, made executable (and kept writable for the next loops' code).
-        if arena != 0 && unsafe { VirtualProtect(arena as *const _, ARENA_LEN as usize, PAGE_EXECUTE_READWRITE, &mut protect) } == 0 {
+        if arena != 0
+            && unsafe {
+                VirtualProtect(
+                    arena as *const _,
+                    ARENA_LEN as usize,
+                    PAGE_EXECUTE_READWRITE,
+                    &mut protect,
+                )
+            } == 0
+        {
             arena = 0;
         }
         if arena != 0 {
@@ -1084,7 +1141,9 @@ unsafe fn replace_zero_loop(head: u64, limit: usize, end: u64) {
     let used = ARENA_USED.load(Relaxed);
     let stub = arena + used;
     let jump = i32::try_from(stub.wrapping_sub(head + 5) as i64).ok();
-    if let (true, Some(jump), Some((code, len))) = (arena != 0, jump, zero_loop_stub(limit, stub, end)) {
+    if let (true, Some(jump), Some((code, len))) =
+        (arena != 0, jump, zero_loop_stub(limit, stub, end))
+    {
         let mut new = [0xe9u8, 0, 0, 0, 0];
         new[1..].copy_from_slice(&jump.to_le_bytes());
         let (mut mask, mut value) = (0u64, 0u64);
@@ -1106,13 +1165,28 @@ unsafe fn replace_zero_loop(head: u64, limit: usize, end: u64) {
                 VirtualProtect(word as *const _, 8, protect, &mut protect);
                 FlushInstructionCache(GetCurrentProcess(), head as *const _, 5);
                 let n = LOOPS_REPLACED.fetch_add(1, Relaxed) + 1;
-                tracing::debug!(at = format_args!("{head:#x}"), stub = format_args!("{stub:#x}"), replaced = n, "console instruction: zeroing loop replaced");
+                tracing::debug!(
+                    at = format_args!("{head:#x}"),
+                    stub = format_args!("{stub:#x}"),
+                    replaced = n,
+                    "console instruction: zeroing loop replaced"
+                );
             } else {
                 refused(head, 3, "its code could not be made writable");
             }
         }
     } else {
-        refused(head, 4, if arena == 0 { "no block of ours near it" } else if jump.is_none() { "our block out of reach" } else { "no code for its limit register" });
+        refused(
+            head,
+            4,
+            if arena == 0 {
+                "no block of ours near it"
+            } else if jump.is_none() {
+                "our block out of reach"
+            } else {
+                "no code for its limit register"
+            },
+        );
     }
     REPLACING.store(false, std::sync::atomic::Ordering::Release);
 }
@@ -1137,7 +1211,10 @@ const PATCH_SPINS: u32 = 2;
 fn patches() -> u32 {
     static ON: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("JAXE_CONSOLE_PATCH").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(PATCH_LOOPS)
+        std::env::var("JAXE_CONSOLE_PATCH")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(PATCH_LOOPS)
     })
 }
 
@@ -1167,7 +1244,11 @@ unsafe fn skip_spin(at: u64, next: u64, wait: bool) {
     }
     let word = at & !7;
     let offset = (at - word) as usize;
-    let new: &[u8] = if wait && offset + 3 <= 8 { &[0xf3, 0x90, 0x90] } else { &[0xeb] };
+    let new: &[u8] = if wait && offset + 3 <= 8 {
+        &[0xf3, 0x90, 0x90]
+    } else {
+        &[0xeb]
+    };
     if REPLACING.swap(true, std::sync::atomic::Ordering::Acquire) {
         return;
     }
@@ -1187,7 +1268,12 @@ unsafe fn skip_spin(at: u64, next: u64, wait: bool) {
             VirtualProtect(word as *const _, 8, protect, &mut protect);
             FlushInstructionCache(GetCurrentProcess(), at as *const _, 3);
             let n = SPINS_REPLACED.fetch_add(1, Relaxed) + 1;
-            tracing::debug!(at = format_args!("{at:#x}"), wait, replaced = n, "console instruction: spin-wait replaced in place");
+            tracing::debug!(
+                at = format_args!("{at:#x}"),
+                wait,
+                replaced = n,
+                "console instruction: spin-wait replaced in place"
+            );
         }
     }
     REPLACING.store(false, std::sync::atomic::Ordering::Release);
@@ -1246,11 +1332,23 @@ mod spin_tests {
     #[test]
     fn spin_waits_and_their_replacements() {
         let ip = 0x1000;
-        assert_eq!(classify(&[0x0f, 0x01, 0xfa, 0x90], ip).op, Some(Op::Monitorx));
+        assert_eq!(
+            classify(&[0x0f, 0x01, 0xfa, 0x90], ip).op,
+            Some(Op::Monitorx)
+        );
         assert_eq!(classify(&[0x0f, 0x01, 0xfb, 0x90], ip).op, Some(Op::Mwaitx));
-        assert_eq!(classify(&[0xeb, 0x01, 0xfa, 0x90], ip).op, Some(Op::Replaced));
-        assert_eq!(classify(&[0xeb, 0x01, 0xfb, 0x90], ip).op, Some(Op::Replaced));
-        assert_eq!(classify(&[0xf3, 0x90, 0x90, 0xcc], ip).op, Some(Op::Replaced));
+        assert_eq!(
+            classify(&[0xeb, 0x01, 0xfa, 0x90], ip).op,
+            Some(Op::Replaced)
+        );
+        assert_eq!(
+            classify(&[0xeb, 0x01, 0xfb, 0x90], ip).op,
+            Some(Op::Replaced)
+        );
+        assert_eq!(
+            classify(&[0xf3, 0x90, 0x90, 0xcc], ip).op,
+            Some(Op::Replaced)
+        );
         // A plain short jump elsewhere, or a lone pause, is nothing of ours.
         assert_eq!(classify(&[0xeb, 0x01, 0x90, 0x90], ip).op, None);
         assert_eq!(classify(&[0xf3, 0x90, 0xcc, 0xcc], ip).op, None);
@@ -1266,12 +1364,19 @@ mod zero_loop_tests {
     fn run(reg: usize, cursor: u64, limit: u64) -> u64 {
         // SAFETY: a fresh executable page of ours, written then called as a function of no arguments.
         unsafe {
-            let page = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | 0x2000, PAGE_EXECUTE_READWRITE) as *mut u8;
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                4096,
+                MEM_COMMIT | 0x2000,
+                PAGE_EXECUTE_READWRITE,
+            ) as *mut u8;
             assert!(!page.is_null());
             let base = page as u64;
             let mut c = Vec::new();
             // Keep the nonvolatile registers the stub may name safe: push/pop them around.
-            c.extend_from_slice(&[0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57]);
+            c.extend_from_slice(&[
+                0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57,
+            ]);
             c.extend_from_slice(&[0x48, 0xb8]);
             c.extend_from_slice(&cursor.to_le_bytes());
             c.extend_from_slice(&[0x48 | (reg >> 3) as u8, 0xb8 + (reg & 7) as u8]);
@@ -1283,7 +1388,9 @@ mod zero_loop_tests {
             std::ptr::copy_nonoverlapping(c.as_ptr(), page, c.len());
             let end = base + 0x100;
             // end: pop the nonvolatile registers back; ret
-            let tail = [0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5f, 0x5e, 0x5b, 0xc3];
+            let tail = [
+                0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5f, 0x5e, 0x5b, 0xc3,
+            ];
             std::ptr::copy_nonoverlapping(tail.as_ptr(), page.add(0x100), tail.len());
             let (code, len) = zero_loop_stub(reg, stub, end).expect("a stub");
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.add(0x200), len);

@@ -98,7 +98,10 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 pub fn ask(budget: Option<u64>) {
     ASKED.store(budget.unwrap_or(0), Relaxed);
     if let Some(b) = budget {
-        tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);
+        tracing::info!(
+            "card memory: budget {} MB (--card-budget); the lower of it and the system's holds",
+            b >> 20
+        );
     }
 }
 
@@ -117,7 +120,8 @@ impl Figures {
     /// What the layer aims to stay under: the budget less a sixteenth of
     /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
-        self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST))
+        self.budget
+            .saturating_sub((self.budget / 16).max(MARGIN_LEAST))
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -147,7 +151,12 @@ struct Look {
     heaps: u64,
 }
 
-static LOOK: Mutex<Look> = Mutex::new(Look { frame: 0, at: None, figures: None, heaps: 0 });
+static LOOK: Mutex<Look> = Mutex::new(Look {
+    frame: 0,
+    at: None,
+    figures: None,
+    heaps: 0,
+});
 /// The card's room under the target at the last look, with the count of
 /// looks it is from, in one word ([`room`]): the count in the high 32 bits,
 /// the room in the low 32 in [`ROOM_UNIT`]s, [`NO_FIGURES`] where the system
@@ -165,7 +174,9 @@ const NO_FIGURES: u32 = u32::MAX;
 /// store with the next count of looks (wrapping at 32 bits; a count is only
 /// compared with another for change).
 fn publish_room(word: &AtomicU64, room: Option<u64>) {
-    let units = room.map_or(NO_FIGURES, |r| (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32);
+    let units = room.map_or(NO_FIGURES, |r| {
+        (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32
+    });
     let _ = word.fetch_update(std::sync::atomic::Ordering::Release, Relaxed, |w| {
         Some(((w >> 32).wrapping_add(1) & 0xFFFF_FFFF) << 32 | u64::from(units))
     });
@@ -176,7 +187,10 @@ fn publish_room(word: &AtomicU64, room: Option<u64>) {
 fn read_room(word: &AtomicU64) -> (u64, Option<u64>) {
     let w = word.load(std::sync::atomic::Ordering::Acquire);
     let units = w as u32;
-    (w >> 32, (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT))
+    (
+        w >> 32,
+        (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT),
+    )
 }
 
 /// The card's room under the target as of the last look ([`ROOM_LOOK`]),
@@ -195,24 +209,36 @@ pub(crate) fn set_room(room: Option<u64>) {
     publish_room(&ROOM_LOOK, room);
 }
 
-
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
 fn look() -> (Option<Figures>, u64) {
     let frame = crate::frame::current();
-    let mut l = LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if l.at.is_some_and(|at| l.frame == frame && at.elapsed() < HELD) {
+    let mut l = LOOK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if l.at
+        .is_some_and(|at| l.frame == frame && at.elapsed() < HELD)
+    {
         return (l.figures, l.heaps);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host().and_then(|h| h.video_memory()).map(|[system, used, ..]| Figures {
-        budget: if asked == 0 { system } else { system.min(asked) },
-        system,
-        used,
-    });
+    l.figures = crate::host::host()
+        .and_then(|h| h.video_memory())
+        .map(|[system, used, ..]| Figures {
+            budget: if asked == 0 {
+                system
+            } else {
+                system.min(asked)
+            },
+            system,
+            used,
+        });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
-    publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
+    publish_room(
+        &ROOM_LOOK,
+        l.figures.map(|f| f.target().saturating_sub(f.used)),
+    );
     PLACED_SINCE.store(0, Relaxed);
     (l.frame, l.at) = (frame, Some(Instant::now()));
     add(LOOKS, 1);
@@ -238,7 +264,8 @@ pub(crate) fn figures() -> Option<Figures> {
 static TEXTURE_DROP: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the title's band choice is the layer's (`stream_band` placed).
-static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TEXTURE_DROP_PLACED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The player's texture detail: `levels` below the title's choice.
 pub fn ask_texture_drop(levels: u32) {
@@ -276,7 +303,9 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else { return true };
+    let (Some(f), at_look) = look() else {
+        return true;
+    };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
     f.used + grown + bytes <= f.target()
 }
@@ -332,7 +361,10 @@ mod placement_budget_tests {
                     })
                 })
                 .collect();
-            workers.into_iter().map(|w| usize::from(w.join().unwrap())).sum::<usize>()
+            workers
+                .into_iter()
+                .map(|w| usize::from(w.join().unwrap()))
+                .sum::<usize>()
         });
         assert_eq!(winners, 1);
         assert_eq!(placed.load(Relaxed), 8);
@@ -379,7 +411,8 @@ pub(crate) fn pack_copies() -> bool {
     ASKED.unwrap_or_else(|| match BY_CARD.get() {
         Some(&pack) => pack,
         None => figures().is_some_and(|f| {
-            *BY_CARD.get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
+            *BY_CARD
+                .get_or_init(|| packs_on(crate::host::host().is_some_and(|h| h.is_amd()), f.budget))
         }),
     })
 }
@@ -432,7 +465,8 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let c: [u64; COUNTS] = std::array::from_fn(|i| COUNT[i].swap(0, Relaxed));
     let mb = |b: u64| b >> 20;
     let Some(f) = figures() else {
-        return "; the card's budget: the system reports no figures, so nothing is bounded".to_owned();
+        return "; the card's budget: the system reports no figures, so nothing is bounded"
+            .to_owned();
     };
     let mut by = [0u64; CLASSES.len()];
     for (pool, bytes) in a.largest(crate::hostmem::Place::Card) {
@@ -445,7 +479,11 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     by[Class::Cache as usize] += kept + a.free[crate::hostmem::Place::Card as usize];
     let named: u64 = by.iter().sum();
     by[Class::Required as usize] += f.used.saturating_sub(named);
-    let classes = CLASSES.iter().map(|&(class, name)| format!("{name} {}", mb(by[class as usize]))).collect::<Vec<_>>().join(", ");
+    let classes = CLASSES
+        .iter()
+        .map(|&(class, name)| format!("{name} {}", mb(by[class as usize])))
+        .collect::<Vec<_>>()
+        .join(", ");
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
         format!(
             "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
@@ -460,7 +498,11 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget < f.system {
+            " (--card-budget)"
+        } else {
+            ""
+        },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -492,15 +534,27 @@ mod tests {
     #[test]
     fn small_cards_place_to_80_percent_large_to_90() {
         const GIB: u64 = 1 << 30;
-        let f8 = Figures { budget: 7 * GIB, system: 7 * GIB, used: 0 };
+        let f8 = Figures {
+            budget: 7 * GIB,
+            system: 7 * GIB,
+            used: 0,
+        };
         assert_eq!(f8.reserve(), (7 * GIB) / 16);
         assert_eq!(place_limit(f8), (7 * GIB) / 10 * 8);
 
-        let f16 = Figures { budget: 15 * GIB, system: 15 * GIB, used: 0 };
+        let f16 = Figures {
+            budget: 15 * GIB,
+            system: 15 * GIB,
+            used: 0,
+        };
         assert_eq!(f16.reserve(), RESERVE_MOST);
         assert_eq!(place_limit(f16), (15 * GIB) / 10 * 9);
         // 16 GB card with ~4 GB taken by desktop apps.
-        let busy16 = Figures { budget: 11_600 << 20, system: 15 * GIB, used: 0 };
+        let busy16 = Figures {
+            budget: 11_600 << 20,
+            system: 15 * GIB,
+            used: 0,
+        };
         assert_eq!(place_limit(busy16), (11_600u64 << 20) / 10 * 9);
         const _: () = {
             assert!(16 * GIB < SHARE_UNDER);
@@ -521,7 +575,10 @@ mod tests {
         assert_eq!(read_room(&word), (3, None));
         // More room than the word holds: the most it holds, still a room.
         publish_room(&word, Some(u64::MAX));
-        assert_eq!(read_room(&word), (4, Some(u64::from(NO_FIGURES - 1) * ROOM_UNIT)));
+        assert_eq!(
+            read_room(&word),
+            (4, Some(u64::from(NO_FIGURES - 1) * ROOM_UNIT))
+        );
         // The count wraps at 32 bits.
         word.store((0xFFFF_FFFF << 32) | u64::from(NO_FIGURES), Relaxed);
         publish_room(&word, Some(ROOM_UNIT));
@@ -553,7 +610,11 @@ mod tests {
                         if count == 0 {
                             assert_eq!(room, None, "before the first look");
                         } else {
-                            assert_eq!(room, Some(room_of(count)), "look {count} read with another look's room");
+                            assert_eq!(
+                                room,
+                                Some(room_of(count)),
+                                "look {count} read with another look's room"
+                            );
                         }
                         assert!(count >= last, "a look read before one already read");
                         last = count;
@@ -567,7 +628,10 @@ mod tests {
             publish_room(&WORD, Some(room_of(count)));
         }
         DONE.store(true, Relaxed);
-        let reads: u64 = readers.into_iter().map(|r| r.join().expect("a reader held")).sum();
+        let reads: u64 = readers
+            .into_iter()
+            .map(|r| r.join().expect("a reader held"))
+            .sum();
         assert!(reads > 0);
         assert_eq!(read_room(&WORD), (200_000, Some(room_of(200_000))));
     }

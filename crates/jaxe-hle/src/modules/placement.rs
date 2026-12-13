@@ -132,7 +132,11 @@ fn described(relation: u32) -> Option<Vec<Vec<u8>>> {
     if len == 0 || describe(relation, words.as_mut_ptr().cast(), &mut len) == 0 {
         return None;
     }
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).take(len as usize).collect();
+    let bytes: Vec<u8> = words
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .take(len as usize)
+        .collect();
     let mut entries = Vec::new();
     let mut at = 0;
     while at + 8 <= bytes.len() {
@@ -150,7 +154,10 @@ fn described(relation: u32) -> Option<Vec<Vec<u8>>> {
 
 /// The `n` bytes of `bytes` at `at` as a number.
 fn word(bytes: &[u8], at: usize, n: usize) -> u64 {
-    bytes[at..at + n].iter().rev().fold(0u64, |v, &b| v << 8 | u64::from(b))
+    bytes[at..at + n]
+        .iter()
+        .rev()
+        .fold(0u64, |v, &b| v << 8 | u64::from(b))
 }
 
 /// The host's cores: of each, its efficiency class and its processors.
@@ -233,7 +240,10 @@ fn better() -> Option<u64> {
     const ENTRY: usize = 56;
     let cores = classed_cores().ok()?;
     let fastest = cores.iter().map(|core| core.0).max()?;
-    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
+    let fast = cores
+        .iter()
+        .filter(|core| core.0 == fastest)
+        .fold(0, |all, core| all | core.1);
     // (size, the processors under it) of each third-level cache over them.
     let caches: Vec<(u64, u64)> = described(CACHE)
         .unwrap_or_default()
@@ -243,7 +253,11 @@ fn better() -> Option<u64> {
         .filter(|cache| cache.1 & fast != 0)
         .collect();
     let under = largest_cache_mask(&caches, fast, single_ccd_on());
-    Some(if under & fast != 0 { under & fast } else { fast })
+    Some(if under & fast != 0 {
+        under & fast
+    } else {
+        fast
+    })
 }
 
 /// Fewest processors the title's threads are bound to (`fast`); fewer better ones bind nothing.
@@ -304,11 +318,15 @@ fn chosen() -> Option<usize> {
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
     if get(process, &mut allowed, &mut system) == 0 {
-        tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
+        tracing::warn!(
+            "thread placement: the host would not say the process's processors; nothing is bound"
+        );
         return None;
     }
     let Some(better) = better() else {
-        tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
+        tracing::info!(
+            "thread placement: the host does not describe its cores in one group; nothing is bound"
+        );
         return None;
     };
     // (Inside what the process was started with.)
@@ -372,7 +390,64 @@ fn current_thread() -> *mut c_void {
 
 /// Binds the calling thread, one that runs title code, where the title's
 /// threads run (the module's text). Called first by such a thread.
+/// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
+const FTZ_DAZ: u32 = 0x8000 | 0x0040;
+
+/// Whether title threads get [`FTZ_DAZ`]: on unless `JAXE_DENORMALS=keep`.
+fn flush_denormals() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let keep = std::env::var("JAXE_DENORMALS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"));
+        tracing::info!(
+            flush = !keep,
+            "title threads: denormal floats flushed to zero as on the console (JAXE_DENORMALS=keep turns it off)"
+        );
+        !keep
+    })
+}
+
+/// Sets flush-to-zero and denormals-are-zero on the calling thread, as the
+/// console runs title code. A Windows thread starts with both off, and the
+/// title's audio (reverb tails, filters and voices fading out) then decays
+/// into denormal floats, which the processor handles 10 to 100 times
+/// slower: the more tails a session has left decaying, the more CPU the
+/// mixer needs, until it misses its 5 ms blocks and the sound crackles
+/// (after 20 to 30 minutes of play, the CPU time rising all the while).
+pub fn console_float_mode() {
+    if !flush_denormals() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut csr = 0u32;
+        // SAFETY: reads and writes this thread's SSE control word; only the
+        // two denormal bits change.
+        unsafe {
+            std::arch::asm!("stmxcsr [{}]", in(reg) &raw mut csr, options(nostack));
+            csr |= FTZ_DAZ;
+            std::arch::asm!("ldmxcsr [{}]", in(reg) &raw const csr, options(nostack));
+        }
+    }
+}
+
+/// A title thread's start routine and its parameter, for [`title_start`].
+struct Start {
+    start: extern "system" fn(*mut c_void) -> u32,
+    parameter: *mut c_void,
+}
+
+/// Where a title image's new thread starts: the console's floating point
+/// mode first, then the title's own start routine.
+extern "system" fn title_start(start: *mut c_void) -> u32 {
+    // SAFETY: made by `CreateThread` below with `Box::into_raw`, for this
+    // thread alone.
+    let Start { start, parameter } = *unsafe { Box::from_raw(start.cast::<Start>()) };
+    console_float_mode();
+    start(parameter)
+}
+
 pub fn title_thread() {
+    console_float_mode();
     bind(current_thread(), Side::Title);
 }
 
@@ -380,6 +455,7 @@ pub fn title_thread() {
 /// (`jaxe_gpu::on_frame_thread`), also raised to the task workers' priority
 /// when `JAXE_RECORD_PRIORITY=1` is set ([`raise_frame_thread`]).
 fn frame_thread() {
+    console_float_mode();
     bind(current_thread(), Side::Layer);
     raise_frame_thread();
 }
@@ -392,7 +468,8 @@ fn raise_frame_thread() {
     if !recording_on() {
         return;
     }
-    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    let set =
+        host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
     if set(current_thread(), PRIORITY_HIGHEST) == 0 {
         if RAISED[1].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
@@ -443,10 +520,45 @@ pub extern "system" fn CreateThread(
     id: *mut u32,
 ) -> *mut c_void {
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
+    // The title's start routine behind ours, which sets the console's
+    // floating point mode first ([`title_start`]).
+    let (start, parameter, wrapped) = if !start.is_null() && flush_denormals() {
+        // SAFETY: the title passes a thread start routine.
+        let routine = unsafe {
+            std::mem::transmute::<*const c_void, extern "system" fn(*mut c_void) -> u32>(start)
+        };
+        let wrapped = Box::into_raw(Box::new(Start {
+            start: routine,
+            parameter,
+        }));
+        (
+            title_start as *const c_void,
+            wrapped.cast::<c_void>(),
+            Some(wrapped),
+        )
+    } else {
+        (start, parameter, None)
+    };
+    let free_if_not_made = |thread: *mut c_void| {
+        if thread.is_null()
+            && let Some(wrapped) = wrapped
+        {
+            // SAFETY: no thread was made to take it.
+            drop(unsafe { Box::from_raw(wrapped) });
+        }
+        thread
+    };
     if bound_to().is_none() {
-        return create(attributes, stack, start, parameter, flags, id);
+        return free_if_not_made(create(attributes, stack, start, parameter, flags, id));
     }
-    let thread = create(attributes, stack, start, parameter, flags | CREATE_SUSPENDED, id);
+    let thread = free_if_not_made(create(
+        attributes,
+        stack,
+        start,
+        parameter,
+        flags | CREATE_SUSPENDED,
+        id,
+    ));
     if thread.is_null() {
         return thread;
     }
@@ -472,7 +584,11 @@ pub extern "system" fn SetThreadAffinityMask(thread: *mut c_void, mask: usize) -
             });
             bound
         }
-        None => host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(thread, mask),
+        None => {
+            host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize)(
+                thread, mask,
+            )
+        }
     }
 }
 
@@ -480,8 +596,16 @@ fn host_cores() -> Result<[u64; CONSOLE_PROCESSORS], NoCores> {
     // (efficiency class, the core's processors)
     let found = classed_cores()?;
     // On a host with two kinds of core, the faster kind (the higher class).
-    let fastest = found.iter().map(|core| core.0).max().ok_or(NoCores::NotTold)?;
-    let mut masks: Vec<u64> = found.iter().filter(|core| core.0 == fastest && core.1 != 0).map(|core| core.1).collect();
+    let fastest = found
+        .iter()
+        .map(|core| core.0)
+        .max()
+        .ok_or(NoCores::NotTold)?;
+    let mut masks: Vec<u64> = found
+        .iter()
+        .filter(|core| core.0 == fastest && core.1 != 0)
+        .map(|core| core.1)
+        .collect();
     masks.sort_unstable_by_key(|mask| mask.trailing_zeros());
     if masks.len() < CONSOLE_PROCESSORS {
         return Err(NoCores::Few(masks.len()));
@@ -502,7 +626,11 @@ fn listed(mask: u64) -> String {
         while n < 64 && mask >> n & 1 == 1 {
             n += 1;
         }
-        out.push(if n - 1 == first { format!("{first}") } else { format!("{first}-{}", n - 1) });
+        out.push(if n - 1 == first {
+            format!("{first}")
+        } else {
+            format!("{first}-{}", n - 1)
+        });
     }
     out.join(", ")
 }
@@ -527,7 +655,9 @@ fn placed(mask: u64) -> Placed {
     }
     match cores() {
         Ok(cores) => Placed::Host(
-            (0..CONSOLE_PROCESSORS).filter(|k| mask >> k & 1 == 1).fold(0, |host, k| host | cores[k]),
+            (0..CONSOLE_PROCESSORS)
+                .filter(|k| mask >> k & 1 == 1)
+                .fold(0, |host, k| host | cores[k]),
         ),
         Err(_) => Placed::Dropped,
     }
@@ -549,7 +679,10 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
             accepted = done,
             "thread placement: the title places a thread on console processors; it runs on the host's"
         ),
-        None => tracing::debug!(console = listed(mask), "thread placement: the title places a thread on console processors; not passed on"),
+        None => tracing::debug!(
+            console = listed(mask),
+            "thread placement: the title places a thread on console processors; not passed on"
+        ),
     }
 }
 
@@ -591,7 +724,8 @@ fn recording_priority(thread: *mut c_void, mask: u64) {
     if !recording_on() || mask == 0 || mask & !RECORDING_PROCESSORS != 0 {
         return;
     }
-    let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    let set =
+        host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
     if set(thread, PRIORITY_HIGHEST) == 0 {
         if RAISED[1].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
@@ -623,13 +757,20 @@ pub extern "system" fn SetThreadGroupAffinity(
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
     recording_priority(thread, asked.mask as u64);
-    let placed = if mode() == Mode::Title { placed(asked.mask as u64) } else { Placed::Dropped };
+    let placed = if mode() == Mode::Title {
+        placed(asked.mask as u64)
+    } else {
+        Placed::Dropped
+    };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
         Placed::Host(mask) => {
             // (The group as the title has it: it reads the thread's own
             // first, and the cores are all of group 0.)
-            let host = GroupAffinity { mask: mask as usize, ..asked };
+            let host = GroupAffinity {
+                mask: mask as usize,
+                ..asked
+            };
             let done = set(thread, &host, previous);
             said(asked.mask as u64, Some(mask), done != 0);
             done
@@ -646,6 +787,49 @@ pub extern "system" fn SetThreadGroupAffinity(
     }
 }
 
+/// The title's own `SetThreadPriority`: the priority it asks for is held at
+/// above normal at most (`JAXE_TITLE_PRIO_CLAMP=1`), so that the threads it
+/// lifts to the highest cannot crowd out the ones it waits for - the
+/// priority inversion that cost the reference 13-28 % of its frames over
+/// 50 ms on a 6-core host (2 % with the clamp). Time critical (15) and the
+/// background mode calls pass as asked.
+pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let priority = if title_prio_clamp() {
+        clamped_title_priority(priority)
+    } else {
+        priority
+    };
+    let set =
+        host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
+    set(thread, priority)
+}
+
+/// `JAXE_TITLE_PRIO_CLAMP=1`: the title's threads at above normal at most.
+fn title_prio_clamp() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("JAXE_TITLE_PRIO_CLAMP").ok().as_deref().map(str::trim),
+            Some("1" | "on" | "true")
+        );
+        if on {
+            tracing::info!("thread priority: the title's threads at above normal at most (JAXE_TITLE_PRIO_CLAMP)");
+        }
+        on
+    })
+}
+
+/// `priority` held at above normal (1) at most; time critical (15) and the
+/// background mode begin/end (0x10000, 0x20000) kept.
+fn clamped_title_priority(priority: i32) -> i32 {
+    const ABOVE_NORMAL: i32 = 1;
+    const TIME_CRITICAL: i32 = 15;
+    match priority {
+        TIME_CRITICAL | 0x10000 | 0x20000 => priority,
+        _ => priority.min(ABOVE_NORMAL),
+    }
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "placement",
@@ -655,7 +839,12 @@ pub(crate) fn module() -> HleModule {
             "api-ms-win-core-processtopology-*",
             "api-ms-win-core-processthreads-*",
         ],
-        exports: vec![hle_export!(SetThreadGroupAffinity), hle_export!(SetThreadAffinityMask), hle_export!(CreateThread)],
+        exports: vec![
+            hle_export!(SetThreadGroupAffinity),
+            hle_export!(SetThreadAffinityMask),
+            hle_export!(CreateThread),
+            hle_export!(SetThreadPriority),
+        ],
     }
 }
 
@@ -667,15 +856,24 @@ mod tests {
     fn symmetric_l3_domains_choose_one_when_enabled() {
         let first = 0xffff;
         let second = 0xffff_0000;
-        assert_eq!(largest_cache_mask(&[(32, second), (32, first)], first | second, true), first);
-        assert_eq!(largest_cache_mask(&[(32, second), (32, first)], first | second, false), first | second);
+        assert_eq!(
+            largest_cache_mask(&[(32, second), (32, first)], first | second, true),
+            first
+        );
+        assert_eq!(
+            largest_cache_mask(&[(32, second), (32, first)], first | second, false),
+            first | second
+        );
     }
 
     #[test]
     fn symmetric_l3_domains_smaller_than_console_keep_union() {
         let first = 0x0fff;
         let second = 0x0fff_0000;
-        assert_eq!(largest_cache_mask(&[(32, first), (32, second)], first | second, true), first | second);
+        assert_eq!(
+            largest_cache_mask(&[(32, first), (32, second)], first | second, true),
+            first | second
+        );
     }
 
     #[test]
@@ -683,13 +881,21 @@ mod tests {
         let fourteen = (1u64 << CONSOLE_PROCESSORS) - 1;
         let second_fourteen = fourteen << 16;
         assert_eq!(
-            largest_cache_mask(&[(32, second_fourteen), (32, fourteen)], fourteen | second_fourteen, true),
+            largest_cache_mask(
+                &[(32, second_fourteen), (32, fourteen)],
+                fourteen | second_fourteen,
+                true
+            ),
             fourteen
         );
         let thirteen = (1u64 << (CONSOLE_PROCESSORS - 1)) - 1;
         let second_thirteen = thirteen << 16;
         assert_eq!(
-            largest_cache_mask(&[(32, second_thirteen), (32, thirteen)], thirteen | second_thirteen, true),
+            largest_cache_mask(
+                &[(32, second_thirteen), (32, thirteen)],
+                thirteen | second_thirteen,
+                true
+            ),
             thirteen | second_thirteen
         );
     }

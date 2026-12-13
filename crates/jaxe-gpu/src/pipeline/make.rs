@@ -37,9 +37,196 @@ use std::time::{Duration, Instant};
 use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 
+/// Previously drawn graphics PSOs stay live on the next startup.
+static PREWARMING: AtomicBool = AtomicBool::new(false);
+static DRAWN_COMMIT_LOW: AtomicBool = AtomicBool::new(false);
+static DRAWN_COMMIT_WARNED: AtomicBool = AtomicBool::new(false);
+const DRAWN_LOW_COMMIT_HEADROOM_BYTES: u64 = 4 << 30;
+const DRAWN_COMMIT_CHECK_STRIDE: u64 = 64;
+
+#[repr(C)]
+struct MemoryStatusEx {
+    dw_length: u32,
+    dw_memory_load: u32,
+    ull_total_phys: u64,
+    ull_avail_phys: u64,
+    ull_total_page_file: u64,
+    ull_avail_page_file: u64,
+    ull_total_virtual: u64,
+    ull_avail_virtual: u64,
+    ull_avail_extended_virtual: u64,
+}
+
+fn system_commit() -> Option<(u64, u64)> {
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut mem: MemoryStatusEx = unsafe { std::mem::zeroed() };
+    mem.dw_length = size_of::<MemoryStatusEx>() as u32;
+    // SAFETY: initialized MEMORYSTATUSEX with its required structure size.
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some((
+        mem.ull_total_page_file
+            .saturating_sub(mem.ull_avail_page_file),
+        mem.ull_total_page_file,
+    ))
+}
+
+fn drawn_commit_headroom_low(headroom: u64) -> bool {
+    headroom < DRAWN_LOW_COMMIT_HEADROOM_BYTES
+}
+
+fn refresh_drawn_commit_guard() {
+    if DRAWN_COMMIT_LOW.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Some((used, limit)) = system_commit()
+        && drawn_commit_headroom_low(limit.saturating_sub(used))
+    {
+        DRAWN_COMMIT_LOW.store(true, Ordering::Relaxed);
+        if !DRAWN_COMMIT_WARNED.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                used_mib = used >> 20,
+                limit_mib = limit >> 20,
+                headroom_mib = limit.saturating_sub(used) >> 20,
+                floor_mib = DRAWN_LOW_COMMIT_HEADROOM_BYTES >> 20,
+                "pipelines: Windows commit headroom fell below 4 GiB; pausing drawn-pipeline and quad mask variant retention to avoid OOM"
+            );
+        }
+    }
+}
+
+fn parse_keep_drawn_pipelines(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
+fn keep_drawn_pipelines_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        preload()
+            && parse_keep_drawn_pipelines(
+                std::env::var("JAXE_KEEP_DRAWN_PIPELINES").ok().as_deref(),
+            )
+    })
+}
+
+fn drawn_before(key: &str) -> bool {
+    static DRAWN: OnceLock<HashSet<String>> = OnceLock::new();
+    DRAWN.get_or_init(|| {
+        refresh_drawn_commit_guard();
+        let drawn = super::created::drawn();
+        tracing::info!(count = drawn.len(), "pipelines: graphics pipelines drawn in earlier runs are kept resident (JAXE_KEEP_DRAWN_PIPELINES=0 to disable)");
+        drawn
+    }).contains(key)
+}
+
+fn keep_drawn_pipeline(key: &str) -> bool {
+    keep_drawn_pipelines_enabled() && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed) && drawn_before(key)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColdDriver {
+    Off,
+    Drawn,
+    All,
+}
+
+fn parse_cold_driver(value: Option<&str>) -> ColdDriver {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("0" | "off" | "false" | "no") => ColdDriver::Off,
+        Some("all") => ColdDriver::All,
+        _ => ColdDriver::Drawn,
+    }
+}
+
+fn cold_driver_mode() -> ColdDriver {
+    static MODE: OnceLock<ColdDriver> = OnceLock::new();
+    *MODE.get_or_init(|| parse_cold_driver(std::env::var("JAXE_PRELOAD_COLD").ok().as_deref()))
+}
+
+fn drawn_ever(key: &str) -> bool {
+    static DRAWN: OnceLock<HashSet<String>> = OnceLock::new();
+    DRAWN.get_or_init(|| {
+        let drawn = super::created::drawn();
+        tracing::info!(count = drawn.len(), "pipelines: with the driver's own cache cold, graphics pipelines drawn in earlier runs are made at the start and released (JAXE_PRELOAD_COLD=off: not)");
+        drawn
+    }).contains(key)
+}
+
+fn warms_driver_for(
+    mode: ColdDriver,
+    compute: bool,
+    maybe_cold: bool,
+    drawn: impl FnOnce() -> bool,
+) -> bool {
+    !compute
+        && maybe_cold
+        && match mode {
+            ColdDriver::Off => false,
+            ColdDriver::All => true,
+            ColdDriver::Drawn => drawn(),
+        }
+}
+
+fn warms_driver(compute: bool, key: &str) -> bool {
+    let mode = cold_driver_mode();
+    warms_driver_for(
+        mode,
+        compute,
+        mode != ColdDriver::Off && super::blobs::driver_cache_maybe_cold(),
+        || drawn_ever(key),
+    )
+}
+
+const DEFAULT_HOT_MAX: usize = 4096;
+fn parse_hot_max(raw: Option<&str>) -> usize {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEFAULT_HOT_MAX;
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" => 0,
+        "all" | "max" | "unlimited" => usize::MAX,
+        other => other.parse::<usize>().unwrap_or(DEFAULT_HOT_MAX),
+    }
+}
+
+fn hot_max() -> usize {
+    static MAX: OnceLock<usize> = OnceLock::new();
+    *MAX.get_or_init(|| {
+        let max = parse_hot_max(std::env::var("JAXE_PRELOAD_HOT_MAX").ok().as_deref());
+        tracing::info!(
+            hot_max = max,
+            "pipelines: hot-PSO resident preload cap (JAXE_PRELOAD_HOT_MAX)"
+        );
+        max
+    })
+}
+
+fn preload_resident_enabled() -> bool {
+    if PREWARMING.load(Ordering::Relaxed) {
+        return false;
+    }
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        !std::env::var("JAXE_PRELOAD_RESIDENT").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false"
+            )
+        })
+    })
+}
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
+    /// The quad mask variant of another pipeline's ([`Pending::quad_of`]): the
+    /// driver compiles its pixel program as another program.
+    quad: bool,
     pub(crate) graphics: Option<Box<GraphicsState>>,
     queue_state: AtomicU8,
     made: OnceLock<Option<HostPipeline>>,
@@ -68,6 +255,9 @@ pub(crate) struct Pending {
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
+    /// Marked from the previous run's first-draw-ordered hot list.
+    preload_resident: AtomicBool,
+    hot_noted: AtomicBool,
 }
 
 // SAFETY: D3D12 objects are free-threaded; the graphics state (whose input
@@ -78,7 +268,10 @@ unsafe impl Sync for Pending {}
 
 impl Pending {
     pub(crate) fn new(shaders: Vec<Arc<Shader>>, graphics: Option<Box<GraphicsState>>) -> Pending {
-        let key = key_of(shaders.iter().map(|s| (s.stage, s.hash.as_str())), graphics.as_deref());
+        let key = key_of(
+            shaders.iter().map(|s| (s.stage, s.hash.as_str())),
+            graphics.as_deref(),
+        );
         Pending {
             shaders,
             graphics,
@@ -93,7 +286,19 @@ impl Pending {
             dropped_once: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: None,
+            preload_resident: AtomicBool::new(false),
+            hot_noted: AtomicBool::new(false),
+            quad: false,
         }
+    }
+
+    /// Each of its shaders as the host driver compiles it: a quad mask
+    /// variant's pixel program is another program than its base's.
+    fn stage_keys(&self) -> impl Iterator<Item = usize> + '_ {
+        let quad = self.quad;
+        self.shaders
+            .iter()
+            .map(move |s| Arc::as_ptr(s) as usize | usize::from(quad && s.stage == "pixel"))
     }
 
     /// What the quad mask variant of `base`'s host pipeline is made from
@@ -102,6 +307,7 @@ impl Pending {
     pub(crate) fn quad_of(base: &Arc<Pending>) -> Pending {
         Pending {
             shaders: base.shaders.clone(),
+            quad: true,
             graphics: None,
             queue_state: AtomicU8::new(NOT_QUEUED),
             made: OnceLock::new(),
@@ -114,6 +320,8 @@ impl Pending {
             dropped_once: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: Some(base.clone()),
+            preload_resident: AtomicBool::new(false),
+            hot_noted: AtomicBool::new(false),
         }
     }
 
@@ -160,12 +368,29 @@ impl Pending {
         // and released again, 102,687 in 43 to 47 s of the menu's hold
         // (two runs: 17 GB of blobs read). A draw asking for it
         // since makes it now; one asking later finds it released.
-        let warming = (!self.computes() || self.lazy.load(Ordering::Relaxed))
-            && self.asked.load(Ordering::Relaxed) == u64::MAX;
+        let prewarming = PREWARMING.load(Ordering::Relaxed);
+        let computes = self.computes();
+        let defer_compute = computes && self.lazy.load(Ordering::Relaxed);
+        let keep_drawn = !prewarming && !computes && keep_drawn_pipeline(&self.key);
+        let hot = !prewarming
+            && !computes
+            && self.preload_resident.load(Ordering::Relaxed)
+            && preload_resident_enabled()
+            && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+        let keep_quad = !prewarming
+            && !computes
+            && self.base.is_some()
+            && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
+        let keep_resident =
+            !prewarming && ((computes && !defer_compute) || keep_drawn || keep_quad || hot);
+        let for_driver = !prewarming && !keep_resident && warms_driver(computes, &self.key);
+        let warming = (!keep_resident && (defer_compute || !computes))
+            && self.asked.load(Ordering::Relaxed) == u64::MAX
+            && !for_driver;
         let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
         if passed {
             let released = {
-                let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+                let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
                 let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
                 if !asked {
                     self.warmed.store(true, Ordering::Relaxed);
@@ -181,9 +406,9 @@ impl Pending {
             }
             made = host();
         }
-        let compute = made.is_some() && self.computes();
-        let keep = made.is_none() || compute || {
-            let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        let compute = made.is_some() && computes;
+        let keep = made.is_none() || compute || keep_resident || {
+            let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
             let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
             if !asked {
                 self.warmed.store(true, Ordering::Relaxed);
@@ -192,11 +417,26 @@ impl Pending {
             asked
         };
         if keep {
-            let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
-            kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
+            let kept = if compute {
+                &KEPT_COMPUTE
+            } else if hot {
+                &KEPT_HOT
+            } else {
+                &KEPT_FOR_DRAWS
+            };
+            let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
+            if (keep_drawn || keep_quad || hot)
+                && made.is_some()
+                && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE)
+            {
+                refresh_drawn_commit_guard();
+            }
             let _ = self.made.set(made);
         } else {
             RELEASED.fetch_add(1, Ordering::Relaxed);
+            if for_driver && made.is_some() {
+                MADE_FOR_DRIVER.fetch_add(1, Ordering::Relaxed);
+            }
             drop(made);
         }
         {
@@ -205,7 +445,12 @@ impl Pending {
             done.notify_all();
         }
         #[cfg(feature = "diagnostics")]
-        if let Some((count, first, last)) = self.dropped.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some((count, first, last)) = self
+            .dropped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             tracing::debug!(
                 count,
                 first,
@@ -227,7 +472,10 @@ impl Pending {
     /// decoration bake draws its characters' skin once, while it loads.
     fn lasting(&self) -> bool {
         self.computes()
-            || self.shaders.iter().any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
+            || self
+                .shaders
+                .iter()
+                .any(|s| crate::draw::BAKE_PIXEL_SHADERS.contains(&s.hash.as_str()))
     }
 
     /// Its shaders with the title's names for them, from their containers
@@ -237,7 +485,14 @@ impl Pending {
         let named: Vec<String> = self
             .shaders
             .iter()
-            .map(|s| format!("{} {} {}", s.stage, s.hash, entry_name(&s.container).unwrap_or("?")))
+            .map(|s| {
+                format!(
+                    "{} {} {}",
+                    s.stage,
+                    s.hash,
+                    entry_name(&s.container).unwrap_or("?")
+                )
+            })
             .collect();
         named.join(", ")
     }
@@ -245,13 +500,21 @@ impl Pending {
 
 /// What identifies a title pipeline across runs: its shaders, by stage and
 /// container hash, and all its graphics state holds.
-pub(crate) fn key_of<'a>(shaders: impl Iterator<Item = (&'a str, &'a str)>, graphics: Option<&GraphicsState>) -> String {
+pub(crate) fn key_of<'a>(
+    shaders: impl Iterator<Item = (&'a str, &'a str)>,
+    graphics: Option<&GraphicsState>,
+) -> String {
     let mut key = blake3::Hasher::new();
     for (stage, hash) in shaders {
         key.update(stage.as_bytes());
         key.update(hash.as_bytes());
     }
-    key.update(graphics.map(|g| g.describe()).unwrap_or_default().as_bytes());
+    key.update(
+        graphics
+            .map(|g| g.describe())
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     key.finalize().to_hex()[..32].to_owned()
 }
 
@@ -317,6 +580,8 @@ pub(crate) fn missing(p: &Pending) -> Option<String> {
 /// Graphics pipelines kept for the draws that asked for them, compute
 /// pipelines (all kept), and the graphics pipelines released as soon as
 /// made because nothing had asked ([`Pending::make`]).
+static KEPT_HOT: AtomicU64 = AtomicU64::new(0);
+static MADE_FOR_DRIVER: AtomicU64 = AtomicU64::new(0);
 static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
@@ -339,12 +604,23 @@ pub(crate) fn waiting() -> u64 {
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     let frame = crate::frame::current();
+    if !p.computes() && !p.hot_noted.swap(true, Ordering::Relaxed) {
+        super::created::note_hot(&p.key);
+    }
     if p.asked.load(Ordering::Relaxed) == u64::MAX
-        && p.asked.compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed).is_ok()
-        && let Some(base) = &p.base
+        && p.asked
+            .compare_exchange(u64::MAX, frame, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
     {
-        // The next start makes the variant with its pipeline ([`listed`]).
-        super::created::note_quad(&base.key);
+        // Record this pipeline as actually used, for prioritizing next run's compile order.
+        super::created::note_used(&p.key);
+        if !p.computes() {
+            super::created::note_drawn(&p.key);
+        }
+        if let Some(base) = &p.base {
+            // The next start makes the variant with its pipeline ([`listed`]).
+            super::created::note_quad(&base.key);
+        }
     }
     if p.made.get().is_none() {
         start(p, REQUESTED);
@@ -392,7 +668,9 @@ fn may_drop(p: &Pending) -> bool {
         ms.map(Duration::from_millis)
     });
     !p.dropped_once.load(Ordering::Relaxed)
-        || p.dropped_since.get().is_some_and(|t| window.is_none_or(|w| t.elapsed() < w))
+        || p.dropped_since
+            .get()
+            .is_some_and(|t| window.is_none_or(|w| t.elapsed() < w))
 }
 
 /// `JAXE_PIPELINE_SMOOTH=1`: draws the title repeats every frame wait at most the frame budget (8 ms unless
@@ -402,7 +680,9 @@ fn smooth() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var_os("JAXE_PIPELINE_SMOOTH").is_some_and(|v| v == "1");
         if on {
-            tracing::info!("pipelines: smooth compiles (JAXE_PIPELINE_SMOOTH=1): no long waits, pop-in instead");
+            tracing::info!(
+                "pipelines: smooth compiles (JAXE_PIPELINE_SMOOTH=1): no long waits, pop-in instead"
+            );
         }
         on
     })
@@ -559,7 +839,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut said = Duration::from_secs(60);
         while p.made.get().is_none() {
-            held = done.wait_timeout(held, Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+            held = done
+                .wait_timeout(held, Duration::from_secs(1))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
             if started.elapsed() >= said {
                 said *= 2;
                 tracing::warn!(
@@ -573,7 +856,10 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     }
     let waited = started.elapsed();
     // Remember slow compute loads (>= 50 ms) so future runs preload them ahead of dispatch.
-    if p.computes() && waited >= Duration::from_millis(50) && p.made.get().is_some_and(Option::is_some) {
+    if p.computes()
+        && waited >= Duration::from_millis(50)
+        && p.made.get().is_some_and(Option::is_some)
+    {
         super::opening::note_slow(&p.key);
     }
     let mut episode = EPISODE.lock().unwrap_or_else(|e| e.into_inner());
@@ -723,7 +1009,7 @@ const LASTING_BANK: Duration = Duration::from_secs(8);
 
 /// Puts `p`, asked for and not taken by a worker yet, at the front of the queue.
 fn bump(p: &Arc<Pending>) {
-    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     if p.queue_state.load(Ordering::Relaxed) == REQUESTED {
         // The entry further back is passed over once a worker has taken it.
         queue.requested.push_front(p.clone());
@@ -750,7 +1036,7 @@ fn bump(p: &Arc<Pending>) {
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
-    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     let state = p.queue_state.load(Ordering::Relaxed);
     if state != QUEUED && state != REQUESTED {
         return false;
@@ -873,7 +1159,10 @@ fn until_made(p: &Pending, left: Duration) {
         if rest.is_zero() {
             break;
         }
-        held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+        held = done
+            .wait_timeout(held, rest)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
 }
 
@@ -890,7 +1179,11 @@ static SHARED: Mutex<Option<HashMap<String, Arc<Pending>>>> = Mutex::new(None);
 /// The one pipeline with `p`'s key.
 pub(crate) fn shared(p: Pending) -> Arc<Pending> {
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
-    shared.get_or_insert_with(HashMap::new).entry(p.key.clone()).or_insert_with(|| Arc::new(p)).clone()
+    shared
+        .get_or_insert_with(HashMap::new)
+        .entry(p.key.clone())
+        .or_insert_with(|| Arc::new(p))
+        .clone()
 }
 
 /// Hands `p` to the workers unless it is queued or made, or one of its
@@ -901,6 +1194,13 @@ fn queue(p: &Arc<Pending>) {
         return;
     }
     if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
+        return;
+    }
+    // A compute pipeline no earlier run ever dispatched is not made ahead (game or Compile Shaders): it waits for
+    // its first use. Its blob only points into the driver's own cache, so with that cache cold (driver update,
+    // the driver starting a new cache) each costs 0.3-3 s: all 88k of them took ~5 h on an RX 9070 XT, the few
+    // thousand used ones minutes. JAXE_COMPUTE_ALL=1 makes all of them again.
+    if p.computes() && !compute_all() && !was_used(&p.key) {
         return;
     }
     // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
@@ -917,6 +1217,25 @@ fn queue(p: &Arc<Pending>) {
         p.lazy.store(true, Ordering::Relaxed);
     }
     start(p, QUEUED);
+}
+
+/// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
+fn compute_all() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"))
+}
+
+/// Whether an earlier run used this pipeline. With no list yet (first runs) every one counts as used.
+fn was_used(key: &str) -> bool {
+    static USED: OnceLock<HashSet<String>> = OnceLock::new();
+    let used = USED.get_or_init(|| {
+        let used = super::created::used();
+        if !used.is_empty() {
+            tracing::info!(used = used.len(), "pipelines: compute pipelines made ahead only if an earlier run used them (JAXE_COMPUTE_ALL=1 makes all)");
+        }
+        used
+    });
+    used.is_empty() || used.contains(key)
 }
 
 /// At the title's creation of a pipeline: the one with its key, queued for
@@ -956,7 +1275,35 @@ fn preload() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var_os("JAXE_PRELOAD").is_none_or(|v| v != "0");
         if !on {
-            tracing::info!("pipelines: none made ahead (JAXE_PRELOAD=0); each made at its first draw");
+            tracing::info!(
+                "pipelines: none made ahead (JAXE_PRELOAD=0); each made at its first draw"
+            );
+        }
+        on
+    })
+}
+
+/// Whether the quad mask variants of the listed pipelines are made ahead of
+/// time ([`listed`]).
+///
+/// The host driver compiles a quad mask variant as its own pipeline (its own
+/// pixel program), so making all of them ahead of time is a compile of every
+/// one of them, and a run may never draw most of them (11,217 of the 88,546
+/// on a card whose driver takes seconds a pipeline). The reference leaves
+/// them out too: its quad prewarm is off by default, and a draw that
+/// asks for a variant waits for it then.
+///
+/// `JAXE_QUAD_PREWARM=1` makes them all ahead of time as before.
+fn quad_prewarm() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_QUAD_PREWARM").is_ok_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")
+        });
+        if on {
+            tracing::info!(
+                "pipelines (JAXE_QUAD_PREWARM): the quad mask variants of every listed pipeline are made ahead of time"
+            );
         }
         on
     })
@@ -964,49 +1311,111 @@ fn preload() -> bool {
 
 fn listed() {
     HOLD.store(true, Ordering::Relaxed);
-    let spawned = std::thread::Builder::new().name("jaxe-pipelines-listed".into()).spawn(|| {
-        let began = Instant::now();
-        let list = super::created::list();
-        let bytes = super::created::container_bytes();
-        let mut stored = super::created::ListedShaders::new(&bytes);
-        let with_variant = super::created::quads();
-        let target_sets: HashSet<String> = list
-            .iter()
-            .filter(|listed| with_variant.contains(&listed.key()))
-            .filter_map(|listed| Some(listed.graphics()?.target_set()))
-            .collect();
-        let [mut queued, mut variants, mut without_shader] = [0u64; 3];
-        for listed in &list {
-            let shaders: Option<Vec<Arc<Shader>>> = listed
-                .shaders
-                .iter()
-                .map(|(stage, hash)| stored.resolve(stage, hash))
-                .collect();
-            let Some(shaders) = shaders else {
-                without_shader += 1;
-                continue;
+    let spawned = std::thread::Builder::new()
+        .name("jaxe-pipelines-listed".into())
+        .spawn(|| {
+            let began = Instant::now();
+            let mut list = super::created::list();
+            let bytes = super::created::container_bytes();
+            let mut stored = super::created::ListedShaders::new(&bytes);
+            let with_variant = super::created::quads();
+            let hot_keys: HashSet<String> = if preload_resident_enabled() {
+                super::created::hots_ordered()
+                    .into_iter()
+                    .take(hot_max())
+                    .collect()
+            } else {
+                HashSet::new()
             };
-            let graphics = listed.graphics();
-            let variant = graphics.as_ref().is_some_and(|g| target_sets.contains(&g.target_set()));
-            let p = shared(Pending::new(shaders, graphics));
-            queue(&p);
-            queued += 1;
-            if variant {
-                queue(&shared(Pending::quad_of(&p)));
-                variants += 1;
+            let mut hot_marked = 0u64;
+            // Pipelines actually drawn with in earlier runs come first: they are the ones
+            // the title will need immediately, and on a cold cache they must not wait
+            // behind the tens of thousands it never touches.
+            let used = super::created::used();
+            if !used.is_empty() {
+                list.sort_by_key(|listed| !used.contains(&listed.key()));
+                tracing::info!(
+                    used = used.len(),
+                    "pipelines: previously used pipelines prioritized"
+                );
             }
-        }
-        tracing::info!(
-            listed = list.len(),
-            queued,
-            quad_mask_variants = variants,
-            their_target_sets = target_sets.len(),
-            without_a_stored_shader = without_shader,
-            ms = began.elapsed().as_millis() as u64,
-            "pipelines: those of the title's creations in earlier runs are queued"
-        );
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
-    });
+            let target_sets: HashSet<String> = list
+                .iter()
+                .filter(|listed| with_variant.contains(&listed.key()))
+                .filter_map(|listed| Some(listed.graphics()?.target_set()))
+                .collect();
+            let [mut queued, mut variants, mut without_shader] = [0u64; 3];
+            // The shaders of the listed pipelines, each one once: they are
+            // translated ahead of the pipelines that use them ([`Queue::pretranslate`]),
+            // so that the driver's own compile of a shader happens at a pipeline
+            // that already has the code.
+            let mut seen_shaders: HashSet<usize> = HashSet::new();
+            let mut unique_shaders: Vec<Arc<Shader>> = Vec::new();
+            for listed in &list {
+                let shaders: Option<Vec<Arc<Shader>>> = listed
+                    .shaders
+                    .iter()
+                    .map(|(stage, hash)| stored.resolve(stage, hash))
+                    .collect();
+                let Some(shaders) = shaders else {
+                    without_shader += 1;
+                    continue;
+                };
+                for shader in &shaders {
+                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
+                        unique_shaders.push(Arc::clone(shader));
+                    }
+                }
+                let graphics = listed.graphics();
+                let variant = graphics
+                    .as_ref()
+                    .is_some_and(|g| target_sets.contains(&g.target_set()));
+                let p = shared(Pending::new(shaders, graphics));
+                if !p.computes() && hot_keys.contains(p.key()) {
+                    p.preload_resident.store(true, Ordering::Relaxed);
+                    hot_marked += 1;
+                }
+                queue(&p);
+                queued += 1;
+                // The quad mask variant of a listed pipeline is not made ahead of
+                // time unless it is asked for ([`quad_prewarm`]): the host driver
+                // compiles each variant as its own pipeline (its own pixel
+                // program), so making all of them ahead of time is a compile of
+                // every one of them that a run may never draw. The reference
+                // leaves them out too (its quad prewarm is off by
+                // default), and a draw that asks for one waits for it then
+                // ([`ready`]), with the frame's budget when it is asked for.
+                if variant && quad_prewarm() {
+                    let q = shared(Pending::quad_of(&p));
+                    if hot_keys.contains(q.key()) {
+                        q.preload_resident.store(true, Ordering::Relaxed);
+                        hot_marked += 1;
+                    }
+                    queue(&q);
+                    variants += 1;
+                }
+            }
+            // The shaders first: the workers translate them before they make the
+            // pipelines that use them.
+            let pretranslate = unique_shaders.len();
+            if pretranslate > 0 {
+                let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
+                queue.pretranslate.extend(unique_shaders);
+                AVAILABLE.notify_all();
+            }
+            tracing::info!(
+                listed = list.len(),
+                queued,
+                pretranslate_shaders = pretranslate,
+                quad_mask_variants = variants,
+                hot_resident = hot_marked,
+                their_target_sets = target_sets.len(),
+                without_a_stored_shader = without_shader,
+                ms = began.elapsed().as_millis() as u64,
+                "pipelines: those of the title's creations in earlier runs are queued"
+            );
+            LISTED_QUEUED.store(true, Ordering::Relaxed);
+        });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
         LISTED_QUEUED.store(true, Ordering::Relaxed);
@@ -1062,13 +1471,32 @@ pub fn wait_until_all_made() {
     // After 60 s without a pipeline finished (the driver stuck on a last few), the title goes on: they are made
     // when drawn.
     let mut moved = (FINISHED.load(Ordering::Relaxed), Instant::now());
+    // Hard cap: after this long, let the game start regardless. Pipelines that are
+    // still missing will be compiled on-demand at first draw (a hitch, or pop-in
+    // with smooth compiles). This prevents the multi-hour menu hold on cold caches.
+    let hard_cap = std::env::var("JAXE_HOLD_MAX_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(120));
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
         let f = FINISHED.load(Ordering::Relaxed);
         if f != moved.0 {
             moved = (f, Instant::now());
         } else if moved.1.elapsed() > Duration::from_secs(60) {
-            tracing::warn!(left = WAITING.load(Ordering::Relaxed), "pipelines: none finished for 60 s; the title goes on without the last few");
+            tracing::warn!(
+                left = WAITING.load(Ordering::Relaxed),
+                "pipelines: none finished for 60 s; the title gets its input, the last few are made later"
+            );
+            break;
+        }
+        if began.elapsed() >= hard_cap {
+            tracing::warn!(
+                left = WAITING.load(Ordering::Relaxed),
+                elapsed_s = began.elapsed().as_secs(),
+                "pipelines: hard cap reached; the title goes on, remaining pipelines compiled on-demand"
+            );
             break;
         }
     }
@@ -1082,7 +1510,19 @@ pub fn wait_until_all_made() {
 
 /// The launcher's precompile (`jaxe precompile`): every pipeline earlier runs met made now, without the title, on
 /// every worker; a progress line every 2 s. Returns the count made. The made ones' blobs go to disk as at a run.
+/// Listed shaders taken for translation ahead of their pipelines: progress too while no pipeline finishes yet
+/// (the first start after an update translates them all again, minutes of it).
+static TRANSLATING: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn precompile() -> u64 {
+    PREWARMING.store(true, Ordering::Relaxed);
+    struct Offline;
+    impl Drop for Offline {
+        fn drop(&mut self) {
+            PREWARMING.store(false, Ordering::Relaxed);
+        }
+    }
+    let _offline = Offline;
     let began = Instant::now();
     listed();
     while !LISTED_QUEUED.load(Ordering::Relaxed) {
@@ -1096,18 +1536,45 @@ pub(crate) fn precompile() -> u64 {
     let mut last = Instant::now();
     // The last few can be compiles the driver takes minutes over (or never ends): after 60 s without one finished,
     // the rest is left to the game, and the count of those said.
-    let mut moved = (WAITING.load(Ordering::Relaxed), Instant::now());
+    // (Shaders being translated ahead count as progress: none of the pipelines finishes meanwhile.)
+    let mut moved = (WAITING.load(Ordering::Relaxed), TRANSLATING.load(Ordering::Relaxed), Instant::now());
+    println!(
+        "precompile: {total} pipelines to make (compute pipelines are slow on AMD; graphics are fast)"
+    );
     loop {
         let left = WAITING.load(Ordering::Relaxed);
-        if left < moved.0 {
-            moved = (left, Instant::now());
-        } else if left > 0 && moved.1.elapsed() > Duration::from_secs(60) {
-            println!("compiling shaders: {left} left to the game (the driver is slow on them)");
+        let translating = TRANSLATING.load(Ordering::Relaxed);
+        let done = total.saturating_sub(left);
+        if left < moved.0 || translating > moved.1 {
+            moved = (left, translating, Instant::now());
+        } else if left > 0 && moved.2.elapsed() > Duration::from_secs(60) {
+            println!(
+                "precompile: {left} left to the game (the driver is slow on them; {done} / {total} done)"
+            );
             break;
         }
         if last.elapsed() >= Duration::from_secs(2) || left == 0 {
-            let done = total.saturating_sub(left);
-            println!("compiling shaders: {done} / {total} ({:.0}%), {} s", 100.0 * done as f64 / total as f64, began.elapsed().as_secs());
+            let elapsed = began.elapsed().as_secs_f64();
+            let rate = if elapsed > 0.5 {
+                done as f64 / elapsed
+            } else {
+                0.0
+            };
+            let eta = if rate > 0.1 { left as f64 / rate } else { 0.0 };
+            let pct = 100.0 * done as f64 / total as f64;
+            if left == 0 {
+                println!("precompile: done — {done} / {total} ({pct:.0}%), {elapsed:.0}s");
+            } else if done == 0 && translating > 0 {
+                println!("precompile: translating shaders first ({translating} so far, once after an update), {elapsed:.0}s");
+            } else if eta > 60.0 {
+                println!(
+                    "precompile: {done} / {total} ({pct:.0}%), {rate:.1}/s, ETA {:.0}m{:.0}s",
+                    eta / 60.0,
+                    eta % 60.0
+                );
+            } else {
+                println!("precompile: {done} / {total} ({pct:.0}%), {rate:.1}/s, ETA {eta:.0}s");
+            }
             last = Instant::now();
         }
         if left == 0 {
@@ -1144,6 +1611,7 @@ fn progress() {
         let mut shown: Option<(u64, u64)> = None;
         let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
         let mut recorded = false;
+        let mut last_counts = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(250));
             // Snapshot dispatched compute PSOs 600 frames (~10 s at 60 fps) after entering the world.
@@ -1195,6 +1663,16 @@ fn progress() {
                 shown = Some((made, of));
                 crate::overlay::show_at_top(progress_panel(made, of));
             }
+            // The driver's own compile of a pipeline, said every 10 s while
+            // they are being made: the count, the total and the longest, by
+            // kind, for the ones made with their blob and without one. This
+            // is the number that says whether the queue or the driver is the
+            // bottleneck (a driver that takes a second a pipeline needs a
+            // different answer than a queue that cannot hand the work out).
+            if last_counts.elapsed() >= Duration::from_secs(10) {
+                last_counts = Instant::now();
+                super::blobs::say("while the pipelines are being made");
+            }
         }
     });
     if let Err(e) = spawned {
@@ -1211,19 +1689,45 @@ fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
     const HINT: &str = "You can continue once the pipelines are compiled.";
     let count = format!("{made} / {of}");
     let count_w = jaxe_core::i18n::display_width(&count) as u16;
-    let filled = if of == 0 { u16::MAX } else { (made * u64::from(u16::MAX) / of) as u16 };
+    let filled = if of == 0 {
+        u16::MAX
+    } else {
+        (made * u64::from(u16::MAX) / of) as u16
+    };
     Panel {
         columns: COLUMNS,
         rows: vec![
             Row {
                 band: Band::Plain,
                 spans: vec![
-                    Span { column: 0, text: title.into(), tone: Tone::Text },
-                    Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
+                    Span {
+                        column: 0,
+                        text: title.into(),
+                        tone: Tone::Text,
+                    },
+                    Span {
+                        column: COLUMNS.saturating_sub(count_w),
+                        text: count,
+                        tone: Tone::Value,
+                    },
                 ],
             },
-            Row { band: Band::Meter { parts: vec![(filled, [120, 170, 255])], mark: None, thick: 4 }, spans: Vec::new() },
-            Row { band: Band::Plain, spans: vec![Span { column: 0, text: HINT.into(), tone: Tone::Dim }] },
+            Row {
+                band: Band::Meter {
+                    parts: vec![(filled, [120, 170, 255])],
+                    mark: None,
+                    thick: 4,
+                },
+                spans: Vec::new(),
+            },
+            Row {
+                band: Band::Plain,
+                spans: vec![Span {
+                    column: 0,
+                    text: HINT.into(),
+                    tone: Tone::Dim,
+                }],
+            },
         ],
     }
 }
@@ -1310,15 +1814,70 @@ const REQUESTED: u8 = 2;
 const MAKING: u8 = 3;
 
 struct Queue {
+    /// The compute pipelines, in their own lane: they are made before the
+    /// graphics ones, so the title's dispatches (the ray tracing's, the
+    /// simulation's) are ready before the first frame that needs them.
+    compute_queued: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
+    /// The shaders of the listed pipelines, to be translated ahead of the
+    /// pipelines that use them ([`listed`], [`Queue::pop`]): the driver
+    /// compiles a shader for the first time at the pipeline it first comes
+    /// with, and a shader translated before that is the driver's already
+    /// when the pipeline is made. On a cold cache (every shader new, after a
+    /// change to the translation) this is the difference between a rebuild
+    /// in minutes and one that crawls: with the shader translated at its
+    /// pipeline, every pipeline pays for its shaders' first compile, and the
+    /// set of shaders the driver is compiling at once (`compiling`) grows
+    /// into the thousands, which the graphics lane's scan
+    /// ([`Queue::pop_graphics`]) then walks for every pipeline it pops.
+    pretranslate: VecDeque<Arc<Shader>>,
+    /// Every shader a popped pipeline had ([`Pending::stage_keys`]): the
+    /// first pipeline with one has the driver compile it.
+    started: std::collections::HashSet<usize>,
+    /// Of those, the ones the first pipeline is still being made with, and
+    /// by which worker: until that worker pops again ([`Queue::done`]).
+    compiling: Vec<(usize, usize)>,
+    /// The keys of [`Queue::compiling`], for the graphics lane's lookup
+    /// ([`Queue::pop_graphics`]): without it that lookup walks the whole
+    /// list for every shader key of every candidate it scans, under the
+    /// queue's lock, and with a cold cache's list in the thousands that is
+    /// millions of comparisons per pipeline popped.
+    compiling_keys: HashSet<usize>,
 }
 
+/// How far into the graphics lane [`Queue::pop`] looks for a pipeline whose
+/// new shaders no other worker is compiling: a material's variants run to
+/// more than 64 in the world's load (a model of the queue over its 22,882
+/// pipelines left 441 such starts at 64, 4 at 256).
+const GRAPHICS_SCAN: usize = 256;
+
 impl Queue {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
+            compute_queued: VecDeque::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
+            pretranslate: VecDeque::new(),
+            started: std::collections::HashSet::new(),
+            compiling: Vec::new(),
+            compiling_keys: HashSet::new(),
+        }
+    }
+
+    /// Worker `worker` has finished what it popped last (or leaves).
+    fn done(&mut self, worker: usize) {
+        self.compiling.retain(|&(w, _)| w != worker);
+        self.compiling_keys = self.compiling.iter().map(|&(_, key)| key).collect();
+    }
+
+    /// `p`'s shaders new to the driver are compiled by `worker` from now.
+    fn starts(&mut self, worker: usize, p: &Pending) {
+        for key in p.stage_keys() {
+            if self.started.insert(key) {
+                self.compiling.push((worker, key));
+                self.compiling_keys.insert(key);
+            }
         }
     }
 
@@ -1332,26 +1891,98 @@ impl Queue {
         p.queue_state.store(priority, Ordering::Relaxed);
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
+        } else if p.computes() {
+            self.compute_queued.push_back(p.clone());
         } else {
             self.queued.push_back(p.clone());
         }
         Some(prev == NOT_QUEUED)
     }
 
-    fn pop(&mut self) -> Option<Arc<Pending>> {
+    fn pop(&mut self, worker: usize) -> Option<Work> {
+        self.done(worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
         let requested = std::iter::from_fn(|| self.requested.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == REQUESTED);
-        // A queued entry can have been asked for since, and claimed.
-        let p = requested.or_else(|| {
-            std::iter::from_fn(|| self.queued.pop_front()).find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
-        })?;
+        // The requested lane returns alone: the compute lane is only reached
+        // when nothing is requested (it must not be popped and dropped).
+        if let Some(p) = requested {
+            self.starts(worker, &p);
+            p.queue_state.store(MAKING, Ordering::Relaxed);
+            return Some(Work::Pipeline(p));
+        }
+        // The shaders of the listed pipelines are translated before the
+        // pipelines that use them are made: the driver compiles a shader for
+        // the first time at the pipeline it first comes with, and a shader
+        // already translated is the driver's already by then. The lane comes
+        // before the compute one: the compute pipelines are the ones the
+        // title's dispatches wait for, and their shaders are the ones the
+        // driver is slowest to compile.
+        if let Some(shader) = self.pretranslate.pop_front() {
+            TRANSLATING.fetch_add(1, Ordering::Relaxed);
+            return Some(Work::Shader(shader));
+        }
+        // The compute lane comes first among the queued: the title's
+        // dispatches wait for their pipelines, and the graphics ones wait for
+        // the frame.
+        let compute = std::iter::from_fn(|| self.compute_queued.pop_front())
+            .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED);
+        let p = compute.or_else(|| self.pop_graphics())?;
+        self.starts(worker, &p);
         p.queue_state.store(MAKING, Ordering::Relaxed);
+        Some(Work::Pipeline(p))
+    }
+
+    /// The first queued graphics pipeline none of whose shaders another worker
+    /// is compiling for the first time, within [`GRAPHICS_SCAN`] of the front;
+    /// else the front one. The host driver compiles each new shader at the
+    /// pipeline it first comes with and reuses it whatever the partner or
+    /// state, and the title creates a material's variants one after another:
+    /// taken in order, workers started pipelines while one of their shaders was
+    /// being compiled elsewhere, and the driver compiled it again (-14 %
+    /// pipeline CPU on a cold world load). Only the order changes, never what
+    /// is made.
+    fn pop_graphics(&mut self) -> Option<Arc<Pending>> {
+        // A queued entry can have been asked for since, and claimed.
+        while self
+            .queued
+            .front()
+            .is_some_and(|p| p.queue_state.load(Ordering::Relaxed) != QUEUED)
+        {
+            self.queued.pop_front();
+        }
+        let compiling = &self.compiling_keys;
+        let at = if compiling.is_empty() {
+            0
+        } else {
+            self.queued
+                .iter()
+                .take(GRAPHICS_SCAN)
+                .position(|p| {
+                    p.queue_state.load(Ordering::Relaxed) == QUEUED
+                        && !p.stage_keys().any(|k| compiling.contains(&k))
+                })
+                .unwrap_or(0)
+        };
+        let p = self.queued.remove(at)?;
         Some(p)
     }
 }
 
-static QUEUE: Mutex<Queue> = Mutex::new(Queue::new());
+/// What a worker takes from the queue: a pipeline to make, or a shader to
+/// translate ahead of the pipelines that use it ([`Queue::pretranslate`]).
+enum Work {
+    Pipeline(Arc<Pending>),
+    Shader(Arc<Shader>),
+}
+
+static QUEUE: std::sync::OnceLock<Mutex<Queue>> = std::sync::OnceLock::new();
+
+/// The queue of the pipelines to make, and the shaders the driver is already
+/// compiling.
+fn the_queue() -> &'static Mutex<Queue> {
+    QUEUE.get_or_init(|| Mutex::new(Queue::new()))
+}
 static AVAILABLE: Condvar = Condvar::new();
 
 /// Queues `p`, or puts it ahead of the queued for a draw that asks. Queue
@@ -1368,20 +1999,23 @@ fn start(p: &Arc<Pending>, priority: u8) {
         }
         return;
     }
-    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+            PEAK.fetch_max(
+                WAITING.fetch_add(1, Ordering::Relaxed) + 1,
+                Ordering::Relaxed,
+            );
         }
         AVAILABLE.notify_one();
     }
 }
 
-fn next() -> Arc<Pending> {
-    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+fn next(worker: usize) -> Work {
+    let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop() {
-            return p;
+        if let Some(work) = queue.pop(worker) {
+            return work;
         }
         queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
@@ -1409,16 +2043,72 @@ fn worker_count() -> usize {
     let env_val = std::env::var("JAXE_PRELOAD_THREADS")
         .or_else(|_| std::env::var("JAXE_PRELOAD_CPU"))
         .ok();
-    let workers = match env_val.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+    let asked = env_val.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let mut workers = match asked.as_deref() {
         Some("low") => (logical / 4).max(1),
         Some("medium" | "med") => (logical / 2).max(2),
         Some("high") => (logical * 3 / 4).clamp(2, 24),
         Some("max" | "full") => logical.clamp(2, 32),
-        Some(n) => n.parse::<usize>().ok().map(|v| v.clamp(1, 32)).unwrap_or(default_workers),
+        Some(n) => n
+            .parse::<usize>()
+            .ok()
+            .map(|v| v.clamp(1, 32))
+            .unwrap_or(default_workers),
         None => default_workers,
     };
+    // On an AMD card the driver's own shader compiler (amdxc64) does not
+    // survive a heavy parallel load: the device is suspended
+    // (DXGI_ERROR_DEVICE_SUSPENDED, 0x887A0005) and every root signature
+    // after it is refused, so the shaders never finish building. The
+    // default is capped at 8 workers there; an explicit
+    // `JAXE_PRELOAD_THREADS` still wins.
+    if asked.is_none() && amd_host() {
+        workers = workers.min(8);
+        tracing::info!(
+            workers,
+            logical,
+            "host pipeline workers: AMD default capped at 8 (the driver's compiler does not survive a heavy parallel load)"
+        );
+    }
     tracing::info!(workers, "host pipeline workers: started");
     workers
+}
+
+/// Whether the host GPU is an AMD card (read-only use of the existing host detector).
+fn amd_host() -> bool {
+    static AMD: OnceLock<bool> = OnceLock::new();
+    *AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()))
+}
+
+/// Sets the calling worker's own priority: `normal` for normal, below normal
+/// otherwise. SAFETY: a plain call on our own thread's pseudo handle.
+fn set_own_priority(normal: bool) -> bool {
+    unsafe {
+        use windows::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+            THREAD_PRIORITY_NORMAL,
+        };
+        let priority = if normal {
+            THREAD_PRIORITY_NORMAL
+        } else {
+            THREAD_PRIORITY_BELOW_NORMAL
+        };
+        SetThreadPriority(GetCurrentThread(), priority).is_ok()
+    }
+}
+
+/// Raises this worker to normal priority when the title is waiting for the
+/// pipeline it makes: a below-normal worker is otherwise preempted by the
+/// title's own threads while the title's render thread waits for it (the
+/// priority inversion the reference names). Whether it did raise.
+///
+/// The waiter's mark: a draw or dispatch asked for the pipeline before this
+/// worker took it ([`Pending::asked`]). Only then is the title waiting.
+fn raise_for_waiter(p: &Pending) -> bool {
+    if p.asked.load(Ordering::Relaxed) == u64::MAX {
+        return false;
+    }
+    set_own_priority(true)
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -1428,26 +2118,56 @@ fn workers() -> bool {
         let mut running = false;
         let workers = worker_count();
         for i in 0..workers {
+            let worker = i;
             let spawned = std::thread::Builder::new()
                 .name(format!("jaxe-pipelines-{i}"))
-                .spawn(|| {
-                    // Below the title's own threads (loading, recording).
+                .spawn(move || {
+                    // Below the title's own threads (loading, recording), but
+                    // only one notch down: at the lowest priority a worker is
+                    // preempted by every thread of the running title, and the
+                    // title's render thread then waits for a pipeline it is
+                    // making (the priority inversion the reference names). The
+                    // worker is raised to normal while the title waits for the
+                    // pipeline it makes ([`raise_for_waiter`]).
                     // SAFETY: a plain call on our own thread.
                     unsafe {
                         use windows::Win32::System::Threading::*;
-                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST);
+                        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     }
                     loop {
                         let asked = Instant::now();
-                        let p = next();
-                        let began = Instant::now();
-                        BUSY.fetch_add(1, Ordering::Relaxed);
-                        p.make();
-                        BUSY.fetch_sub(1, Ordering::Relaxed);
-                        let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-                        WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
-                        WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                        finished();
+                        match next(worker) {
+                            // A shader of the listed pipelines, translated ahead
+                            // of the pipelines that use it ([`Queue::pretranslate`]):
+                            // the driver's own compile of it then happens at a
+                            // pipeline that already has the code.
+                            Work::Shader(shader) => {
+                                let _ = shader.translated();
+                                let ns =
+                                    |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+                                let took = asked.elapsed();
+                                WORKER_NS[0].fetch_add(ns(took), Ordering::Relaxed);
+                            }
+                            Work::Pipeline(p) => {
+                                // A draw asked for it before this worker took it:
+                                // the title is waiting for it, so this worker
+                                // runs at normal priority until it is made
+                                // ([`raise_for_waiter`]).
+                                let raised = raise_for_waiter(&p);
+                                let began = Instant::now();
+                                BUSY.fetch_add(1, Ordering::Relaxed);
+                                p.make();
+                                BUSY.fetch_sub(1, Ordering::Relaxed);
+                                if raised {
+                                    set_own_priority(false);
+                                }
+                                let ns =
+                                    |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+                                WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
+                                WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
+                                finished();
+                            }
+                        }
                     }
                 });
             if let Err(e) = spawned {
@@ -1479,6 +2199,8 @@ fn say_drained() {
             loaded = LOADED.load(Ordering::Relaxed),
             made_by_title_threads = MADE_HERE.load(Ordering::Relaxed),
             kept_for_draws = KEPT_FOR_DRAWS.load(Ordering::Relaxed),
+            kept_hot = KEPT_HOT.load(Ordering::Relaxed),
+            made_for_driver = MADE_FOR_DRIVER.load(Ordering::Relaxed),
             kept_compute = KEPT_COMPUTE.load(Ordering::Relaxed),
             released_unasked = RELEASED.load(Ordering::Relaxed),
             not_made_blob_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
@@ -1526,7 +2248,10 @@ fn amd_glass_left_out(shaders: &[Arc<Shader>]) -> bool {
     }
     static IS_AMD: OnceLock<bool> = OnceLock::new();
     let is_amd = *IS_AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()));
-    is_amd && shaders.iter().any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
+    is_amd
+        && shaders
+            .iter()
+            .any(|s| s.hash.eq_ignore_ascii_case(AMD_GLASS_PREPASS))
 }
 
 /// Mesh program at whose `DispatchMesh` AMD's RX 9000 driver loses the device (page fault, 0x887A0006): GPU crash
@@ -1551,7 +2276,10 @@ fn amd_rx9000(device_id: u32) -> bool {
 /// card and [`AMD_MESH_RX9000`] and [`AMD_DIVE`] too; `off` (or `0`, `none`), none; else a list of `default` and
 /// 16-digit hashes. A list without `default` replaces it.
 fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
-    let value = value.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("default");
+    let value = value
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("default");
     if matches!(value.to_ascii_lowercase().as_str(), "off" | "0" | "none") {
         return Vec::new();
     }
@@ -1560,7 +2288,11 @@ fn amd_leave_out_list(value: Option<&str>, _rx9000: bool) -> Vec<String> {
         let adds: Vec<String> = match token.as_str() {
             // Players' crash logs: of the device removals that name the command the card stopped at, 7 of 10 stopped
             // at one of these two, on RX 7600 XT, RX 9070 and RX 9070 XT cards alike: both left out on every AMD card.
-            "default" => vec![AMD_MESH_RX9000.to_owned(), AMD_MESH_ASKED.to_owned(), AMD_DIVE.to_owned()],
+            "default" => vec![
+                AMD_MESH_RX9000.to_owned(),
+                AMD_MESH_ASKED.to_owned(),
+                AMD_DIVE.to_owned(),
+            ],
             h if h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()) => vec![token.clone()],
             _ => continue,
         };
@@ -1592,11 +2324,17 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
     if !leave_out().is_empty() && shaders.iter().any(|s| leave_out().contains(&s.hash)) {
         return Some("named in JAXE_LEAVE_OUT");
     }
-    if shaders.iter().any(|s| amd_leave_out().iter().any(|h| s.hash.eq_ignore_ascii_case(h))) {
+    if shaders.iter().any(|s| {
+        amd_leave_out()
+            .iter()
+            .any(|h| s.hash.eq_ignore_ascii_case(h))
+    }) {
         return Some("AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)");
     }
     if amd_glass_left_out(shaders) {
-        return Some("AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)");
+        return Some(
+            "AMD amdxc64 breakable-glass prepass crash workaround (JAXE_AMD_GLASS_PREPASS=1 keeps it)",
+        );
     }
     None
 }
@@ -1614,6 +2352,47 @@ mod tests {
         assert_eq!(parse_wait_budget(Some("-5")), None);
         assert_eq!(parse_wait_budget(Some("invalid")), None);
         assert_eq!(parse_wait_budget(Some("8")), Some(Duration::from_millis(8)));
-        assert_eq!(parse_wait_budget(Some(" 12 ")), Some(Duration::from_millis(12)));
+        assert_eq!(
+            parse_wait_budget(Some(" 12 ")),
+            Some(Duration::from_millis(12))
+        );
+    }
+
+    #[test]
+    fn cold_driver_policy_keeps_drawn_graphics_only() {
+        assert_eq!(parse_cold_driver(None), ColdDriver::Drawn);
+        assert_eq!(parse_cold_driver(Some("off")), ColdDriver::Off);
+        assert_eq!(parse_cold_driver(Some("all")), ColdDriver::All);
+        assert!(warms_driver_for(ColdDriver::Drawn, false, true, || true));
+        assert!(!warms_driver_for(ColdDriver::Drawn, false, true, || false));
+        assert!(!warms_driver_for(ColdDriver::Off, false, true, || true));
+        assert!(!warms_driver_for(ColdDriver::Drawn, false, false, || true));
+        assert!(!warms_driver_for(ColdDriver::All, true, true, || true));
+        assert!(warms_driver_for(ColdDriver::All, false, true, || false));
+    }
+
+    #[test]
+    fn hot_cap_accepts_limits_off_and_unlimited() {
+        assert_eq!(parse_hot_max(None), DEFAULT_HOT_MAX);
+        assert_eq!(parse_hot_max(Some(" ")), DEFAULT_HOT_MAX);
+        assert_eq!(parse_hot_max(Some("off")), 0);
+        assert_eq!(parse_hot_max(Some("0")), 0);
+        assert_eq!(parse_hot_max(Some("256")), 256);
+        assert_eq!(parse_hot_max(Some("all")), usize::MAX);
+        assert_eq!(parse_hot_max(Some("invalid")), DEFAULT_HOT_MAX);
+    }
+
+    #[test]
+    fn drawn_policy_and_commit_floor_match_the_ported_defaults() {
+        assert!(parse_keep_drawn_pipelines(None));
+        assert!(parse_keep_drawn_pipelines(Some("on")));
+        for raw in ["0", "off", "false", "no"] {
+            assert!(!parse_keep_drawn_pipelines(Some(raw)));
+        }
+        assert!(!drawn_commit_headroom_low(DRAWN_LOW_COMMIT_HEADROOM_BYTES));
+        assert!(drawn_commit_headroom_low(
+            DRAWN_LOW_COMMIT_HEADROOM_BYTES - 1
+        ));
+        assert!(size_of::<MemoryStatusEx>() == 64);
     }
 }

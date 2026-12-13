@@ -35,7 +35,11 @@ pub struct Pool<E> {
 
 impl<E> Default for Pool<E> {
     fn default() -> Self {
-        Self { rests: Vec::new(), reused: 0, dropped: 0 }
+        Self {
+            rests: Vec::new(),
+            reused: 0,
+            dropped: 0,
+        }
     }
 }
 
@@ -51,14 +55,18 @@ impl<E: Copy> Pool<E> {
 
     /// A parked vehicle of `model` with a ped of `driver_model` at its wheel.
     pub fn take_driven(&mut self, model: u64, driver_model: u64) -> Option<Rest<E>> {
-        let at = self.rests.iter().rposition(|r| r.vehicle && r.model == model && r.driver.is_some_and(|(m, _)| m == driver_model))?;
+        let at = self.rests.iter().rposition(|r| {
+            r.vehicle && r.model == model && r.driver.is_some_and(|(m, _)| m == driver_model)
+        })?;
         self.reused += 1;
         Some(self.rests.remove(at))
     }
 
     /// Whether a copy of `model` is parked (taking it is cheap: no create).
     pub fn has(&self, vehicle: bool, model: u64) -> bool {
-        self.rests.iter().any(|r| r.vehicle == vehicle && r.model == model)
+        self.rests
+            .iter()
+            .any(|r| r.vehicle == vehicle && r.model == model)
     }
 
     /// A parked copy of `model`: one without a driver first, the newest of those.
@@ -75,7 +83,10 @@ impl<E: Copy> Pool<E> {
 
     /// Those parked longer than [`POOL_KEEP_MS`] (to delete).
     pub fn expire(&mut self, now_ms: u64) -> Vec<Rest<E>> {
-        let (gone, kept): (Vec<_>, Vec<_>) = self.rests.drain(..).partition(|r| now_ms.saturating_sub(r.since_ms) > POOL_KEEP_MS);
+        let (gone, kept): (Vec<_>, Vec<_>) = self
+            .rests
+            .drain(..)
+            .partition(|r| now_ms.saturating_sub(r.since_ms) > POOL_KEEP_MS);
         self.rests = kept;
         self.dropped += gone.len() as u64;
         gone
@@ -89,7 +100,9 @@ impl<E: Copy> Pool<E> {
 
     /// Every entity parked, drivers too.
     pub fn entities(&self) -> impl Iterator<Item = E> + '_ {
-        self.rests.iter().flat_map(|r| std::iter::once(r.entity).chain(r.driver.map(|(_, e)| e)))
+        self.rests
+            .iter()
+            .flat_map(|r| std::iter::once(r.entity).chain(r.driver.map(|(_, e)| e)))
     }
 
     pub fn len(&self) -> usize {
@@ -110,8 +123,20 @@ impl<E: Copy> Pool<E> {
 mod tests {
     use super::*;
 
-    fn rest(vehicle: bool, model: u64, entity: u32, driver: Option<(u64, u32)>, since_ms: u64) -> Rest<u32> {
-        Rest { vehicle, model, entity, driver, since_ms }
+    fn rest(
+        vehicle: bool,
+        model: u64,
+        entity: u32,
+        driver: Option<(u64, u32)>,
+        since_ms: u64,
+    ) -> Rest<u32> {
+        Rest {
+            vehicle,
+            model,
+            entity,
+            driver,
+            since_ms,
+        }
     }
 
     #[test]
@@ -136,10 +161,16 @@ mod tests {
         pool.put(rest(true, 5, 2, None, 0));
         pool.put(rest(true, 5, 3, Some((41, 13)), 0));
         assert_eq!(pool.take_driven(5, 42), None);
-        assert_eq!(pool.take_driven(5, 40).map(|r| (r.entity, r.driver)), Some((1, Some((40, 11)))));
+        assert_eq!(
+            pool.take_driven(5, 40).map(|r| (r.entity, r.driver)),
+            Some((1, Some((40, 11))))
+        );
         // Any of the model: the one without a driver first.
         assert_eq!(pool.take(true, 5).map(|r| r.entity), Some(2));
-        assert_eq!(pool.take(true, 5).map(|r| (r.entity, r.driver)), Some((3, Some((41, 13)))));
+        assert_eq!(
+            pool.take(true, 5).map(|r| (r.entity, r.driver)),
+            Some((3, Some((41, 13))))
+        );
         assert_eq!(pool.entities().count(), 0);
     }
 
@@ -149,7 +180,11 @@ mod tests {
         for i in 0..POOL_MAX as u32 {
             assert_eq!(pool.put(rest(false, 1, i, None, u64::from(i))), None);
         }
-        assert_eq!(pool.put(rest(true, 2, 99, Some((3, 100)), 40_000)).map(|r| r.entity), Some(0));
+        assert_eq!(
+            pool.put(rest(true, 2, 99, Some((3, 100)), 40_000))
+                .map(|r| r.entity),
+            Some(0)
+        );
         assert_eq!(pool.entities().count(), POOL_MAX + 1);
         let gone = pool.expire(POOL_KEEP_MS + 10);
         assert_eq!(gone.len(), 9); // those parked at 1..=9

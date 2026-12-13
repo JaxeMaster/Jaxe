@@ -54,10 +54,19 @@ pub enum What {
     Shot { weapon: u32, target: [f32; 3] },
     /// Health and armour after a hit, and the weapon that dealt it (0 when none, or not a
     /// weapon). The copy's health follows these; death is health 0.
-    Damage { health: u16, armour: u16, weapon: u32 },
+    Damage {
+        health: u16,
+        armour: u16,
+        weapon: u32,
+    },
     /// A ragdoll begins (`start`) with its time bounds in ms (0: none) and the push it was
     /// thrown with (zero when none), or ends.
-    Ragdoll { start: bool, min_ms: u16, max_ms: u16, push: [f32; 3] },
+    Ragdoll {
+        start: bool,
+        min_ms: u16,
+        max_ms: u16,
+        push: [f32; 3],
+    },
     /// Walks to a vehicle and gets in: `vehicle` is the crowd id of a car of the crowd, 0 the
     /// sender's own car; `warp` puts the copy in at once (the sender was already in).
     Enter { vehicle: u32, seat: i8, warp: bool },
@@ -95,7 +104,10 @@ impl What {
     /// (health, a ragdoll's end, being in or out of a car): then it is acted on at once,
     /// not played.
     pub fn apply_late(&self) -> bool {
-        !matches!(self, What::Shot { .. } | What::Ragdoll { start: true, .. } | What::Speech { .. })
+        !matches!(
+            self,
+            What::Shot { .. } | What::Ragdoll { start: true, .. } | What::Speech { .. }
+        )
     }
 }
 
@@ -125,7 +137,9 @@ fn put_f32s(out: &mut [u8], v: [f32; 3]) {
 }
 
 fn get_f32s(b: &[u8]) -> [f32; 3] {
-    std::array::from_fn(|i| f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]))
+    std::array::from_fn(|i| {
+        f32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]])
+    })
 }
 
 fn finite(v: [f32; 3]) -> bool {
@@ -145,19 +159,32 @@ impl Event {
                 p[0..4].copy_from_slice(&weapon.to_le_bytes());
                 put_f32s(&mut p[4..16], target);
             }
-            What::Damage { health, armour, weapon } => {
+            What::Damage {
+                health,
+                armour,
+                weapon,
+            } => {
                 p[0..2].copy_from_slice(&health.to_le_bytes());
                 p[2..4].copy_from_slice(&armour.to_le_bytes());
                 p[4..8].copy_from_slice(&weapon.to_le_bytes());
             }
-            What::Ragdoll { start, min_ms, max_ms, push } => {
+            What::Ragdoll {
+                start,
+                min_ms,
+                max_ms,
+                push,
+            } => {
                 b[3] = u8::from(start);
                 let p = &mut b[12..];
                 p[0..2].copy_from_slice(&min_ms.to_le_bytes());
                 p[2..4].copy_from_slice(&max_ms.to_le_bytes());
                 put_f32s(&mut p[4..16], push);
             }
-            What::Enter { vehicle, seat, warp } => {
+            What::Enter {
+                vehicle,
+                seat,
+                warp,
+            } => {
                 b[3] = u8::from(warp);
                 let p = &mut b[12..];
                 p[0..4].copy_from_slice(&vehicle.to_le_bytes());
@@ -167,7 +194,11 @@ impl Event {
                 b[3] = u8::from(warp);
                 b[12] = seat as u8;
             }
-            What::Speech { voice, context, line } => {
+            What::Speech {
+                voice,
+                context,
+                line,
+            } => {
                 let p = &mut b[12..];
                 p[0..4].copy_from_slice(&voice.to_le_bytes());
                 p[4..8].copy_from_slice(&context.to_le_bytes());
@@ -198,39 +229,67 @@ impl Event {
                 if !finite(target) {
                     return Err(DecodeError::Value);
                 }
-                What::Shot { weapon: u32_at(0), target }
+                What::Shot {
+                    weapon: u32_at(0),
+                    target,
+                }
             }
-            K_DAMAGE => What::Damage { health: u16_at(0), armour: u16_at(2), weapon: u32_at(4) },
+            K_DAMAGE => What::Damage {
+                health: u16_at(0),
+                armour: u16_at(2),
+                weapon: u32_at(4),
+            },
             K_RAGDOLL => {
                 let push = get_f32s(&p[4..16]);
                 if flags > 1 || !finite(push) {
                     return Err(DecodeError::Value);
                 }
-                What::Ragdoll { start: flags == 1, min_ms: u16_at(0), max_ms: u16_at(2), push }
+                What::Ragdoll {
+                    start: flags == 1,
+                    min_ms: u16_at(0),
+                    max_ms: u16_at(2),
+                    push,
+                }
             }
             K_ENTER => {
                 let seat = p[4] as i8;
                 if flags > 1 || !seat_ok(seat) {
                     return Err(DecodeError::Value);
                 }
-                What::Enter { vehicle: u32_at(0), seat, warp: flags == 1 }
+                What::Enter {
+                    vehicle: u32_at(0),
+                    seat,
+                    warp: flags == 1,
+                }
             }
             K_EXIT => {
                 let seat = p[0] as i8;
                 if flags > 1 || !seat_ok(seat) {
                     return Err(DecodeError::Value);
                 }
-                What::Exit { seat, warp: flags == 1 }
+                What::Exit {
+                    seat,
+                    warp: flags == 1,
+                }
             }
             K_SPEECH => {
                 if flags != 0 || u32_at(4) == 0 {
                     return Err(DecodeError::Value);
                 }
-                What::Speech { voice: u32_at(0), context: u32_at(4), line: u32_at(8) }
+                What::Speech {
+                    voice: u32_at(0),
+                    context: u32_at(4),
+                    line: u32_at(8),
+                }
             }
             k => return Err(DecodeError::Kind(k)),
         };
-        Ok(Event { id, t_ms, subject, what })
+        Ok(Event {
+            id,
+            t_ms,
+            subject,
+            what,
+        })
     }
 }
 
@@ -301,23 +360,67 @@ mod tests {
 
     fn all() -> Vec<What> {
         vec![
-            What::Shot { weapon: 0x1234_5678, target: [10.5, -20.25, 3.0] },
-            What::Damage { health: 150, armour: 20, weapon: 0xDEAD_BEEF },
-            What::Ragdoll { start: true, min_ms: 1500, max_ms: 3000, push: [1.0, 2.0, 3.0] },
-            What::Ragdoll { start: false, min_ms: 0, max_ms: 0, push: [0.0; 3] },
-            What::Enter { vehicle: 77, seat: 0, warp: false },
-            What::Enter { vehicle: 0, seat: -1, warp: true },
-            What::Exit { seat: 2, warp: false },
-            What::Exit { seat: -1, warp: true },
-            What::Speech { voice: 0x1122_3344, context: 0x3F3E_7468, line: 0 },
-            What::Speech { voice: 0, context: 1, line: 7 },
+            What::Shot {
+                weapon: 0x1234_5678,
+                target: [10.5, -20.25, 3.0],
+            },
+            What::Damage {
+                health: 150,
+                armour: 20,
+                weapon: 0xDEAD_BEEF,
+            },
+            What::Ragdoll {
+                start: true,
+                min_ms: 1500,
+                max_ms: 3000,
+                push: [1.0, 2.0, 3.0],
+            },
+            What::Ragdoll {
+                start: false,
+                min_ms: 0,
+                max_ms: 0,
+                push: [0.0; 3],
+            },
+            What::Enter {
+                vehicle: 77,
+                seat: 0,
+                warp: false,
+            },
+            What::Enter {
+                vehicle: 0,
+                seat: -1,
+                warp: true,
+            },
+            What::Exit {
+                seat: 2,
+                warp: false,
+            },
+            What::Exit {
+                seat: -1,
+                warp: true,
+            },
+            What::Speech {
+                voice: 0x1122_3344,
+                context: 0x3F3E_7468,
+                line: 0,
+            },
+            What::Speech {
+                voice: 0,
+                context: 1,
+                line: 7,
+            },
         ]
     }
 
     #[test]
     fn every_kind_round_trips() {
         for (i, what) in all().into_iter().enumerate() {
-            let e = Event { id: i as u16 + 1, t_ms: 4_000_000_000, subject: 9, what };
+            let e = Event {
+                id: i as u16 + 1,
+                t_ms: 4_000_000_000,
+                subject: 9,
+                what,
+            };
             let b = e.encode();
             assert_eq!(b.len(), LEN);
             assert_eq!(Event::decode(&b), Ok(e), "{what:?}");
@@ -326,7 +429,15 @@ mod tests {
 
     #[test]
     fn bad_bodies_are_refused() {
-        let e = Event { id: 5, t_ms: 1, subject: 0, what: What::Shot { weapon: 1, target: [0.0; 3] } };
+        let e = Event {
+            id: 5,
+            t_ms: 1,
+            subject: 0,
+            what: What::Shot {
+                weapon: 1,
+                target: [0.0; 3],
+            },
+        };
         let good = e.encode();
         assert_eq!(Event::decode(&good[..LEN - 1]), Err(DecodeError::Length));
         let mut b = good;
@@ -338,15 +449,39 @@ mod tests {
         assert_eq!(Event::decode(&b), Err(DecodeError::Kind(99)));
         let mut b = good;
         b[16..20].copy_from_slice(&f32::NAN.to_le_bytes());
-        assert_eq!(Event::decode(&b), Err(DecodeError::Value), "target not a number");
-        let enter = Event { id: 5, t_ms: 1, subject: 0, what: What::Enter { vehicle: 1, seat: 0, warp: false } }.encode();
+        assert_eq!(
+            Event::decode(&b),
+            Err(DecodeError::Value),
+            "target not a number"
+        );
+        let enter = Event {
+            id: 5,
+            t_ms: 1,
+            subject: 0,
+            what: What::Enter {
+                vehicle: 1,
+                seat: 0,
+                warp: false,
+            },
+        }
+        .encode();
         let mut b = enter;
         b[16] = 40;
         assert_eq!(Event::decode(&b), Err(DecodeError::Value), "no such seat");
         let mut b = enter;
         b[3] = 7;
         assert_eq!(Event::decode(&b), Err(DecodeError::Value), "flags");
-        let speech = Event { id: 5, t_ms: 1, subject: 3, what: What::Speech { voice: 1, context: 2, line: 0 } }.encode();
+        let speech = Event {
+            id: 5,
+            t_ms: 1,
+            subject: 3,
+            what: What::Speech {
+                voice: 1,
+                context: 2,
+                line: 0,
+            },
+        }
+        .encode();
         let mut b = speech;
         b[16..20].fill(0);
         assert_eq!(Event::decode(&b), Err(DecodeError::Value), "no context");
@@ -355,8 +490,20 @@ mod tests {
     #[test]
     fn a_late_line_is_not_said() {
         let mut gate = Gate::default();
-        let line = |id| Event { id, t_ms: 0, subject: 4, what: What::Speech { voice: 1, context: 2, line: 0 } };
-        assert_eq!(gate.admit(line(1), SPEECH_MAX_AGE_MS), Verdict::Play(line(1)));
+        let line = |id| Event {
+            id,
+            t_ms: 0,
+            subject: 4,
+            what: What::Speech {
+                voice: 1,
+                context: 2,
+                line: 0,
+            },
+        };
+        assert_eq!(
+            gate.admit(line(1), SPEECH_MAX_AGE_MS),
+            Verdict::Play(line(1))
+        );
         assert_eq!(gate.admit(line(2), SPEECH_MAX_AGE_MS + 1), Verdict::Stale);
     }
 
@@ -370,27 +517,87 @@ mod tests {
     #[test]
     fn late_ones_are_played_applied_or_dropped() {
         let mut gate = Gate::default();
-        let ev = |id, what| Event { id, t_ms: 0, subject: 0, what };
-        let shot = ev(1, What::Shot { weapon: 1, target: [0.0; 3] });
+        let ev = |id, what| Event {
+            id,
+            t_ms: 0,
+            subject: 0,
+            what,
+        };
+        let shot = ev(
+            1,
+            What::Shot {
+                weapon: 1,
+                target: [0.0; 3],
+            },
+        );
         assert_eq!(gate.admit(shot, 100), Verdict::Play(shot));
         assert_eq!(gate.admit(shot, 100), Verdict::Repeat, "heard before");
-        let late_shot = ev(2, What::Shot { weapon: 1, target: [0.0; 3] });
+        let late_shot = ev(
+            2,
+            What::Shot {
+                weapon: 1,
+                target: [0.0; 3],
+            },
+        );
         assert_eq!(gate.admit(late_shot, SHOT_MAX_AGE_MS + 1), Verdict::Stale);
-        let hit = ev(3, What::Damage { health: 10, armour: 0, weapon: 0 });
+        let hit = ev(
+            3,
+            What::Damage {
+                health: 10,
+                armour: 0,
+                weapon: 0,
+            },
+        );
         assert_eq!(gate.admit(hit, 4000), Verdict::Play(hit));
-        let old_hit = ev(4, What::Damage { health: 10, armour: 0, weapon: 0 });
-        assert_eq!(gate.admit(old_hit, 60_000), Verdict::Apply(old_hit), "health stays right");
-        let fall = ev(5, What::Ragdoll { start: true, min_ms: 1000, max_ms: 1000, push: [0.0; 3] });
+        let old_hit = ev(
+            4,
+            What::Damage {
+                health: 10,
+                armour: 0,
+                weapon: 0,
+            },
+        );
+        assert_eq!(
+            gate.admit(old_hit, 60_000),
+            Verdict::Apply(old_hit),
+            "health stays right"
+        );
+        let fall = ev(
+            5,
+            What::Ragdoll {
+                start: true,
+                min_ms: 1000,
+                max_ms: 1000,
+                push: [0.0; 3],
+            },
+        );
         assert_eq!(gate.admit(fall, 2000), Verdict::Stale, "its time is over");
-        let up = ev(6, What::Ragdoll { start: false, min_ms: 0, max_ms: 0, push: [0.0; 3] });
+        let up = ev(
+            6,
+            What::Ragdoll {
+                start: false,
+                min_ms: 0,
+                max_ms: 0,
+                push: [0.0; 3],
+            },
+        );
         assert_eq!(gate.admit(up, 9000), Verdict::Apply(up));
-        let out = ev(7, What::Exit { seat: -1, warp: false });
+        let out = ev(
+            7,
+            What::Exit {
+                seat: -1,
+                warp: false,
+            },
+        );
         assert_eq!(gate.admit(out, 3500), Verdict::Apply(out));
         // All of them acknowledged, the dropped ones too.
         let mut acks = gate.acks();
         acks.sort_unstable();
         assert_eq!(acks, vec![1, 2, 3, 4, 5, 6, 7]);
-        assert_eq!((gate.played, gate.applied, gate.stale, gate.repeats), (2, 3, 2, 1));
+        assert_eq!(
+            (gate.played, gate.applied, gate.stale, gate.repeats),
+            (2, 3, 2, 1)
+        );
     }
 
     #[test]
@@ -400,7 +607,16 @@ mod tests {
         let mut shown = Vec::new();
         for i in 0..10u32 {
             // Unique keys: no event replaces another still waiting.
-            let e = out.push(1000 + u64::from(i), 0, |id| Event { id, t_ms: 0, subject: 0, what: What::Enter { vehicle: i, seat: 0, warp: false } });
+            let e = out.push(1000 + u64::from(i), 0, |id| Event {
+                id,
+                t_ms: 0,
+                subject: 0,
+                what: What::Enter {
+                    vehicle: i,
+                    seat: 0,
+                    warp: false,
+                },
+            });
             // The first send of every other one is lost.
             if i % 2 == 0 {
                 if let Verdict::Play(e) = gate.admit(e, 10) {

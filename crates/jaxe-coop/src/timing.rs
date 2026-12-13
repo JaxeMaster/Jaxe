@@ -18,7 +18,14 @@ pub struct Timing<const N: usize> {
 
 impl<const N: usize> Timing<N> {
     pub fn new(names: [&'static str; N]) -> Self {
-        Self { names, sum_us: [0; N], max_us: [0; N], slow: [0; N], ticks: 0, reported: 0 }
+        Self {
+            names,
+            sum_us: [0; N],
+            max_us: [0; N],
+            slow: [0; N],
+            ticks: 0,
+            reported: 0,
+        }
     }
 
     /// Notes that `step` took `us`; the text to log if it was slow and this
@@ -31,7 +38,8 @@ impl<const N: usize> Timing<N> {
         }
         self.slow[step] += 1;
         self.reported += 1;
-        (self.reported <= REPORTS_PER_WINDOW).then(|| format!("{} took {:.2} ms", self.names[step], f64::from(us) / 1000.0))
+        (self.reported <= REPORTS_PER_WINDOW)
+            .then(|| format!("{} took {:.2} ms", self.names[step], f64::from(us) / 1000.0))
     }
 
     pub fn end_tick(&mut self) {
@@ -50,7 +58,12 @@ impl<const N: usize> Timing<N> {
             if !text.is_empty() {
                 text.push_str(", ");
             }
-            text.push_str(&format!("{} {}/{}", self.names[i], self.sum_us[i] / ticks, self.max_us[i]));
+            text.push_str(&format!(
+                "{} {}/{}",
+                self.names[i],
+                self.sum_us[i] / ticks,
+                self.max_us[i]
+            ));
             if self.slow[i] != 0 {
                 text.push_str(&format!(" (slow {})", self.slow[i]));
             }

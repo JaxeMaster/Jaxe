@@ -46,7 +46,9 @@ pub const KINDS: usize = 18;
 
 /// A datagram's type (its fourth byte), for the counts; `KINDS - 1` if out of range.
 pub fn kind_of(datagram: &[u8]) -> usize {
-    datagram.get(3).map_or(KINDS - 1, |&k| usize::from(k).min(KINDS - 1))
+    datagram
+        .get(3)
+        .map_or(KINDS - 1, |&k| usize::from(k).min(KINDS - 1))
 }
 
 /// What the counts call each type.
@@ -136,7 +138,10 @@ impl Hello {
 
     pub fn name(&self) -> String {
         let end = self.name.iter().position(|&b| b == 0).unwrap_or(NAME_LEN);
-        String::from_utf8_lossy(&self.name[..end]).chars().filter(|c| !c.is_control()).collect()
+        String::from_utf8_lossy(&self.name[..end])
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect()
     }
 }
 
@@ -189,14 +194,23 @@ pub struct CarInput {
 impl CarInput {
     fn put(&self, out: &mut Vec<u8>) {
         for v in [self.throttle, self.brake, self.steer, self.handbrake] {
-            let v = if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+            let v = if v.is_finite() {
+                v.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
             out.push((v * 127.0).round() as i8 as u8);
         }
     }
 
     fn get(b: [u8; 4]) -> Self {
         let f = |i: usize| f32::from(b[i] as i8) / 127.0;
-        CarInput { throttle: f(0), brake: f(1).max(0.0), steer: f(2), handbrake: f(3).max(0.0) }
+        CarInput {
+            throttle: f(0),
+            brake: f(1).max(0.0),
+            steer: f(2),
+            handbrake: f(3).max(0.0),
+        }
     }
 }
 
@@ -223,7 +237,10 @@ pub struct Outfit {
 
 impl Outfit {
     pub fn new(items: &[u64]) -> Self {
-        let mut outfit = Self { count: items.len().min(OUTFIT_ITEMS) as u8, items: [0; OUTFIT_ITEMS] };
+        let mut outfit = Self {
+            count: items.len().min(OUTFIT_ITEMS) as u8,
+            items: [0; OUTFIT_ITEMS],
+        };
         outfit.items[..outfit.count as usize].copy_from_slice(&items[..outfit.count as usize]);
         outfit
     }
@@ -253,7 +270,10 @@ pub struct Acks {
 
 impl Acks {
     pub fn new(numbers: &[u16]) -> Self {
-        let mut acks = Self { count: numbers.len().min(crate::reliable::ACKS) as u8, numbers: [0; crate::reliable::ACKS] };
+        let mut acks = Self {
+            count: numbers.len().min(crate::reliable::ACKS) as u8,
+            numbers: [0; crate::reliable::ACKS],
+        };
         acks.numbers[..acks.count as usize].copy_from_slice(&numbers[..acks.count as usize]);
         acks
     }
@@ -282,13 +302,28 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { kind: 0, rid: 0, id: 0, model: 0, dirt: 0.0, count: 0, items: [0; LOOK_ITEMS] }
+        Self {
+            kind: 0,
+            rid: 0,
+            id: 0,
+            model: 0,
+            dirt: 0.0,
+            count: 0,
+            items: [0; LOOK_ITEMS],
+        }
     }
 }
 
 impl Look {
     pub fn new(kind: u8, id: u16, model: u64, dirt: f32, items: &[u32]) -> Self {
-        let mut look = Self { kind, id, model, dirt, count: items.len().min(LOOK_ITEMS) as u16, ..Self::default() };
+        let mut look = Self {
+            kind,
+            id,
+            model,
+            dirt,
+            count: items.len().min(LOOK_ITEMS) as u16,
+            ..Self::default()
+        };
         look.items[..look.count as usize].copy_from_slice(&items[..look.count as usize]);
         look
     }
@@ -335,7 +370,13 @@ pub struct Crowd {
 
 impl Default for Crowd {
     fn default() -> Self {
-        Self { t_ms: 0, snapshot: 0, last: false, count: 0, entries: [CrowdEntry::default(); CROWD_ENTRIES] }
+        Self {
+            t_ms: 0,
+            snapshot: 0,
+            last: false,
+            count: 0,
+            entries: [CrowdEntry::default(); CROWD_ENTRIES],
+        }
     }
 }
 
@@ -364,7 +405,8 @@ fn put_crowd(out: &mut Vec<u8>, c: &Crowd) {
     for e in c.entries() {
         out.extend(e.id.to_le_bytes());
         out.extend([e.kind, e.move_state]);
-        let turn = (e.heading.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 65_536.0).round() as u32 as u16;
+        let turn = (e.heading.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 65_536.0)
+            .round() as u32 as u16;
         out.extend(turn.to_le_bytes());
         out.extend(to_units(e.steer, 10_000.0).to_le_bytes());
         out.extend(e.model.to_le_bytes());
@@ -372,7 +414,9 @@ fn put_crowd(out: &mut Vec<u8>, c: &Crowd) {
             out.extend(v.to_le_bytes());
         }
         for v in e.vel {
-            out.extend(to_units(v.clamp(-CROWD_SPEED_LIMIT, CROWD_SPEED_LIMIT), 100.0).to_le_bytes());
+            out.extend(
+                to_units(v.clamp(-CROWD_SPEED_LIMIT, CROWD_SPEED_LIMIT), 100.0).to_le_bytes(),
+            );
         }
         out.extend(to_units(e.pitch, 10_000.0).to_le_bytes());
         out.extend(to_units(e.roll, 10_000.0).to_le_bytes());
@@ -382,7 +426,11 @@ fn put_crowd(out: &mut Vec<u8>, c: &Crowd) {
 }
 
 fn get_crowd(r: &mut Reader) -> Result<Crowd, DecodeError> {
-    let mut c = Crowd { t_ms: r.u32(), snapshot: r.u16(), ..Crowd::default() };
+    let mut c = Crowd {
+        t_ms: r.u32(),
+        snapshot: r.u16(),
+        ..Crowd::default()
+    };
     let (count, last) = (r.u8(), r.u8());
     if count as usize > CROWD_ENTRIES || last > 1 || r.0.len() != count as usize * CROWD_ENTRY {
         return Err(DecodeError::Length(T_CROWD));
@@ -396,7 +444,11 @@ fn get_crowd(r: &mut Reader) -> Result<Crowd, DecodeError> {
         let steer = units(r.u16(), 10_000.0);
         let model = r.u64();
         let pos = r.vec3();
-        let vel = [units(r.u16(), 100.0), units(r.u16(), 100.0), units(r.u16(), 100.0)];
+        let vel = [
+            units(r.u16(), 100.0),
+            units(r.u16(), 100.0),
+            units(r.u16(), 100.0),
+        ];
         let (pitch, roll) = (units(r.u16(), 10_000.0), units(r.u16(), 10_000.0));
         let _pad = r.u16();
         let driver = r.u64();
@@ -409,7 +461,19 @@ fn get_crowd(r: &mut Reader) -> Result<Crowd, DecodeError> {
         if !sane {
             return Err(DecodeError::Value);
         }
-        let entry = CrowdEntry { id, kind, move_state, model, pos, vel, heading, pitch, roll, steer, driver };
+        let entry = CrowdEntry {
+            id,
+            kind,
+            move_state,
+            model,
+            pos,
+            vel,
+            heading,
+            pitch,
+            roll,
+            steer,
+            driver,
+        };
         let _ = c.push(entry);
     }
     Ok(c)
@@ -430,10 +494,18 @@ pub enum Body {
     Report(crate::report::Report),
     /// A one-off happening, sent until heard ([`crate::events`]).
     Event(crate::events::Event),
-    Ping { t_ms: u32 },
-    Pong { t_ms: u32 },
-    Bye { reason: u8 },
-    Refuse { reason: u8 },
+    Ping {
+        t_ms: u32,
+    },
+    Pong {
+        t_ms: u32,
+    },
+    Bye {
+        reason: u8,
+    },
+    Refuse {
+        reason: u8,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -524,8 +596,13 @@ fn get_player(r: &mut Reader) -> Result<PlayerState, DecodeError> {
         flags: r.u8(),
         health: r.u16(),
     };
-    let sane = p.pos.iter().all(|v| v.is_finite() && v.abs() <= WORLD_LIMIT)
-        && p.vel.iter().all(|v| v.is_finite() && v.abs() <= SPEED_LIMIT)
+    let sane = p
+        .pos
+        .iter()
+        .all(|v| v.is_finite() && v.abs() <= WORLD_LIMIT)
+        && p.vel
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= SPEED_LIMIT)
         && p.heading.is_finite()
         && p.heading.abs() <= 100.0
         && p.move_state <= MOVE_VEHICLE;
@@ -660,13 +737,18 @@ impl Packet {
             if r.0.len() < CROWD_HEAD {
                 return Err(DecodeError::Length(kind));
             }
-            return Ok(Self { session, seq, body: Body::Crowd(get_crowd(&mut r)?) });
+            return Ok(Self {
+                session,
+                seq,
+                body: Body::Crowd(get_crowd(&mut r)?),
+            });
         }
         if kind == T_LOOK {
             if r.0.len() < LOOK_HEAD {
                 return Err(DecodeError::Length(kind));
             }
-            let (look_kind, _pad, id, model, dirt, count, rid) = (r.u8(), r.u8(), r.u16(), r.u64(), r.f32(), r.u16(), r.u16());
+            let (look_kind, _pad, id, model, dirt, count, rid) =
+                (r.u8(), r.u8(), r.u16(), r.u64(), r.f32(), r.u16(), r.u16());
             let n = count as usize;
             if n > LOOK_ITEMS || r.0.len() != n * 4 {
                 return Err(DecodeError::Length(kind));
@@ -674,11 +756,23 @@ impl Packet {
             if look_kind > LOOK_CROWD || !(0.0..=1.0).contains(&dirt) {
                 return Err(DecodeError::Value);
             }
-            let mut look = Look { kind: look_kind, rid, id, model, dirt, count, ..Look::default() };
+            let mut look = Look {
+                kind: look_kind,
+                rid,
+                id,
+                model,
+                dirt,
+                count,
+                ..Look::default()
+            };
             for item in &mut look.items[..n] {
                 *item = r.u32();
             }
-            return Ok(Self { session, seq, body: Body::Look(look) });
+            return Ok(Self {
+                session,
+                seq,
+                body: Body::Look(look),
+            });
         }
         let want = body_len(kind).ok_or(DecodeError::Type(kind))?;
         if r.0.len() != want {
@@ -686,12 +780,26 @@ impl Packet {
         }
         let body = match kind {
             T_HELLO | T_WELCOME => {
-                let hello = Hello { build: r.u64(), name: r.bytes() };
-                if kind == T_HELLO { Body::Hello(hello) } else { Body::Welcome(hello) }
+                let hello = Hello {
+                    build: r.u64(),
+                    name: r.bytes(),
+                };
+                if kind == T_HELLO {
+                    Body::Hello(hello)
+                } else {
+                    Body::Welcome(hello)
+                }
             }
             T_PLAYER => Body::Player(get_player(&mut r)?),
             T_VEHICLE => {
-                let mut v = VehicleState { state: get_player(&mut r)?, pitch: r.f32(), roll: r.f32(), seat: r.u8() as i8, steer: 0.0, input: None };
+                let mut v = VehicleState {
+                    state: get_player(&mut r)?,
+                    pitch: r.f32(),
+                    roll: r.f32(),
+                    seat: r.u8() as i8,
+                    steer: 0.0,
+                    input: None,
+                };
                 let spare = r.bytes::<3>();
                 v.steer = f32::from(i16::from_le_bytes([spare[0], spare[1]])) / 1000.0;
                 let input = CarInput::get(r.bytes::<4>());
@@ -704,20 +812,38 @@ impl Packet {
             }
             T_WORLD => {
                 let (hour, minute, second, _pad) = (r.u8(), r.u8(), r.u8(), r.u8());
-                let w = WorldState { hour, minute, second, weather_prev: r.u32(), weather_next: r.u32(), blend: r.f32() };
+                let w = WorldState {
+                    hour,
+                    minute,
+                    second,
+                    weather_prev: r.u32(),
+                    weather_next: r.u32(),
+                    blend: r.f32(),
+                };
                 if hour > 23 || minute > 59 || second > 59 || !(0.0..=1.0).contains(&w.blend) {
                     return Err(DecodeError::Value);
                 }
                 Body::World(w)
             }
             T_OUTFIT => Body::Outfit(get_outfit(&mut r)?),
-            T_EVENT => Body::Event(crate::events::Event::decode(&r.bytes::<{ crate::events::LEN }>()).map_err(|_| DecodeError::Value)?),
+            T_EVENT => Body::Event(
+                crate::events::Event::decode(&r.bytes::<{ crate::events::LEN }>())
+                    .map_err(|_| DecodeError::Value)?,
+            ),
             T_CROWD_OUTFIT => {
                 let (id, rid, model) = (r.u16(), r.u16(), r.u64());
-                Body::CrowdOutfit(CrowdOutfit { rid, id, model, outfit: get_outfit(&mut r)? })
+                Body::CrowdOutfit(CrowdOutfit {
+                    rid,
+                    id,
+                    model,
+                    outfit: get_outfit(&mut r)?,
+                })
             }
             T_REPORT => {
-                let mut report = crate::report::Report { t_ms: r.u32(), ..Default::default() };
+                let mut report = crate::report::Report {
+                    t_ms: r.u32(),
+                    ..Default::default()
+                };
                 for v in &mut report.values {
                     *v = r.u32() as i32;
                 }
@@ -730,7 +856,10 @@ impl Packet {
                     *n = r.u16();
                 }
                 let n = count as usize;
-                if n > crate::reliable::ACKS || numbers[..n].contains(&0) || numbers[n..].iter().any(|&x| x != 0) {
+                if n > crate::reliable::ACKS
+                    || numbers[..n].contains(&0)
+                    || numbers[n..].iter().any(|&x| x != 0)
+                {
                     return Err(DecodeError::Value);
                 }
                 Body::Ack(Acks { count, numbers })
@@ -757,22 +886,62 @@ mod tests {
     fn looks_round_trip_and_bad_ones_are_refused() {
         let items: Vec<u32> = (1..=140).collect();
         let look = Look::new(LOOK_CROWD, 7, 0x45F4_1128_D3E3_CCE2, 0.25, &items);
-        let packet = Packet { session: 1, seq: 2, body: Body::Look(look) };
+        let packet = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Look(look),
+        };
         let bytes = packet.encode();
         assert!(bytes.len() <= MAX_DATAGRAM);
         assert_eq!(Packet::decode(&bytes), Ok(packet));
-        assert_eq!(Packet::decode(&bytes[..bytes.len() - 1]), Err(DecodeError::Length(T_LOOK)));
-        let full = Packet { session: 1, seq: 2, body: Body::Look(Look::new(LOOK_PLAYER_CAR, 0, 1, 1.0, &[9; 300])) };
+        assert_eq!(
+            Packet::decode(&bytes[..bytes.len() - 1]),
+            Err(DecodeError::Length(T_LOOK))
+        );
+        let full = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Look(Look::new(LOOK_PLAYER_CAR, 0, 1, 1.0, &[9; 300])),
+        };
         assert!(full.encode().len() <= MAX_DATAGRAM);
         let mut bad = Look::new(LOOK_CROWD, 1, 1, 0.5, &[1]);
         bad.dirt = 2.0;
-        assert_eq!(Packet::decode(&Packet { session: 1, seq: 2, body: Body::Look(bad) }.encode()), Err(DecodeError::Value));
+        assert_eq!(
+            Packet::decode(
+                &Packet {
+                    session: 1,
+                    seq: 2,
+                    body: Body::Look(bad)
+                }
+                .encode()
+            ),
+            Err(DecodeError::Value)
+        );
     }
 
     #[test]
     fn vehicles_round_trip_and_bad_ones_are_refused() {
-        let vehicle = VehicleState { state: PlayerState { move_state: MOVE_VEHICLE, ..player() }, pitch: 0.1, roll: -0.2, seat: -1, steer: -0.25, input: Some(CarInput { throttle: 1.0, brake: 0.0, steer: -1.0, handbrake: 0.0 }) };
-        let packet = Packet { session: 3, seq: 9, body: Body::Vehicle(vehicle) };
+        let vehicle = VehicleState {
+            state: PlayerState {
+                move_state: MOVE_VEHICLE,
+                ..player()
+            },
+            pitch: 0.1,
+            roll: -0.2,
+            seat: -1,
+            steer: -0.25,
+            input: Some(CarInput {
+                throttle: 1.0,
+                brake: 0.0,
+                steer: -1.0,
+                handbrake: 0.0,
+            }),
+        };
+        let packet = Packet {
+            session: 3,
+            seq: 9,
+            body: Body::Vehicle(vehicle),
+        };
         let bytes = packet.encode();
         assert_eq!(Packet::decode(&bytes), Ok(packet));
         // No such seat; a roll that is not a number.
@@ -787,10 +956,17 @@ mod tests {
     #[test]
     fn outfits_round_trip_and_bad_ones_are_refused() {
         let outfit = Outfit::new(&[0x44E2_1C90_BB5A_E258, 0xC6AA_D2B1_02C1_1CE8, 7]);
-        let packet = Packet { session: 3, seq: 9, body: Body::Outfit(outfit) };
+        let packet = Packet {
+            session: 3,
+            seq: 9,
+            body: Body::Outfit(outfit),
+        };
         let bytes = packet.encode();
         assert_eq!(Packet::decode(&bytes), Ok(packet));
-        assert_eq!(outfit.items(), &[0x44E2_1C90_BB5A_E258, 0xC6AA_D2B1_02C1_1CE8, 7]);
+        assert_eq!(
+            outfit.items(),
+            &[0x44E2_1C90_BB5A_E258, 0xC6AA_D2B1_02C1_1CE8, 7]
+        );
         // A count past the cells, a zero item inside the count, an item past the count.
         let mut bad = bytes.clone();
         bad[HEADER_LEN] = 65;
@@ -801,7 +977,10 @@ mod tests {
         let mut bad = bytes.clone();
         bad[HEADER_LEN + 4 + 8 * 5] = 1;
         assert_eq!(Packet::decode(&bad), Err(DecodeError::Value));
-        assert_eq!(Packet::decode(&bytes[..bytes.len() - 1]), Err(DecodeError::Length(T_OUTFIT)));
+        assert_eq!(
+            Packet::decode(&bytes[..bytes.len() - 1]),
+            Err(DecodeError::Length(T_OUTFIT))
+        );
         // More than fits is cut.
         assert_eq!(Outfit::new(&[5; 80]).count, 64);
     }
@@ -826,14 +1005,27 @@ mod tests {
             Body::Hello(hello),
             Body::Welcome(hello),
             Body::Player(player()),
-            Body::World(WorldState { hour: 23, minute: 59, second: 58, weather_prev: 7, weather_next: 9, blend: 0.5 }),
+            Body::World(WorldState {
+                hour: 23,
+                minute: 59,
+                second: 58,
+                weather_prev: 7,
+                weather_next: 9,
+                blend: 0.5,
+            }),
             Body::Ping { t_ms: 5 },
             Body::Pong { t_ms: 6 },
             Body::Bye { reason: 0 },
-            Body::Refuse { reason: REFUSE_BUSY },
+            Body::Refuse {
+                reason: REFUSE_BUSY,
+            },
         ];
         for (i, body) in bodies.into_iter().enumerate() {
-            let packet = Packet { session: 0xDEAD_BEEF, seq: i as u32, body };
+            let packet = Packet {
+                session: 0xDEAD_BEEF,
+                seq: i as u32,
+                body,
+            };
             let bytes = packet.encode();
             assert!(bytes.len() <= MAX_DATAGRAM);
             assert_eq!(Packet::decode(&bytes), Ok(packet));
@@ -843,26 +1035,58 @@ mod tests {
 
     #[test]
     fn sizes_are_the_documented_ones() {
-        let size = |body| Packet { session: 0, seq: 0, body }.encode().len();
+        let size = |body| {
+            Packet {
+                session: 0,
+                seq: 0,
+                body,
+            }
+            .encode()
+            .len()
+        };
         assert_eq!(size(Body::Player(player())), 56);
         assert_eq!(size(Body::World(WorldState::default())), 28);
         assert_eq!(size(Body::Outfit(Outfit::new(&[1, 2]))), 528);
-        let crowd_outfit = CrowdOutfit { rid: 9, id: 3, model: 0x1234, outfit: Outfit::new(&[1, 2]) };
+        let crowd_outfit = CrowdOutfit {
+            rid: 9,
+            id: 3,
+            model: 0x1234,
+            outfit: Outfit::new(&[1, 2]),
+        };
         assert_eq!(size(Body::CrowdOutfit(crowd_outfit)), 540);
-        let packet = Packet { session: 1, seq: 2, body: Body::CrowdOutfit(crowd_outfit) };
+        let packet = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::CrowdOutfit(crowd_outfit),
+        };
         assert_eq!(Packet::decode(&packet.encode()), Ok(packet));
-        let mut report = crate::report::Report { t_ms: 77, ..Default::default() };
+        let mut report = crate::report::Report {
+            t_ms: 77,
+            ..Default::default()
+        };
         report.set(crate::report::F::ClockS, 86_399);
         report.set(crate::report::F::ApartM, -1);
-        let packet = Packet { session: 1, seq: 5, body: Body::Report(report) };
+        let packet = Packet {
+            session: 1,
+            seq: 5,
+            body: Body::Report(report),
+        };
         assert!(packet.encode().len() <= MAX_DATAGRAM);
         assert_eq!(Packet::decode(&packet.encode()), Ok(packet));
-        let acks = Packet { session: 1, seq: 3, body: Body::Ack(Acks::new(&[5, 6, 700])) };
+        let acks = Packet {
+            session: 1,
+            seq: 3,
+            body: Body::Ack(Acks::new(&[5, 6, 700])),
+        };
         assert_eq!(acks.encode().len(), 80);
         assert_eq!(Packet::decode(&acks.encode()), Ok(acks));
         let mut look = Look::new(LOOK_CROWD, 7, 1, 0.0, &[1, 2]);
         look.rid = 0xBEEF;
-        let packet = Packet { session: 1, seq: 4, body: Body::Look(look) };
+        let packet = Packet {
+            session: 1,
+            seq: 4,
+            body: Body::Look(look),
+        };
         assert_eq!(Packet::decode(&packet.encode()), Ok(packet));
         assert_eq!(size(Body::Vehicle(VehicleState::default())), 72);
         assert_eq!(size(Body::Hello(Hello::new(0, ""))), 36);
@@ -871,13 +1095,24 @@ mod tests {
 
     #[test]
     fn bad_datagrams_are_refused() {
-        let good = Packet { session: 1, seq: 2, body: Body::Player(player()) }.encode();
+        let good = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Player(player()),
+        }
+        .encode();
         assert_eq!(Packet::decode(&good[..5]), Err(DecodeError::TooShort));
-        assert_eq!(Packet::decode(&good[..good.len() - 1]), Err(DecodeError::Length(T_PLAYER)));
+        assert_eq!(
+            Packet::decode(&good[..good.len() - 1]),
+            Err(DecodeError::Length(T_PLAYER))
+        );
         let mut long = good.clone();
         long.push(0);
         assert_eq!(Packet::decode(&long), Err(DecodeError::Length(T_PLAYER)));
-        assert_eq!(Packet::decode(&vec![0u8; MAX_DATAGRAM + 1]), Err(DecodeError::TooLong));
+        assert_eq!(
+            Packet::decode(&vec![0u8; MAX_DATAGRAM + 1]),
+            Err(DecodeError::TooLong)
+        );
         let mut magic = good.clone();
         magic[0] = b'X';
         assert_eq!(Packet::decode(&magic), Err(DecodeError::Magic));
@@ -893,23 +1128,51 @@ mod tests {
     fn numbers_no_game_sends_are_refused() {
         let mut p = player();
         p.pos[1] = f32::NAN;
-        let bytes = Packet { session: 1, seq: 2, body: Body::Player(p) }.encode();
+        let bytes = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Player(p),
+        }
+        .encode();
         assert_eq!(Packet::decode(&bytes), Err(DecodeError::Value));
         let mut p = player();
         p.pos[0] = 1.0e9;
-        let bytes = Packet { session: 1, seq: 2, body: Body::Player(p) }.encode();
+        let bytes = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Player(p),
+        }
+        .encode();
         assert_eq!(Packet::decode(&bytes), Err(DecodeError::Value));
         let mut p = player();
         p.move_state = 200;
-        let bytes = Packet { session: 1, seq: 2, body: Body::Player(p) }.encode();
+        let bytes = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::Player(p),
+        }
+        .encode();
         assert_eq!(Packet::decode(&bytes), Err(DecodeError::Value));
-        let w = WorldState { hour: 24, ..Default::default() };
-        let bytes = Packet { session: 1, seq: 2, body: Body::World(w) }.encode();
+        let w = WorldState {
+            hour: 24,
+            ..Default::default()
+        };
+        let bytes = Packet {
+            session: 1,
+            seq: 2,
+            body: Body::World(w),
+        }
+        .encode();
         assert_eq!(Packet::decode(&bytes), Err(DecodeError::Value));
     }
 
     fn crowd(n: usize) -> Crowd {
-        let mut c = Crowd { t_ms: 77, snapshot: 65_535, last: true, ..Crowd::default() };
+        let mut c = Crowd {
+            t_ms: 77,
+            snapshot: 65_535,
+            last: true,
+            ..Crowd::default()
+        };
         for i in 0..n {
             let vehicle = i % 2 == 1;
             let entry = CrowdEntry {
@@ -933,19 +1196,40 @@ mod tests {
     #[test]
     fn crowds_round_trip_within_their_units() {
         for n in [0, 1, CROWD_ENTRIES] {
-            let packet = Packet { session: 4, seq: 8, body: Body::Crowd(crowd(n)) };
+            let packet = Packet {
+                session: 4,
+                seq: 8,
+                body: Body::Crowd(crowd(n)),
+            };
             let bytes = packet.encode();
             assert_eq!(bytes.len(), HEADER_LEN + 8 + 48 * n);
             assert!(bytes.len() <= MAX_DATAGRAM);
-            let Ok(Packet { body: Body::Crowd(back), .. }) = Packet::decode(&bytes) else { panic!("decodes") };
+            let Ok(Packet {
+                body: Body::Crowd(back),
+                ..
+            }) = Packet::decode(&bytes)
+            else {
+                panic!("decodes")
+            };
             let sent = crowd(n);
-            assert_eq!((back.t_ms, back.snapshot, back.last, back.count), (77, 65_535, true, n as u8));
+            assert_eq!(
+                (back.t_ms, back.snapshot, back.last, back.count),
+                (77, 65_535, true, n as u8)
+            );
             for (a, b) in back.entries().iter().zip(sent.entries()) {
-                assert_eq!((a.id, a.kind, a.move_state, a.model, a.pos, a.driver), (b.id, b.kind, b.move_state, b.model, b.pos, b.driver));
+                assert_eq!(
+                    (a.id, a.kind, a.move_state, a.model, a.pos, a.driver),
+                    (b.id, b.kind, b.move_state, b.model, b.pos, b.driver)
+                );
                 for (x, y) in a.vel.iter().zip(&b.vel) {
                     assert!((x - y).abs() <= 0.005, "{x} {y}");
                 }
-                for (x, y) in [(a.heading, b.heading), (a.pitch, b.pitch), (a.roll, b.roll), (a.steer, b.steer)] {
+                for (x, y) in [
+                    (a.heading, b.heading),
+                    (a.pitch, b.pitch),
+                    (a.roll, b.roll),
+                    (a.steer, b.steer),
+                ] {
                     assert!((x - y).abs() <= 1e-4, "{x} {y}");
                 }
             }
@@ -954,24 +1238,52 @@ mod tests {
         assert!(full.push(CrowdEntry::default()).is_err());
         full.count = 0;
         // A negative heading comes back as the same direction.
-        full.push(CrowdEntry { id: 1, model: 1, heading: -1.0, ..Default::default() }).expect("room");
-        let bytes = Packet { session: 0, seq: 0, body: Body::Crowd(full) }.encode();
-        let Ok(Packet { body: Body::Crowd(back), .. }) = Packet::decode(&bytes) else { panic!("decodes") };
+        full.push(CrowdEntry {
+            id: 1,
+            model: 1,
+            heading: -1.0,
+            ..Default::default()
+        })
+        .expect("room");
+        let bytes = Packet {
+            session: 0,
+            seq: 0,
+            body: Body::Crowd(full),
+        }
+        .encode();
+        let Ok(Packet {
+            body: Body::Crowd(back),
+            ..
+        }) = Packet::decode(&bytes)
+        else {
+            panic!("decodes")
+        };
         assert!((back.entries[0].heading - (std::f32::consts::TAU - 1.0)).abs() < 1e-3);
     }
 
     #[test]
     fn bad_crowds_are_refused() {
-        let bytes = Packet { session: 0, seq: 0, body: Body::Crowd(crowd(3)) }.encode();
+        let bytes = Packet {
+            session: 0,
+            seq: 0,
+            body: Body::Crowd(crowd(3)),
+        }
+        .encode();
         // One byte short or over; a count the bytes do not hold; past the most entries.
-        assert_eq!(Packet::decode(&bytes[..bytes.len() - 1]), Err(DecodeError::Length(T_CROWD)));
+        assert_eq!(
+            Packet::decode(&bytes[..bytes.len() - 1]),
+            Err(DecodeError::Length(T_CROWD))
+        );
         let mut long = bytes.clone();
         long.push(0);
         assert_eq!(Packet::decode(&long), Err(DecodeError::Length(T_CROWD)));
         let mut bad = bytes.clone();
         bad[HEADER_LEN + 6] = 4;
         assert_eq!(Packet::decode(&bad), Err(DecodeError::Length(T_CROWD)));
-        assert_eq!(Packet::decode(&bytes[..HEADER_LEN + 7]), Err(DecodeError::Length(T_CROWD)));
+        assert_eq!(
+            Packet::decode(&bytes[..HEADER_LEN + 7]),
+            Err(DecodeError::Length(T_CROWD))
+        );
         // Id 0; a kind there is none of; a ped with a driver; a position out of the world.
         let entry = HEADER_LEN + 8;
         let mut bad = bytes.clone();

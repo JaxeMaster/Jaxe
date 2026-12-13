@@ -1,4 +1,4 @@
-//! The title's depth of field off (the default; `JAXE_DOF=on` keeps it): the programs that work out a
+//! The title's depth of field off (opt-in: `JAXE_DOF=off` removes it): the programs that work out a
 //! pixel's circle of confusion end with a clamp to 23 pixels, `v_med3_f32 coc, x, low, 23.0`, `low` being
 //! -23.0 (`s_mov_b32 low, -23.0` earlier) or 0 where one side only is wanted. Each such clamp becomes
 //! `v_mov_b32 coc, 0` and two `s_nop` (the same three dwords): every pixel is in focus and the blur passes
@@ -14,15 +14,22 @@ use std::sync::OnceLock;
 
 use jaxe_shader::{Container, FourCC, HwStage, gfx10};
 
-/// Whether depth of field is taken out (unless `JAXE_DOF=on`).
+/// Whether depth of field is taken out (`JAXE_DOF=off` or `JAXE_DOF=0`).
+/// Opt-in, so the title's own depth of field and the existing shader caches stay untouched
+/// unless it is asked for: the reference build runs with the title's depth of field on.
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {
-        let keep = std::env::var("JAXE_DOF").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "on" | "1"));
-        if !keep {
-            tracing::info!("depth of field: off (JAXE_DOF=on keeps it)");
+        let disable = std::env::var("JAXE_DOF").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "off" | "0" | "false" | "no"
+            )
+        });
+        if disable {
+            tracing::info!("depth of field: off (JAXE_DOF=off)");
         }
-        !keep
+        disable
     })
 }
 
@@ -34,7 +41,9 @@ const NOP: u32 = 0xbf80_0000;
 
 /// The words to change in `code` (a pixel or compute program's GFX10 code): byte offset and new word.
 fn clamps(code: &[u8]) -> Vec<(usize, u32)> {
-    let Ok(insns) = gfx10::decode(code) else { return Vec::new() };
+    let Ok(insns) = gfx10::decode(code) else {
+        return Vec::new();
+    };
     let mut lows: Vec<u32> = Vec::new();
     let mut out = Vec::new();
     for i in &insns {
@@ -65,10 +74,17 @@ pub(crate) fn container(bytes: &[u8], hash: &str) -> Vec<u8> {
     // A copy of each for study (`JAXE_DOF_DUMP=<folder>`): the archive keeps most of them compressed.
     if let Some(dir) = std::env::var_os("JAXE_DOF_DUMP") {
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{hash}.dxbc")), bytes);
+        let _ = std::fs::write(
+            std::path::Path::new(&dir).join(format!("{hash}.dxbc")),
+            bytes,
+        );
     }
     let changed = repack(&mut out);
-    tracing::info!(program = hash, clamps = changed, "depth of field: one of its programs met");
+    tracing::info!(
+        program = hash,
+        clamps = changed,
+        "depth of field: one of its programs met"
+    );
     out
 }
 
@@ -81,13 +97,19 @@ fn repack(container: &mut [u8]) -> usize {
     const XDAT: usize = 0x18;
     const NATIVE: u32 = 0x0d;
     const XBCH_HEADER: usize = 0x18;
-    let u32_at = |b: &[u8], at: usize| b.get(at..at + 4).map(|w| u32::from_le_bytes(w.try_into().unwrap()));
-    let u64_at = |b: &[u8], at: usize| b.get(at..at + 8).map(|w| u64::from_le_bytes(w.try_into().unwrap()));
+    let u32_at = |b: &[u8], at: usize| {
+        b.get(at..at + 4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+    };
+    let u64_at = |b: &[u8], at: usize| {
+        b.get(at..at + 8)
+            .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
+    };
     // Where the DXIL part's data lies in the container.
-    let Some(part_at) = Container::parse(container)
-        .ok()
-        .and_then(|c| c.part(FourCC::DXIL).map(|p| p.data.as_ptr() as usize - container.as_ptr() as usize))
-    else {
+    let Some(part_at) = Container::parse(container).ok().and_then(|c| {
+        c.part(FourCC::DXIL)
+            .map(|p| p.data.as_ptr() as usize - container.as_ptr() as usize)
+    }) else {
         return 0;
     };
     let mut changed = 0;
@@ -106,25 +128,37 @@ fn repack(container: &mut [u8]) -> usize {
         }
     }
     for (at, size) in blobs {
-        let Some(blob) = container.get(at..at + size) else { continue };
+        let Some(blob) = container.get(at..at + size) else {
+            continue;
+        };
         if blob.get(0..4) != Some(b"XBCH".as_slice()) {
             continue;
         }
-        let (Some(packed), Some(unpacked)) = (u64_at(blob, 8), u64_at(blob, 16)) else { continue };
+        let (Some(packed), Some(unpacked)) = (u64_at(blob, 8), u64_at(blob, 16)) else {
+            continue;
+        };
         let (packed, unpacked) = (packed as usize, unpacked as usize);
         if unpacked > 16 << 20 || XBCH_HEADER + packed > size {
             continue;
         }
-        let Some(mut code) = inflate(&blob[XBCH_HEADER..XBCH_HEADER + packed], unpacked) else { continue };
+        let Some(mut code) = inflate(&blob[XBCH_HEADER..XBCH_HEADER + packed], unpacked) else {
+            continue;
+        };
         // The programs in the inflated blob, each patched where its code lies.
         let mut words = Vec::new();
         if let Ok(programs) = jaxe_shader::native_programs(&rebuilt(blob, &code)) {
-            for p in programs.iter().filter(|p| matches!(p.stage, HwStage::Ps | HwStage::Cs)) {
+            for p in programs
+                .iter()
+                .filter(|p| matches!(p.stage, HwStage::Ps | HwStage::Cs))
+            {
                 let found = clamps(&p.code);
                 if found.is_empty() || p.code.len() < 16 {
                     continue;
                 }
-                if let Some(start) = code.windows(p.code.len()).position(|w| w == p.code.as_slice()) {
+                if let Some(start) = code
+                    .windows(p.code.len())
+                    .position(|w| w == p.code.as_slice())
+                {
                     words.extend(found.into_iter().map(|(o, w)| (start + o, w)));
                 }
             }
@@ -136,9 +170,14 @@ fn repack(container: &mut [u8]) -> usize {
             code[o..o + 4].copy_from_slice(&w.to_le_bytes());
         }
         let mut stream = vec![0u8; zlib_rs::compress_bound(code.len())];
-        let (stream, rc) = zlib_rs::compress_slice(&mut stream, &code, zlib_rs::DeflateConfig::new(9));
+        let (stream, rc) =
+            zlib_rs::compress_slice(&mut stream, &code, zlib_rs::DeflateConfig::new(9));
         if rc != zlib_rs::ReturnCode::Ok || XBCH_HEADER + stream.len() > size {
-            tracing::warn!(new = stream.len(), slot = size, "depth of field: a program's code did not fit its slot again; left as it was");
+            tracing::warn!(
+                new = stream.len(),
+                slot = size,
+                "depth of field: a program's code did not fit its slot again; left as it was"
+            );
             continue;
         }
         let blob = &mut container[at..at + size];
@@ -219,25 +258,48 @@ mod tests {
         // `s_mov_b32 s8, -23.0` ; `v_med3_f32 v1, v2, s8, 23.0` ; `v_med3_f32 v7, v7, 0, 23.0` ;
         // one from s9, which holds no -23.0, left alone ; s_endpgm.
         let code = bytes(&[
-            0xbe88_03ff, 0xc1b8_0000,
-            0xd557_0001, 0x03fc_1102, 0x41b8_0000,
-            0xd557_0007, 0x03fd_0107, 0x41b8_0000,
-            0xd557_0002, 0x03fc_1302, 0x41b8_0000,
+            0xbe88_03ff,
+            0xc1b8_0000,
+            0xd557_0001,
+            0x03fc_1102,
+            0x41b8_0000,
+            0xd557_0007,
+            0x03fd_0107,
+            0x41b8_0000,
+            0xd557_0002,
+            0x03fc_1302,
+            0x41b8_0000,
             0xbf81_0000,
         ]);
-        assert_eq!(clamps(&code), [(8, 0x7e02_0280), (12, NOP), (16, NOP), (20, 0x7e0e_0280), (24, NOP), (28, NOP)]);
+        assert_eq!(
+            clamps(&code),
+            [
+                (8, 0x7e02_0280),
+                (12, NOP),
+                (16, NOP),
+                (20, 0x7e0e_0280),
+                (24, NOP),
+                (28, NOP)
+            ]
+        );
     }
 
     #[test]
     fn the_list_is_of_program_names() {
-        assert!(PROGRAMS.iter().all(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit())));
+        assert!(
+            PROGRAMS
+                .iter()
+                .all(|h| h.len() == 16 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+        );
     }
 
     /// On dumped containers (`JAXE_DOF_TEST=<folder>`): each repacked, read back by the shader crate's own
     /// reader, and no clamp left where some were.
     #[test]
     fn dumped_containers_repack() {
-        let Some(dir) = std::env::var_os("JAXE_DOF_TEST") else { return };
+        let Some(dir) = std::env::var_os("JAXE_DOF_TEST") else {
+            return;
+        };
         let mut total = 0;
         for e in std::fs::read_dir(dir).unwrap() {
             let path = e.unwrap().path();
@@ -245,7 +307,10 @@ mod tests {
             let before: usize = programs(&bytes).iter().map(|c| clamps(c).len() / 3).sum();
             let changed = repack(&mut bytes);
             let after: usize = programs(&bytes).iter().map(|c| clamps(c).len() / 3).sum();
-            println!("{} clamps {before} changed {changed} left {after}", path.file_name().unwrap().to_string_lossy());
+            println!(
+                "{} clamps {before} changed {changed} left {after}",
+                path.file_name().unwrap().to_string_lossy()
+            );
             assert_eq!(after, before - changed);
             assert_eq!(changed, before, "every clamp found was zeroed");
             total += changed;
@@ -255,6 +320,10 @@ mod tests {
 
     fn programs(bytes: &[u8]) -> Vec<Vec<u8>> {
         let c = Container::parse(bytes).unwrap();
-        jaxe_shader::native_programs(c.part(FourCC::DXIL).unwrap().data).unwrap().into_iter().map(|p| p.code).collect()
+        jaxe_shader::native_programs(c.part(FourCC::DXIL).unwrap().data)
+            .unwrap()
+            .into_iter()
+            .map(|p| p.code)
+            .collect()
     }
 }

@@ -42,19 +42,32 @@ const BEFORE_V2_SITE: [u8; 8] = [0x48, 0x8D, 0x54, 0x24, 0x58, 0x4D, 0x89, 0xE0]
 /// `base` is the mapped, bound image of the title, and no title thread runs yet.
 pub unsafe fn install(base: usize) -> bool {
     // SAFETY: the caller's mapped image.
-    let before = unsafe { std::slice::from_raw_parts((base + SITE - BEFORE_SITE.len()) as *const u8, BEFORE_SITE.len()) };
+    let before = unsafe {
+        std::slice::from_raw_parts(
+            (base + SITE - BEFORE_SITE.len()) as *const u8,
+            BEFORE_SITE.len(),
+        )
+    };
     if before != BEFORE_SITE {
         tracing::warn!(found = ?before, "prompts: icon swap not placed: the code before 0x142a52f7d differs (another build?)");
         return false;
     }
     // SAFETY: the caller's mapped image.
-    let before_v2 =
-        unsafe { std::slice::from_raw_parts((base + V2_SITE - BEFORE_V2_SITE.len()) as *const u8, BEFORE_V2_SITE.len()) };
+    let before_v2 = unsafe {
+        std::slice::from_raw_parts(
+            (base + V2_SITE - BEFORE_V2_SITE.len()) as *const u8,
+            BEFORE_V2_SITE.len(),
+        )
+    };
     if before_v2 == BEFORE_V2_SITE {
         // SAFETY: the caller's promise; `redirect_call` checks the call's target.
         match unsafe { callhook::redirect_call(base + V2_SITE, base + V2_TARGET, icon_given) } {
-            Ok(()) => tracing::info!("prompts: icon swap placed for the world's prompts (InputIconV2)"),
-            Err(e) => tracing::warn!(error = %e, "prompts: icon swap for the world's prompts not placed"),
+            Ok(()) => {
+                tracing::info!("prompts: icon swap placed for the world's prompts (InputIconV2)")
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "prompts: icon swap for the world's prompts not placed")
+            }
         }
     } else {
         tracing::warn!(found = ?before_v2, "prompts: icon swap for the world's prompts not placed: the code before 0x142a53064 differs");
@@ -100,7 +113,9 @@ fn swaps() -> &'static HashMap<u32, u32> {
         let mut swaps = HashMap::new();
         let mut unmatched = Vec::new();
         for (number, label) in &driving {
-            let Some((_, on_foot)) = foot.iter().find(|(n, _)| n == number) else { continue };
+            let Some((_, on_foot)) = foot.iter().find(|(n, _)| n == number) else {
+                continue;
+            };
             if on_foot == label {
                 continue;
             }
@@ -130,8 +145,11 @@ fn swapped(asked: u32, way: &'static str) -> u32 {
         _ => asked,
     };
     static SEEN: Mutex<Option<HashSet<(u32, Context, &'static str)>>> = Mutex::new(None);
-    let first =
-        SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert((asked, context, way));
+    let first = SEEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashSet::new)
+        .insert((asked, context, way));
     if first {
         tracing::info!(asked, shown, context = ?context, way, "prompts: icon asked for (first time in this context)");
     }
