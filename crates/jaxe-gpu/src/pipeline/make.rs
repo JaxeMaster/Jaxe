@@ -830,7 +830,8 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    if claim(p) {
+    let made_on_title_thread = claim(p);
+    if made_on_title_thread {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else {
@@ -855,6 +856,16 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    if waited >= Duration::from_millis(250) {
+        tracing::info!(
+            frame,
+            ms = waited.as_millis() as u64,
+            pipeline = %p.key,
+            compute = p.computes(),
+            made_on_title_thread,
+            "pipeline: long wait on a title thread"
+        );
+    }
     // Remember slow compute loads (>= 50 ms) so future runs preload them ahead of dispatch.
     if p.computes()
         && waited >= Duration::from_millis(50)
@@ -1186,22 +1197,21 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
         .clone()
 }
 
-/// Hands `p` to the workers unless it is queued or made, or one of its
-/// shaders is skipped (`JAXE_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
+/// Schedules `p` for preloading and returns whether it needs preload work.
+fn queue(p: &Arc<Pending>) -> bool {
     // One made and released already has its blob: its first draw makes it.
     if p.warmed.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
     if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
-        return;
+        return false;
     }
     // A compute pipeline no earlier run ever dispatched is not made ahead (game or Compile Shaders): it waits for
     // its first use. Its blob only points into the driver's own cache, so with that cache cold (driver update,
     // the driver starting a new cache) each costs 0.3-3 s: all 88k of them took ~5 h on an RX 9070 XT, the few
     // thousand used ones minutes. JAXE_COMPUTE_ALL=1 makes all of them again.
     if p.computes() && !compute_all() && !was_used(&p.key) {
-        return;
+        return false;
     }
     // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
     // slow) are made only for their blob ([`Pending::lazy`]): with it on disk not at all, so they
@@ -1217,6 +1227,7 @@ fn queue(p: &Arc<Pending>) {
         p.lazy.store(true, Ordering::Relaxed);
     }
     start(p, QUEUED);
+    true
 }
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
@@ -1361,11 +1372,6 @@ fn listed() {
                     without_shader += 1;
                     continue;
                 };
-                for shader in &shaders {
-                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
-                        unique_shaders.push(Arc::clone(shader));
-                    }
-                }
                 let graphics = listed.graphics();
                 let variant = graphics
                     .as_ref()
@@ -1375,8 +1381,14 @@ fn listed() {
                     p.preload_resident.store(true, Ordering::Relaxed);
                     hot_marked += 1;
                 }
-                queue(&p);
-                queued += 1;
+                if queue(&p) {
+                    queued += 1;
+                    for shader in &p.shaders {
+                        if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
+                            unique_shaders.push(Arc::clone(shader));
+                        }
+                    }
+                }
                 // The quad mask variant of a listed pipeline is not made ahead of
                 // time unless it is asked for ([`quad_prewarm`]): the host driver
                 // compiles each variant as its own pipeline (its own pixel
@@ -1391,11 +1403,12 @@ fn listed() {
                         q.preload_resident.store(true, Ordering::Relaxed);
                         hot_marked += 1;
                     }
-                    queue(&q);
-                    variants += 1;
+                    if queue(&q) {
+                        variants += 1;
+                    }
                 }
             }
-            // The shaders first: the workers translate them before they make the
+            // Translate the shaders of eligible pipelines before workers make the
             // pipelines that use them.
             let pretranslate = unique_shaders.len();
             if pretranslate > 0 {
@@ -1468,9 +1481,9 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
-    // After 60 s without a pipeline finished (the driver stuck on a last few), the title goes on: they are made
+    // After 60 s without a pipeline or translation finishing, the title goes on: the remaining pipelines are made
     // when drawn.
-    let mut moved = (FINISHED.load(Ordering::Relaxed), Instant::now());
+    let mut moved = (preload_progress(), Instant::now());
     // Hard cap: after this long, let the game start regardless. Pipelines that are
     // still missing will be compiled on-demand at first draw (a hitch, or pop-in
     // with smooth compiles). This prevents the multi-hour menu hold on cold caches.
@@ -1481,13 +1494,13 @@ pub fn wait_until_all_made() {
         .unwrap_or(Duration::from_secs(120));
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
-        let f = FINISHED.load(Ordering::Relaxed);
-        if f != moved.0 {
-            moved = (f, Instant::now());
+        let progress = preload_progress();
+        if progress != moved.0 {
+            moved = (progress, Instant::now());
         } else if moved.1.elapsed() > Duration::from_secs(60) {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
-                "pipelines: none finished for 60 s; the title gets its input, the last few are made later"
+                "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later"
             );
             break;
         }
@@ -1504,7 +1517,8 @@ pub fn wait_until_all_made() {
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
-        "pipelines: the title's render phases are built, it was held until every queued pipeline was made"
+        still_queued = WAITING.load(Ordering::Relaxed),
+        "pipelines: the title's render phase preload wait ended"
     );
 }
 
@@ -1588,6 +1602,16 @@ pub(crate) fn precompile() -> u64 {
 /// Pipelines made of those ever queued (by workers and by title threads).
 static FINISHED: AtomicU64 = AtomicU64::new(0);
 
+/// The translation lane can be busy while no pipeline finishes.
+fn preload_progress() -> (u64, u64) {
+    (
+        FINISHED.load(Ordering::Relaxed),
+        TRANSLATED.load(Ordering::Relaxed),
+    )
+}
+
+static TRANSLATED: AtomicU64 = AtomicU64::new(0);
+
 /// One left the queue made.
 fn finished() {
     FINISHED.fetch_add(1, Ordering::Relaxed);
@@ -1609,7 +1633,7 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
-        let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let mut stuck = (preload_progress(), Instant::now());
         let mut recorded = false;
         let mut last_counts = Instant::now();
         loop {
@@ -1635,13 +1659,13 @@ fn progress() {
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
-            // Stuck on a last few the driver takes minutes over: the hold ends after 60 s without one finished.
-            let finished_now = FINISHED.load(Ordering::Relaxed);
-            if finished_now != stuck.0 {
-                stuck = (finished_now, Instant::now());
+            // Let the title proceed after 60 s without a completed pipeline or shader translation.
+            let progress = preload_progress();
+            if progress != stuck.0 {
+                stuck = (progress, Instant::now());
             } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Relaxed) && stuck.1.elapsed() > Duration::from_secs(60) {
                 HOLD.store(false, Ordering::Relaxed);
-                tracing::warn!(left = waiting, "pipelines: none finished for 60 s; the title gets its input, the last few are made later");
+                tracing::warn!(left = waiting, "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later");
             }
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
@@ -2143,6 +2167,7 @@ fn workers() -> bool {
                             // pipeline that already has the code.
                             Work::Shader(shader) => {
                                 let _ = shader.translated();
+                                TRANSLATED.fetch_add(1, Ordering::Relaxed);
                                 let ns =
                                     |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                                 let took = asked.elapsed();
