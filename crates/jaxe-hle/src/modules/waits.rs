@@ -187,8 +187,55 @@ thread_local! {
         const { std::cell::Cell::new((0, 0, None)) };
 }
 
-/// The threads [`pacer`] has put in the sound class.
+/// The slots of [`sound_pacers`] in use: pacers in the sound class now.
 static PACERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Slots given back so far, by pacers that ended ([`PacerSlot`]).
+static FREED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A slot of [`PACERS`] the calling thread holds, with its task in the
+/// sound class: when the thread ends, the thread leaves the class and the
+/// slot is free for the next pacer. (The title's loading screens have pacers
+/// of their own, which end; they kept their slots, and the pacers of play
+/// found none.)
+struct PacerSlot(usize);
+
+impl Drop for PacerSlot {
+    fn drop(&mut self) {
+        super::audio::leave_sound_class(self.0);
+        PACERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        FREED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+thread_local! {
+    /// The slot this thread holds, if any.
+    static SLOT: std::cell::RefCell<Option<PacerSlot>> = const { std::cell::RefCell::new(None) };
+    /// Times this thread was taken for a pacer and found no free slot.
+    static REFUSED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Takes a free slot of [`sound_pacers`] for the calling thread and puts it
+/// in the sound class; false if none is free or Windows refused.
+fn take_slot() -> bool {
+    use std::sync::atomic::Ordering;
+    let max = sound_pacers();
+    if PACERS
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < max).then_some(n + 1))
+        .is_err()
+    {
+        return false;
+    }
+    match super::audio::sound_class_task() {
+        Some(task) => {
+            SLOT.with_borrow_mut(|slot| *slot = Some(PacerSlot(task)));
+            true
+        }
+        None => {
+            PACERS.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
+    }
+}
 
 /// The title paces its sound with threads that sleep 1 and 2 ms, over and
 /// over, and signal the mixer between: clocks, not workers. Left at normal
@@ -196,8 +243,11 @@ static PACERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(
 /// all busy their signal came 9 to 25 ms late about once a picture frame,
 /// and the sound broke up with it. A thread that has
 /// slept 2 ms or less 600 times and worked under 30 % of the time between its
-/// 100th and 600th such sleep is taken for one of them: up to three are put
-/// in Windows' class for sound threads (`JAXE_SOUND_THREADS=0`: none).
+/// 100th and 600th such sleep is taken for one of them: up to
+/// [`sound_pacers`] (three by default) are put in Windows' class for sound
+/// threads (`JAXE_SOUND_THREADS=0`: none). A pacer that ends gives its slot
+/// back ([`PacerSlot`]); one that found every slot taken is judged again
+/// after another 600 short sleeps (a second or two), until it gets one.
 fn pacer() {
     let (n, cpu, at) = SHORT.get();
     if n > 600 {
@@ -215,9 +265,18 @@ fn pacer() {
     let Some(at) = at else { return };
     let wall = (at.elapsed().as_nanos() / 100) as u64;
     let busy = thread_cpu().saturating_sub(cpu) * 100 / wall.max(1);
-    let class = busy < 30
-        && PACERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3
-        && super::audio::sound_class();
+    let pacing = busy < 30;
+    let class = pacing && take_slot();
+    let refused = REFUSED.get();
+    if pacing && !class {
+        // Judged again once it has slept short another 600 times.
+        SHORT.set((0, 0, None));
+        REFUSED.set(refused + 1);
+        if refused > 0 {
+            // Said once, the first time.
+            return;
+        }
+    }
     #[cfg(windows)]
     // SAFETY: the current thread's id.
     let thread = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
@@ -227,8 +286,34 @@ fn pacer() {
         thread,
         busy_percent = busy,
         class,
-        "a thread of the title sleeps 1 and 2 ms over and over (sound class if `class`)"
+        retried = refused,
+        in_use = PACERS.load(std::sync::atomic::Ordering::Relaxed),
+        slots = sound_pacers(),
+        freed = FREED.load(std::sync::atomic::Ordering::Relaxed),
+        "a thread of the title sleeps 1 and 2 ms over and over (sound class if `class`; \
+         a pacer refused for want of a slot is judged again until one is free)"
     );
+}
+
+/// The most pacing threads [`pacer`] puts in the sound class:
+/// `JAXE_SOUND_PACERS=<1..32>`, three when unset or not a number.
+///
+/// Why: before slots were given back ([`PacerSlot`]), the first three threads taken
+/// for pacers can be seen while the title loads, before its sound starts
+/// (an RX 6900 XT / i5-12600K run: three taken by 16:26:31, the title's
+/// first sound packet decoded at 16:26:38, and the fourteen pacers found
+/// after it all left at normal priority while the sound crackled).
+fn sound_pacers() -> u32 {
+    static MAX: OnceLock<u32> = OnceLock::new();
+    *MAX.get_or_init(|| parse_sound_pacers(std::env::var("JAXE_SOUND_PACERS").ok().as_deref()))
+}
+
+/// [`sound_pacers`] of the switch's value.
+fn parse_sound_pacers(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&n| n >= 1)
+        .map_or(3, |n| n.min(32))
 }
 
 /// The calling thread's processor time, in 100 ns.
@@ -275,6 +360,30 @@ mod tests {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
 
+    /// A pacer's slot comes back when its thread ends, so the next pacer
+    /// finds one.
+    #[test]
+    fn pacer_slots_come_back_when_threads_end() {
+        use std::sync::atomic::Ordering;
+        let freed = FREED.load(Ordering::Relaxed);
+        for _ in 0..(sound_pacers() + 2) {
+            let took = std::thread::spawn(|| {
+                let took = take_slot();
+                assert_eq!(PACERS.load(Ordering::Relaxed) >= 1, took);
+                took
+            })
+            .join()
+            .unwrap();
+            // Windows may refuse the class (a service without it): then
+            // there is no slot to give back.
+            if !took {
+                return;
+            }
+            assert_eq!(PACERS.load(Ordering::Relaxed), 0);
+        }
+        assert_eq!(FREED.load(Ordering::Relaxed) - freed, sound_pacers() + 2);
+    }
+
     #[test]
     fn spin_setting_is_off_by_default_and_bounded() {
         assert_eq!(parse_wait_spin_us(None), 0);
@@ -283,6 +392,17 @@ mod tests {
         assert_eq!(parse_wait_spin_us(Some("200")), 200);
         assert_eq!(parse_wait_spin_us(Some("201")), MAX_WAIT_SPIN_US);
         assert_eq!(parse_wait_spin_us(Some("bad")), 0);
+    }
+
+    #[test]
+    fn sound_pacers_default_and_bounds() {
+        assert_eq!(parse_sound_pacers(None), 3);
+        assert_eq!(parse_sound_pacers(Some("")), 3);
+        assert_eq!(parse_sound_pacers(Some("bad")), 3);
+        assert_eq!(parse_sound_pacers(Some("0")), 3);
+        assert_eq!(parse_sound_pacers(Some(" 8 ")), 8);
+        assert_eq!(parse_sound_pacers(Some("32")), 32);
+        assert_eq!(parse_sound_pacers(Some("100")), 32);
     }
 
     #[test]

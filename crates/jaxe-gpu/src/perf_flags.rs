@@ -39,6 +39,29 @@ pub(crate) fn barrier_dedup() -> bool {
     env_bool(&ON, "JAXE_BARRIER_DEDUP", "global barrier deduplication")
 }
 
+/// Skip re-stating a whole-texture layout the texture is already in, across
+/// title `Barrier` calls within the same host list
+/// (`JAXE_BARRIER_CROSS_DEDUP=0` turns it off).
+#[inline]
+pub(crate) fn barrier_cross_dedup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    barrier_dedup()
+        && env_bool(&ON, "JAXE_BARRIER_CROSS_DEDUP", "cross-call texture barrier dedup")
+}
+
+/// Deduplicate and coalesce redundant `D3D12_TEXTURE_BARRIER` entries within a
+/// single title `Barrier()` call (`JAXE_BARRIER_TEX_DEDUP=0` turns it off).
+#[inline]
+pub(crate) fn barrier_tex_dedup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    barrier_dedup()
+        && env_bool(
+            &ON,
+            "JAXE_BARRIER_TEX_DEDUP",
+            "within-call texture barrier dedup",
+        )
+}
+
 /// The view heap's fast paths: a slot's stride is not written to the card
 /// memory again when it holds the same value, and a slot that is not a
 /// buffer view does not take the heap's lock (`JAXE_OPT_VIEW_MIRROR=0` turns
@@ -51,6 +74,25 @@ pub(crate) fn opt_view_mirror() -> bool {
         "JAXE_OPT_VIEW_MIRROR",
         "the view heap's lock-free fast paths",
     )
+}
+
+/// Narrow conservative SYNC_ALL masks on title global barriers to the
+/// shader stages their accesses name (`JAXE_BARRIER_NARROW_SYNC=0` turns
+/// it off).
+#[inline]
+pub(crate) fn barrier_narrow_sync() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    barrier_dedup()
+        && env_bool(&ON, "JAXE_BARRIER_NARROW_SYNC", "narrow sync masks on title barriers")
+}
+
+/// Chain-collapse redundant adjacent global barriers within a single title
+/// `Barrier()` call (`JAXE_BARRIER_CHAIN_COLLAPSE=0` turns it off).
+#[inline]
+pub(crate) fn barrier_chain_collapse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    barrier_dedup()
+        && env_bool(&ON, "JAXE_BARRIER_CHAIN_COLLAPSE", "global barrier chain collapse")
 }
 
 /// Whether to install the title's native fence wait detour on supported builds.
@@ -81,4 +123,24 @@ mod tests {
             );
         }
     }
+}
+
+/// Host lists that hold no work (`HostList::untouched`) are not sent
+/// (`JAXE_SKIP_EMPTY_LISTS=1`; off unless set).
+#[inline]
+pub(crate) fn skip_empty_lists() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_SKIP_EMPTY_LISTS").is_ok_and(|v| v.trim() == "1");
+        tracing::info!(on, "perf: empty host lists not sent (JAXE_SKIP_EMPTY_LISTS)");
+        on
+    })
+}
+
+/// Range-aware texture barrier dedup within one title call
+/// (`JAXE_BARRIER_RANGE_DEDUP=0` turns it off; off with `barrier_dedup()`).
+#[inline]
+pub(crate) fn barrier_range_dedup() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    barrier_dedup() && env_bool(&ON, "JAXE_BARRIER_RANGE_DEDUP", "range-aware texture barrier dedup")
 }

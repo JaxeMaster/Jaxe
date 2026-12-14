@@ -527,11 +527,20 @@ pub(crate) struct Dispatched {
 
 /// Our copies of a frame's depth and motion vectors. Whoever names them in
 /// a list holds a share until the list has run.
-struct InputCopies {
+pub(crate) struct InputCopies {
     depth: ID3D12Resource,
     vectors: ID3D12Resource,
     /// Width, height and format of the title's two textures.
     made_for: [(u64, u32, i32); 2],
+}
+
+/// Four-slot ring of depth + motion vector copies so Frame N+1's upscaler
+/// dispatch never overwrites Frame N's inputs while Frame N is queued or
+/// executing in FSR FG / DLSS-G / XeSS FG on the GPU.
+struct InputCopiesRing {
+    made_for: [(u64, u32, i32); 2],
+    slots: [Arc<InputCopies>; 4],
+    next: usize,
 }
 
 /// A frame's inputs, from its dispatch to its present.
@@ -551,15 +560,17 @@ struct Inputs {
     camera: Option<Camera>,
 }
 
-static COPIES: Mutex<Option<Arc<InputCopies>>> = Mutex::new(None);
+static COPIES: Mutex<Option<InputCopiesRing>> = Mutex::new(None);
 
 /// Inputs by the title list their dispatch was recorded into, until that
 /// list is submitted; and whether there are any.
 static PENDING: Mutex<Vec<(usize, Inputs)>> = Mutex::new(Vec::new());
 static PENDING_ANY: AtomicBool = AtomicBool::new(false);
 
-/// The inputs of the dispatch last submitted, until a present takes them.
-static SUBMITTED: Mutex<Option<Inputs>> = Mutex::new(None);
+/// FIFO queue of submitted frames' inputs waiting for their presents (bounded
+/// to prevent unbounded lag if a dispatched frame is never presented, while
+/// ensuring pipelined Frame N+1 does not clobber Frame N's depth/MVs).
+static SUBMITTED: Mutex<VecDeque<Inputs>> = Mutex::new(VecDeque::new());
 
 // Since the last report.
 /// By generator ([`Generator::index`]).
@@ -628,17 +639,26 @@ pub(crate) fn texture(
     }
 }
 
-/// Our copies for a depth and a motion vector texture of the title: the
-/// ones there are if they fit, else new ones.
+/// Our copies for a depth and a motion vector texture of the title: picks a
+/// free slot from the 4-slot ring (no pending/submitted frame or in-flight GPU
+/// list holding it), or rebuilds the ring if sizes/formats changed.
 fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<InputCopies>> {
     let (depth_desc, depth_key) = describe(depth);
     let (vectors_desc, vectors_key) = describe(vectors);
+    let want = [depth_key, vectors_key];
     let mut slot = held(&COPIES);
-    if let Some(copies) = slot
-        .as_ref()
-        .filter(|c| c.made_for == [depth_key, vectors_key])
-    {
-        return Some(copies.clone());
+    if let Some(ring) = slot.as_mut().filter(|r| r.made_for == want) {
+        for i in 0..ring.slots.len() {
+            let idx = (ring.next + i) % ring.slots.len();
+            if Arc::strong_count(&ring.slots[idx]) == 1 {
+                ring.next = (idx + 1) % ring.slots.len();
+                return Some(ring.slots[idx].clone());
+            }
+        }
+        // All 4 slots are still referenced (rare); advance round-robin to the oldest slot.
+        let idx = ring.next;
+        ring.next = (idx + 1) % ring.slots.len();
+        return Some(ring.slots[idx].clone());
     }
     // As the title's, less what only its own use needs: a copy is written
     // by copies and read by the feature.
@@ -647,22 +667,33 @@ fn input_copies(depth: &ID3D12Resource, vectors: &ID3D12Resource) -> Option<Arc<
         desc.Flags &= D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
         desc
     };
-    let made = Arc::new(InputCopies {
-        depth: texture(&like(depth_desc), INPUT_REST)?,
-        vectors: texture(&like(vectors_desc), INPUT_REST)?,
-        made_for: [depth_key, vectors_key],
-    });
-    COPIES_MADE.fetch_add(1, Relaxed);
+    let d_desc = like(depth_desc);
+    let v_desc = like(vectors_desc);
+    let mut made = Vec::with_capacity(4);
+    for _ in 0..4 {
+        made.push(Arc::new(InputCopies {
+            depth: texture(&d_desc, INPUT_REST)?,
+            vectors: texture(&v_desc, INPUT_REST)?,
+            made_for: want,
+        }));
+    }
+    let slots: [Arc<InputCopies>; 4] = made.try_into().ok()?;
+    COPIES_MADE.fetch_add(4, Relaxed);
     tracing::debug!(
         depth = format_args!("{}x{} format {}", depth_key.0, depth_key.1, depth_key.2),
         motion_vectors = format_args!(
             "{}x{} format {}",
             vectors_key.0, vectors_key.1, vectors_key.2
         ),
-        "frame generation: copies of the frame's depth and motion vectors made"
+        "frame generation: 4-slot ring of depth and motion vector copies made"
     );
-    *slot = Some(made.clone());
-    Some(made)
+    let first = slots[0].clone();
+    *slot = Some(InputCopiesRing {
+        made_for: want,
+        slots,
+        next: 1,
+    });
+    Some(first)
 }
 
 /// The title's upscaler dispatch was answered on `list`, the host side of
@@ -744,23 +775,35 @@ pub(crate) fn submitted(lists: &[This]) {
     let mut pending = held(&PENDING);
     for &list in lists {
         if let Some(i) = pending.iter().position(|(k, _)| *k == list as usize) {
-            let (_, mut inputs) = pending.remove(i);
+            let (_, inputs) = pending.remove(i);
             let mut submitted = held(&SUBMITTED);
-            // A dispatch no present took: its reset still counts.
-            inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
-            *submitted = Some(inputs);
+            // Keep at most 2 queued frames ahead of present so pipelined
+            // Frame N+1 does not overwrite Frame N's depth/MVs while never
+            // accumulating stale lag if a frame is dispatched without present.
+            while submitted.len() >= 3 {
+                if let Some(dropped) = submitted.pop_front() {
+                    DROPPED.fetch_add(1, Relaxed);
+                    if dropped.reset
+                        && let Some(front) = submitted.front_mut()
+                    {
+                        front.reset = true;
+                    }
+                }
+            }
+            submitted.push_back(inputs);
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
 }
 
 /// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next: our copies of its depth
-/// and motion vectors (kept by the layer until the next dispatch), the part of the motion vectors used, their scale, the
-/// jitter, a reset, the flags, and the camera as world-to-view and view-to-clip matrices (row vectors, row-major), if
-/// the title's record is its camera.
+/// and motion vectors (kept alive by `copies` until the present list has run), render size, motion vector size and
+/// scale, jitter, reset, flags, and camera matrices.
 pub(crate) struct XefgInputs {
+    pub(crate) copies: Arc<InputCopies>,
     pub(crate) depth: ID3D12Resource,
     pub(crate) vectors: ID3D12Resource,
+    pub(crate) render: [u32; 2],
     pub(crate) vectors_size: [u32; 2],
     pub(crate) vectors_scale: [f32; 2],
     pub(crate) jitter: [f32; 2],
@@ -771,17 +814,22 @@ pub(crate) struct XefgInputs {
     pub(crate) camera: Option<([[f32; 4]; 4], [[f32; 4]; 4])>,
 }
 
-/// The inputs of the last frame submitted, taken. Our copies rest in [`INPUT_REST`] between lists.
+/// The inputs of the oldest submitted frame waiting to be presented, taken in FIFO order.
+/// Our copies rest in [`INPUT_REST`] between lists.
 pub(crate) fn take_for_xefg() -> Option<XefgInputs> {
-    let i = held(&SUBMITTED).take()?;
+    let i = held(&SUBMITTED).pop_front()?;
     let camera = i
         .camera
         .as_ref()
         .and_then(|c| View::of(c, &i))
         .map(|v| (single(&v.from_world), single(&v.to_clip)));
+    let depth = i.copies.depth.clone();
+    let vectors = i.copies.vectors.clone();
     Some(XefgInputs {
-        depth: i.copies.depth.clone(),
-        vectors: i.copies.vectors.clone(),
+        copies: i.copies,
+        depth,
+        vectors,
+        render: i.render,
         vectors_size: i.vectors_size,
         vectors_scale: i.vectors_scale,
         jitter: i.jitter,
@@ -1284,7 +1332,7 @@ impl Presenting {
     fn present(&self) {
         let _zone = jaxe_tracy::zone!("frame generation: swap chain Present");
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(0, crate::host::present_flags()) });
+        crate::host::presented(unsafe { self.swap_chain.Present(crate::host::present_interval(), crate::host::present_flags()) });
         PRESENTED.fetch_add(1, Relaxed);
     }
 
@@ -1694,7 +1742,7 @@ fn give_up(generator: Generator, why: std::fmt::Arguments) {
 fn forget_inputs() {
     held(&PENDING).clear();
     PENDING_ANY.store(false, Relaxed);
-    *held(&SUBMITTED) = None;
+    held(&SUBMITTED).clear();
     *held(&COPIES) = None;
 }
 
@@ -1776,13 +1824,8 @@ pub(crate) fn present(
     window: [u32; 2],
     format: DXGI_FORMAT,
     plain: bool,
+    hudless: Option<ID3D12Resource>,
 ) -> bool {
-    // The frame's colour without the interface: this present's texture joins the
-    // ring of textures the title presents, and the first copy submitted for it
-    // since its last present, if any, is it (`crate::hudless`). Consumed
-    // here whether or not this frame is generated: a copy of an earlier
-    // frame's composite is never taken for a later one's.
-    let hudless = crate::hudless::presented(&shown.texture);
     let target = wanted();
     if target.1 == 0 && generated_each() == 0 {
         // Off, and nothing of ours is left.
@@ -1819,7 +1862,7 @@ pub(crate) fn present(
             .clamp(Duration::from_millis(4), Duration::from_millis(100));
         p.interval = (p.interval + step) / 2;
     }
-    let inputs = held(&SUBMITTED).take();
+    let inputs = held(&SUBMITTED).pop_front();
     // Why this frame is presented as it is, if it is.
     let aside = |p: &mut Presenting, counter: &AtomicU64| {
         counter.fetch_add(1, Relaxed);

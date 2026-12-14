@@ -1,4 +1,4 @@
-# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
+﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark)
 $ErrorActionPreference = 'Stop'
@@ -117,8 +117,14 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'
+    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
+    AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
+    AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
+    AmdNrRuntime = 'Off'; AmdNrStyle = 'Auto'; AmdNrPlacement = 'Before upscaling (Faster)'; AmdNrPasses = '1'; AmdNrWorkingScale = 'Auto'; AmdNrFinalImage = 'Off (Recommended)'; AmdNrIntensity = 'Auto'; AmdNrTemporal = '0.65'
+    AmdNrSkinProtect = 'On'; AmdNrSkinIndep = 'On'; AmdNrHaloGuard = 'Auto'; AmdNrInterleave = 'Off'; AmdNrChainedHist = 'Auto'; AmdNrFastMode = 'Auto'; AmdNrDynamicRes = 'Off'
+    AmdNrFsr4Fast = 'Off (Stock)'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrNeuralLight = 'Auto'
 }
 
 # Shader and pipeline cache: one shared folder for every jaxe install and version (%LOCALAPPDATA%\jaxe\cache, where
@@ -440,6 +446,9 @@ function Get-Launch($hw, $s) {
     if ($res -eq 'Monitor') {
         $h = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
         $res = if ($h -ge 2160) { 'Game' } elseif ($h -ge 1440) { '1440p' } else { '1080p' }
+        # Under 10 GB of card memory a 4K monitor gets 1440p: the game's interface targets and the swap chain are
+        # made at the output size, and at 4K they pushed 8 GB cards over budget. A Resolution picked by hand stays.
+        if ($res -eq 'Game' -and $hw.VramGB -lt 10) { $res = '1440p' }
     }
     $up = & $pick $s.Upscaler 'FSR' 'FSR'
     # Low end renders at half size (FSR Performance), as up to 06.13: native at 1080p (07.2-08.1) drew 4x the pixels and
@@ -449,6 +458,9 @@ function Get-Launch($hw, $s) {
     # 1920 wide (the layer's JAXE_MATCH_MONITOR fallback), so the picture is the reference's and
     # the rasterised pixels are 1920 wide instead of the monitor's full width.
     $uq = & $pick $s.UpscaleQuality 'Monitor' 'Monitor'
+    # RX 6000 (2026.12.14.1): FSR Quality (2/3 size) when the profile picks, as in 09.3, which RX 6000 players kept using on High end:
+    # the monitor-size render since 12.11 draws about 2.25x 09.3's pixels on a 1440p screen. A quality picked by hand is kept.
+    if ($hw.Gen -eq 'RDNA2' -and $s.UpscaleQuality -eq 'Profile' -and -not $ultra) { $uq = 'Quality' }
     # Native (anti-aliasing only) is the profiles' pick at 1080p. Above it FSR Quality: 4K renders at 1440p and 1440p
     # at 960p, as before 07.2 (native 4K rendered 2.25x the pixels for a look players could not tell apart).
     if ($ultra -and $s.UpscaleQuality -eq 'Profile') { $uq = 'Ultra Quality' }   # Ultra: FSR Ultra Quality (0.77x), at every size
@@ -462,11 +474,13 @@ function Get-Launch($hw, $s) {
     # XeSS frame generation for it (testers: FSR's generated frames came out uneven, looking like 30; XeSS's do not).
     $fgPick = if ($fg30 -and $s.FrameGen -eq 'Off') { 'XeSS 2x' } else { $s.FrameGen }
     $uw = Get-UltrawideSize $s.Ultrawide
-    # The output size and the ultrawide mod's size go to the game's settings file (resolution, ultrawide), shared with
-    # F10 like the upscaler's lines; under the ultrawide mod the file's resolution is left as it is.
+    # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
+    # like the upscaler's lines; under the ultrawide output the file's resolution is left as it is. jaxe.exe patches
+    # the game for the size itself (jaxe-ultrawide: VI-Ultrawide's patches); its other options: ultrawide\uw-options.ini.
     $game['ultrawide'] = Get-GameUltrawide $s.Ultrawide
-    if ($uw) { $e.JAXE_ULTRAWIDE_DLL = $UwDll; $res = "$uw ultrawide" }
-    else { $game['resolution'] = Get-GameResolution $res }
+    # Off (or Auto on a 16:9 monitor) says so, over the file's line.
+    if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
+    else { $e.JAXE_ULTRAWIDE = 'off'; $game['resolution'] = Get-GameResolution $res }
     if ($up -in 'FSR', 'XeSS') { $e.JAXE_UPSCALER = $up.ToLower() }
     else { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
     # The render size (upscaler_mode), the FSR version (fsr_version) and the frame generation line (frame_gen) go to
@@ -501,6 +515,11 @@ function Get-Launch($hw, $s) {
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
         $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
+    elseif ($fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
+        # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31).
+        $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
+        $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
+    }
     elseif ($fgPick -match '^ANR (\d)x \(OptiScaler\)$') {
         # Apex ANR FG (V.B20): jaxe drives NGX DLSS-G (dlssfg.rs) at 2x/3x/4x; OptiScaler intercepts _nvngx.dll and
         # routes FrameGeneration to custom\Apex Neural Rendering FG\dlssg\nvngx_dlssg.dll on any GPU.
@@ -512,6 +531,44 @@ function Get-Launch($hw, $s) {
         $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
+    # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf /
+    # Daniel NeuralHub, FSR 4 Fast, RTGI, GI and AMD Look. Disabled automatically during benchmarks.
+    if (-not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
+        $nrFg = if ($amdnr -and $amdnr.FgMode) { $amdnr.FgMode } else { [string]$s.AmdNrFgMode }
+        $nrCount = 0
+        if ($nrFg -match '^XeFG (\d)x$') {
+            $nrCount = [int]$Matches[1]
+            $e.JAXE_XESS_FG = "$nrCount"; $e.JAXE_XESS_FG_UNCAPPED = 1
+            $e.Remove('JAXE_FRAME_GENERATION'); $e.Remove('JAXE_FRAME_GENERATOR')
+            $game['frame_generation'] = 'off'
+            $fgPick = "XeSS ${nrCount}x (AMD-NR)"
+        } elseif ($nrFg -eq 'FSR-FG 2x') {
+            $nrCount = 2
+            $e.Remove('JAXE_XESS_FG'); $e.Remove('JAXE_XESS_FG_UNCAPPED')
+            $e.JAXE_FRAME_GENERATION = '2x'; $e.JAXE_FRAME_GENERATOR = 'fsr'
+            $game['frame_generation'] = '2x'; $game['frame_generator'] = 'fsr'
+            if ($hw.Gen -ne 'RDNA4') { $e.JAXE_FSR_FG_VERSION = '3.1' }
+            $fgPick = 'FSR 2x'
+        }
+        $nrAnyActive = ($nrCount -gt 0 -or $s.AmdNrRuntime -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off' -or $s.AmdNrRtgi -ne 'Off' -or $s.AmdNrGi -ne 'Off' -or $s.AmdNrLook -ne 'Off' -or $s.AmdNrFsr4Fast -ne 'Off (Stock)')
+        if ($nrAnyActive -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
+            $native = ($up -eq 'Off')
+            $e.JAXE_UPSCALER = 'fsr'; $up = 'FSR'
+            if ($native) { $uq = 'Native' }
+        }
+        $opti = $null
+        $amdnr = [pscustomobject]@{
+            Proxy = [string]$s.AmdNrProxy; MenuKey = [string]$s.AmdNrMenuKey; Spoofing = [string]$s.AmdNrSpoofing
+            FgMode = $nrFg; Count = $nrCount; DynamicMfg = [string]$s.AmdNrDynamicMfg; MfgTargetFps = [string]$s.AmdNrMfgTargetFps; FgPacing = [string]$s.AmdNrFgPacing
+            RayRegen = [string]$s.AmdNrRayRegen; RrPreRdna4 = [string]$s.AmdNrRrPreRdna4; RrPathTraced = [string]$s.AmdNrRrPathTraced; RrSkinSmooth = [string]$s.AmdNrRrSkinSmooth; RrStability = [string]$s.AmdNrRrStability
+            Runtime = [string]$s.AmdNrRuntime; Style = [string]$s.AmdNrStyle; Placement = [string]$s.AmdNrPlacement; Passes = [string]$s.AmdNrPasses
+            WorkingScale = [string]$s.AmdNrWorkingScale; FinalImage = [string]$s.AmdNrFinalImage; Intensity = [string]$s.AmdNrIntensity; Temporal = [string]$s.AmdNrTemporal
+            SkinProtect = [string]$s.AmdNrSkinProtect; SkinIndep = [string]$s.AmdNrSkinIndep; HaloGuard = [string]$s.AmdNrHaloGuard
+            Interleave = [string]$s.AmdNrInterleave; ChainedHist = [string]$s.AmdNrChainedHist; FastMode = [string]$s.AmdNrFastMode; DynamicRes = [string]$s.AmdNrDynamicRes
+            Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight
+            Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
+        }
+    }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
     # settings file (fsr_version, live in F10), frame generation's as a switch.
     if ($s.FsrVersion -match '^(\d\.\d)') {
@@ -531,8 +588,7 @@ function Get-Launch($hw, $s) {
     $e.JAXE_CONTROLS = switch ($s.Controls) { 'Mouse and keyboard' { 'mnk' } 'Controller only' { 'pad' } default { 'auto' } }
     # Controller only: the native mouse and keyboard (aim, map, menus, key prompts) off as well.
     if ($s.Controls -eq 'Controller only') { $e.JAXE_MNK = 0 }
-    # Button icons in the game: Auto = PlayStation symbols with a PlayStation pad, key caps with Mouse and keyboard,
-    # else the game's Xbox ones.
+    # Auto follows physical input unless Mouse and keyboard pins key caps.
     switch ($s.Prompts) {
         'Keyboard' { $e.JAXE_PROMPTS = 'keys' } 'PlayStation' { $e.JAXE_PROMPTS = 'playstation' } 'Xbox' { $e.JAXE_PROMPTS = 'xbox' }
         default { if ($s.Controls -eq 'Mouse and keyboard') { $e.JAXE_PROMPTS = 'keys' } }
@@ -555,6 +611,11 @@ function Get-Launch($hw, $s) {
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
+    # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
+    # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
+    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') {
+        foreach ($k in 'COALESCE_LAYER', 'COPY_ECL_BATCH', 'HEAPFEED_BATCH', 'HOST_BATCH', 'MERGE_SUBMISSIONS', 'PIECE_MERGE', 'RESIDENCY_TUNE') { $e["JAXE_$k"] = 0 }
+    }
     # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
     # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
@@ -563,6 +624,14 @@ function Get-Launch($hw, $s) {
     # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
     # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
     if ($hw.Gen -eq 'RDNA4') { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
+    # RX 6000 / 7000 under 10 GB: the swap chain no bigger than the monitor. The console's interface plane is 4K, so
+    # every PC presented 3840x2160 and Windows scaled it down; on 8 GB cards those buffers (and XeSS frame
+    # generation's, made at their size) pushed card memory over its budget (players' RX 6650 XT: 7.2 of 6.86 GB, fps
+    # falling over time). RX 9000 keeps the measured path; JAXE_PRESENT_CAP=1 in Extra turns it on anywhere.
+    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5' -and $hw.VramGB -lt 10) { $e.JAXE_PRESENT_CAP = 1 }
+    # RX 9000 too (12-14): the bench pair with the cap on was 42.0 / 41.8 against 40.4 / 41.9 without it, and on a
+    # 1440p screen it stops the 4K present and its downscale every frame. A 4K screen caps to 4K: no change there.
+    if ($hw.Gen -eq 'RDNA4') { $e.JAXE_PRESENT_CAP = 1 }
     # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
     # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
     # fewer threads keep them off (polling takes processor time those PCs do not have spare).
@@ -588,6 +657,9 @@ function Get-Launch($hw, $s) {
         $e.JAXE_CARD_TIMES = 1; $e.JAXE_PERF_LOG = 1; $e.JAXE_STACKS = '120,600,1800'
     }
     if ($s.Overlay -eq 'On') { $e.JAXE_PERF_OVERLAY = 1 }
+    # F9 panel's corner (the game's default is the top left).
+    $corner = @{ 'Top right' = 'top-right'; 'Bottom left' = 'bottom-left'; 'Bottom right' = 'bottom-right' }[$s.OverlayCorner]
+    if ($corner) { $e.JAXE_PERF_CORNER = $corner }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
     # Not with XeSS: Intel's swap chain paces its own frames (XeLL sleep); our pacing on top of it cut fps for some
     # players and XeSS FG ran well before it was added (12.09.1).
@@ -599,7 +671,10 @@ function Get-Launch($hw, $s) {
     # float compare (bit 4096). On an AMD card the layer drops bit 4096 and uses the card's own
     # v_max_f32/v_min_f32 (RDNA), which is the console's maximum and minimum: the same picture, one
     # instruction instead of a compare and a select, and the form the driver died on is not made.
-    $e.JAXE_SHADER_OPT = 200959; $e.JAXE_FEED_DIRECT = 1
+    # RX 6000: the same minus bit 4096 (exact float max/min by a compare). An RX 6750 XT was "device removed"
+    # (0x887A0006) a minute into the world with it, most programs the failure named having its form; with it off,
+    # 45 min with no failure (tester, 12/12). The crash message already names 196863 (minmax_watch.rs).
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -638,7 +713,7 @@ function Get-Launch($hw, $s) {
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+)=(.*)$') { $e[$Matches[1]] = $Matches[2].Trim() } }
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $e[$k] = $v } }
     $e.Remove('JAXE_COOP')
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
@@ -662,6 +737,13 @@ function Get-Launch($hw, $s) {
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
+    if ($amdnr) {
+        $nrTags = @()
+        if ($amdnr.Runtime -and $amdnr.Runtime -ne 'Off') { $nrTags += ($amdnr.Runtime -replace '\s*\(.*\)$', '') }
+        if ($amdnr.RayRegen -and $amdnr.RayRegen -ne 'Off') { $nrTags += ($amdnr.RayRegen -replace '\s*\(.*\)$', '') }
+        if ($amdnr.Fsr4Fast -and $amdnr.Fsr4Fast -ne 'Off (Stock)') { $nrTags += "FSR4 $($amdnr.Fsr4Fast)" }
+        $sum += ', AMD-NR' + $(if ($nrTags.Count) { ' (' + ($nrTags -join ', ') + ')' } else { '' })
+    }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
     if ($s.DebugMode -eq 'On') { $sum += ', DEBUG MODE (slower)' }
     # Multiplayer leaves both mod menus out (Start-Game): say so here, or F5/F12 silently do nothing.
@@ -693,14 +775,14 @@ function Get-Launch($hw, $s) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti }
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr }
     Set-FrameGenKey $l
     $l
 }
 
 # ---- The three settings the launcher shares with the game's F10 menu (game key: launcher value <-> file value) ----
 # Upscale quality <-> upscaler_mode, FSR version <-> fsr_version, Frame generation <-> frame_gen, Resolution <->
-# resolution (not under the ultrawide mod), Ultrawide <-> ultrawide (F10 lists it only when it started with the mod).
+# resolution (not under the ultrawide output), Ultrawide <-> ultrawide.
 # The launcher writes
 # them into the game's settings file at Play (Set-GameSettings, which keeps what it wrote in launcher-wrote.ini); F10
 # writes there when they change in game. A value in the file other than the one the launcher wrote, while the
@@ -725,7 +807,7 @@ function Get-GameFsrVersion($v) { if ($LinkedFsr.Contains("$v")) { $LinkedFsr["$
 # (XeSS 3x/4x, OptiScaler, ANR) are 'default', which F10 leaves as the launcher started it.
 function Set-FrameGenKey($l) {
     $xe = "$($l.Env.JAXE_XESS_FG)"
-    $l.Game['frame_gen'] = if ($l.Opti) { 'default' }
+    $l.Game['frame_gen'] = if ($l.Opti -or $l.AmdNr) { 'default' }
         elseif ($xe -eq '2') { 'xess 2x' }
         elseif ($xe) { 'default' }
         elseif ($l.Env.JAXE_FRAME_GENERATOR -eq 'fsr' -and $l.Env.JAXE_FRAME_GENERATION -eq '2x') { 'fsr 3.1 2x' }
@@ -1424,21 +1506,328 @@ function Set-OptiScaler($opti) {
     # Only what the launcher wrote goes: its mark names the ini it wrote, unchanged since. A winmm.dll / OptiScaler.ini
     # the player installed for their own OptiScaler setup stays, also where it is the same OptiScaler build as ours
     # (the bytes alone took a manual install away at every start: players' own XeFG multi-frame setups).
-    if ((Test-Path -LiteralPath $mark) -and (Test-Path -LiteralPath $ini) -and
-        (Get-FileHash -LiteralPath $ini).Hash -eq (Get-Content -LiteralPath $mark -TotalCount 1)) {
-        foreach ($f in $dll, $ini) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
+    if ((Test-Path -LiteralPath $mark) -and (Test-Path -LiteralPath $ini)) {
+        $mLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+        $mParts = $mLine -split '\|', 2
+        $mHash = $mParts[0].Trim()
+        $mProxy = if ($mParts.Count -gt 1 -and $mParts[1].Trim()) { Join-Path $Bin $mParts[1].Trim() } else { $dll }
+        if ((Get-FileHash -LiteralPath $ini).Hash -eq $mHash) {
+            foreach ($f in $mProxy, $dll, $ini) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+        }
     }
     if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
     $false
 }
 
-# Ultrawide: the community ultrawide mod (wider output sizes with the right field of view and HUD), fetched once from
-# its author's GitHub release (pinned, hash-checked) into ultrawide\, not shipped with us. jaxe.exe loads it itself
-# (JAXE_ULTRAWIDE_DLL). Its options file is told the size; FOV and HUD settings stay as the player sets them there.
-$UwUrl = 'https://github.com/outcome/VI-Ultrawide/releases/download/v0.1.6/dxgi.dll'
-$UwSha = '668A2831C01467D7D9375156E5836AEFAF5FCB9A94F9C850ECAC63C3BA7E41DA'
+# AMD-NR Suite (3zwr1/AMD-NR---OptiScaler, GPL-3.0 + MIT components, Alpha0.3.5.8.31):
+# Downloaded on demand into amdnr\ (not shipped in the release zip so the archive stays small):
+# - AMDNR-v0.3.5.8.31.zip (430 MB): OptiScaler AMD-NR build, 6x XeFG MFG, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy, dlssnr-amd
+# - AMDNR-Mochi-0.1.1-component.zip (121 MB): Mochi Direct D3D12 ACO neural rendering runtime (MochizukiNrRuntime.dll)
+# - AMDNR-Launcher-0.3.5.143.exe (76 MB): optional official AMDNR Launcher (local NR model extractor, Anywhere & Desktop NR)
+$AmdNrVer = '0.3.5.8.31'
+$AmdNrUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-v0.3.5.8.31.zip'
+$AmdNrSha = '7B3DA3E67D8CDE8FAC58BDEF887BF034420879FEEE4B2DF3BA71BAE4F1E52535'
+$AmdNrMochiVer = '0.1.1'
+$AmdNrMochiUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Mochi-0.1.1-component.zip'
+$AmdNrMochiSha = '37DD178DC55ECC496F602E01475B3FDFB64900129094879C0DFE20FD18683E3A'
+$AmdNrLauncherVer = '0.3.5.143'
+$AmdNrLauncherUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Launcher-0.3.5.143.exe'
+$AmdNrLauncherSha = '97831422D2AD41EFAB5C5A1E608F92FB0E0D808821AE067FD172CEFFD897D207'
+$AmdNrDir = Join-Path $Root 'amdnr'
+
+function Test-Xess {
+    $dir = Join-Path $Bin 'xess'
+    @('libxess.dll', 'libxess_fg.dll', 'libxell.dll' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }).Count -eq 0
+}
+function Test-AmdNr {
+    (Test-Path -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.dll')) -and (Test-Path -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.ini'))
+}
+function Test-AmdNrMochi {
+    Test-Path -LiteralPath (Join-Path $AmdNrDir 'MochizukiNrRuntime.dll')
+}
+function Test-AmdNrLauncher {
+    Test-Path -LiteralPath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
+}
+$LargeZipFetch = {
+    param($Url, $Sha, $Tmp, $TimeoutSec)
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        New-Item -ItemType Directory -Force $Tmp | Out-Null
+        $zip = Join-Path $Tmp 'pkg.zip'
+        $h = @{ 'User-Agent' = 'jaxe-launcher' }
+        Invoke-WebRequest $Url -OutFile $zip -UseBasicParsing -Headers $h -TimeoutSec $TimeoutSec
+        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha) { return 'hash mismatch' }
+        $out = Join-Path $Tmp 'x'
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
+        $out
+    } catch { "err:$($_.Exception.Message)" }
+}
+$LargeFileFetch = {
+    param($Url, $Sha, $Dest, $TimeoutSec)
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $dir = Split-Path $Dest
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        $part = "$Dest.download"
+        Invoke-WebRequest $Url -OutFile $part -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec $TimeoutSec
+        if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ne $Sha) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue; return 'hash mismatch' }
+        Move-Item -LiteralPath $part -Destination $Dest -Force
+        try { Unblock-File -LiteralPath $Dest -ErrorAction SilentlyContinue } catch { }
+        'ok'
+    } catch {
+        Remove-Item -LiteralPath "$Dest.download" -Force -ErrorAction SilentlyContinue
+        "err:$($_.Exception.Message)"
+    }
+}
+function Get-AmdNr([bool]$fresh = $false) {
+    if (-not $fresh -and (Test-AmdNr)) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-amdnr-$(Get-Random)"
+    try {
+        $x = Invoke-Background $LargeZipFetch @($AmdNrUrl, $AmdNrSha, $tmp, 1100) 1200
+        if (-not $x -or $x -eq 'hash mismatch' -or "$x" -like 'err:*' -or -not (Test-Path -LiteralPath (Join-Path $x 'OptiScaler.dll'))) { return $false }
+        New-Item -ItemType Directory -Force $AmdNrDir | Out-Null
+        Copy-Item -Path (Join-Path $x '*') -Destination $AmdNrDir -Recurse -Force -ErrorAction Stop
+        Get-ChildItem -LiteralPath $AmdNrDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $AmdNrDir 'amdnr-version.txt') $AmdNrVer -Encoding ASCII
+        Test-AmdNr
+    } catch { $false }
+    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+function Get-AmdNrMochi([bool]$fresh = $false) {
+    if (-not $fresh -and (Test-AmdNrMochi)) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-amdnr-mochi-$(Get-Random)"
+    try {
+        $x = Invoke-Background $LargeZipFetch @($AmdNrMochiUrl, $AmdNrMochiSha, $tmp, 540) 600
+        if (-not $x -or $x -eq 'hash mismatch' -or "$x" -like 'err:*' -or -not (Test-Path -LiteralPath (Join-Path $x 'MochizukiNrRuntime.dll'))) { return $false }
+        New-Item -ItemType Directory -Force $AmdNrDir | Out-Null
+        Copy-Item -Path (Join-Path $x '*') -Destination $AmdNrDir -Recurse -Force -ErrorAction Stop
+        Get-ChildItem -LiteralPath $AmdNrDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $AmdNrDir 'mochi-version.txt') $AmdNrMochiVer -Encoding ASCII
+        Test-AmdNrMochi
+    } catch { $false }
+    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+function Get-AmdNrLauncher([bool]$fresh = $false) {
+    if (-not $fresh -and (Test-AmdNrLauncher)) { return $true }
+    $dest = Join-Path $AmdNrDir 'AMDNR-Launcher.exe'
+    $r = Invoke-Background $LargeFileFetch @($AmdNrLauncherUrl, $AmdNrLauncherSha, $dest, 270) 300
+    ($r -eq 'ok') -and (Test-AmdNrLauncher)
+}
+function Set-AmdNr($nr) {
+    $ini = Join-Path $Bin 'OptiScaler.ini'
+    $mark = Join-Path $Bin 'OptiScaler.jaxe'
+    # Never overwrite a player's own manually installed OptiScaler.
+    if ($nr -and (Test-Path -LiteralPath $ini) -and -not (Test-Path -LiteralPath $mark)) {
+        Show-Msg "Your own OptiScaler is installed in bin\ (OptiScaler.ini without launcher mark). The launcher leaves it untouched. Remove bin\OptiScaler.ini to let the launcher manage AMD-NR." 'OK' 'Information' | Out-Null
+        $script:OwnOpti = $true
+        return $false
+    }
+    # Clean up any previous launcher-managed proxy DLL before deploying a possibly different proxy slot.
+    if (Test-Path -LiteralPath $mark) {
+        $prevLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+        $prevParts = $prevLine -split '\|', 2
+        if ($prevParts.Count -gt 1 -and $prevParts[1].Trim()) {
+            $oldProxy = Join-Path $Bin $prevParts[1].Trim()
+            if (Test-Path -LiteralPath $oldProxy) { Remove-Item -LiteralPath $oldProxy -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    if (-not $nr) { return (Set-OptiScaler $null) }
+    if (-not (Test-AmdNr)) { return $false }
+    $proxyName = if ($nr.Proxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $nr.Proxy } else { 'winmm.dll' }
+    $proxyPath = Join-Path $Bin $proxyName
+    Copy-Item -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.dll') $proxyPath -Force
+    $own = Join-Path $Bin 'OptiScaler'
+    New-Item -ItemType Directory -Force (Join-Path $own 'plugins') | Out-Null
+    # Sync AMD-NR companion DLLs & folders into bin\ and bin\OptiScaler\ (only copying newer/missing files so startup stays fast).
+    foreach ($rootFile in 'AMDNRFinalImageFlow.dll', 'MochizukiNrRuntime.dll') {
+        $sf = Join-Path $AmdNrDir $rootFile
+        if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf (Join-Path $Bin $rootFile) -Force }
+    }
+    $nrSub = Join-Path $AmdNrDir 'OptiScaler'
+    if (Test-Path -LiteralPath $nrSub) {
+        foreach ($f in Get-ChildItem -LiteralPath $nrSub -File -ErrorAction SilentlyContinue) {
+            $dst = Join-Path $own $f.Name
+            if (-not (Test-Path -LiteralPath $dst) -or $f.Length -ne (Get-Item -LiteralPath $dst).Length) { Copy-Item -LiteralPath $f.FullName $dst -Force }
+        }
+    }
+    foreach ($dirName in 'dlssnr-amd', 'FSR4Fast') {
+        $sd = Join-Path $AmdNrDir $dirName
+        $dd = Join-Path $Bin $dirName
+        if ((Test-Path -LiteralPath $sd) -and -not (Test-Path -LiteralPath $dd)) {
+            Copy-Item -LiteralPath $sd $dd -Recurse -Force
+        }
+    }
+    foreach ($xf in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') {
+        $from = Join-Path $Bin "xess\$xf"
+        $to = Join-Path $own $xf
+        if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from $to -Force }
+    }
+    $keyHex = switch ($nr.MenuKey) { 'Insert' { '0x2D' } 'End' { '0x23' } 'F11' { '0x7A' } default { '0x24' } }
+    $spoof = if ($nr.Spoofing -eq 'Auto') { 'auto' } else { 'false' }
+    $libs = @{
+        FfxDx12Path = 'fsr\amd_fidelityfx_loader_dx12.dll'
+        FfxDx12SRPath = 'fsr\amd_fidelityfx_upscaler_dx12.dll'
+        FfxDx12FGPath = 'fsr\amd_fidelityfx_framegeneration_dx12.dll'
+        FfxDx12RRPath = 'OptiScaler\amd_fidelityfx_denoiser_dx12.dll'
+        FfxDx12RCPath = 'OptiScaler\amd_fidelityfx_radiancecache_dx12.dll'
+    }
+    if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxess.dll')) { $libs['XeSSPath'] = 'xess\libxess.dll' }
+    if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxess_fg.dll')) { $libs['XeFGPath'] = 'xess\libxess_fg.dll' }
+    if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxell.dll')) { $libs['XeLLPath'] = 'xess\libxell.dll' }
+    $set = @{
+        'Upscalers' = @{ Dx12Upscaler = $(if ($nr.Upscaler -eq 'xess') { 'xess' } else { 'ffx' }) }
+        'Spoofing'  = @{ Dxgi = $spoof; StreamlineSpoofing = $spoof }
+        'Libraries' = $libs
+        'Menu'      = @{ ShortcutKey = $keyHex }
+        'Log'       = @{ LogToFile = 'false' }
+        'Inputs'    = @{ EnableDlssInputs = 'false'; EnableXeSSInputs = 'true'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'true'; UseFfxInputs = 'true' }
+    }
+    # FSR 4 version & FSR 4 Fast shader overrides (RDNA 2/3/iGPU; RDNA 4 stays native FP8)
+    $fsrSec = @{}
+    if ($nr.Fsr31) { $fsrSec['UpscalerIndex'] = '1' }
+    $fastMap = @{ 'Off (Stock)' = 'off'; 'Exact' = 'exact'; 'Lossy' = 'lossy'; 'Exact Experimental' = 'exact-experimental'; 'Lossy Experimental' = 'lossy-experimental' }
+    $fastVal = if ($fastMap.ContainsKey($nr.Fsr4Fast)) { $fastMap[$nr.Fsr4Fast] } else { 'off' }
+    if ($nr.Gen -eq 'RDNA4') { $fastVal = 'off' }
+    $fsrSec['Fsr4FastShaders'] = $fastVal
+    if ($fastVal -like '*-experimental') {
+        $fsrSec['UpscalerVersion'] = '4.1.2'
+        if ($nr.Gen -in 'RDNA2', 'RDNA3.5') { $fsrSec['Fsr4GpuSupport'] = '2' }
+    }
+    $set['FSR'] = $fsrSec
+
+    # 6x Multi-Frame Generation (XeFG up to 6x / FSR-FG 2x)
+    if ($nr.FgMode -match '^XeFG (\d)x$') {
+        $interp = [int]$Matches[1] - 1
+        $set['FrameGen'] = @{ Enabled = 'true'; FGInput = 'xefg'; FGOutput = 'xefg'; DisableHudless = 'false' }
+        $xefgSec = @{
+            InterpolationCount = "$interp"
+            OverrideInterpolationCount = "$interp"
+            MaxInterpolatedFrames = "$interp"
+            UnlockMFG = 'true'
+            IgnoreInitChecks = 'true'
+            AllowOnThisGame = 'true'
+            UIComposition = 'auto'
+        }
+        if ($nr.DynamicMfg -eq 'On') {
+            $xefgSec['DynamicMFG'] = 'true'
+            if ($nr.MfgTargetFps -match '^\d+$') { $xefgSec['FramerateTargetDMFG'] = $nr.MfgTargetFps }
+        } else { $xefgSec['DynamicMFG'] = 'false' }
+        switch ($nr.FgPacing) {
+            'Low latency' { $xefgSec['ExtraPacing'] = 'false'; $xefgSec['PaceOnSwapchain'] = 'false'; $xefgSec['LatencyReduction'] = 'true' }
+            'Smooth (Extra pacing)' { $xefgSec['ExtraPacing'] = 'true'; $xefgSec['PaceOnSwapchain'] = 'true'; $xefgSec['LatencyReduction'] = 'auto' }
+            default { $xefgSec['ExtraPacing'] = 'auto'; $xefgSec['PaceOnSwapchain'] = 'auto'; $xefgSec['LatencyReduction'] = 'auto' }
+        }
+        $set['XeFG'] = $xefgSec
+        $set['Inputs'] = @{ EnableDlssInputs = 'false'; EnableXeSSInputs = 'false'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'false' }
+        if ($nr.Runtime -ne 'Off' -or $nr.RayRegen -ne 'Off' -or $nr.Rtgi -ne 'Off' -or $nr.Gi -ne 'Off' -or $nr.Look -ne 'Off') {
+            $set['Inputs']['EnableFfxInputs'] = 'true'; $set['Inputs']['UseFfxInputs'] = 'true'
+        }
+    } elseif ($nr.FgMode -eq 'FSR-FG 2x') {
+        $set['FrameGen'] = @{ Enabled = 'true'; FGInput = 'auto'; FGOutput = 'fsrfg'; DisableHudless = 'false' }
+    } else {
+        $set['FrameGen'] = @{ Enabled = 'false' }
+    }
+
+    # Ray Regeneration (FSR-RR 4.1.2 / WrongGPU-RR)
+    if ($nr.RayRegen -ne 'Off') {
+        $rrBack = switch ($nr.RayRegen) { 'FSR-RR (4.1.2)' { 'fsrrr' } 'WrongGPU-RR' { 'wronggpu' } default { 'auto' } }
+        $rrSec = @{ RrBackend = $rrBack }
+        $rrSec['FfxDenoiserAllowPreRdna4'] = switch ($nr.RrPreRdna4) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $rrSec['FfxDenoiserPathTracedProfile'] = switch ($nr.RrPathTraced) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $rrSec['FfxDenoiserPathTracedTemporal'] = switch ($nr.RrPathTraced) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $rrSec['FfxDenoiserSkinSmoothing'] = switch ($nr.RrSkinSmooth) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $rrSec['FfxDenoiserStabilityBias'] = switch ($nr.RrStability) { 'Stable' { '0.75' } 'Responsive' { '0.25' } 'Default' { '0.50' } default { 'auto' } }
+        $set['FSR-RR'] = $rrSec
+        $set['DLSSD'] = @{ ForceDlssRr = 'true' }
+    } else {
+        $set['DLSSD'] = @{ ForceDlssRr = 'false' }
+    }
+
+    # Neural Rendering Runtime (Mochi Direct D3D12 ACO / lmxxf / Daniel NeuralHub)
+    $nrOn = ($nr.Runtime -ne 'Off')
+    $dlssSec = @{ NeuralHubEnabled = 'false'; NeuralHubNrEnabled = 'false' }
+    $dlssNrSec = @{ Enabled = $(if ($nrOn) { 'true' } else { 'false' }) }
+    if ($nrOn) {
+        $backend = switch ($nr.Runtime) {
+            'Mochi (Direct D3D12 ACO)' { 'mochi' }
+            'lmxxf' { 'lmxxf' }
+            'Daniel NeuralHub' { 'daniel' }
+            default { 'auto' }
+        }
+        $dlssNrSec['NrBackend'] = $backend
+        if ($backend -eq 'daniel') { $dlssSec['NeuralHubEnabled'] = 'true'; $dlssSec['NeuralHubNrEnabled'] = 'true' }
+        $styleVal = switch ($nr.Style) {
+            'Standard' { 'standard' } 'Natural' { 'natural' } 'Cinematic' { 'cinematic' }
+            'Balanced Cinema' { 'balanced_cinema' } 'Full Look' { 'full_look' } default { 'auto' }
+        }
+        $dlssNrSec['Style'] = $styleVal
+        $isPost = ($nr.Placement -like 'After*')
+        $dlssNrSec['AmdPlacement'] = $(if ($isPost) { 'post' } else { 'pre' })
+        $dlssNrSec['RunBeforeSR'] = $(if ($isPost) { 'false' } else { 'true' })
+        $dlssNrSec['Passes'] = $(if ($nr.Passes -in '1', '2', '3') { $nr.Passes } else { '1' })
+        $dlssNrSec['WorkingScale'] = switch ($nr.WorkingScale) { '100%' { '1.0' } '85%' { '0.85' } '75%' { '0.75' } '67%' { '0.67' } '50%' { '0.50' } default { 'auto' } }
+        $dlssNrSec['AmdFinalImage'] = $(if ($nr.FinalImage -eq 'On') { 'true' } else { 'false' })
+        $dlssNrSec['Intensity'] = $(if ($nr.Intensity -eq 'Auto' -or -not $nr.Intensity) { 'auto' } else { $nr.Intensity })
+        $dlssNrSec['AmdTemporalStability'] = $(if ($nr.Temporal -eq 'Auto' -or -not $nr.Temporal) { '0.65' } else { $nr.Temporal })
+        $skinOn = ($nr.SkinProtect -ne 'Off')
+        $dlssNrSec['SkinProtection'] = $(if ($skinOn) { 'true' } else { 'false' })
+        $dlssNrSec['AmdFaceDetail'] = $(if ($skinOn) { 'true' } else { 'false' })
+        $dlssNrSec['MochizukiRenoSkinIndependent'] = $(if ($nr.SkinIndep -ne 'Off') { 'true' } else { 'false' })
+        $dlssNrSec['AmdLmxxfEdgeGuard'] = switch ($nr.HaloGuard) { 'Off' { '0.0' } '0.50' { '0.50' } '0.65' { '0.65' } '0.75' { '0.75' } default { 'auto' } }
+        switch ($nr.Interleave) {
+            'On (Faster)' { $dlssNrSec['AmdInterleave'] = 'true'; $dlssNrSec['AmdInterleaveAdaptive'] = 'false' }
+            'Adaptive' { $dlssNrSec['AmdInterleave'] = 'true'; $dlssNrSec['AmdInterleaveAdaptive'] = 'true' }
+            default { $dlssNrSec['AmdInterleave'] = 'false'; $dlssNrSec['AmdInterleaveAdaptive'] = 'false' }
+        }
+        $dlssNrSec['AmdInterleaveModelHistory'] = switch ($nr.ChainedHist) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $fm = switch ($nr.FastMode) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+        $dlssNrSec['AmdLmxxfFastMode'] = $fm
+        $dlssNrSec['AmdDanielFastMode'] = $fm
+        $dlssNrSec['AmdDynamicRes'] = $(if ($nr.DynamicRes -eq 'On') { 'true' } else { 'false' })
+        $dlssNrSec['AmdNeuralLighting'] = switch ($nr.NeuralLight) { 'On' { 'true' } 'Off' { 'false' } default { 'auto' } }
+    }
+    $set['DLSS'] = $dlssSec
+    $set['DlssNr'] = $dlssNrSec
+
+    # RTGI, AMD GI & AMD Look
+    if ($nr.Rtgi -ne 'Off') {
+        $q = switch ($nr.Rtgi) { 'Low' { '1' } 'Medium' { '2' } default { '3' } }
+        $set['AmdRtgi'] = @{ Enabled = 'true'; Quality = $q }
+    } else { $set['AmdRtgi'] = @{ Enabled = 'false' } }
+    if ($nr.Gi -ne 'Off') {
+        $q = switch ($nr.Gi) { 'Low' { '1' } 'Medium' { '2' } default { '3' } }
+        $set['AmdGi'] = @{ Enabled = 'true'; Quality = $q }
+    } else { $set['AmdGi'] = @{ Enabled = 'false' } }
+    if ($nr.Look -ne 'Off') {
+        $app = switch ($nr.Look) { 'Subtle' { '0' } 'Balanced' { '1' } 'Vivid' { '2' } default { 'auto' } }
+        $set['AmdLook'] = @{ Enabled = 'true'; Appearance = $app; AntiHalo = $(if ($nr.HaloGuard -eq 'Off') { 'false' } else { 'auto' }) }
+    } else { $set['AmdLook'] = @{ Enabled = 'false' } }
+
+    $text = Get-Content -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.ini') -Raw
+    $section = ''
+    $out = foreach ($line in ($text -split "`r?`n")) {
+        if ($line -match '^\[([^\]]+)\]') { $section = $Matches[1] }
+        elseif ($line -match '^(\w+)\s*=' -and $set.ContainsKey($section) -and $set[$section].ContainsKey($Matches[1])) {
+            $line = "$($Matches[1]) = $($set[$section][$Matches[1]])"
+        }
+        $line
+    }
+    Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
+    Set-Content -LiteralPath $mark -Value ("$((Get-FileHash -LiteralPath $ini).Hash)|$proxyName") -Encoding ASCII
+    $true
+}
+
+# Ultrawide: built into jaxe.exe (jaxe-ultrawide: VI-Ultrawide's patches, MIT, PicaroDL), which patches the game for
+# the size (JAXE_ULTRAWIDE). Its other options (field of view, HUD scale, safe zone, loading art) stay in
+# ultrawide\uw-options.ini as the player sets them there (JAXE_ULTRAWIDE_OPTIONS; jaxe.exe writes it the first time).
+# The mod's dll, which earlier versions downloaded into ultrawide\, is no longer used.
 $UwDir = Join-Path $Root 'ultrawide'
-$UwDll = Join-Path $UwDir 'ultrawide-mod.dll'
+$UwIni = Join-Path $UwDir 'uw-options.ini'
 # The size for the setting: Auto takes the primary monitor's own; else the size picked ("3440x1440 (21:9)").
 function Get-UltrawideSize($pick) {
     if ($pick -eq 'Off') { return $null }
@@ -1449,52 +1838,23 @@ function Get-UltrawideSize($pick) {
     }
     ($pick -split ' ')[0]
 }
-function Get-UltrawideMod($size) {
-    if (-not (Test-Path -LiteralPath $UwDll)) {
-        New-Item -ItemType Directory -Force $UwDir | Out-Null
-        $tmp = "$UwDll.download"
-        try {
-            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $UwUrl -OutFile $tmp -UseBasicParsing -TimeoutSec 30
-            if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $UwSha) { throw 'hash mismatch' }
-            Move-Item -LiteralPath $tmp -Destination $UwDll -Force
-        } catch {
-            Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
-            return $false
-        }
-    }
-    $w, $h = $size -split 'x'
-    $ini = Join-Path $UwDir 'uw-options.ini'
-    $text = if (Test-Path -LiteralPath $ini) { [IO.File]::ReadAllText($ini) } else { '' }
-    foreach ($kv in @(@('auto_res', 'false'), @('res_x', $w), @('res_y', $h))) {
-        $pattern = "(?m)^[ \t]*$($kv[0])[ \t]*=.*$"
-        if ($text -match $pattern) { $text = [regex]::Replace($text, $pattern, "$($kv[0]) = $($kv[1])") }
-        else { $text += "`r`n$($kv[0]) = $($kv[1])`r`n" }
-    }
-    [IO.File]::WriteAllText($ini, $text)
-    $true
-}
 
 # Intel XeSS (upscaler and frame generation): fetched once from Intel's own SDK release (pinned, hash-checked) into
 # bin\xess with Intel's licence, only when XeSS is picked. Not shipped (its DLLs are ~100 MB).
 $XessUrl = 'https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip'
 $XessSha = '88B8A373F30E33F3558A77A93E634F11B8132FC3047EA1A8EDEEAD32B8471990'
-function Get-Xess {
+function Get-Xess([bool]$fresh = $false) {
     $dir = Join-Path $Bin 'xess'
-    if (@('libxess.dll', 'libxess_fg.dll', 'libxell.dll' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dir $_)) }).Count -eq 0) { return $true }
+    if (-not $fresh -and (Test-Xess)) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-xess-$(Get-Random)"
     try {
-        New-Item -ItemType Directory -Force $tmp, $dir | Out-Null
-        $zip = Join-Path $tmp 'xess.zip'
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest $XessUrl -OutFile $zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 900
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $XessSha) { throw 'hash mismatch' }
-        Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($zip, (Join-Path $tmp 'x'))
-        foreach ($f in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') { Copy-Item -LiteralPath (Join-Path $tmp "x\bin\$f") $dir -Force }
-        Copy-Item -LiteralPath (Join-Path $tmp 'x\LICENSE.txt') (Join-Path $dir 'LICENSE-XeSS.txt') -Force
-        $true
+        $x = Invoke-Background $LargeZipFetch @($XessUrl, $XessSha, $tmp, 840) 900
+        if (-not $x -or $x -eq 'hash mismatch' -or "$x" -like 'err:*' -or -not (Test-Path -LiteralPath (Join-Path $x 'bin\libxess.dll'))) { return $false }
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        foreach ($f in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') { Copy-Item -LiteralPath (Join-Path $x "bin\$f") $dir -Force }
+        Copy-Item -LiteralPath (Join-Path $x 'LICENSE.txt') (Join-Path $dir 'LICENSE-XeSS.txt') -Force
+        Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        Test-Xess
     } catch { $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
@@ -1570,11 +1930,14 @@ $BenchPreset = [ordered]@{
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
     D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    AmdNrEnabled = 'Off'; AmdNrFgMode = 'Off'; AmdNrRuntime = 'Off'; AmdNrRayRegen = 'Off'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrFsr4Fast = 'Off (Stock)'
 }
 function Start-Benchmark($s, $hw) {
     # _Bench: Save-Settings leaves jaxe.ini alone for this copy.
     $b = [ordered]@{ _Bench = '1' }; foreach ($k in $s.Keys) { $b[$k] = $s[$k] }
     foreach ($k in $BenchPreset.Keys) { if ($b.Contains($k)) { $b[$k] = $BenchPreset[$k] } }
+    # Test runs only: JAXE_BENCH_SET='D_x=v;D_y=w' measures one setting against the preset (the preset is unchanged).
+    foreach ($kv in "$env:JAXE_BENCH_SET" -split ';') { if ($kv -match '^\s*(\w+)=(.*)$' -and $b.Contains($Matches[1])) { $b[$Matches[1]] = $Matches[2].Trim() } }
     $script:benchDir = $null
     $r = Start-Game $b $hw
     if ($script:benchDir) {
@@ -1620,23 +1983,38 @@ function Start-Game($s, $hw) {
         $ds = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '(?i)VID[_&](0002)?054C[_&]PID[_&](0CE6|0DF2)' })
         if ($ds.Count) { $l.Env.JAXE_SDL_PATH = Join-Path $Bin 'no-sdl' }
     }
-    if ($l.Env.JAXE_ULTRAWIDE_DLL -and -not (Get-UltrawideMod (Get-UltrawideSize $s.Ultrawide))) {
-        Show-Msg "The ultrawide mod could not be downloaded (offline?). The game starts at the profile's own size, with bars." | Out-Null
-        $l.Env.Remove('JAXE_ULTRAWIDE_DLL')
-    }
-    $needXess = ($l.Env.JAXE_UPSCALER -eq 'xess' -or $l.Env.JAXE_XESS_FG -or ($l.Opti -and $l.Opti.Mode -eq 'xefg'))
+    if ($l.Env.JAXE_ULTRAWIDE) { New-Item -ItemType Directory -Force $UwDir | Out-Null }
+    $needXess = ($l.Env.JAXE_UPSCALER -eq 'xess' -or $l.Env.JAXE_XESS_FG -or ($l.Opti -and $l.Opti.Mode -eq 'xefg') -or ($l.AmdNr -and $l.AmdNr.FgMode -like 'XeFG*'))
     if ($needXess -and -not (Get-Xess)) {
         Show-Msg "Intel's XeSS files could not be downloaded (offline?). FSR is used instead this time." | Out-Null
         if ($l.Env.JAXE_UPSCALER -eq 'xess') {
             $l.Env.JAXE_UPSCALER = 'fsr'
             if ($l.Opti) { $l.Opti.Upscaler = 'fsr' }
+            if ($l.AmdNr) { $l.AmdNr.Upscaler = 'fsr' }
         }
-        if ($l.Env.JAXE_XESS_FG -or ($l.Opti -and $l.Opti.Mode -eq 'xefg')) {
+        if ($l.Env.JAXE_XESS_FG -or ($l.Opti -and $l.Opti.Mode -eq 'xefg') -or ($l.AmdNr -and $l.AmdNr.FgMode -like 'XeFG*')) {
             if ($l.Env.Contains('JAXE_XESS_FG')) { $l.Env.Remove('JAXE_XESS_FG') }
+            if ($l.Env.Contains('JAXE_XESS_FG_UNCAPPED')) { $l.Env.Remove('JAXE_XESS_FG_UNCAPPED') }
             if ($l.Opti -and $l.Opti.Mode -eq 'xefg') { $l.Opti = $null }
+            if ($l.AmdNr -and $l.AmdNr.FgMode -like 'XeFG*') { $l.AmdNr.FgMode = 'Off'; $l.AmdNr.Count = 0 }
             $l.Env.JAXE_FRAME_GENERATION = '2x'; $l.Env.JAXE_FRAME_GENERATOR = 'fsr'
             $l.Game['frame_generation'] = '2x'; $l.Game['frame_generator'] = 'fsr'
             if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
+        }
+    }
+    if ($l.AmdNr) {
+        if (-not (Test-AmdNr)) {
+            if ((Show-Msg "AMD-NR Suite ($AmdNrVer, 430 MB) is not downloaded yet. Download and install it now?`n`nNo: start without AMD-NR this time." 'YesNo' 'Question') -eq 'Yes') {
+                if (-not (Get-AmdNr)) { Show-Msg 'AMD-NR Suite could not be downloaded (offline?). Starting without AMD-NR this time.' 'OK' 'Warning' | Out-Null; $l.AmdNr = $null }
+            } else { $l.AmdNr = $null }
+        }
+        if ($l.AmdNr -and $l.AmdNr.Runtime -like 'Mochi*' -and -not (Test-AmdNrMochi)) {
+            if ((Show-Msg "AMD-NR Mochi Direct D3D12 ACO runtime ($AmdNrMochiVer, 121 MB) is not downloaded yet. Download it now?`n`nNo: fall back to Auto NR runtime this time." 'YesNo' 'Question') -eq 'Yes') {
+                if (-not (Get-AmdNrMochi)) { Show-Msg 'Mochi runtime could not be downloaded. Using Auto NR runtime this time.' 'OK' 'Warning' | Out-Null; $l.AmdNr.Runtime = 'Auto' }
+            } else { $l.AmdNr.Runtime = 'Auto' }
+        }
+        if (-not $l.AmdNr -and $l.Env.Contains('JAXE_XESS_FG') -and [int]$l.Env.JAXE_XESS_FG -gt 4) {
+            $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED')
         }
     }
     if ($l.Opti -and $l.Opti.Mode -eq 'anr' -and -not (Get-Anr)) {
@@ -1648,7 +2026,17 @@ function Start-Game($s, $hw) {
     }
     $script:OwnOpti = $false
     [void](Repair-OwnOptiScaler)
-    if (-not (Set-OptiScaler $l.Opti)) {
+    if ($l.AmdNr) {
+        if (-not (Set-AmdNr $l.AmdNr)) {
+            if ($script:OwnOpti) {
+                $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
+                $l.Game['frame_generation'] = 'off'
+            } elseif ($l.AmdNr.FgMode -like 'XeFG*') {
+                $l.Env.JAXE_XESS_FG = 2; $l.Env.Remove('JAXE_XESS_FG_UNCAPPED')
+            }
+            $l.AmdNr = $null
+        }
+    } elseif (-not (Set-OptiScaler $l.Opti)) {
         if ($l.Opti -and $script:OwnOpti) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
@@ -1841,9 +2229,9 @@ function Check-Update {
     } else { Show-Msg "You have the latest version ($Version)." | Out-Null }
 }
 
-# A desktop shortcut with jaxe's icon, made once (deleting it is respected: jaxe.ini remembers it was made).
-function New-DesktopShortcut($s) {
-    if ($s.Shortcut -eq 'Made') { return }
+# A desktop shortcut with jaxe's icon, made once (deleting it is respected unless $force is set from Tools).
+function New-DesktopShortcut($s, [bool]$force = $false) {
+    if (-not $force -and $s.Shortcut -eq 'Made') { return $false }
     try {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'jaxe.lnk'
         $sh = New-Object -ComObject WScript.Shell
@@ -1855,7 +2243,8 @@ function New-DesktopShortcut($s) {
         $l.Description = 'jaxe launcher'
         $l.Save()
         $s.Shortcut = 'Made'; Save-Settings $s
-    } catch { }
+        return $true
+    } catch { return $false }
 }
 
 # The game's settings file back to defaults (the F10 menu's choices included); the launcher's own settings stay.
@@ -2051,7 +2440,7 @@ $hw = Get-Hardware
 $s = Load-Settings
 # Files from a downloaded zip carry Windows' 'from the internet' mark: starting jaxe.exe then asks first, and a
 # cancelled prompt broke Compile Shaders ('operation was canceled by the user'). Our own files only.
-foreach ($d in $Bin, (Join-Path $Root 'optiscaler')) {
+foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'amdnr')) {
     if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
 }
 if ($s.CacheDir) { $Cache = $s.CacheDir }
@@ -2098,7 +2487,7 @@ function Get-LangKey($v) { return [string](([string]$v) -replace '\s*\([^)]+\)$'
 function Get-LangLabel($v) { $k = Get-LangKey $v; if ($script:LangShow.Contains($k)) { return [string]$script:LangShow[$k] }; return [string]$v }
 $i18n = @{}
 $i18n['English'] = @{
-    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
+    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
@@ -2260,7 +2649,7 @@ help.RayTracing|La iluminaci\u00f3n, los reflejos y las sombras con trazado de r
 help.CrashData|Solo cuando el juego se cierra ('device removed'): el controlador guarda lo que hac\u00eda la tarjeta, as\u00ed el registro nombra el shader que fall\u00f3. Un poco m\u00e1s lento. Act\u00edvalo, juega hasta que se cierre y luego Herramientas > Guardar registros y env\u00eda el zip.
 help.Hdr|Imagen HDR10 en un monitor HDR. Activa antes HDR en Windows (Configuraci\u00f3n > Sistema > Pantalla > Usar HDR); sin eso la imagen sigue en SDR.\nMen\u00fas y HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). La generaci\u00f3n de fotogramas funciona con \u00e9l.
 help.FirstPerson|Empieza en vista en primera persona (la c\u00e1mara a los ojos del personaje). V (c\u00e1mara: cerca, lejos, primera persona) o el men\u00fa F10 la cambian en el juego.
-help.Prompts|Qu\u00e9 iconos de botones muestra el juego. Auto: s\u00edmbolos de PlayStation con un DualSense/DualShock conectado, teclas con Mouse and keyboard, y si no Xbox. Se aplica en el pr\u00f3ximo inicio.
+help.Prompts|Con ambos ajustes en Auto, los iconos cambian al usar el mando, el teclado o el rat\u00f3n. Reinicia el juego para aplicar los ajustes.
 help.Intro|Skip: directo al juego, sin los v\u00eddeos de inicio. Play: los muestra.
 help.Ultimate|On: el juego recibe el contenido de la edici\u00f3n Ultimate (la mejora Ultimate y su paquete adicional; las partidas hechas con ellos los necesitan). Off: solo la edici\u00f3n est\u00e1ndar.
 help.StreamBudget|Cu\u00e1nta memoria de la tarjeta usa el juego para cargar texturas y edificios. Auto: en tarjetas de 10 GB+, se gestiona mientras juegas con 2 GB de margen sobre el tama\u00f1o r\u00e1pido (3600 MB Series X, 2000 MB Series S); en tarjetas de menos de 10 GB (p. ej. 8 GB), mantiene un fondo fijo (2000 MB Series S / Low end, o hasta un tercio de la tarjeta en Series X). Elige un paso de 100 MB (1600-6000 MB) para ajustarlo a mano. Suelo o paredes borrosos o tard\u00edos: elige m\u00e1s. Los fps se reducen a la mitad tras unos minutos: elige menos.
@@ -2553,7 +2942,7 @@ help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F9 du jeu.\nPu
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
 help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). F5 l'ouvre. Inclut 3 mods Luau dans bin\\scripts (Autosave toutes les 5 min, succ\u00e8s EarnedIt, Nap Mod sur bancs/chaises ; Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
-help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (un mod communautaire gratuit, t\u00e9l\u00e9charg\u00e9 une fois depuis son auteur).\nAuto : la taille de cet \u00e9cran (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
+help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto : la taille de cet \u00e9cran (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
 help.D_texture_detail|Nettet\u00e9 des textures. Moins \u00e9conomise la m\u00e9moire vid\u00e9o (cartes 8 Go : 1 niveau en dessous).
 help.D_texture_streaming_quality|Vitesse et quantit\u00e9 de textures charg\u00e9es en continu. Plus exige plus de m\u00e9moire vid\u00e9o et de vitesse de disque.
 help.D_lod_scale|\u00c0 quelle distance les b\u00e2timents et objets gardent leur plein d\u00e9tail. Moins est plus rapide (0.5 = +2 \u00e0 3 FPS).
@@ -2574,7 +2963,7 @@ help.RayTracing|L'\u00e9clairage, les reflets et les ombres en ray tracing du je
 help.CrashData|Seulement quand le jeu plante ('device removed') : le pilote garde ce que faisait la carte, ainsi le journal nomme le shader fautif. Un peu plus lent. Activez-le, jouez jusqu'au plantage, puis Outils > Enregistrer les journaux et envoyez le zip.
 help.Hdr|Image HDR10 sur un \u00e9cran HDR. Activez d'abord le HDR dans Windows (Param\u00e8tres > Syst\u00e8me > Affichage > Utiliser HDR) ; sans cela, l'image reste SDR.\nMenus et HUD \u00e0 200 nits (Advanced : JAXE_HDR_PAPER_WHITE=80..500). La g\u00e9n\u00e9ration d'images fonctionne avec.
 help.FirstPerson|D\u00e9marre en vue \u00e0 la premi\u00e8re personne (la cam\u00e9ra aux yeux du personnage). V (cam\u00e9ra : proche, \u00e9loign\u00e9e, premi\u00e8re personne) ou le menu F10 la changent en jeu.
-help.Prompts|Quelles ic\u00f4nes de boutons le jeu affiche. Auto : symboles PlayStation avec une DualSense/DualShock connect\u00e9e, touches avec Mouse and keyboard, sinon Xbox. Pris en compte au prochain lancement.
+help.Prompts|Avec les deux r\u00e9glages sur Auto, les ic\u00f4nes suivent la manette, le clavier ou la souris en cours d\u2019utilisation. Red\u00e9marrez le jeu apr\u00e8s une modification.
 help.Intro|Skip : directement dans le jeu, sans les vid\u00e9os de d\u00e9marrage. Play : les affiche.
 help.Ultimate|On : le jeu re\u00e7oit le contenu de l'\u00e9dition Ultimate (la mise \u00e0 niveau Ultimate et son pack additionnel ; les sauvegardes faites avec en ont besoin). Off : \u00e9dition standard uniquement.
 help.StreamBudget|Quelle part de la m\u00e9moire de la carte le jeu utilise pour charger textures et b\u00e2timents. Auto : sur cartes 10 Go+, g\u00e9r\u00e9 en jouant avec 2 Go de marge sur la taille rapide (3600 Mo Series X, 2000 Mo Series S) ; sur cartes de moins de 10 Go (p. ex. 8 Go), garde un pool fixe (2000 Mo Series S / Low end, ou jusqu'\u00e0 un tiers de la carte en Series X). Choisissez un pas de 100 Mo (1600-6000 Mo) pour r\u00e9gler \u00e0 la main. Sol ou murs flous ou tardifs : choisissez plus. FPS divis\u00e9s par deux apr\u00e8s quelques minutes : choisissez moins.
@@ -2887,7 +3276,7 @@ help.RayTracing|A ilumina\u00e7\u00e3o, os reflexos e as sombras com ray tracing
 help.CrashData|S\u00f3 quando o jogo fecha ('device removed'): o driver guarda o que a placa fazia, assim o log nomeia o shader que falhou. Um pouco mais lento. Ligue, jogue at\u00e9 fechar e depois Ferramentas > Salvar logs e envie o zip.
 help.Hdr|Imagem HDR10 em monitor HDR. Ative o HDR no Windows antes (Configura\u00e7\u00f5es > Sistema > V\u00eddeo > Usar HDR); sem isso a imagem continua SDR.\nMenus e HUD a 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). A gera\u00e7\u00e3o de quadros funciona com ele.
 help.FirstPerson|Come\u00e7a em vis\u00e3o em primeira pessoa (a c\u00e2mera nos olhos do personagem). V (c\u00e2mera: perto, longe, primeira pessoa) ou o menu F10 trocam no jogo.
-help.Prompts|Quais \u00edcones de bot\u00e3o o jogo mostra. Auto: s\u00edmbolos de PlayStation com um DualSense/DualShock conectado, teclas com Mouse and keyboard, sen\u00e3o Xbox. Vale na pr\u00f3xima inicializa\u00e7\u00e3o.
+help.Prompts|Com as duas op\u00e7\u00f5es em Auto, os \u00edcones mudam ao usar o controle, o teclado ou o mouse. Reinicie o jogo ap\u00f3s alterar as op\u00e7\u00f5es.
 help.Intro|Skip: direto para o jogo, sem os v\u00eddeos de abertura. Play: mostra os v\u00eddeos.
 help.Ultimate|On: o jogo recebe o conte\u00fado da edi\u00e7\u00e3o Ultimate (o upgrade Ultimate e seu pacote adicional; saves feitos com eles precisam deles). Off: s\u00f3 a edi\u00e7\u00e3o padr\u00e3o.
 help.StreamBudget|Quanta mem\u00f3ria da placa o jogo usa para carregar texturas e pr\u00e9dios. Auto: em placas de 10 GB+, \u00e9 gerenciada durante o jogo com 2 GB de folga sobre o tamanho r\u00e1pido (3600 MB Series X, 2000 MB Series S); em placas abaixo de 10 GB (ex.: 8 GB), mant\u00e9m um pool fixo (2000 MB Series S / Low end, ou at\u00e9 um ter\u00e7o da placa no Series X). Escolha um passo de 100 MB (1600-6000 MB) para ajustar \u00e0 m\u00e3o. Ch\u00e3o ou paredes borrados ou atrasados: escolha maior. FPS caindo pela metade ap\u00f3s alguns minutos: escolha menor.
@@ -3214,7 +3603,7 @@ help.RayTracing|\u6e38\u620f\u7684\u5149\u7ebf\u8ffd\u8e2a\u5149\u7167\u3001\u53
 help.CrashData|\u4ec5\u5728\u6e38\u620f\u5d29\u6e83\uff08'device removed'\uff09\u65f6\u4f7f\u7528\uff1a\u9a71\u52a8\u4f1a\u8bb0\u5f55\u663e\u5361\u5f53\u65f6\u5728\u505a\u4ec0\u4e48\uff0c\u8ba9\u65e5\u5fd7\u6307\u51fa\u5d29\u6e83\u7684\u7740\u8272\u5668\u3002\u4f1a\u7a0d\u6162\u4e00\u4e9b\u3002\u5f00\u542f\u540e\u4e00\u76f4\u73a9\u5230\u5d29\u6e83\uff0c\u518d\u7528 \u5de5\u5177 > \u4fdd\u5b58\u65e5\u5fd7 \u5e76\u53d1\u9001\u538b\u7f29\u5305\u3002
 help.Hdr|\u5728 HDR \u663e\u793a\u5668\u4e0a\u8f93\u51fa HDR10 \u753b\u9762\u3002\u8bf7\u5148\u5728 Windows \u4e2d\u6253\u5f00 HDR\uff08\u8bbe\u7f6e > \u7cfb\u7edf > \u663e\u793a > HDR\uff09\uff1b\u5426\u5219\u753b\u9762\u4ecd\u4e3a SDR\u3002\n\u83dc\u5355\u548c HUD \u4f4d\u4e8e 200 nits\uff08\u9ad8\u7ea7\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u4e0e\u5e27\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
 help.FirstPerson|\u4ee5\u7b2c\u4e00\u4eba\u79f0\u89c6\u89d2\u5f00\u59cb\uff08\u955c\u5934\u4f4d\u4e8e\u89d2\u8272\u7684\u773c\u775b\u5904\uff09\u3002\u6e38\u620f\u4e2d\u53ef\u6309 V\uff08\u955c\u5934\uff1a\u8fd1\u3001\u8fdc\u3001\u7b2c\u4e00\u4eba\u79f0\uff09\u6216\u7528 F10 \u83dc\u5355\u5207\u6362\u3002
-help.Prompts|\u6e38\u620f\u663e\u793a\u54ea\u79cd\u6309\u952e\u56fe\u6807\u3002Auto\uff1a\u8fde\u63a5 DualSense/DualShock \u65f6\u663e\u793a PlayStation \u7b26\u53f7\uff0c\u4f7f\u7528 Mouse and keyboard \u65f6\u663e\u793a\u952e\u5e3d\uff0c\u5426\u5219\u663e\u793a Xbox\u3002\u4e0b\u6b21\u542f\u52a8\u751f\u6548\u3002
+help.Prompts|\u5f53\u63a7\u5236\u65b9\u5f0f\u548c\u6309\u952e\u56fe\u6807\u5747\u8bbe\u4e3a Auto \u65f6\uff0c\u56fe\u6807\u4f1a\u968f\u624b\u67c4\u3001\u952e\u76d8\u6216\u9f20\u6807\u8f93\u5165\u81ea\u52a8\u5207\u6362\u3002\u66f4\u6539\u8bbe\u7f6e\u540e\u8bf7\u91cd\u542f\u6e38\u620f\u3002
 help.Intro|Skip\uff1a\u76f4\u63a5\u8fdb\u5165\u6e38\u620f\uff0c\u8df3\u8fc7\u542f\u52a8\u89c6\u9891\u3002Play\uff1a\u64ad\u653e\u5b83\u4eec\u3002
 help.Ultimate|On\uff1a\u6e38\u620f\u52a0\u8f7d Ultimate \u7248\u5185\u5bb9\uff08Ultimate \u5347\u7ea7\u53ca\u5176\u9644\u52a0\u5305\uff1b\u7528\u5b83\u4eec\u521b\u5efa\u7684\u5b58\u6863\u9700\u8981\u5b83\u4eec\uff09\u3002Off\uff1a\u4ec5\u6807\u51c6\u7248\u3002
 help.StreamBudget|\u6e38\u620f\u628a\u7eb9\u7406\u548c\u5efa\u7b51\u6d41\u9001\u5230\u663e\u5361\u5185\u5b58\u4e2d\u7684\u591a\u5c11\u3002Auto\uff1a10 GB+ \u663e\u5361\u5728\u6e38\u620f\u4e2d\u52a8\u6001\u7ba1\u7406\uff0c\u76f8\u5bf9\u5feb\u901f\u5c3a\u5bf8\u4fdd\u7559 2 GB \u4f59\u91cf\uff08Series X \u4e3a 3600 MB\uff0cSeries S \u4e3a 2000 MB\uff09\uff1b10 GB \u4ee5\u4e0b\u7684\u663e\u5361\uff08\u5982 8 GB\uff09\u4f7f\u7528\u56fa\u5b9a\u5185\u5b58\u6c60\uff08Series S / Low end \u4e3a 2000 MB\uff0cSeries X \u6700\u591a\u4e3a\u663e\u5361\u7684\u4e09\u5206\u4e4b\u4e00\uff09\u3002\u9009\u4e00\u4e2a 100 MB \u6b65\u8fdb\u503c\uff081600-6000 MB\uff09\u53ef\u624b\u52a8\u8c03\u8282\u3002\u5730\u9762/\u5899\u58c1\u6a21\u7cca\u6216\u5ef6\u8fdf\u51fa\u73b0\uff1a\u9009\u5927\u4e00\u4e9b\u3002\u51e0\u5206\u949f\u540e\u5e27\u7387\u51cf\u534a\uff1a\u9009\u5c0f\u4e00\u4e9b\u3002
@@ -3530,7 +3919,7 @@ help.RayTracing|\u904a\u6232\u7684\u5149\u7dda\u8ffd\u8e64\u5149\u7167\u3001\u53
 help.CrashData|\u50c5\u5728\u904a\u6232\u5d29\u6f70\uff08'device removed'\uff09\u6642\u4f7f\u7528\uff1a\u9a45\u52d5\u7a0b\u5f0f\u6703\u8a18\u9304\u986f\u793a\u5361\u7576\u6642\u5728\u505a\u4ec0\u9ebc\uff0c\u8b93\u8a18\u9304\u6a94\u6307\u51fa\u5d29\u6f70\u7684\u8457\u8272\u5668\u3002\u6703\u7a0d\u6162\u4e00\u4e9b\u3002\u958b\u555f\u5f8c\u4e00\u76f4\u73a9\u5230\u5d29\u6f70\uff0c\u518d\u7528 \u5de5\u5177 > \u5132\u5b58\u8a18\u9304\u6a94 \u4e26\u50b3\u9001\u58d3\u7e2e\u6a94\u3002
 help.Hdr|\u5728 HDR \u87a2\u5e55\u4e0a\u8f38\u51fa HDR10 \u756b\u9762\u3002\u8acb\u5148\u5728 Windows \u4e2d\u958b\u555f HDR\uff08\u8a2d\u5b9a > \u7cfb\u7d71 > \u986f\u793a > HDR\uff09\uff1b\u5426\u5247\u756b\u9762\u4ecd\u70ba SDR\u3002\n\u9078\u55ae\u548c HUD \u4f4d\u65bc 200 nits\uff08\u9032\u968e\uff1aJAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u53ef\u8207\u5e40\u751f\u6210\u914d\u5408\u4f7f\u7528\u3002
 help.FirstPerson|\u4ee5\u7b2c\u4e00\u4eba\u7a31\u8996\u89d2\u958b\u59cb\uff08\u93e1\u982d\u4f4d\u65bc\u89d2\u8272\u7684\u773c\u775b\u8655\uff09\u3002\u904a\u6232\u4e2d\u53ef\u6309 V\uff08\u93e1\u982d\uff1a\u8fd1\u3001\u9060\u3001\u7b2c\u4e00\u4eba\u7a31\uff09\u6216\u7528 F10 \u9078\u55ae\u5207\u63db\u3002
-help.Prompts|\u904a\u6232\u986f\u793a\u54ea\u7a2e\u6309\u9375\u5716\u793a\u3002Auto\uff1a\u9023\u7dda DualSense/DualShock \u6642\u986f\u793a PlayStation \u7b26\u865f\uff0c\u4f7f\u7528 Mouse and keyboard \u6642\u986f\u793a\u9375\u5e3d\uff0c\u5426\u5247\u986f\u793a Xbox\u3002\u4e0b\u6b21\u555f\u52d5\u751f\u6548\u3002
+help.Prompts|\u7576\u63a7\u5236\u65b9\u5f0f\u548c\u6309\u9375\u5716\u793a\u90fd\u8a2d\u70ba Auto \u6642\uff0c\u5716\u793a\u6703\u96a8\u63a7\u5236\u5668\u3001\u9375\u76e4\u6216\u6ed1\u9f20\u8f38\u5165\u81ea\u52d5\u5207\u63db\u3002\u8b8a\u66f4\u8a2d\u5b9a\u5f8c\u8acb\u91cd\u65b0\u555f\u52d5\u904a\u6232\u3002
 help.Intro|Skip\uff1a\u76f4\u63a5\u9032\u5165\u904a\u6232\uff0c\u8df3\u904e\u555f\u52d5\u5f71\u7247\u3002Play\uff1a\u64ad\u653e\u5b83\u5011\u3002
 help.Ultimate|On\uff1a\u904a\u6232\u8f09\u5165 Ultimate \u7248\u5167\u5bb9\uff08Ultimate \u5347\u7d1a\u53ca\u5176\u9644\u52a0\u5305\uff1b\u7528\u5b83\u5011\u5efa\u7acb\u7684\u5b58\u6a94\u9700\u8981\u5b83\u5011\uff09\u3002Off\uff1a\u50c5\u6a19\u6e96\u7248\u3002
 help.StreamBudget|\u904a\u6232\u628a\u6750\u8cea\u548c\u5efa\u7bc9\u4e32\u6d41\u5230\u986f\u793a\u5361\u8a18\u61b6\u9ad4\u4e2d\u7684\u591a\u5c11\u3002Auto\uff1a10 GB+ \u986f\u793a\u5361\u5728\u904a\u6232\u4e2d\u52d5\u614b\u7ba1\u7406\uff0c\u76f8\u5c0d\u5feb\u901f\u5c3a\u5bf8\u4fdd\u7559 2 GB \u9918\u91cf\uff08Series X \u70ba 3600 MB\uff0cSeries S \u70ba 2000 MB\uff09\uff1b10 GB \u4ee5\u4e0b\u7684\u986f\u793a\u5361\uff08\u5982 8 GB\uff09\u4f7f\u7528\u56fa\u5b9a\u8a18\u61b6\u9ad4\u6c60\uff08Series S / Low end \u70ba 2000 MB\uff0cSeries X \u6700\u591a\u70ba\u986f\u793a\u5361\u7684\u4e09\u5206\u4e4b\u4e00\uff09\u3002\u9078\u4e00\u500b 100 MB \u6b65\u9032\u503c\uff081600-6000 MB\uff09\u53ef\u624b\u52d5\u8abf\u7bc0\u3002\u5730\u9762/\u7246\u58c1\u6a21\u7cca\u6216\u5ef6\u9072\u51fa\u73fe\uff1a\u9078\u5927\u4e00\u4e9b\u3002\u5e7e\u5206\u9418\u5f8c\u5e40\u7387\u6e1b\u534a\uff1a\u9078\u5c0f\u4e00\u4e9b\u3002
@@ -3847,7 +4236,7 @@ help.RayTracing|\uac8c\uc784\uc758 \ub808\uc774 \ud2b8\ub808\uc774\uc2f1 \uc870\
 help.CrashData|\uac8c\uc784\uc774 \ud06c\ub798\uc2dc\ud560 \ub54c('device removed')\ub9cc \uc0ac\uc6a9\ud558\uc138\uc694. \ub4dc\ub77c\uc774\ubc84\uac00 \uadf8\ub798\ud53d\uce74\ub4dc\uc758 \uc791\uc5c5 \ub0b4\uc5ed\uc744 \uae30\ub85d\ud574 \ub85c\uadf8\uc5d0 \ud06c\ub798\uc2dc\ub97c \uc77c\uc73c\ud0a8 \uc170\uc774\ub354\uac00 \ud45c\uc2dc\ub429\ub2c8\ub2e4. \uc57d\uac04 \ub290\ub824\uc9d1\ub2c8\ub2e4. \ucf1c\uace0 \ud06c\ub798\uc2dc\uac00 \ub0a0 \ub54c\uae4c\uc9c0 \ud50c\ub808\uc774\ud55c \ub4a4, \ub3c4\uad6c > \ub85c\uadf8 \uc800\uc7a5\uc744 \ub204\ub974\uace0 zip\uc744 \ubcf4\ub0b4 \uc8fc\uc138\uc694.
 help.Hdr|HDR \ubaa8\ub2c8\ud130\uc5d0\uc11c HDR10 \ud654\uba74\uc744 \ucd9c\ub825\ud569\ub2c8\ub2e4. \uba3c\uc800 Windows\uc5d0\uc11c HDR\uc744 \ucf1c\uc138\uc694(\uc124\uc815 > \uc2dc\uc2a4\ud15c > \ub514\uc2a4\ud50c\ub808\uc774 > HDR \uc0ac\uc6a9). \ucf1c\uc9c0 \uc54a\uc73c\uba74 \ud654\uba74\uc740 SDR\ub85c \uc720\uc9c0\ub429\ub2c8\ub2e4.\n\uba54\ub274\uc640 HUD\ub294 200 nits\uc5d0 \ub9de\ucda5\ub2c8\ub2e4(\uace0\uae09: JAXE_HDR_PAPER_WHITE=80..500). \ud504\ub808\uc784 \uc0dd\uc131\uacfc \ud568\uaed8 \uc4f8 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.FirstPerson|1\uc778\uce6d \uc2dc\uc810\uc73c\ub85c \uc2dc\uc791\ud569\ub2c8\ub2e4(\uce74\uba54\ub77c\uac00 \uce90\ub9ad\ud130\uc758 \ub208 \uc704\uce58). \uac8c\uc784\uc5d0\uc11c\ub294 V(\uce74\uba54\ub77c: \uadfc\uac70\ub9ac, \uc6d0\uac70\ub9ac, 1\uc778\uce6d) \ub610\ub294 F10 \uba54\ub274\ub85c \uc804\ud658\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
-help.Prompts|\uac8c\uc784\uc5d0 \ud45c\uc2dc\ud560 \ubc84\ud2bc \uc544\uc774\ucf58\uc785\ub2c8\ub2e4. Auto: DualSense/DualShock\uac00 \uc5f0\uacb0\ub418\uba74 PlayStation \uae30\ud638, \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \uc0ac\uc6a9 \uc2dc \ud0a4\ucea1, \uadf8 \uc678\uc5d0\ub294 Xbox. \ub2e4\uc74c \uc2e4\ud589\ubd80\ud130 \uc801\uc6a9\ub429\ub2c8\ub2e4.
+help.Prompts|\ub450 \uc124\uc815\uc744 \ubaa8\ub450 Auto\ub85c \uc9c0\uc815\ud558\uba74 \uc0ac\uc6a9 \uc911\uc778 \ucee8\ud2b8\ub864\ub7ec, \ud0a4\ubcf4\ub4dc \ub610\ub294 \ub9c8\uc6b0\uc2a4\uc5d0 \ub530\ub77c \uc544\uc774\ucf58\uc774 \ubc14\ub01d\ub2c8\ub2e4. \uc124\uc815\uc744 \ubcc0\uacbd\ud55c \ud6c4 \uac8c\uc784\uc744 \ub2e4\uc2dc \uc2dc\uc791\ud558\uc138\uc694.
 help.Intro|Skip: \uc2dc\uc791 \uc601\uc0c1\uc744 \uac74\ub108\ub6f0\uace0 \ubc14\ub85c \uac8c\uc784\uc73c\ub85c \ub4e4\uc5b4\uac11\ub2c8\ub2e4. Play: \uc2dc\uc791 \uc601\uc0c1\uc744 \uc7ac\uc0dd\ud569\ub2c8\ub2e4.
 help.Ultimate|On: \uac8c\uc784\uc774 \uc5bc\ud2f0\ubc0b \uc5d0\ub514\uc158 \ucf58\ud150\uce20(\uc5bc\ud2f0\ubc0b \uc5c5\uadf8\ub808\uc774\ub4dc\uc640 \ucd94\uac00 \ud329)\ub97c \ubd88\ub7ec\uc635\ub2c8\ub2e4. \uc774\ub97c \uc0ac\uc6a9\ud574 \ub9cc\ub4e0 \uc138\uc774\ube0c\uc5d0\ub294 \ud574\ub2f9 \ucf58\ud150\uce20\uac00 \ud544\uc694\ud569\ub2c8\ub2e4. Off: \uc2a4\ud0e0\ub354\ub4dc \uc5d0\ub514\uc158\ub9cc \uc0ac\uc6a9.
 help.StreamBudget|\uac8c\uc784\uc774 \ud14d\uc2a4\ucc98\uc640 \uac74\ubb3c\uc744 \uc2a4\ud2b8\ub9ac\ubc0d\ud560 \ub54c \uadf8\ub798\ud53d\uce74\ub4dc \uba54\ubaa8\ub9ac\ub97c \uc5bc\ub9c8\ub098 \uc4f8\uc9c0 \uc815\ud569\ub2c8\ub2e4. Auto: VRAM 10 GB+ \uadf8\ub798\ud53d\uce74\ub4dc\ub294 \ud50c\ub808\uc774 \uc911 \ub3d9\uc801\uc73c\ub85c \uad00\ub9ac\ud558\uba70, \ube60\ub978 \ud06c\uae30 \uae30\uc900\uc73c\ub85c 2 GB \uc5ec\uc720\ub97c \ub461\ub2c8\ub2e4(Series X 3600 MB, Series S 2000 MB). 10 GB \ubbf8\ub9cc \uadf8\ub798\ud53d\uce74\ub4dc(\uc608: 8 GB)\ub294 \uace0\uc815 \ud480\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4(Series S / \ub85c\uc6b0\uc5d4\ub4dc\ub294 2000 MB, Series X\ub294 \uadf8\ub798\ud53d\uce74\ub4dc\uc758 \ucd5c\ub300 1/3). 100 MB \ub2e8\uc704(1600-6000 MB)\ub85c \uc9c1\uc811 \uc870\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4. \uc9c0\uba74/\ubcbd\uc774 \ud750\ub9ac\uac70\ub098 \ub2a6\uac8c \ub098\ud0c0\ub098\uba74 \ub354 \ud06c\uac8c, \uba87 \ubd84 \ub4a4 \ud504\ub808\uc784 \ub808\uc774\ud2b8\uac00 \uc808\ubc18\uc73c\ub85c \ub5a8\uc5b4\uc9c0\uba74 \ub354 \uc791\uac8c \uc124\uc815\ud558\uc138\uc694.
@@ -4163,7 +4552,7 @@ help.RayTracing|\u30b2\u30fc\u30e0\u306e\u30ec\u30a4\u30c8\u30ec\u30fc\u30b7\u30
 help.CrashData|\u30b2\u30fc\u30e0\u304c\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u3068\u304d\uff08'device removed'\uff09\u3060\u3051\u4f7f\u3044\u307e\u3059\u3002\u30c9\u30e9\u30a4\u30d0\u30fc\u304c\u30ab\u30fc\u30c9\u306e\u52d5\u4f5c\u3092\u8a18\u9332\u3057\u3001\u30ed\u30b0\u306b\u30af\u30e9\u30c3\u30b7\u30e5\u3057\u305f\u30b7\u30a7\u30fc\u30c0\u30fc\u304c\u793a\u3055\u308c\u307e\u3059\u3002\u5c11\u3057\u9045\u304f\u306a\u308a\u307e\u3059\u3002\u30aa\u30f3\u306b\u3057\u3066\u3001\u30af\u30e9\u30c3\u30b7\u30e5\u3059\u308b\u307e\u3067\u30d7\u30ec\u30a4\u3057\u305f\u3089\u3001\u30c4\u30fc\u30eb > \u30ed\u30b0\u3092\u4fdd\u5b58 \u3092\u5b9f\u884c\u3057\u3066 zip \u3092\u9001\u3063\u3066\u304f\u3060\u3055\u3044\u3002
 help.Hdr|HDR \u30e2\u30cb\u30bf\u30fc\u3067 HDR10 \u6620\u50cf\u3092\u51fa\u529b\u3057\u307e\u3059\u3002\u5148\u306b Windows \u3067 HDR \u3092\u30aa\u30f3\u306b\u3057\u3066\u304f\u3060\u3055\u3044\uff08\u8a2d\u5b9a > \u30b7\u30b9\u30c6\u30e0 > \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4 > HDR \u3092\u4f7f\u3046\uff09\u3002\u30aa\u30f3\u306b\u3057\u306a\u3044\u3068\u6620\u50cf\u306f SDR \u306e\u307e\u307e\u3067\u3059\u3002\n\u30e1\u30cb\u30e5\u30fc\u3068HUD\u306f 200 nits \u3067\u3059\uff08\u8a73\u7d30: JAXE_HDR_PAPER_WHITE=80..500\uff09\u3002\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3068\u4f75\u7528\u3067\u304d\u307e\u3059\u3002
 help.FirstPerson|\u4e00\u4eba\u79f0\u8996\u70b9\u3067\u958b\u59cb\u3057\u307e\u3059\uff08\u30ab\u30e1\u30e9\u304c\u30ad\u30e3\u30e9\u30af\u30bf\u30fc\u306e\u76ee\u306e\u4f4d\u7f6e\uff09\u3002\u30b2\u30fc\u30e0\u4e2d\u306f V\uff08\u30ab\u30e1\u30e9: \u8fd1\u3001\u9060\u3001\u4e00\u4eba\u79f0\uff09\u307e\u305f\u306f F10 \u30e1\u30cb\u30e5\u30fc\u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
-help.Prompts|\u30b2\u30fc\u30e0\u306b\u8868\u793a\u3059\u308b\u30dc\u30bf\u30f3\u30a2\u30a4\u30b3\u30f3\u3067\u3059\u3002Auto: DualSense/DualShock \u63a5\u7d9a\u6642\u306f PlayStation \u306e\u8a18\u53f7\u3001\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u4f7f\u7528\u6642\u306f\u30ad\u30fc\u30ad\u30e3\u30c3\u30d7\u3001\u305d\u308c\u4ee5\u5916\u306f Xbox\u3002\u6b21\u56de\u8d77\u52d5\u304b\u3089\u53cd\u6620\u3055\u308c\u307e\u3059\u3002
+help.Prompts|\u4e21\u65b9\u3092 Auto \u306b\u3059\u308b\u3068\u3001\u4f7f\u7528\u4e2d\u306e\u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3001\u30ad\u30fc\u30dc\u30fc\u30c9\u3001\u30de\u30a6\u30b9\u306b\u5408\u308f\u305b\u3066\u30a2\u30a4\u30b3\u30f3\u304c\u5207\u308a\u66ff\u308f\u308a\u307e\u3059\u3002\u8a2d\u5b9a\u5909\u66f4\u5f8c\u306f\u30b2\u30fc\u30e0\u3092\u518d\u8d77\u52d5\u3057\u3066\u304f\u3060\u3055\u3044\u3002
 help.Intro|Skip: \u8d77\u52d5\u6642\u306e\u52d5\u753b\u3092\u30b9\u30ad\u30c3\u30d7\u3057\u3066\u3001\u305d\u306e\u307e\u307e\u30b2\u30fc\u30e0\u306b\u5165\u308a\u307e\u3059\u3002Play: \u52d5\u753b\u3092\u518d\u751f\u3057\u307e\u3059\u3002
 help.Ultimate|On: \u30b2\u30fc\u30e0\u304c\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u7248\u306e\u30b3\u30f3\u30c6\u30f3\u30c4\uff08\u30a2\u30eb\u30c6\u30a3\u30e1\u30c3\u30c8\u30a2\u30c3\u30d7\u30b0\u30ec\u30fc\u30c9\u3068\u8ffd\u52a0\u30d1\u30c3\u30af\uff09\u3092\u8aad\u307f\u8fbc\u307f\u307e\u3059\u3002\u3053\u308c\u3089\u3067\u4f5c\u3063\u305f\u30bb\u30fc\u30d6\u306b\u306f\u305d\u308c\u3089\u304c\u5fc5\u8981\u3067\u3059\u3002Off: \u30b9\u30bf\u30f3\u30c0\u30fc\u30c9\u7248\u306e\u307f\u3002
 help.StreamBudget|\u30b2\u30fc\u30e0\u304c\u30c6\u30af\u30b9\u30c1\u30e3\u3084\u5efa\u7269\u306e\u30b9\u30c8\u30ea\u30fc\u30df\u30f3\u30b0\u306b\u4f7f\u3046\u30ab\u30fc\u30c9\u30e1\u30e2\u30ea\u306e\u91cf\u3067\u3059\u3002Auto: VRAM 10 GB+ \u306e\u30ab\u30fc\u30c9\u3067\u306f\u30d7\u30ec\u30a4\u4e2d\u306b\u52d5\u7684\u306b\u7ba1\u7406\u3057\u3001\u9ad8\u901f\u30b5\u30a4\u30ba\u304b\u3089 2 GB \u306e\u4f59\u88d5\u3092\u78ba\u4fdd\u3057\u307e\u3059\uff08Series X \u306f 3600 MB\u3001Series S \u306f 2000 MB\uff09\u300210 GB \u672a\u6e80\u306e\u30ab\u30fc\u30c9\uff08\u4f8b: 8 GB\uff09\u3067\u306f\u56fa\u5b9a\u30d7\u30fc\u30eb\u3092\u7dad\u6301\u3057\u307e\u3059\uff08Series S / \u30ed\u30fc\u30a8\u30f3\u30c9\u306f 2000 MB\u3001Series X \u306f\u30ab\u30fc\u30c9\u306e\u6700\u5927 1/3\uff09\u3002100 MB \u523b\u307f\uff081600-6000 MB\uff09\u3067\u624b\u52d5\u8abf\u6574\u3067\u304d\u307e\u3059\u3002\u5730\u9762\u3084\u58c1\u304c\u307c\u3084\u3051\u308b\u30fb\u9045\u308c\u3066\u8868\u793a\u3055\u308c\u308b\u5834\u5408\u306f\u5927\u304d\u304f\u3001\u6570\u5206\u5f8c\u306b\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u304c\u534a\u6e1b\u3059\u308b\u5834\u5408\u306f\u5c0f\u3055\u304f\u3057\u3066\u304f\u3060\u3055\u3044\u3002
@@ -4480,7 +4869,7 @@ help.RayTracing|\u0422\u0440\u0430\u0441\u0441\u0438\u0440\u043e\u0432\u043a\u04
 help.CrashData|\u0422\u043e\u043b\u044c\u043a\u043e \u043a\u043e\u0433\u0434\u0430 \u0438\u0433\u0440\u0430 \u0432\u044b\u043b\u0435\u0442\u0430\u0435\u0442 ('device removed'): \u0434\u0440\u0430\u0439\u0432\u0435\u0440 \u0437\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u0435\u0442, \u0447\u0442\u043e \u0434\u0435\u043b\u0430\u043b\u0430 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0430, \u043f\u043e\u044d\u0442\u043e\u043c\u0443 \u0432 \u043b\u043e\u0433\u0435 \u0443\u043a\u0430\u0437\u0430\u043d \u0448\u0435\u0439\u0434\u0435\u0440, \u0432\u044b\u0437\u0432\u0430\u0432\u0448\u0438\u0439 \u0441\u0431\u043e\u0439. \u041d\u0435\u043c\u043d\u043e\u0433\u043e \u043c\u0435\u0434\u043b\u0435\u043d\u043d\u0435\u0435. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435, \u0438\u0433\u0440\u0430\u0439\u0442\u0435 \u0434\u043e \u0432\u044b\u043b\u0435\u0442\u0430, \u0437\u0430\u0442\u0435\u043c \u0418\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u044b > \u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043b\u043e\u0433\u0438 \u0438 \u043e\u0442\u043f\u0440\u0430\u0432\u044c\u0442\u0435 zip.
 help.Hdr|\u041a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 HDR10 \u043d\u0430 HDR-\u043c\u043e\u043d\u0438\u0442\u043e\u0440\u0435. \u0421\u043d\u0430\u0447\u0430\u043b\u0430 \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 HDR \u0432 Windows (\u041f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u044b > \u0421\u0438\u0441\u0442\u0435\u043c\u0430 > \u0414\u0438\u0441\u043f\u043b\u0435\u0439 > \u0418\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u0442\u044c HDR); \u0431\u0435\u0437 \u044d\u0442\u043e\u0433\u043e \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 \u043e\u0441\u0442\u0430\u0451\u0442\u0441\u044f SDR.\n\u041c\u0435\u043d\u044e \u0438 HUD \u0434\u0435\u0440\u0436\u0430\u0442\u0441\u044f \u043d\u0430 200 \u043d\u0438\u0442 (Advanced: JAXE_HDR_PAPER_WHITE=80..500). \u0413\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432 \u0441 \u043d\u0438\u043c \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442.
 help.FirstPerson|\u0421\u0442\u0430\u0440\u0442 \u0441 \u0432\u0438\u0434\u043e\u043c \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430 (\u043a\u0430\u043c\u0435\u0440\u0430 \u043d\u0430 \u0443\u0440\u043e\u0432\u043d\u0435 \u0433\u043b\u0430\u0437 \u043f\u0435\u0440\u0441\u043e\u043d\u0430\u0436\u0430). \u0412 \u0438\u0433\u0440\u0435 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442\u0441\u044f \u043a\u043b\u0430\u0432\u0438\u0448\u0435\u0439 V (\u043a\u0430\u043c\u0435\u0440\u0430: \u0431\u043b\u0438\u0437\u043a\u043e, \u0434\u0430\u043b\u0435\u043a\u043e, \u043e\u0442 \u043f\u0435\u0440\u0432\u043e\u0433\u043e \u043b\u0438\u0446\u0430) \u0438\u043b\u0438 \u043c\u0435\u043d\u044e F10.
-help.Prompts|\u041a\u0430\u043a\u0438\u0435 \u0437\u043d\u0430\u0447\u043a\u0438 \u043a\u043d\u043e\u043f\u043e\u043a \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u0438\u0433\u0440\u0430. Auto: \u0441\u0438\u043c\u0432\u043e\u043b\u044b PlayStation \u043f\u0440\u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0451\u043d\u043d\u043e\u043c DualSense/DualShock, \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u043f\u0440\u0438 Mouse and keyboard, \u0438\u043d\u0430\u0447\u0435 Xbox. \u041f\u0440\u0438\u043c\u0435\u043d\u044f\u0435\u0442\u0441\u044f \u043f\u0440\u0438 \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0435\u043c \u0437\u0430\u043f\u0443\u0441\u043a\u0435.
+help.Prompts|\u0415\u0441\u043b\u0438 \u0434\u043b\u044f \u0443\u043f\u0440\u0430\u0432\u043b\u0435\u043d\u0438\u044f \u0438 \u0437\u043d\u0430\u0447\u043a\u043e\u0432 \u0432\u044b\u0431\u0440\u0430\u043d\u043e Auto, \u0437\u043d\u0430\u0447\u043a\u0438 \u043c\u0435\u043d\u044f\u044e\u0442\u0441\u044f \u043f\u0440\u0438 \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438 \u043c\u0435\u0436\u0434\u0443 \u0433\u0435\u0439\u043c\u043f\u0430\u0434\u043e\u043c, \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u043e\u0439 \u0438 \u043c\u044b\u0448\u044c\u044e. \u041f\u043e\u0441\u043b\u0435 \u0438\u0437\u043c\u0435\u043d\u0435\u043d\u0438\u044f \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u0442\u0438\u0442\u0435 \u0438\u0433\u0440\u0443.
 help.Intro|Skip: \u0441\u0440\u0430\u0437\u0443 \u0432 \u0438\u0433\u0440\u0443, \u043c\u0438\u043d\u0443\u044f \u0441\u0442\u0430\u0440\u0442\u043e\u0432\u044b\u0435 \u0440\u043e\u043b\u0438\u043a\u0438. Play: \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u0438\u0445.
 help.Ultimate|On: \u0438\u0433\u0440\u0430 \u043f\u043e\u043b\u0443\u0447\u0430\u0435\u0442 \u043a\u043e\u043d\u0442\u0435\u043d\u0442 \u0438\u0437\u0434\u0430\u043d\u0438\u044f Ultimate (\u0443\u043b\u0443\u0447\u0448\u0435\u043d\u0438\u0435 Ultimate \u0438 \u0435\u0433\u043e \u0434\u043e\u043f\u043e\u043b\u043d\u0438\u0442\u0435\u043b\u044c\u043d\u044b\u0439 \u043f\u0430\u043a\u0435\u0442; \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u044f, \u0441\u0434\u0435\u043b\u0430\u043d\u043d\u044b\u0435 \u0441 \u043d\u0438\u043c\u0438, \u0442\u0440\u0435\u0431\u0443\u044e\u0442 \u0438\u0445). Off: \u0442\u043e\u043b\u044c\u043a\u043e \u0441\u0442\u0430\u043d\u0434\u0430\u0440\u0442\u043d\u043e\u0435 \u0438\u0437\u0434\u0430\u043d\u0438\u0435.
 help.StreamBudget|\u0421\u043a\u043e\u043b\u044c\u043a\u043e \u043f\u0430\u043c\u044f\u0442\u0438 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u044b \u0438\u0433\u0440\u0430 \u043e\u0442\u0432\u043e\u0434\u0438\u0442 \u043f\u043e\u0434 \u0441\u0442\u0440\u0438\u043c\u0438\u043d\u0433 \u0442\u0435\u043a\u0441\u0442\u0443\u0440 \u0438 \u0437\u0434\u0430\u043d\u0438\u0439. Auto: \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u043e\u0442 10 \u0413\u0411 \u0443\u043f\u0440\u0430\u0432\u043b\u044f\u0435\u0442\u0441\u044f \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b \u0441 \u0437\u0430\u043f\u0430\u0441\u043e\u043c 2 \u0413\u0411 \u043e\u0442 \u0431\u044b\u0441\u0442\u0440\u043e\u0433\u043e \u0440\u0430\u0437\u043c\u0435\u0440\u0430 (3600 \u041c\u0411 Series X, 2000 \u041c\u0411 Series S); \u043d\u0430 \u043a\u0430\u0440\u0442\u0430\u0445 \u0434\u043e 10 \u0413\u0411 (\u043d\u0430\u043f\u0440\u0438\u043c\u0435\u0440, 8 \u0413\u0411) \u0434\u0435\u0440\u0436\u0438\u0442 \u0444\u0438\u043a\u0441\u0438\u0440\u043e\u0432\u0430\u043d\u043d\u044b\u0439 \u043f\u0443\u043b (2000 \u041c\u0411 Series S / Low end, \u043b\u0438\u0431\u043e \u0434\u043e \u0442\u0440\u0435\u0442\u0438 \u043a\u0430\u0440\u0442\u044b \u0432 Series X). \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0448\u0430\u0433 100 \u041c\u0411 (1600\u20136000 \u041c\u0411) \u0434\u043b\u044f \u0440\u0443\u0447\u043d\u043e\u0439 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438. \u0420\u0430\u0437\u043c\u044b\u0442\u044b\u0435 \u0438\u043b\u0438 \u0437\u0430\u043f\u043e\u0437\u0434\u0430\u043b\u044b\u0435 \u0437\u0435\u043c\u043b\u044f/\u0441\u0442\u0435\u043d\u044b: \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0431\u043e\u043b\u044c\u0448\u0435. \u0427\u0430\u0441\u0442\u043e\u0442\u0430 \u043a\u0430\u0434\u0440\u043e\u0432 \u043f\u0430\u0434\u0430\u0435\u0442 \u0432\u0434\u0432\u043e\u0435 \u0447\u0435\u0440\u0435\u0437 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043c\u0438\u043d\u0443\u0442: \u0432\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u043c\u0435\u043d\u044c\u0448\u0435.
@@ -4796,7 +5185,7 @@ help.RayTracing|Die Raytracing-Beleuchtung, -Reflexionen und -Schatten des Spiel
 help.CrashData|Nur wenn das Spiel abst\u00fcrzt ('device removed'): Der Treiber merkt sich, was die Karte tat, sodass das Log den abgest\u00fcrzten Shader nennt. Etwas langsamer. Einschalten, bis zum Absturz spielen, dann Tools > Logs speichern und die zip senden.
 help.Hdr|HDR10-Bild auf einem HDR-Monitor. Schalte zuerst HDR in Windows ein (Einstellungen > System > Anzeige > HDR verwenden); ohne bleibt das Bild SDR.\nMen\u00fcs und HUD liegen bei 200 Nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame Generation funktioniert damit.
 help.FirstPerson|Startet in der Ego-Perspektive (Kamera auf Augenh\u00f6he der Figur). V (Kamera: nah, fern, Ego) oder das F10-Men\u00fc wechselt sie im Spiel.
-help.Prompts|Welche Tastensymbole das Spiel zeigt. Auto: PlayStation-Symbole mit angeschlossenem DualSense/DualShock, Tastenkappen mit Mouse and keyboard, sonst Xbox. Gilt ab dem n\u00e4chsten Start.
+help.Prompts|Sind beide Einstellungen auf Auto, wechseln die Symbole beim Wechsel zwischen Controller, Tastatur und Maus. Nach einer \u00c4nderung das Spiel neu starten.
 help.Intro|Skip: direkt ins Spiel, an den Startvideos vorbei. Play: zeigt sie.
 help.Ultimate|On: Das Spiel bekommt die Inhalte der Ultimate Edition (das Ultimate-Upgrade und sein Zusatzpaket; Saves damit brauchen sie). Off: nur die Standard Edition.
 help.StreamBudget|Wie viel Kartenspeicher das Spiel zum Streamen von Texturen und Geb\u00e4uden nutzt. Auto: auf Karten ab 10 GB w\u00e4hrend des Spielens verwaltet, mit 2 GB Reserve zur schnellen Gr\u00f6\u00dfe (3600 MB Series X, 2000 MB Series S); auf Karten unter 10 GB (z. B. 8 GB) ein fester Pool (2000 MB Series S / Low end, oder bis zu einem Drittel der Karte bei Series X). W\u00e4hle einen 100-MB-Schritt (1600\u20136000 MB) zum Feinabstimmen. Unscharfer oder sp\u00e4ter Boden/W\u00e4nde: gr\u00f6\u00dfer w\u00e4hlen. Bildrate halbiert sich nach Minuten: kleiner w\u00e4hlen.
@@ -5103,7 +5492,7 @@ help.RayTracing|Oyunun \u0131\u015f\u0131n izlemeli ayd\u0131nlatmas\u0131, yans
 help.CrashData|Yaln\u0131zca oyun \u00e7\u00f6kt\u00fc\u011f\u00fcnde ('device removed'): s\u00fcr\u00fcc\u00fc kart\u0131n ne yapt\u0131\u011f\u0131n\u0131 saklar, b\u00f6ylece g\u00fcnl\u00fckte \u00e7\u00f6ken shader'\u0131n ad\u0131 g\u00f6r\u00fcn\u00fcr. Biraz daha yava\u015ft\u0131r. A\u00e7, \u00e7\u00f6kene kadar oyna, sonra Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet'i kullan\u0131p zip'i g\u00f6nder.
 help.Hdr|HDR monit\u00f6rde HDR10 g\u00f6r\u00fcnt\u00fc. \u00d6nce Windows'ta HDR'yi a\u00e7 (Ayarlar > Sistem > Ekran > HDR kullan); aksi halde g\u00f6r\u00fcnt\u00fc SDR kal\u0131r.\nMen\u00fcler ve HUD 200 nit'te durur (Geli\u015fmi\u015f: JAXE_HDR_PAPER_WHITE=80..500). Kare \u00fcretimi bununla \u00e7al\u0131\u015f\u0131r.
 help.FirstPerson|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcnde ba\u015fla (kamera karakterin g\u00f6zlerinde). V (kamera: yak\u0131n, uzak, birinci \u015fah\u0131s) veya F10 men\u00fcs\u00fc oyunda bunu de\u011fi\u015ftirir.
-help.Prompts|Oyunun hangi d\u00fc\u011fme simgelerini g\u00f6sterece\u011fi. Auto: DualSense/DualShock ba\u011fl\u0131yken PlayStation sembolleri, fare ve klavyeyle tu\u015f kapaklar\u0131, aksi halde Xbox. Bir sonraki a\u00e7\u0131l\u0131\u015fta etkili olur.
+help.Prompts|\u0130ki ayar da Auto oldu\u011funda simgeler kullan\u0131lan oyun kumandas\u0131na, klavyeye veya fareye g\u00f6re de\u011fi\u015fir. Ayarlar\u0131 de\u011fi\u015ftirdikten sonra oyunu yeniden ba\u015flat\u0131n.
 help.Intro|Skip: a\u00e7\u0131l\u0131\u015f videolar\u0131n\u0131 atlay\u0131p do\u011frudan oyuna. Play: videolar\u0131 g\u00f6sterir.
 help.Ultimate|On: oyun Ultimate s\u00fcr\u00fcm\u00fcn i\u00e7eri\u011fini al\u0131r (Ultimate y\u00fckseltmesi ve eklenti paketi; bunlarla yap\u0131lan kay\u0131tlar onlara ihtiya\u00e7 duyar). Off: yaln\u0131zca standart s\u00fcr\u00fcm.
 help.StreamBudget|Oyunun dokular\u0131 ve binalar\u0131 kart\u0131n belle\u011finin ne kadar\u0131na ak\u0131tt\u0131\u011f\u0131. Auto: 10 GB+ kartlarda h\u0131zl\u0131 boyuttan (Series X'te 3600 MB, Series S'te 2000 MB) 2 GB bo\u015fluk b\u0131rakarak oynarken y\u00f6netilir; 10 GB alt\u0131 kartlarda (\u00f6r. 8 GB) sabit bir havuz tutar (Series S / Low end'de 2000 MB, Series X'te kart\u0131n \u00fc\u00e7te birine kadar). Elle ayarlamak i\u00e7in 100 MB'l\u0131k bir ad\u0131m se\u00e7 (1600-6000 MB). Bulan\u0131k veya ge\u00e7 gelen zemin/duvar: daha b\u00fcy\u00fc\u011f\u00fcn\u00fc se\u00e7. Dakikalar sonra kare h\u0131z\u0131 yar\u0131ya d\u00fc\u015f\u00fcyorsa: daha k\u00fc\u00e7\u00fc\u011f\u00fcn\u00fc se\u00e7.
@@ -5300,7 +5689,7 @@ $help = @{
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nOnly active when Upscaler is set to FSR or XeSS. Profile default: Native at 1080p, Quality above 1080p on High end; Performance on Low end."
     FsrVersion     = "Selects the AMD FidelityFX Super Resolution version used by FSR upscaling and FSR 2x frame generation.`nAuto: Uses FSR 4 on RX 9000 GPUs and FSR 3.1 on all other GPUs. Picking 3.1 on an RX 9000 forces the lighter analytical shader path if you want higher FPS over ML reconstruction."
     FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
-    FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Insert opens menu). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
+    FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
@@ -5310,6 +5699,7 @@ $help = @{
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F9 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F9 toggles it in the game either way."
+    OverlayCorner  = "Which corner of the screen the F9 performance overlay sits in."
     Compile        = "A shader met for the first time while playing.`nSmooth (default): no waits; things can pop in late, a rare one-time effect (face, hair) may look wrong until redone.`nComplete: the game waits for it: nothing missing, but it stutters until every shader is compiled (Tools > Compile Shaders first)."
     Theme          = "The colours of this launcher and of the game's F10 menu and F9 panel.`nPurple: neon night with palm silhouettes. Red: black and red with a faint carbon weave. Midnight: slate navy and electric cyan with a micro-dot grid. Santos: graphite and emerald green with Los Santos skyline silhouettes at the sides. Gold: obsidian and luxury gold with a faint gold pattern. Synth: midnight plum and neon rose with retro grid lines. Slate: clean neutral studio grey with cool silver accents, no pattern. Red, Santos and Gold give the game's menus the dark look (JAXE_THEME red); the others keep the game's own colours. The launcher changes colour at once, without restarting."
     AutoHideHelp   = "Off (default): keeps the bottom help bar visible on settings tabs. On: hides the bottom help bar until your mouse hovers directly over a setting option."
@@ -5318,7 +5708,7 @@ $help = @{
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F5 opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs System > Mods On; stays off while Multiplayer is on."
-    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (a free community mod, downloaded once from its author).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
+    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
     D_lod_scale = "How far away buildings and objects keep full detail. Lower is faster (0.5 = +2 to 3 fps)."
@@ -5341,13 +5731,46 @@ $help = @{
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
     FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
-    Prompts        = "Which button icons the game shows. Auto: PlayStation symbols with a DualSense/DualShock connected, key caps with Mouse and keyboard, else Xbox. Takes effect at the next start."
+    Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
+    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game to unlock up to 6x XeFG Multi-Frame Generation, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
+    AmdNrProxy        = "Which proxy DLL name AMD-NR uses in bin\. winmm.dll is the safest default (avoids ReShade dxgi.dll and VISE xinput1_4.dll conflicts). Switch only if another mod already uses that slot."
+    AmdNrMenuKey      = "In-game key that opens the AMD-NR / OptiScaler overlay menu. Default is Home so it does not clash with VISE (Insert/F5)."
+    AmdNrSpoofing     = "DXGI & Streamline GPU spoofing inside AMD-NR.`nKeep Off (Recommended) so jaxe still detects your AMD Radeon card and keeps all AMD crash fixes and RDNA4 optimizations active."
+    AmdNrFgMode       = "AMD-NR Multi-Frame Generation: XeFG 2x to 6x (using Intel XeFG + UnlockMFG) or FSR-FG 2x on any card.`nHigher multipliers (5x / 6x) need a solid base frame rate (~40+ real fps) to avoid smearing."
+    AmdNrDynamicMfg   = "Dynamic Multi-Frame Generation (XeFG): automatically adjusts the generated frame multiplier to hit the target FPS without wasting GPU headroom."
+    AmdNrMfgTargetFps = "Target display frame rate for Dynamic Multi-Frame Generation (e.g. 120, 144, 165 or 240 Hz)."
+    AmdNrFgPacing     = "Frame pacing mode for XeFG Multi-Frame Generation. Low latency disables extra swapchain pacing; Smooth enables ExtraPacing + PaceOnSwapchain."
+    AmdNrRayRegen     = "Ray Regeneration denoiser for ray-traced lighting and reflections.`nAuto lets AMD-NR choose, FSR-RR (4.1.2) uses AMD FidelityFX Denoiser 4.1.2, and WrongGPU-RR uses the WrongGPU bridge."
+    AmdNrRrPreRdna4   = "Allows AMD FSR Ray Regeneration to run on RX 6000 (RDNA 2), RX 7000 (RDNA 3) and RDNA 3/3.5 APUs instead of RDNA 4 only."
+    AmdNrRrPathTraced = "Enables AMD-NR's Path Traced denoiser profile and temporal filter for cleaner ray-traced reflections and shadows."
+    AmdNrRrSkinSmooth = "Enables FSR-RR skin smoothing to reduce ray-tracing speckle and noise on character faces and skin."
+    AmdNrRrStability  = "Controls temporal stability bias for Ray Regeneration (Stable reduces shimmer; Responsive reduces ghosting in fast motion)."
+    AmdNrRuntime      = "Neural Rendering runtime backend.`nMochi (Direct D3D12 ACO) is the fastest in-process runtime for RDNA 2/3/4 (requires downloading the Mochi component). lmxxf and Daniel NeuralHub are alternative runtimes. Note: neural model weights are extracted locally from your own PC via AMD-NR Launcher."
+    AmdNrStyle        = "Curated neural rendering look preset: Standard, Natural, Cinematic, Balanced Cinema, or Full Look."
+    AmdNrPlacement    = "Where Neural Rendering runs in the frame.`nBefore upscaling (Faster, recommended) processes at internal render resolution; After upscaling runs at full output resolution (heavier)."
+    AmdNrPasses       = "Number of neural rendering passes per frame. 1 pass is fastest and recommended for 1440p/4K or 12-16 GB VRAM."
+    AmdNrWorkingScale = "Internal working resolution scale for Neural Rendering (e.g. 75% or 67% gives a major FPS boost while keeping center clarity)."
+    AmdNrFinalImage   = "Final Image Mode runs NR on the final swapchain output. Keep Off (Recommended) when using native FSR/XeSS upscaling to avoid black screens or double processing."
+    AmdNrIntensity    = "Overall strength of the Neural Rendering effect. Auto uses the selected style's default."
+    AmdNrTemporal     = "Temporal stability blend for Neural Rendering (0.65 default; higher = less flicker, lower = less motion trail)."
+    AmdNrSkinProtect  = "4-stage Person & Face Protection: preserves natural faces and skin detail so neural passes do not make characters look waxy."
+    AmdNrSkinIndep    = "Mochi Independent Skin Detail: keeps skin micro-detail separate from environment enhancement."
+    AmdNrHaloGuard    = "Silhouette Halo Guard: reduces bright/dark edge halos around characters and vehicles against the sky (0.50-0.75 recommended if you see halos)."
+    AmdNrInterleave   = "Model Interleave splits neural work across frames for higher FPS (Off gives fewest motion trails; Adaptive balances speed and motion)."
+    AmdNrChainedHist  = "Chained History keeps temporal continuity across multi-pass neural rendering."
+    AmdNrFastMode     = "Enables fast runtime shader modes in lmxxf / Daniel NeuralHub for higher frame rates."
+    AmdNrDynamicRes   = "Dynamically scales internal Neural Rendering resolution to help maintain frame rate in heavy scenes."
+    AmdNrFsr4Fast     = "Modified INT8 FSR 4 Fast shader overrides (by cyboman) for RX 6000 (RDNA 2), RX 7000 (RDNA 3) and Radeon iGPUs. Exact matches AMD's reference output faster; Lossy is faster still with minor differences. RX 9000 (RDNA 4) stays on native FP8 stock FSR 4."
+    AmdNrRtgi         = "AMD-NR screen-space / ray-traced Global Illumination post-pass (Off by default; costs GPU time)."
+    AmdNrGi           = "AMD-NR Global Illumination enhancement pass (Off by default; costs GPU time)."
+    AmdNrLook         = "AMD Look material detail, local lighting and tone enhancement pass (Off by default)."
+    AmdNrNeuralLight  = "Enables neural lighting enhancement inside the active Neural Rendering runtime."
 }
 
 # ---- state ----
@@ -6474,15 +6897,18 @@ $uiStylesXaml = @'
     <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="FontSize" Value="13.5"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+    <!-- Hover fades in and nudges the content; the selected tab's pill is one shape outside the template (Move-NavInd) that glides to the tab picked. -->
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
       <Grid Background="Transparent">
-        <Border x:Name="Bg" CornerRadius="6" Background="Transparent"/>
-        <Border x:Name="Bar" Width="3" Height="18" HorizontalAlignment="Left" Margin="-12,0,0,0" Background="{DynamicResource AccentBrush}" Opacity="0"/>
-        <ContentPresenter Margin="12,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        <Border x:Name="Hov" CornerRadius="11" Background="{DynamicResource SurfaceBrush}" Opacity="0"/>
+        <ContentPresenter x:Name="Cp" Margin="14,0,10,0" VerticalAlignment="Center" RecognizesAccessKey="False"><ContentPresenter.RenderTransform><TranslateTransform/></ContentPresenter.RenderTransform></ContentPresenter>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Bg" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bar" Property="Opacity" Value="1"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Cp" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="3" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Cp" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsChecked" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter TargetName="Hov" Property="Visibility" Value="Collapsed"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -6492,17 +6918,25 @@ $uiStylesXaml = @'
     <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-      <Grid>
-        <Border x:Name="Bd" CornerRadius="10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
-        <Border x:Name="Sel" CornerRadius="10" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" Opacity="0"/>
+      <Grid x:Name="Lift"><Grid.RenderTransform><TranslateTransform/></Grid.RenderTransform>
+        <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
+        <Border x:Name="Hov" CornerRadius="16" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource Line2Brush}" BorderThickness="1" Opacity="0"/>
+        <Border x:Name="Sel" CornerRadius="16" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5" Opacity="0"/>
+        <Border x:Name="Edge" CornerRadius="16" BorderThickness="3,0,0,0" BorderBrush="{DynamicResource AccentGradVBrush}" Opacity="0" RenderTransformOrigin="0,0.5"><Border.RenderTransform><ScaleTransform ScaleY="0.4"/></Border.RenderTransform></Border>
         <ContentPresenter Margin="20,18,20,18" RecognizesAccessKey="False"/>
-        <Border x:Name="Chk" Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0" Background="{DynamicResource AccentFillBrush}" Opacity="0">
+        <Border x:Name="Chk" Width="24" Height="24" CornerRadius="12" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,16,16,0" Background="{DynamicResource AccentGradBrush}" Opacity="0" RenderTransformOrigin="0.5,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0.6" ScaleY="0.6"/></Border.RenderTransform>
           <TextBlock Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="11" Foreground="{DynamicResource AccentFgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
       </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Line2Brush}"/></Trigger>
-        <Trigger Property="IsChecked" Value="True"><Setter TargetName="Sel" Property="Opacity" Value="1"/><Setter TargetName="Chk" Property="Opacity" Value="1"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" To="-3" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.28"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsChecked" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Sel" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Edge" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Edge" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.32"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.26"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Sel" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Edge" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.16"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Edge" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.4" Duration="0:0:0.20"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.6" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Chk" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.6" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -6513,12 +6947,20 @@ $uiStylesXaml = @'
     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
     <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-      <Border x:Name="Bd" CornerRadius="10" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,16" RenderTransformOrigin="0.5,0.5">
-        <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Top" RecognizesAccessKey="False"/>
-      </Border>
+      <Grid x:Name="Lift" RenderTransformOrigin="0.5,0.5"><Grid.RenderTransform><TransformGroup><ScaleTransform/><TranslateTransform/></TransformGroup></Grid.RenderTransform>
+        <Border x:Name="Bd" CornerRadius="16" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1"/>
+        <Border x:Name="Hov" CornerRadius="16" Background="{DynamicResource Surface2Brush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" Opacity="0"/>
+        <ContentPresenter Margin="18,16" HorizontalAlignment="Stretch" VerticalAlignment="Top" RecognizesAccessKey="False"/>
+      </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface2Brush}"/><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bd" Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.985" ScaleY="0.985"/></Setter.Value></Setter></Trigger>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)" To="-3" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.28"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[1].(TranslateTransform.Y)" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)" To="0.985" Duration="0:0:0.08"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)" To="0.985" Duration="0:0:0.08"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.16"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName="Lift" Storyboard.TargetProperty="(UIElement.RenderTransform).(TransformGroup.Children)[0].(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.16"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
@@ -6644,12 +7086,18 @@ $uiStylesXaml = @'
     <Setter Property="FontWeight" Value="SemiBold"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-      <Border x:Name="Bd" CornerRadius="5" Background="Transparent" Padding="6,0" MinHeight="32" Margin="1,0">
-        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
-      </Border>
+      <Grid Margin="1,0">
+        <Border x:Name="Hov" CornerRadius="8" Background="{DynamicResource Surface3Brush}" Opacity="0"/>
+        <Border x:Name="Bd" CornerRadius="8" Background="Transparent" Padding="6,0" MinHeight="32">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="False"/>
+        </Border>
+      </Grid>
       <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource Surface3Brush}"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Trigger>
-        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentFillBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/></Trigger>
+        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+          <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.EnterActions>
+          <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="Hov" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.25"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation></Storyboard></BeginStoryboard></Trigger.ExitActions>
+        </Trigger>
+        <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentGradBrush}"/><Setter Property="Foreground" Value="{DynamicResource AccentFgBrush}"/><Setter TargetName="Hov" Property="Visibility" Value="Collapsed"/></Trigger>
       </ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
@@ -6796,6 +7244,12 @@ function ConvertTo-UiColor([string]$hex, [int]$alpha = 255) {
     $c = [Windows.Media.ColorConverter]::ConvertFromString($hex)
     [Windows.Media.Color]::FromArgb([byte]$alpha, $c.R, $c.G, $c.B)
 }
+function New-UiGradient($stops, [double]$x0, [double]$y0, [double]$x1, [double]$y1) {
+    $g = New-Object Windows.Media.LinearGradientBrush
+    $g.StartPoint = New-Object Windows.Point($x0, $y0); $g.EndPoint = New-Object Windows.Point($x1, $y1)
+    foreach ($st in $stops) { $g.GradientStops.Add((New-Object Windows.Media.GradientStop -ArgumentList $st[0], ([double]$st[1]))) }
+    $g.Freeze(); $g
+}
 function New-UiBrush([string]$hex, [int]$alpha = 255) {
     $b = New-Object Windows.Media.SolidColorBrush -ArgumentList (ConvertTo-UiColor $hex $alpha)
     $b.Freeze(); $b
@@ -6805,6 +7259,9 @@ function Set-UiTheme([string]$name) {
     $p = $script:uiThemes[$name]; $r = $script:uiApp.Resources
     $roles = 'Bg', 'Side', 'Surface', 'Surface2', 'Surface3', 'Line', 'Line2', 'Text', 'Muted', 'Faint', 'Accent', 'Accent2', 'AccentFg'
     for ($i = 0; $i -lt $roles.Count; $i++) { $r[$roles[$i] + 'Brush'] = [Windows.Media.Brush](New-UiBrush $p[$i]) }
+    $ga = ConvertTo-UiColor $p[10]; $gb = ConvertTo-UiColor $p[11]
+    $r['AccentGradBrush'] = [Windows.Media.Brush](New-UiGradient @(@($gb, 0), @($ga, 1)) 0 0.5 1 0.5)
+    $r['AccentGradVBrush'] = [Windows.Media.Brush](New-UiGradient @(@($ga, 0), @($gb, 1)) 0.5 0 0.5 1)
     $acc = ConvertTo-UiColor $p[10]
     $r['AccentColor'] = [Windows.Media.Color]$acc
     $r['AccentSoftBrush'] = [Windows.Media.Brush](New-UiBrush $p[10] 0x26)
@@ -7125,7 +7582,7 @@ function Show-SwitchesGuide {
     # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add. JAXE_D3D12_DRED is left out:
     # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
-        JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_MNK = '1'
+        JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '0'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'
@@ -7153,6 +7610,24 @@ function Show-SwitchesGuide {
         ,@('JAXE_BORDERLESS', '1', '1 forces borderless over the game''s own setting; 0 for Windowed. Alt+Enter still switches in game.')
         ,@('JAXE_BORDERLESS_SHORT', '1', 'Window 1 px short (the No Signal fix for 240Hz+ DSC monitors). A little less smooth; the taskbar can show.')
         ,@('JAXE_NO_TEARING', '1', 'No-tearing mode used with the No Signal fix: keeps Windows composing the screen.')
+        ,@('JAXE_PRESENT_CAP', '1', 'The swap chain no bigger than the monitor. Without it the console''s 4K interface plane is presented on every PC and Windows scales it down every frame. On since 2026.12.14.1 for RX 9000 and for RX 6000 / 7000 under 10 GB (memory); 0 keeps the console size (4K) and the scale-down.')
+        ,@('JAXE_BATCH_SIGNALS', '1', 'Testing: GPU work handed to the card in fewer, bigger batches (fewer sync points). Off by default while measured.')
+        ,@('JAXE_PIECES_DIRECT', '1', 'Testing: uploads written straight into card memory with Resizable BAR / Smart Access Memory instead of a staging copy. Off by default while measured.')
+        ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
+        ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
+        ,@('JAXE_SKIP_EMPTY_LISTS', '1', 'Testing: GPU command lists with nothing in them are not sent.')
+        ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_BARRIER_RANGE_DEDUP', '0', 'Turns off dropping repeated GPU barriers for the same texture parts (on by default; also off with JAXE_BARRIER_DEDUP=0).')
+        ,@('JAXE_RT_FAST_TRACE', 'blas', 'Ray tracing structures: 1 = fast tracing (RX 9000 default); blas / tlas_fast = faster building. blas and tlas_fast were slower on RX 9000 in tests.')
+        ,@('JAXE_RT_NO_UPDATE', '1', 'Testing: ray tracing structures rebuilt in full instead of updated.')
+        ,@('JAXE_RT_FAST_BUILD', '1', 'Testing: ray tracing structures built faster but traced slower.')
+        ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Turns off the RX 9000 weapon reticle fix (alternate reticle rendering, credit Guru#3934). On by default on RX 9000.')
+        ,@('JAXE_APU_WORKERS', '1', 'Sound: Opus decoding on our own time-critical thread instead of the game''s (0-4 workers, 0 = off). For crackling sound.')
+        ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
+        ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')
+        ,@('JAXE_XMA_THREADS', '2', 'Sound: XMA decoding split over 1-8 threads (default 1).')
+        ,@('JAXE_RADIO_SCROLL', '0', 'On by default: the mouse wheel changes the radio station while driving (up: next, down: previous). Existing wheel bindings keep priority; on foot unchanged. 0 turns it off.')
+        ,@('JAXE_VSYNC', '1', 'V-sync: every frame waits for the screen''s refresh, so no tearing on a screen without FreeSync / G-SYNC (the game''s own v-sync only paces frames). Costs a little input lag; 0 or unset: off.')
         ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
         ,@('JAXE_MNK', '0', '0 turns the native mouse and keyboard off (Controller only).')
         ,@('JAXE_PROMPTS', 'keys', 'Button icons: keys, playstation or xbox.')
@@ -7174,8 +7649,8 @@ function Show-SwitchesGuide {
         ,@('JAXE_OPT_FENCE_WAIT', '1', 'The title''s fence wait reads the fence''s value straight from the memory the card sees: a fence already reached costs one load instead of a kernel wait. 0 turns the detour off (use it if the game misbehaves).')
         ,@('JAXE_UNIFORM_LOADS', '1', 'Shader translation: a compute program''s read at a wave-uniform place goes through the first lane, so the AMD compiler keeps it in scalar registers (one program: 198 -> 192 VGPRs, 7 -> 8 waves). 0 turns it off.')
         ,@('JAXE_COHERENT_VIEWS', '1', 'Shader translation: on AMD, the UAVs of a compute program that hands data between its threads across its group barriers are made globally coherent (fixes torn reads, e.g. deformed NPC mouths). 0 turns it off.')
-        ,@('JAXE_NO_LIVE_QUADS', 'auto', 'Shader translation: the pixel programs whose killed lanes leave at the kill instead of going on with their quad. Unset: on an AMD card under Windows, where the console''s form removed the device (0x887A0006). 0 keeps the console''s form everywhere.')
-        ,@('JAXE_KILLS_GO_ON', '', 'Shader translation: the pixel programs whose every lane goes on past a kill (the killed ones until the export). Empty: none. all: every program. Or a list of program hashes.')
+        ,@('JAXE_NO_LIVE_QUADS', 'auto', 'Shader translation: the pixel programs whose killed lanes leave at the kill instead of going on with their quad (breaks foliage edges). Unset: on an AMD card under Windows, for the programs JAXE_KILLS_GO_ON does not take (none by default). 0 keeps the console''s form everywhere.')
+        ,@('JAXE_KILLS_GO_ON', 'auto', 'Shader translation: the pixel programs whose every lane goes on past a kill (the killed ones until the export). Unset: on an AMD card under Windows, where the console''s form removed the device (0x887A0006); keeps foliage edges clean. 0: none (with JAXE_NO_LIVE_QUADS=0 too: the console''s form). all: every program. Or a list of program hashes.')
         ,@('JAXE_RDNA_FLOAT', '13', 'Shader translation: the host''s own float forms on AMD RDNA (1 = the exact minimum and maximum, 13 = all the exact ones, the default). 0 turns them off.')
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
         ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
@@ -7338,9 +7813,12 @@ $uiWinXaml = @'
     <!-- sidebar -->
     <Border Grid.RowSpan="3" Background="{DynamicResource SideBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,0,1,0">
       <DockPanel LastChildFill="True">
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="24,18,0,24" Height="28">
-          <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="21" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
-          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="21" FontWeight="SemiBold" Margin="1,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="26,15,0,22" Height="32">
+          <Border Width="32" Height="32" CornerRadius="10" Background="{DynamicResource AccentFaintBrush}" BorderBrush="{DynamicResource AccentGradBrush}" BorderThickness="1.5">
+            <TextBlock Text="j" FontFamily="{StaticResource Display}" FontWeight="Bold" FontSize="20" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-4,0,0"/>
+          </Border>
+          <TextBlock Text="jaxe" FontFamily="{StaticResource Display}" FontSize="22" FontWeight="SemiBold" Margin="12,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource TextBrush}"/>
+          <TextBlock Text="+" FontFamily="{StaticResource Display}" FontSize="15" FontWeight="Bold" Margin="2,2,0,0" VerticalAlignment="Top" Foreground="{DynamicResource AccentBrush}"/>
         </StackPanel>
         <Border DockPanel.Dock="Bottom" Padding="24,12,12,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
           <Grid>
@@ -7354,7 +7832,7 @@ $uiWinXaml = @'
             </Button>
           </Grid>
         </Border>
-        <StackPanel x:Name="NavHost" Margin="0,0,0,0"/>
+        <Grid><Canvas IsHitTestVisible="False"/><StackPanel x:Name="NavHost" Margin="0,0,0,0"/></Grid>
       </DockPanel>
     </Border>
 
@@ -7428,7 +7906,7 @@ $uiWinXaml = @'
     </Grid>
 
     <!-- launch dock -->
-    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,14,26,22" CornerRadius="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
+    <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,16,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="8" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
@@ -7623,6 +8101,52 @@ function New-NavItem($pg) {
     $hk = $pg.Index + 1
     $rb.ToolTip = "$(T ('nav.' + $pg.Key))  ($hk)"
 }
+# The selected tab's pill (fill + accent edge) is one shape on a canvas behind the tabs: on a page switch it glides to
+# the new tab instead of jumping. It fades out while a search has no tab selected.
+function Move-NavInd([bool]$now = $false) {
+    $cv = $uiNavHost.Parent.Children[0]
+    if (-not $script:navInd) {
+        $ind = New-Object Windows.Controls.Grid; $ind.IsHitTestVisible = $false; $ind.Opacity = 0
+        $bg = New-Object Windows.Controls.Border; $bg.CornerRadius = 11; Res $bg 'Background' 'Surface2Brush'
+        $bar = New-Object Windows.Controls.Border; $bar.CornerRadius = 11; $bar.BorderThickness = '3,0,0,0'; Res $bar 'BorderBrush' 'AccentGradVBrush'
+        [void]$ind.Children.Add($bg); [void]$ind.Children.Add($bar)
+        $ind.RenderTransform = New-Object Windows.Media.TranslateTransform
+        [void]$cv.Children.Add($ind); $script:navInd = $ind; $script:navIndHidden = $true
+    }
+    $ind = $script:navInd
+    $pg = $script:uiPages[$script:uiCurPage]
+    $fade = New-Object Windows.Media.Animation.DoubleAnimation; $fade.Duration = [TimeSpan]::FromMilliseconds(150)
+    if ($script:searchActive -or -not $pg -or -not $pg.Nav -or $pg.Nav.ActualHeight -le 0) {
+        $fade.To = 0; $ind.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade); $script:navIndHidden = $true; return
+    }
+    if ($script:navIndHidden) { $now = $true; $script:navIndHidden = $false }
+    $p = $pg.Nav.TransformToVisual($cv).Transform((New-Object Windows.Point 0, 0))
+    $ind.Width = $pg.Nav.ActualWidth; $ind.Height = $pg.Nav.ActualHeight
+    [Windows.Controls.Canvas]::SetLeft($ind, $p.X)
+    $tt = $ind.RenderTransform
+    if ($now) { $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $null); $tt.Y = $p.Y }
+    else {
+        $a = New-Object Windows.Media.Animation.DoubleAnimation; $a.To = $p.Y; $a.Duration = [TimeSpan]::FromMilliseconds(280)
+        $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'; $a.EasingFunction = $e
+        $tt.BeginAnimation([Windows.Media.TranslateTransform]::YProperty, $a)
+    }
+    $fade.To = 1; $ind.BeginAnimation([Windows.UIElement]::OpacityProperty, $fade)
+}
+$uiNavHost.Add_SizeChanged({ Move-NavInd $true })
+# Clicking a tab runs its name through the theme's accent colours (Accent2 -> Accent) and settles back on the text
+# colour in 750 ms, echoing the pill's accent edge. Skipped while searching.
+function Start-NavTextFx($pg) {
+    $tx = $pg.NavText; if (-not $tx -or $script:searchActive) { return }
+    $g = $uiNavHost.FindResource('AccentGradBrush'); $c2 = $g.GradientStops[0].Color; $c1 = $g.GradientStops[$g.GradientStops.Count - 1].Color
+    $ct = $uiNavHost.FindResource('TextBrush').Color
+    $done = { $tx.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty) }.GetNewClosure()
+    $b = New-Object Windows.Media.SolidColorBrush $c2; $tx.Foreground = $b
+    $a = New-Object Windows.Media.Animation.ColorAnimationUsingKeyFrames
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c2, ([Windows.Media.Animation.KeyTime][TimeSpan]::Zero)))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c1, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(280))))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.EasingColorKeyFrame $ct, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(750))))
+    $a.Add_Completed($done); $b.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $a)
+}
 function Select-Page($i) {
     $i = [int]$i
     if ($i -lt 0 -or $i -ge $script:uiPages.Count) { return }
@@ -7640,9 +8164,18 @@ function Select-Page($i) {
         }
     } finally { $script:uiSetting = $prev }
     $pg = $script:uiPages[$i]
+    Move-NavInd
+    Start-NavTextFx $script:uiPages[$i]
     $uiScroll.ScrollToTop()
     Start-PageAnim $pg.Panel
     if ($pg.Key -eq 'Fixes') { Update-FixRows }
+    if ($pg.Key -eq 'Neural') {
+        Update-AmdNrStatusCard
+        if (-not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
+            $script:nrAutoPrompted = $true
+            Show-AmdNrDownloadDialog 'AMD-NR Suite is not installed yet. Download the components you want below to enable 6x FrameGen, Ray Regeneration and Neural Rendering.'
+        }
+    }
     if ($pg.Key -eq 'Changelog' -and -not $script:uiLogShown) { Set-LogView $script:logMode }
     Clear-Desc
     Update-InspectorVisibility
@@ -7674,11 +8207,29 @@ function Get-HelpHint([string]$key) {
 }
 $script:uiRows = @{}
 $boxes = @{}; $choices = @{}; $labels = @{}; $keyPage = @{}
+# Setting rows fade in a soft accent wash from the left on hover (and out again) instead of switching in one frame.
+function Set-RowHover($b, $on) {
+    $br = $b.Background
+    if ($on) {
+        # The first and last visible rows round their tint to the card's inner corners (card radius 16, 1 px border).
+        $kids = @($b.Parent.Children | Where-Object { $_.Visibility -eq 'Visible' })
+        $tp = $(if ($kids.Count -and $kids[0] -eq $b) { 15 } else { 0 }); $bt = $(if ($kids.Count -and $kids[-1] -eq $b) { 15 } else { 0 })
+        $b.CornerRadius = New-Object Windows.CornerRadius $tp, $tp, $bt, $bt
+        $ac = $b.FindResource('AccentBrush').Color; $rh = $b.FindResource('RowHoverBrush').Color
+        $c0 = [Windows.Media.Color]::FromArgb(0x40, $ac.R, $ac.G, $ac.B); $c1 = [Windows.Media.Color]::FromArgb(0x14, $ac.R, $ac.G, $ac.B)
+        $br.GradientStops.Clear(); $br.GradientStops.Add((New-Object Windows.Media.GradientStop $c0, 0)); $br.GradientStops.Add((New-Object Windows.Media.GradientStop $c1, 0.45)); $br.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Color]::FromArgb(0x0C, $rh.R, $rh.G, $rh.B)), 1))
+    }
+    $a = New-Object Windows.Media.Animation.DoubleAnimation; $a.To = $on; $a.Duration = [TimeSpan]::FromMilliseconds($(if ($on) { 160 } else { 380 }))
+    $e = New-Object Windows.Media.Animation.CubicEase; $e.EasingMode = 'EaseOut'; $a.EasingFunction = $e
+    $br.BeginAnimation([Windows.Media.Brush]::OpacityProperty, $a)
+}
 function New-UiRow($sec, [string]$label, [string]$key) {
     $script:i18n['English']["lbl.$key"] = [string]$label
     $label = T "lbl.$key"
     $labels[$key] = $label
     $bd = New-Object Windows.Controls.Border; $bd.Style = Sty 'RowBd'
+    $bd.Background = New-Object Windows.Media.LinearGradientBrush; $bd.Background.StartPoint = '0,0.5'; $bd.Background.EndPoint = '1,0.5'; $bd.Background.Opacity = 0
+    $bd.Add_MouseEnter({ Set-RowHover $this 1 }); $bd.Add_MouseLeave({ Set-RowHover $this 0 })
     if ($sec.Items.Count -gt 0) { $bd.BorderThickness = '0,1,0,0' }
     $g = New-Grid @('*', 'Auto')
     $left = New-Stack; $left.VerticalAlignment = 'Center'; $left.Margin = '0,0,28,0'
@@ -7867,6 +8418,14 @@ function Invoke-RowChanged([string]$key) {
         return
     }
     Show-Tier
+    if ($key -in 'AmdNrEnabled', 'AmdNrRuntime', 'AmdNrFgMode', 'FrameGen') {
+        $needCore = ($s.AmdNrEnabled -eq 'On' -or $s.FrameGen -match '\(AMD-NR\)$') -and -not (Test-AmdNr)
+        $needMochi = ($s.AmdNrEnabled -eq 'On' -and $s.AmdNrRuntime -like 'Mochi*') -and -not (Test-AmdNrMochi)
+        $needXessPop = (($s.AmdNrEnabled -eq 'On' -and $s.AmdNrFgMode -like 'XeFG*') -or $s.FrameGen -match '^XeSS [56]x \(AMD-NR\)$') -and -not (Test-Xess)
+        if ($needCore -or $needMochi -or $needXessPop) {
+            Show-AmdNrDownloadDialog 'One or more required AMD-NR / XeSS packages for your selected option are not installed yet.'
+        }
+    }
     if ($script:uiDescKey -eq $key) { Set-Desc $key }
 }
 # The value a setting goes back to: 'Profile' where it has it, else the launcher's default.
@@ -8051,6 +8610,17 @@ $profCards = @(
     @{ K = 'RX 6000'; T = "RX 6000$(if ($mySeries -eq 'RX 6000') { $you })`nFSR 4 upscaling (frame generation 3.1), Series X detail, FSR Quality, 60 fps, RX 6000 crash, shadow and water-colour fixes. Lighter settings by itself on small cards." }
     @{ K = 'Other'; T = "Other graphics card$(if ($mySeries -eq 'Other') { $you })`nNVIDIA, Intel and other cards: FSR Quality, 60 fps. Lighter settings by itself on small cards." }
 )
+# Picking a profile card runs its name through the accent colours, like the sidebar tabs.
+function Start-CardNameFx($tx) {
+    if (-not $tx) { return }
+    $g = $tx.FindResource('AccentGradBrush'); $c2 = $g.GradientStops[0].Color; $c1 = $g.GradientStops[$g.GradientStops.Count - 1].Color; $ct = $tx.FindResource('TextBrush').Color
+    $b = New-Object Windows.Media.SolidColorBrush $c2; $tx.Foreground = $b
+    $a = New-Object Windows.Media.Animation.ColorAnimationUsingKeyFrames
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c2, ([Windows.Media.Animation.KeyTime][TimeSpan]::Zero)))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.LinearColorKeyFrame $c1, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(280))))
+    [void]$a.KeyFrames.Add((New-Object Windows.Media.Animation.EasingColorKeyFrame $ct, ([Windows.Media.Animation.KeyTime][TimeSpan]::FromMilliseconds(750))))
+    $done = { Res $tx 'Foreground' 'TextBrush' }.GetNewClosure(); $a.Add_Completed($done); $b.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $a)
+}
 $uiProfGrid = New-Object Windows.Controls.Primitives.UniformGrid; $uiProfGrid.Columns = 4; $uiProfGrid.Margin = '-6,0,-6,0'
 $script:uiProfCards = @()
 foreach ($pr in $profCards) {
@@ -8073,6 +8643,7 @@ foreach ($pr in $profCards) {
     $rb | Add-Member -NotePropertyName DescTb -NotePropertyValue $ds
     $rb.Add_Checked({
         if ($script:uiSetting -or -not $script:ready) { return }
+        Start-CardNameFx $this.NameTb
         # Picking a profile puts every per-setting choice back to 'Profile', so the profile's own values apply.
         $s.Profile = $this.Tag
         foreach ($k in @($boxes.Keys)) { if (@($choices[$k]) -contains 'Profile') { $s[$k] = 'Profile'; Set-Val $k } }
@@ -8297,7 +8868,7 @@ Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
-Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
+Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'XeSS 5x (AMD-NR)', 'XeSS 6x (AMD-NR)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
 Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
@@ -8327,6 +8898,222 @@ Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
 Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
 
+# =============================== Neural Rendering (AMD-NR) ===============================
+$script:nrAutoPrompted = $false
+$pNr = New-UiPage 'Neural' 'AMD-NR 6x FrameGen, Ray Regeneration, Mochi / lmxxf / NeuralHub & FSR 4 Fast (credit: 3zwr1).' 'E950' $true
+
+# Status & inline Download card at top of the Neural Rendering page.
+$nrStatusCard = New-Card '20,16'; $nrStatusCard.Margin = '0,0,0,22'
+$nrStatusStack = New-Stack
+$nrTopRow = New-Grid @('*', 'Auto')
+$nrStTitle = New-Tb 'AMD-NR Packages & Runtimes' 16 'TextBrush' 'SemiBold'; $nrStTitle.FontFamily = Sty 'Display'
+$nrStSub = New-Tb "Downloaded on demand into amdnr\ (not bundled in the jaxe zip). Offline single-player only." 12.5 'MutedBrush' -Wrap; $nrStSub.Margin = '0,3,0,0'
+$nrStHead = Add-Kids (New-Stack) @($nrStTitle, $nrStSub)
+$nrPopupBtn = New-Btn 'Download missing...' 'BtnAccent' 'E896'; $nrPopupBtn.VerticalAlignment = 'Center'
+$nrPopupBtn.Add_Click({ Show-AmdNrDownloadDialog 'Download or reinstall AMD-NR Suite, Mochi Direct D3D12 ACO runtime, Intel XeSS SDK (for 6x XeFG), or the optional AMD-NR Launcher.' })
+[void]$nrTopRow.Children.Add($nrStHead); [void]$nrTopRow.Children.Add((Set-Cell $nrPopupBtn 1))
+$nrChipRow = New-Object Windows.Controls.WrapPanel; $nrChipRow.Margin = '0,12,0,10'
+$script:nrChipSuite = New-Chip 'AMD-NR Suite: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipSuite.Margin = '0,0,8,6'
+$script:nrChipMochi = New-Chip 'Mochi ACO: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipMochi.Margin = '0,0,8,6'
+$script:nrChipXess  = New-Chip 'Intel XeSS: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipXess.Margin = '0,0,8,6'
+$script:nrChipLch   = New-Chip 'AMD-NR Launcher: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipLch.Margin = '0,0,8,6'
+[void](Add-Kids $nrChipRow @($script:nrChipSuite, $script:nrChipMochi, $script:nrChipXess, $script:nrChipLch))
+$nrBtnRow = New-Object Windows.Controls.WrapPanel; $nrBtnRow.Margin = '0,2,0,0'
+$script:nrDlSuiteBtn = New-Btn "Get AMD-NR Suite (430 MB)" 'Btn' 'E896'; $script:nrDlSuiteBtn.Margin = '0,0,8,6'
+$script:nrDlMochiBtn = New-Btn "Get Mochi Runtime (121 MB)" 'Btn' 'E896'; $script:nrDlMochiBtn.Margin = '0,0,8,6'
+$script:nrDlXessBtn  = New-Btn "Get Intel XeSS (60 MB)" 'Btn' 'E896'; $script:nrDlXessBtn.Margin = '0,0,8,6'
+$script:nrDlLchBtn   = New-Btn "Get AMD-NR Launcher (76 MB)" 'BtnGhost' 'E896'; $script:nrDlLchBtn.Margin = '0,0,8,6'
+$nrOpenDirBtn = New-Btn "Open amdnr\" 'BtnGhost' 'E8B7'; $nrOpenDirBtn.Margin = '0,0,0,6'
+[void](Add-Kids $nrBtnRow @($script:nrDlSuiteBtn, $script:nrDlMochiBtn, $script:nrDlXessBtn, $script:nrDlLchBtn, $nrOpenDirBtn))
+[void](Add-Kids $nrStatusStack @($nrTopRow, $nrChipRow, $nrBtnRow))
+$nrStatusCard.Child = $nrStatusStack
+[void]$pNr.Body.Children.Add($nrStatusCard)
+
+function Update-AmdNrStatusCard {
+    if (-not $script:nrChipSuite) { return }
+    $hasS = Test-AmdNr; $hasM = Test-AmdNrMochi; $hasX = Test-Xess; $hasL = Test-AmdNrLauncher
+    foreach ($it in @(
+        @($script:nrChipSuite, $hasS, "AMD-NR Suite ${AmdNrVer}: Installed", "AMD-NR Suite: Not installed (430 MB)"),
+        @($script:nrChipMochi, $hasM, "Mochi $AmdNrMochiVer ACO: Installed", "Mochi ACO: Not installed (121 MB)"),
+        @($script:nrChipXess,  $hasX, "Intel XeSS SDK: Installed", "Intel XeSS SDK: Not installed (60 MB)"),
+        @($script:nrChipLch,   $hasL, "AMD-NR Launcher: Installed", "AMD-NR Launcher: Optional (76 MB)")
+    )) {
+        $ch = $it[0]; $ok = $it[1]
+        $ch.Label.Text = $(if ($ok) { $it[2] } else { $it[3] })
+        Res $ch 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
+        Res $ch.Label 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
+    }
+    $script:nrDlSuiteBtn.Label.Text = $(if ($hasS) { "Reinstall AMD-NR Suite" } else { "Download AMD-NR Suite (430 MB)" })
+    $script:nrDlMochiBtn.Label.Text = $(if ($hasM) { "Reinstall Mochi Runtime" } else { "Download Mochi Runtime (121 MB)" })
+    $script:nrDlXessBtn.Label.Text  = $(if ($hasX) { "XeSS Installed" } else { "Download Intel XeSS (60 MB)" })
+    $script:nrDlLchBtn.Label.Text   = $(if ($hasL) { "Open AMD-NR Launcher" } else { "Download AMD-NR Launcher (76 MB)" })
+}
+
+function Invoke-AmdNrPackageDownload([string]$pkg) {
+    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first before downloading or updating AMD-NR files.' 'OK' 'Warning' | Out-Null; return $false }
+    $ok = $false
+    switch ($pkg) {
+        'suite' {
+            Show-Toast "Downloading AMD-NR Suite $AmdNrVer (430 MB)... please wait." 'E896'
+            $ok = Get-AmdNr $true
+            if ($ok) { Show-Toast "AMD-NR Suite $AmdNrVer installed into amdnr\." 'E73E' }
+            else { Show-Msg "AMD-NR Suite could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
+        }
+        'mochi' {
+            Show-Toast "Downloading Mochi $AmdNrMochiVer ACO Runtime (121 MB)... please wait." 'E896'
+            $ok = Get-AmdNrMochi $true
+            if ($ok) { Show-Toast "Mochi $AmdNrMochiVer Direct D3D12 ACO runtime installed." 'E73E' }
+            else { Show-Msg "Mochi runtime could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
+        }
+        'xess' {
+            Show-Toast "Downloading Intel XeSS SDK (60 MB)... please wait." 'E896'
+            $ok = Get-Xess $true
+            if ($ok) { Show-Toast "Intel XeSS SDK installed into bin\xess\." 'E73E' }
+            else { Show-Msg "Intel XeSS SDK could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
+        }
+        'launcher' {
+            if (Test-AmdNrLauncher) { Start-Process -FilePath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe') -WorkingDirectory $AmdNrDir; $ok = $true }
+            else {
+                Show-Toast "Downloading AMD-NR Launcher $AmdNrLauncherVer (76 MB)... please wait." 'E896'
+                $ok = Get-AmdNrLauncher $true
+                if ($ok) { Show-Toast "AMD-NR Launcher installed into amdnr\." 'E73E' }
+                else { Show-Msg "AMD-NR Launcher could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
+            }
+        }
+    }
+    Update-AmdNrStatusCard
+    $ok
+}
+
+$script:nrDlSuiteBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'suite') })
+$script:nrDlMochiBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'mochi') })
+$script:nrDlXessBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'xess') })
+$script:nrDlLchBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'launcher') })
+$nrOpenDirBtn.Add_Click({ New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir })
+
+# Popup dialog shown automatically on the Neural Rendering page when required AMD-NR downloads are missing.
+function Update-AmdNrDialogRows($rows) {
+    foreach ($r in $rows) {
+        $ok = switch ($r.Id) { 'suite' { Test-AmdNr } 'mochi' { Test-AmdNrMochi } 'xess' { Test-Xess } 'launcher' { Test-AmdNrLauncher } default { $false } }
+        $r.Chip.Label.Text = $(if ($ok) { 'Installed' } else { 'Missing' })
+        Res $r.Chip 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
+        Res $r.Chip.Label 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
+        $r.Btn.Style = Sty $(if ($ok) { 'BtnGhost' } else { 'BtnAccent' })
+        $r.Btn.Label.Text = $(if ($ok) { $(if ($r.Id -eq 'launcher') { 'Open' } else { 'Reinstall' }) } else { 'Download' })
+    }
+    Update-AmdNrStatusCard
+}
+function Show-AmdNrDownloadDialog([string]$reason = '') {
+    $dlg = New-UiDialog 'AMD-NR Downloads' 640
+    $sp = New-Stack
+    $msg = if ($reason) { $reason } else { 'Download the AMD-NR packages you need. Every archive is SHA-256 verified from 3zwr1/AMD-NR---OptiScaler and Intel XeSS GitHub releases.' }
+    $note = New-Tb $msg 13 'MutedBrush' -Wrap; $note.LineHeight = 19; $note.Margin = '0,0,0,14'
+    [void]$sp.Children.Add($note)
+    $stLine = New-Tb '' 12.5 'AccentBrush' 'SemiBold' -Wrap; $stLine.Margin = '0,0,0,10'; $stLine.Visibility = 'Collapsed'
+    [void]$sp.Children.Add($stLine)
+
+    $pkgList = @(
+        @{ Id = 'suite';    Name = "AMD-NR Suite ($AmdNrVer)";                Size = '430 MB'; Desc = 'Core OptiScaler AMD-NR DLL, 6x XeFG MFG, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy & dlssnr-amd (Required).' }
+        @{ Id = 'mochi';    Name = "Mochi Direct D3D12 ACO ($AmdNrMochiVer)"; Size = '121 MB'; Desc = 'Fast in-process Mochi neural rendering runtime (MochizukiNrRuntime.dll) for RDNA 2 / 3 / 4.' }
+        @{ Id = 'xess';     Name = 'Intel XeSS SDK (3.0.2)';                  Size = '60 MB';  Desc = 'Intel XeSS upscaler + XeFG + XeLL DLLs needed for 2x to 6x XeFG Multi-Frame Generation.' }
+        @{ Id = 'launcher'; Name = "AMD-NR Launcher ($AmdNrLauncherVer)";     Size = '76 MB';  Desc = 'Optional official AMDNR tool for local NR model extraction, Play Anywhere & Desktop NR.' }
+    )
+    $rows = @()
+    foreach ($pk in $pkgList) {
+        $bd = New-Card '14,12'; $bd.Margin = '0,0,0,10'
+        $g = New-Grid @('*', 'Auto')
+        $tx = New-Stack; $tx.Margin = '0,0,14,0'
+        $hd = New-Stack 'Horizontal'
+        $nm = New-Tb "$($pk.Name)  ($($pk.Size))" 14 'TextBrush' 'SemiBold'
+        $ch = New-Chip '' 'Surface2Brush' 'MutedBrush'; $ch.Margin = '10,0,0,0'
+        [void](Add-Kids $hd @($nm, $ch))
+        $ds = New-Tb $pk.Desc 12 'MutedBrush' -Wrap; $ds.Margin = '0,4,0,0'; $ds.LineHeight = 17
+        [void](Add-Kids $tx @($hd, $ds))
+        $bt = New-Btn 'Download' 'BtnAccent' 'E896'; $bt.VerticalAlignment = 'Center'; $bt.Tag = $pk.Id
+        [void]$g.Children.Add($tx); [void]$g.Children.Add((Set-Cell $bt 1))
+        $bd.Child = $g; [void]$sp.Children.Add($bd)
+        $rows += [pscustomobject]@{ Id = $pk.Id; Chip = $ch; Btn = $bt }
+    }
+    [void]$dlg.Body.Children.Add($sp)
+    $dlg.Win.Tag = @{ Rows = $rows; StLine = $stLine }
+    foreach ($r in $rows) {
+        $r.Btn.Add_Click({
+            $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
+            $id = [string]$this.Tag
+            $parts.StLine.Text = "Downloading $id... keep this window open until finished."; $parts.StLine.Visibility = 'Visible'
+            $this.IsEnabled = $false
+            try { $ok = Invoke-AmdNrPackageDownload $id } finally { $this.IsEnabled = $true }
+            $parts.StLine.Text = $(if ($ok) { "Installed $id." } else { "Download of $id did not finish." })
+            Update-AmdNrDialogRows $parts.Rows
+        })
+    }
+    Update-AmdNrDialogRows $rows
+    [void](Add-DialogButton $dlg 'Download All Needed' 'BtnAccent' {
+        $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
+        $this.IsEnabled = $false
+        try {
+            foreach ($id in 'suite', 'mochi', 'xess') {
+                $need = switch ($id) { 'suite' { -not (Test-AmdNr) } 'mochi' { -not (Test-AmdNrMochi) } 'xess' { -not (Test-Xess) } }
+                if ($need) {
+                    $parts.StLine.Text = "Downloading $id... please wait."; $parts.StLine.Visibility = 'Visible'
+                    [void](Invoke-AmdNrPackageDownload $id)
+                    Update-AmdNrDialogRows $parts.Rows
+                }
+            }
+            $parts.StLine.Text = 'All required AMD-NR packages are ready.'
+        } finally { $this.IsEnabled = $true }
+    } 'E896')
+    [void](Add-DialogButton $dlg 'Close' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void]$dlg.Win.ShowDialog()
+}
+
+$sec = New-UiSection $pNr 'AMD-NR Suite & Proxy'
+Add-Choice $sec 'Enable AMD-NR Suite' 'AmdNrEnabled' @('Off', 'On')
+Add-Choice $sec 'Proxy DLL slot' 'AmdNrProxy' @('winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') -Combo
+Add-Choice $sec 'In-game menu hotkey' 'AmdNrMenuKey' @('Home (default)', 'Insert', 'End', 'F11')
+Add-Choice $sec 'GPU spoofing' 'AmdNrSpoofing' @('Off (Recommended)', 'Auto')
+
+$sec = New-UiSection $pNr '6x Multi-Frame Generation (XeFG / FSR-FG)'
+Add-Choice $sec 'AMD-NR Frame Generation' 'AmdNrFgMode' @('Off', 'XeFG 2x', 'XeFG 3x', 'XeFG 4x', 'XeFG 5x', 'XeFG 6x', 'FSR-FG 2x') -Combo
+Add-Choice $sec 'Dynamic MFG (XeFG)' 'AmdNrDynamicMfg' @('Off', 'On')
+Add-Choice $sec 'Dynamic MFG target FPS' 'AmdNrMfgTargetFps' @('Auto', '60', '90', '120', '144', '165', '180', '240') -Combo
+Add-Choice $sec 'XeFG frame pacing' 'AmdNrFgPacing' @('Auto', 'Low latency', 'Smooth (Extra pacing)')
+
+$sec = New-UiSection $pNr 'Ray Regeneration (FSR-RR / WrongGPU-RR)'
+Add-Choice $sec 'Ray Regeneration backend' 'AmdNrRayRegen' @('Off', 'Auto', 'FSR-RR (4.1.2)', 'WrongGPU-RR')
+Add-Choice $sec 'Allow Pre-RDNA4 (RX 6000/7000)' 'AmdNrRrPreRdna4' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Path Traced profile' 'AmdNrRrPathTraced' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Ray Regen skin smoothing' 'AmdNrRrSkinSmooth' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Ray Regen stability bias' 'AmdNrRrStability' @('Auto', 'Default', 'Stable', 'Responsive')
+
+$sec = New-UiSection $pNr 'Neural Rendering Runtime & Style'
+Add-Choice $sec 'Neural runtime' 'AmdNrRuntime' @('Off', 'Auto', 'Mochi (Direct D3D12 ACO)', 'lmxxf', 'Daniel NeuralHub') -Combo
+Add-Choice $sec 'NR Style preset' 'AmdNrStyle' @('Auto', 'Standard', 'Natural', 'Cinematic', 'Balanced Cinema', 'Full Look') -Combo
+Add-Choice $sec 'Neural placement' 'AmdNrPlacement' @('Before upscaling (Faster)', 'After upscaling (Sharper)') -Combo
+Add-Choice $sec 'Neural passes' 'AmdNrPasses' @('1', '2', '3')
+Add-Choice $sec 'NR working scale (Foveated/Scale)' 'AmdNrWorkingScale' @('Auto', '100%', '85%', '75%', '67%', '50%') -Combo
+Add-Choice $sec 'Final Image Mode' 'AmdNrFinalImage' @('Off (Recommended)', 'On')
+Add-Choice $sec 'NR Intensity' 'AmdNrIntensity' @('Auto', '0.25', '0.50', '0.75', '1.00', '1.25') -Combo
+Add-Choice $sec 'Temporal stability' 'AmdNrTemporal' @('Auto', '0.35', '0.50', '0.65', '0.80', '0.95') -Combo
+
+$sec = New-UiSection $pNr 'Protection, Interleave & Performance'
+Add-Choice $sec 'Person & Face Protection' 'AmdNrSkinProtect' @('On', 'Off')
+Add-Choice $sec 'Independent Skin Detail (Mochi)' 'AmdNrSkinIndep' @('On', 'Off')
+Add-Choice $sec 'Silhouette Halo Guard' 'AmdNrHaloGuard' @('Auto', 'Off', '0.50', '0.65', '0.75')
+Add-Choice $sec 'Model Interleave' 'AmdNrInterleave' @('Off', 'On (Faster)', 'Adaptive')
+Add-Choice $sec 'Multi-pass Chained History' 'AmdNrChainedHist' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Runtime Fast Mode' 'AmdNrFastMode' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Dynamic NR resolution' 'AmdNrDynamicRes' @('Off', 'On')
+
+$sec = New-UiSection $pNr 'FSR 4 Fast, RTGI, GI & AMD Look'
+Add-Choice $sec 'FSR 4 Fast shaders (RX 6000/7000)' 'AmdNrFsr4Fast' @('Off (Stock)', 'Exact', 'Lossy', 'Exact Experimental', 'Lossy Experimental') -Combo
+Add-Choice $sec 'AMD-NR RTGI' 'AmdNrRtgi' @('Off', 'Low', 'Medium', 'High')
+Add-Choice $sec 'AMD-NR GI' 'AmdNrGi' @('Off', 'Low', 'Medium', 'High')
+Add-Choice $sec 'AMD Look enhancement' 'AmdNrLook' @('Off', 'Auto', 'Subtle', 'Balanced', 'Vivid') -Combo
+Add-Choice $sec 'Neural lighting' 'AmdNrNeuralLight' @('Auto', 'On', 'Off')
+
+Update-AmdNrStatusCard
+
 $pSy = New-UiPage 'System' 'Window, controls and advanced switches.' 'E713' $true
 $sec = New-UiSection $pSy 'Launcher'
 Add-Choice $sec 'Theme' 'Theme' @($script:uiThemes.Keys) -Swatch
@@ -8339,6 +9126,7 @@ Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controlle
 Add-Choice $sec 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
 Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $sec 'F9 overlay at start' 'Overlay' @('Off', 'On')
+Add-Choice $sec 'F9 overlay position' 'OverlayCorner' @('Top left', 'Top right', 'Bottom left', 'Bottom right')
 Add-Choice $sec 'Intro videos' 'Intro' @('Skip', 'Play')
 $sec = New-UiSection $pSy 'Shaders'
 Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
@@ -8384,7 +9172,7 @@ function Reset-Tab($pg) {
     Read-Form; Save-Settings $s; Show-Tier
     Show-Toast ((TL 'ui.tabReset' '{0} is back to its defaults.') -f (T ('nav.' + $pg.Key))) 'E777'
 }
-foreach ($rp in $pGr, $pDe, $pSy) {
+foreach ($rp in $pGr, $pDe, $pNr, $pSy) {
     $rb = New-Btn 'Reset tab' 'BtnGhost' 'E777'; $rb.Tag = $rp.Key; Reg-T $rb.Label 'btn.resetTab'
     $rb.Add_Click({ Reset-Tab (Get-PageByKey ([string]$this.Tag)) })
     [void]$rp.Acts.Children.Add($rb)
@@ -8484,6 +9272,7 @@ Add-Tool 'Settings' 'E72C' 'Reset All Settings' "Every launcher setting back to 
     Show-Msg (TL 'msg.resetAllDone' 'All launcher settings are back to their defaults.') | Out-Null
 }
 Add-Tool 'Settings' 'EC4A' 'Start Benchmark Preset' "Start the game once with the fixed benchmark settings (Series X, 1080p, FSR native, 60 fps, no frame generation, low detail extras, no mod menus), to compare builds and PCs. Your own settings stay as they are. Shortcut: jaxe.ps1 -NoGui -Benchmark." { Start-Benchmark $s $hw | Out-Null }
+Add-Tool 'Settings' 'E71B' 'Create Desktop Shortcut' "Creates or restores the jaxe launcher shortcut (jaxe.lnk) on your desktop with its icon." { if (New-DesktopShortcut $s $true) { Show-Toast 'Desktop shortcut (jaxe.lnk) created.' 'E73E' } else { Show-Msg 'Could not create the desktop shortcut.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, active profile, resolution, upscaler, and JAXE_* switches to the clipboard for troubleshooting." {
     Read-Form
     try {
@@ -8507,7 +9296,11 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
 }
 Add-Tool 'Mods and add-ons' 'E8B7' 'Open Mods Folder' "Mods: put a mod's .dll or .asi here; it loads the next time the game starts (System > Mods turns them all off). Share mods as these files." { New-Item -ItemType Directory -Force "$Root\mods" | Out-Null; Start-Process "$Root\mods" }
 Add-Tool 'Mods and add-ons' 'E943' 'Open VISE Scripts Folder' "VISE Luau mods (.luau): put them here; they load with the mod menu on (System > Mod menu)." { New-Item -ItemType Directory -Force (Join-Path $Bin 'scripts') | Out-Null; Start-Process (Join-Path $Bin 'scripts') }
-Add-Tool 'Mods and add-ons' 'E896' 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess) { Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'E896' 'Get XeSS' "Download and set up Intel XeSS (upscaler and frame generation) from Intel's own release, about 60 MB. Also happens by itself the first time XeSS is picked." { if (Get-Xess $true) { Update-AmdNrStatusCard; Show-Msg "Intel XeSS is set up in bin\xess. Pick XeSS under Graphics > Upscaler or Frame generation." | Out-Null } else { Show-Msg "XeSS could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
+Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Suite' "Download and install AMD-NR Suite ($AmdNrVer, 430 MB, credit: 3zwr1/AMD-NR---OptiScaler) into amdnr\ for 6x XeFG FrameGen, Ray Regeneration, Neural Rendering and FSR 4 Fast." { [void](Invoke-AmdNrPackageDownload 'suite') }
+Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Mochi' "Download and install the Mochi $AmdNrMochiVer Direct D3D12 ACO neural rendering runtime (121 MB) into amdnr\ for RDNA 2, 3 and 4." { [void](Invoke-AmdNrPackageDownload 'mochi') }
+Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Launcher' "Download the optional official AMD-NR Launcher ($AmdNrLauncherVer, 76 MB) into amdnr\ for local NR model extraction, Play Anywhere and Desktop NR." { [void](Invoke-AmdNrPackageDownload 'launcher') }
+Add-Tool 'Mods and add-ons' 'E8B7' 'Open AMD-NR Folder' "Open the amdnr\ folder holding your downloaded AMD-NR Suite, Mochi runtime and model tools." { New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir }
 Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest sixm (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
@@ -8628,6 +9421,10 @@ function Remove-ExtraSwitch($fxK, $fxV) {
 function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; Save-Settings $s; Show-Tier }
 # Each fix: switches (KEY=value) or launcher settings (Key -> on value / reset value).
 $FixList = @(
+    @{ T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
+    @{ T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
+    @{ T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
+    @{ T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
     @{ T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; G = 'E7BA'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
     @{ T = 'Crashes: AMD crash fix for every AMD card'; G = 'E7BA'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
     @{ T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; G = 'E916'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
@@ -8722,6 +9519,7 @@ function Update-GlobalSearch($query) {
         $script:searchPrev = $script:uiCurPage; $script:searchActive = $true
         $prev = $script:uiSetting; $script:uiSetting = $true
         try { foreach ($pg in $script:uiPages) { $pg.Nav.IsChecked = $false; Res $pg.NavIcon 'Foreground' 'FaintBrush' } } finally { $script:uiSetting = $prev }
+        Move-NavInd
         $uiSearchHead.Visibility = 'Visible'
         Start-PageAnim $uiPagesHost
     }
@@ -8860,6 +9658,22 @@ function Update-InspectorVisibility {
     $uiInspCol.Width = $(if ($want) { ConvertTo-GridLength $(if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { '300' } else { '360' }) } else { ConvertTo-GridLength '0' })
 }
 $uiBody.Add_SizeChanged({ Update-InspectorVisibility })
+# The page fades out over its last 48 px above the dock instead of being cut off flat against it. The fade shrinks
+# to nothing as the end of the page comes into view, so the last card (and a page that does not scroll) is never faded.
+function New-PageFadeMask([double]$y0, [double]$y1) {
+    $b = New-Object Windows.Media.LinearGradientBrush; $b.MappingMode = 'Absolute'
+    $b.StartPoint = New-Object Windows.Point 0, $y0; $b.EndPoint = New-Object Windows.Point 0, $y1
+    [void]$b.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Colors]::Black), 0))
+    [void]$b.GradientStops.Add((New-Object Windows.Media.GradientStop ([Windows.Media.Colors]::Transparent), 1))
+    $b
+}
+function Update-PageFade {
+    $h = $uiScroll.ActualHeight
+    $f = [math]::Min(48, [math]::Max(0, $uiScroll.ScrollableHeight - $uiScroll.VerticalOffset))
+    $uiScroll.OpacityMask = $(if ($h -gt 0 -and $f -ge 1) { New-PageFadeMask ($h - $f) $h } else { $null })
+}
+$uiScroll.Add_SizeChanged({ Update-PageFade })
+$uiScroll.Add_ScrollChanged({ Update-PageFade })
 # Auto-hide help: no panel; the help shows as a tooltip on each setting instead.
 $script:autoHideApplied = $null
 function Sync-AutoHideHelp {
@@ -9112,7 +9926,7 @@ $script:uiWin.Add_PreviewKeyDown({
     }
     if ($ctrl -and $key -eq 'F') { [void]$uiSearchText.Focus(); $uiSearchText.SelectAll(); $ev.Handled = $true; return }
     if ($typing -or $ctrl -or $alt -or $shift -or $dropped) { return }
-    if ($key.ToString() -match '^(?:D|NumPad)([1-7])$') {
+    if ($key.ToString() -match '^(?:D|NumPad)([1-8])$') {
         $idx = [int]$Matches[1] - 1
         if ($idx -lt $script:uiPages.Count) { Select-Page $idx; $ev.Handled = $true }
     }

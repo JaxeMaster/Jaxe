@@ -1,5 +1,5 @@
-//! `JAXE_RT_FAST_TRACE=0|1|all` (off when unset): the flags the host ray
-//! tracing structures are built with. Ported from a community build
+//! `JAXE_RT_FAST_TRACE=0|1|all|blas|tlas_fast` (off when unset): the flags the
+//! host ray tracing structures are built with. Ported from a community build
 //! (`renderfast.rs` `rt_flags`/`rt_built`, GPL-3.0-or-later as ours), which
 //! took it from a newer tree's `rt.rs` `fast_trace_flags`.
 //!
@@ -8,6 +8,9 @@
 //! - `1`: `PREFER_FAST_TRACE` in place of `PREFER_FAST_BUILD` on top levels and
 //!   on bottom levels built without `ALLOW_UPDATE` (never refitted, so built once).
 //! - `all`: on every build.
+//! - `blas`: `PREFER_FAST_TRACE` ONLY on never-refitted bottom levels and
+//!   `PREFER_FAST_BUILD` on per-frame top levels (faster TLAS rebuilds, fast BLAS trace).
+//! - `tlas_fast`: `PREFER_FAST_BUILD` on top levels, title's flags on bottom levels.
 //!
 //! Applied in `rt::host_inputs`, which the prebuild and the build both go
 //! through, so the sizes the title is told fit the build. The choice takes
@@ -24,7 +27,8 @@ const PREFER_FAST_BUILD: u32 = 0x8;
 const PERFORM_UPDATE: u32 = 0x20;
 
 /// None: unset; Some(0) counted only; Some(1) top levels and never-refitted
-/// bottom levels; Some(2) every build.
+/// bottom levels; Some(2) every build; Some(3) never-refitted BLAS fast-trace
+/// + TLAS fast-build; Some(4) TLAS fast-build only.
 fn mode() -> Option<u8> {
     static MODE: OnceLock<Option<u8>> = OnceLock::new();
     *MODE.get_or_init(|| {
@@ -34,10 +38,12 @@ fn mode() -> Option<u8> {
             "0" | "report" => 0,
             "1" => 1,
             "all" | "2" => 2,
+            "blas" | "3" => 3,
+            "tlas_fast" | "tlas" | "4" => 4,
             other => {
                 tracing::warn!(
                     value = other,
-                    "JAXE_RT_FAST_TRACE: 0, 1 or all; anything else is unset"
+                    "JAXE_RT_FAST_TRACE: 0, 1, all, blas or tlas_fast; anything else is unset"
                 );
                 return None;
             }
@@ -46,6 +52,8 @@ fn mode() -> Option<u8> {
             "the title's build flags (builds counted)",
             "PREFER_FAST_TRACE on top levels and on bottom levels built without ALLOW_UPDATE",
             "PREFER_FAST_TRACE on every build",
+            "PREFER_FAST_TRACE on never-refitted bottom levels and PREFER_FAST_BUILD on top levels",
+            "PREFER_FAST_BUILD on top levels (title flags on bottom levels)",
         ];
         tracing::info!(
             "host ray tracing: JAXE_RT_FAST_TRACE={} {}; a line at exit",
@@ -56,18 +64,35 @@ fn mode() -> Option<u8> {
     })
 }
 
-/// `flags` (the title's) under `mode`: `PREFER_FAST_TRACE` in place of
-/// `PREFER_FAST_BUILD` (the two exclude each other); every other flag as asked.
+/// `flags` (the title's) under `mode`: `PREFER_FAST_TRACE` / `PREFER_FAST_BUILD`
+/// (the two exclude each other); every other flag as asked.
 fn fast_trace_flags(mode: u8, top: bool, flags: u32) -> u32 {
-    let on = match mode {
-        1 => top || flags & ALLOW_UPDATE == 0,
-        2 => true,
-        _ => false,
-    };
-    if on {
-        flags & !PREFER_FAST_BUILD | PREFER_FAST_TRACE
-    } else {
-        flags
+    match mode {
+        1 => {
+            if top || flags & ALLOW_UPDATE == 0 {
+                flags & !PREFER_FAST_BUILD | PREFER_FAST_TRACE
+            } else {
+                flags
+            }
+        }
+        2 => flags & !PREFER_FAST_BUILD | PREFER_FAST_TRACE,
+        3 => {
+            if top {
+                flags & !PREFER_FAST_TRACE | PREFER_FAST_BUILD
+            } else if flags & ALLOW_UPDATE == 0 {
+                flags & !PREFER_FAST_BUILD | PREFER_FAST_TRACE
+            } else {
+                flags
+            }
+        }
+        4 => {
+            if top {
+                flags & !PREFER_FAST_TRACE | PREFER_FAST_BUILD
+            } else {
+                flags
+            }
+        }
+        _ => flags,
     }
 }
 
@@ -132,5 +157,10 @@ mod tests {
             0x4 | 0x1 | 0x20
         );
         assert_eq!(fast_trace_flags(2, false, 0x0), 0x4);
+        assert_eq!(fast_trace_flags(3, true, 0x4 | 0x1), 0x8 | 0x1);
+        assert_eq!(fast_trace_flags(3, false, 0x8 | 0x2), 0x4 | 0x2);
+        assert_eq!(fast_trace_flags(3, false, 0x8 | 0x1), 0x8 | 0x1);
+        assert_eq!(fast_trace_flags(4, true, 0x4), 0x8);
+        assert_eq!(fast_trace_flags(4, false, 0x8), 0x8);
     }
 }

@@ -115,6 +115,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::core::Interface;
 
 use crate::shadow::Shadow;
 
@@ -253,6 +254,9 @@ struct Buffer {
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
+    /// Where the CPU writes it, a buffer in a GPU upload heap ([`direct`]):
+    /// a making's bytes go there at once, with no copy.
+    mapped: Option<*mut u8>,
 }
 
 /// What waits for the submissions started at a release to finish.
@@ -412,7 +416,13 @@ impl State {
         let host = crate::host::host()?;
         // A large buffer is a reserved one where the host can (module
         // comment): in the common state, as a committed one is.
-        let sparse = if large {
+        // `JAXE_PIECES_DIRECT`: a buffer the CPU writes in the card's memory.
+        let mapped = if direct() {
+            host.card_mapped_buffer_as(crate::hostmem::Pool::Geometry, size, true)
+        } else {
+            None
+        };
+        let sparse = if large && mapped.is_none() {
             let sparse = crate::sparse::Sparse::new(
                 size,
                 CHUNK,
@@ -426,8 +436,16 @@ impl State {
         } else {
             None
         };
-        let resource = match &sparse {
-            Some(s) => {
+        let resource = match (&sparse, &mapped) {
+            (_, Some((r, _))) => {
+                crate::host::note_buffer(
+                    "streamed geometry's pieces, in a GPU upload heap",
+                    r,
+                    size,
+                );
+                Some(r.clone())
+            }
+            (Some(s), None) => {
                 crate::host::note_buffer(
                     "streamed geometry's pieces, reserved",
                     s.resource(),
@@ -435,8 +453,9 @@ impl State {
                 );
                 Some(s.resource().clone())
             }
-            None => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
+            (None, None) => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
         };
+        let mapped = mapped.map(|(_, p)| p);
         let Some(resource) = resource else {
             add(NO_BUFFER, 1);
             said_once(
@@ -471,6 +490,7 @@ impl State {
                 slots,
                 free,
                 sparse,
+                mapped,
             },
         );
         if large {
@@ -662,6 +682,28 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
+/// `JAXE_PIECES_DIRECT=1`: the pieces' buffers are made in a GPU upload
+/// heap (card memory the CPU maps, over a large BAR), as the console's memory is
+/// one for both, and a making's bytes are written there at once, with no copy
+/// queue ([`go_up`]). Off where the host has no such heaps (said).
+fn direct() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("JAXE_PIECES_DIRECT")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if !asked {
+            return false;
+        }
+        let can = crate::host::host().is_some_and(|h| h.gpu_upload_supported());
+        if can {
+            tracing::info!("JAXE_PIECES_DIRECT: the pieces' buffers are in GPU upload heaps (large BAR); their bytes are written there at their making, not copied");
+        } else {
+            tracing::warn!("JAXE_PIECES_DIRECT: the host device has no GPU upload heaps (no large BAR / Resizable BAR off); the pieces go by the copy queue");
+        }
+        can
+    })
+}
+
 /// `n` units from the first free run that has them.
 fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
     let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
@@ -789,7 +831,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    go_up(address, id, system, len, 0);
+    go_up(address, id, system, len, 0, true);
     add(MADE_BYTES, len as u64);
     #[cfg(feature = "diagnostics")]
     add(MADE_US, began.elapsed().as_micros() as u64);
@@ -828,9 +870,35 @@ pub fn ended(object: usize, system: usize) {
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
 /// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
+fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool) {
     if len == 0 {
         return;
+    }
+    // A making into a buffer the CPU writes ([`direct`]): the bytes go there
+    // now. Its space is fresh (free again only once the submissions started
+    // at its release finished), and the lists that read it are sent after
+    // this returns. A fill goes by the copy queue, which is ordered against
+    // the lists that may still read the bytes it replaces.
+    if making {
+        let into = {
+            let g = state();
+            g.as_ref().and_then(|s| {
+                let p = s.pieces.get(&address).filter(|p| p.id == id)?;
+                let base = s.buffers.get(&p.slot)?.mapped?;
+                // SAFETY: inside the buffer's mapping: the piece's range.
+                Some(unsafe { base.add((p.offset + at) as usize) })
+            })
+        };
+        if let Some(into) = into {
+            // SAFETY: the piece's `len` bytes of the mapping, which only this
+            // making writes.
+            let into = unsafe { std::slice::from_raw_parts_mut(into, len) };
+            if !crate::host::read_title(system as *const u8, into) {
+                add(UNREADABLE, 1);
+            }
+            add(DIRECT_MADE, 1);
+            return;
+        }
     }
     wait_for_room(len as u64);
     let upload = upload(len as u64);
@@ -902,6 +970,208 @@ fn release_room(len: u64) {
     }
 }
 
+/// The resources and byte ranges of one upload, used to order and join copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CopyPlace {
+    to: usize,
+    from: usize,
+    offset: u64,
+    at: u64,
+    len: u64,
+}
+
+impl CopyPlace {
+    fn of(copy: &crate::host::CopyUp) -> Self {
+        Self {
+            to: copy.to.as_raw() as usize,
+            from: copy.from.as_raw() as usize,
+            offset: copy.offset,
+            at: copy.at,
+            len: copy.len,
+        }
+    }
+}
+
+/// Orders uploads by destination buffer and offset. Copies to different
+/// buffers commute. Within a buffer, disjoint copies commute too; if any of
+/// its ranges overlap, keep that buffer's original order so the last writer
+/// still wins.
+fn sort_for_merge<T>(copies: &mut [(usize, T)], place: impl Fn(&T) -> CopyPlace + Copy) {
+    copies.sort_unstable_by(|(ai, a), (bi, b)| {
+        let (a, b) = (place(a), place(b));
+        (a.to, a.at, *ai).cmp(&(b.to, b.at, *bi))
+    });
+    let mut start = 0;
+    while start < copies.len() {
+        let to = place(&copies[start].1).to;
+        let mut end = start + 1;
+        while end < copies.len() && place(&copies[end].1).to == to {
+            end += 1;
+        }
+        let overlaps = copies[start..end].windows(2).any(|pair| {
+            let (a, b) = (place(&pair[0].1), place(&pair[1].1));
+            a.at.checked_add(a.len).is_none_or(|end| end > b.at)
+        });
+        if overlaps {
+            copies[start..end].sort_unstable_by_key(|(original, _)| *original);
+        }
+        start = end;
+    }
+}
+
+/// Two copies can be one only when both ends of the copy are contiguous in
+/// the same direction. In particular, destination adjacency alone is not
+/// enough: upload cuts are rounded up, so their sources can have padding.
+fn can_merge(a: CopyPlace, b: CopyPlace) -> bool {
+    a.to == b.to
+        && a.from == b.from
+        && a.at.checked_add(a.len) == Some(b.at)
+        && a.offset.checked_add(a.len) == Some(b.offset)
+        && a.len.checked_add(b.len).is_some()
+        && b.at.checked_add(b.len).is_some()
+        && b.offset.checked_add(b.len).is_some()
+}
+
+/// Sorts `(original position, copy)` pairs and joins every contiguous run.
+fn merge_runs<T>(
+    mut copies: Vec<(usize, T)>,
+    place: impl Fn(&T) -> CopyPlace + Copy,
+    join: impl Fn(&mut T, &T),
+) -> Vec<T> {
+    sort_for_merge(&mut copies, place);
+    let mut merged = Vec::with_capacity(copies.len());
+    for (_, copy) in copies {
+        if merged.last().is_some_and(|last| {
+            can_merge(place(last), place(&copy))
+        }) {
+            let last = merged.last_mut().expect("a copy was just found");
+            join(last, &copy);
+        } else {
+            merged.push(copy);
+        }
+    }
+    merged
+}
+
+/// `JAXE_PIECE_MERGE`: merge adjacent piece uploads into one copy. Default ON.
+fn piece_merge() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("JAXE_PIECE_MERGE").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        })
+    })
+}
+
+fn merge_uploads(copies: Vec<crate::host::CopyUp>) -> Vec<crate::host::CopyUp> {
+    if copies.len() < 2 || !piece_merge() {
+        return copies;
+    }
+    let before = copies.len();
+    let merged = merge_runs(
+        copies.into_iter().enumerate().collect(),
+        CopyPlace::of,
+        |last, copy| last.len += copy.len,
+    );
+    add(UPLOAD_BEFORE_MERGE, before as u64);
+    add(UPLOADS_MERGED, (before - merged.len()) as u64);
+    merged
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn place(to: usize, from: usize, offset: u64, at: u64, len: u64) -> CopyPlace {
+        CopyPlace {
+            to,
+            from,
+            offset,
+            at,
+            len,
+        }
+    }
+
+    fn merged(copies: Vec<CopyPlace>) -> Vec<CopyPlace> {
+        merge_runs(
+            copies.into_iter().enumerate().collect(),
+            |copy| *copy,
+            |last, copy| last.len += copy.len,
+        )
+    }
+
+    #[test]
+    fn adjacent_uploads_are_sorted_and_joined() {
+        let got = merged(vec![
+            place(1, 7, 64, 64, 64),
+            place(1, 7, 256, 256, 32),
+            place(1, 7, 0, 0, 64),
+        ]);
+        assert_eq!(
+            got,
+            vec![place(1, 7, 0, 0, 128), place(1, 7, 256, 256, 32)]
+        );
+    }
+
+    #[test]
+    fn source_padding_or_a_resource_change_stops_a_run() {
+        let got = merged(vec![
+            place(1, 7, 0, 0, 3),
+            place(1, 7, 16, 3, 3),
+            place(1, 8, 32, 6, 3),
+            place(2, 8, 48, 0, 3),
+        ]);
+        assert_eq!(got.len(), 4);
+    }
+
+    #[test]
+    fn gaps_and_overflow_are_not_joined() {
+        let got = merged(vec![
+            place(1, 7, 0, 0, 64),
+            place(1, 7, 64, 65, 64),
+            place(1, 7, 128, u64::MAX - 3, 4),
+            place(1, 7, 132, 0, 1),
+        ]);
+        assert_eq!(got.len(), 4);
+    }
+
+    #[test]
+    fn overlapping_destinations_keep_their_original_order() {
+        let got = merged(vec![
+            place(1, 7, 0, 100, 100),
+            place(1, 7, 100, 50, 100),
+            place(1, 7, 200, 300, 10),
+        ]);
+        assert_eq!(
+            got.iter().map(|copy| copy.at).collect::<Vec<_>>(),
+            vec![100, 50, 300]
+        );
+    }
+
+    #[test]
+    fn disjoint_buffers_are_independent() {
+        let got = merged(vec![
+            place(2, 7, 0, 0, 64),
+            place(1, 7, 64, 64, 64),
+            place(1, 7, 0, 0, 64),
+        ]);
+        assert_eq!(
+            got,
+            vec![place(1, 7, 0, 0, 128), place(2, 7, 0, 0, 64)]
+        );
+    }
+
+    #[test]
+    fn empty_and_single_copy_batches_pass_through() {
+        assert!(merged(Vec::new()).is_empty());
+        let one = place(1, 7, 0, 0, 64);
+        assert_eq!(merged(vec![one]), vec![one]);
+    }
+}
+
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
@@ -917,7 +1187,7 @@ pub(crate) fn take() -> Vec<crate::host::CopyUp> {
     if had != 0 {
         DRAINED.notify_all();
     }
-    copies
+    merge_uploads(copies)
 }
 
 /// The title finished writing a vertex copy whose vertex buffer uses `len`
@@ -951,7 +1221,7 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at);
+        go_up(address, id, from, n, at, false);
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
     }
@@ -1260,7 +1530,10 @@ mod at {
     pub(super) const ENDED_NO_PIECE: usize = 53;
     pub(super) const COPY_WAITS: usize = 54;
     pub(super) const RECTS_GONE: usize = 55;
-    pub(super) const COUNTS: usize = 56;
+    pub(super) const UPLOAD_BEFORE_MERGE: usize = 56;
+    pub(super) const UPLOADS_MERGED: usize = 57;
+    pub(super) const DIRECT_MADE: usize = 58;
+    pub(super) const COUNTS: usize = 59;
 }
 use at::*;
 
@@ -1521,6 +1794,13 @@ pub(crate) fn report(frames: f64) {
         per(WAITS),
         per(WAIT_TIMEOUTS),
     );
+    if c[UPLOAD_BEFORE_MERGE] != 0 {
+        tracing::debug!(
+            "  pieces per frame: {:.2} uploads before merging, {:.2} joined into an earlier copy",
+            per(UPLOAD_BEFORE_MERGE),
+            per(UPLOADS_MERGED),
+        );
+    }
     let n = crate::sparse::counts(crate::sparse::Class::Geometry);
     let mib = |b: u64| b as f64 / (1 << 20) as f64;
     // What the live pieces would hold with memory in steps of each size:

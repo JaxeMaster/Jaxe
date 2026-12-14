@@ -197,6 +197,10 @@ struct Identity {
     max_render: [u32; 2],
     max_upscale: [u32; 2],
     version: Option<u32>,
+    /// The version the F10 menu asked for ([`asked_version_key`]): a change
+    /// remakes the context, so a cached runtime of the old version is not
+    /// taken back.
+    asked: u32,
 }
 
 /// One reusable runtime, kept across the title's frame resets: the title
@@ -342,6 +346,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         max_render: title.max_render,
         max_upscale: title.max_upscale,
         version,
+        asked: asked_version_key(),
     };
     {
         let mut cache = CACHED.lock().unwrap_or_else(|e| e.into_inner());

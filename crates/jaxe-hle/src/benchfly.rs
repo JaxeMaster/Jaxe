@@ -367,7 +367,8 @@ fn sleep(d: Duration) {
     std::thread::sleep(d);
 }
 
-/// Menus: Enter every 4 s until 500 draws a frame or more over 5 s.
+/// Menus: Enter every 4 s once the shader queue is drained, until sustained
+/// gameplay (>= 1500 draws a frame, every 1 s sample >= 1000) over 5 s.
 fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
     let started = Instant::now();
     let mut window: VecDeque<(Instant, u64, u64)> = VecDeque::new();
@@ -388,7 +389,12 @@ fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
             && f1 > f0
         {
             let per_frame = (d1 - d0) as f64 / (f1 - f0) as f64;
-            if per_frame >= 500.0 {
+            if per_frame >= 1500.0
+                && window.iter().zip(window.iter().skip(1)).all(|(a, b)| {
+                    b.2 > a.2 && b.1.saturating_sub(a.1) >= 1000 * (b.2 - a.2)
+                })
+                && jaxe_gpu::pipeline::ready_for_benchmark()
+            {
                 log.say(&format!(
                     "the world is reached: {per_frame:.0} draws a frame over {:.1} s, {:.0} s after the start",
                     now.duration_since(t0).as_secs_f64(),
@@ -403,7 +409,12 @@ fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
                 plan.boot.as_secs()
             ));
         }
-        if last_enter.is_none_or(|l| l.elapsed() >= Duration::from_secs(4)) {
+        if jaxe_gpu::pipeline::ready_for_benchmark()
+            && last_enter.is_none_or(|l| l.elapsed() >= Duration::from_secs(4))
+        {
+            if last_enter.is_none() {
+                log.say("shader queue drained and menu hold released, first Enter");
+            }
             press(Key::Enter, Duration::from_millis(200));
             last_enter = Some(Instant::now());
         }
@@ -411,7 +422,7 @@ fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
 }
 
 fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
-    log.say("waiting for the world (Enter every 4 s until 500 draws a frame over 5 s)");
+    log.say("waiting for shaders before menu input, then for the world");
     wait_world(plan, log)?;
     let route = Route::new(&ROUTE, true).ok_or("STOP: the route has no length")?;
     let pts = ROUTE.iter().map(|p| xyz(*p)).collect::<Vec<_>>().join(" ");

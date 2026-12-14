@@ -45,9 +45,19 @@
 //! reached them, `crate::cardmem::share_pool`. That the system moved the
 //! targets is inferred, not measured.)
 //! On by default; `JAXE_RESIDENCY_PRIORITY=0` (or off/false/no) turns it off.
+//!
+//! `JAXE_RESIDENCY_TUNE=1` (default ON) raises the Elevated tier closer to
+//! HIGH so that UAV textures/buffers and alias-pool non-target heaps are
+//! harder for the driver to evict under VRAM pressure. Whether that reduces
+//! frame spikes from re-uploads is a benchmark question, not an invariant.
+//!
+//! This module has no frame-based LRU or eviction pass. The driver owns
+//! eviction; this code only assigns priorities when a resource or heap is
+//! made. Its counters therefore describe priority assignments, not actual
+//! evictions or resident bytes (which `crate::cardmem` already accounts for).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL};
 use windows::Win32::Graphics::Direct3D12::{
@@ -56,10 +66,16 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
-/// Halfway between `D3D12_RESIDENCY_PRIORITY_NORMAL` (`0x7800_0000`) and
-/// `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
-const PRIORITY_ELEVATED: D3D12_RESIDENCY_PRIORITY =
+/// Default Elevated: halfway between `D3D12_RESIDENCY_PRIORITY_NORMAL`
+/// (`0x7800_0000`) and `D3D12_RESIDENCY_PRIORITY_HIGH` (`0xA001_0000`).
+const PRIORITY_ELEVATED_DEFAULT: D3D12_RESIDENCY_PRIORITY =
     D3D12_RESIDENCY_PRIORITY(0x9000_0000_u32 as i32);
+
+/// Tuned Elevated (`JAXE_RESIDENCY_TUNE=1`, default ON): closer to HIGH so
+/// the driver evicts UAV textures/buffers and alias-pool non-target heaps
+/// less readily under VRAM pressure.
+const PRIORITY_ELEVATED_TUNED: D3D12_RESIDENCY_PRIORITY =
+    D3D12_RESIDENCY_PRIORITY(0x9800_0000_u32 as i32);
 
 /// A residency tier for a committed resource or a heap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,11 +85,27 @@ pub(crate) enum Priority {
     Low,
 }
 
+/// Whether the tuning is active (`JAXE_RESIDENCY_TUNE`, on unless 0).
+fn tune_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = flag_on(std::env::var("JAXE_RESIDENCY_TUNE").ok().as_deref());
+        tracing::info!(on, "residency: elevated tier tuning (JAXE_RESIDENCY_TUNE)");
+        on
+    })
+}
+
 impl Priority {
-    const fn raw(self) -> D3D12_RESIDENCY_PRIORITY {
+    fn raw(self) -> D3D12_RESIDENCY_PRIORITY {
         match self {
             Self::Critical => D3D12_RESIDENCY_PRIORITY_HIGH,
-            Self::Elevated => PRIORITY_ELEVATED,
+            Self::Elevated => {
+                if tune_enabled() {
+                    PRIORITY_ELEVATED_TUNED
+                } else {
+                    PRIORITY_ELEVATED_DEFAULT
+                }
+            }
             Self::Low => D3D12_RESIDENCY_PRIORITY_LOW,
         }
     }
@@ -82,6 +114,17 @@ impl Priority {
 /// Cleared once the runtime says it has no `ID3D12Device1` or no
 /// `SetResidencyPriority`.
 static SUPPORTED: AtomicBool = AtomicBool::new(true);
+
+/// Counters: priority calls made (resources + heaps), and per-tier counts.
+/// [0] = total set_resource calls, [1] = total set_heap calls,
+/// [2] = Critical assignments, [3] = Elevated assignments, [4] = Low assignments.
+static RESIDENCY_COUNTERS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// Read the residency counters (for diagnostics / memory line).
+#[allow(dead_code)]
+pub(crate) fn counters() -> [u64; 5] {
+    std::array::from_fn(|i| RESIDENCY_COUNTERS[i].load(Ordering::Relaxed))
+}
 
 fn flag_on(value: Option<&str>) -> bool {
     value.map(str::trim).is_none_or(|v| {
@@ -153,6 +196,12 @@ pub(crate) fn set_resource(device: &ID3D12Device, resource: &ID3D12Resource, pri
     if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
         return;
     }
+    RESIDENCY_COUNTERS[0].fetch_add(1, Ordering::Relaxed);
+    match priority {
+        Priority::Critical => RESIDENCY_COUNTERS[2].fetch_add(1, Ordering::Relaxed),
+        Priority::Elevated => RESIDENCY_COUNTERS[3].fetch_add(1, Ordering::Relaxed),
+        Priority::Low => RESIDENCY_COUNTERS[4].fetch_add(1, Ordering::Relaxed),
+    };
     if let Ok(pageable) = resource.cast::<ID3D12Pageable>() {
         set_pageable(device, &pageable, priority);
     }
@@ -163,6 +212,12 @@ pub(crate) fn set_heap(device: &ID3D12Device, heap: &ID3D12Heap, priority: Prior
     if !enabled() || !SUPPORTED.load(Ordering::Relaxed) {
         return;
     }
+    RESIDENCY_COUNTERS[1].fetch_add(1, Ordering::Relaxed);
+    match priority {
+        Priority::Critical => RESIDENCY_COUNTERS[2].fetch_add(1, Ordering::Relaxed),
+        Priority::Elevated => RESIDENCY_COUNTERS[3].fetch_add(1, Ordering::Relaxed),
+        Priority::Low => RESIDENCY_COUNTERS[4].fetch_add(1, Ordering::Relaxed),
+    };
     if let Ok(pageable) = heap.cast::<ID3D12Pageable>() {
         set_pageable(device, &pageable, priority);
     }

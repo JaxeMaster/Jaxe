@@ -1194,8 +1194,72 @@ fn queue_wheel_scroll(ws: &mut WheelState, delta: i16, invert: bool) {
     }
 }
 
+// On by default for keyboard and mouse (JAXE_RADIO_SCROLL=0 turns it off). Never attach to a manually opened radial.
+static RADIO_SCROLL: LazyLock<bool> =
+    LazyLock::new(|| !std::env::var("JAXE_RADIO_SCROLL").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
+static RADIO: Mutex<Option<RadioScroll>> = Mutex::new(None);
+
+#[derive(Default)]
+struct RadioScroll {
+    wheel: mnk::Wheel,
+    opening: Option<u64>,
+    visible: bool,
+}
+
+fn radio_buttons(state: &mut Option<RadioScroll>, mode: InputMode, driving: bool, ms: u64) -> u32 {
+    if !driving || !matches!(mode, InputMode::Gameplay | InputMode::RadialWheel) {
+        *state = None;
+        return 0;
+    }
+    let radio = state.get_or_insert_with(RadioScroll::default);
+    if (radio.visible && mode == InputMode::Gameplay)
+        || (!radio.visible
+            && radio
+                .opening
+                .is_some_and(|start| ms.saturating_sub(start) >= 750))
+    {
+        *state = None;
+        return 0;
+    }
+    if mode == InputMode::Gameplay {
+        if radio.wheel.pending() {
+            radio.opening.get_or_insert(ms);
+            return super::LEFT;
+        }
+        return 0;
+    }
+    // Only send shoulder pulses after the HUD responds to D-pad Left.
+    if radio.opening.is_none() {
+        *state = None;
+        return 0;
+    }
+    radio.visible = true;
+    match radio.wheel.poll(ms) {
+        Some(mnk::WHEEL_UP) => super::LEFT | RIGHT_SHOULDER,
+        Some(mnk::WHEEL_DOWN) => super::LEFT | LEFT_SHOULDER,
+        _ if radio.wheel.pending() => super::LEFT,
+        _ => {
+            *state = None;
+            0
+        }
+    }
+}
+
 pub fn on_mouse_wheel(delta: i16) {
+    super::prompts::mouse_input();
     let radial = crate::mousehook::is_radial_wheel_active();
+    if *RADIO_SCROLL
+        && mouse_captured()
+        && !mnk::current().uses_wheel()
+        && let Some(radio) = lock(&RADIO).as_mut()
+        && (!radial || radio.opening.is_some())
+    {
+        let delta = i32::from(delta);
+        radio
+            .wheel
+            .scroll(if wheel_scroll_invert() { -delta } else { delta });
+        return;
+    }
     if !mouse_captured() || !radial {
         return;
     }
@@ -1431,6 +1495,7 @@ pub fn on_ui_mouse_move(
     if mode == UiMode::None {
         return;
     }
+    super::prompts::cursor(x, y);
     let raw_norm = raw_ui_norm(x, y, client_size);
     let _ = update_ui_cursor(x, y, client_size, true);
     if mode != UiMode::Map {
@@ -1638,6 +1703,7 @@ pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND)
     MAP_MOUSE_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
     clear_map_inputs();
     mnk::clear_wheel();
+    *lock(&RADIO) = None;
     lock(&UI_STATE).reset();
     apply_effective_capture(std::ptr::null_mut(), false, false);
 }
@@ -1702,6 +1768,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     // SAFETY: `dwType == RIM_TYPEMOUSE`.
     let mouse = unsafe { &raw.data.mouse };
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
+        super::prompts::motion(mouse.lLastX, mouse.lLastY);
         RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
         RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
     } else if !hwnd.is_null() {
@@ -2017,6 +2084,17 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         mouse_captured(),
     );
 
+    let radio = if *RADIO_SCROLL {
+        radio_buttons(
+            &mut lock(&RADIO),
+            mode,
+            seat == VehicleSeat::Driver && !cinematic && focused.is_some(),
+            now() / 1000,
+        )
+    } else {
+        0
+    };
+
     // SAFETY: plain async key state queries for button release / entry-exit swallow.
     let (phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2) = unsafe {
         (
@@ -2116,6 +2194,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let sw_mmb = SWALLOW_MMB.load(Ordering::Relaxed);
             let (mut buttons, left_trigger, right_trigger, lt_mouse) =
                 overlay_mouse_mapping(seat, cinematic, wheel_active, sw_lmb, sw_rmb, sw_mmb);
+            buttons |= radio;
             if *WHEEL_HOLD_ON && seat == VehicleSeat::Driver {
                 let mut latch = WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
                 if wheel_hold_step(&mut latch, lt_mouse, wheel_active) {
@@ -2227,6 +2306,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn radio_waits_for_hud_then_steps_and_releases() {
+        use InputMode::*;
+        let mut state = None;
+        assert_eq!(radio_buttons(&mut state, Gameplay, true, 0), 0);
+        let wheel = &mut state.as_mut().unwrap().wheel;
+        wheel.scroll(60);
+        wheel.scroll(60);
+        wheel.scroll(-120);
+        let left = super::super::LEFT;
+        assert_eq!(radio_buttons(&mut state, Gameplay, true, 1), left);
+        assert_eq!(
+            radio_buttons(&mut state, RadialWheel, true, 100),
+            left | RIGHT_SHOULDER
+        );
+        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 180), left);
+        assert_eq!(
+            radio_buttons(&mut state, RadialWheel, true, 220),
+            left | LEFT_SHOULDER
+        );
+        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 300), 0);
+        assert!(state.is_none());
+    }
+
+    #[test]
+    fn radio_cancels_on_timeout_menu_or_driver_exit() {
+        use InputMode::*;
+        for (mode, driving, ms) in [
+            (Gameplay, true, 751),
+            (RadialWheel, true, 751),
+            (Menu, true, 2),
+            (RadialWheel, false, 2),
+        ] {
+            let mut state = None;
+            radio_buttons(&mut state, Gameplay, true, 0);
+            state.as_mut().unwrap().wheel.scroll(120);
+            radio_buttons(&mut state, Gameplay, true, 1);
+            assert_eq!(radio_buttons(&mut state, mode, driving, ms), 0);
+            assert!(state.is_none());
+            assert_eq!(radio_buttons(&mut state, RadialWheel, true, 800), 0);
+        }
+    }
+
+    #[test]
     fn azerty_keys_match_bindings_by_place_only() {
         let key = |scan_code, vk: u8| KeyState {
             scan_code,
@@ -2261,6 +2383,20 @@ mod tests {
             (0.0, 0.0)
         );
         assert!(!rs.active);
+    }
+
+    #[test]
+    fn both_default_confirm_keys_send_a_in_menus() {
+        let b = mnk::Bindings::default();
+        for (virtual_key, scan_code) in [(0x20, 0x39), (0x0d, 0x1c)] {
+            let keys = [KeyState {
+                virtual_key,
+                scan_code,
+                ..Default::default()
+            }];
+            let pad = fallback_with_bindings(&b, &keys, VehicleSeat::None, false, true, None);
+            assert_eq!(pad.buttons, A);
+        }
     }
 
     #[test]

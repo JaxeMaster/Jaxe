@@ -55,6 +55,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
+use windows::core::Interface as _;
 
 use crate::host::CopyClass;
 use crate::shadow::Shadow;
@@ -192,6 +193,7 @@ pub struct Region {
 /// A copy queued: `len` bytes from `offset` of upload buffer `buffer` (cut
 /// from arena `arena`, `crate::staging::Piece`), to offset `at` of the card
 /// buffer.
+#[derive(Clone)]
 struct Queued {
     buffer: ID3D12Resource,
     offset: u64,
@@ -280,6 +282,29 @@ static RANGE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// Whether copies are queued (asked at every submission).
 static QUEUED: AtomicBool = AtomicBool::new(false);
+
+/// `JAXE_HEAPFEED_BATCH=1` (default on): at a send, copies that go to
+/// adjacent places in the card buffer out of one upload arena, with no
+/// card-owned range between them, are sent as one copy over their union
+/// (the gap bytes go up as whatever the arena held there; no list reads
+/// them, as the ranges the card alone writes are never a copy's
+/// destination). Off with `0`: every queued copy is sent as queued.
+fn batch_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var_os("JAXE_HEAPFEED_BATCH")
+            .is_some_and(|v| v == "0" || v == "off" || v == "OFF")
+    })
+}
+
+/// Copies of one send batched into fewer (`batched` of `before`, their
+/// bytes), and sends whose copies were all adjacent (no gap bridged).
+static BATCH: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const B_BEFORE: usize = 0;
+const B_AFTER: usize = 1;
+const B_BYTES: usize = 2;
+const B_SENDS: usize = 3;
+const B_FULL: usize = 4;
 
 /// Since the last frame line: per [`Event`], copies queued and their bytes;
 /// then ranges refused (in the card's own memory) and their bytes; ranges
@@ -1808,6 +1833,7 @@ pub(crate) fn line(frames: f64) {
         n(c[FAULTED]),
     );
     lie_line(frames);
+    batch_line(frames);
 }
 
 /// How the copies of the sends since the last line lie in the card buffer
@@ -1889,6 +1915,100 @@ pub(crate) fn queued() -> bool {
     QUEUED.load(Ordering::Acquire)
 }
 
+/// `queued` batched for one send, into `out` (cleared first): copies that
+/// go to adjacent places in the card buffer out of one upload arena, with
+/// no card-owned range between them, become one copy over their union.
+/// `cards_own`: the ranges the card alone writes, sorted and apart. The
+/// copies keep their order; `batched` only when [`batch_asked`].
+fn batch_copies(queued: &[Queued], cards_own: &[(usize, usize)], out: &mut Vec<Queued>) {
+    out.clear();
+    if !batch_asked() || queued.len() < 2 {
+        out.extend_from_slice(queued);
+        return;
+    }
+    let mut i = 0;
+    while i < queued.len() {
+        let first = &queued[i];
+        // A run: same upload buffer, contiguous upload offsets, card
+        // addresses that follow, no card-owned range in between.
+        let mut j = i + 1;
+        let mut end = first.at + first.len;
+        let mut up_end = first.offset + first.len;
+        while j < queued.len() {
+            let q = &queued[j];
+            if q.buffer.as_raw() != first.buffer.as_raw() || q.offset != up_end || q.at != end {
+                break;
+            }
+            if cards_own
+                .iter()
+                .any(|&(ca, cb)| (ca as u64) < q.at && end < cb as u64)
+            {
+                break;
+            }
+            end = q.at + q.len;
+            up_end = q.offset + q.len;
+            j += 1;
+        }
+        if j == i + 1 {
+            out.push(Queued {
+                buffer: first.buffer.clone(),
+                offset: first.offset,
+                data: first.data,
+                arena: first.arena,
+                at: first.at,
+                len: first.len,
+            });
+        } else {
+            let gap = end - first.at - first.len;
+            BATCH[B_BYTES].fetch_add(gap, Ordering::Relaxed);
+            BATCH[B_FULL].fetch_add(1, Ordering::Relaxed);
+            out.push(Queued {
+                buffer: first.buffer.clone(),
+                offset: first.offset,
+                data: first.data,
+                arena: first.arena,
+                at: first.at,
+                len: end - first.at,
+            });
+            // The pieces the run covered stay with the arena (or their
+            // own buffers are retired as usual): only the first is sent.
+            for q in &queued[i + 1..j] {
+                out.push(Queued {
+                    buffer: q.buffer.clone(),
+                    offset: q.offset,
+                    data: q.data,
+                    arena: q.arena,
+                    at: end, // a zero-length place past the batched copy
+                    len: 0,
+                });
+            }
+        }
+        i = j;
+    }
+    BATCH[B_BEFORE].fetch_add(queued.len() as u64, Ordering::Relaxed);
+    BATCH[B_AFTER].fetch_add(out.iter().filter(|q| q.len > 0).count() as u64, Ordering::Relaxed);
+    BATCH[B_SENDS].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The batch's line behind [`line`]: sends, copies before and after
+/// batching, the bytes bridged, sends all of whose copies were adjacent.
+fn batch_line(frames: f64) {
+    let c = BATCH
+        .each_ref()
+        .map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames);
+    if c[B_SENDS] == 0.0 {
+        return;
+    }
+    tracing::debug!(
+        "the fed graphics heap's batched sends per frame: {:.1} sends, {:.1} copies queued -> {:.1} sent, {:.1} bytes bridged inside batches, {:.1} sends with no gap bridged",
+        c[B_SENDS],
+        c[B_BEFORE],
+        c[B_AFTER],
+        c[B_BYTES],
+        c[B_FULL],
+    );
+}
+
 /// Ahead of host submission `number`'s lists: every copy queued so far goes
 /// to the copy queue (`Host::copy_send`), in the order queued, the staging
 /// pieces taken by `number`. The submission's queue goes behind them where
@@ -1902,13 +2022,14 @@ pub(crate) fn take_send_profile() -> [u64; 4] {
 pub(crate) fn send(host: &crate::host::Host, number: u64) {
     thread_local! {
         static SEND_QUEUED: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
+        static SEND_BATCHED: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
         static SEND_SLICES: std::cell::RefCell<Vec<(&'static ID3D12Resource, u64, u64, u64)>> =
             const { std::cell::RefCell::new(Vec::new()) };
     }
     SEND_QUEUED.with_borrow_mut(|queued| {
         queued.clear();
         let t_lock = std::time::Instant::now();
-        let buffer = {
+        let (buffer, cards_own) = {
             let mut feed = feed();
             QUEUED.store(false, Ordering::Release);
             std::mem::swap(&mut feed.queued, queued);
@@ -1919,40 +2040,44 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
                 queued.clear();
                 return;
             };
-            heap.shadow.buffer.clone()
+            (heap.shadow.buffer.clone(), feed.cards_own.clone())
         };
         SEND_STATS[3].fetch_add(t_lock.elapsed().as_micros() as u64, Ordering::Relaxed);
         if queued.is_empty() {
             return;
         }
-        SEND_STATS[0].fetch_add(1, Ordering::Relaxed);
-        SEND_STATS[1].fetch_add(queued.len() as u64, Ordering::Relaxed);
-        let bytes: u64 = queued.iter().map(|q| q.len).sum();
-        SEND_STATS[2].fetch_add(bytes, Ordering::Relaxed);
-        if crate::cardzones::times() {
-            lie(queued);
-        }
-        SEND_SLICES.with_borrow_mut(|slices| {
-            slices.clear();
-            slices.extend(queued.iter().map(|q| {
-                // SAFETY: `&q.buffer` borrows `queued` only during `copy_send_same`.
-                let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
-                (r, q.offset, q.at, q.len)
-            }));
-            host.copy_send_same(number, CopyClass::Heap, &buffer, slices);
-            slices.clear();
-        });
-        // A buffer of its own is kept until this submission has finished (its
-        // queue ran behind the copy); an arena's piece by its arena.
-        let mut own_buffers = Vec::new();
-        for q in queued.drain(..) {
-            if q.arena.is_none() {
-                own_buffers.push(q.buffer);
+        SEND_BATCHED.with_borrow_mut(|batched| {
+            batch_copies(queued, &cards_own, batched);
+            let sent: Vec<&Queued> = batched.iter().filter(|q| q.len > 0).collect();
+            SEND_STATS[0].fetch_add(1, Ordering::Relaxed);
+            SEND_STATS[1].fetch_add(sent.len() as u64, Ordering::Relaxed);
+            let bytes: u64 = sent.iter().map(|q| q.len).sum();
+            SEND_STATS[2].fetch_add(bytes, Ordering::Relaxed);
+            if crate::cardzones::times() {
+                lie(batched);
             }
-        }
-        if !own_buffers.is_empty() {
-            crate::host::retire_vec(own_buffers);
-        }
+            SEND_SLICES.with_borrow_mut(|slices| {
+                slices.clear();
+                slices.extend(sent.iter().map(|q| {
+                    // SAFETY: `&q.buffer` borrows `batched` only during `copy_send_same`.
+                    let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
+                    (r, q.offset, q.at, q.len)
+                }));
+                host.copy_send_same(number, CopyClass::Heap, &buffer, slices);
+                slices.clear();
+            });
+            // A buffer of its own is kept until this submission has finished (its
+            // queue ran behind the copy); an arena's piece by its arena.
+            let mut own_buffers = Vec::new();
+            for q in batched.drain(..) {
+                if q.arena.is_none() {
+                    own_buffers.push(q.buffer);
+                }
+            }
+            if !own_buffers.is_empty() {
+                crate::host::retire_vec(own_buffers);
+            }
+        });
     });
 }
 

@@ -1343,9 +1343,16 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
                 // A depth texture's unordered access is its colour twin's
                 // (the host gives the depth texture none): the barrier is
                 // on the texture shaders write, one of the layer's own.
-                match crate::resource::twin_resource(b.first) {
-                    Some(twin) => twin.as_raw().cast_const().cast(),
-                    None => host(b.first)?,
+                // The list names the twin's texture, raw: it holds the
+                // twin until it is reset, as a view of it does
+                // (`HostList::holds_twin`), or a release of the depth
+                // texture before the list runs frees what it names.
+                match crate::resource::host_side(b.first) {
+                    Some((_, Some(twin))) => {
+                        list.holds_twin(&twin);
+                        twin.colour.texture.as_raw().cast_const().cast()
+                    }
+                    _ => host(b.first)?,
                 }
             },
             ..*b
@@ -2786,6 +2793,19 @@ mod state {
         super::count_dispatch();
         with_state(this, |list, s| s.dispatch(list, x, y, z, threads));
     }
+    /// Retain the direct/indirect distinction before `with_state` borrows the state mutably.
+    fn ret_b_direct(this: This) -> bool {
+        if this.is_null() {
+            return false;
+        }
+        // SAFETY: called only by our list's two direct mesh entry points.
+        let cmd = unsafe { &*this.cast::<super::List>() };
+        cmd.kind == 0
+            && cmd.earlier.is_empty()
+            && cmd.gate.is_empty()
+            && !cmd.taken.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// `DispatchMesh(x, y, z)` (the PC method of List6); the title's mesh
     /// programs take `x` groups only.
     pub(super) extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
@@ -2802,7 +2822,8 @@ mod state {
                 )
             });
         }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        let direct = y == 1 && z == 1 && ret_b_direct(this);
+        with_state(this, |list, s| s.dispatch_mesh(list, x, direct));
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
     /// shortcut: dispatches whose group count is in GPU memory (indirect)
@@ -2823,7 +2844,8 @@ mod state {
             });
             return;
         }
-        with_state(this, |list, s| s.dispatch_mesh(list, x));
+        let direct = _flags == 0 && _payload == 0 && ret_b_direct(this);
+        with_state(this, |list, s| s.dispatch_mesh(list, x, direct));
     }
     pub(super) extern "system" fn draw_indexed(
         this: This,

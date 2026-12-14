@@ -1,0 +1,20 @@
+[package]
+name = "jaxe-ultrawide"
+description = "Ultrawide output for the title, natively: VI-Ultrawide's patches (MIT, PicaroDL) applied by jaxe."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# The mod's code keeps its own licence (LICENSE-VI-Ultrawide); jaxe's changes to it are under jaxe's.
+license = "MIT AND GPL-3.0-or-later"
+publish.workspace = true
+
+[dependencies]
+tracing.workspace = true
+zlib-rs.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The mod's own test switch, kept so its code stays as it is.
+sitex = []

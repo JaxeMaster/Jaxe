@@ -401,6 +401,7 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         _ => return false,
     };
     if held {
+        super::prompts::mouse_input();
         LATCHED.fetch_or(1 << vk, Ordering::Relaxed);
         if CAPTURING_REBIND.load(Ordering::Relaxed) {
             REBIND_MOUSE_VK.store(vk, Ordering::Relaxed);
@@ -450,7 +451,7 @@ const WHEEL_GAP_MS: u64 = 40;
 const WHEEL_QUEUE_MAX: usize = 16;
 
 #[derive(Default)]
-struct Wheel {
+pub(super) struct Wheel {
     rest: i32,
     queue: std::collections::VecDeque<u8>,
     now: Option<(u8, u64)>,
@@ -458,7 +459,7 @@ struct Wheel {
 }
 
 impl Wheel {
-    fn scroll(&mut self, delta: i32) {
+    pub(super) fn scroll(&mut self, delta: i32) {
         if delta != 0 && self.rest != 0 && (delta < 0) != (self.rest < 0) {
             self.rest = 0;
         }
@@ -473,7 +474,11 @@ impl Wheel {
         }
     }
 
-    fn poll(&mut self, ms: u64) -> Option<u8> {
+    pub(super) fn pending(&self) -> bool {
+        self.now.is_some() || !self.queue.is_empty()
+    }
+
+    pub(super) fn poll(&mut self, ms: u64) -> Option<u8> {
         if let Some((key, until)) = self.now {
             if ms < until {
                 return Some(key);
@@ -672,6 +677,22 @@ impl Default for Bindings {
 }
 
 impl Bindings {
+    /// An explicit binding always takes precedence over vehicle radio scrolling.
+    pub(super) fn uses_wheel(&self) -> bool {
+        let wheel = |key: &u8| matches!(*key, WHEEL_UP | WHEEL_DOWN);
+        self.buttons.iter().any(|(key, _)| wheel(key))
+            || self.axes.iter().flatten().any(wheel)
+            || [
+                &self.handbrake,
+                &self.focus,
+                &self.right_stick_mouse,
+                &self.camera,
+            ]
+            .into_iter()
+            .flatten()
+            .any(wheel)
+    }
+
     /// Returns the keys bound to a named control (e.g. `"A"`, `"Handbrake"`, `"MoveUp"`).
     pub(crate) fn keys_for(&self, name: &str) -> Vec<u8> {
         if name.eq_ignore_ascii_case("Handbrake") {
@@ -1220,6 +1241,15 @@ pub fn want_key_prompts() -> bool {
     }
 }
 
+/// The manual mouse override works even when the camera is still polling.
+pub fn right_stick_mouse_keys() -> Vec<u8> {
+    if super::native_mouse_enabled() {
+        current().right_stick_mouse.clone()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Maps the active `bindings.ini` keys onto `jaxe_game::prompts::PadControl`
 /// so redrawn HUD/menu keycaps show the player's actual bindings.
 pub fn prompt_keys() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
@@ -1526,6 +1556,25 @@ fn look(keys: f32, mouse: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_scroll_bindings_reserve_the_wheel() {
+        assert!(!Bindings::default().uses_wheel());
+        for key in [
+            "DpadUp",
+            "RT",
+            "Camera",
+            "Handbrake",
+            "Focus",
+            "RightStickMouse",
+        ] {
+            for direction in [WHEEL_UP, WHEEL_DOWN] {
+                let mut bindings = Bindings::default();
+                assert!(bindings.set_keys_for(key, vec![direction]));
+                assert!(bindings.uses_wheel(), "{key}");
+            }
+        }
+    }
 
     #[test]
     fn default_profile_round_trips_cleanly() {

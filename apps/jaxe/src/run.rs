@@ -54,7 +54,7 @@ pub fn run(
     jaxe_hle::runtime::set_main_image(image.base());
     jaxe_hle::runtime::set_image_size(image.base(), image.info().size_of_image as usize);
     jaxe_hle::runtime::set_image_path(image.base(), exe);
-    load_ultrawide_mod();
+    let ultrawide = load_ultrawide_mod();
     jaxe_gpu_close_hook();
     jaxe_hle::settings::reset_test_thread();
     // Game speed above 30 frames a second: the title's timers step at least 1/rate of its own frame-rate setting
@@ -161,7 +161,7 @@ pub fn run(
     }
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   JAXE_PROMPTS=auto (default): PlayStation prompts if a DualSense/DS4 pad is connected
+    //   JAXE_PROMPTS=auto (default): follow the last active physical input device
     //   JAXE_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   JAXE_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   JAXE_PROMPTS=xbox: keep stock Xbox prompts
@@ -178,14 +178,14 @@ pub fn run(
             Some("keys" | "keycaps" | "keyboard" | "kb") => {
                 Some(jaxe_game::prompts::Style::KeyCaps)
             }
-            _ if jaxe_hle::modules::gameinput::playstation_pad_present() => {
-                Some(jaxe_game::prompts::Style::PlayStation)
-            }
-            _ => None,
+            _ => Some(jaxe_game::prompts::Style::Auto),
         };
         // Key caps name the keys `bindings.ini` binds (first choice of each control) as the
         // player's layout prints them, not the stand-in pad's fixed keys.
-        if style == Some(jaxe_game::prompts::Style::KeyCaps) {
+        if matches!(
+            style,
+            Some(jaxe_game::prompts::Style::KeyCaps | jaxe_game::prompts::Style::Auto)
+        ) {
             jaxe_game::prompts::use_bound_keys(jaxe_hle::modules::gameinput::prompt_keys());
             // The driver seat's keys, where several act otherwise: icons are swapped to them live while driving
             // (`jaxe_hle::iconswap`).
@@ -193,9 +193,13 @@ pub fn run(
                 jaxe_hle::modules::gameinput::prompt_keys_driving(),
             );
             jaxe_game::prompts::use_printed_letters(jaxe_hle::modules::gameinput::printed_letters());
+            jaxe_game::prompts::use_mouse_stick(
+                &jaxe_hle::modules::gameinput::mnk::right_stick_mouse_keys(),
+            );
         }
         if let Some(style) = style {
             let label = match style {
+                jaxe_game::prompts::Style::Auto => "Automatic button icons",
                 jaxe_game::prompts::Style::PlayStation => "PlayStation symbols",
                 jaxe_game::prompts::Style::KeyCaps => "Keyboard key caps",
             };
@@ -203,7 +207,10 @@ pub fn run(
                 match unsafe { jaxe_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => {
                         println!("prompts        {label}: hook placed");
-                        // Key caps: the driver seat's keys shown live by swapping icon numbers.
+                        if style == jaxe_game::prompts::Style::Auto {
+                            jaxe_hle::modules::gameinput::enable_auto_prompts();
+                        }
+                        // Only fixed key caps need icon swaps. Auto has a driving frame.
                         if style == jaxe_game::prompts::Style::KeyCaps {
                             // SAFETY: the mapped, bound image; no title thread runs yet.
                             unsafe { jaxe_hle::iconswap::install(image.base()) };
@@ -232,7 +239,16 @@ pub fn run(
     unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
     // The settings file before the hooks that read it.
     jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
-    if let Some(res) = jaxe_hle::settings::requested_resolution() {
+    // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given.
+    // SAFETY: the mapped, bound image; no title thread runs yet.
+    let ultrawide = ultrawide || unsafe { native_ultrawide(image.base(), exe) };
+    // Under the ultrawide output the title keeps its own output size and its stock UI pool: the patches size the
+    // picture and its UI themselves, and a settings file's resolution other than 3840x2160 made the title assert at
+    // System Init (measured with the mod: 1920x1080 crashed every time, 3840x2160 ran).
+    if ultrawide {
+        jaxe_hle::settings::leave_output_size_to_title("the ultrawide output sizes the picture itself");
+        tracing::info!("hook: UI memory pool left stock (the ultrawide output sizes its own UI)");
+    } else if let Some(res) = jaxe_hle::settings::requested_resolution() {
         crate::hooks::ui_pool_for_resolution(
             &hash,
             image.base(),
@@ -581,14 +597,61 @@ impl LoaderLock {
     }
 }
 
+/// The ultrawide output built in: VI-Ultrawide's patches (`jaxe-ultrawide`, MIT, PicaroDL) at the title's image, for
+/// the size `jaxe_hle::settings::ultrawide_requested` gives (`JAXE_ULTRAWIDE`, else the settings file's `ultrawide`).
+/// Its other options (field of view, HUD scale, safe zone, loading art) are its options file's: `JAXE_ULTRAWIDE_OPTIONS`,
+/// else `uw-options.ini` beside jaxe.exe. Not when the launcher gives the mod's dll (`JAXE_ULTRAWIDE_DLL`), which
+/// patches the same code. Returns whether the title was patched.
+///
+/// # Safety
+/// `base` is the title's mapped image, and no thread runs its code yet.
+#[cfg(windows)]
+unsafe fn native_ultrawide(base: usize, exe: &Path) -> bool {
+    if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) {
+        return false;
+    }
+    let Some(size) = jaxe_hle::settings::ultrawide_requested() else {
+        return false;
+    };
+    let options = std::env::var_os("JAXE_ULTRAWIDE_OPTIONS")
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(jaxe_ultrawide::INI_NAME)))
+        .unwrap_or_else(|| jaxe_ultrawide::INI_NAME.into());
+    let o = jaxe_ultrawide::options(&options, Some(size));
+    let Some((w, h)) = o.res else {
+        println!("ultrawide      no size (the monitor's not read): the title's own output");
+        return false;
+    };
+    // SAFETY: the caller's.
+    match unsafe { jaxe_ultrawide::patch(&o, base, exe.parent()) } {
+        Ok(n) => {
+            println!("ultrawide      {w}x{h}: the title patched for it ({n} patches, VI-Ultrawide's; options {})", options.display());
+            tracing::info!(width = w, height = h, patches = n, "ultrawide: title patched");
+            true
+        }
+        Err(why) => {
+            println!("ultrawide      {w}x{h} not applied: {why}; the title's own output");
+            tracing::warn!(width = w, height = h, why, "ultrawide: title not patched");
+            false
+        }
+    }
+}
+
+#[cfg(not(windows))]
+unsafe fn native_ultrawide(_base: usize, _exe: &Path) -> bool {
+    false
+}
+
 /// `JAXE_ULTRAWIDE_DLL`: the community ultrawide mod (wider output sizes, field of view and HUD for them), loaded
 /// here and not as a `dxgi.dll` beside the exe: its patcher takes the first large program image it finds and gives
 /// up when it is not the title's; as a `dxgi.dll` it starts before the title is mapped and finds the AMD driver's
 /// DLL instead. Loaded now, with the title mapped and none of its code run, it finds it; the wait gives its patcher
 /// thread time to finish. The size comes from its own options file (`uw-options.ini`, the launcher writes it).
-fn load_ultrawide_mod() {
+/// Returns whether it loaded.
+fn load_ultrawide_mod() -> bool {
     let Some(path) = std::env::var_os("JAXE_ULTRAWIDE_DLL").filter(|p| !p.is_empty()) else {
-        return;
+        return false;
     };
     #[cfg(windows)]
     {
@@ -606,11 +669,12 @@ fn load_ultrawide_mod() {
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
         if module.is_null() {
             tracing::warn!(path = %std::path::Path::new(&path).display(), error = %std::io::Error::last_os_error(), "ultrawide mod did not load");
-            return;
+            return false;
         }
         tracing::info!(path = %std::path::Path::new(&path).display(), "ultrawide mod loaded");
         std::thread::sleep(std::time::Duration::from_millis(1500));
     }
+    cfg!(windows)
 }
 
 /// Closing jaxe's own presenting window (Alt+F4, its close button, a close message) ends the title cleanly.

@@ -337,16 +337,23 @@ impl Pending {
     /// choice is made under the queue's lock, where a first ask queues it
     /// ([`start`]): an ask before the choice is seen by it, and one after
     /// finds the pipeline not queued.
-    fn make(&self) {
+    fn make(&self, worker_pending: Option<&Arc<Pending>>) {
         if self.made.get().is_some() {
             return;
         }
         if let Some(why) = left_out(&self.shaders) {
             tracing::info!(pipeline = %self.key, reason = why, "pipeline: left out");
-            let _ = self.made.set(None);
-            let (lock, done) = &DONE;
-            let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-            done.notify_all();
+            let first_refusal = self.made.set(None).is_ok();
+            {
+                let (lock, done) = &DONE;
+                let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+                done.notify_all();
+            }
+            if first_refusal
+                && let Some(pending) = worker_pending
+            {
+                ret_b_worker(pending, why);
+            }
             return;
         }
         let host = || match &self.base {
@@ -830,7 +837,8 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    if claim(p) {
+    let made_on_title_thread = claim(p);
+    if made_on_title_thread {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else {
@@ -855,6 +863,16 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    if waited >= Duration::from_millis(250) {
+        tracing::info!(
+            frame,
+            ms = waited.as_millis() as u64,
+            pipeline = %p.key,
+            compute = p.computes(),
+            made_on_title_thread,
+            "pipeline: long wait on a title thread"
+        );
+    }
     // Remember slow compute loads (>= 50 ms) so future runs preload them ahead of dispatch.
     if p.computes()
         && waited >= Duration::from_millis(50)
@@ -1051,7 +1069,7 @@ fn claim(p: &Pending) -> bool {
 /// made" line after it never came).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    p.make();
+    p.make(None);
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished();
@@ -1186,22 +1204,22 @@ pub(crate) fn shared(p: Pending) -> Arc<Pending> {
         .clone()
 }
 
-/// Hands `p` to the workers unless it is queued or made, or one of its
-/// shaders is skipped (`JAXE_SKIP_PIPELINES`).
-fn queue(p: &Arc<Pending>) {
+/// Schedules `p` for preloading and returns whether it needs preload work.
+fn queue(p: &Arc<Pending>) -> bool {
     // One made and released already has its blob: its first draw makes it.
     if p.warmed.load(Ordering::Relaxed) {
-        return;
+        return false;
     }
     if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
-        return;
+        return false;
     }
-    // A compute pipeline no earlier run ever dispatched is not made ahead (game or Compile Shaders): it waits for
-    // its first use. Its blob only points into the driver's own cache, so with that cache cold (driver update,
-    // the driver starting a new cache) each costs 0.3-3 s: all 88k of them took ~5 h on an RX 9070 XT, the few
-    // thousand used ones minutes. JAXE_COMPUTE_ALL=1 makes all of them again.
     if p.computes() && !compute_all() && !was_used(&p.key) {
-        return;
+        if super::opening::enabled() {
+            return false;
+        }
+        // Explicit eager mode (`JAXE_LAZY_COMPUTE=0`, freeze fix): warm missing blobs
+        // on background workers without holding 88k live compute PSOs in RAM/VRAM.
+        p.lazy.store(true, Ordering::Relaxed);
     }
     // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
     // slow) are made only for their blob ([`Pending::lazy`]): with it on disk not at all, so they
@@ -1217,9 +1235,15 @@ fn queue(p: &Arc<Pending>) {
         p.lazy.store(true, Ordering::Relaxed);
     }
     start(p, QUEUED);
+    true
 }
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
+///
+/// Eager `JAXE_LAZY_COMPUTE=0` does not do this: it still makes only the compute pipelines
+/// an earlier run used. Making the whole list at load (the community port of 12-14) cost the
+/// drive bench 2 fps and one run that died during its settle on an RX 9070 XT, so the usage
+/// filter stays; a cold key is still made ahead once its blob has no history (below).
 fn compute_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"))
@@ -1271,6 +1295,9 @@ pub(crate) fn created(p: Pending) -> Arc<Pending> {
 /// start; each is made when first drawn (from its blob on disk when an earlier run made it, a quick load). The cost:
 /// a pipeline never made before is compiled at its first draw (a hitch, or pop-in with smooth compiles).
 fn preload() -> bool {
+    if strict_start() {
+        return true;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var_os("JAXE_PRELOAD").is_none_or(|v| v != "0");
@@ -1361,11 +1388,6 @@ fn listed() {
                     without_shader += 1;
                     continue;
                 };
-                for shader in &shaders {
-                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
-                        unique_shaders.push(Arc::clone(shader));
-                    }
-                }
                 let graphics = listed.graphics();
                 let variant = graphics
                     .as_ref()
@@ -1375,8 +1397,14 @@ fn listed() {
                     p.preload_resident.store(true, Ordering::Relaxed);
                     hot_marked += 1;
                 }
-                queue(&p);
-                queued += 1;
+                for shader in &p.shaders {
+                    if seen_shaders.insert(Arc::as_ptr(shader) as usize) {
+                        unique_shaders.push(Arc::clone(shader));
+                    }
+                }
+                if queue(&p) {
+                    queued += 1;
+                }
                 // The quad mask variant of a listed pipeline is not made ahead of
                 // time unless it is asked for ([`quad_prewarm`]): the host driver
                 // compiles each variant as its own pipeline (its own pixel
@@ -1391,12 +1419,13 @@ fn listed() {
                         q.preload_resident.store(true, Ordering::Relaxed);
                         hot_marked += 1;
                     }
-                    queue(&q);
-                    variants += 1;
+                    if queue(&q) {
+                        variants += 1;
+                    }
                 }
             }
-            // The shaders first: the workers translate them before they make the
-            // pipelines that use them.
+            // Translate the shaders of every listed pipeline before workers make the
+            // pipelines that use them (the ones made later still find theirs done).
             let pretranslate = unique_shaders.len();
             if pretranslate > 0 {
                 let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -1439,7 +1468,22 @@ static HOLD: AtomicBool = AtomicBool::new(false);
 /// later (the second batch of a first run, with no list; tens in play)
 /// are made beside the title.
 pub fn holding_input() -> bool {
-    HOLD.load(Ordering::Relaxed)
+    HOLD.load(Ordering::Acquire)
+}
+
+/// Benchmarks never dismiss the loading gate on a driver stall: a timeout is not completion.
+fn strict_start() -> bool {
+    static STRICT: OnceLock<bool> = OnceLock::new();
+    *STRICT.get_or_init(|| {
+        ["JAXE_DRIVE_BENCH", "JAXE_STRICT_SHADERS"]
+            .iter()
+            .any(|key| std::env::var_os(key).is_some_and(|v| v == "1"))
+    })
+}
+
+/// A benchmark must see the list queued and the queue drained before it starts.
+pub(super) fn ready_for_benchmark() -> bool {
+    LISTED_QUEUED.load(Ordering::Acquire) && !holding_input() && waiting() == 0
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1468,9 +1512,9 @@ pub fn wait_until_all_made() {
     let waiting = WAITING.load(Ordering::Relaxed);
     feeder();
     AT_PHASES.store(true, Ordering::Relaxed);
-    // After 60 s without a pipeline finished (the driver stuck on a last few), the title goes on: they are made
+    // After 60 s without a pipeline or translation finishing, the title goes on: the remaining pipelines are made
     // when drawn.
-    let mut moved = (FINISHED.load(Ordering::Relaxed), Instant::now());
+    let mut moved = (preload_progress(), Instant::now());
     // Hard cap: after this long, let the game start regardless. Pipelines that are
     // still missing will be compiled on-demand at first draw (a hitch, or pop-in
     // with smooth compiles). This prevents the multi-hour menu hold on cold caches.
@@ -1481,17 +1525,17 @@ pub fn wait_until_all_made() {
         .unwrap_or(Duration::from_secs(120));
     while WAITING.load(Ordering::Relaxed) > 0 {
         std::thread::sleep(Duration::from_millis(50));
-        let f = FINISHED.load(Ordering::Relaxed);
-        if f != moved.0 {
-            moved = (f, Instant::now());
-        } else if moved.1.elapsed() > Duration::from_secs(60) {
+        let progress = preload_progress();
+        if progress != moved.0 {
+            moved = (progress, Instant::now());
+        } else if !strict_start() && moved.1.elapsed() > Duration::from_secs(60) {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
-                "pipelines: none finished for 60 s; the title gets its input, the last few are made later"
+                "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later"
             );
             break;
         }
-        if began.elapsed() >= hard_cap {
+        if !strict_start() && began.elapsed() >= hard_cap {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
                 elapsed_s = began.elapsed().as_secs(),
@@ -1504,7 +1548,8 @@ pub fn wait_until_all_made() {
     tracing::info!(
         queued_at_its_start = waiting,
         ms = began.elapsed().as_millis() as u64,
-        "pipelines: the title's render phases are built, it was held until every queued pipeline was made"
+        still_queued = WAITING.load(Ordering::Relaxed),
+        "pipelines: the title's render phase preload wait ended"
     );
 }
 
@@ -1547,7 +1592,7 @@ pub(crate) fn precompile() -> u64 {
         let done = total.saturating_sub(left);
         if left < moved.0 || translating > moved.1 {
             moved = (left, translating, Instant::now());
-        } else if left > 0 && moved.2.elapsed() > Duration::from_secs(60) {
+        } else if !strict_start() && left > 0 && moved.2.elapsed() > Duration::from_secs(60) {
             println!(
                 "precompile: {left} left to the game (the driver is slow on them; {done} / {total} done)"
             );
@@ -1588,6 +1633,16 @@ pub(crate) fn precompile() -> u64 {
 /// Pipelines made of those ever queued (by workers and by title threads).
 static FINISHED: AtomicU64 = AtomicU64::new(0);
 
+/// The translation lane can be busy while no pipeline finishes.
+fn preload_progress() -> (u64, u64) {
+    (
+        FINISHED.load(Ordering::Relaxed),
+        TRANSLATED.load(Ordering::Relaxed),
+    )
+}
+
+static TRANSLATED: AtomicU64 = AtomicU64::new(0);
+
 /// One left the queue made.
 fn finished() {
     FINISHED.fetch_add(1, Ordering::Relaxed);
@@ -1609,7 +1664,7 @@ fn progress() {
         let mut batch_from = FINISHED.load(Ordering::Relaxed);
         let mut empty_since: Option<Instant> = None;
         let mut shown: Option<(u64, u64)> = None;
-        let mut stuck = (FINISHED.load(Ordering::Relaxed), Instant::now());
+        let mut stuck = (preload_progress(), Instant::now());
         let mut recorded = false;
         let mut last_counts = Instant::now();
         loop {
@@ -1635,18 +1690,24 @@ fn progress() {
             let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
             let of = made + waiting;
             let hold = HOLD.load(Ordering::Relaxed);
-            // Stuck on a last few the driver takes minutes over: the hold ends after 60 s without one finished.
-            let finished_now = FINISHED.load(Ordering::Relaxed);
-            if finished_now != stuck.0 {
-                stuck = (finished_now, Instant::now());
-            } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Relaxed) && stuck.1.elapsed() > Duration::from_secs(60) {
-                HOLD.store(false, Ordering::Relaxed);
-                tracing::warn!(left = waiting, "pipelines: none finished for 60 s; the title gets its input, the last few are made later");
+            // Let the title proceed after 60 s without a completed pipeline or shader translation
+            // (a strict benchmark start keeps waiting and says so).
+            let progress = preload_progress();
+            if progress != stuck.0 {
+                stuck = (progress, Instant::now());
+            } else if hold && waiting > 0 && LISTED_QUEUED.load(Ordering::Acquire) && stuck.1.elapsed() > Duration::from_secs(60) {
+                if strict_start() {
+                    tracing::warn!(left = waiting, "pipelines: still waiting before menu input");
+                    stuck.1 = Instant::now();
+                } else {
+                    HOLD.store(false, Ordering::Release);
+                    tracing::warn!(left = waiting, "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later");
+                }
             }
-            if waiting == 0 {
+            if waiting == 0 && LISTED_QUEUED.load(Ordering::Acquire) {
                 let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
-                    HOLD.store(false, Ordering::Relaxed);
+                if hold && since.elapsed() >= HOLD_EMPTY {
+                    HOLD.store(false, Ordering::Release);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
                 }
                 if !HOLD.load(Ordering::Relaxed) {
@@ -1677,7 +1738,9 @@ fn progress() {
     });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread for their progress, the title is not held at its menu");
-        HOLD.store(false, Ordering::Relaxed);
+        if !strict_start() {
+            HOLD.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -1995,7 +2058,7 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            p.make();
+            p.make(Some(p));
         }
         return;
     }
@@ -2143,6 +2206,7 @@ fn workers() -> bool {
                             // pipeline that already has the code.
                             Work::Shader(shader) => {
                                 let _ = shader.translated();
+                                TRANSLATED.fetch_add(1, Ordering::Relaxed);
                                 let ns =
                                     |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                                 let took = asked.elapsed();
@@ -2156,7 +2220,7 @@ fn workers() -> bool {
                                 let raised = raise_for_waiter(&p);
                                 let began = Instant::now();
                                 BUSY.fetch_add(1, Ordering::Relaxed);
-                                p.make();
+                                p.make(Some(&p));
                                 BUSY.fetch_sub(1, Ordering::Relaxed);
                                 if raised {
                                     set_own_priority(false);
@@ -2337,6 +2401,144 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
         );
     }
     None
+}
+
+// RET-B: memory-only non-mesh alternative for RDNA 4 weapon reticles (credit: Guru#3934).
+// Pending::made stays Some(None): neither profile is ever permission to dispatch the native MS.
+const RET_B_MESH: &str = "4cc64e0e379e2541432f68d50c56d5f117aaef7989bd48bb69ac40837540bc39";
+const RET_B_KEYS: [(&str, &str); 2] = [
+    (
+        "72e1239a2ae1e2d154d70f61968d01a4",
+        "bf445eb3943fccf8d8e0e0e04d6c0b6af34999a7fc976119ce74e37e352bf4aa",
+    ),
+    (
+        "ece0eb43e4bfacb0961ac6859b9b097b",
+        "c4c920f5e1b3aed6886f7a1b769830a47f1da4b9655565d702aab1a4cdd458f0",
+    ),
+];
+type RetBHost = super::host::ret_b::RetBHost;
+struct RetBMember {
+    pending: Arc<Pending>,
+    bundle: Arc<RetBHost>,
+}
+static RET_B_MEMBERS: [OnceLock<RetBMember>; 2] = [const { OnceLock::new() }; 2];
+static RET_B_CLAIM: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+static RET_B_BROKEN: AtomicBool = AtomicBool::new(false);
+static RET_B_EPOCH: OnceLock<u64> = OnceLock::new();
+
+fn ret_b_enabled() -> bool {
+    let switch = std::env::var_os("JAXE_ASTRA_RETICLE_RELAY")
+        .or_else(|| std::env::var_os("LARP_ASTRA_RETICLE_RELAY"));
+    let relay_on = match switch.as_deref().and_then(|v| v.to_str()).map(str::trim) {
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") => {
+            false
+        }
+        // On by default on AMD RDNA 4 (and when explicitly set to 1/on/true).
+        _ => true,
+    };
+    let amd = std::env::var_os("JAXE_AMD_LEAVE_OUT");
+    let amd_default = amd.is_none()
+        || amd
+            .as_deref()
+            .and_then(|v| v.to_str())
+            .is_some_and(|v| v.trim().is_empty() || v.trim().eq_ignore_ascii_case("default"));
+    relay_on && amd_default
+}
+
+fn ret_b_profile(key: &str) -> Option<usize> {
+    RET_B_KEYS.iter().position(|entry| entry.0 == key)
+}
+
+fn ret_b_worker(p: &Arc<Pending>, reason: &str) {
+    let Some(index) = ret_b_profile(&p.key) else {
+        return;
+    };
+    if !ret_b_enabled() {
+        return;
+    }
+    if let Err(why) = ret_b_compile(p, reason, index) {
+        tracing::warn!(
+            pipeline = %p.key,
+            why,
+            "RET-B: no alternate on this worker; native exclusion retained"
+        );
+    }
+}
+
+fn ret_b_compile(p: &Arc<Pending>, reason: &str, index: usize) -> Result<(), &'static str> {
+    if PREWARMING.load(Ordering::Relaxed) || RET_B_BROKEN.load(Ordering::Acquire) {
+        return Err("not an active gameplay worker");
+    }
+    if !matches!(p.made.get(), Some(None))
+        || p.base.is_some()
+        || p.shaders.len() != 2
+        || reason != "AMD driver crash workaround (JAXE_AMD_LEAVE_OUT=off draws it)"
+        || super::skipped_shader(&p.shaders).is_some()
+        || amd_glass_left_out(&p.shaders)
+        || p.shaders.iter().any(|s| leave_out().contains(&s.hash))
+        || amd_leave_out() != amd_leave_out_list(None, true).as_slice()
+    {
+        return Err("not a sole default AMD omission");
+    }
+    let host = crate::host::host().ok_or("no current host")?;
+    if crate::host::on_wine() || !host.is_amd() || !host.is_rdna4() {
+        return Err("wrong hardware scope");
+    }
+    let g = p.graphics.as_deref().ok_or("missing original graphics state")?;
+    let (key, ps) = RET_B_KEYS[index];
+    if key_of(p.shaders.iter().map(|s| (s.stage, s.hash.as_str())), Some(g)) != key
+        || ![("mesh", RET_B_MESH), ("pixel", ps)]
+            .iter()
+            .all(|&(stage, hash)| {
+                p.shaders.iter().any(|s| {
+                    s.stage == stage
+                        && s.hash == &hash[..16]
+                        && blake3::hash(&s.container).to_hex().as_str() == hash
+                })
+            })
+    {
+        return Err("shader bytes or complete graphics identity mismatch");
+    }
+    if RET_B_CLAIM[index].swap(true, Ordering::AcqRel) {
+        return Err("duplicate compile");
+    }
+    let Some(bundle) = RetBHost::new(key, &p.shaders, g) else {
+        RET_B_BROKEN.store(true, Ordering::Release);
+        return Err("alternate construction refused");
+    };
+    if RET_B_BROKEN.load(Ordering::Acquire) {
+        return Err("alternate marked unavailable");
+    }
+    let member = RetBMember {
+        pending: Arc::clone(p),
+        bundle: Arc::new(bundle),
+    };
+    RET_B_MEMBERS[index]
+        .set(member)
+        .map_err(|_| "duplicate bundle")?;
+    tracing::info!(
+        pipeline = %p.key,
+        "RET-B: non-mesh reticle bundle built; native exclusion retained"
+    );
+    if RET_B_MEMBERS.iter().all(|c| c.get().is_some())
+        && RET_B_EPOCH.set(crate::frame::current()).is_ok()
+    {
+        tracing::info!("RET-B: both visible and mask reticle alternatives ready from the next frame");
+    }
+    Ok(())
+}
+
+/// Nonblocking lookup for a ready RET-B replacement bundle.
+pub(super) fn ret_b_ready(p: &Arc<Pending>) -> Option<Arc<RetBHost>> {
+    let epoch = *RET_B_EPOCH.get()?;
+    if crate::frame::current() <= epoch
+        || RET_B_BROKEN.load(Ordering::Acquire)
+        || !matches!(p.made.get(), Some(None))
+    {
+        return None;
+    }
+    let member = RET_B_MEMBERS[ret_b_profile(&p.key)?].get()?;
+    Arc::ptr_eq(&member.pending, p).then(|| Arc::clone(&member.bundle))
 }
 
 #[cfg(test)]

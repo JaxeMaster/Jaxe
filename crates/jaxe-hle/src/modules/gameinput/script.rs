@@ -304,6 +304,10 @@ impl Scripted {
 }
 
 impl Source for Scripted {
+    fn playstation(&self, slot: usize) -> bool {
+        self.host.playstation(slot)
+    }
+
     fn pad(&mut self, slot: usize) -> Option<PadState> {
         let host = self.host.pad(slot);
         if slot != 0 {

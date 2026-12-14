@@ -49,8 +49,9 @@
 // The interface is the translation's (README "The one rule"): user data b0 space0, 8 dwords (4: table 0,
 // 5: table 1, 7: Other(260), the first group of this part of the dispatch); t252 and t253 space1; the
 // immediate samplers s0..s4, numbered as the translation numbers them (each one's words below); views
-// from the heap typed as the translation's handles. [numthreads(256, 1, 1)] as the translation; no
-// [WaveSize]: nothing depends on it.
+// from the heap typed as the translation's handles. [numthreads(256, 1, 1)] as the translation;
+// [WaveSize(32)]: the wave exchange uses groupshared + group barriers keyed by gi>>6 (console wave),
+// not host wave intrinsics, so halving the host wave width is safe and doubles SIMD occupancy.
 //
 // Arithmetic as the translation does it (jaxe-shader emit/lower.rs): v_mul_legacy_f32 is mul_legacy
 // (0 times anything is +0); v_fma_f32, v_fmac_f32, v_fmaak_f32 are mad; v_mad_f32 and v_madak_f32 a
@@ -260,6 +261,7 @@ int med3_i32_(int a, int b, int c) { int lo = min(a, b), hi = max(a, b); return 
 uint med3_i32(uint a, uint b, uint c) { return uint(med3_i32_(int(a), int(b), int(c))); }
 uint mul_hi_u32(uint a, uint b) { return uint((uint64_t(a) * uint64_t(b)) >> 32u); }
 
+[WaveSize(32)]
 [numthreads(256, 1, 1)]
 void main(uint3 group_id : SV_GroupID, uint gi : SV_GroupIndex)
 {

@@ -151,14 +151,14 @@ struct Api {
 static API: OnceLock<Result<Api, String>> = OnceLock::new();
 static VERSION: OnceLock<String> = OnceLock::new();
 
-/// The multiplier asked for (`JAXE_XESS_FG`: 2 to 4; anything else: off).
+/// The multiplier asked for (`JAXE_XESS_FG`: 2 to 6; 5x/6x unlocked via AMD-NR OptiScaler; anything else: off).
 fn asked() -> u32 {
     static ASKED: OnceLock<u32> = OnceLock::new();
     *ASKED.get_or_init(|| {
         std::env::var("JAXE_XESS_FG")
             .ok()
             .and_then(|v| v.trim().trim_end_matches(['x', 'X']).parse().ok())
-            .filter(|n| (2..=4).contains(n))
+            .filter(|n| (2..=6).contains(n))
             .unwrap_or(0)
     })
 }
@@ -299,6 +299,7 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
+    last_present: Option<std::time::Instant>,
 }
 
 // SAFETY: used under the presenter's lock, one thread at a time.
@@ -429,6 +430,7 @@ pub(crate) fn swap_chain(
         flags,
         enabled: false,
         tagged: false,
+        last_present: None,
     });
     CHAIN_PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
@@ -461,7 +463,7 @@ pub(crate) fn tag(
     hudless: &ID3D12Resource,
     hudless_state: D3D12_RESOURCE_STATES,
     size: [u32; 2],
-) -> Option<[ID3D12Resource; 2]> {
+) -> Option<std::sync::Arc<crate::dlssfg::InputCopies>> {
     let mut running = held();
     let r = running.as_mut()?;
     let api = api()?;
@@ -523,6 +525,13 @@ pub(crate) fn tag(
         }
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
+    let now = std::time::Instant::now();
+    let frame_render_time = r
+        .last_present
+        .replace(now)
+        .map_or(16.667, |prev| {
+            (now.duration_since(prev).as_secs_f32() * 1000.0).clamp(1.0, 200.0)
+        });
     let (view, projection) = input
         .camera
         .map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
@@ -530,19 +539,19 @@ pub(crate) fn tag(
         view,
         projection,
         jitter: input.jitter,
-        motion_scale: input.vectors_scale,
+        motion_scale: input.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
         reset_history: u32::from(input.reset || !r.enabled),
-        frame_render_time: 0.0,
+        frame_render_time,
     };
     let raw = list.as_raw();
-    // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
-    // kept by the next frame's dispatch only after this present).
+    // SAFETY: a live context and an open list; the resources live until the list has run (the caller holds
+    // `input.copies` on the list, keeping its Arc count > 1 so the 4-slot ring never reuses it in flight).
     let code = unsafe {
         let mut code = (api.tag_resource)(
             r.fg,
             raw,
             id,
-            &tag(RES_DEPTH, &input.depth, input.vectors_size, rest),
+            &tag(RES_DEPTH, &input.depth, input.render, rest),
         );
         if code == SUCCESS {
             code = (api.tag_resource)(
@@ -575,12 +584,12 @@ pub(crate) fn tag(
         }
         set_enabled(api, r, false);
         // Some may have been tagged (recorded into the list) before the failure.
-        return Some([input.depth, input.vectors]);
+        return Some(input.copies);
     }
     r.tagged = true;
     COUNTS[TAGGED].fetch_add(1, Relaxed);
     set_enabled(api, r, true);
-    Some([input.depth, input.vectors])
+    Some(input.copies)
 }
 
 /// For the status line ([`report`]): frames tagged, frames without the upscaler's inputs, presents, presents that

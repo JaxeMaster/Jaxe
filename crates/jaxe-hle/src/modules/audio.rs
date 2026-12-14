@@ -19,7 +19,7 @@
 use std::alloc::Layout;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::Instant;
 
@@ -293,6 +293,7 @@ pub extern "system" fn AcpHalAllocateShapeContexts(contexts: *mut ShapeContexts)
     *allocated = Some(arrays.map(|p| p as usize));
     let mut xma = XMA.write().unwrap_or_else(|e| e.into_inner());
     xma.array = arrays[4] as usize;
+    xma.active = ActiveVoices::new(counts[4] as usize);
     xma.slots = (0..counts[4])
         .map(|_| Slot {
             voice: Mutex::new(None),
@@ -413,12 +414,88 @@ struct Xma {
     array: usize,
     /// One entry per context.
     slots: Vec<Slot>,
+    active: ActiveVoices,
+}
+
+/// Which contexts hold a voice, so `pump` skips the rest. Changed under the slot's voice lock;
+/// only a hint: the decoder still checks the voice under its lock.
+struct ActiveVoices(Vec<AtomicU64>);
+
+impl ActiveVoices {
+    fn new(count: usize) -> Self {
+        Self((0..count.div_ceil(64)).map(|_| AtomicU64::new(0)).collect())
+    }
+
+    fn set(&self, index: u32, enabled: bool) {
+        let Some(word) = self.0.get(index as usize / 64) else {
+            return;
+        };
+        let bit = 1u64 << (index % 64);
+        if enabled {
+            word.fetch_or(bit, Ordering::Release);
+        } else {
+            word.fetch_and(!bit, Ordering::Release);
+        }
+    }
+
+    fn snapshot(&self, busy: &mut Vec<u32>) {
+        busy.clear();
+        for (i, word) in self.0.iter().enumerate() {
+            let mut bits = word.load(Ordering::Acquire);
+            while bits != 0 {
+                busy.push(i as u32 * 64 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod activity_tests {
+    use super::*;
+
+    #[test]
+    fn sparse_voice_snapshot_matches_sequential_updates() {
+        let mut busy = vec![900];
+        ActiveVoices::new(0).snapshot(&mut busy);
+        assert!(busy.is_empty());
+        let set = ActiveVoices::new(257);
+        let mut enabled = [false; 257];
+        for i in 0..4096 {
+            let index = i * 41 % enabled.len();
+            enabled[index] = (i / 29) % 2 == 0;
+            set.set(index as u32, enabled[index]);
+            set.snapshot(&mut busy);
+            assert!(busy.iter().copied().eq((0..257).filter(|&j| enabled[j as usize])));
+        }
+    }
+
+    #[test]
+    fn updates_do_not_lose_neighbors_in_the_same_word() {
+        let set = ActiveVoices::new(65);
+        std::thread::scope(|s| {
+            for worker in 0..8 {
+                let set = &set;
+                s.spawn(move || {
+                    for i in (worker..65).step_by(8) {
+                        set.set(i, true);
+                        set.set(i, false);
+                        set.set(i, true);
+                    }
+                });
+            }
+        });
+        let mut busy = Vec::new();
+        set.snapshot(&mut busy);
+        assert!(busy.into_iter().eq(0..65));
+    }
 }
 
 impl Xma {
     const EMPTY: Xma = Xma {
         array: 0,
         slots: Vec::new(),
+        active: ActiveVoices(Vec::new()),
     };
 }
 
@@ -544,10 +621,11 @@ impl Xma {
             },
         });
         *lock(&slot.ring) = Taken::default();
+        self.active.set(index, true);
         drop(voice);
         #[cfg(feature = "diagnostics")]
         count::ENABLES.fetch_add(1, Ordering::Relaxed);
-        wake_decoder();
+        wake_decoder(index);
     }
 
     fn disable(&self, index: u32) {
@@ -557,6 +635,7 @@ impl Xma {
         let slot = &self.slots[index as usize];
         let (voice, taken) = {
             let mut voice = lock_for_command(&slot.voice);
+            self.active.set(index, false);
             (voice.take(), *lock(&slot.ring))
         };
         #[cfg(feature = "diagnostics")]
@@ -628,18 +707,22 @@ impl Xma {
             }
         }
         drop(taken);
-        wake_decoder();
+        wake_decoder(index);
     }
 
-    /// Fills every enabled context's output as far as it has room, going
-    /// round the contexts a block at a time (the locks' text above).
-    /// `busy` is the caller's list, kept between calls for its memory.
-    /// Returns how many contexts are enabled.
-    fn pump(&self, busy: &mut Vec<u32>) -> u32 {
+    /// Fills the output of every enabled context of decoder `worker` of
+    /// `workers` (the contexts whose index is `worker` modulo `workers`) as
+    /// far as it has room, going round them a block at a time (the locks'
+    /// text above). `busy` is the caller's list, kept between calls for its
+    /// memory. Returns how many of its contexts are enabled.
+    fn pump(&self, busy: &mut Vec<u32>, worker: u32, workers: u32) -> u32 {
         let start = Instant::now();
-        busy.clear();
-        busy.extend(0..self.slots.len() as u32);
+        self.active.snapshot(busy);
+        busy.retain(|i| i % workers == worker);
         let mut active = 0;
+        // The shortest ring among them, in microseconds of sound: a pass longer than it can
+        // let that ring run dry.
+        let mut shortest_us = u64::MAX;
         let mut first = true;
         // Each round keeps the contexts it wrote a block for.
         while !busy.is_empty() {
@@ -652,14 +735,23 @@ impl Xma {
                 let Some(voice) = &mut *voice else {
                     return false;
                 };
-                active += u32::from(first);
+                if first {
+                    active += 1;
+                    shortest_us = shortest_us.min(ring_us(context));
+                }
                 step(index, context, voice, &slot.ring)
             });
             first = false;
         }
         let took = start.elapsed();
         if took.as_millis() >= 4 {
-            tracing::debug!(active, ms = took.as_millis(), "XMA decoding: a slow pass");
+            tracing::debug!(
+                worker,
+                active,
+                ms = took.as_millis(),
+                shortest_ring_ms = shortest_us as f64 / 1000.0,
+                "XMA decoding: a slow pass"
+            );
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -668,6 +760,14 @@ impl Xma {
         }
         active
     }
+}
+
+/// How long a context's whole output ring plays, in microseconds.
+fn ring_us(context: Context) -> u64 {
+    const RATES: [u64; 4] = [24_000, 32_000, 44_100, 48_000];
+    let blocks = u64::from(context.field(0, 22, 5));
+    let frames = blocks * SAMPLES_PER_BLOCK as u64 / context.channels() as u64;
+    frames * 1_000_000 / RATES[context.field(1, 27, 2) as usize]
 }
 
 /// Decodes and writes one output block of an enabled context whose ring
@@ -862,16 +962,63 @@ pub(crate) fn sound_threads() -> bool {
 /// Audio", which runs above every thread of a game); false if Windows
 /// refused.
 pub(crate) fn sound_class() -> bool {
+    sound_class_task().is_some()
+}
+
+/// [`sound_class`], with Windows' handle for the calling thread's task in
+/// the class (as a number), to take it out again
+/// ([`leave_sound_class`]); `None` if Windows refused.
+pub(crate) fn sound_class_task() -> Option<usize> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
         let name: Vec<u16> = "Pro Audio\0".encode_utf16().collect();
         let mut index = 0u32;
         // SAFETY: a null-terminated name and an output for the task index.
-        !unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) }.is_null()
+        let task = unsafe { AvSetMmThreadCharacteristicsW(name.as_ptr(), &mut index) };
+        (!task.is_null()).then_some(task as usize)
     }
     #[cfg(not(windows))]
-    false
+    None
+}
+
+/// Takes the calling thread out of the sound class: `task` from
+/// [`sound_class_task`] on this same thread.
+pub(crate) fn leave_sound_class(task: usize) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::AvRevertMmThreadCharacteristics;
+        // SAFETY: the calling thread's own task handle.
+        unsafe { AvRevertMmThreadCharacteristics(task as windows_sys::Win32::Foundation::HANDLE) };
+    }
+    #[cfg(not(windows))]
+    let _ = task;
+}
+
+/// A sound switch: `JAXE_<name>`, or the bare `<name>` (`APU_WORKERS`,
+/// `DSP_THREAD`) as they are passed around spelled that way.
+pub(crate) fn sound_switch(name: &str) -> Option<String> {
+    std::env::var(format!("JAXE_{name}"))
+        .or_else(|_| std::env::var(name))
+        .ok()
+}
+
+/// Sets up the calling thread, one of our own that does sound work apart
+/// from the title (`what` it does): the console's float mode, and Windows'
+/// class for sound threads at time critical priority ([`sound_threads`]).
+pub(crate) fn sound_worker(what: &'static str) {
+    super::placement::console_float_mode();
+    let (mut class, mut set) = (false, false);
+    #[cfg(windows)]
+    if sound_threads() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        };
+        class = sound_class();
+        // SAFETY: this thread's own priority.
+        set = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } != 0;
+    }
+    tracing::info!(what, class, set, "sound thread of ours: sound class, time critical");
 }
 
 thread_local! {
@@ -907,59 +1054,107 @@ pub(crate) fn sound_thread_seen() {
 /// it takes its turn again; a user of many cores who rather keeps the decoder
 /// out of the way of everything sets 0. If the thread does not start, the log
 /// says so and there is nothing to wake.
-fn wake_decoder() {
-    static DECODER: OnceLock<std::thread::Thread> = OnceLock::new();
-    DECODER
-        .get_or_init(|| {
-            let asked = std::env::var("JAXE_XMA_PRIORITY")
-                .ok()
-                .and_then(|v| v.trim().parse::<i32>().ok());
-            let priority = asked.map_or(1, |p| p.clamp(-2, 2));
-            // Not asked for: Windows' class for sound threads (`sound_threads`).
-            let classed = asked.is_none() && sound_threads();
-            tracing::info!(priority, classed, "XMA decoder: thread (JAXE_XMA_PRIORITY)");
-            std::thread::Builder::new()
-                .name("jaxe XMA decoder".into())
-                .spawn(move || {
-                    // Fading voices decode to denormal floats otherwise.
-                    super::placement::console_float_mode();
-                    #[cfg(windows)]
-                    if classed {
-                        use windows_sys::Win32::System::Threading::{
-                            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
-                        };
-                        let class = sound_class();
-                        // SAFETY: this thread's own priority.
-                        let set = unsafe {
-                            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)
-                        } != 0;
-                        tracing::info!(class, set, "XMA decoder: sound class, time critical");
-                    } else if priority != 0 {
-                        use windows_sys::Win32::System::Threading::{
-                            GetCurrentThread, SetThreadPriority,
-                        };
-                        // SAFETY: this thread's own priority.
-                        unsafe { SetThreadPriority(GetCurrentThread(), priority) };
-                    }
-                    #[cfg(feature = "diagnostics")]
-                    jaxe_gpu::on_report(count::report);
-                    let mut busy = Vec::new();
-                    loop {
-                        let _active = xma().pump(&mut busy);
-                        #[cfg(feature = "diagnostics")]
-                        let rested = Instant::now();
-                        // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
-                        std::thread::park_timeout(std::time::Duration::from_millis(2));
-                        #[cfg(feature = "diagnostics")]
-                        if _active > 0 {
-                            count::REST_US
-                                .fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
-                        }
-                    }
-                })
-                .map_or_else(|_| std::thread::current(), |h| h.thread().clone())
+///
+/// `JAXE_XMA_THREADS=<1..8>` (not given: 1) splits the contexts between that
+/// many decoder threads, context `i` on thread `i` modulo their count, each
+/// set up as above; `index` is the context whose decoder is woken. With one
+/// thread every context waits for all the others' blocks: 40 to 160 voices
+/// took 4 to 11 ms a pass on an i5-12600K, past the 2.7 ms of one block.
+fn wake_decoder(index: u32) {
+    static DECODERS: OnceLock<Vec<std::thread::Thread>> = OnceLock::new();
+    let decoders = DECODERS.get_or_init(|| {
+        let asked = std::env::var("JAXE_XMA_PRIORITY")
+            .ok()
+            .and_then(|v| v.trim().parse::<i32>().ok());
+        let priority = asked.map_or(1, |p| p.clamp(-2, 2));
+        // Not asked for: Windows' class for sound threads (`sound_threads`).
+        let classed = asked.is_none() && sound_threads();
+        let workers = xma_threads();
+        tracing::info!(
+            priority,
+            classed,
+            threads = workers,
+            "XMA decoder: thread (JAXE_XMA_PRIORITY, JAXE_XMA_THREADS)"
+        );
+        (0..workers)
+            .map(|worker| spawn_decoder(worker, workers, priority, classed))
+            .collect()
+    });
+    decoders[index as usize % decoders.len()].unpark();
+}
+
+/// The decoder threads `JAXE_XMA_THREADS` asks for: 1 to 8, 1 when unset or
+/// not a number.
+fn xma_threads() -> u32 {
+    parse_xma_threads(std::env::var("JAXE_XMA_THREADS").ok().as_deref())
+}
+
+fn parse_xma_threads(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|&n| n >= 1)
+        .map_or(1, |n| n.min(8))
+}
+
+/// Starts decoder thread `worker` of `workers` ([`wake_decoder`]); the
+/// calling thread's handle if it does not start (unparking it is harmless).
+fn spawn_decoder(worker: u32, workers: u32, priority: i32, classed: bool) -> std::thread::Thread {
+    let name = if workers == 1 {
+        "jaxe XMA decoder".to_string()
+    } else {
+        format!("jaxe XMA decoder {worker}")
+    };
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            // Fading voices decode to denormal floats otherwise.
+            super::placement::console_float_mode();
+            #[cfg(windows)]
+            if classed {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+                };
+                let class = sound_class();
+                // SAFETY: this thread's own priority.
+                let set =
+                    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }
+                        != 0;
+                tracing::info!(
+                    worker,
+                    class,
+                    set,
+                    "XMA decoder: sound class, time critical"
+                );
+            } else if priority != 0 {
+                use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+                // SAFETY: this thread's own priority.
+                unsafe { SetThreadPriority(GetCurrentThread(), priority) };
+            }
+            #[cfg(feature = "diagnostics")]
+            if worker == 0 {
+                jaxe_gpu::on_report(count::report);
+            }
+            let mut busy = Vec::new();
+            loop {
+                let _active = xma().pump(&mut busy, worker, workers);
+                #[cfg(feature = "diagnostics")]
+                let rested = Instant::now();
+                // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
+                // No voice: sleep until `enable` wakes this decoder (the park token covers
+                // an unpark between the scan and here).
+                if _active == 0 {
+                    std::thread::park();
+                } else {
+                    std::thread::park_timeout(std::time::Duration::from_millis(2));
+                }
+                #[cfg(feature = "diagnostics")]
+                if _active > 0 {
+                    count::REST_US
+                        .fetch_max(rested.elapsed().as_micros() as u64, Ordering::Relaxed);
+                }
+            }
         })
-        .unpark();
+        .map_or_else(|_| std::thread::current(), |h| h.thread().clone())
 }
 
 /// Runs an XMA command; false for one this does not know.
@@ -1119,9 +1314,11 @@ extern "system" fn submit(
     data: *const c_void,
     notification: u32,
 ) -> HRESULT {
-    static SEEN: Mutex<u64> = Mutex::new(0);
-    if command < 64 && *lock(&SEEN) & 1 << command == 0 {
-        *lock(&SEEN) |= 1 << command;
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    if tracing::enabled!(tracing::Level::DEBUG)
+        && command < 64
+        && SEEN.fetch_or(1 << command, Ordering::Relaxed) & (1 << command) == 0
+    {
         tracing::debug!(command, "audio coprocessor: first command of this kind");
     }
     let word = |at: usize| -> Option<u32> {
@@ -1221,5 +1418,21 @@ pub(crate) fn module() -> HleModule {
             hle_export!(ApuMapApuAddress),
             hle_export!(ApuMapVirtualAddress),
         ],
+    }
+}
+
+#[cfg(test)]
+mod xma_threads_tests {
+    use super::parse_xma_threads as parse;
+
+    #[test]
+    fn default_and_bounds() {
+        assert_eq!(parse(None), 1);
+        assert_eq!(parse(Some("")), 1);
+        assert_eq!(parse(Some("bad")), 1);
+        assert_eq!(parse(Some("0")), 1);
+        assert_eq!(parse(Some(" 4 ")), 4);
+        assert_eq!(parse(Some("8")), 8);
+        assert_eq!(parse(Some("50")), 8);
     }
 }
