@@ -737,9 +737,12 @@ unsafe fn sync_icon_sprite(sprite: *mut c_void, want: u32, title: &Title) -> boo
     if cur != want {
         // SAFETY: calling verified `GFx::Sprite::GotoFrame` on UI thread.
         unsafe { goto_frame(sprite, want) };
+        // SAFETY: read back CurrentFrame on the owning UI thread.
+        let after = unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
+        if after != want {
+            return false;
+        }
         if !LOGGED_FIRST_SWAP.swap(true, Ordering::Relaxed) {
-            // SAFETY: reading back `CurrentFrame` after `GotoFrame`.
-            let after = unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
             tracing::info!(
                 from = cur,
                 to = want,
@@ -793,25 +796,48 @@ unsafe fn sweep_movie_icons(movie_impl: usize, want: u32, title: &Title) {
     if movie_impl == 0 {
         return;
     }
+    sweep(&LIVE_SPRITES, &SYNCED, movie_impl, want, |addr| {
+        // SAFETY: the owner unregisters sprites before freeing them.
+        unsafe { sync_icon_sprite(addr as *mut c_void, want, title) }
+    });
+}
+
+fn sweep(
+    sprites: &Mutex<Vec<LiveSprite>>,
+    synced: &AtomicU8,
+    movie_impl: usize,
+    want: u32,
+    mut apply: impl FnMut(usize) -> bool,
+) {
+    // A newly created icon may still be waiting for its frame-zero tags.
+    // Retry on a later advance without spinning or blocking sibling icons.
+    let mut deferred = Vec::new();
     loop {
         let addr = {
-            let mut live = LIVE_SPRITES.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(entry) = live
-                .iter_mut()
-                .find(|e| e.movie_impl == movie_impl && e.last_frame != want)
-            else {
+            let mut live = sprites.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(entry) = live.iter_mut().find(|e| {
+                e.movie_impl == movie_impl && e.last_frame != want && !deferred.contains(&e.sprite)
+            }) else {
                 if live.iter().all(|e| e.last_frame == want) {
-                    SYNCED.store(want as u8, Ordering::Release);
+                    synced.store(want as u8, Ordering::Release);
                 }
                 return;
             };
-            SYNCED.store(u8::MAX, Ordering::Release);
+            synced.store(u8::MAX, Ordering::Release);
             entry.last_frame = want;
             entry.sprite
         };
-        // SAFETY: this movie's destructor hook unregisters before freeing.
-        // Frame-zero execution separately synchronizes newly created icons.
-        unsafe { sync_icon_sprite(addr as *mut c_void, want, title) };
+        if !apply(addr) {
+            deferred.push(addr);
+            let mut live = sprites.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(entry) = live
+                .iter_mut()
+                .find(|e| e.sprite == addr && e.movie_impl == movie_impl && e.last_frame == want)
+            {
+                entry.last_frame = u32::MAX;
+                synced.store(u8::MAX, Ordering::Release);
+            }
+        }
     }
 }
 
@@ -925,6 +951,35 @@ mod tests {
         InMemory, LARGEST_MOVIE_BYTES, Location, Request, TEXT_BUFFER_BYTES, TITLE, Title,
         UiString, UiText, address_text, movie_address,
     };
+
+    #[test]
+    fn unready_icon_retries_without_blocking_its_sibling() {
+        use super::{AtomicU8, LiveSprite, Ordering, sweep};
+        let icons = Mutex::new(
+            vec![1, 2]
+                .into_iter()
+                .map(|sprite| LiveSprite {
+                    sprite,
+                    movie_impl: 3,
+                    last_frame: 0,
+                })
+                .collect(),
+        );
+        let synced = AtomicU8::new(0);
+        let mut calls = Vec::new();
+        sweep(&icons, &synced, 3, 2, |addr| {
+            calls.push(addr);
+            addr != 1
+        });
+        assert_eq!(calls, [1, 2]);
+        assert_eq!(synced.load(Ordering::Acquire), u8::MAX);
+        sweep(&icons, &synced, 3, 2, |addr| {
+            calls.push(addr);
+            true
+        });
+        assert_eq!(calls, [1, 2, 1]);
+        assert_eq!(synced.load(Ordering::Acquire), 2);
+    }
 
     /// A UI runtime string block: twelve bytes of header, then the text and
     /// its NUL, in words so that it is aligned like the title's.
