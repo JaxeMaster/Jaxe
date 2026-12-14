@@ -21,12 +21,19 @@
 // shortcut: stereo and 512-frame convolutions, and the other block
 // transforms, are not computed (the title activates none); their outputs
 // are zeros. A command is computed where it is submitted, on the title's
-// mixer thread.
+// mixer thread, unless `JAXE_DSP_THREAD=1` (also read as `DSP_THREAD=1`)
+// is set: then a convolution's input is copied when it is submitted and
+// computed on a sound thread of ours ([`super::audio::sound_worker`]), and
+// the status block says it completed once its output is written, as the
+// coprocessor runs it beside the title. The title looks one block later
+// (21 ms at 1024 frames), and the computation takes a fraction of that; on
+// the mixer thread it delays every block the title mixes after it.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock, mpsc};
 
 use super::xasync::E_INVALIDARG;
 use super::xgameruntime::{HRESULT, S_OK};
@@ -73,6 +80,94 @@ pub struct Stream {
     /// A mono convolution of 1024-frame blocks, computed here ([`conv`]);
     /// `None` for every other stream, whose output is silence.
     conv: Option<conv::Convolver>,
+    /// Commands handed to the DSP thread and not yet computed
+    /// (`JAXE_DSP_THREAD`); deactivation waits for them.
+    pending: AtomicU32,
+}
+
+/// A convolution for the DSP thread: its input as submitted, where its
+/// output goes, and its ticket.
+struct Job {
+    stream: *mut Stream,
+    input: Box<[f32; conv::BLOCK]>,
+    gains: [f32; 2],
+    output: *mut f32,
+    ticket: u32,
+}
+
+// SAFETY: the stream outlives its jobs (`XDspDeactivate` waits for them);
+// only the DSP thread touches its convolver and writes its completion while
+// any is pending; the output buffer is the title's, which it reads one block
+// later, after the status says the command completed.
+unsafe impl Send for Job {}
+
+/// `JAXE_DSP_THREAD=1` (or `DSP_THREAD=1`): convolutions on a thread of
+/// ours.
+fn dsp_thread_on() -> bool {
+    parse_dsp_thread(super::audio::sound_switch("DSP_THREAD").as_deref())
+}
+
+fn parse_dsp_thread(value: Option<&str>) -> bool {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .is_some_and(|n| n != 0)
+}
+
+/// The DSP thread, started on the first convolution submitted; `None`
+/// without `JAXE_DSP_THREAD`, or where it did not start.
+fn dsp_thread() -> Option<&'static mpsc::Sender<Job>> {
+    static THREAD: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+    THREAD
+        .get_or_init(|| {
+            if !dsp_thread_on() {
+                return None;
+            }
+            let (send, receive) = mpsc::channel::<Job>();
+            let started = std::thread::Builder::new()
+                .name("jaxe audio DSP".into())
+                .spawn(move || {
+                    super::audio::sound_worker("audio DSP (reverb)");
+                    for job in receive {
+                        compute(job);
+                    }
+                });
+            match started {
+                Ok(_) => {
+                    tracing::info!(
+                        "audio DSP: convolutions run on a sound thread of ours, beside the title's mixer (JAXE_DSP_THREAD)"
+                    );
+                    Some(send)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "audio DSP: the thread did not start; convolutions run on the title's mixer thread");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Computes a job on the DSP thread and marks its command completed.
+fn compute(job: Job) {
+    // SAFETY: see `Job`.
+    let stream = unsafe { &mut *job.stream };
+    if let Some(c) = stream.conv.as_mut() {
+        // SAFETY: the title's output buffer holds one block of the stream.
+        let output = unsafe { std::slice::from_raw_parts_mut(job.output, conv::BLOCK) };
+        c.process(&job.input, job.gains, output);
+    }
+    complete(&mut stream.status, job.ticket);
+    stream.pending.fetch_sub(1, Ordering::Release);
+}
+
+/// Says command `ticket` completed, after its output.
+fn complete(status: &mut Status, ticket: u32) {
+    std::sync::atomic::fence(Ordering::Release);
+    // SAFETY: the status block is read by title code on other threads.
+    unsafe {
+        std::ptr::write_volatile(&mut status.result, S_OK);
+        std::ptr::write_volatile(&mut status.completed, ticket);
+    }
 }
 
 /// CPU convolution of mono 1024-frame blocks with a partitioned
@@ -335,6 +430,7 @@ pub extern "system" fn XDspActivate(
     let new = Box::new(Stream {
         dsp,
         conv,
+        pending: AtomicU32::new(0),
         frames: desc.frames,
         channels: desc.channels,
         status: Box::new(Status {
@@ -358,6 +454,10 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     }
     // SAFETY: made by `XDspActivate`; deactivated once.
     let stream = unsafe { Box::from_raw(stream) };
+    // The DSP thread may still be computing its last command.
+    while stream.pending.load(Ordering::Acquire) != 0 {
+        std::thread::yield_now();
+    }
     // SAFETY: the connection outlives its streams.
     let dsp = unsafe { &*stream.dsp };
     *dsp.active.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
@@ -376,6 +476,34 @@ pub extern "system" fn XDspSubmitCommand(
     }
     // SAFETY: a stream from `XDspActivate`, the title's command.
     let (stream, command) = unsafe { (&mut *stream, &*command) };
+    if stream.conv.is_some()
+        && !command.output.is_null()
+        && !command.input.is_null()
+        && let Some(thread) = dsp_thread()
+    {
+        // SAFETY: the title's input holds one block of the stream (1024 mono frames).
+        let input = Box::new(unsafe { command.input.cast::<[f32; conv::BLOCK]>().read() });
+        let status = &mut *stream.status;
+        let next = status.submitted.wrapping_add(1);
+        // SAFETY: the status block is read by title code on other threads.
+        unsafe { std::ptr::write_volatile(&mut status.submitted, next) };
+        stream.pending.fetch_add(1, Ordering::AcqRel);
+        let job = Job {
+            stream: stream as *mut Stream,
+            input,
+            gains: command.gains,
+            output: command.output,
+            ticket: next,
+        };
+        if let Err(mpsc::SendError(job)) = thread.send(job) {
+            compute(job);
+        }
+        if !ticket.is_null() {
+            // SAFETY: optional out parameter.
+            unsafe { ticket.write(next) };
+        }
+        return S_OK;
+    }
     if !command.output.is_null() {
         if let (Some(c), false) = (stream.conv.as_mut(), command.input.is_null()) {
             // SAFETY: the title's input and output buffers each hold one
@@ -421,5 +549,48 @@ pub(crate) fn module() -> HleModule {
             hle_export!(XDspDeactivate),
             hle_export!(XDspSubmitCommand),
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `JAXE_DSP_THREAD`: on for a non-zero number.
+    #[test]
+    fn dsp_thread_parse() {
+        assert!(!parse_dsp_thread(None));
+        assert!(!parse_dsp_thread(Some("0")));
+        assert!(!parse_dsp_thread(Some("yes")));
+        assert!(parse_dsp_thread(Some(" 1 ")));
+    }
+
+    /// A job computed on the DSP thread marks its command completed and
+    /// is no longer pending.
+    #[test]
+    fn job_completes_its_command() {
+        let mut stream = Box::new(Stream {
+            dsp: std::ptr::null_mut(),
+            frames: conv::BLOCK as u32,
+            channels: 1,
+            status: Box::new(Status {
+                submitted: 1,
+                completed: 0,
+                reserved: 0,
+                result: E_INVALIDARG,
+            }),
+            conv: None,
+            pending: AtomicU32::new(1),
+        });
+        let mut output = vec![1.0f32; conv::BLOCK];
+        compute(Job {
+            stream: &mut *stream,
+            input: Box::new([0.0; conv::BLOCK]),
+            gains: [1.0, 1.0],
+            output: output.as_mut_ptr(),
+            ticket: 1,
+        });
+        assert_eq!((stream.status.completed, stream.status.result), (1, S_OK));
+        assert_eq!(stream.pending.load(Ordering::Acquire), 0);
     }
 }

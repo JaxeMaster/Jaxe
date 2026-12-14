@@ -357,6 +357,50 @@ fn chosen() -> Option<usize> {
     Some(wanted as usize)
 }
 
+/// The processors of the sound pool (`JAXE_XMA_POOL`,
+/// [`super::audio::xma_pool`]): the process's processors that the title's
+/// threads are not bound to (on a CPU of two kinds of core, its efficient
+/// cores). `None` where the title's threads are bound to none, or to all:
+/// then there is no processor apart from them, and nothing is bound.
+pub(crate) fn audio_pool() -> Option<u64> {
+    static POOL: OnceLock<Option<u64>> = OnceLock::new();
+    *POOL.get_or_init(|| {
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        let allowed = if get(process, &mut allowed, &mut system) != 0 {
+            allowed as u64
+        } else {
+            0
+        };
+        let pool = bound_to()
+            .map(|title| allowed & !(title as u64))
+            .filter(|&pool| pool != 0);
+        match pool {
+            Some(pool) => tracing::info!(
+                pool = listed(pool),
+                title = listed(bound_to().unwrap_or(0) as u64),
+                "sound pool: our sound threads are bound to the processors apart from the title's (JAXE_XMA_POOL)"
+            ),
+            None => tracing::warn!(
+                "sound pool: the title's threads are not bound apart from other processors (JAXE_CORES=fast on a \
+                 CPU of two kinds of core); our sound threads are not bound (JAXE_XMA_POOL)"
+            ),
+        }
+        pool
+    })
+}
+
+/// Binds the calling thread to the sound pool ([`audio_pool`]); false
+/// where there is none or the host refused.
+pub(crate) fn join_audio_pool() -> bool {
+    let Some(mask) = audio_pool() else {
+        return false;
+    };
+    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+    set(current_thread(), mask as usize) != 0
+}
+
 /// Whose a bound thread is.
 #[derive(Clone, Copy)]
 enum Side {
