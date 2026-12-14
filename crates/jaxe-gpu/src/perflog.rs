@@ -261,7 +261,7 @@ fn file_name() -> String {
 }
 
 /// The process's committed private bytes.
-fn commit_bytes() -> u64 {
+pub(crate) fn commit_bytes() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
