@@ -1195,15 +1195,20 @@ fn queue_wheel_scroll(ws: &mut WheelState, delta: i16, invert: bool) {
 }
 
 // On by default for keyboard and mouse (JAXE_RADIO_SCROLL=0 turns it off). Never attach to a manually opened radial.
-static RADIO_SCROLL: LazyLock<bool> =
-    LazyLock::new(|| !std::env::var("JAXE_RADIO_SCROLL").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
+static RADIO_SCROLL: LazyLock<bool> = LazyLock::new(|| {
+    !std::env::var("JAXE_RADIO_SCROLL").is_ok_and(|v| matches!(v.trim(), "0" | "off"))
+});
 static RADIO: Mutex<Option<RadioScroll>> = Mutex::new(None);
+
+const RADIO_SETTLE_MS: u64 = 100;
+const RADIO_HOLD_MS: u64 = 1000;
 
 #[derive(Default)]
 struct RadioScroll {
     wheel: mnk::Wheel,
     opening: Option<u64>,
-    visible: bool,
+    visible_since: Option<u64>,
+    release_at: u64,
 }
 
 fn radio_buttons(state: &mut Option<RadioScroll>, mode: InputMode, driving: bool, ms: u64) -> u32 {
@@ -1212,8 +1217,8 @@ fn radio_buttons(state: &mut Option<RadioScroll>, mode: InputMode, driving: bool
         return 0;
     }
     let radio = state.get_or_insert_with(RadioScroll::default);
-    if (radio.visible && mode == InputMode::Gameplay)
-        || (!radio.visible
+    if (radio.visible_since.is_some() && mode == InputMode::Gameplay)
+        || (radio.visible_since.is_none()
             && radio
                 .opening
                 .is_some_and(|start| ms.saturating_sub(start) >= 750))
@@ -1233,11 +1238,19 @@ fn radio_buttons(state: &mut Option<RadioScroll>, mode: InputMode, driving: bool
         *state = None;
         return 0;
     }
-    radio.visible = true;
-    match radio.wheel.poll(ms) {
+    // Give the selector time to accept input before consuming the first detent.
+    let visible = *radio.visible_since.get_or_insert(ms);
+    if ms.saturating_sub(visible) < RADIO_SETTLE_MS {
+        return super::LEFT;
+    }
+    let pulse = radio.wheel.poll(ms);
+    if pulse.is_some() {
+        radio.release_at = ms + RADIO_HOLD_MS;
+    }
+    match pulse {
         Some(mnk::WHEEL_UP) => super::LEFT | RIGHT_SHOULDER,
         Some(mnk::WHEEL_DOWN) => super::LEFT | LEFT_SHOULDER,
-        _ if radio.wheel.pending() => super::LEFT,
+        _ if radio.wheel.pending() || ms < radio.release_at => super::LEFT,
         _ => {
             *state = None;
             0
@@ -2316,16 +2329,39 @@ mod tests {
         wheel.scroll(-120);
         let left = super::super::LEFT;
         assert_eq!(radio_buttons(&mut state, Gameplay, true, 1), left);
+        let mut sample = |ms| radio_buttons(&mut state, RadialWheel, true, ms);
+        assert_eq!(sample(100), left);
+        assert_eq!(sample(199), left);
+        assert_eq!(sample(200), left | RIGHT_SHOULDER);
+        assert_eq!(sample(280), left);
+        assert_eq!(sample(320), left | LEFT_SHOULDER);
+        assert_eq!(sample(400), left);
+        assert_eq!(sample(1319), left);
+        assert_eq!(sample(1320), 0);
+        assert!(state.is_none());
+    }
+
+    #[test]
+    fn radio_scroll_during_hold_extends_the_selector_without_reopening() {
+        use InputMode::*;
+        let mut state = None;
+        let left = super::super::LEFT;
+        radio_buttons(&mut state, Gameplay, true, 0);
+        state.as_mut().unwrap().wheel.scroll(120);
+        assert_eq!(radio_buttons(&mut state, Gameplay, true, 1), left);
+        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 20), left);
         assert_eq!(
-            radio_buttons(&mut state, RadialWheel, true, 100),
+            radio_buttons(&mut state, RadialWheel, true, 120),
             left | RIGHT_SHOULDER
         );
-        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 180), left);
+        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 500), left);
+        state.as_mut().unwrap().wheel.scroll(-120);
         assert_eq!(
-            radio_buttons(&mut state, RadialWheel, true, 220),
+            radio_buttons(&mut state, RadialWheel, true, 900),
             left | LEFT_SHOULDER
         );
-        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 300), 0);
+        assert_eq!(radio_buttons(&mut state, RadialWheel, true, 1200), left);
+        assert_eq!(radio_buttons(&mut state, Menu, true, 1201), 0);
         assert!(state.is_none());
     }
 
