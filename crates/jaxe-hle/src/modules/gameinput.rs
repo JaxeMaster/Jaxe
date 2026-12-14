@@ -26,6 +26,9 @@ use crate::{HleExport, HleModule};
 
 mod haptics;
 pub mod mnk;
+mod prompts;
+
+pub use prompts::{auto_prompts, enable_auto_prompts};
 pub mod mouse;
 mod native_mouse;
 pub mod padcfg;
@@ -378,6 +381,7 @@ const _: () = assert!(size_of::<KeyState>() == 12 && size_of::<PadState>() == 28
 
 /// The host's input.
 trait Source: Send {
+    fn playstation(&self, slot: usize) -> bool;
     /// The pad in host slot `slot`, `None` when the slot is empty.
     fn pad(&mut self, slot: usize) -> Option<PadState>;
     /// Keys held down; none while the title's window lacks focus.
@@ -901,7 +905,7 @@ pub struct Hub {
     devices: [Device; DEVICES],
     /// Apart from the state: XInput can be slow, and the title reads
     /// readings every frame.
-    source: Mutex<Box<dyn Source>>,
+    source: Mutex<(Box<dyn Source>, prompts::Activity)>,
     /// Sets motor speeds on the host; taken by the rumble thread alone.
     rumbler: Mutex<Rumbler>,
     /// The motor levels the title asked for last on each pad and the rumble
@@ -940,7 +944,7 @@ impl Hub {
             devices: std::array::from_fn(Device::new),
             rumbler: Mutex::new(source.rumbler()),
             rumble: [const { AtomicU64::new(0) }; PADS],
-            source: Mutex::new(source),
+            source: Mutex::new((source, prompts::Activity::default())),
             state: Mutex::new(State {
                 slots: Default::default(),
                 callbacks: Vec::new(),
@@ -1003,7 +1007,8 @@ impl Hub {
         stats::poll_begins();
         let (pads, keys) = {
             let asked = Instant::now();
-            let mut source = lock(&self.source);
+            let mut input = lock(&self.source);
+            let (source, activity) = &mut *input;
             let wait = asked.elapsed();
             let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             // `JAXE_TRAINER=1`: publish host pad buttons to a mod menu's shared page and hold menu buttons while open.
@@ -1016,6 +1021,9 @@ impl Hub {
             }
             let typed = Instant::now();
             let keys = source.keys();
+            if auto_prompts() {
+                activity.poll(&pads, &keys, source.as_ref());
+            }
             stats::poll_host(wait, typed.elapsed());
             (pads, keys)
         };
@@ -1037,6 +1045,9 @@ impl Hub {
         // a wheel or a remapper's virtual pad no longer leaves the real one unseen).
         let pads = joined(pads);
         let mut overlay = native_mouse::sample_overlay(&pads, &keys);
+        if auto_prompts() {
+            jaxe_game::prompts::driving_keys(overlay.seat == crate::mousehook::VehicleSeat::Driver);
+        }
         if jaxe_gpu::pipeline::holding_input() {
             overlay.pad = PadState::default();
             overlay.lt_override = None;
@@ -1926,6 +1937,10 @@ mod host {
     }
 
     impl Source for Host {
+        fn playstation(&self, slot: usize) -> bool {
+            PS_SLOT_IDS[slot].load(Ordering::Relaxed) != u64::MAX
+        }
+
         fn pad(&mut self, slot: usize) -> Option<PadState> {
             // The slots are asked about once here, so that the first poll
             // sees the pads there are, then by a thread of their own.

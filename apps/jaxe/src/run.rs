@@ -161,7 +161,7 @@ pub fn run(
     }
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   JAXE_PROMPTS=auto (default): PlayStation prompts if a DualSense/DS4 pad is connected
+    //   JAXE_PROMPTS=auto (default): follow the last active physical input device
     //   JAXE_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   JAXE_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   JAXE_PROMPTS=xbox: keep stock Xbox prompts
@@ -178,14 +178,14 @@ pub fn run(
             Some("keys" | "keycaps" | "keyboard" | "kb") => {
                 Some(jaxe_game::prompts::Style::KeyCaps)
             }
-            _ if jaxe_hle::modules::gameinput::playstation_pad_present() => {
-                Some(jaxe_game::prompts::Style::PlayStation)
-            }
-            _ => None,
+            _ => Some(jaxe_game::prompts::Style::Auto),
         };
         // Key caps name the keys `bindings.ini` binds (first choice of each control) as the
         // player's layout prints them, not the stand-in pad's fixed keys.
-        if style == Some(jaxe_game::prompts::Style::KeyCaps) {
+        if matches!(
+            style,
+            Some(jaxe_game::prompts::Style::KeyCaps | jaxe_game::prompts::Style::Auto)
+        ) {
             jaxe_game::prompts::use_bound_keys(jaxe_hle::modules::gameinput::prompt_keys());
             // The driver seat's keys, where several act otherwise: icons are swapped to them live while driving
             // (`jaxe_hle::iconswap`).
@@ -196,6 +196,7 @@ pub fn run(
         }
         if let Some(style) = style {
             let label = match style {
+                jaxe_game::prompts::Style::Auto => "Automatic button icons",
                 jaxe_game::prompts::Style::PlayStation => "PlayStation symbols",
                 jaxe_game::prompts::Style::KeyCaps => "Keyboard key caps",
             };
@@ -203,7 +204,10 @@ pub fn run(
                 match unsafe { jaxe_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => {
                         println!("prompts        {label}: hook placed");
-                        // Key caps: the driver seat's keys shown live by swapping icon numbers.
+                        if style == jaxe_game::prompts::Style::Auto {
+                            jaxe_hle::modules::gameinput::enable_auto_prompts();
+                        }
+                        // Only fixed key caps need icon swaps. Auto has a driving frame.
                         if style == jaxe_game::prompts::Style::KeyCaps {
                             // SAFETY: the mapped, bound image; no title thread runs yet.
                             unsafe { jaxe_hle::iconswap::install(image.base()) };

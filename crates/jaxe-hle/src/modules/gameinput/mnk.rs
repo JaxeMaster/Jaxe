@@ -401,6 +401,7 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         _ => return false,
     };
     if held {
+        super::prompts::mouse_input();
         LATCHED.fetch_or(1 << vk, Ordering::Relaxed);
         if CAPTURING_REBIND.load(Ordering::Relaxed) {
             REBIND_MOUSE_VK.store(vk, Ordering::Relaxed);
