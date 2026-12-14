@@ -345,6 +345,72 @@ fn labels_for(
         .collect()
 }
 
+static MOUSE_STICK: OnceLock<&'static str> = OnceLock::new();
+
+/// Use the same modifier the native mouse overlay checks. With no printable
+/// binding the normal directional keys remain available.
+pub fn use_mouse_stick(keys: &[u8]) {
+    if let Some(name) = keys.iter().find_map(|&vk| key_label(vk)) {
+        let _ = MOUSE_STICK.set(name);
+    }
+}
+
+/// A mouse with a split top and arrows for the requested axes. A stick
+/// click is a different action and must keep its own binding.
+fn mouse_label(
+    controls: &[PadControl],
+    modifier: &str,
+    glyphs: &HashMap<char, Glyph>,
+) -> Option<Vec<Contour>> {
+    use PadControl as C;
+    let mut arrows = Vec::new();
+    for control in controls {
+        let (x, y) = match control {
+            C::RightStickUp => (0, -1),
+            C::RightStickDown => (0, 1),
+            C::RightStickLeft => (-1, 0),
+            C::RightStickRight => (1, 0),
+            _ => return None,
+        };
+        let point = |distance, side| Point {
+            x: 640 + x * distance - y * side,
+            y: 410 + y * distance + x * side,
+        };
+        let base = if x == 0 { 260 } else { 230 };
+        let tip = point(base + if x == 0 { 95 } else { 135 }, 0);
+        arrows.push(Contour {
+            start: tip,
+            edges: vec![
+                Edge::Line(point(base, 100)),
+                Edge::Line(point(base, -100)),
+                Edge::Line(tip),
+            ],
+        });
+    }
+    let at = |x, y| Point { x, y };
+    let line = |x, y| Edge::Line(at(x, y));
+    let curve = |cx, cy, x, y| Edge::Curve {
+        control: at(cx, cy),
+        to: at(x, y),
+    };
+    arrows.push(Contour {
+        start: at(610, 185),
+        edges: vec![
+            line(610, 380),
+            line(670, 380),
+            line(670, 185),
+            curve(820, 185, 820, 350),
+            line(820, 465),
+            curve(820, 635, 640, 635),
+            curve(460, 635, 460, 465),
+            line(460, 350),
+            curve(460, 185, 610, 185),
+        ],
+    });
+    arrows.extend(place_label(&[modifier], glyphs, 970.0, 320.0)?);
+    Some(arrows)
+}
+
 /// The key cap: a rounded square, clockwise.
 fn cap() -> Contour {
     let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
@@ -372,6 +438,15 @@ fn cap() -> Contour {
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
 /// in two rows of two keys for four. `None` when a character has no glyph.
 fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
+    place_label(keys, glyphs, f64::from(CELL_TWIPS) / 2.0, TALLEST_ROW_TWIPS)
+}
+
+fn place_label(
+    keys: &[&str],
+    glyphs: &HashMap<char, Glyph>,
+    center_y: f64,
+    row_height: f64,
+) -> Option<Vec<Contour>> {
     let rows: Vec<String> = if keys.len() == 4 {
         keys.chunks(2).map(<[&str]>::concat).collect()
     } else {
@@ -422,7 +497,7 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     let room = f64::from(CELL_TWIPS - 2 * LABEL_MARGIN_TWIPS);
     let scale = (room / widest)
         .min(room / (bottom - top))
-        .min(TALLEST_ROW_TWIPS / tallest_row);
+        .min(row_height / tallest_row);
     let middle = f64::from(CELL_TWIPS) / 2.0;
     let mut contours = Vec::new();
     for (row, (low, high)) in placed.iter().zip(&widths) {
@@ -433,7 +508,7 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
         )]
         let twips = |[x, y]: EmPoint| Point {
             x: (middle + (x - (low + high) / 2.0) * scale).round() as i32,
-            y: (middle + (y - (top + bottom) / 2.0) * scale).round() as i32,
+            y: (center_y + (y - (top + bottom) / 2.0) * scale).round() as i32,
         };
         contours.extend(row.iter().map(|contour| contour.map(twips)));
     }
@@ -591,6 +666,7 @@ fn key_caps_bodies(
         .iter()
         .filter_map(|icon| input_labels(controls(icon.number)?))
         .flatten()
+        .chain(MOUSE_STICK.get().copied())
         .flat_map(str::chars)
     {
         if asked.insert(character)
@@ -606,11 +682,14 @@ fn key_caps_bodies(
         let [(_, back), (_, front), rest @ ..] = icon.shapes.as_slice() else {
             continue;
         };
-        let Some(keys) = controls(icon.number).and_then(input_labels) else {
+        let Some(controls) = controls(icon.number) else {
             continue;
         };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
-        else {
+        let outline = MOUSE_STICK
+            .get()
+            .and_then(|modifier| mouse_label(controls, modifier, &glyphs))
+            .or_else(|| label(&input_labels(controls)?, &glyphs));
+        let Some(label) = outline.and_then(|outline| gfx::shape(*front, BLACK, &outline)) else {
             continue;
         };
         // Fill style 0, as the title's own shapes have it: with the cap's
@@ -864,6 +943,41 @@ mod tests {
             }],
             advance_ems: 0.6,
         })
+    }
+
+    #[test]
+    fn mouse_steering_labels_keep_directions_and_leave_stick_click_alone() {
+        let glyphs = squares("AltM5");
+        for (number, count) in [
+            (21, 1),
+            (22, 1),
+            (23, 1),
+            (24, 1),
+            (26, 4),
+            (27, 2),
+            (28, 2),
+            (29, 4),
+        ] {
+            let controls = controls(number).unwrap();
+            let outline = super::mouse_label(controls, "Alt", &glyphs).unwrap();
+            // One arrow per direction, the mouse body and three test glyphs.
+            assert_eq!(outline.len(), count + 1 + 3);
+            assert!(
+                outline
+                    .iter()
+                    .flat_map(Contour::points)
+                    .all(|p| (50..1230).contains(&p.x) && (50..1230).contains(&p.y))
+            );
+            assert!(super::gfx::shape(1, super::BLACK, &outline).is_some());
+            assert_ne!(
+                super::mouse_label(controls, "M5", &glyphs).unwrap(),
+                outline
+            );
+        }
+        for number in [17, 25, 30] {
+            assert!(super::mouse_label(controls(number).unwrap(), "Alt", &glyphs).is_none());
+        }
+        assert!(super::mouse_label(controls(26).unwrap(), "Alt", &squares("A")).is_none());
     }
 
     /// A square glyph for each character of `text`.

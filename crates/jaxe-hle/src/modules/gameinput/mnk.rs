@@ -1221,6 +1221,15 @@ pub fn want_key_prompts() -> bool {
     }
 }
 
+/// The manual mouse override works even when the camera is still polling.
+pub fn right_stick_mouse_keys() -> Vec<u8> {
+    if super::native_mouse_enabled() {
+        current().right_stick_mouse.clone()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Maps the active `bindings.ini` keys onto `jaxe_game::prompts::PadControl`
 /// so redrawn HUD/menu keycaps show the player's actual bindings.
 pub fn prompt_keys() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
