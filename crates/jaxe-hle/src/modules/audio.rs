@@ -917,36 +917,16 @@ pub(crate) fn leave_sound_class(task: usize) {
 }
 
 /// A sound switch: `JAXE_<name>`, or the bare `<name>` (`APU_WORKERS`,
-/// `DSP_THREAD`, `XMA_POOL`) as they are passed around spelled that way.
+/// `DSP_THREAD`) as they are passed around spelled that way.
 pub(crate) fn sound_switch(name: &str) -> Option<String> {
     std::env::var(format!("JAXE_{name}"))
         .or_else(|_| std::env::var(name))
         .ok()
 }
 
-/// `JAXE_XMA_POOL=1` (or `XMA_POOL=1`): our own sound threads (the XMA
-/// decoders, the audio decoder's workers of `JAXE_APU_WORKERS`, the DSP
-/// thread of `JAXE_DSP_THREAD`) make one pool bound to the processors the
-/// title's threads are not bound to ([`super::placement::audio_pool`]): on
-/// a CPU of two kinds of core, its efficient cores. Unbound, Windows moves
-/// them among the processors the title's dozen threads at the highest
-/// ordinary priority and the frame threads keep busy, and a decoder woken
-/// for a block waits its turn behind them or is moved mid-block; in the pool
-/// they share cores only with pipeline compiles, storage and the host's
-/// libraries, which their sound class runs above.
-pub(crate) fn xma_pool() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        sound_switch("XMA_POOL")
-            .and_then(|v| v.trim().parse::<u32>().ok())
-            .is_some_and(|n| n != 0)
-    })
-}
-
 /// Sets up the calling thread, one of our own that does sound work apart
-/// from the title (`what` it does): the console's float mode, Windows' class
-/// for sound threads at time critical priority ([`sound_threads`]), and the
-/// sound pool ([`xma_pool`]).
+/// from the title (`what` it does): the console's float mode, and Windows'
+/// class for sound threads at time critical priority ([`sound_threads`]).
 pub(crate) fn sound_worker(what: &'static str) {
     super::placement::console_float_mode();
     let (mut class, mut set) = (false, false);
@@ -959,14 +939,7 @@ pub(crate) fn sound_worker(what: &'static str) {
         // SAFETY: this thread's own priority.
         set = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) } != 0;
     }
-    let pooled = xma_pool() && super::placement::join_audio_pool();
-    tracing::info!(
-        what,
-        class,
-        set,
-        pooled,
-        "sound thread of ours: sound class, time critical, sound pool (JAXE_XMA_POOL)"
-    );
+    tracing::info!(what, class, set, "sound thread of ours: sound class, time critical");
 }
 
 thread_local! {
@@ -1077,10 +1050,6 @@ fn spawn_decoder(worker: u32, workers: u32, priority: i32, classed: bool) -> std
                 use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
                 // SAFETY: this thread's own priority.
                 unsafe { SetThreadPriority(GetCurrentThread(), priority) };
-            }
-            if xma_pool() {
-                let pooled = super::placement::join_audio_pool();
-                tracing::info!(worker, pooled, "XMA decoder: in the sound pool (JAXE_XMA_POOL)");
             }
             #[cfg(feature = "diagnostics")]
             if worker == 0 {
