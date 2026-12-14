@@ -1196,10 +1196,7 @@ fn queue(p: &Arc<Pending>) {
     if p.shaders.is_empty() || super::skipped_shader(&p.shaders).is_some() {
         return;
     }
-    // A compute pipeline no earlier run ever dispatched is not made ahead (game or Compile Shaders): it waits for
-    // its first use. Its blob only points into the driver's own cache, so with that cache cold (driver update,
-    // the driver starting a new cache) each costs 0.3-3 s: all 88k of them took ~5 h on an RX 9070 XT, the few
-    // thousand used ones minutes. JAXE_COMPUTE_ALL=1 makes all of them again.
+    // Eager mode must reach the workers even for keys absent from the usage history.
     if p.computes() && !compute_all() && !was_used(&p.key) {
         return;
     }
@@ -1219,10 +1216,19 @@ fn queue(p: &Arc<Pending>) {
     start(p, QUEUED);
 }
 
-/// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
+/// Eager mode and the explicit all-pipelines override both bypass usage filtering.
 fn compute_all() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| {
+        preload_all_compute(
+            super::opening::enabled(),
+            std::env::var_os("JAXE_COMPUTE_ALL").is_some_and(|v| v == "1"),
+        )
+    })
+}
+
+fn preload_all_compute(lazy: bool, force_all: bool) -> bool {
+    !lazy || force_all
 }
 
 /// Whether an earlier run used this pipeline. With no list yet (first runs) every one counts as used.
@@ -2342,6 +2348,14 @@ fn left_out(shaders: &[Arc<Shader>]) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_lazy_compute_without_override_filters_by_history() {
+        assert!(!preload_all_compute(true, false));
+        assert!(preload_all_compute(false, false));
+        assert!(preload_all_compute(true, true));
+        assert!(preload_all_compute(false, true));
+    }
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {
