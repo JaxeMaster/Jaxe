@@ -30,6 +30,48 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// Maximum entries in each diagnostic map before it is cleared. Controlled
+/// by `JAXE_WRITERS_CACHE_CAP` (default 4096). These are diagnostics-only
+/// accumulators; losing old entries just means some chains get re-reported.
+fn cache_cap() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::env::var("JAXE_WRITERS_CACHE_CAP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4096)
+    })
+}
+
+/// Clear a map if it has grown past [`cache_cap`], logging the event.
+/// Returns `true` if the map was cleared.
+fn maybe_clear<K, V>(name: &str, map: &mut HashMap<K, V>) -> bool {
+    let cap = cache_cap();
+    if map.len() > cap {
+        tracing::info!(
+            "writers: {name} exceeded {cap} entries ({}), clearing to bound memory",
+            map.len()
+        );
+        map.clear();
+        return true;
+    }
+    false
+}
+
+/// Clear a set if it has grown past [`cache_cap`], logging the event.
+fn maybe_clear_set<T>(name: &str, set: &mut std::collections::HashSet<T>) -> bool {
+    let cap = cache_cap();
+    if set.len() > cap {
+        tracing::info!(
+            "writers: {name} exceeded {cap} entries ({}), clearing to bound memory",
+            set.len()
+        );
+        set.clear();
+        return true;
+    }
+    false
+}
+
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, RtlCaptureStackBackTrace, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER,
 };
@@ -187,7 +229,9 @@ pub(crate) fn fault(context: *const CONTEXT, at: usize) {
     let state = object.as_ref().map(|o| o.left_words());
     let key = (chain, crate::regions::base_of(at));
     let mut map = FAULTS.lock().unwrap_or_else(|e| e.into_inner());
-    let w = map.get_or_insert_with(HashMap::new).entry(key).or_default();
+    let inner = map.get_or_insert_with(HashMap::new);
+    maybe_clear("FAULTS", inner);
+    let w = inner.entry(key).or_default();
     w.seen.note(at as u64);
     w.at[class] += 1;
     w.shared += u64::from(shared);
@@ -260,17 +304,15 @@ pub(crate) fn view(compute: bool, slot: u32, address: u64, sizeless: bool) {
     let chain = title_chain();
     let key = (chain, (slot as u8) | if compute { 0x80 } else { 0 });
     let mut map = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-    map.get_or_insert_with(HashMap::new)
-        .entry(key)
-        .or_default()
-        .note(address);
+    let inner = map.get_or_insert_with(HashMap::new);
+    maybe_clear("VIEWS", inner);
+    inner.entry(key).or_default().note(address);
     drop(map);
     if sizeless {
         let mut map = SIZELESS.lock().unwrap_or_else(|e| e.into_inner());
-        map.get_or_insert_with(HashMap::new)
-            .entry(key)
-            .or_default()
-            .note(address);
+        let inner = map.get_or_insert_with(HashMap::new);
+        maybe_clear("SIZELESS", inner);
+        inner.entry(key).or_default().note(address);
     }
 }
 
@@ -360,6 +402,7 @@ pub(crate) fn report() {
     );
     let mut shown = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
     let shown = shown.get_or_insert_with(Default::default);
+    maybe_clear_set("SHOWN", shown);
     for (i, (key, w)) in faults.iter().enumerate() {
         let new = shown.insert(*key);
         if i < 25 || new {

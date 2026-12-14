@@ -1,3 +1,4 @@
+// Live prompts adapted from zeex64's work in SovietBearz0r/Blyatware (97a29c86), GPL-3.0-or-later.
 //! Keyboard key caps or PlayStation symbols in place of the title's Xbox
 //! button pictures.
 //!
@@ -7,7 +8,7 @@
 //! gamepad binds to the icon's control. [`playstation`] redraws the letters
 //! of the buttons as a PlayStation pad's symbols. [`hook`] hands the redrawn
 //! movie to the title. The movie is recognised by its structure, and nothing
-//! of it is kept here. Prompts do not follow rebinding or a device change,
+//! of it is kept here. Auto selects a frame on each input device change,
 //! and the title's animated prompts keep their own pictures.
 
 use std::collections::{HashMap, HashSet};
@@ -27,6 +28,37 @@ mod font;
 pub mod hook;
 mod playstation;
 
+/// Frame order in the Auto icon movie.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Device {
+    Xbox,
+    PlayStation,
+    Keyboard,
+}
+
+use std::sync::atomic::{AtomicU8, Ordering};
+static DRIVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static DEVICE: AtomicU8 = AtomicU8::new(Device::Xbox as u8);
+
+/// Publish input only. Movie objects are updated on the owning UI thread.
+pub fn select_device(device: Device) {
+    DEVICE.store(device as u8, Ordering::Relaxed);
+}
+
+pub fn driving_keys(driving: bool) {
+    DRIVING.store(driving, Ordering::Relaxed);
+}
+
+pub fn visible_frame() -> u32 {
+    let device = DEVICE.load(Ordering::Relaxed);
+    if device == Device::Keyboard as u8 && DRIVING.load(Ordering::Relaxed) {
+        3
+    } else {
+        u32::from(device)
+    }
+}
+
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -34,6 +66,8 @@ pub enum Style {
     KeyCaps,
     /// A PlayStation pad's symbols, in the title's own button frames.
     PlayStation,
+    /// One frame per input style, including separate driving keys.
+    Auto,
 }
 
 impl Style {
@@ -50,6 +84,7 @@ impl Style {
         match self {
             Self::KeyCaps => key_caps(movie, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
+            Self::Auto => auto_movie(movie, glyph),
         }
     }
 }
@@ -70,6 +105,24 @@ pub struct HookOffsets {
     pub movie_address_builder: PointerOffset,
     /// The function that assigns C text to a UI runtime string.
     pub string_assign: CodeOffset,
+    /// `AS3Support::CreateCharacterInstance` vtable slot (`+0x20`).
+    pub create_character_instance: PointerOffset,
+    /// `GFx::Sprite::~Sprite` deleting destructor vtable slot (`+0x000`, also `GFx::Sprite::vtable` base).
+    pub sprite_dtor: PointerOffset,
+    /// `GFx::Sprite::AdvanceFrame` vtable slot (`+0x248`).
+    pub sprite_advance_frame: PointerOffset,
+    /// `GFx::Sprite::ExecuteFrame0Events` vtable slot (`+0x390`).
+    pub sprite_execute_frame0: PointerOffset,
+    /// `GFx::SpriteDef::vtable` offset (`0x663_74b0`).
+    pub sprite_def_vtable: PointerOffset,
+    /// `GFx::MovieDataDef::vtable` offset (`0x663_65e0`).
+    pub movie_data_def_vtable: PointerOffset,
+    /// `GFx::LoadTaskData::vtable` offset (`0x663_6690`).
+    pub load_task_data_vtable: PointerOffset,
+    /// `GFx::Sprite::GotoFrame` code address (for live mid-game Auto swapping).
+    pub sprite_goto_frame: CodeOffset,
+    /// `GFx::Sprite::SetPlayState` code address (keeps icon sprites in the play list).
+    pub sprite_set_play_state: CodeOffset,
 }
 
 /// The icon numbers and the gamepad controls each one pictures: the
@@ -292,6 +345,72 @@ fn labels_for(
         .collect()
 }
 
+static MOUSE_STICK: OnceLock<&'static str> = OnceLock::new();
+
+/// Use the same modifier the native mouse overlay checks. With no printable
+/// binding the normal directional keys remain available.
+pub fn use_mouse_stick(keys: &[u8]) {
+    if let Some(name) = keys.iter().find_map(|&vk| key_label(vk)) {
+        let _ = MOUSE_STICK.set(name);
+    }
+}
+
+/// A mouse with a split top and arrows for the requested axes. A stick
+/// click is a different action and must keep its own binding.
+fn mouse_label(
+    controls: &[PadControl],
+    modifier: &str,
+    glyphs: &HashMap<char, Glyph>,
+) -> Option<Vec<Contour>> {
+    use PadControl as C;
+    let mut arrows = Vec::new();
+    for control in controls {
+        let (x, y) = match control {
+            C::RightStickUp => (0, -1),
+            C::RightStickDown => (0, 1),
+            C::RightStickLeft => (-1, 0),
+            C::RightStickRight => (1, 0),
+            _ => return None,
+        };
+        let point = |distance, side| Point {
+            x: 640 + x * distance - y * side,
+            y: 410 + y * distance + x * side,
+        };
+        let base = if x == 0 { 260 } else { 230 };
+        let tip = point(base + if x == 0 { 95 } else { 135 }, 0);
+        arrows.push(Contour {
+            start: tip,
+            edges: vec![
+                Edge::Line(point(base, 100)),
+                Edge::Line(point(base, -100)),
+                Edge::Line(tip),
+            ],
+        });
+    }
+    let at = |x, y| Point { x, y };
+    let line = |x, y| Edge::Line(at(x, y));
+    let curve = |cx, cy, x, y| Edge::Curve {
+        control: at(cx, cy),
+        to: at(x, y),
+    };
+    arrows.push(Contour {
+        start: at(610, 185),
+        edges: vec![
+            line(610, 380),
+            line(670, 380),
+            line(670, 185),
+            curve(820, 185, 820, 350),
+            line(820, 465),
+            curve(820, 635, 640, 635),
+            curve(460, 635, 460, 465),
+            line(460, 350),
+            curve(460, 185, 610, 185),
+        ],
+    });
+    arrows.extend(place_label(&[modifier], glyphs, 970.0, 320.0)?);
+    Some(arrows)
+}
+
 /// The key cap: a rounded square, clockwise.
 fn cap() -> Contour {
     let (low, high) = (CAP_MARGIN_TWIPS, CELL_TWIPS - CAP_MARGIN_TWIPS);
@@ -319,6 +438,15 @@ fn cap() -> Contour {
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
 /// in two rows of two keys for four. `None` when a character has no glyph.
 fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
+    place_label(keys, glyphs, f64::from(CELL_TWIPS) / 2.0, TALLEST_ROW_TWIPS)
+}
+
+fn place_label(
+    keys: &[&str],
+    glyphs: &HashMap<char, Glyph>,
+    center_y: f64,
+    row_height: f64,
+) -> Option<Vec<Contour>> {
     let rows: Vec<String> = if keys.len() == 4 {
         keys.chunks(2).map(<[&str]>::concat).collect()
     } else {
@@ -369,7 +497,7 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     let room = f64::from(CELL_TWIPS - 2 * LABEL_MARGIN_TWIPS);
     let scale = (room / widest)
         .min(room / (bottom - top))
-        .min(TALLEST_ROW_TWIPS / tallest_row);
+        .min(row_height / tallest_row);
     let middle = f64::from(CELL_TWIPS) / 2.0;
     let mut contours = Vec::new();
     for (row, (low, high)) in placed.iter().zip(&widths) {
@@ -380,7 +508,7 @@ fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
         )]
         let twips = |[x, y]: EmPoint| Point {
             x: (middle + (x - (low + high) / 2.0) * scale).round() as i32,
-            y: (middle + (y - (top + bottom) / 2.0) * scale).round() as i32,
+            y: (center_y + (y - (top + bottom) / 2.0) * scale).round() as i32,
         };
         contours.extend(row.iter().map(|contour| contour.map(twips)));
     }
@@ -396,9 +524,9 @@ fn icon_number(name: &[u8]) -> Option<u32> {
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// The shapes a sprite places, back to front, when it is one still frame of
-/// placements; `None` when it changes over time or masks.
-fn still_shapes(sprite: &Sprite) -> Option<Vec<u16>> {
+/// The shapes a sprite places, back to front, with their depths, when it is
+/// one still frame of placements; `None` when it changes over time or masks.
+fn still_shapes(sprite: &Sprite) -> Option<Vec<(Depth, u16)>> {
     let mut placed: Vec<(Depth, u16)> = sprite
         .placements
         .iter()
@@ -416,7 +544,7 @@ fn still_shapes(sprite: &Sprite) -> Option<Vec<u16>> {
     if placed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return None;
     }
-    Some(placed.into_iter().map(|(_, shape)| shape).collect())
+    Some(placed)
 }
 
 /// The controls an icon number pictures.
@@ -459,13 +587,21 @@ pub(crate) enum Refusal {
     NothingDrawn,
 }
 
+/// One icon sprite read from the movie: its sprite ID, icon number, and
+/// frame-0 `(depth, shape_id)` placements sorted back to front.
+pub(crate) struct IconEntry {
+    pub(crate) sprite_id: u16,
+    pub(crate) number: u32,
+    pub(crate) shapes: Vec<(Depth, u16)>,
+}
+
 /// The icon movie, read: the movie, and each icon that may be drawn anew,
-/// as its number and its shapes back to front. An icon is left out when a
-/// shape of it is drawn elsewhere too, or is not one shape this module
+/// as its sprite ID, number, and shapes back to front. An icon is left out
+/// when a shape of it is drawn elsewhere too, or is not one shape this module
 /// writes.
 struct Icons<'a> {
     movie: Movie<'a>,
-    icons: Vec<(u32, Vec<u16>)>,
+    icons: Vec<IconEntry>,
 }
 
 /// Reads `movie` as the icon movie.
@@ -497,20 +633,74 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
     let sprites = movie.sprites().ok_or(Refusal::Unreadable)?;
     let timeline = movie.timeline().ok_or(Refusal::Unreadable)?;
     let uses = uses(&sprites, &timeline).ok_or(Refusal::Unreadable)?;
-    let mut icons: Vec<(u32, Vec<u16>)> = sprites
+    let mut icons: Vec<IconEntry> = sprites
         .iter()
-        .filter_map(|sprite| Some((wanted.remove(&sprite.id)?, still_shapes(sprite)?)))
+        .filter_map(|sprite| {
+            Some(IconEntry {
+                sprite_id: sprite.id,
+                number: wanted.remove(&sprite.id)?,
+                shapes: still_shapes(sprite)?,
+            })
+        })
         .collect();
-    if icons.iter().filter(|(_, shapes)| shapes.len() >= 2).count() < FEWEST_ICONS {
+    if icons.iter().filter(|icon| icon.shapes.len() >= 2).count() < FEWEST_ICONS {
         return Err(Refusal::NotIconMovie);
     }
     let definitions = movie.shape_counts();
-    icons.retain(|(_, shapes)| {
-        shapes
+    icons.retain(|icon| {
+        icon.shapes
             .iter()
-            .all(|shape| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
+            .all(|(_, shape)| uses.get(shape) == Some(&1) && definitions.get(shape) == Some(&1))
     });
     Ok(Icons { movie, icons })
+}
+
+fn key_caps_bodies(
+    icons: &[IconEntry],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<ShapeBody>, Refusal> {
+    // The font is asked for each character once.
+    let mut asked = HashSet::new();
+    let mut glyphs: HashMap<char, Glyph> = HashMap::new();
+    for character in icons
+        .iter()
+        .filter_map(|icon| input_labels(controls(icon.number)?))
+        .flatten()
+        .chain(MOUSE_STICK.get().copied())
+        .flat_map(str::chars)
+    {
+        if asked.insert(character)
+            && let Some(found) = glyph(character)
+        {
+            glyphs.insert(character, found);
+        }
+    }
+    let mut bodies: Vec<ShapeBody> = Vec::new();
+    for icon in icons {
+        // The back shape becomes the cap, the next one the label, and any
+        // further ones nothing.
+        let [(_, back), (_, front), rest @ ..] = icon.shapes.as_slice() else {
+            continue;
+        };
+        let Some(controls) = controls(icon.number) else {
+            continue;
+        };
+        let outline = MOUSE_STICK
+            .get()
+            .and_then(|modifier| mouse_label(controls, modifier, &glyphs))
+            .or_else(|| label(&input_labels(controls)?, &glyphs));
+        let Some(label) = outline.and_then(|outline| gfx::shape(*front, BLACK, &outline)) else {
+            continue;
+        };
+        // Fill style 0, as the title's own shapes have it: with the cap's
+        // colour as style 1, the first screen stayed black in one run.
+        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
+        bodies.push(label);
+        for &(_, shape) in rest {
+            bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
+        }
+    }
+    Ok(bodies)
 }
 
 /// `movie` with each known icon drawn as a key cap, labelled with `glyph`'s
@@ -524,47 +714,63 @@ pub(crate) fn key_caps(
     glyph: &dyn Fn(char) -> Option<Glyph>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
-    // The font is asked for each character once.
-    let mut asked = HashSet::new();
-    let mut glyphs: HashMap<char, Glyph> = HashMap::new();
-    for character in icons
-        .iter()
-        .filter_map(|&(number, _)| input_labels(controls(number)?))
-        .flatten()
-        .flat_map(str::chars)
-    {
-        if asked.insert(character)
-            && let Some(found) = glyph(character)
-        {
-            glyphs.insert(character, found);
-        }
-    }
-    let mut bodies: Vec<ShapeBody> = Vec::new();
-    for (number, shapes) in &icons {
-        // The back shape becomes the cap, the next one the label, and any
-        // further ones nothing.
-        let [back, front, rest @ ..] = shapes.as_slice() else {
-            continue;
-        };
-        let Some(keys) = controls(*number).and_then(input_labels) else {
-            continue;
-        };
-        let Some(label) = label(&keys, &glyphs).and_then(|label| gfx::shape(*front, BLACK, &label))
-        else {
-            continue;
-        };
-        // Fill style 0, as the title's own shapes have it: with the cap's
-        // colour as style 1, the first screen stayed black in one run.
-        bodies.push(gfx::shape(*back, WHITE, &[cap()]).ok_or(Refusal::Unreadable)?);
-        bodies.push(label);
-        for &shape in rest {
-            bodies.push(gfx::shape(shape, BLACK, &[]).ok_or(Refusal::Unreadable)?);
-        }
-    }
+    let bodies = key_caps_bodies(&icons, glyph)?;
     if bodies.is_empty() {
         return Err(Refusal::NothingDrawn);
     }
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
+}
+
+/// Builds a 4-frame dynamic icon movie:
+/// - Frame 0: original Xbox shapes (unchanged)
+/// - Frame 1: PlayStation symbols
+/// - Frame 2: Keyboard and mouse on foot
+/// - Frame 3: Keyboard and mouse while driving
+///
+/// Paired with the `GFx::Sprite::AdvanceFrame` vtable hook so active prompts
+/// switch live mid-game based on the last active input device.
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(dead_code, reason = "only the Windows hook draws multi-style prompts")
+)]
+pub(crate) fn auto_movie(
+    movie: &[u8],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<u8>, Refusal> {
+    let Icons { movie, icons } = read_icons(movie)?;
+    let ps_bodies = playstation::playstation_bodies(&movie, &icons, glyph);
+    let kb_bodies = key_caps_bodies(&icons, glyph)?;
+    if ps_bodies.is_empty() && kb_bodies.is_empty() {
+        return Err(Refusal::NothingDrawn);
+    }
+
+    // Keep the original icon number even in a vehicle. Swapping icon numbers
+    // would leave a different controller action visible after switching back.
+    let driving = drawing_driving(true, || key_caps_bodies(&icons, glyph))?;
+    let used = movie.used_ids();
+    let mut ids = (1..=u16::MAX).filter(|id| !used.contains(id));
+    let mut extra_shapes = Vec::new();
+    let mut sprite_frames = HashMap::<u16, Vec<_>>::new();
+    for bodies in [ps_bodies, kb_bodies, driving] {
+        let mut replacements = HashMap::with_capacity(bodies.len());
+        for body in bodies {
+            let id = ids.next().ok_or(Refusal::Unreadable)?;
+            replacements.insert(body.id(), id);
+            extra_shapes.push(body.with_id(id));
+        }
+        for icon in &icons {
+            let frame = icon
+                .shapes
+                .iter()
+                .map(|&(depth, orig)| (depth, replacements.get(&orig).copied().unwrap_or(orig)))
+                .collect();
+            sprite_frames.entry(icon.sprite_id).or_default().push(frame);
+        }
+    }
+
+    movie
+        .multi_frame(&extra_shapes, &sprite_frames)
+        .ok_or(Refusal::Unreadable)
 }
 
 /// Hand-built movies for the tests of this module and of [`hook`].
@@ -739,6 +945,41 @@ mod tests {
         })
     }
 
+    #[test]
+    fn mouse_steering_labels_keep_directions_and_leave_stick_click_alone() {
+        let glyphs = squares("AltM5");
+        for (number, count) in [
+            (21, 1),
+            (22, 1),
+            (23, 1),
+            (24, 1),
+            (26, 4),
+            (27, 2),
+            (28, 2),
+            (29, 4),
+        ] {
+            let controls = controls(number).unwrap();
+            let outline = super::mouse_label(controls, "Alt", &glyphs).unwrap();
+            // One arrow per direction, the mouse body and three test glyphs.
+            assert_eq!(outline.len(), count + 1 + 3);
+            assert!(
+                outline
+                    .iter()
+                    .flat_map(Contour::points)
+                    .all(|p| (50..1230).contains(&p.x) && (50..1230).contains(&p.y))
+            );
+            assert!(super::gfx::shape(1, super::BLACK, &outline).is_some());
+            assert_ne!(
+                super::mouse_label(controls, "M5", &glyphs).unwrap(),
+                outline
+            );
+        }
+        for number in [17, 25, 30] {
+            assert!(super::mouse_label(controls(number).unwrap(), "Alt", &glyphs).is_none());
+        }
+        assert!(super::mouse_label(controls(26).unwrap(), "Alt", &squares("A")).is_none());
+    }
+
     /// A square glyph for each character of `text`.
     fn squares(text: &str) -> HashMap<char, Glyph> {
         text.chars()
@@ -831,6 +1072,48 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(others(&redrawn), others(&original));
+    }
+
+    #[test]
+    fn auto_movie_packs_xbox_playstation_and_keycaps_into_four_frames() {
+        let mut icons = known_icons();
+        // Unknown icon keeps 1 frame and original picture.
+        icons.push((3, vec![1, 2]));
+        let original = icon_movie(&icons);
+
+        let auto = super::Style::Auto.redraw(&original, &square).unwrap();
+        let parsed = jaxe_formats::gfx::Movie::parse(&auto).expect("auto movie must parse");
+
+        // Every original shape must remain intact (frame 0 = Xbox).
+        let orig_shapes = shape_bodies(&original);
+        let auto_shapes = shape_bodies(&auto);
+        assert!(auto_shapes.len() > orig_shapes.len());
+        let orig_by_id: HashMap<u16, &[u8]> = orig_shapes.into_iter().collect();
+        let auto_by_id: HashMap<u16, &[u8]> = auto_shapes.into_iter().collect();
+        for (id, body) in &orig_by_id {
+            assert_eq!(
+                auto_by_id.get(id).copied(),
+                Some(*body),
+                "original Xbox shape {id} must stay unmodified"
+            );
+        }
+
+        // Every known icon sprite must now have 4 frames (Xbox/PS/on foot/driving);
+        // the unknown icon stays 1 frame.
+        let mut four_frame_sprites = 0usize;
+        let mut one_frame_sprites = 0usize;
+        for sprite in parsed.sprites().expect("auto movie sprites must parse") {
+            let max_frame = sprite.placements.iter().map(|p| p.frame).max().unwrap_or(0);
+            if max_frame == 3 {
+                four_frame_sprites += 1;
+            } else if max_frame == 0 {
+                one_frame_sprites += 1;
+            } else {
+                panic!("unexpected max frame {max_frame} for sprite {}", sprite.id);
+            }
+        }
+        assert_eq!(four_frame_sprites, ICONS.len());
+        assert_eq!(one_frame_sprites, 1);
     }
 
     #[test]

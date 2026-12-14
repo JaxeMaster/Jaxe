@@ -401,6 +401,7 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         _ => return false,
     };
     if held {
+        super::prompts::mouse_input();
         LATCHED.fetch_or(1 << vk, Ordering::Relaxed);
         if CAPTURING_REBIND.load(Ordering::Relaxed) {
             REBIND_MOUSE_VK.store(vk, Ordering::Relaxed);
@@ -1237,6 +1238,15 @@ pub fn want_key_prompts() -> bool {
         PromptMode::Auto => b.enabled,
         PromptMode::Keyboard => true,
         PromptMode::Xbox => false,
+    }
+}
+
+/// The manual mouse override works even when the camera is still polling.
+pub fn right_stick_mouse_keys() -> Vec<u8> {
+    if super::native_mouse_enabled() {
+        current().right_stick_mouse.clone()
+    } else {
+        Vec::new()
     }
 }
 

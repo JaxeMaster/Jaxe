@@ -1194,9 +1194,9 @@ fn queue_wheel_scroll(ws: &mut WheelState, delta: i16, invert: bool) {
     }
 }
 
-// Opt in with JAXE_RADIO_SCROLL=1. Never attach to a manually opened radial.
+// On by default for keyboard and mouse (JAXE_RADIO_SCROLL=0 turns it off). Never attach to a manually opened radial.
 static RADIO_SCROLL: LazyLock<bool> =
-    LazyLock::new(|| std::env::var_os("JAXE_RADIO_SCROLL").is_some_and(|v| v == "1"));
+    LazyLock::new(|| !std::env::var("JAXE_RADIO_SCROLL").is_ok_and(|v| matches!(v.trim(), "0" | "off")));
 static RADIO: Mutex<Option<RadioScroll>> = Mutex::new(None);
 
 #[derive(Default)]
@@ -1246,6 +1246,7 @@ fn radio_buttons(state: &mut Option<RadioScroll>, mode: InputMode, driving: bool
 }
 
 pub fn on_mouse_wheel(delta: i16) {
+    super::prompts::mouse_input();
     let radial = crate::mousehook::is_radial_wheel_active();
     if *RADIO_SCROLL
         && mouse_captured()
@@ -1494,6 +1495,7 @@ pub fn on_ui_mouse_move(
     if mode == UiMode::None {
         return;
     }
+    super::prompts::cursor(x, y);
     let raw_norm = raw_ui_norm(x, y, client_size);
     let _ = update_ui_cursor(x, y, client_size, true);
     if mode != UiMode::Map {
@@ -1766,6 +1768,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     // SAFETY: `dwType == RIM_TYPEMOUSE`.
     let mouse = unsafe { &raw.data.mouse };
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
+        super::prompts::motion(mouse.lLastX, mouse.lLastY);
         RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
         RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
     } else if !hwnd.is_null() {
@@ -2380,6 +2383,20 @@ mod tests {
             (0.0, 0.0)
         );
         assert!(!rs.active);
+    }
+
+    #[test]
+    fn both_default_confirm_keys_send_a_in_menus() {
+        let b = mnk::Bindings::default();
+        for (virtual_key, scan_code) in [(0x20, 0x39), (0x0d, 0x1c)] {
+            let keys = [KeyState {
+                virtual_key,
+                scan_code,
+                ..Default::default()
+            }];
+            let pad = fallback_with_bindings(&b, &keys, VehicleSeat::None, false, true, None);
+            assert_eq!(pad.buttons, A);
+        }
     }
 
     #[test]

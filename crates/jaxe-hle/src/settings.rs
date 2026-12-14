@@ -51,9 +51,10 @@ struct Opt {
     /// The title's own value as its blocks carry it where ours is not in
     /// them (read at its first apply for every option).
     title: Option<f64>,
-    /// The environment's value, when a variable fixes the option: its text
-    /// and the number.
-    env: Option<(String, f64)>,
+    /// The environment's value, when a variable fixes the option: its text,
+    /// the number, and whether the variable itself gave it (a default
+    /// derived from the monitor does not fix the option).
+    env: Option<(String, f64, bool)>,
 }
 
 impl Opt {
@@ -225,12 +226,21 @@ fn monitor_size() -> Option<(u32, u32)> {
 }
 
 /// The environment's value for `s`, if a variable fixes it.
-fn env(s: &Setting) -> Option<(String, f64)> {
+///
+/// The second item is whether the value came out of the variable itself:
+/// a render size derived from the monitor is only a default, which a pick
+/// in the settings file wins over (see [`load`]).
+fn env(s: &Setting) -> Option<(String, f64, bool)> {
     let var = s.env?;
+    let mut fixed = true;
     let text = if matches!(s.target, Target::UpscalerScale) {
         // The render size stays what the default makes of a 4K output (1920 wide) while the
         // output is the monitor's: the same picture as the reference build at fewer pixels.
+        // Only where the file asks for no render size of its own: fixed here, the derived
+        // size won over every `upscaler_mode` line, so the launcher's upscale quality (and
+        // F10's render resolution) did nothing -- 0.7500 at a 2560-wide monitor.
         std::env::var(var).ok().or_else(|| {
+            fixed = false;
             let explicit = ["JAXE_NATIVE_OUTPUT", "JAXE_NATIVE_SIZE", "JAXE_RESOLUTION"]
                 .into_iter()
                 .any(|name| std::env::var_os(name).is_some());
@@ -344,7 +354,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         }
     };
     match value {
-        Some(v) => Some((text.trim().to_owned(), v)),
+        Some(v) => Some((text.trim().to_owned(), v, fixed)),
         None => {
             tracing::warn!("settings: {var}={text} is not a value this option takes, not used");
             None
@@ -534,6 +544,51 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// Reads the settings file at `path`, writing it with its defaults first
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
+/// Leaves the output size to the title for this run (the settings file's resolution and `JAXE_RESOLUTION` not put in):
+/// under the community ultrawide mod, which sizes the picture and its UI itself. A size other than the title's own
+/// 3840x2160 there made the title assert at System Init (measured: 1920x1080 crashed every time, 3840x2160 ran).
+pub fn leave_output_size_to_title(why: &str) {
+    let mut guard = state();
+    let Some(s) = guard.as_mut() else { return };
+    for o in s.opts.iter_mut().filter(|o| matches!(o.def.target, Target::OutputSize { .. })) {
+        if o.running.is_some() || o.env.is_some() {
+            o.running = None;
+            o.env = None;
+            println!("resolution     the title's own output size this run ({why})");
+            tracing::info!(why, "settings: the output size left to the title");
+        }
+    }
+}
+
+/// The ultrawide output this run asks for: `JAXE_ULTRAWIDE` (`off`, `auto` or `WxH`), else the settings file's
+/// `ultrawide` line (F10's, or the launcher's). `None`: off; `Some(None)`: the monitor's own size; `Some(Some(size))`.
+/// jaxe sizes the output itself with it (`jaxe-ultrawide`, in `apps/jaxe`'s run), or the community mod when the
+/// launcher still gives its dll (`JAXE_ULTRAWIDE_DLL`).
+pub fn ultrawide_requested() -> Option<Option<(u32, u32)>> {
+    let text = match std::env::var("JAXE_ULTRAWIDE") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            let guard = state();
+            let o = guard.as_ref()?.opts.iter().find(|o| matches!(o.def.target, Target::Ultrawide))?;
+            o.def.choices[o.running.or(o.wanted)?].text.to_owned()
+        }
+    };
+    let text = text.trim().to_ascii_lowercase();
+    match text.as_str() {
+        "off" | "0" | "default" => None,
+        "auto" | "1" | "on" => Some(None),
+        _ => {
+            let (w, h) = text.split_once('x')?;
+            Some(Some((w.trim().parse().ok().filter(|w| (640..=7680).contains(w))?, h.trim().parse().ok().filter(|h| (360..=4320).contains(h))?)))
+        }
+    }
+}
+
+/// Whether this run's output is the ultrawide's: the community mod's dll is given, or [`ultrawide_requested`].
+pub fn ultrawide_on() -> bool {
+    std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) || ultrawide_requested().is_some()
+}
+
 /// Returns the explicitly requested output resolution `(width, height)` from
 /// `JAXE_RESOLUTION` or `settings.ini`, or `None` when left at default.
 pub fn requested_resolution() -> Option<(u32, u32)> {
@@ -544,7 +599,7 @@ pub fn requested_resolution() -> Option<(u32, u32)> {
             let val = o
                 .env
                 .as_ref()
-                .map(|(_, v)| *v)
+                .map(|(_, v, _)| *v)
                 .or_else(|| o.running.map(|i| o.def.choices[i].value));
             if let Some(v) = val {
                 return Some(size_of(v));
@@ -620,6 +675,11 @@ pub fn load(path: PathBuf) {
         }
     }
     for o in &mut opts {
+        // A value the environment only suggests (the monitor's render size)
+        // gives way to the file's pick; one a variable fixes stays.
+        if o.wanted.is_some() && o.env.as_ref().is_some_and(|e| !e.2) {
+            o.env = None;
+        }
         o.running = o.wanted;
         if o.def.target != Target::Language || o.written().is_some() {
             ours(o.def.target, o.written());
@@ -635,7 +695,7 @@ pub fn load(path: PathBuf) {
         .filter_map(|o| {
             o.env
                 .as_ref()
-                .map(|(t, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or_default()))
+                .map(|(t, _, _)| format!("{}={t} ({})", o.def.key, o.def.env.unwrap_or_default()))
         })
         .collect();
     println!(
@@ -662,7 +722,7 @@ pub fn load(path: PathBuf) {
         .filter(|o| matches!(o.def.target, Target::OutputSize { .. }))
     {
         let given = match (&o.env, o.running) {
-            (Some((_, v)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
+            (Some((_, v, _)), _) => format!("{} from {}", o.number(*v), o.def.env.unwrap_or_default()),
             (None, Some(i)) => format!("{} from {}", o.def.choices[i].text, path.display()),
             (None, None) => "the title's own, its saved setting".to_owned(),
         };
@@ -679,8 +739,8 @@ pub fn load(path: PathBuf) {
         applied: false,
     });
     // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
-    // mode the title is told, as the switch's was; not under the ultrawide mod, which sizes the output itself.
-    if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_none_or(|p| p.is_empty())
+    // mode the title is told, as the switch's was; not under the ultrawide output, which sizes the output itself.
+    if !ultrawide_on()
         && let Some((width, height)) = requested_resolution()
     {
         jaxe_gpu::dxgi::ask_display_size(width, height);

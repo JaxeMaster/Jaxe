@@ -146,6 +146,36 @@ impl Drop for Timed {
     }
 }
 
+/// Since the last report: the host's own `ExecuteCommandLists` calls, their
+/// microseconds, lists submitted, and the longest call's microseconds. These
+/// are the actual D3D12 calls, not the title's wider call into `queue::execute`.
+static HOST_EXECUTE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// A host `ExecuteCommandLists` call being timed ([`host_execute`]).
+pub(crate) struct HostTimed(Option<(usize, Instant)>);
+
+/// Time one actual host `ExecuteCommandLists` call carrying `lists` lists.
+/// Unlike [`call`], this also runs inside a title call being timed: the two
+/// measurements answer different questions and the host time is not nested
+/// under the title's in the report.
+pub(crate) fn host_execute(lists: usize) -> HostTimed {
+    if !crate::cardzones::times() {
+        return HostTimed(None);
+    }
+    HostTimed(Some((lists, Instant::now())))
+}
+
+impl Drop for HostTimed {
+    fn drop(&mut self) {
+        let Some((lists, since)) = self.0 else { return };
+        let us = since.elapsed().as_micros() as u64;
+        HOST_EXECUTE[0].fetch_add(1, Relaxed);
+        HOST_EXECUTE[1].fetch_add(us, Relaxed);
+        HOST_EXECUTE[2].fetch_add(lists as u64, Relaxed);
+        HOST_EXECUTE[3].fetch_max(us, Relaxed);
+    }
+}
+
 /// A wait for a frame event slept `us` microseconds.
 pub(crate) fn slept(us: u64) {
     if us > 0 && crate::cardzones::times() {
@@ -367,6 +397,20 @@ pub(crate) fn report(frames: f64) {
             })
         })
         .collect();
+    let [host_calls, host_us, host_lists, host_longest] =
+        HOST_EXECUTE.each_ref().map(|c| c.swap(0, Relaxed));
+    if host_calls > 0 {
+        tracing::info!(
+            "the host's ExecuteCommandLists calls (JAXE_CARD_TIMES), per frame over {frames:.0} frames: \
+             {:.3} ms inside ({:.1} calls carrying {:.1} lists), longest {:.3} ms; per call {:.1} us, {:.1} lists",
+            host_us as f64 / 1e3 / frames,
+            host_calls as f64 / frames,
+            host_lists as f64 / frames,
+            host_longest as f64 / 1e3,
+            host_us as f64 / host_calls as f64,
+            host_lists as f64 / host_calls as f64,
+        );
+    }
     let [slept, slept_us] = SLEPT.each_ref().map(|c| c.swap(0, Relaxed));
     let mut sums = std::mem::take(&mut FENCES.lock().unwrap_or_else(|e| e.into_inner()).sums);
     sums.sort_by_key(|s| std::cmp::Reverse(s.1[0]));

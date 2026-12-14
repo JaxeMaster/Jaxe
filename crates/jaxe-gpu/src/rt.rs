@@ -2909,10 +2909,41 @@ fn header(at: u64) -> Result<Header, Refusal> {
     }
     Ok(Header {
         top: kind == 0,
-        flags: flags & 0x3F,
+        flags: test_flags(flags & 0x3F),
         count,
         descs,
     })
+}
+
+/// Switches for card stability / A-B testing on RT acceleration structures,
+/// applied where headers are read ([`header`]) so prebuild and build agree:
+/// - `JAXE_RT_NO_UPDATE=1`: drops PERFORM_UPDATE (0x20) so updates become full builds.
+/// - `JAXE_RT_FAST_BUILD=1`: swaps PREFER_FAST_TRACE (0x4) to PREFER_FAST_BUILD (0x8).
+fn test_flags(flags: u32) -> u32 {
+    static ON: OnceLock<(bool, bool)> = OnceLock::new();
+    let (no_update, fast_build) = *ON.get_or_init(|| {
+        let on = |n: &str| {
+            std::env::var(n).is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+        };
+        let both = (on("JAXE_RT_NO_UPDATE"), on("JAXE_RT_FAST_BUILD"));
+        if both.0 {
+            tracing::info!("JAXE_RT_NO_UPDATE: every structure update is a full build");
+        }
+        if both.1 {
+            tracing::info!(
+                "JAXE_RT_FAST_BUILD: structures built with PREFER_FAST_BUILD, not PREFER_FAST_TRACE"
+            );
+        }
+        both
+    });
+    let mut f = flags;
+    if no_update {
+        f &= !0x20;
+    }
+    if fast_build {
+        f = (f & !0x4) | 0x8;
+    }
+    f
 }
 
 /// A geometry description as the host builds it, from its 56 bytes alone ([`describe`]), and

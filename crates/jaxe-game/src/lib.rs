@@ -27,6 +27,15 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
     key_prompts: prompts::HookOffsets {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),
+        create_character_instance: prompts::PointerOffset(0x663_4c40),
+        sprite_dtor: prompts::PointerOffset(0x663_7080),
+        sprite_advance_frame: prompts::PointerOffset(0x663_72c8),
+        sprite_execute_frame0: prompts::PointerOffset(0x663_7410),
+        sprite_def_vtable: prompts::PointerOffset(0x663_74b0),
+        movie_data_def_vtable: prompts::PointerOffset(0x663_65e0),
+        load_task_data_vtable: prompts::PointerOffset(0x663_6690),
+        sprite_goto_frame: prompts::CodeOffset(0xb5_7320),
+        sprite_set_play_state: prompts::CodeOffset(0xb5_7270),
     },
 }];
 

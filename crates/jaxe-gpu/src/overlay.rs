@@ -160,6 +160,45 @@ pub(crate) fn show_in_corner(panel: Panel) {
     put(Place::Corner, panel);
 }
 
+/// Which corner the performance panel (F9) sits in: `JAXE_PERF_CORNER` = `top-left` (default),
+/// `top-right`, `bottom-left` or `bottom-right` (also `tl`/`tr`/`bl`/`br`). Read once.
+fn perf_corner() -> (bool, bool) {
+    static AT: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *AT.get_or_init(|| parse_corner(std::env::var("JAXE_PERF_CORNER").ok().as_deref()))
+}
+
+/// `(right, bottom)` for a corner's name; anything else is the top left.
+fn parse_corner(v: Option<&str>) -> (bool, bool) {
+    match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("top-right" | "topright" | "tr") => (true, false),
+        Some("bottom-left" | "bottomleft" | "bl") => (false, true),
+        Some("bottom-right" | "bottomright" | "br") => (true, true),
+        _ => (false, false),
+    }
+}
+
+/// The top left pixel of a `size` panel `inset` in from the corner `(right, bottom)` of `out`.
+/// The caller has checked the panel and its inset fit.
+fn corner_at((right, bottom): (bool, bool), out: [u32; 2], size: [u32; 2], inset: u32) -> (u32, u32) {
+    let x = if right { out[0].saturating_sub(size[0] + inset) } else { inset };
+    let y = if bottom { out[1].saturating_sub(size[1] + inset) } else { inset };
+    (x, y)
+}
+
+#[cfg(test)]
+#[test]
+fn perf_corner_places_the_panel_in_each_corner() {
+    assert_eq!(parse_corner(None), (false, false));
+    assert_eq!(parse_corner(Some("Bottom-Right")), (true, true));
+    assert_eq!(parse_corner(Some("tr")), (true, false));
+    assert_eq!(parse_corner(Some("nonsense")), (false, false));
+    let (out, size) = ([1920, 1080], [300, 100]);
+    assert_eq!(corner_at((false, false), out, size, 16), (16, 16));
+    assert_eq!(corner_at((true, false), out, size, 16), (1604, 16));
+    assert_eq!(corner_at((false, true), out, size, 16), (16, 964));
+    assert_eq!(corner_at((true, true), out, size, 16), (1604, 964));
+}
+
 /// Shows no panel in the corner from the next present on.
 pub(crate) fn hide_corner() {
     take_away(Place::Corner);
@@ -987,7 +1026,7 @@ mod copy {
         }
         let (x, y) = match place {
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
-            Place::Corner => (inset, inset),
+            Place::Corner => super::corner_at(super::perf_corner(), [width, height], [f.Width, f.Height], inset),
             Place::Top => ((width - f.Width) / 2, inset),
         };
         let from = D3D12_TEXTURE_COPY_LOCATION {

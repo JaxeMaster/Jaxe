@@ -434,7 +434,7 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
-fn native_half(
+pub(super) fn native_half(
     host: jaxe_shader::emit::HostShader,
     programs: Vec<jaxe_shader::NativeProgram>,
 ) -> Translated {
@@ -610,6 +610,19 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     make::ready(&pipeline(this).host)
+}
+
+/// A worker-qualified non-mesh RET-B replacement for RDNA 4 weapon reticles.
+/// Never constructs a pending pipeline or relaxes the host_pipeline() exclusion.
+pub(crate) fn ret_b_ready(this: This) -> Option<Arc<host::ret_b::RetBHost>> {
+    if this.is_null() {
+        return None;
+    }
+    let p = pipeline(this);
+    if skipped_shader(&p.shaders).is_some() {
+        return None;
+    }
+    make::ret_b_ready(&p.host)
 }
 
 /// The quad mask variant of a title pipeline's host pipeline: its pixel
@@ -1029,6 +1042,11 @@ pub fn feed_watchdog_at(at: usize) {
 /// (`make::holding_input`).
 pub fn holding_input() -> bool {
     make::holding_input()
+}
+
+/// True after startup enumeration, compilation and the menu hold finish.
+pub fn ready_for_benchmark() -> bool {
+    make::ready_for_benchmark()
 }
 
 /// Holds the calling title thread until every queued pipeline is made

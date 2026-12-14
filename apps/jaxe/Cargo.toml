@@ -24,6 +24,7 @@ clap.workspace = true
 walkdir.workspace = true
 jaxe-tracy.workspace = true
 mimalloc.workspace = true
+jaxe-ultrawide.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 

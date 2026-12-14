@@ -13,8 +13,8 @@ use anyhow::{Result, bail};
 use jaxe_pe::ImageInfo;
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
-    VirtualAlloc, VirtualProtect,
+    MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
+    PAGE_READWRITE, VirtualAlloc, VirtualProtect,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -162,14 +162,60 @@ pub(crate) fn near(base: usize, size: usize) -> Result<*mut u8> {
     near_block(base, size, 4096)
 }
 
+/// Address space held next to the main image from the moment it is mapped
+/// (`[start, end)`, and how much of it is handed out). Everything the
+/// process maps later (heaps, the driver's, the title's own memory) can
+/// fill the 2 GiB around the image before the hooks go in; their pages then
+/// come from here, not from a search that finds nothing.
+static RESERVE: std::sync::Mutex<(usize, usize, usize)> = std::sync::Mutex::new((0, 0, 0));
+const RESERVE_LEN: usize = 32 << 20;
+
+/// Reserves (no memory committed) [`RESERVE_LEN`] bytes near the image at
+/// `[base, base + size)` for [`near_block`]. Without room nothing is held
+/// and pages are searched for as before.
+pub(crate) fn reserve_near(base: usize, size: usize) {
+    match search(base, size, RESERVE_LEN, MEM_RESERVE, PAGE_NOACCESS) {
+        Ok(p) => {
+            *RESERVE.lock().unwrap_or_else(|e| e.into_inner()) =
+                (p as usize, p as usize + RESERVE_LEN, 0);
+            tracing::debug!(at = format_args!("{p:p}"), "image: room for our pages held near it");
+        }
+        Err(e) => tracing::warn!("image: no room held near it for our pages: {e}"),
+    }
+}
+
 /// `len` writable, zeroed bytes within `rel32` reach of `[base, base +
 /// size)`, leaked like [`near`]'s page.
 pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8> {
-    const GRANULE: usize = 0x1_0000;
     // The search spans 1 GiB each side, so every call site stays in reach.
     if size >= 1 << 30 {
         bail!("image too large for a page of ours within rel32 reach");
     }
+    {
+        let mut reserve = RESERVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (start, end, used) = *reserve;
+        let at = start + used;
+        let room = len.next_multiple_of(4096);
+        if start != 0
+            && at + room <= end
+            && at >= base.saturating_sub(1 << 30)
+            && at + room <= base + size + (1 << 30)
+        {
+            // SAFETY: pages of our own reservation, not handed out before.
+            let p = unsafe { VirtualAlloc(at as *const c_void, room, MEM_COMMIT, PAGE_READWRITE) };
+            if !p.is_null() {
+                reserve.2 = used + room;
+                return Ok(p.cast());
+            }
+        }
+    }
+    search(base, size, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+}
+
+/// The first free `len` bytes found within 1 GiB of `[base, base + size)`,
+/// allocated as `kind` with `protect`.
+fn search(base: usize, size: usize, len: usize, kind: u32, protect: u32) -> Result<*mut u8> {
+    const GRANULE: usize = 0x1_0000;
     let above = (base + size).next_multiple_of(GRANULE);
     for k in 0..(1usize << 14) {
         for hint in [
@@ -179,12 +225,7 @@ pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8
             let Some(hint) = hint else { continue };
             // SAFETY: a fresh allocation at a free address, or null.
             let p = unsafe {
-                VirtualAlloc(
-                    hint as *const c_void,
-                    len,
-                    MEM_COMMIT | MEM_RESERVE,
-                    PAGE_READWRITE,
-                )
+                VirtualAlloc(hint as *const c_void, len, kind, protect)
             };
             if !p.is_null() {
                 return Ok(p.cast());
@@ -192,4 +233,29 @@ pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8
         }
     }
     bail!("no free page near the image")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pages come from the room held near an image, in reach of it, and
+    /// each is new.
+    #[test]
+    fn near_pages_come_from_the_room_held() {
+        // A stand-in image: this function's code.
+        let base = near_pages_come_from_the_room_held as *const () as usize;
+        reserve_near(base, 0x1000);
+        let (start, end, _) = *RESERVE.lock().unwrap();
+        assert_ne!(start, 0, "room held near the image");
+        let a = near(base, 0x1000).unwrap() as usize;
+        let b = near_block(base, 0x1000, 0x1_0000).unwrap() as usize;
+        for p in [a, b] {
+            assert!((start..end).contains(&p), "{p:#x} in [{start:#x}, {end:#x})");
+            assert!(p.abs_diff(base) < 1 << 31, "in rel32 reach");
+        }
+        assert!(b >= a + 4096, "not handed out twice");
+        // SAFETY: committed read-write by `near`.
+        unsafe { (a as *mut u8).write(1) };
+    }
 }

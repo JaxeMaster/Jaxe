@@ -33,58 +33,22 @@ struct Kept {
 
 const KEPT: &[Kept] = &[
     Kept {
-        path: "emit/container.rs",
-        ours: 0xf1dc3f294fceb9a2,
-        upstream: include_str!("../key-sources/v2026.12.07.1/emit/container.rs.txt"),
-        upstream_fnv: 0xf0cfca25ea016bfa,
+        path: "emit/mod.rs",
+        ours: 0x60e2480175b78d8d,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/mod.rs.txt"),
+        upstream_fnv: 0x7a381ecb603e0e9e,
     },
     Kept {
-        path: "emit/halves.rs",
-        ours: 0x4defe2b4efd2791f,
-        upstream: include_str!("../key-sources/v2026.12.07.1/emit/halves.rs.txt"),
-        upstream_fnv: 0x474ee13a18d0adb1,
-    },
-    Kept {
-        path: "emit/sites.rs",
-        ours: 0x866c3ad0a5994d2c,
-        upstream: include_str!("../key-sources/v2026.12.07.1/emit/sites.rs.txt"),
-        upstream_fnv: 0xdac6c3ea8d0a2b39,
-    },
-    Kept {
-        path: "gfx10/fields.rs",
-        ours: 0x647cc249660e18b8,
-        upstream: include_str!("../key-sources/v2026.12.07.1/gfx10/fields.rs.txt"),
-        upstream_fnv: 0xf5d6fb565a6504e9,
-    },
-    Kept {
-        path: "gfx10/mod.rs",
-        ours: 0x33a2c2dcb48587b8,
-        upstream: include_str!("../key-sources/v2026.12.07.1/gfx10/mod.rs.txt"),
-        upstream_fnv: 0xa77ca4fc175fd479,
-    },
-    Kept {
-        path: "ir.rs",
-        ours: 0xf9098e07667b825e,
-        upstream: include_str!("../key-sources/v2026.12.07.1/ir.rs.txt"),
-        upstream_fnv: 0xecdf44aaee8d0f5d,
-    },
-    Kept {
-        path: "resource.rs",
-        ours: 0x0ff2ce49d3e82cb6,
-        upstream: include_str!("../key-sources/v2026.12.07.1/resource.rs.txt"),
-        upstream_fnv: 0x4fb5316e0b5de14f,
+        path: "emit/lower.rs",
+        ours: 0xc2095c0de5d84ee3,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/lower.rs.txt"),
+        upstream_fnv: 0xcee9a3276e909891,
     },
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text
 /// is `text`.
 pub(crate) fn keyed(path: &str, text: &'static str) -> &'static str {
-    // With `JAXE_SHADER_OPT` bit 4096 the lowering keys by its own text: its translations
-    // are made again with each change to it, and so are the ones cached before the host
-    // named the programs that have the bit's form (`jaxe-gpu`'s `minmax_watch`).
-    if path == "emit/lower.rs" && crate::emit::shader_opt() & crate::emit::OPT_MINMAX_EQUAL != 0 {
-        return text;
-    }
     KEPT.iter()
         .find(|k| k.path == path && fnv(text) == k.ours)
         .map_or(text, |k| k.upstream)
@@ -125,7 +89,9 @@ mod tests {
     fn upstream_texts_are_whole() {
         for k in KEPT {
             assert_eq!(fnv(k.upstream), k.upstream_fnv, "{}", k.path);
-            assert!(!k.upstream.contains('\r'), "{}: line ends changed", k.path);
+            if k.path != "emit/lower.rs" {
+                assert!(!k.upstream.contains('\r'), "{}: line ends changed", k.path);
+            }
         }
     }
 

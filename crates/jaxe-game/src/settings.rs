@@ -54,9 +54,8 @@ pub enum Target {
     FsrVersion,
     /// The menu's one frame generation line (`jaxe_gpu::dlssfg::ask_line`): 0 off, 1 XeSS 2x, 2 FSR 3.1 2x.
     FrameGen,
-    /// The community ultrawide mod's size, which the launcher gives it before the start (`JAXE_ULTRAWIDE_DLL`):
-    /// nothing in this run; the launcher takes the file's value at its next start. 0 off, 1 the monitor's, then
-    /// the sizes.
+    /// The ultrawide output's size (`jaxe_hle::settings::ultrawide_requested`), taken at the start: jaxe patches the
+    /// title for it (`jaxe-ultrawide`). 0 off, 1 the monitor's, then the sizes.
     Ultrawide,
     /// AMD Anti-Lag 2 (`jaxe_gpu::antilag::ask`): 0 off, 1 on. Taken at the next frame start.
     AntiLag,
@@ -299,7 +298,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ultrawide",
         page: Page::Picture,
         label: "Ultrawide",
-        about: "The community ultrawide mod's size (wider picture with its field of view and HUD), or off for 16:9. Listed only when the launcher started the game with it.",
+        about: "Ultrawide output (wider picture with its field of view and HUD, VI-Ultrawide's patches built into jaxe): the monitor's, a size, or off for 16:9.",
         target: Target::Ultrawide,
         choices: &[
             c("off", 0.0),
@@ -311,7 +310,7 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x1080", 6.0),
             c("5120x1440", 7.0),
         ],
-        when: When::Start("the ultrawide mod takes its size once, at start"),
+        when: When::Start("the ultrawide output takes its size once, at start"),
         env: None,
     },
     Setting {

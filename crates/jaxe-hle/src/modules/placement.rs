@@ -804,6 +804,23 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> 
     set(thread, priority)
 }
 
+/// The title's `SetProcessPriorityBoost`: it turns the priority boost off for
+/// the whole process once at start, our host threads included.
+/// `JAXE_PRIORITY_BOOST=keep` answers "done" to a disable without passing it
+/// on, so the boost stays as on any Windows process; enabling passes through.
+pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i32) -> i32 {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep = *KEEP.get_or_init(|| {
+        std::env::var("JAXE_PRIORITY_BOOST").is_ok_and(|v| v.trim().eq_ignore_ascii_case("keep"))
+    });
+    if keep && disable != 0 {
+        tracing::info!("priority boost: the title's disable is not passed on (JAXE_PRIORITY_BOOST=keep)");
+        return 1;
+    }
+    let set = host!("kernel32.dll", "SetProcessPriorityBoost": extern "system" fn(*mut c_void, i32) -> i32);
+    set(process, disable)
+}
+
 /// `JAXE_TITLE_PRIO_CLAMP=1`: the title's threads at above normal at most.
 fn title_prio_clamp() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -844,6 +861,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(SetThreadAffinityMask),
             hle_export!(CreateThread),
             hle_export!(SetThreadPriority),
+            hle_export!(SetProcessPriorityBoost),
         ],
     }
 }

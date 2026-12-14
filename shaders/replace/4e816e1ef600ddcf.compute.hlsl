@@ -90,6 +90,13 @@ struct SPIRV_Cross_Input
 // Dword 0: the program's own (console LDS dword 0: 0xc4, 0x1ef0, 0x2238, 0x2334); dword 1: the host waves'
 // counter (two host waves of 32 per console wave take their first console lane from it).
 groupshared uint _65[2];
+// Cross-half staging to merge the two Wave32 halves of the 64-lane console tile.
+groupshared float _w64_min[2];
+groupshared uint _w64_cnt[2];
+groupshared uint _w64_ref;
+groupshared uint _w64_diff[2];
+groupshared float _w64_sum[2];
+groupshared float _w64_sum2[2];
 
 uint spvPackHalf2x16(float2 value)
 {
@@ -1758,9 +1765,40 @@ void comp_main()
     float _6200 = ((_6127 == 0.0f) || (_6194 == 0.0f)) ? 0.0f : _6196;
     float _6205 = ((asuint(_6200) & 2147483647u) == 0u) ? 0.0f : max(0.0f, _6200);
     precise float _6206 = _6205 * _6195;
-    float _6215 = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
+    float _w64_min_w = WaveActiveMin(asfloat((((-1000.0f) < _6094) || ((-1000.0f) > _6094)) ? asuint(((_6205 == 0.0f) || (_6195 == 0.0f)) ? 0.0f : _6206) : 1176256512u));
     uint _6216 = _370 + 84u;
     uint _6217 = _6216 + _6113;
+    uint _6273 = asuint(asfloat(table_lists.Load<uint>((_6159 >> 2u) * 4 + 0)));
+    bool _6275 = (_6273 >> 31u) != 0u;
+    uint _6279 = min((_6275 ? 606783u : _6273), 999999u);
+    uint _6290 = asuint(asfloat(uint3(_1338, _1338, heap_ByteAddressBuffer(_6279).Load<uint>(((min(((_6275 ? (_6273 << 4u) : 0u) + 128u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z);
+    precise float _6293 = asfloat(_2162 ? asuint(clamp(((_2184 == 0.0f) || (_2185 == 0.0f)) ? 0.0f : _2186, 0.0f, 1.0f)) : _2100) + asfloat(_6086);
+    float _6294 = clamp(_6293, 0.0f, 1.0f);
+    uint _6296 = 1u & _6290;
+    float _6301 = asfloat((_6296 == 1u) ? 1097859072u : 1132396544u);
+    uint4 _6303 = WaveActiveBallot(true);
+    uint _6304 = _6303.x;
+    bool _6305 = _204 >= 32u;
+    uint _w64_h = _6305 ? 1u : 0u;
+    uint _6315 = uint(mad(_6294, _6301, 0.5f));
+    float _w64_sum_w = WaveActiveSum(_6294);
+    precise float _6330 = _6294 * _6294;
+    float _6332 = (_6294 == 0.0f) ? 0.0f : _6330;
+    uint _6333 = asuint(_6332);
+    float _w64_sum2_w = WaveActiveSum(_6332);
+    if (WaveIsFirstLane())
+    {
+        _w64_min[_w64_h] = _w64_min_w;
+        _w64_cnt[_w64_h] = _6304;
+        _w64_sum[_w64_h] = _w64_sum_w;
+        _w64_sum2[_w64_h] = _w64_sum2_w;
+    }
+    if (_190)
+    {
+        _w64_ref = _6315;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    float _6215 = min(_w64_min[0u], _w64_min[1u]);
     uint _6268;
     if ((_191 >> 31u) == 0u)
     {
@@ -1775,29 +1813,16 @@ void comp_main()
     {
         _6268 = 0u;
     }
-    uint _6273 = asuint(asfloat(table_lists.Load<uint>((_6159 >> 2u) * 4 + 0)));
-    bool _6275 = (_6273 >> 31u) != 0u;
-    uint _6279 = min((_6275 ? 606783u : _6273), 999999u);
-    uint _6290 = asuint(asfloat(uint3(_1338, _1338, heap_ByteAddressBuffer(_6279).Load<uint>(((min(((_6275 ? (_6273 << 4u) : 0u) + 128u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z);
-    precise float _6293 = asfloat(_2162 ? asuint(clamp(((_2184 == 0.0f) || (_2185 == 0.0f)) ? 0.0f : _2186, 0.0f, 1.0f)) : _2100) + asfloat(_6086);
-    float _6294 = clamp(_6293, 0.0f, 1.0f);
-    uint _6296 = 1u & _6290;
-    float _6301 = asfloat((_6296 == 1u) ? 1097859072u : 1132396544u);
-    uint4 _6303 = WaveActiveBallot(true);
-    uint _6304 = _6303.x;
-    bool _6305 = _204 >= 32u;
-    uint _6306 = _6305 ? 0u : _6304;
-    uint _6307 = _6305 ? _6304 : 0u;
-    uint _6309 = firstbitlow(_6307);
-    uint _6315 = uint(mad(_6294, _6301, 0.5f));
-    uint _6317 = WaveReadLaneAt(_6315, ((_6306 != 0u) ? firstbitlow(_6306) : ((_6307 == 0u) ? _6309 : (_6309 + 32u))) & 31u);
+    uint _6306 = _w64_cnt[0u];
+    uint _6307 = _w64_cnt[1u];
+    uint _6317 = _w64_ref;
     uint4 _6320 = WaveActiveBallot(!(_6317 == _6315));
-    uint _6321 = _6320.x;
-    float _6329 = WaveActiveSum(_6294);
-    precise float _6330 = _6294 * _6294;
-    float _6332 = (_6294 == 0.0f) ? 0.0f : _6330;
-    uint _6333 = asuint(_6332);
-    float _6334 = WaveActiveSum(_6332);
+    if (WaveIsFirstLane())
+    {
+        _w64_diff[_w64_h] = _6320.x;
+    }
+    float _6329 = _w64_sum[0u] + _w64_sum[1u];
+    float _6334 = _w64_sum2[0u] + _w64_sum2[1u];
     uint _6343 = asuint(asfloat(table_lists.Load<uint>((min((((_102 + 64u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
     uint _6344 = min(_6343, 999999u);
     uint _6353 = asuint(asfloat(view_shifts.Load<uint>((min((min(_6343, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
@@ -1810,7 +1835,7 @@ void comp_main()
     uint _6374 = _6355 + 4u;
     uint _6375 = _6374 + _6353;
     uint _6383 = asuint(asfloat(heap_ByteAddressBuffer(_6344).Load<uint>((min(((_6375 < _6353) ? _6374 : _6375), 2147483584u) >> 2u) * 4 + 0)));
-    bool _6384 = (((countbits(_6305 ? 0u : _6321) + countbits(_6305 ? _6321 : 0u)) != 0u) ? 0u : 1u) == 0u;
+    bool _6384 = (((countbits(_w64_diff[0u]) + countbits(_w64_diff[1u])) != 0u) ? 0u : 1u) == 0u;
     uint _6388 = min((((_102 + 192u) >> 5u) << 2u), 2147483584u);
     bool _6389 = 4294967295u == _6268;
     bool _6390 = 255u < (_190 ? _6363 : _6333);

@@ -37,7 +37,195 @@ struct Queue {
     /// What the queue was given after a wait for a fence that had not been
     /// reached, in order; it runs when the fence gets there.
     held: std::sync::Mutex<Vec<Held>>,
+    /// A submission held back to be merged with the next one on this queue
+    /// ([`flush_pending`], `JAXE_MERGE_SUBMISSIONS`): the lists' host sides,
+    /// their order, the host queue they go to, when they were held, and how
+    /// many title submissions were merged into it.
+    pending: std::sync::Mutex<Option<Pending>>,
 }
+
+/// A submission held back for merging with the next on the same queue.
+struct Pending {
+    taken: Vec<crate::list::Detached>,
+    order: Vec<usize>,
+    host_queue: usize,
+    at: std::time::Instant,
+    /// How many title ExecuteCommandLists calls were merged into this.
+    merged: u32,
+}
+
+/// `JAXE_MERGE_SUBMISSIONS=0` turns the merging of consecutive one-list
+/// submissions on the same queue off (on by default).
+fn merge_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("JAXE_MERGE_SUBMISSIONS")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// How long a held submission may wait for the next one to merge with.
+/// `JAXE_MERGE_WINDOW_US` overrides the default of 30 microseconds.
+fn merge_window() -> std::time::Duration {
+    static WINDOW: std::sync::OnceLock<std::time::Duration> = std::sync::OnceLock::new();
+    *WINDOW.get_or_init(|| {
+        let us = std::env::var("JAXE_MERGE_WINDOW_US")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(30)
+            .min(100_000);
+        std::time::Duration::from_micros(us)
+    })
+}
+
+/// `JAXE_MERGE_CUT_FIRST=0` keeps the first (wait-free) part of a cut
+/// submission out of the pending merge buffer, as before (on by default:
+/// all flush points already order it against the held tail).
+fn merge_cut_first() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("JAXE_MERGE_CUT_FIRST")
+            .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Submissions held for merging, and how many title submissions they merged,
+/// since the last frame-rate line.
+static MERGE_HELD: AtomicU64 = AtomicU64::new(0);
+static MERGE_MERGED: AtomicU64 = AtomicU64::new(0);
+static MERGE_FLUSHED: AtomicU64 = AtomicU64::new(0);
+/// How often the merge window expired without a merge (the next submission
+/// came too late, or a flush forced it out).
+static MERGE_EXPIRED: AtomicU64 = AtomicU64::new(0);
+
+/// `JAXE_SUBMIT_STATS=1`: detailed submission/merge diagnostics counters.
+fn submit_stats_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("JAXE_SUBMIT_STATS").is_ok_and(|v| {
+            matches!(v.trim(), "1" | "on" | "true" | "yes")
+        })
+    })
+}
+
+/// Detailed submission counters, gated by [`submit_stats_on`].
+/// Since the last frame-rate line:
+///   0: total submit_cut calls (title ExecuteCommandLists reaching the queue)
+///   1: submissions merged into an existing pending
+///   2: new pending created (could not merge with existing)
+///   3: submissions that went the unmergeable path (had cuts, or merging off)
+///   4: pending flushed before a signal
+///   5: pending flushed before a wait
+///   6: pending flushed at a present
+///   7: pending flushed because next submission could not merge with it
+///   8: cut submissions whose first (wait-free) part entered pending/merged
+static SUBMIT_STATS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+
+/// For the frame-rate line: detailed submission counters since the last
+/// one, zeroed. Only populated when `JAXE_SUBMIT_STATS=1`.
+pub(crate) fn submit_stats() -> [u64; 9] {
+    SUBMIT_STATS.each_ref().map(|c| c.swap(0, Ordering::Relaxed))
+}
+
+/// Why a pending submission is being flushed (for the submit-stats counters).
+#[derive(Clone, Copy)]
+enum FlushWhy {
+    /// The next submission on this queue could not merge with it.
+    NewSubmission,
+    /// A signal is being made on this queue.
+    Signal,
+    /// A wait is being placed on this queue.
+    Wait,
+    /// A present is flushing all queues.
+    Present,
+    /// Released from held (a fence was reached).
+    Released,
+}
+
+impl FlushWhy {
+    /// Index into `SUBMIT_STATS` for this flush reason.
+    fn index(self) -> usize {
+        match self {
+            FlushWhy::Signal => 4,
+            FlushWhy::Wait => 5,
+            FlushWhy::Present => 6,
+            FlushWhy::NewSubmission | FlushWhy::Released => 7,
+        }
+    }
+}
+
+/// Sends a queue's held-back submission (`pending`) to the host, if it has
+/// one. Called before anything that must come after it (a signal, a wait, a
+/// present, a submission that cannot merge with it).
+fn flush_pending(this: This) {
+    flush_pending_why(this, FlushWhy::Released);
+}
+
+fn flush_pending_why(this: This, why: FlushWhy) {
+    if !merge_on() || this.is_null() {
+        return;
+    }
+    let pending = lock(&queue(this).pending).take();
+    let Some(p) = pending else { return };
+    lock(&PENDING_QUEUES).retain(|&q| q != this as usize);
+    flush_taken(p, why);
+}
+
+/// Runs a pending submission already taken off its queue.
+fn flush_taken(p: Pending, why: FlushWhy) {
+    MERGE_FLUSHED.fetch_add(1, Ordering::Relaxed);
+    if submit_stats_on() {
+        SUBMIT_STATS[why.index()].fetch_add(1, Ordering::Relaxed);
+    }
+    if p.merged > 1 {
+        MERGE_MERGED.fetch_add(p.merged as u64, Ordering::Relaxed);
+    }
+    if p.merged == 1 && p.at.elapsed() >= merge_window() {
+        MERGE_EXPIRED.fetch_add(1, Ordering::Relaxed);
+    }
+    let Some(host) = crate::host::host() else {
+        crate::list::recycle(p.taken, &p.order);
+        return;
+    };
+    if crate::host::late() {
+        host.execute_late(p.taken, p.order, p.host_queue, [0; 2]);
+    } else {
+        let runs: Vec<&crate::host::HostList> = p.order.iter().map(|&i| p.taken[i].host()).collect();
+        host.execute(&runs);
+        crate::list::recycle(p.taken, &p.order);
+    }
+}
+
+/// Flushes every queue's held-back submission. Called at a present.
+fn flush_all_pending() {
+    if !merge_on() {
+        return;
+    }
+    // Pending queues are tracked in PENDING_QUEUES; flush each. A queue is
+    // taken off that list (with RELEASING held) when it is freed, so every
+    // address here is a live queue.
+    let pend = lock(&PENDING_QUEUES).clone();
+    for &q in pend.iter() {
+        // Take the pending submission while RELEASING is held and the queue is still listed: a queue
+        // freed since the clone (release() unlists it under RELEASING) is skipped, never touched.
+        let p = {
+            let _one = releasing(Releaser::Present);
+            let mut pq = lock(&PENDING_QUEUES);
+            if !pq.contains(&q) {
+                continue;
+            }
+            pq.retain(|&x| x != q);
+            lock(&queue(q as This).pending).take()
+        };
+        if let Some(p) = p {
+            flush_taken(p, FlushWhy::Present);
+        }
+    }
+}
+
+/// The queues that hold a pending submission (their addresses), so a
+/// present can flush them all.
+static PENDING_QUEUES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
 /// One thing a waiting queue holds back.
@@ -119,6 +307,18 @@ pub(crate) fn release_waited() -> [u64; 5] {
     RELEASE_WAITED
         .each_ref()
         .map(|w| w.swap(0, Ordering::Relaxed))
+}
+
+/// For the frame-rate line: the merge counters since the last one, zeroed:
+/// `(held for merging, title submissions merged into a sent flight, flights
+/// sent from the pending buffer, window expired without a merge)`.
+pub(crate) fn merge_stats() -> [u64; 4] {
+    [
+        MERGE_HELD.swap(0, Ordering::Relaxed),
+        MERGE_MERGED.swap(0, Ordering::Relaxed),
+        MERGE_FLUSHED.swap(0, Ordering::Relaxed),
+        MERGE_EXPIRED.swap(0, Ordering::Relaxed),
+    ]
 }
 
 /// Whether a queue stands at a wait for a memory value that is not met
@@ -239,6 +439,10 @@ fn submit_cut(this: This, lists: &[This]) {
     let Some(host) = crate::host::host() else {
         return;
     };
+    let stats = submit_stats_on();
+    if stats {
+        SUBMIT_STATS[0].fetch_add(1, Ordering::Relaxed);
+    }
     let first = if lock(&queue(this).held).is_empty() {
         lists
             .iter()
@@ -257,7 +461,7 @@ fn submit_cut(this: This, lists: &[This]) {
             })
             .collect();
         format!(
-            "SUBMIT queue kind {:?} held {} lists {named:?} (the first {first} run at once, the rest part by part)",
+            "SUBMIT queue kind {:?} held {} lists {named:?} (the first {first} go ahead, the rest part by part)",
             Some(queue(this).kind),
             first < lists.len()
         )
@@ -266,13 +470,85 @@ fn submit_cut(this: This, lists: &[This]) {
         // Sent to the card and not waited for: their host sides are taken
         // from the title's lists (which it may reset before they have run)
         // and come back, with their tables' slots, when they are settled.
-        let (taken, order) = crate::list::detach(&lists[..first]);
-        host.execute_late(
-            taken,
-            order,
-            crate::queues::for_kind(queue(this).kind),
-            [0; 2],
-        );
+        // (`JAXE_SEND_AS_PREPARED`: in groups, each once prepared.)
+        let to = crate::queues::for_kind(queue(this).kind);
+        // `JAXE_MERGE_SUBMISSIONS`: hold this submission back briefly to
+        // merge it with the next one on this queue into one host
+        // submission (one ExecuteCommandLists instead of two, cutting the
+        // driver gap between them). With `JAXE_MERGE_CUT_FIRST` (on by
+        // default) the first part of a cut submission merges too: every
+        // flush point (signal, wait, present, non-mergeable submission,
+        // held release) already orders it before what follows, and the
+        // held tail is untouched below.
+        if merge_on() && (first == lists.len() || merge_cut_first()) {
+            let (taken, order) = crate::list::detach(&lists[..first]);
+            if stats && first < lists.len() {
+                SUBMIT_STATS[8].fetch_add(1, Ordering::Relaxed);
+            }
+            let mut pending = lock(&queue(this).pending);
+            let mergeable = pending
+                .as_ref()
+                .is_some_and(|p| {
+                    p.host_queue == to
+                        && p.at.elapsed() < merge_window()
+                        && p.taken.iter().all(|t| !t.host().ends_at_write())
+                        && order.iter().all(|&i| !taken[i].host().ends_at_write())
+                });
+            if mergeable {
+                // Append the new lists to the pending submission.
+                let p = pending.as_mut().unwrap();
+                let base = p.taken.len();
+                p.taken.extend(taken);
+                p.order.extend(order.into_iter().map(|i| i + base));
+                p.merged += 1;
+                MERGE_HELD.fetch_add(1, Ordering::Relaxed);
+                if stats {
+                    SUBMIT_STATS[1].fetch_add(1, Ordering::Relaxed);
+                }
+            } else {
+                // Cannot merge: send the old pending first, then hold this one.
+                // The pending lock stays held across the send: submissions on
+                // one queue are ordered by it, and execute_late does not call
+                // back into the queue.
+                if let Some(old) = pending.take() {
+                    lock(&PENDING_QUEUES).retain(|&q| q != this as usize);
+                    MERGE_FLUSHED.fetch_add(1, Ordering::Relaxed);
+                    if stats {
+                        SUBMIT_STATS[7].fetch_add(1, Ordering::Relaxed);
+                    }
+                    if old.merged > 1 {
+                        MERGE_MERGED.fetch_add(old.merged as u64, Ordering::Relaxed);
+                    }
+                    if old.merged == 1 && old.at.elapsed() >= merge_window() {
+                        MERGE_EXPIRED.fetch_add(1, Ordering::Relaxed);
+                    }
+                    host.execute_late(old.taken, old.order, old.host_queue, [0; 2]);
+                }
+                *pending = Some(Pending {
+                    taken,
+                    order,
+                    host_queue: to,
+                    at: std::time::Instant::now(),
+                    merged: 1,
+                });
+                if stats {
+                    SUBMIT_STATS[2].fetch_add(1, Ordering::Relaxed);
+                }
+                let mut pq = lock(&PENDING_QUEUES);
+                if !pq.contains(&(this as usize)) {
+                    pq.push(this as usize);
+                }
+            }
+        } else if !crate::host::sendprep::execute(host, &lists[..first], to, this as usize) {
+            // Not mergeable (merging off, or `JAXE_MERGE_CUT_FIRST=0` with
+            // cuts present): any pending must go first so ordering holds.
+            if stats {
+                SUBMIT_STATS[3].fetch_add(1, Ordering::Relaxed);
+            }
+            flush_pending_why(this, FlushWhy::NewSubmission);
+            let (taken, order) = crate::list::detach(&lists[..first]);
+            host.execute_late(taken, order, to, [0; 2]);
+        }
     } else if first > 0 {
         let now: Vec<_> = lists[..first]
             .iter()
@@ -441,6 +717,9 @@ pub(crate) fn release_held(all: bool, by: Releaser) {
                             // until they are settled.
                             // SAFETY: a live queue, as above.
                             let kind = unsafe { (*(q as *const Queue)).kind };
+                            // A held-back submission on this queue goes first:
+                            // it was submitted before anything now held.
+                            flush_pending(q as This);
                             host.execute_late(lists, order, crate::queues::for_kind(kind), after);
                         } else {
                             let _ = after;
@@ -595,6 +874,7 @@ pub(crate) extern "system" fn create(
         kind: desc.kind,
         desc,
         held: Default::default(),
+        pending: Default::default(),
     });
     object::hand_out(QUEUE, queue, iid, &QUEUE_IIDS, out)
 }
@@ -654,6 +934,8 @@ extern "system" fn release(this: This) -> u32 {
         let mut waiting = lock(&WAITING);
         waiting.retain(|&q| q != this as usize);
         WAITING_NONEMPTY.store(!waiting.is_empty(), Ordering::SeqCst);
+        // Also off the pending-merge list: a freed queue must not be flushed.
+        lock(&PENDING_QUEUES).retain(|&q| q != this as usize);
         (one, waiting)
     })
 }
@@ -786,6 +1068,10 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    crate::host::sendprep::title_signal(this as usize);
+    // A held-back submission goes before the signal: the signal must be
+    // behind everything submitted before it on this queue.
+    flush_pending_why(this, FlushWhy::Signal);
     // A queue that waits signals after what it holds.
     if hold(this, || Held::Signal(fence as usize, value)) {
         return S_OK;
@@ -811,6 +1097,9 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    // A held-back submission goes before the wait is evaluated: the fence
+    // the wait names may be signalled by it.
+    flush_pending_why(this, FlushWhy::Wait);
     if !this.is_null() {
         let now = crate::fence::value(fence);
         // Whether the title uses this at all (the first calls).
@@ -1000,6 +1289,9 @@ extern "system" fn present(
     // The present is sent ahead too: what waits for a value a flight will
     // write runs behind that flight, and nothing is settled here; what a
     // queue holds runs in its own order before anything is forced.
+    // Held-back submissions (pending merge) go first: the present and the
+    // release below must come after everything submitted before them.
+    flush_all_pending();
     if crate::host::late() {
         release_held(false, Releaser::Present);
     }

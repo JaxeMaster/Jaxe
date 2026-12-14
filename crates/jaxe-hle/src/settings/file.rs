@@ -171,7 +171,7 @@ fn localize_start_reason(why: &str) -> &str {
         "neither DLSS nor FSR is there, or no hook of the title's frame reset" => {
             "setting.start_reason.no_upscaler_or_reset"
         }
-        "the ultrawide mod takes its size once, at start" => "setting.start_reason.ultrawide",
+        "the ultrawide output takes its size once, at start" => "setting.start_reason.ultrawide",
         _ => return why,
     };
     jaxe_core::i18n::text(key)
