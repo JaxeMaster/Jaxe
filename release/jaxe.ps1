@@ -237,7 +237,9 @@ function Load-Settings {
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
     if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
-    if ($s.SmoothOnce -notin '3', '4', '5') { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
+    # Step 6 (2026.12.13) was not in this list: a 6 went back to 3, so steps 4 and 5 ran again on every start and put
+    # the player's resolution, upscaler, quality, frame generation and more back to the defaults. Any step from 3 up is kept.
+    if ($s.SmoothOnce -notmatch '^\d+$' -or [int]$s.SmoothOnce -lt 3) { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
     # Once more for the new defaults: frame generation off, and the profile's picture (FSR 4/3.1 at
     # native size, anti-aliasing only, instead of the game's own upscaler, which looked blurry).
     # Each step runs once: SmoothOnce only grows (3, 4, 5). Comparing with -ne made both steps run again on every
