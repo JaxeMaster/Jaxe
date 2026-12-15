@@ -1527,17 +1527,94 @@ function Repair-OwnOptiScaler {
     Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
     $changed -join ', '
 }
+# Ask Windows about this exact file only after a persistent lock.
+function Get-OptiFileUsers($path) {
+    try {
+        if (-not ('JaxeFileUsers' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class JaxeFileUsers {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct ProcessInfo {
+        public int Pid;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Started;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public uint Type, Status, Session;
+        public int Restartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint session, uint count, string[] paths,
+        uint apps, IntPtr processes, uint services, IntPtr names);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint session, out uint needed, ref uint count,
+        [Out] ProcessInfo[] users, ref uint reasons);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint session);
+
+    public static ProcessInfo[] Find(string path) {
+        uint session, needed, count = 4, reasons = 0;
+        if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return null;
+        try {
+            if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0) return null;
+            var users = new ProcessInfo[count];
+            int result = RmGetList(session, out needed, ref count, users, ref reasons);
+            if (result == 234) { // ERROR_MORE_DATA
+                count = needed;
+                users = new ProcessInfo[count];
+                result = RmGetList(session, out needed, ref count, users, ref reasons);
+            }
+            if (result != 0) return null;
+            Array.Resize(ref users, (int)count);
+            return users;
+        } finally { RmEndSession(session); }
+    }
+}
+'@
+        }
+        foreach ($app in [JaxeFileUsers]::Find($path)) {
+            "$($app.Name) (PID $($app.Pid))"
+        }
+    } catch { return }
+}
 function Update-OptiFile($path, $source) {
+    $retries = 0
     while ($true) {
         try {
-            if ($source) { Copy-Item -LiteralPath $source -Destination $path -Force -ErrorAction Stop }
-            else { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+            if ($source) {
+                # A loaded DLL can still be readable. Leave identical files in place.
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    # Open directly so Windows PowerShell 5.1 preserves the sharing error.
+                    $stream = [IO.File]::OpenRead($path)
+                    try { $installed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+                    finally { $stream.Dispose() }
+                    if ($installed -and $installed -eq (Get-Sha256 $source)) { return }
+                }
+                Copy-Item -LiteralPath $source -Destination $path -Force -ErrorAction Stop
+            } elseif (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            }
             return
         } catch [IO.IOException] {
             $err = $_.Exception.GetBaseException()
             if (($err.HResult -band 0xffff) -notin 32, 33) { throw }
-            $answer = Show-Msg "OptiScaler setup paused because a file is in use.`n`n$($err.Message)`n`nClose the game or the app using the file, then choose Retry. Cancel stops this launch." 'RetryCancel' 'Warning'
+            if ($retries -lt 3) {
+                $retries++
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+            $busy = if ($source -and $err.Message.Contains($source)) { $source } else { $path }
+            $users = (Get-OptiFileUsers $busy) -join ', '
+            $detail = if ($users) { "`n`nUsing this file: $users" } else { '' }
+            $answer = Show-Msg "OptiScaler setup paused because a file is in use.`n`n$busy$detail`n`nClose the app using the file, then choose Retry. Cancel stops this launch." 'RetryCancel' 'Warning'
             if ($answer -ne 'Retry') { throw [OperationCanceledException]::new() }
+            $retries = 0
         }
     }
 }
@@ -1773,7 +1850,7 @@ function Set-AmdNr($nr) {
     # Sync AMD-NR companion DLLs & folders into bin\ and bin\OptiScaler\ (only copying newer/missing files so startup stays fast).
     foreach ($rootFile in 'AMDNRFinalImageFlow.dll', 'MochizukiNrRuntime.dll') {
         $sf = Join-Path $AmdNrDir $rootFile
-        if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf (Join-Path $Bin $rootFile) -Force }
+        if (Test-Path -LiteralPath $sf) { Update-OptiFile (Join-Path $Bin $rootFile) $sf }
     }
     $nrSub = Join-Path $AmdNrDir 'OptiScaler'
     if (Test-Path -LiteralPath $nrSub) {
