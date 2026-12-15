@@ -1289,12 +1289,16 @@ function Set-Vise($on) {
             try {
                 if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
                 if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
-            } catch { $bad += $c[0] }
+            } catch {
+                # Keep the error on one line for Save Logs and omit local installation paths.
+                $reason = $_.Exception.GetBaseException().Message.Replace($from, $c[0]).Replace($to, $c[0]).Replace($Root, '<jaxe>') -replace '[\r\n]+', ' '
+                $bad += "$($c[0]) ($reason)"
+            }
         }
         if ($bad.Count) {
             # Half of it in bin\ would load at the game's start: the proxy and the core go, so the game starts without VISE.
             foreach ($p in $proxy, $core) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
-            $script:viseWhy = "these files could not be put in bin\ (in use, or taken out by an antivirus tool?): $($bad -join ', ')"
+            $script:viseWhy = "could not copy or verify these files in bin\: $($bad -join '; ')"
             $script:viseNote += "; not used: $($script:viseWhy)"
             return $false
         }
