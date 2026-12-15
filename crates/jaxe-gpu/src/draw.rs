@@ -5339,6 +5339,7 @@ impl State {
             // SAFETY: an open list with everything set.
             _ => unsafe { list.list.Dispatch(x, y, z) },
         }
+        note_rt_source(p, "direct");
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -8991,6 +8992,9 @@ impl State {
                 )
             }
         };
+        if kind == DISPATCH {
+            note_rt_source(p, "indirect");
+        }
         if let Some(id) = trace_id {
             cull_trace::after(list, id);
         }
@@ -9015,6 +9019,36 @@ impl State {
         }
         true
     }
+}
+
+/// Report the final shader choice on recording, so prewarming and skipped
+/// dispatches cannot count as evidence that the program was used.
+fn note_rt_source(p: &HostPipeline, dispatch: &'static str) {
+    if !tracing::enabled!(tracing::Level::INFO) {
+        return;
+    }
+    let Some(stage) = p.stages.first() else {
+        return;
+    };
+    let hash = stage.shader.hash.as_str();
+    let Some(index) = crate::shader_replace::rt_program(hash) else {
+        return;
+    };
+    static FIRST: [std::sync::Once; 7] = [const { std::sync::Once::new() }; 7];
+    FIRST[index].call_once(|| {
+        let source = if stage.translated().replaced {
+            "replacement"
+        } else {
+            "translator"
+        };
+        tracing::info!(
+            hash,
+            source,
+            dispatch,
+            frame = crate::frame::current(),
+            "RT shader: first dispatch recorded"
+        );
+    });
 }
 
 /// The thread groups that hold `threads` threads in each dimension of a

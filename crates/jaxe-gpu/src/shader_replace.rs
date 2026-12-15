@@ -232,6 +232,43 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
+// These earlier translations override the current ray-query sites in
+// jaxe-shader/src/emit/sites/table.rs. Keep the current translation even
+// when an upgrade leaves the old files in the replacement folder.
+pub(crate) fn rt_program(hash: &str) -> Option<usize> {
+    match hash {
+        "0873f80dd84a3c5c" => Some(0),
+        "32ed072b9f845048" => Some(1),
+        "3592426e3e9142d8" => Some(2),
+        "36f04a4ed0ad1d9b" => Some(3),
+        "b58eb3ca6ee46427" => Some(4),
+        "f22a76fcb967ee59" => Some(5),
+        "f607780aa8e502d0" => Some(6),
+        _ => None,
+    }
+}
+
+fn retired_rt_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some((hash, suffix)) = name.split_once('.') else {
+        return false;
+    };
+    matches!(suffix, "compute.dxil" | "compute.views" | "compute.interface")
+        && rt_program(hash).is_some()
+}
+
+#[test]
+fn retired_rt_files_include_sidecars_only_for_the_compute_stage() {
+    for suffix in ["dxil", "views", "interface"] {
+        let name = format!("b58eb3ca6ee46427.compute.{suffix}");
+        assert!(retired_rt_file(Path::new(&name)));
+    }
+    assert!(!retired_rt_file(Path::new("b58eb3ca6ee46427.pixel.dxil")));
+    assert!(!retired_rt_file(Path::new("3b471c0000000000.compute.dxil")));
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -244,7 +281,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_file() && !retired_rt_file(p))
         .collect();
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
