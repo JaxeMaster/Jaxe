@@ -1233,19 +1233,19 @@ function Set-Vise($on) {
         # antivirus tool took out, used to stay behind silently: an old core with a new menu, or a proxy with no core).
         $bad = @()
         New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
+        $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json -ErrorAction Stop).version } catch { '' }
+        # A previous update may have left an older, unversioned menu in vise-patched.
+        $patchedMenu = Join-Path $Root 'vise-patched\vise-menu-0.6.0.asi'
         $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
         foreach ($c in $copies) {
             $sub = $c[1]
             $from = if ($sub) { Join-Path (Join-Path $ViseDir $sub) $c[0] } else { Join-Path $ViseDir $c[0] }
-            # The menu rebuilt for jaxe (vise-patched\, MIT): opens on F5 only, no controller open combo (the pad still
-            # navigates while it is open). It replaces the release's own after every update.
-            if ($c[0] -eq 'vise-menu.asi' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise-menu.asi'))) { $from = Join-Path $Root 'vise-patched\vise-menu.asi' }
-            # The core rebuilt for jaxe (vise-patched\vise-core.patch, MIT): its DirectX 12 hooks no longer recurse when
-            # the multiplayer mod hooks the same calls (the game crashed at start with both). Only for the release it is
-            # built from: another release's plugins would not match it.
-            if ($c[0] -eq 'vise_core.dll' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
-                $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json).version } catch { '' }
-                if ($bv -eq '0.4.0') { $from = Join-Path $Root 'vise-patched\vise_core.dll' }
+            # Keep each override paired with its own bundle. Otherwise use the upstream plugin.
+            if ($c[0] -eq 'vise-menu.asi' -and $bv -eq '0.6.0' -and (Test-Path -LiteralPath $patchedMenu -PathType Leaf)) {
+                $from = $patchedMenu
+            }
+            if ($c[0] -eq 'vise_core.dll' -and $bv -eq '0.4.0' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
+                $from = Join-Path $Root 'vise-patched\vise_core.dll'
             }
             $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
             if (-not (Test-Path -LiteralPath $from)) { continue }
