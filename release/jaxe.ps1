@@ -793,10 +793,8 @@ function Get-Launch($hw, $s) {
     if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
     # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
     # some drivers goes away with fewer at once.
-    # On an AMD card the driver's own shader compiler (amdxc64) does not survive a heavy parallel load: the
-    # device is suspended (0x887A0005) and every shader after it is refused. 'Max' therefore means 8 workers
-    # there (the same cap the layer uses by itself).
-    switch ($s.CompileThreads) { 'Max' { if ($hw.IsAMD) { $e.JAXE_PRELOAD_THREADS = '8' } else { $e.JAXE_PRELOAD_THREADS = 'max' } } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
+    # Auto uses the engine's AMD cap. Explicit choices override the worker count.
+    switch ($s.CompileThreads) { 'Max' { $e.JAXE_PRELOAD_THREADS = 'max' } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
     # Shader wave width picked by hand (System tab): the host wave size the console's shaders are translated for. Part of the
     # shader cache key, so a change rebuilds every shader once. Auto = the widest the card runs (64 on Radeon).
     if ($s.WaveWidth -in '32', '64') { $e.JAXE_HOST_MAX_WAVE = $s.WaveWidth }
