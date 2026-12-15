@@ -69,6 +69,7 @@ mod submitzones;
 #[cfg(feature = "diagnostics")]
 pub mod tableslots;
 mod texheap;
+mod uploadjournal;
 mod xefg;
 pub mod xess;
 #[cfg(feature = "diagnostics")]

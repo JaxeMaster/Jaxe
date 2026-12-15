@@ -2227,6 +2227,10 @@ function Start-Game($s, $hw) {
     New-Item -ItemType Directory -Force "$Root\logs", "$Root\data" | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "$Root\logs\run-$stamp.log"
+    if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
+        if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
+        if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
+    }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
@@ -2422,7 +2426,17 @@ function Reset-GameSettings {
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
 function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
-    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    # Include GPU captures byte-for-byte in a local export for the newest run.
+    # The remote text report has a separate size and redaction policy.
+    $captures = @()
+    if ($TailChars -eq 0) {
+        $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
+            $stamp = $Matches[1]
+            $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
+        }
+    }
     if ($TitleId) {
         $data = Join-Path $Root "data\$TitleId"
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
@@ -2431,6 +2445,7 @@ function New-LogBundle([int]$TailChars = 0) {
     if (-not $files) { return $null }
     $tmp = Join-Path $env:TEMP "jaxe-logs-$(Get-Random)"
     New-Item -ItemType Directory -Force $tmp | Out-Null
+    foreach ($capture in $captures) { Copy-Item -LiteralPath $capture.FullName -Destination $tmp }
     foreach ($f in $files) {
         $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
         if ($TailChars -gt 0) {

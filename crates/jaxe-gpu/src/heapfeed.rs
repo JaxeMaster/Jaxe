@@ -697,6 +697,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             for (a, b) in pieces {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
+                        crate::uploadjournal::note(1, a as u64, (b - a) as u64, event as u64);
                         kept += b - a;
                         count(2 * event as usize, 1);
                         count(2 * event as usize + 1, (b - a) as u64);
@@ -2063,6 +2064,14 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
                     let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
                     (r, q.offset, q.at, q.len)
                 }));
+                for q in &sent {
+                    crate::uploadjournal::note(
+                        2,
+                        RANGE[0].load(Ordering::Acquire) as u64 + q.at,
+                        q.len,
+                        number,
+                    );
+                }
                 host.copy_send_same(number, CopyClass::Heap, &buffer, slices);
                 slices.clear();
             });

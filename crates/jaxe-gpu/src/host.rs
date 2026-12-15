@@ -12386,6 +12386,9 @@ impl Host {
         // queued them: to the copy queue, and this submission's lists behind
         // them where they are sent ([`Host::behind_copies`]).
         let ts1 = std::time::Instant::now();
+        for list in runs {
+            crate::uploadjournal::note(3, list.id(), 0, this_submission);
+        }
         if crate::heapfeed::queued() {
             crate::heapfeed::send(self, this_submission);
         }
@@ -12813,6 +12816,8 @@ impl Host {
     /// command in a diagnostics build, the program in one without; or, in
     /// lists that never started, the pipelines they bind).
     fn removal_data(&self, runs: &[&HostList]) -> String {
+        crate::draw::cull_trace::dump();
+        crate::uploadjournal::dump();
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
             return if dred_on() {
