@@ -140,6 +140,8 @@ pub(crate) struct Shadow {
     /// outside buffers nothing asked for in a while, and nothing holds, is
     /// let go ([`let_go_idle`]).
     used: AtomicU64,
+    /// Never pressure-demote a mirror that may have GPU-only changes.
+    gpu_written: std::sync::atomic::AtomicBool,
     /// The lowest and highest title address asked for in the copy (a
     /// window is 4 MiB whatever was asked: measured for the memory line).
     asked: [AtomicU64; 2],
@@ -328,7 +330,7 @@ pub(crate) fn card_hash_bytes(size: u64) -> u64 {
 /// and below 1 GiB (the compare counts in 32 bits), and the
 /// host has what it takes (`Host::card_ready`).
 fn card_for(size: u64) -> Option<ID3D12Resource> {
-    let (least, most) = (CARD_LEAST, CARD_MOST);
+    let least = CARD_LEAST;
     if size < least || size >= 1 << 30 {
         return None;
     }
@@ -343,7 +345,14 @@ fn card_for(size: u64) -> Option<ID3D12Resource> {
     }
     // Only while the card has room by the layer's budget
     // (`crate::cardmem::may_place`), and [`CARD_MOST`] at most.
-    if !crate::cardmem::may_place(size) {
+    let most = if pressure_enabled() {
+        copy_cap(crate::cardmem::figures().map_or(0, |f| f.target()))
+    } else {
+        CARD_MOST
+    };
+    if (most < CARD_MOST && CARD_BYTES[0].load(Ordering::Relaxed).saturating_add(size) > most)
+        || !crate::cardmem::may_place(size)
+    {
         return None;
     }
     if CARD_BYTES[0].fetch_add(size, Ordering::Relaxed) + size > most {
@@ -1708,6 +1717,184 @@ pub(crate) fn window_use() -> [u64; 7] {
     out
 }
 
+// Inspired by iceboerg00/larp-amd#1173. On Jaxe title buffers can
+// retain GPU writes, so eligibility is narrower than the idle-window sweep.
+pub(crate) fn pressure_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_VRAM_RECLAIM").is_ok_and(|s| s.trim() == "1"))
+}
+
+/// Budget only the primary card sides here. Hash twins and mapped
+/// windows still count toward the overall card target.
+fn copy_cap(target: u64) -> u64 {
+    if target == 0 {
+        CARD_MOST
+    } else {
+        (target / 5).clamp(128 << 20, CARD_MOST)
+    }
+}
+
+pub(crate) fn pressure_stats() -> (u64, u64, u64) {
+    (
+        CARD_BYTES[0].load(Ordering::Relaxed),
+        CARD_BYTES[1].load(Ordering::Relaxed),
+        MAPPED[0].load(Ordering::Relaxed),
+    )
+}
+
+fn pressure_limit(used: u64, target: u64) -> u64 {
+    if target == 0 {
+        return 0;
+    }
+    used.saturating_sub(target).min(256 << 20)
+}
+
+fn cold_bytes(s: &Arc<Shadow>) -> Option<u64> {
+    if s.owned
+        || s.taken
+        || s.fed
+        || s.uploaded.is_some()
+        || s.readback.is_some()
+        || s.gpu_written.load(Ordering::Acquire)
+        || s.writes_pending()
+        || Arc::strong_count(s) != 1
+        || !crate::host::long_ago(s.used.load(Ordering::Relaxed), 2000, 4)
+    {
+        return None;
+    }
+    let bytes = match &s.card {
+        Some(card) if !card.has_dirty.load(Ordering::Acquire) => card.size,
+        None if s.mapped => s.len.next_multiple_of(1 << 16),
+        _ => return None,
+    };
+    (crate::host::references(&s.buffer) == 1).then_some(bytes)
+}
+
+fn select_cold<K: Ord>(mut choices: Vec<(u64, K, u64)>, mut left: u64) -> Vec<K> {
+    choices.sort_unstable();
+    let mut keys = Vec::new();
+    for (_, key, size) in choices {
+        if size <= left && size != 0 {
+            keys.push(key);
+            left -= size;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    keys
+}
+
+/// Once per host sweep. Take only reproducible mirrors, and retire them
+/// outside both table locks. Byte counts are logical, not DXGI savings.
+pub(crate) fn reclaim_pressure() {
+    if !pressure_enabled() {
+        return;
+    }
+    let Some(f) = crate::cardmem::figures() else {
+        return;
+    };
+    let mut left = pressure_limit(f.used, f.target());
+    if left == 0 || !crate::host::host_ram_ok() {
+        return;
+    }
+    let start = left;
+    let mut gone = Vec::new();
+    // Collect under a shared lock, then recheck identity and eligibility
+    // under the write lock. buffers_mut invalidates the per-thread lookup cache.
+    let picks = {
+        let map = buffers();
+        map.iter()
+            .filter_map(|(&k, e)| {
+                if e.taken || e.upload || e.object.is_some() {
+                    return None;
+                }
+                let s = e.shadow.as_ref()?;
+                Some((s.used.load(Ordering::Relaxed), (k, s.id), cold_bytes(s)?))
+            })
+            .collect()
+    };
+    let keys = select_cold(picks, left);
+    if !keys.is_empty() {
+        let mut map = buffers_mut();
+        for (k, identity) in keys {
+            let Some(entry) = map.get_mut(&k) else {
+                continue;
+            };
+            if entry.taken || entry.upload || entry.object.is_some() {
+                continue;
+            }
+            let Some(s) = entry.shadow.as_ref() else {
+                continue;
+            };
+            if s.id != identity {
+                continue;
+            }
+            if let Some(size) = cold_bytes(s)
+                && size <= left
+            {
+                left -= size;
+                gone.push(entry.shadow.take().unwrap());
+                crate::descriptor::stage::changed(k.0, entry.end);
+            }
+        }
+    }
+    let named = gone.len();
+    if left > 0 {
+        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let picks = map
+            .iter()
+            .filter_map(|(&k, s)| Some((s.used.load(Ordering::Relaxed), k, cold_bytes(s)?)))
+            .collect();
+        for k in select_cold(picks, left) {
+            if let Some(size) = map.get(&k).and_then(cold_bytes)
+                && size <= left
+            {
+                left -= size;
+                gone.push(map.remove(&k).unwrap());
+                crate::descriptor::stage::changed(k.0, k.0 + k.1);
+            }
+        }
+    }
+    if !gone.is_empty() {
+        tracing::info!(
+            used_mb = f.used >> 20,
+            target_mb = f.target() >> 20,
+            retired_bytes = start - left,
+            named,
+            windows = gone.len() - named,
+            "VRAM pressure: retired idle mirrors"
+        );
+        crate::host::retire_vec(gone);
+    }
+}
+
+#[cfg(test)]
+mod pressure_tests {
+    use super::*;
+    #[test]
+    fn budget_scaled_cap() {
+        assert_eq!(copy_cap(0), CARD_MOST);
+        assert_eq!(copy_cap(500 << 20), 128 << 20);
+        assert_eq!(copy_cap(6500 << 20), 1300 << 20);
+        assert_eq!(copy_cap(14000 << 20), 2800 << 20);
+        assert_eq!(copy_cap(u64::MAX), CARD_MOST);
+    }
+    #[test]
+    fn bounded_overage() {
+        assert_eq!(pressure_limit(100, 0), 0);
+        assert_eq!(pressure_limit(10, 11), 0);
+        assert_eq!(pressure_limit(10, 10), 0);
+        assert_eq!(pressure_limit(111, 100), 11);
+        assert_eq!(pressure_limit(u64::MAX, 1), 256 << 20);
+    }
+    #[test]
+    fn oldest_first_without_overshoot() {
+        let picks = vec![(30, 3, 7), (20, 2, 6), (10, 1, 100), (40, 4, 4)];
+        assert_eq!(select_cold(picks, 10), vec![2, 4]);
+    }
+}
+
 /// Lets go of the copies of windows outside buffers that nothing names any
 /// more. They were never freed, and the world's streaming keeps asking for
 /// new ones: 648 windows (2.8 GB) when the cutscene began, 974 (4.3 GB)
@@ -1959,7 +2146,7 @@ impl Shadow {
     /// as [`loose`] notes each ask, so that [`let_go_idle`] lets it go only
     /// after the idle time from its last use.
     pub(crate) fn used_again(&self) {
-        if self.window {
+        if self.window || (self.card.is_some() && pressure_enabled()) {
             crate::host::note_used(&self.used);
         }
     }
@@ -2156,6 +2343,7 @@ impl Shadow {
             flights: Mutex::default(),
             before: Mutex::default(),
             used: AtomicU64::new(crate::host::moment()),
+            gpu_written: Default::default(),
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
             id: {
@@ -2556,6 +2744,9 @@ impl Shadow {
         if self.owned {
             return;
         }
+        if !self.gpu_written.load(Ordering::Relaxed) {
+            self.gpu_written.store(true, Ordering::Release);
+        }
         let range = (address, address + len);
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         self.flights
@@ -2581,6 +2772,9 @@ impl Shadow {
     pub(crate) fn writing(&self, address: usize, len: usize) {
         if self.owned {
             return;
+        }
+        if !self.gpu_written.load(Ordering::Relaxed) {
+            self.gpu_written.store(true, Ordering::Release);
         }
         if self.mapped {
             MAPPED[3].fetch_add(1, Ordering::Relaxed);
@@ -4927,6 +5121,9 @@ fn windows_in_heaps() -> (u64, u64) {
 
 /// Small copies asked for this frame, by placement ([`SMALL`]).
 fn note_small(shadow: &Shadow) {
+    if shadow.card.is_some() && pressure_enabled() {
+        crate::host::note_used(&shadow.used);
+    }
     if !shadow.owned && !shadow.mapped && shadow.len.next_multiple_of(1 << 16) < CARD_LEAST {
         // Read first: most asks find it noted (a store each time made
         // every binding thread write the copy's line).

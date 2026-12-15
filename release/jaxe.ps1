@@ -821,6 +821,11 @@ function Get-Launch($hw, $s) {
     # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
     # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
     if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -lt 10) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
+    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
+        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }

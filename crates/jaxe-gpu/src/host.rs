@@ -1010,6 +1010,7 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
+    crate::shadow::reclaim_pressure();
     trim_empty_heaps_over_budget(now);
 }
 
