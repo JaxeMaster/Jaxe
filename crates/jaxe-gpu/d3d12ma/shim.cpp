@@ -30,6 +30,11 @@
 // runs short (#9).
 #include "D3D12MemAlloc.h"
 
+#include <atomic>
+#include <cstring>
+#include <shared_mutex>
+#include <unordered_map>
+
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
 static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f, 0x0b, 0x2a, 0x9c, 0x44 } };
 
@@ -83,6 +88,69 @@ extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
 // texture with all its levels takes under 128 KiB; the device says whether one asked is allowed.
 static const UINT64 SMALL_MOST = 128 << 10;
 
+// The device's answers kept by description (`JAXE_TEXTURE_ALLOC_INFO_CACHE`, adapted from VODKA):
+// the title streams thousands of textures a second, most of a few descriptions, and each placing
+// asked the device once or twice. A description as a key: every field, no padding.
+struct InfoKey {
+    UINT64 words[6];
+    bool operator==(const InfoKey& other) const { return std::memcmp(words, other.words, sizeof words) == 0; }
+};
+
+struct InfoKeyHash {
+    size_t operator()(const InfoKey& key) const {
+        UINT64 h = 0xcbf29ce484222325ull;
+        for (UINT64 w : key.words) {
+            h ^= w;
+            h *= 0x100000001b3ull;
+            h ^= h >> 29;
+        }
+        return static_cast<size_t>(h);
+    }
+};
+
+static InfoKey key_of(const D3D12_RESOURCE_DESC* d) {
+    InfoKey k;
+    k.words[0] = static_cast<UINT64>(d->Dimension) | static_cast<UINT64>(d->Layout) << 32;
+    k.words[1] = d->Alignment;
+    k.words[2] = d->Width;
+    k.words[3] = static_cast<UINT64>(d->Height) | static_cast<UINT64>(d->DepthOrArraySize) << 32 |
+                 static_cast<UINT64>(d->MipLevels) << 48;
+    k.words[4] = static_cast<UINT64>(static_cast<UINT32>(d->Format)) | static_cast<UINT64>(d->Flags) << 32;
+    k.words[5] = static_cast<UINT64>(d->SampleDesc.Count) | static_cast<UINT64>(d->SampleDesc.Quality) << 32;
+    return k;
+}
+
+// The most descriptions kept; past it the cache starts again. One device a run.
+static const size_t INFO_KEPT = 16384;
+static std::atomic<bool> g_info_cache{false};
+static std::shared_mutex g_info_lock;
+static std::unordered_map<InfoKey, D3D12_RESOURCE_ALLOCATION_INFO, InfoKeyHash> g_infos;
+
+extern "C" void jaxe_d3d12ma_info_cache(int on) {
+    g_info_cache.store(on != 0, std::memory_order_relaxed);
+}
+
+// What `desc` takes: kept by description with the cache (answers the device refused are not kept).
+static D3D12_RESOURCE_ALLOCATION_INFO allocation_info(ID3D12Device* device, const D3D12_RESOURCE_DESC* desc) {
+    if (!g_info_cache.load(std::memory_order_relaxed)) return device->GetResourceAllocationInfo(0, 1, desc);
+    const InfoKey key = key_of(desc);
+    {
+        std::shared_lock<std::shared_mutex> read(g_info_lock);
+        auto found = g_infos.find(key);
+        if (found != g_infos.end()) return found->second;
+    }
+    const D3D12_RESOURCE_ALLOCATION_INFO info = device->GetResourceAllocationInfo(0, 1, desc);
+    if (info.SizeInBytes == UINT64_MAX) return info;
+    try {
+        std::unique_lock<std::shared_mutex> write(g_info_lock);
+        if (g_infos.size() >= INFO_KEPT) g_infos.clear();
+        g_infos.emplace(key, info);
+    } catch (...) {
+        // Not kept: asked again next time.
+    }
+    return info;
+}
+
 // What `desc` takes placed on 4 KiB, where that is allowed and is less than `whole` (what it takes
 // at the default alignment): `desc` then names that alignment, as the placed texture's description
 // must. Not for a target (the host allows those only the default) nor a texture of several samples.
@@ -95,7 +163,7 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
         (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)))
         return false;
     desc->Alignment = D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT;
-    const D3D12_RESOURCE_ALLOCATION_INFO on = device->GetResourceAllocationInfo(0, 1, desc);
+    const D3D12_RESOURCE_ALLOCATION_INFO on = allocation_info(device, desc);
     if (on.SizeInBytes != UINT64_MAX && on.Alignment == D3D12_SMALL_RESOURCE_PLACEMENT_ALIGNMENT &&
         on.SizeInBytes < whole->SizeInBytes) {
         *whole = on;
@@ -169,7 +237,7 @@ extern "C" HRESULT jaxe_d3d12ma_texture(Heaps* heaps, ID3D12Device* device, cons
     *how = 0;
     *saved = 0;
     D3D12_RESOURCE_DESC desc = *asked;
-    const D3D12_RESOURCE_ALLOCATION_INFO whole = device->GetResourceAllocationInfo(0, 1, &desc);
+    const D3D12_RESOURCE_ALLOCATION_INFO whole = allocation_info(device, &desc);
     if (whole.SizeInBytes == UINT64_MAX) return E_INVALIDARG;
     D3D12_RESOURCE_ALLOCATION_INFO info = whole;
     if (on_4k(device, &desc, &info)) {

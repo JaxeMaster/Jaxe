@@ -55,6 +55,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{HRESULT, Interface};
 
 unsafe extern "C" {
+    fn jaxe_d3d12ma_info_cache(on: i32);
     fn jaxe_d3d12ma_create(
         device: *mut c_void,
         adapter: *mut c_void,
@@ -102,6 +103,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
                     let target_priority = crate::residency::raw_for_heaps(crate::residency::Priority::Critical);
+                    jaxe_d3d12ma_info_cache(i32::from(info_cache()));
                     jaxe_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, target_priority, &mut allocator)
                         .ok()?;
                     Ok(Allocator(allocator))
@@ -206,4 +208,12 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
         jaxe_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+/// Whether the device's answers for a placed texture's description are kept (`d3d12ma/shim.cpp`, from larp
+/// 1.3.2-rc.4 via VODKA: streamed textures share a few descriptions, each placing asked the device once or twice);
+/// `JAXE_TEXTURE_ALLOC_INFO_CACHE=0` asks each time.
+fn info_cache() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::perf_flags::env_bool(&ON, "JAXE_TEXTURE_ALLOC_INFO_CACHE", "placed textures' allocation info asked once")
 }

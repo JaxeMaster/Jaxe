@@ -29,7 +29,17 @@ struct Fields {
 impl Fields {
     fn host(&self) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // `JAXE_ANISOTROPY_ALL=1`: trilinear samplers (linear in, out and between mips, no comparison or
+        // min/max reduction) filter anisotropically too, as a driver's forced 16x does: ground, roads and walls
+        // seen at a flat angle stay sharp. Point, comparison (shadow) and reduction samplers stay as they are.
+        let forced = anisotropy_all()
+            && anisotropy_floor().is_some()
+            && self.mag == 1
+            && self.min == 1
+            && self.mip == 2
+            && self.mode == 0
+            && !(2..=7).contains(&self.compare);
+        let aniso = self.mag >= 2 || self.min >= 2 || forced;
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -54,7 +64,7 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             MipLODBias: self.bias,
             MaxAnisotropy: if aniso {
-                raised(self.anisotropy.clamp(1, 16), true, anisotropy_floor())
+                raised(self.anisotropy.clamp(if forced { 2 } else { 1 }, 16), true, anisotropy_floor())
             } else {
                 1
             },
@@ -178,6 +188,18 @@ pub(crate) fn anisotropy_floor() -> Option<u32> {
             );
         }
         floor
+    })
+}
+
+/// `JAXE_ANISOTROPY_ALL=1` (with `JAXE_ANISOTROPY`): trilinear samplers filter anisotropically too.
+pub(crate) fn anisotropy_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_ANISOTROPY_ALL").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("samplers: trilinear ones filter anisotropically too (JAXE_ANISOTROPY_ALL)");
+        }
+        on
     })
 }
 

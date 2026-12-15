@@ -414,8 +414,12 @@ fn lay_out(
     for (&address, m) in members.range(range.0..range.1) {
         // One the title gave no pages has no memory of the pool's.
         let mut any = false;
+        // A format kept apart shares no page here: memory of its own in the pack.
+        let apart = own_format(m.desc.Format.0);
         for page in under(address, m.end) {
-            by_page.entry(page).or_default().push(ones.len());
+            if !apart {
+                by_page.entry(page).or_default().push(ones.len());
+            }
             any = true;
         }
         if !any {
@@ -651,4 +655,28 @@ pub(crate) fn report() {
         c[BUSY],
         c[NO_HEAP],
     );
+}
+
+/// Formats whose members get memory of their own in the pack, whatever pages the title has them share
+/// (`JAXE_ALIAS_OWN`: DXGI format numbers, comma or space separated; empty keeps none apart). By default
+/// R11G11B10_FLOAT: the scene colour the water reads from the previous frame, which an overlap could clobber
+/// (coloured dots along waterlines). From larp 1.3.2-rc.4 (clancy-larp adae0edb via VODKA 0.7.1).
+fn own_format(format: i32) -> bool {
+    static OWN: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    OWN.get_or_init(|| own_formats(std::env::var("JAXE_ALIAS_OWN").ok().as_deref())).contains(&format)
+}
+
+fn own_formats(asked: Option<&str>) -> Vec<i32> {
+    match asked {
+        None => vec![windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R11G11B10_FLOAT.0],
+        Some(text) => text.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|v| v.trim().parse().ok()).collect(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_scene_colour_format_is_kept_apart_unless_asked_otherwise() {
+    assert_eq!(own_formats(None), vec![26]);
+    assert_eq!(own_formats(Some("")), Vec::<i32>::new());
+    assert_eq!(own_formats(Some("26, 10 x")), vec![26, 10]);
 }

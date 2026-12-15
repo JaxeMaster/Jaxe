@@ -17319,6 +17319,7 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            crate::fsrfg::proxy_off();
             crate::dlssfg::before_resize();
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
@@ -17420,6 +17421,8 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        // Not generated this frame: AMD's swap chain (if any) presents plainly.
+        crate::fsrfg::proxy_off();
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -17869,15 +17872,21 @@ impl Host {
                 &desc,
             ) {
                 Some(chain) => chain,
-                None => factory
-                    .CreateSwapChainForHwnd(
-                        &self.queues[crate::queues::GRAPHICS],
-                        hwnd,
-                        &desc,
-                        None,
-                        None,
-                    )?
-                    .cast::<IDXGISwapChain3>()?,
+                None => match (self.is_amd() && crate::fsrfg::proxy_requested())
+                    .then(|| crate::fsrfg::make_proxy(&factory, &self.queues[crate::queues::GRAPHICS], hwnd, &desc))
+                    .flatten()
+                {
+                    Some(chain) => chain,
+                    None => factory
+                        .CreateSwapChainForHwnd(
+                            &self.queues[crate::queues::GRAPHICS],
+                            hwnd,
+                            &desc,
+                            None,
+                            None,
+                        )?
+                        .cast::<IDXGISwapChain3>()?,
+                },
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
             // DXGI's own Alt+Enter puts the swap chain into its full-screen

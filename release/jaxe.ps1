@@ -157,7 +157,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
@@ -610,6 +610,8 @@ function Get-Launch($hw, $s) {
     # Daniel NeuralHub, FSR 4 Fast, RTGI, GI and AMD Look. Disabled automatically during benchmarks.
     if (-not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
         $nrFg = if ($amdnr -and $amdnr.FgMode) { $amdnr.FgMode } else { [string]$s.AmdNrFgMode }
+        # A plain pick on the Frame generation page (XeSS 2x-4x, FSR 2x) runs jaxe's own generator, never AMD-NR's.
+        if ($fgPick -match '^(XeSS [2-4]x|FSR 2x)$') { $nrFg = 'Off' }
         $nrCount = 0
         if ($nrFg -match '^XeFG (\d)x$') {
             $nrCount = [int]$Matches[1]
@@ -762,6 +764,19 @@ function Get-Launch($hw, $s) {
     # F9 panel's corner (the game's default is the top left).
     $corner = @{ 'Top right' = 'top-right'; 'Bottom left' = 'bottom-left'; 'Bottom right' = 'bottom-right' }[$s.OverlayCorner]
     if ($corner) { $e.JAXE_PERF_CORNER = $corner }
+    # Texture filtering (Graphics > Picture): the title's anisotropic samplers at this level at least; 'all textures'
+    # also the trilinear ones (as a driver's forced 16x). Game: the title's own (2x-8x).
+    if ($s.Anisotropy -match '^(\d+)x') { $e.JAXE_ANISOTROPY = $Matches[1]; if ($s.Anisotropy -match 'all') { $e.JAXE_ANISOTROPY_ALL = 1 } }
+    # V-Sync (Graphics > Picture): every frame waits for the screen's refresh (no tearing without FreeSync / G-SYNC).
+    if ($s.VSync -eq 'On') { $e.JAXE_VSYNC = 1 }
+    # FSR 2x pacing (Frame generation page): AMD's frame generation swap chain makes and paces the generated frame
+    # (driver-assisted frame pacing on RX 9000 with a recent driver) instead of jaxe's own presenting.
+    if (($s.FsrFgPacing -eq 'AMD driver' -or ($s.FsrFgPacing -eq 'Auto' -and $hw.Gen -eq 'RDNA4')) -and $e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_SWAPCHAIN = 1 }
+    # 8-10 GB cards: aim card memory at 88% of the budget, not 94% (victory-bogdy's 8 GB finding: fewer device hangs and
+    # mass texture drops). An env value set by hand wins.
+    if ($hw.VramGB -and $hw.VramGB -lt 12 -and -not $env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
+    # Frame rate while another window has the focus (Graphics > Frame rate): the PC rests while you alt-tab.
+    if ("$($s.BackgroundFps)" -match '^\d+$') { $e.JAXE_BACKGROUND_FPS = $s.BackgroundFps }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
     # Not with XeSS: Intel's swap chain paces its own frames (XeLL sleep); our pacing on top of it cut fps for some
     # players and XeSS FG ran well before it was added (12.09.1).
@@ -799,10 +814,8 @@ function Get-Launch($hw, $s) {
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
     if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
-    if ($s.Hdr -eq 'On' -or ($s.Hdr -eq 'Auto' -and (Test-WindowsHdr))) { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = 200 }
-    # Low end: fewer pipeline compile threads beside the game (less CPU and RAM at once).
-    # (Only on smaller CPUs: on 12+ threads fewer workers only made the once-per-version compile slower.)
-    if ($low -and $hw.Threads -lt 12) { $e.JAXE_PRELOAD_THREADS = 'medium' }
+    if ($s.Hdr -eq 'On' -or ($s.Hdr -eq 'Auto' -and (Test-WindowsHdr))) { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = $(if ("$($s.HdrPaperWhite)" -match '^\d+$') { [int]$s.HdrPaperWhite } else { 200 }) }
+    # Auto compile threads: 3/4 of the CPU on every PC (the Low-end cut to 'medium' made first starts much slower; 15.2 reports).
     # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
     # some drivers goes away with fewer at once.
     # On an AMD card the driver's own shader compiler (amdxc64) does not survive a heavy parallel load: the
@@ -6064,6 +6077,11 @@ $help = @{
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
     CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk: asks at the next start after a crash. Always: sends without asking. Never: does not send; the launcher only offers to save the logs to your desktop."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
+    HdrPaperWhite  = "With HDR on: how bright menus, the HUD and white paper-like surfaces are, in nits. Raise it if the picture looks dim next to Windows; lower it in a dark room."
+    BackgroundFps  = "Frame rate while another program has the focus (alt-tab, a browser on the other screen): the card and processor rest. The game keeps running, only slower. Off: full speed always."
+    FsrFgPacing    = "Who paces FSR 2x frame generation. Auto: AMD driver on RX 9000, Jaxe on other cards. Jaxe: jaxe's own presenting (as before). AMD driver: AMD's frame generation swap chain makes the generated frame and paces it, with the driver's hardware frame pacing on RX 9000 and a recent Adrenalin. Try it if FSR 2x feels uneven."
+    Anisotropy     = "Anisotropic filtering: keeps ground, roads and walls sharp when seen at a flat angle. Game: the game's own (2x-8x). 16x (all textures): also the textures the game filters only trilinearly, like a driver's forced 16x. Costs very little on any RX card."
+    VSync          = "Every frame waits for the screen's refresh: no tearing on a screen without FreeSync / G-SYNC, at a little more input delay. Off on FreeSync screens."
     Hdr            = "HDR10 picture on an HDR monitor. Turn HDR on in Windows first (Settings > System > Display > Use HDR); without it the picture stays SDR.`nMenus and HUD sit at 200 nits (Advanced: JAXE_HDR_PAPER_WHITE=80..500). Frame generation works with it."
     FirstPerson    = "Start in first-person view (the camera at the character's eyes). V (camera: near, far, first person) or the F10 menu switches it in the game."
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
@@ -8769,7 +8787,8 @@ function Invoke-RowChanged([string]$key) {
     if ($key -in 'FrameGen', 'AmdNrFgMode' -and $boxes.Contains('FrameGen') -and $boxes.Contains('AmdNrFgMode')) {
         $v = [string](Get-Val $boxes[$key])
         $other = if ($key -eq 'FrameGen') {
-            if ($v -match '^XeSS ([2-6])x( \(AMD-NR\))?$') { "XeFG $($Matches[1])x" } elseif ($v -eq 'FSR 2x') { 'FSR-FG 2x' } else { 'Off' }
+            # Plain XeSS 2x-4x and FSR 2x are jaxe's own frame generation: AMD-NR's stays Off (its OptiScaler XeFG stuttered).
+            if ($v -match '^XeSS ([56])x \(AMD-NR\)$') { "XeFG $($Matches[1])x" } else { 'Off' }
         } else {
             if ($v -match '^XeFG ([5-6])x$') { "XeSS $($Matches[1])x (AMD-NR)" } elseif ($v -match '^XeFG ([2-4])x$') { "XeSS $($Matches[1])x" }
             elseif ($v -eq 'FSR-FG 2x') { 'FSR 2x' } else { 'Off' }
@@ -9235,12 +9254,16 @@ Add-Choice $sec 'Console profile' 'Console' @('Profile', 'Series X', 'Series S')
 Add-Choice $sec 'Resolution' 'Resolution' @('Profile', 'Monitor', 'Game', '4K', '1440p', '1080p', '936p', '720p')
 Add-Choice $sec 'Ultrawide' 'Ultrawide' @('Off', 'Auto (this monitor)', '2560x1080 (21:9)', '3440x1440 (21:9)', '3840x1600 (21:9)', '5120x2160 (21:9)', '3840x1080 (32:9)', '5120x1440 (32:9)')
 Add-Choice $sec 'HDR' 'Hdr' @('Auto', 'Off', 'On')
+Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', '250', '300', '400', '500')
+Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
+Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
 Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
+Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
@@ -9275,6 +9298,7 @@ $script:nrAutoPrompted = $false
 $pFg = New-UiPage 'Frame generation' 'Every frame generation setting in one place. The two choices below always match.' 'E916' $true
 $sec = New-UiSection $pFg 'Frame generation'
 Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'XeSS 5x (AMD-NR)', 'XeSS 6x (AMD-NR)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
+Add-Choice $sec 'FSR 2x frame pacing' 'FsrFgPacing' @('Auto', 'AMD driver', 'Jaxe')
 Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
 $sec = New-UiSection $pFg 'AMD-NR multi-frame generation (XeSS 2x-6x / FSR 2x)'
 Add-Choice $sec 'AMD-NR Frame Generation' 'AmdNrFgMode' @('Off', 'XeFG 2x', 'XeFG 3x', 'XeFG 4x', 'XeFG 5x', 'XeFG 6x', 'FSR-FG 2x') -Combo

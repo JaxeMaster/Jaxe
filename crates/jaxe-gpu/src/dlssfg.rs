@@ -2195,6 +2195,12 @@ pub(crate) fn present(
     p.earlier = Some(view);
     RESETS.fetch_add(u64::from(reset), Relaxed);
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
+    // AMD's frame generation swap chain (`JAXE_FSR_FG_SWAPCHAIN=1`): the title's picture once; its Present makes the
+    // generated frame and paces both.
+    if crate::fsrfg::on_proxy(&p.swap_chain) {
+        p.show(host, Shown::Kept);
+        return true;
+    }
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
     p.show(host, Shown::Generated(0));

@@ -238,6 +238,8 @@ pub(crate) struct Context {
     pub(crate) provider: String,
     /// The card memory it took, in bytes (0: not said).
     pub(crate) memory: u64,
+    /// The size it generates at (AMD's swap chain: its buffers', not the title's picture's).
+    display: [u32; 2],
 }
 
 // SAFETY: the runtime's handle, used under [`crate::dlssfg`]'s lock.
@@ -247,6 +249,11 @@ unsafe impl Sync for Context {}
 
 impl Drop for Context {
     fn drop(&mut self) {
+        if let Some(p) = PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && p.configured.is_some_and(|(h, _)| h == self.handle)
+        {
+            off(p);
+        }
         let Some(api) = ffx::api() else { return };
         // Every list of ours that named the context has run (as for NGX's
         // feature, `crate::dlssfg`). The SDK's shutdown configures the
@@ -309,6 +316,9 @@ impl Context {
         flags: u32,
     ) -> Result<Context, String> {
         let api = ffx::api().ok_or("no FidelityFX runtime")?;
+        // On AMD's swap chain the generation runs on its back buffer: the context must be made for that size (made
+        // for the title's 1920x1080 under a 2560x1440 chain, the device was removed at the first generated frame).
+        let size = proxy_size().unwrap_or(size);
         // One creation, with the chain made anew for it: the version of the headers, the
         // pinned version if any (`JAXE_FSR_FG_VERSION`), the backend.
         let create = |pin: Option<u64>| -> Result<(u32, ffx::Context), String> {
@@ -380,6 +390,7 @@ impl Context {
             next: AtomicU64::new(0),
             provider,
             memory,
+            display: size,
         })
     }
 
@@ -394,19 +405,37 @@ impl Context {
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;
+        // On AMD's frame generation swap chain (`JAXE_FSR_FG_SWAPCHAIN=1`): its Present generates and paces the
+        // frame (driver-assisted pacing on cards that have it); ours only configures and prepares.
+        let mut proxy = PROXY.lock().unwrap_or_else(|e| e.into_inner());
+        let on_proxy = proxy.as_ref().is_some_and(|p| p.chain.as_raw() == f.swap_chain);
+        if let Some(p) = proxy.as_mut().filter(|_| on_proxy)
+            && p.configured.is_some_and(|(h, _)| h != self.handle)
+        {
+            off(p);
+        }
+        let sc_flags = if on_proxy { 0 } else { NO_SWAP_CHAIN };
+        // A context made for another size than the chain's buffers (a resize since): not generated on it.
+        if on_proxy && proxy.as_ref().and_then(|p| chain_size(&p.chain)) != Some(self.display) {
+            return Err("AMD's swap chain changed size since the context was made".to_owned());
+        }
+        let rect = if on_proxy { [0, 0, self.display[0] as i32, self.display[1] as i32] } else { rect };
         let configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
             swap_chain: f.swap_chain,
             present_callback: std::ptr::null(),
             present_callback_context: std::ptr::null_mut(),
-            generation_callback: std::ptr::null(),
-            generation_callback_context: std::ptr::null_mut(),
+            generation_callback: if on_proxy { generation_callback as *const c_void } else { std::ptr::null() },
+            generation_callback_context: if on_proxy { handle } else { std::ptr::null_mut() },
             enabled: true,
             allow_async: false,
-            hudless: f.hudless.map_or(Resource::NONE, |t| {
-                ffx::resource(t, ffx::STATE_COMPUTE_READ)
-            }),
-            flags: NO_SWAP_CHAIN,
+            // AMD's swap chain reads the composed back buffer; a HUD-less picture of another size would not match.
+            hudless: if on_proxy {
+                Resource::NONE
+            } else {
+                f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ))
+            },
+            flags: sc_flags,
             only_generated: false,
             rect,
             frame,
@@ -417,10 +446,14 @@ impl Context {
         if result != OK {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
+        if let Some(p) = proxy.as_mut().filter(|_| on_proxy) {
+            p.configured = Some((self.handle, frame));
+        }
+        drop(proxy);
         let prepare = Prepare {
             header: Header::new(ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2),
             frame,
-            flags: NO_SWAP_CHAIN,
+            flags: sc_flags,
             list: list.as_raw(),
             render: f.render,
             jitter: f.jitter,
@@ -443,6 +476,9 @@ impl Context {
         let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
         if result != OK {
             return Err(format!("the preparation returned FidelityFX {result}"));
+        }
+        if on_proxy {
+            return Ok(());
         }
         let mut outputs = [Resource::NONE; 4];
         outputs[0] = ffx::resource(f.output, ffx::STATE_UNORDERED_ACCESS);
@@ -475,4 +511,189 @@ impl Context {
         }
         Ok(())
     }
+}
+
+// ---- AMD's frame generation swap chain (`JAXE_FSR_FG_SWAPCHAIN=1`), from larp 1.3.2's `LARP_FSR_FG_PROXY` ----
+// The pictures go through AMD's replacement swap chain (FSR SDK 2.4: Frame Generation (Swapchain) 4.0), which makes
+// the generated frame at Present and paces real and generated frames itself; on RDNA 4 with a recent driver that is
+// driver-assisted frame pacing (hardware flip metering). Off: our own presenting paces them, as before.
+
+const CREATE_SWAP_CHAIN: u64 = 0x0003_0006;
+const WAIT_FOR_PRESENTS: u64 = 0x0003_0007;
+const SWAP_CHAIN_VERSION: u64 = 0x0003_000B;
+
+/// `ffxCreateContextDescFrameGenerationSwapChainForHwndDX12`.
+#[repr(C)]
+struct CreateSwapChain {
+    header: Header,
+    swap_chain: *mut *mut c_void,
+    hwnd: windows::Win32::Foundation::HWND,
+    desc: *const windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC1,
+    fullscreen: *const windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FULLSCREEN_DESC,
+    factory: *mut c_void,
+    queue: *mut c_void,
+}
+const _: () = assert!(std::mem::size_of::<CreateSwapChain>() == 64);
+
+/// AMD's swap chain context, and the frame generation context configured on it with its last frame.
+struct Proxy {
+    handle: ffx::Context,
+    chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3,
+    configured: Option<(ffx::Context, u64)>,
+}
+// SAFETY: used under `PROXY`; AMD synchronises its own presenting threads.
+unsafe impl Send for Proxy {}
+
+static PROXY: std::sync::Mutex<Option<Proxy>> = std::sync::Mutex::new(None);
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        off(self);
+        if let Some(api) = ffx::api().filter(|_| !self.handle.is_null()) {
+            // SAFETY: our swap chain context; its presents were waited for (`off`).
+            unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
+        }
+    }
+}
+
+/// `JAXE_FSR_FG_SWAPCHAIN=1`: FSR frame generation presents through AMD's swap chain.
+pub(crate) fn proxy_requested() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_FSR_FG_SWAPCHAIN").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Whether `chain` is AMD's swap chain (the pictures of FSR frame generation go there once each).
+pub(crate) fn on_proxy(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) -> bool {
+    PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|p| p.chain.as_raw() == chain.as_raw())
+}
+
+/// AMD's swap chain for the window, in place of a plain one; `None`: not offered or not made (the plain one then).
+pub(crate) fn make_proxy(
+    factory: &windows::Win32::Graphics::Dxgi::IDXGIFactory2,
+    queue: &windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue,
+    hwnd: windows::Win32::Foundation::HWND,
+    desc: &windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_DESC1,
+) -> Option<windows::Win32::Graphics::Dxgi::IDXGISwapChain3> {
+    let made = (|| -> Result<_, String> {
+        ffx::prepare()?;
+        let api = ffx::api().ok_or("no FidelityFX runtime")?;
+        let offered = ffx::versions(CREATE_SWAP_CHAIN);
+        // The 4.0 presenter (driver pacing) by default, as larp 1.3.2 runs it; `JAXE_FSR_FG_SWAPCHAIN_VERSION=3.1`
+        // asks for the older presenter (larp saw a device removal with 4.0 on one RDNA 4 setup).
+        let asked = std::env::var("JAXE_FSR_FG_SWAPCHAIN_VERSION").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
+        let want = asked.as_deref().unwrap_or("4.0");
+        let found = offered
+            .iter()
+            .find(|(_, n)| n.starts_with(want))
+            .or_else(|| offered.iter().find(|(_, n)| n.starts_with("4.")))
+            .or_else(|| offered.iter().find(|(_, n)| n.starts_with("3.1")));
+        tracing::info!(offered = ?offered.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), want,
+            "FSR frame generation: AMD swap chain versions");
+        let (id, name) = found.ok_or_else(|| format!("no AMD frame generation swap chain offered ({offered:?})"))?;
+        let mut version = CreateVersion { header: Header::new(SWAP_CHAIN_VERSION), version: (4 << 22) };
+        let mut pin = OverrideVersion { header: Header { kind: ffx::OVERRIDE_VERSION, next: &mut version.header }, id: *id };
+        let mut raw = std::ptr::null_mut();
+        let factory: windows::Win32::Graphics::Dxgi::IDXGIFactory = factory.cast().map_err(|e| e.to_string())?;
+        let mut create = CreateSwapChain {
+            header: Header { kind: CREATE_SWAP_CHAIN, next: &mut pin.header },
+            swap_chain: &mut raw,
+            hwnd,
+            desc,
+            fullscreen: std::ptr::null(),
+            factory: factory.as_raw(),
+            queue: queue.as_raw(),
+        };
+        let mut handle = std::ptr::null_mut();
+        // SAFETY: live factory, window, queue and descriptions for the call.
+        let result = unsafe { (api.create)(&mut handle, &mut create.header, std::ptr::null()) };
+        if result != OK || handle.is_null() || raw.is_null() {
+            if !handle.is_null() {
+                // SAFETY: the context the call made.
+                unsafe { (api.destroy)(&mut handle, std::ptr::null()) };
+            }
+            return Err(format!("creating AMD's swap chain returned FidelityFX {result}"));
+        }
+        // SAFETY: the call hands one owned reference out.
+        let chain4 = unsafe { windows::Win32::Graphics::Dxgi::IDXGISwapChain4::from_raw(raw) };
+        let chain: windows::Win32::Graphics::Dxgi::IDXGISwapChain3 = chain4.cast().map_err(|e| e.to_string())?;
+        tracing::info!(version = %name, "FSR frame generation: AMD's swap chain made (it paces the generated frames)");
+        Ok(Proxy { handle, chain, configured: None })
+    })();
+    match made {
+        Ok(p) => {
+            let chain = p.chain.clone();
+            *PROXY.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+            Some(chain)
+        }
+        Err(why) => {
+            tracing::warn!(%why, "FSR frame generation: AMD's swap chain not made; jaxe's presenting paces the frames");
+            None
+        }
+    }
+}
+
+/// Frame generation off on AMD's swap chain (resize, generation turned off): its presents are waited for and the
+/// frame generation context is detached. Nothing when none is configured.
+pub(crate) fn proxy_off() {
+    if let Some(p) = PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        off(p);
+    }
+}
+
+fn off(p: &mut Proxy) {
+    let Some((effect, frame)) = p.configured else { return };
+    let Some(api) = ffx::api() else { return };
+    // SAFETY: the live swap chain context; this waits for its outstanding presents.
+    let result = unsafe { (api.dispatch)(&mut p.handle, &Header::new(WAIT_FOR_PRESENTS)) };
+    if result != OK {
+        tracing::warn!(result, "FSR frame generation: waiting for AMD's presents failed");
+    }
+    let off = Configure {
+        header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
+        swap_chain: p.chain.as_raw(),
+        present_callback: std::ptr::null(),
+        present_callback_context: std::ptr::null_mut(),
+        generation_callback: std::ptr::null(),
+        generation_callback_context: std::ptr::null_mut(),
+        enabled: false,
+        allow_async: false,
+        hudless: Resource::NONE,
+        flags: 0,
+        only_generated: false,
+        rect: [0; 4],
+        frame,
+    };
+    let mut handle = effect;
+    // SAFETY: the frame generation context is still live (its drop calls this first).
+    let result = unsafe { (api.configure)(&mut handle, &off.header) };
+    if result != OK {
+        tracing::warn!(result, "FSR frame generation: detaching from AMD's swap chain failed");
+    }
+    p.configured = None;
+}
+
+/// AMD's presenter calls this with its own list, back buffer and output: the generation itself.
+unsafe extern "C" fn generation_callback(params: *mut Header, effect: *mut c_void) -> u32 {
+    let Some(api) = ffx::api() else { return ffx::ERROR };
+    let mut effect = effect;
+    // SAFETY: the SDK's dispatch description; the effect lives while configured (`off` before its drop).
+    let result = unsafe { (api.dispatch)(&mut effect, params) };
+    // AMD's chain presents the generated frame itself: counted with ours (F9 counter, benchmark).
+    if result == OK {
+        crate::overlay::perf::presented();
+    }
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!(result, "FSR frame generation: AMD's swap chain generated its first frame"));
+    result
+}
+
+/// The size of AMD's swap chain's buffers, while there is one.
+fn proxy_size() -> Option<[u32; 2]> {
+    PROXY.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|p| chain_size(&p.chain))
+}
+
+fn chain_size(chain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain3) -> Option<[u32; 2]> {
+    // SAFETY: a plain query of a live swap chain.
+    let d = unsafe { chain.GetDesc1() }.ok()?;
+    Some([d.Width, d.Height])
 }

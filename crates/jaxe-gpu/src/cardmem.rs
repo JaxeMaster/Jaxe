@@ -120,8 +120,13 @@ impl Figures {
     /// What the layer aims to stay under: the budget less a sixteenth of
     /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
-        self.budget
-            .saturating_sub((self.budget / 16).max(MARGIN_LEAST))
+        let target = self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST));
+        // `JAXE_VRAM_TARGET_PCT=<50..95>`: a lower target, as a share of the budget (8 GB cards: 88, from
+        // victory-bogdy V1.8, where 94% ran close enough to the edge to hang the device and drop textures in bulk).
+        match target_pct() {
+            Some(pct) => target.min(self.budget / 100 * pct),
+            None => target,
+        }
     }
 
     /// The free space the streamed textures' heaps are held at while the
@@ -319,7 +324,50 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
+    // For [`RESET_GRACE`] after a frame reset other than the first (upscaler or its quality changed mid-game) the
+    // line is the target, by the use at the reset: the title makes its render-size set again while the old one is
+    // still released, so the use is past the budget for seconds and every copy went to PC memory for the rest of
+    // the run (31-33 fps before the change, 19 after). From larp 1.3.2-rc.4; `JAXE_PLACE_AT_RESET=0` turns it off.
+    if let Some(at_reset) = after_reset() {
+        let may = reserve_placement(&PLACED_SINCE_RESET, f.used.min(at_reset), f.target(), bytes);
+        if may {
+            PLACED_SINCE.fetch_add(bytes, Relaxed);
+        }
+        return may;
+    }
     reserve_placement(&PLACED_SINCE, f.used, place_limit(f), bytes)
+}
+
+const RESET_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+static RESETS: AtomicU64 = AtomicU64::new(0);
+static GRACE: std::sync::Mutex<Option<(std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+static PLACED_SINCE_RESET: AtomicU64 = AtomicU64::new(0);
+
+/// The title's frame reset (`crate::dlss::resetting`): after the first, copies are placed by the use before it for
+/// [`RESET_GRACE`] ([`may_place`]).
+pub(crate) fn frame_reset() {
+    static OFF: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("JAXE_PLACE_AT_RESET").is_ok_and(|v| v.trim() == "0"));
+    let n = RESETS.fetch_add(1, Relaxed) + 1;
+    if n < 2 || *OFF {
+        return;
+    }
+    let Some(f) = figures() else { return };
+    PLACED_SINCE_RESET.store(0, Relaxed);
+    *GRACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((std::time::Instant::now(), f.used));
+    tracing::info!(
+        "card memory: frame reset {n} at a use of {} MB of a target of {} MB: for {} s copies of title memory are \
+         placed on the card up to the target",
+        f.used >> 20,
+        f.target() >> 20,
+        RESET_GRACE.as_secs()
+    );
+}
+
+/// The use at the last frame reset, while within [`RESET_GRACE`] of it.
+fn after_reset() -> Option<u64> {
+    let g = GRACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    g.and_then(|(at, used)| (at.elapsed() < RESET_GRACE).then_some(used))
 }
 
 fn place_limit(f: Figures) -> u64 {
@@ -635,4 +683,14 @@ mod tests {
         assert!(reads > 0);
         assert_eq!(read_room(&WORD), (200_000, Some(room_of(200_000))));
     }
+}
+
+/// `JAXE_VRAM_TARGET_PCT` (50 to 95), read once.
+fn target_pct() -> Option<u64> {
+    static PCT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *PCT.get_or_init(|| {
+        let pct = std::env::var("JAXE_VRAM_TARGET_PCT").ok()?.trim().parse::<u64>().ok()?.clamp(50, 95);
+        tracing::info!(pct, "card memory: target {pct}% of the budget at most (JAXE_VRAM_TARGET_PCT)");
+        Some(pct)
+    })
 }

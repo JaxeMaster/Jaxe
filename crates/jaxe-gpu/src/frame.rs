@@ -185,6 +185,56 @@ mod cap_tests {
     }
 }
 
+/// `JAXE_BACKGROUND_FPS=<5..60>`: while another program has the focus, frames begin at most this often, so the
+/// card and the processor rest (the game is not paused: sound and the world keep going). Off unless set.
+fn background_fps() -> Option<Duration> {
+    static V: OnceLock<Option<Duration>> = OnceLock::new();
+    *V.get_or_init(|| {
+        let n: u32 = std::env::var("JAXE_BACKGROUND_FPS").ok()?.trim().parse().ok()?;
+        (5..=60).contains(&n).then(|| {
+            tracing::info!(n, "frame rate while in the background: {n} at most (JAXE_BACKGROUND_FPS)");
+            Duration::from_secs_f64(1.0 / f64::from(n))
+        })
+    })
+}
+
+/// Whether a window of this process has the focus (checked at most every quarter second).
+fn focused() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    static AT: AtomicU64 = AtomicU64::new(0);
+    static ON: AtomicBool = AtomicBool::new(true);
+    static T0: OnceLock<Instant> = OnceLock::new();
+    let now = T0.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    if now.saturating_sub(AT.load(Ordering::Relaxed)) >= 250 {
+        AT.store(now, Ordering::Relaxed);
+        // SAFETY: plain queries of the desktop's foreground window and its owning process.
+        let mine = unsafe {
+            let w = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+            let mut pid = 0u32;
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(w, Some(&mut pid));
+            pid == std::process::id()
+        };
+        ON.store(mine, Ordering::Relaxed);
+    }
+    ON.load(Ordering::Relaxed)
+}
+
+/// Holds the frame about to begin until the background interval since the last one has passed.
+fn background_hold() {
+    static PREV: Mutex<Option<Instant>> = Mutex::new(None);
+    let Some(gap) = background_fps() else { return };
+    let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+    if !focused() {
+        if let Some(p) = *prev {
+            let left = (p + gap).saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                pace_sleep(left.min(Duration::from_millis(250)));
+            }
+        }
+    }
+    *prev = Some(Instant::now());
+}
+
 /// The clock's interval now (a sixtieth before the title set one).
 fn clock_interval() -> Duration {
     clock().as_ref().map_or(SIXTIETH, |c| c.interval)
@@ -389,6 +439,9 @@ pub(crate) extern "system" fn wait(
         use crate::copystat::{C, add};
         add(C::PaceWaits, 1);
         add(C::PaceUs, wait.min(limit).as_micros() as u64);
+    }
+    if origin && hr == S_OK {
+        background_hold();
     }
     // A frame begun on a time-out takes no tick: its flip still does.
     if origin && (hr == S_OK || flags & TOKEN_ON_TIMEOUT != 0) {

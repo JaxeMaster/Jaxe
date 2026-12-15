@@ -132,3 +132,20 @@ pub(crate) fn barrier_range_dedup() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     barrier_dedup() && env_bool(&ON, "JAXE_BARRIER_RANGE_DEDUP", "range-aware texture barrier dedup")
 }
+
+/// Texture events' upload arenas (`crate::texevents`): one thread makes the next arena while the others wait for it,
+/// arenas made and not needed are kept as spares (`JAXE_UPLOAD_ARENA_SHARED`, default on; from larp 1.3.2-rc.4 /
+/// VODKA 0.6.1). Off: every thread short of room makes an arena of its own and all but one are let go.
+#[inline]
+pub(crate) fn upload_arena_shared() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_UPLOAD_ARENA_SHARED", "shared texture upload arenas")
+}
+
+/// With shared arenas: the next arena is made in the background once a quarter of the current one is cut
+/// (`JAXE_UPLOAD_ARENA_AHEAD`, default on).
+#[inline]
+pub(crate) fn upload_arena_ahead() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "JAXE_UPLOAD_ARENA_AHEAD", "background texture upload arena refill")
+}
