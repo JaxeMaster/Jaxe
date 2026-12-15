@@ -3610,10 +3610,10 @@ impl Shadow {
         let started = std::time::Instant::now();
         #[cfg(feature = "diagnostics")]
         crate::regions::why(from, to, crate::regions::Why::Unwatched);
-        self.copy(from, to);
+        let copied = self.copy(from, to);
         #[cfg(feature = "diagnostics")]
-        crate::copystat::whole(from, to - from, started.elapsed().as_micros() as u64);
-        to - from
+        crate::copystat::whole(from, copied, started.elapsed().as_micros() as u64);
+        copied
     }
 
     /// Copies the pages of `[from, to)` written after their last copy
@@ -3715,12 +3715,25 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
-        #[cfg(feature = "diagnostics")]
-        if from < to {
-            crate::regions::read(from, to);
+        if from >= to {
+            return 0;
         }
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
+        // A queued refresh can outlive the mirror's removal from the lookup table.
+        // A/B switch for copies only. Keep view validation enabled in both runs.
+        static GUARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *GUARD.get_or_init(|| {
+            let enabled = std::env::var("JAXE_MIRROR_REFRESH").as_deref() != Ok("0");
+            tracing::info!(enabled, "GPU ownership guard for mirror refreshes");
+            enabled
+        }) {
+            return crate::host::refresh_mirror(at, from, to, |a, b| {
+                self.card_changed(a - start, b - start);
+            });
+        }
+        #[cfg(feature = "diagnostics")]
+        crate::regions::read(from, to);
         crate::host::copy_mapped(at, from as *const u8, to - from, false);
         self.card_changed(from - start, to - start);
         to - from
@@ -4320,20 +4333,33 @@ fn insert(resource: usize, start: u64, len: u64, class: Registered) {
         crate::host::retire(shadow);
     }
     if take.is_some() {
-        let windows = {
-            let loose = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-            loose
-                .range((start.saturating_sub(WINDOW), 0)..(end, 0))
-                .filter(|(k, _)| k.0 + k.1 > start)
-                .count()
-        };
-        for _ in 0..windows {
-            crate::regions::refused(
-                crate::regions::Refused::WindowBefore,
-                start as usize,
-                len as usize,
-            );
-        }
+        retire_taken_windows(start, end);
+    }
+}
+
+/// A later release can restore the same gap and key. Never reuse the old
+/// window then: its write-watch history predates the ownership change.
+fn retire_taken_windows(start: u64, end: u64) {
+    let removed: Vec<_> = {
+        let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
+        let first = start.saturating_sub(LONGEST_WINDOW.load(Ordering::Relaxed));
+        let keys: Vec<_> = map
+            .range((first, 0)..(end, 0))
+            .filter(|(k, shadow)| !shadow.owned && k.0 + k.1 > start)
+            .map(|(&key, _)| key)
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| map.remove(&key))
+            .collect()
+    };
+    for shadow in removed {
+        crate::descriptor::stage::changed(shadow.start, shadow.start + shadow.len);
+        crate::regions::refused(
+            crate::regions::Refused::WindowBefore,
+            start as usize,
+            (end - start) as usize,
+        );
+        crate::host::retire(shadow);
     }
 }
 
@@ -5582,109 +5608,114 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
 }
 
 /// Copies of title memory outside buffers, by (start, length).
+static LONGEST_WINDOW: AtomicU64 = AtomicU64::new(WINDOW);
 static LOOSE: Mutex<BTreeMap<(u64, u64), Arc<Shadow>>> = Mutex::new(BTreeMap::new());
 
 #[track_caller]
 fn loose(address: u64, end: u64, unsized_ask: bool) -> Option<Arc<Shadow>> {
     let mut map = LOOSE.lock().unwrap_or_else(|e| e.into_inner());
-    let (mut start, mut len) = window_of(address, end, WINDOW);
-    // A window over a taken buffer (`crate::wcheap`) would show shaders title memory's stale bytes
-    // where the GPU keeps the real ones (garbage heap indices, page faults on RDNA 2): when the ask
-    // itself is clear of them, the window is cut to the space between them.
-    if crate::regions::touches_taken(start as usize, len as usize) {
-        if let Some((s, e)) = crate::regions::clear_of_taken(
-            start as usize,
-            (start + len) as usize,
+    let grid = window_of(address, end, WINDOW);
+    loop {
+        // Check before reusing a cached window as well as before allocating one.
+        let Some((start, limit)) = crate::regions::clear_of_taken(
+            grid.0 as usize,
+            (grid.0 + grid.1) as usize,
             address as usize,
             end as usize,
-        ) {
-            (start, len) = (s as u64, (e - s) as u64);
+        ) else {
+            crate::regions::refused(
+                crate::regions::Refused::WindowPart,
+                address as usize,
+                (end - address) as usize,
+            );
+            return None;
+        };
+        let (start, len) = (start as u64, (limit - start) as u64);
+        // A window that would begin in the first 64 KiB, for an ask above it
+        // ([`NULL_PAGE`]): none either. One run refused every ask below
+        // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
+        // 4.6 ms): an ask at 0x10000 or a little above, outside every buffer,
+        // makes the 4 MiB window from 0 all the same. Such asks come from the
+        // directory of title memory by address (`crate::memory`), which makes
+        // a copy for a 64 KiB page a shader reached by a raw address (the
+        // structure builder's stages reached page 0x10000) and asks for the page's start
+        // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
+        // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
+        if start < NULL_PAGE {
+            drop(map);
+            #[cfg(feature = "diagnostics")]
+            say_null_ask(address, end - address, std::panic::Location::caller());
+            NULL_ASKS.fetch_add(1, Ordering::Relaxed);
+            return None;
         }
-    }
-    // A window that would begin in the first 64 KiB, for an ask above it
-    // ([`NULL_PAGE`]): none either. One run refused every ask below
-    // 0x10000 and still had the window at 0 (1.3 refreshes a frame, 5.6 MB,
-    // 4.6 ms): an ask at 0x10000 or a little above, outside every buffer,
-    // makes the 4 MiB window from 0 all the same. Such asks come from the
-    // directory of title memory by address (`crate::memory`), which makes
-    // a copy for a 64 KiB page a shader reached by a raw address (the
-    // structure builder's stages reached page 0x10000) and asks for the page's start
-    // without a length; on Wine 0x10000 holds a thread's stack ("a copy of
-    // title memory spans a guard page ... copy=0x0+0x400000 region=0x11000").
-    if start < NULL_PAGE {
-        drop(map);
-        #[cfg(feature = "diagnostics")]
-        say_null_ask(address, end - address, std::panic::Location::caller());
-        NULL_ASKS.fetch_add(1, Ordering::Relaxed);
-        return None;
-    }
-    // Under the lock, with the handing out: see `let_go_idle`.
-    let note = |shadow: &Shadow| {
-        crate::host::note_used(&shadow.used);
-        shadow.asked[0].fetch_min(address, Ordering::Relaxed);
-        shadow.asked[1].fetch_max(end, Ordering::Relaxed);
-        if unsized_ask {
-            shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
+        // Under the lock, with the handing out: see `let_go_idle`.
+        let note = |shadow: &Shadow| {
+            crate::host::note_used(&shadow.used);
+            shadow.asked[0].fetch_min(address, Ordering::Relaxed);
+            shadow.asked[1].fetch_max(end, Ordering::Relaxed);
+            if unsized_ask {
+                shadow.unsized_asks.fetch_add(1, Ordering::Relaxed);
+            }
+        };
+        if let Some(shadow) = map.get(&(start, len)) {
+            note(shadow);
+            return Some(shadow.clone());
         }
-    };
-    if let Some(shadow) = map.get(&(start, len)) {
-        note(shadow);
-        return Some(shadow.clone());
-    }
-    // Memory the GPU owns: a window of its own in the card's memory, kept
-    // for the run. Outside buffers there it shows bytes no buffer's copy
-    // shares (said once: no such ask is expected, the title's pool holds
-    // buffer and texture objects only).
-    if crate::regions::owned(start as usize, len as usize) {
-        crate::regions::refused(
-            crate::regions::Refused::Window,
-            address as usize,
-            (end - address) as usize,
+        // Memory the GPU owns: a window of its own in the card's memory, kept
+        // for the run. Outside buffers there it shows bytes no buffer's copy
+        // shares (said once: no such ask is expected, the title's pool holds
+        // buffer and texture objects only).
+        if crate::regions::owned(start as usize, len as usize) {
+            crate::regions::refused(
+                crate::regions::Refused::Window,
+                address as usize,
+                (end - address) as usize,
+            );
+            let shadow = Arc::new(Shadow::owned_copy(start, len, true)?);
+            note(&shadow);
+            map.insert((start, len), shadow.clone());
+            crate::descriptor::stage::changed(start, start + len);
+            return Some(shadow);
+        }
+        // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
+        let mapped = window_mapped_for(len);
+        let is_mapped = mapped.is_some();
+        let (buffer, data) = match mapped {
+            Some(made) => made,
+            None => host()?.shared_buffer(crate::hostmem::Pool::Copies, len)?,
+        };
+        crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
+        // SAFETY: a live buffer.
+        let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+        tracing::trace!(
+            start = format_args!("{start:#x}"),
+            len,
+            "host copy: of loose memory, made"
         );
-        let shadow = Arc::new(Shadow::owned_copy(start, len, true)?);
+        #[cfg(feature = "diagnostics")]
+        if crate::bufobj::counts_miss(address as usize) {
+            padded::window_made();
+        }
+        let mut shadow = Shadow::new(buffer, data, gpu, start, len);
+        shadow.window = true;
+        shadow.mapped = is_mapped;
+        let shadow = Arc::new(shadow);
+        // Buffer registration can claim these bytes during D3D12 allocation.
+        // Registration takes LOOSE to retire any later overlap.
+        if crate::regions::touches_taken(start as usize, len as usize) {
+            continue;
+        }
+        LONGEST_WINDOW.fetch_max(len, Ordering::Relaxed);
+        // A sub-64 KiB-aligned start identifies the case where the old clamp
+        // failed and the full overlapping grid would have been mirrored.
+        if !start.is_multiple_of(0x10000) {
+            crate::regions::mirror_clipped(address, end - address, grid, start, len);
+        }
         note(&shadow);
         map.insert((start, len), shadow.clone());
         crate::descriptor::stage::changed(start, start + len);
         return Some(shadow);
     }
-    // Partly over a taken buffer (`crate::wcheap`): mirrored as any window,
-    // its bytes there title memory's (counted, and said).
-    if crate::regions::touches_taken(start as usize, len as usize) {
-        crate::regions::window_over_taken(
-            address as usize,
-            (end - address) as usize,
-            start as usize,
-            len as usize,
-            std::panic::Location::caller(),
-        );
-    }
-    // Mapped in the card's memory, with room (`WINDOW_MAPPED_MOST`).
-    let mapped = window_mapped_for(len);
-    let is_mapped = mapped.is_some();
-    let (buffer, data) = match mapped {
-        Some(made) => made,
-        None => host()?.shared_buffer(crate::hostmem::Pool::Copies, len)?,
-    };
-    crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
-    // SAFETY: a live buffer.
-    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-    tracing::trace!(
-        start = format_args!("{start:#x}"),
-        len,
-        "host copy: of loose memory, made"
-    );
-    #[cfg(feature = "diagnostics")]
-    if crate::bufobj::counts_miss(address as usize) {
-        padded::window_made();
-    }
-    let mut shadow = Shadow::new(buffer, data, gpu, start, len);
-    shadow.window = true;
-    shadow.mapped = is_mapped;
-    let shadow = Arc::new(shadow);
-    note(&shadow);
-    map.insert((start, len), shadow.clone());
-    crate::descriptor::stage::changed(start, start + len);
-    Some(shadow)
 }
 
 /// For device-removed reports: the copy of title memory whose host range
@@ -5724,6 +5755,51 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "hardware regression test; requires D3D12"]
+    fn issue_73_loose_mirror_on_device() {
+        jaxe_core::logging::init();
+        // Recreate the first reported layout at a mapped address in this process.
+        let mut source = vec![0x5au8; 2 * WINDOW as usize];
+        let base = (source.as_ptr() as usize).next_multiple_of(WINDOW as usize);
+        let at = base + 0x1c7d80;
+        let before = base + 0x1c1f10;
+        let after = base + 0x1c7ef0;
+        assert!(crate::regions::take(before, 0x110));
+        assert!(crate::regions::take(after, 8));
+        let mirror = find(at as u64, 248).expect("a D3D12 mirror in the free gap");
+        assert!(mirror.start >= (before + 0x110) as u64);
+        assert!(mirror.start + mirror.len <= after as u64);
+        assert_eq!(mirror.copy(at, at + 248), 248);
+        let offset = mirror.offset_in(at as u64).unwrap() as usize;
+        // SAFETY: this test owns the mapping and the requested bytes are within it.
+        let actual = unsafe { std::slice::from_raw_parts(mirror.data.add(offset), 248) };
+        assert_eq!(actual, &source[at - source.as_ptr() as usize..][..248]);
+        assert!(Arc::ptr_eq(&mirror, &find(at as u64, 248).unwrap()));
+        assert!(find((after - 1) as u64, 2).is_none());
+        let source_offset = at - source.as_ptr() as usize;
+        source[source_offset..source_offset + 248].fill(0xbd);
+        assert!(crate::regions::take(at + 64, 64));
+        retire_taken_windows((at + 64) as u64, (at + 128) as u64);
+        assert_eq!(mirror.copy(at, at + 248), 184);
+        // SAFETY: the same live mapping, after the second copy completed.
+        let actual = unsafe { std::slice::from_raw_parts(mirror.data.add(offset), 248) };
+        assert_eq!(&actual[..64], &[0xbd; 64]);
+        assert_eq!(&actual[64..128], &[0x5a; 64]);
+        assert_eq!(&actual[128..], &[0xbd; 120]);
+        assert!(crate::regions::untake(at + 64));
+        let fresh = find(at as u64, 248).unwrap();
+        assert!(!Arc::ptr_eq(&mirror, &fresh));
+        assert_eq!(fresh.span(), mirror.span());
+        for address in [before, after] {
+            assert!(crate::regions::untake(address));
+        }
+        LOOSE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&mirror.span());
+    }
+
+    #[test]
     fn snapshot_pool_caps_at_kept_and_rejects_oversized_single_buffers() {
         let _drain = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
         // Single buffer > 64 MiB must be refused, not kept.
@@ -5750,6 +5826,38 @@ mod tests {
         assert_eq!(POOL.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
         drop(reused);
         let _drain = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 and an isolated process"]
+    fn issue_96_late_gpu_owner_on_device() {
+        jaxe_core::logging::init();
+        // Replay the 0xd63000000 window at a mapped address, keeping the log's offsets.
+        let mut source = vec![0x5au8; 2 * WINDOW as usize];
+        let addr = source.as_ptr() as usize;
+        let base = addr.next_multiple_of(WINDOW as usize);
+        let start = base + 0x1fdb80;
+        let end = start + 409_992;
+        let gpu = base + 0x25a880;
+        let mirror = find((base + 0x1fe400) as u64, 2080).unwrap();
+        assert_eq!(mirror.copy(start, end), end - start);
+        assert!(crate::regions::take(gpu, 344));
+        let offset = mirror.offset_in(start as u64).unwrap() as usize;
+        for (from, size, value) in [(start, 409_992, 0xab), (base + 0x250000, 72_968, 0xcd)] {
+            source[from - addr..from - addr + size].fill(value);
+            assert_eq!(mirror.copy(from, from + size), size - 344);
+            // SAFETY: this test holds the live mirror covering both requests.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(mirror.data.add(offset + from - start), size)
+            };
+            assert!(bytes[..gpu - from].iter().all(|&b| b == value));
+            assert_eq!(&bytes[gpu - from..gpu - from + 344], &[0x5a; 344]);
+            assert!(bytes[gpu - from + 344..].iter().all(|&b| b == value));
+        }
+        assert_eq!(mirror.copy(gpu, gpu + 344), 0);
+        assert!(crate::regions::untake(gpu));
+        assert_eq!(mirror.copy(gpu, gpu + 344), 344);
+        LOOSE.lock().unwrap_or_else(|e| e.into_inner()).remove(&mirror.span());
     }
 
     /// The memory line's count of windows: each copy once, and apart those

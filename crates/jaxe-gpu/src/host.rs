@@ -15731,6 +15731,27 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     if crate::regions::touches_taken(src as usize, len) {
         crate::regions::stale_read(src as usize, len, std::panic::Location::caller());
     }
+    copy_mapped_bytes(dst, src, len, title_dst);
+}
+
+/// Refresh only the CPU-owned slices of a mirror. The range walker holds
+/// the ownership read lock, so do not call copy_mapped's lookup again.
+pub(super) fn refresh_mirror(
+    dst: *mut u8,
+    from: usize,
+    to: usize,
+    mut changed: impl FnMut(usize, usize),
+) -> usize {
+    let _zone = jaxe_tracy::zone_fine!("refresh of title memory");
+    crate::regions::refresh_mirror(from, to, |a, b| {
+        #[cfg(feature = "diagnostics")]
+        crate::regions::read(a, b);
+        copy_mapped_bytes(dst.wrapping_add(a - from), a as *const u8, b - a, false);
+        changed(a, b);
+    })
+}
+
+fn copy_mapped_bytes(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
     if len == 0 {
         return;
     }
