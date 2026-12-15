@@ -316,6 +316,9 @@ pub fn run(
     // hooks (active when `JAXE_MNK != 0` and `JAXE_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { jaxe_hle::mousehook::install(image.base()) };
+    // Safe-drill detection, for gradual mouse and keyboard triggers while drilling.
+    // SAFETY: as above.
+    unsafe { jaxe_hle::drillhook::install(&hash, image.base()) };
     // Waking the title's job workers at its main thread's joins (`JAXE_JOIN_WAKE`, off by default).
     // SAFETY: as above.
     unsafe { jaxe_hle::joinwake::install(&hash, image.base()) };
