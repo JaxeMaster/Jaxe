@@ -1527,6 +1527,20 @@ function Repair-OwnOptiScaler {
     Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
     $changed -join ', '
 }
+function Update-OptiFile($path, $source) {
+    while ($true) {
+        try {
+            if ($source) { Copy-Item -LiteralPath $source -Destination $path -Force -ErrorAction Stop }
+            else { Remove-Item -LiteralPath $path -Force -ErrorAction Stop }
+            return
+        } catch [IO.IOException] {
+            $err = $_.Exception.GetBaseException()
+            if (($err.HResult -band 0xffff) -notin 32, 33) { throw }
+            $answer = Show-Msg "OptiScaler setup paused because a file is in use.`n`n$($err.Message)`n`nClose the game or the app using the file, then choose Retry. Cancel stops this launch." 'RetryCancel' 'Warning'
+            if ($answer -ne 'Retry') { throw [OperationCanceledException]::new() }
+        }
+    }
+}
 function Set-OptiScaler($opti) {
     $src = Join-Path $Root 'optiscaler'
     $dll = Join-Path $Bin 'winmm.dll'
@@ -1539,7 +1553,7 @@ function Set-OptiScaler($opti) {
         return $false
     }
     if ($opti -and (Test-Path -LiteralPath (Join-Path $src 'OptiScaler.dll'))) {
-        Copy-Item -LiteralPath (Join-Path $src 'OptiScaler.dll') $dll -Force
+        Update-OptiFile $dll (Join-Path $src 'OptiScaler.dll')
         $n = [int]$opti.Count - 1
         $text = (Get-Content -LiteralPath (Join-Path $src 'OptiScaler.ini') -Raw)
         $own = Join-Path $Bin 'OptiScaler'
@@ -1604,7 +1618,7 @@ function Set-OptiScaler($opti) {
         $mHash = $mParts[0].Trim()
         $mProxy = if ($mParts.Count -gt 1 -and $mParts[1].Trim()) { Join-Path $Bin $mParts[1].Trim() } else { $dll }
         if ((Get-FileHash -LiteralPath $ini).Hash -eq $mHash) {
-            foreach ($f in $mProxy, $dll, $ini) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+            foreach ($f in $mProxy, $ini) { if (Test-Path -LiteralPath $f) { Update-OptiFile $f } }
         }
     }
     if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
@@ -1739,20 +1753,21 @@ function Set-AmdNr($nr) {
         $script:OwnOpti = $true
         return $false
     }
-    # Clean up any previous launcher-managed proxy DLL before deploying a possibly different proxy slot.
-    if (Test-Path -LiteralPath $mark) {
-        $prevLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
-        $prevParts = $prevLine -split '\|', 2
-        if ($prevParts.Count -gt 1 -and $prevParts[1].Trim()) {
-            $oldProxy = Join-Path $Bin $prevParts[1].Trim()
-            if (Test-Path -LiteralPath $oldProxy) { Remove-Item -LiteralPath $oldProxy -Force -ErrorAction SilentlyContinue }
-        }
-    }
     if (-not $nr) { return (Set-OptiScaler $null) }
     if (-not (Test-AmdNr)) { return $false }
     $proxyName = if ($nr.Proxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $nr.Proxy } else { 'winmm.dll' }
+    # Only remove the old proxy separately when changing slots.
+    if (Test-Path -LiteralPath $mark) {
+        $prevLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+        $prevParts = $prevLine -split '\|', 2
+        $prevName = if ($prevParts.Count -gt 1 -and $prevParts[1].Trim()) { $prevParts[1].Trim() } else { 'winmm.dll' }
+        if ($prevName -ne $proxyName) {
+            $oldProxy = Join-Path $Bin $prevName
+            if (Test-Path -LiteralPath $oldProxy) { Update-OptiFile $oldProxy }
+        }
+    }
     $proxyPath = Join-Path $Bin $proxyName
-    Copy-Item -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.dll') $proxyPath -Force
+    Update-OptiFile $proxyPath (Join-Path $AmdNrDir 'OptiScaler.dll')
     $own = Join-Path $Bin 'OptiScaler'
     New-Item -ItemType Directory -Force (Join-Path $own 'plugins') | Out-Null
     # Sync AMD-NR companion DLLs & folders into bin\ and bin\OptiScaler\ (only copying newer/missing files so startup stays fast).
@@ -2186,8 +2201,11 @@ function Start-Game($s, $hw) {
     }
     $script:OwnOpti = $false
     [void](Repair-OwnOptiScaler)
+    try {
+        $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr } else { Set-OptiScaler $l.Opti }
+    } catch [OperationCanceledException] { return }
     if ($l.AmdNr) {
-        if (-not (Set-AmdNr $l.AmdNr)) {
+        if (-not $optiReady) {
             if ($script:OwnOpti) {
                 $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
                 $l.Game['frame_generation'] = 'off'
@@ -2196,7 +2214,7 @@ function Start-Game($s, $hw) {
             }
             $l.AmdNr = $null
         }
-    } elseif (-not (Set-OptiScaler $l.Opti)) {
+    } elseif (-not $optiReady) {
         if ($l.Opti -and $script:OwnOpti) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
