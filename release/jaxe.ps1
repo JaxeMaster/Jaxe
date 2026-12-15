@@ -63,14 +63,19 @@ $ExeMain = $Exe
 # its own (12 MB, fetched once, hash checked) so the release zip stays under the host's 100 MB limit for everyone:
 # bin\jaxe-rx6000.exe and its own replacement shaders in bin\shader-replace-rx6000 (JAXE_SHADER_REPLACE).
 $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
-$Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-1/jaxe-rx6000-engine.zip',
-    'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-1/jaxe-rx6000-engine.zip')
-$Rx6000Sha = 'E667C0238AAF8732D9DCC892331043A698D090CF069DB3B2406023650E86FFBB'
+# Engine 2: 12.12.2 plus the F9 overlay position (JAXE_PERF_CORNER) and the built-in ultrawide (JAXE_ULTRAWIDE). An install with engine 1 fetches it once (the
+# stamp bin\jaxe-rx6000.ver); offline, engine 1 keeps running.
+$Rx6000Ver = '2'
+$Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
+$Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-2/jaxe-rx6000-engine-2.zip',
+    'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-2/jaxe-rx6000-engine.zip')
+$Rx6000Sha = 'BD54A2C881E1A9BA66071354638D2BAFB9AD52216F9E69A725CFB2CC229E3FF0'
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
 function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
 function Use-Engine($hw, $s) {
-    if ((Test-WantOldEngine $hw $s) -and -not (Test-Path -LiteralPath $ExeRx6000)) {
+    $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
+    if ((Test-WantOldEngine $hw $s) -and $stale) {
         foreach ($url in $Rx6000Urls) {
             $tmp = Join-Path $env:TEMP "jaxe-rx6000-$(Get-Random)"
             try {
@@ -79,6 +84,7 @@ function Use-Engine($hw, $s) {
                     Remove-Item -LiteralPath (Join-Path $Bin 'shader-replace-rx6000') -Recurse -Force -ErrorAction SilentlyContinue
                     Copy-Item -Path (Join-Path $x '*') -Destination $Bin -Recurse -Force
                     Get-ChildItem -LiteralPath $Bin -Recurse -File -Filter '*rx6000*' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+                    [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
                     break
                 }
             } catch { }
@@ -160,7 +166,7 @@ $Defaults = [ordered]@{
     AmdNrSkinProtect = 'On'; AmdNrSkinIndep = 'On'; AmdNrHaloGuard = 'Auto'; AmdNrInterleave = 'Off'; AmdNrChainedHist = 'Auto'; AmdNrFastMode = 'Auto'; AmdNrDynamicRes = 'Off'
     AmdNrFsr4Fast = 'Off (Stock)'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrNeuralLight = 'Auto'
     AmdNrOtterRR = 'Off'
-    FwOn = 'Off'; FwWithFg = 'Off'; FwStrength = '100%'; FwMaxDeg = '6'; FwFov = '70'; FwEdge = 'Stretch'; FwOverscan = '0%'
+    FwOn = 'Off'; FwWithFg = 'Off'; FwStrength = '100%'; FwMaxDeg = '6'; FwFov = '70'; FwEdge = 'Inpaint'; FwOverscan = '2%'; FwSmooth = '35%'; FwPad = '200'
     AmdNrQuickNr = 'Off'; AmdNrQuickRr = 'Off'; AmdNrQuickPt = 'Off'; AmdNrQuickPreset = 'Balanced'
 }
 
@@ -237,7 +243,9 @@ function Load-Settings {
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
     if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
-    if ($s.SmoothOnce -notin '3', '4', '5') { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
+    # Step 6 (2026.12.13) was not in this list: a 6 went back to 3, so steps 4 and 5 ran again on every start and put
+    # the player's resolution, upscaler, quality, frame generation and more back to the defaults (PR 79, Nahkaisukki).
+    if ($s.SmoothOnce -notmatch '^\d+$' -or [int]$s.SmoothOnce -lt 3) { $s.Compile = 'Smooth'; $s.CrashData = 'Off'; $s.SmoothOnce = '3' }
     # Once more for the new defaults: frame generation off, and the profile's picture (FSR 4/3.1 at
     # native size, anti-aliasing only, instead of the game's own upscaler, which looked blurry).
     # Each step runs once: SmoothOnce only grows (3, 4, 5). Comparing with -ne made both steps run again on every
@@ -701,6 +709,8 @@ function Get-Launch($hw, $s) {
         $e.JAXE_FRAME_WARP_FOV = [string]$s.FwFov
         $e.JAXE_FRAME_WARP_EDGE = ([string]$s.FwEdge).ToLower()
         $e.JAXE_FRAME_WARP_OVERSCAN = ([string]$s.FwOverscan).TrimEnd('%')
+        $e.JAXE_FRAME_WARP_SMOOTH = ([string]$s.FwSmooth).TrimEnd('%')
+        $e.JAXE_FRAME_WARP_PAD_DPS = $(if ($s.FwPad -eq 'Off') { '0' } else { [string]$s.FwPad })
     }
     if ($oldEngine) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
@@ -766,7 +776,9 @@ function Get-Launch($hw, $s) {
     # RX 6000: the same minus bit 4096 (exact float max/min by a compare). An RX 6750 XT was "device removed"
     # (0x887A0006) a minute into the world with it, most programs the failure named having its form; with it off,
     # 45 min with no failure (tester, 12/12). The crash message already names 196863 (minmax_watch.rs).
-    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
+    # RX 9000: plus the larp-amd 4.7 shader optimizer (bit 1<<23, passes 31<<18): 44.7 against 42.9 fps average over
+    # 4 interleaved bench runs each, better 1% lows (12-15). RX 6000/7000 keep the old set until measured there.
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($hw.Gen -eq 'RDNA4') { 16716031 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -794,9 +806,9 @@ function Get-Launch($hw, $s) {
     # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
     # some drivers goes away with fewer at once.
     # On an AMD card the driver's own shader compiler (amdxc64) does not survive a heavy parallel load: the
-    # device is suspended (0x887A0005) and every shader after it is refused. 'Max' therefore means 8 workers
-    # there (the same cap the layer uses by itself).
-    switch ($s.CompileThreads) { 'Max' { if ($hw.IsAMD) { $e.JAXE_PRELOAD_THREADS = '8' } else { $e.JAXE_PRELOAD_THREADS = 'max' } } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
+    # device is suspended (0x887A0005) and every shader after it is refused. Auto keeps the layer's own cap of 8
+    # workers there; 'Max' is every thread again (as in 09.3; players asked for it back): pick Fewer if it crashes.
+    switch ($s.CompileThreads) { 'Max' { $e.JAXE_PRELOAD_THREADS = 'max' } 'Fewer' { $e.JAXE_PRELOAD_THREADS = 'medium' } 'Few' { $e.JAXE_PRELOAD_THREADS = 'low' } }
     # Shader wave width picked by hand (System tab): the host wave size the console's shaders are translated for. Part of the
     # shader cache key, so a change rebuilds every shader once. Auto = the widest the card runs (64 on Radeon).
     if ($s.WaveWidth -in '32', '64') { $e.JAXE_HOST_MAX_WAVE = $s.WaveWidth }
@@ -820,7 +832,14 @@ function Get-Launch($hw, $s) {
     $budget = 0
     # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
     # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
-    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -lt 10) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    # 10-12 GB cards too (12-15): an RX 6700 (12 GB) filled the card after ~30 min and fell to 8 fps with the game's
+    # full pool; the managed pool only shrinks while the card is short, so a card with room keeps the game's own.
+    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -le 12) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
+    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
+        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    }
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
@@ -938,7 +957,11 @@ function Sync-FromGameNow {
         if (-not $inFile.ContainsKey($k) -or -not $wrote.ContainsKey($k)) { continue }
         $f10 = $inFile[$k]
         # Unchanged in game, or changed in the launcher since its last write (its pick wins at the next Play).
-        if ($f10 -eq $wrote[$k] -or "$($now[$k])" -ne $wrote[$k]) { continue }
+        # The launcher's pick is compared as it was when written when that is known (a Monitor/Profile pick can give
+        # another size from run to run, which made an F10 resolution never stick: back to the monitor's 4K).
+        $pk = "pick_$($ln.Pick)"
+        $launcherSame = if ($wrote.ContainsKey($pk)) { "$($s[$ln.Pick])" -eq $wrote[$pk] } else { "$($now[$k])" -eq $wrote[$k] }
+        if ($f10 -eq $wrote[$k] -or -not $launcherSame) { continue }
         # The FSR line sets the upscaler too: off is the game's own (Game), a version is FSR at that version.
         if ($k -eq 'fsr_version') {
             $picks = [ordered]@{}
@@ -992,7 +1015,8 @@ function Set-GameSettings($game) {
     for ($try = 1; $try -le 5; $try++) {
         try {
             [IO.File]::WriteAllText($file, $text)
-            [IO.File]::WriteAllLines($wroteFile, [string[]]@($game.Keys | ForEach-Object { "$_=$($game[$_])" }))
+            [IO.File]::WriteAllLines($wroteFile, [string[]](@($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -1233,19 +1257,19 @@ function Set-Vise($on) {
         # antivirus tool took out, used to stay behind silently: an old core with a new menu, or a proxy with no core).
         $bad = @()
         New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
+        $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json -ErrorAction Stop).version } catch { '' }
+        # A previous update may have left an older, unversioned menu in vise-patched.
+        $patchedMenu = Join-Path $Root 'vise-patched\vise-menu-0.6.0.asi'
         $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
         foreach ($c in $copies) {
             $sub = $c[1]
             $from = if ($sub) { Join-Path (Join-Path $ViseDir $sub) $c[0] } else { Join-Path $ViseDir $c[0] }
-            # The menu rebuilt for jaxe (vise-patched\, MIT): opens on F5 only, no controller open combo (the pad still
-            # navigates while it is open). It replaces the release's own after every update.
-            if ($c[0] -eq 'vise-menu.asi' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise-menu.asi'))) { $from = Join-Path $Root 'vise-patched\vise-menu.asi' }
-            # The core rebuilt for jaxe (vise-patched\vise-core.patch, MIT): its DirectX 12 hooks no longer recurse when
-            # the multiplayer mod hooks the same calls (the game crashed at start with both). Only for the release it is
-            # built from: another release's plugins would not match it.
-            if ($c[0] -eq 'vise_core.dll' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
-                $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json).version } catch { '' }
-                if ($bv -eq '0.4.0') { $from = Join-Path $Root 'vise-patched\vise_core.dll' }
+            # Keep each override paired with its own bundle. Otherwise use the upstream plugin.
+            if ($c[0] -eq 'vise-menu.asi' -and $bv -eq '0.6.0' -and (Test-Path -LiteralPath $patchedMenu -PathType Leaf)) {
+                $from = $patchedMenu
+            }
+            if ($c[0] -eq 'vise_core.dll' -and $bv -eq '0.4.0' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
+                $from = Join-Path $Root 'vise-patched\vise_core.dll'
             }
             $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
             if (-not (Test-Path -LiteralPath $from)) { continue }
@@ -1527,6 +1551,97 @@ function Repair-OwnOptiScaler {
     Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
     $changed -join ', '
 }
+# Ask Windows about this exact file only after a persistent lock.
+function Get-OptiFileUsers($path) {
+    try {
+        if (-not ('JaxeFileUsers' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class JaxeFileUsers {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct ProcessInfo {
+        public int Pid;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Started;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string Service;
+        public uint Type, Status, Session;
+        public int Restartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    static extern int RmRegisterResources(uint session, uint count, string[] paths,
+        uint apps, IntPtr processes, uint services, IntPtr names);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmGetList(uint session, out uint needed, ref uint count,
+        [Out] ProcessInfo[] users, ref uint reasons);
+    [DllImport("rstrtmgr.dll")]
+    static extern int RmEndSession(uint session);
+
+    public static ProcessInfo[] Find(string path) {
+        uint session, needed, count = 4, reasons = 0;
+        if (RmStartSession(out session, 0, new StringBuilder(33)) != 0) return null;
+        try {
+            if (RmRegisterResources(session, 1, new[] { path }, 0, IntPtr.Zero, 0, IntPtr.Zero) != 0) return null;
+            var users = new ProcessInfo[count];
+            int result = RmGetList(session, out needed, ref count, users, ref reasons);
+            if (result == 234) { // ERROR_MORE_DATA
+                count = needed;
+                users = new ProcessInfo[count];
+                result = RmGetList(session, out needed, ref count, users, ref reasons);
+            }
+            if (result != 0) return null;
+            Array.Resize(ref users, (int)count);
+            return users;
+        } finally { RmEndSession(session); }
+    }
+}
+'@
+        }
+        foreach ($app in [JaxeFileUsers]::Find($path)) {
+            "$($app.Name) (PID $($app.Pid))"
+        }
+    } catch { return }
+}
+function Update-OptiFile($path, $source) {
+    $retries = 0
+    while ($true) {
+        try {
+            if ($source) {
+                # A loaded DLL can still be readable. Leave identical files in place.
+                if (Test-Path -LiteralPath $path -PathType Leaf) {
+                    # Open directly so Windows PowerShell 5.1 preserves the sharing error.
+                    $stream = [IO.File]::OpenRead($path)
+                    try { $installed = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+                    finally { $stream.Dispose() }
+                    if ($installed -and $installed -eq (Get-Sha256 $source)) { return }
+                }
+                Copy-Item -LiteralPath $source -Destination $path -Force -ErrorAction Stop
+            } elseif (Test-Path -LiteralPath $path) {
+                Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            }
+            return
+        } catch [IO.IOException] {
+            $err = $_.Exception.GetBaseException()
+            if (($err.HResult -band 0xffff) -notin 32, 33) { throw }
+            if ($retries -lt 3) {
+                $retries++
+                Start-Sleep -Milliseconds 200
+                continue
+            }
+            $busy = if ($source -and $err.Message.Contains($source)) { $source } else { $path }
+            $users = (Get-OptiFileUsers $busy) -join ', '
+            $detail = if ($users) { "`n`nUsing this file: $users" } else { '' }
+            $answer = Show-Msg "OptiScaler setup paused because a file is in use.`n`n$busy$detail`n`nClose the app using the file, then choose Retry. Cancel stops this launch." 'RetryCancel' 'Warning'
+            if ($answer -ne 'Retry') { throw [OperationCanceledException]::new() }
+            $retries = 0
+        }
+    }
+}
 function Set-OptiScaler($opti) {
     $src = Join-Path $Root 'optiscaler'
     $dll = Join-Path $Bin 'winmm.dll'
@@ -1539,7 +1654,7 @@ function Set-OptiScaler($opti) {
         return $false
     }
     if ($opti -and (Test-Path -LiteralPath (Join-Path $src 'OptiScaler.dll'))) {
-        Copy-Item -LiteralPath (Join-Path $src 'OptiScaler.dll') $dll -Force
+        Update-OptiFile $dll (Join-Path $src 'OptiScaler.dll')
         $n = [int]$opti.Count - 1
         $text = (Get-Content -LiteralPath (Join-Path $src 'OptiScaler.ini') -Raw)
         $own = Join-Path $Bin 'OptiScaler'
@@ -1604,7 +1719,7 @@ function Set-OptiScaler($opti) {
         $mHash = $mParts[0].Trim()
         $mProxy = if ($mParts.Count -gt 1 -and $mParts[1].Trim()) { Join-Path $Bin $mParts[1].Trim() } else { $dll }
         if ((Get-FileHash -LiteralPath $ini).Hash -eq $mHash) {
-            foreach ($f in $mProxy, $dll, $ini) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue } }
+            foreach ($f in $mProxy, $ini) { if (Test-Path -LiteralPath $f) { Update-OptiFile $f } }
         }
     }
     if (Test-Path -LiteralPath $mark) { Remove-Item -LiteralPath $mark -Force }
@@ -1739,26 +1854,27 @@ function Set-AmdNr($nr) {
         $script:OwnOpti = $true
         return $false
     }
-    # Clean up any previous launcher-managed proxy DLL before deploying a possibly different proxy slot.
-    if (Test-Path -LiteralPath $mark) {
-        $prevLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
-        $prevParts = $prevLine -split '\|', 2
-        if ($prevParts.Count -gt 1 -and $prevParts[1].Trim()) {
-            $oldProxy = Join-Path $Bin $prevParts[1].Trim()
-            if (Test-Path -LiteralPath $oldProxy) { Remove-Item -LiteralPath $oldProxy -Force -ErrorAction SilentlyContinue }
-        }
-    }
     if (-not $nr) { return (Set-OptiScaler $null) }
     if (-not (Test-AmdNr)) { return $false }
     $proxyName = if ($nr.Proxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $nr.Proxy } else { 'winmm.dll' }
+    # Only remove the old proxy separately when changing slots.
+    if (Test-Path -LiteralPath $mark) {
+        $prevLine = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+        $prevParts = $prevLine -split '\|', 2
+        $prevName = if ($prevParts.Count -gt 1 -and $prevParts[1].Trim()) { $prevParts[1].Trim() } else { 'winmm.dll' }
+        if ($prevName -ne $proxyName) {
+            $oldProxy = Join-Path $Bin $prevName
+            if (Test-Path -LiteralPath $oldProxy) { Update-OptiFile $oldProxy }
+        }
+    }
     $proxyPath = Join-Path $Bin $proxyName
-    Copy-Item -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.dll') $proxyPath -Force
+    Update-OptiFile $proxyPath (Join-Path $AmdNrDir 'OptiScaler.dll')
     $own = Join-Path $Bin 'OptiScaler'
     New-Item -ItemType Directory -Force (Join-Path $own 'plugins') | Out-Null
     # Sync AMD-NR companion DLLs & folders into bin\ and bin\OptiScaler\ (only copying newer/missing files so startup stays fast).
     foreach ($rootFile in 'AMDNRFinalImageFlow.dll', 'MochizukiNrRuntime.dll') {
         $sf = Join-Path $AmdNrDir $rootFile
-        if (Test-Path -LiteralPath $sf) { Copy-Item -LiteralPath $sf (Join-Path $Bin $rootFile) -Force }
+        if (Test-Path -LiteralPath $sf) { Update-OptiFile (Join-Path $Bin $rootFile) $sf }
     }
     $nrSub = Join-Path $AmdNrDir 'OptiScaler'
     if (Test-Path -LiteralPath $nrSub) {
@@ -2186,8 +2302,11 @@ function Start-Game($s, $hw) {
     }
     $script:OwnOpti = $false
     [void](Repair-OwnOptiScaler)
+    try {
+        $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr } else { Set-OptiScaler $l.Opti }
+    } catch [OperationCanceledException] { return }
     if ($l.AmdNr) {
-        if (-not (Set-AmdNr $l.AmdNr)) {
+        if (-not $optiReady) {
             if ($script:OwnOpti) {
                 $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
                 $l.Game['frame_generation'] = 'off'
@@ -2196,7 +2315,7 @@ function Start-Game($s, $hw) {
             }
             $l.AmdNr = $null
         }
-    } elseif (-not (Set-OptiScaler $l.Opti)) {
+    } elseif (-not $optiReady) {
         if ($l.Opti -and $script:OwnOpti) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
@@ -2219,7 +2338,7 @@ function Start-Game($s, $hw) {
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
-    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
+    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"
     $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
@@ -2227,11 +2346,22 @@ function Start-Game($s, $hw) {
     New-Item -ItemType Directory -Force "$Root\logs", "$Root\data" | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "$Root\logs\run-$stamp.log"
+    if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
+        if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
+        if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
+    }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content "$Root\logs\settings-$stamp.txt"
+    # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
+    if ($choices) {
+        try {
+            New-Item -ItemType Directory -Force "$Root\logs\launcher" | Out-Null
+            Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
+        } catch { Write-Warning "Could not save launcher settings: $_" }
+    }
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
     # Rolling save backup: a copy of data\<title id>\saves before every start; the 3 newest copies are kept.
@@ -2415,6 +2545,12 @@ function Reset-GameSettings {
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
     Show-Msg "In-game settings reset (the old file is settings.ini.old). The launcher's profile applies at the next Play." | Out-Null
 }
+# Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
+function Write-LauncherSettings($settings, [string]$path) {
+    $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
+        ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $path -Encoding UTF8
+}
+
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
@@ -2422,7 +2558,17 @@ function Reset-GameSettings {
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
 function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
-    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    # Include GPU captures byte-for-byte in a local export for the newest run.
+    # The remote text report has a separate size and redaction policy.
+    $captures = @()
+    if ($TailChars -eq 0) {
+        $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
+            $stamp = $Matches[1]
+            $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
+        }
+    }
     if ($TitleId) {
         $data = Join-Path $Root "data\$TitleId"
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
@@ -2431,6 +2577,7 @@ function New-LogBundle([int]$TailChars = 0) {
     if (-not $files) { return $null }
     $tmp = Join-Path $env:TEMP "jaxe-logs-$(Get-Random)"
     New-Item -ItemType Directory -Force $tmp | Out-Null
+    foreach ($capture in $captures) { Copy-Item -LiteralPath $capture.FullName -Destination $tmp }
     foreach ($f in $files) {
         $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
         if ($TailChars -gt 0) {
@@ -2438,6 +2585,20 @@ function New-LogBundle([int]$TailChars = 0) {
             if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
         }
         [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
+    }
+    if ($TailChars -eq 0) {
+        # Pair each included run with its launch-time choices, even after a restart or a profile change.
+        $stamps = foreach ($f in $files) {
+            if ($f.Name -match '^(?:run|settings)-(\d{8}-\d{6})\.(?:log(?:\.err)?|txt)$') { $Matches[1] }
+        }
+        foreach ($stamp in ($stamps | Sort-Object -Unique)) {
+            $snapshot = Join-Path $logs "launcher\launcher-$stamp.jaxe.ini"
+            if (Test-Path -LiteralPath $snapshot -PathType Leaf) { Copy-Item -LiteralPath $snapshot -Destination $tmp }
+        }
+        # Older runs have no snapshot. Label the current choices separately so they cannot be mistaken for a run.
+        if ($choices -and -not (Get-ChildItem -LiteralPath $tmp -Filter 'launcher-*.jaxe.ini')) {
+            Write-LauncherSettings $s (Join-Path $tmp 'current.jaxe.ini')
+        }
     }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
     Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
@@ -2562,7 +2723,7 @@ function Start-Compile {
     Initialize-Cache
     # The game's own switches (the AMD crash fix's change the translated shaders): compiled without them, every
     # pipeline was made again at the next game start on RX 6000 cards (Auto turns the fix on there).
-    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
+    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
@@ -2598,7 +2759,19 @@ function Start-Compile {
 # ---------- window ----------
 try {
 $hw = Get-Hardware
+$firstEver = -not (Test-Path -LiteralPath $Ini)
 $s = Load-Settings
+# The very first start only: the PC's own best settings (Detect best settings), with a fixed resolution from the card's
+# memory so later starts never re-pick it from the monitor. After that every pick the player makes stays as saved.
+if ($firstEver -and -not $NoGui) {
+    try {
+        $a = Get-AutoSettings $hw
+        foreach ($k in $a.Set.Keys) { $s[$k] = $a.Set[$k] }
+        $mh = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Height
+        if ($s.Resolution -ne 'Monitor') { $s.Resolution = if ($hw.VramGB -ge 16 -and $mh -ge 1440) { '1440p' } else { '1080p' } }
+        Save-Settings $s
+    } catch { }
+}
 # Files from a downloaded zip carry Windows' 'from the internet' mark: starting jaxe.exe then asks first, and a
 # cancelled prompt broke Compile Shaders ('operation was canceled by the user'). Our own files only.
 foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'amdnr')) {
@@ -2648,7 +2821,7 @@ function Get-LangKey($v) { return [string](([string]$v) -replace '\s*\([^)]+\)$'
 function Get-LangLabel($v) { $k = Get-LangKey $v; if ($script:LangShow.Contains($k)) { return [string]$script:LangShow[$k] }; return [string]$v }
 $i18n = @{}
 $i18n['English'] = @{
-    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
+    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
@@ -5854,7 +6027,7 @@ $help = @{
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
-    CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
+    CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU, at most 8 on AMD cards (their driver crashes under more; half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "sixm online multiplayer (third-party, GPL-3.0; downloaded once). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
@@ -5910,7 +6083,9 @@ $help = @{
     AmdNrFgPacing     = "Frame pacing mode for XeFG Multi-Frame Generation. Low latency disables extra swapchain pacing; Smooth enables ExtraPacing + PaceOnSwapchain."
     FwOn              = "Frame warp: when a frame is shown, the 3D picture is turned by the mouse movement the game has not read yet, so camera turns reach the screen about one frame sooner (the F9 panel's FRAME WARP row shows that turn's delay). The HUD stays still. Clicks and movement are not sped up. Not used in the Benchmark."
     FwWithFg          = "Keeps frame warp on with XeSS frame generation (2x to 6x, the launcher's or AMD-NR's). Generated frames are then made from warped pictures: compare with it Off. FSR frame generation is never warped."
-    FwEdge            = "What fills the strip a fast turn uncovers at the screen edge (the game never drew it). Stretch: repeats the edge pixels (least noticeable in motion). Mirror: mirrors the picture into it. Fade: darkens it. Black: plain black, like Reflex 2."
+    FwEdge            = "What fills the strip a fast turn uncovers at the screen edge (the game never drew it). Inpaint: fills it from a blur of the nearest picture (least noticeable). Stretch: repeats the edge pixels. Mirror: mirrors the picture into it. Fade: darkens it. Black: plain black, like Reflex 2."
+    FwSmooth          = "Calms the shake of the warped picture: keeps part of the last frame's turn. Higher is steadier, lower follows quick flicks more closely."
+    FwPad             = "Frame warp for the controller's right stick: how fast the camera turns at full stick (degrees per second) so the warp can show the turn a frame early. Match it to your in-game look speed; too high overshoots, Off warps only the mouse."
     FwOverscan        = "Zooms the picture in a little all the time so a turn's uncovered strip stays outside the screen. 2-4% hides most of it; higher crops more of the picture."
     FwStrength        = "How much of the pending turn is shown. 100%: all of it. Lower: calmer edges, less of the speed-up. Above 100%: draws a little ahead (can overshoot when you stop)."
     FwMaxDeg          = "The biggest turn one frame may be warped by. Larger flicks are capped so the picture never jumps far. Lower if fast flicks show big stretched edges."
@@ -8589,6 +8764,23 @@ function Invoke-RowChanged([string]$key) {
         if ($lk -ne (Get-LangKey $s.Language)) { Read-Form; Save-Settings $s; Apply-Language }
         return
     }
+    # Frame generation is on two pages (Display: FrameGen; Neural: AmdNrFgMode): one changed moves the other with it,
+    # so both always show what will run.
+    if ($key -in 'FrameGen', 'AmdNrFgMode' -and $boxes.Contains('FrameGen') -and $boxes.Contains('AmdNrFgMode')) {
+        $v = [string](Get-Val $boxes[$key])
+        $other = if ($key -eq 'FrameGen') {
+            if ($v -match '^XeSS ([2-6])x( \(AMD-NR\))?$') { "XeFG $($Matches[1])x" } elseif ($v -eq 'FSR 2x') { 'FSR-FG 2x' } else { 'Off' }
+        } else {
+            if ($v -match '^XeFG ([5-6])x$') { "XeSS $($Matches[1])x (AMD-NR)" } elseif ($v -match '^XeFG ([2-4])x$') { "XeSS $($Matches[1])x" }
+            elseif ($v -eq 'FSR-FG 2x') { 'FSR 2x' } else { 'Off' }
+        }
+        $ok = if ($key -eq 'FrameGen') { 'AmdNrFgMode' } else { 'FrameGen' }
+        if ($s[$ok] -ne $other) {
+            $s[$key] = $v; $s[$ok] = $other
+            $script:uiSetting = $true
+            try { Set-Val $ok } finally { $script:uiSetting = $false }
+        }
+    }
     Show-Tier
     if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On') {
         if ($s.AmdNrEnabled -ne 'On') { $s.AmdNrEnabled = 'On'; Set-Val 'AmdNrEnabled' }
@@ -9049,8 +9241,6 @@ Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
-Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'XeSS 5x (AMD-NR)', 'XeSS 6x (AMD-NR)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
-Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
@@ -9082,6 +9272,16 @@ Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75
 
 # =============================== Neural Rendering (AMD-NR) ===============================
 $script:nrAutoPrompted = $false
+$pFg = New-UiPage 'Frame generation' 'Every frame generation setting in one place. The two choices below always match.' 'E916' $true
+$sec = New-UiSection $pFg 'Frame generation'
+Add-Choice $sec 'Frame generation' 'FrameGen' @('Off', 'FSR 2x', 'XeSS 2x', 'XeSS 3x', 'XeSS 4x', 'XeSS 3x (OptiScaler)', 'XeSS 4x (OptiScaler)', 'XeSS 5x (AMD-NR)', 'XeSS 6x (AMD-NR)', 'ANR 2x (OptiScaler)', 'ANR 3x (OptiScaler)', 'ANR 4x (OptiScaler)')
+Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
+$sec = New-UiSection $pFg 'AMD-NR multi-frame generation (XeSS 2x-6x / FSR 2x)'
+Add-Choice $sec 'AMD-NR Frame Generation' 'AmdNrFgMode' @('Off', 'XeFG 2x', 'XeFG 3x', 'XeFG 4x', 'XeFG 5x', 'XeFG 6x', 'FSR-FG 2x') -Combo
+Add-Choice $sec 'Dynamic MFG (XeFG)' 'AmdNrDynamicMfg' @('Off', 'On')
+Add-Choice $sec 'Dynamic MFG target FPS' 'AmdNrMfgTargetFps' @('Auto', '60', '90', '120', '144', '165', '180', '240') -Combo
+Add-Choice $sec 'XeFG frame pacing' 'AmdNrFgPacing' @('Auto', 'Low latency', 'Smooth (Extra pacing)')
+
 $pNr = New-UiPage 'Neural' 'Quick setup: switch neural rendering on and pick a preset. Advanced settings below (AMD-NR by 3zwr1).' 'E950' $true
 
 # Status & inline Download card at top of the Neural Rendering page.
@@ -9253,11 +9453,6 @@ $sec = New-UiSection $pNr 'Quick setup'
 Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' @('Off', 'On')
 Add-Choice $sec 'Preset' 'AmdNrQuickPreset' @('Quality', 'Balanced', 'Low latency', 'Custom')
 
-$sec = New-UiSection $pNr 'Frame generation (XeSS 2x-6x / FSR 2x)'
-Add-Choice $sec 'AMD-NR Frame Generation' 'AmdNrFgMode' @('Off', 'XeFG 2x', 'XeFG 3x', 'XeFG 4x', 'XeFG 5x', 'XeFG 6x', 'FSR-FG 2x') -Combo
-Add-Choice $sec 'Dynamic MFG (XeFG)' 'AmdNrDynamicMfg' @('Off', 'On')
-Add-Choice $sec 'Dynamic MFG target FPS' 'AmdNrMfgTargetFps' @('Auto', '60', '90', '120', '144', '165', '180', '240') -Combo
-Add-Choice $sec 'XeFG frame pacing' 'AmdNrFgPacing' @('Auto', 'Low latency', 'Smooth (Extra pacing)')
 
 $sec = New-UiSection $pNr 'Neural rendering: picture'
 Add-Choice $sec 'Neural runtime' 'AmdNrRuntime' @('Off', 'Auto', 'Mochi (Direct D3D12 ACO)', 'lmxxf', 'Daniel NeuralHub') -Combo
@@ -9308,23 +9503,37 @@ $sec = New-UiSection $pFw 'Frame warp'
 Add-Choice $sec 'Frame warp' 'FwOn' @('Off', 'On')
 Add-Choice $sec 'With frame generation' 'FwWithFg' @('Off', 'On')
 $sec = New-UiSection $pFw 'Screen edges and strength'
-Add-Choice $sec 'Edge fill' 'FwEdge' @('Stretch', 'Mirror', 'Fade', 'Black')
+Add-Choice $sec 'Edge fill' 'FwEdge' @('Inpaint', 'Stretch', 'Mirror', 'Fade', 'Black')
+Add-Choice $sec 'Smoothing' 'FwSmooth' @('0%', '20%', '35%', '50%', '70%')
+Add-Choice $sec 'Controller turn speed' 'FwPad' @('Off', '120', '160', '200', '260', '320')
 Add-Choice $sec 'Overscan (zoom)' 'FwOverscan' @('0%', '2%', '4%', '6%', '8%', '10%')
 Add-Choice $sec 'Strength' 'FwStrength' @('50%', '75%', '90%', '100%', '110%', '125%')
 Add-Choice $sec 'Largest turn (degrees)' 'FwMaxDeg' @('2', '4', '6', '10', '15')
 Add-Choice $sec 'Field of view (degrees)' 'FwFov' @('55', '60', '65', '70', '75', '80', '90')
 
-$pSy = New-UiPage 'System' 'Window, controls and advanced switches.' 'E713' $true
+$pCt = New-UiPage 'Controls' 'Controller, mouse and keyboard.' 'E7FC' $true
+$sec = New-UiSection $pCt 'Input'
+Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only', 'Steam Controller Support')
+Add-Choice $sec 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
+Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
+
+$pMo = New-UiPage 'Mods' 'Mod menus, multiplayer and the mods folder.' 'E74C' $true
+$sec = New-UiSection $pMo 'Mods and content'
+Add-Choice $sec 'Mod menu (VISE, F5)' 'ModMenu' @('Off', 'On')
+Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
+Add-Choice $sec 'Multiplayer (sixm, F7)' 'Multiplayer' @('Off', 'On')
+Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
+Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
+Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
+
+$pSy = New-UiPage 'System' 'Window, overlay, shaders and advanced switches.' 'E713' $true
 $sec = New-UiSection $pSy 'Launcher'
 Add-Choice $sec 'Theme' 'Theme' @($script:uiThemes.Keys) -Swatch
 Add-Choice $sec 'Language' 'Language' @($LangShow.Values | ForEach-Object { [string]$_ }) -Combo
 Add-Choice $sec 'UI scale' 'UiScale' @('Auto', '75%', '85%', '100%', '115%', '125%', '150%')
 Add-Choice $sec 'Auto-hide help bar' 'AutoHideHelp' @('Off', 'On')
-$sec = New-UiSection $pSy 'Game window and input'
+$sec = New-UiSection $pSy 'Game window and overlay'
 Add-Choice $sec 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
-Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only', 'Steam Controller Support')
-Add-Choice $sec 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
-Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $sec 'F9 overlay at start' 'Overlay' @('Off', 'On')
 Add-Choice $sec 'F9 overlay position' 'OverlayCorner' @('Top left', 'Top right', 'Bottom left', 'Bottom right')
 Add-Choice $sec 'Intro videos' 'Intro' @('Skip', 'Play')
@@ -9332,13 +9541,6 @@ $sec = New-UiSection $pSy 'Shaders'
 Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
 Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
-$sec = New-UiSection $pSy 'Mods and content'
-Add-Choice $sec 'Mod menu (VISE, F5)' 'ModMenu' @('Off', 'On')
-Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
-Add-Choice $sec 'Multiplayer (sixm, F7)' 'Multiplayer' @('Off', 'On')
-Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
-Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
-Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
 $sec = New-UiSection $pSy 'Diagnostics'
 Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'On')
 Add-Choice $sec 'Debug mode' 'DebugMode' @('Off', 'On')
@@ -9442,7 +9644,7 @@ Add-Tool 'Settings' 'EDE1' 'Export Settings' "Save all launcher settings to a fi
     Read-Form; Save-Settings $s
     $d = New-Object Microsoft.Win32.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
     if (-not (Show-FileDialog $d)) { return }
-    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
+    Write-LauncherSettings $s $d.FileName
     Show-Msg "Settings saved to $($d.FileName)." | Out-Null
 }
 Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {

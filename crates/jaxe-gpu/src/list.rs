@@ -425,13 +425,24 @@ impl RecycleWorkerSlot {
 
 const RECYCLE_WORKERS_N: usize = 2;
 
-static RECYCLE_SLOTS: [std::sync::Mutex<RecycleWorkerSlot>; RECYCLE_WORKERS_N] = [
-    const { std::sync::Mutex::new(RecycleWorkerSlot::new()) },
-    const { std::sync::Mutex::new(RecycleWorkerSlot::new()) },
-];
-static RECYCLE_WAKE: std::sync::Condvar = std::sync::Condvar::new();
-static RECYCLE_DONE: std::sync::Condvar = std::sync::Condvar::new();
-static RECYCLE_WORKERS: std::sync::Once = std::sync::Once::new();
+// The producer holds RECYCLE_PAR_LOCK through the join. A slot therefore
+// has exactly one worker and at most one waiting producer. Never share a
+// condition variable across different slot mutexes.
+#[repr(align(64))]
+struct Recycler {
+    slot: std::sync::Mutex<RecycleWorkerSlot>,
+    wake: std::sync::Condvar,
+    done: std::sync::Condvar,
+}
+
+static RECYCLERS: [Recycler; RECYCLE_WORKERS_N] = [const {
+    Recycler {
+        slot: std::sync::Mutex::new(RecycleWorkerSlot::new()),
+        wake: std::sync::Condvar::new(),
+        done: std::sync::Condvar::new(),
+    }
+}; RECYCLE_WORKERS_N];
+static RECYCLE_WORKERS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 static RECYCLE_PAR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn recycle_item(
@@ -477,10 +488,10 @@ fn recycle_item(
     idle_hosts.push((host, bytes));
 }
 
-fn ensure_recycle_workers() {
-    RECYCLE_WORKERS.call_once(|| {
-        for wid in 0..RECYCLE_WORKERS_N {
-            let _ = std::thread::Builder::new()
+fn ensure_recycle_workers() -> usize {
+    *RECYCLE_WORKERS.get_or_init(|| {
+        for (wid, worker) in RECYCLERS.iter().enumerate() {
+            let result = std::thread::Builder::new()
                 .name(format!("jaxe-recycle-{wid}"))
                 .spawn(move || {
                     let mut seen_epoch = 0u64;
@@ -496,10 +507,9 @@ fn ensure_recycle_workers() {
                             mut chunks,
                             mut leases,
                         ) = {
-                            let mut slot =
-                                RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+                            let mut slot = worker.slot.lock().unwrap_or_else(|e| e.into_inner());
                             while slot.epoch == seen_epoch {
-                                slot = RECYCLE_WAKE.wait(slot).unwrap_or_else(|e| e.into_inner());
+                                slot = worker.wake.wait(slot).unwrap_or_else(|e| e.into_inner());
                             }
                             seen_epoch = slot.epoch;
                             (
@@ -532,7 +542,7 @@ fn ensure_recycle_workers() {
                                 &mut leases,
                             );
                         }
-                        let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+                        let mut slot = worker.slot.lock().unwrap_or_else(|e| e.into_inner());
                         slot.input = items;
                         slot.states = states;
                         slot.hosts = hosts;
@@ -543,11 +553,70 @@ fn ensure_recycle_workers() {
                         if slot.epoch == epoch {
                             slot.done = true;
                         }
-                        RECYCLE_DONE.notify_all();
+                        drop(slot);
+                        worker.done.notify_one();
                     }
                 });
+            if let Err(error) = result {
+                // A failed spawn must never become an unfinishable join.
+                tracing::warn!(workers = wid, %error, "using fewer command list recyclers");
+                return wid;
+            }
         }
-    });
+        RECYCLE_WORKERS_N
+    })
+}
+
+// Keep at least two lists on the caller whenever we wake helpers. Start
+// larger pieces first, leaving useful work for the caller on every split.
+fn recycle_split(n: usize, available: usize) -> (usize, usize, usize) {
+    let workers = available.min((n / 2).saturating_sub(1));
+    let lanes = workers + 1;
+    (workers, n / lanes, n % lanes)
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::*;
+
+    #[test]
+    fn recycler_keeps_caller_busy_and_handles_missing_workers() {
+        assert_eq!(recycle_split(4, 2), (1, 2, 0));
+        assert_eq!(recycle_split(7, 2), (2, 2, 1));
+        for n in 0..=1024 {
+            for available in 0..=RECYCLE_WORKERS_N {
+                let (workers, chunk, extra) = recycle_split(n, available);
+                assert!(workers <= available && extra <= workers);
+                assert!(workers == 0 || chunk >= 2);
+                assert_eq!(n - workers * chunk - extra, chunk);
+            }
+        }
+    }
+
+    #[test]
+    fn recycler_handoffs_survive_alternating_worker_counts() {
+        let _guard = RECYCLE_PAR_LOCK.lock().unwrap();
+        let available = ensure_recycle_workers();
+        assert_eq!(available, RECYCLE_WORKERS_N);
+        for iteration in 0..256 {
+            let selected = &RECYCLERS[..1 + iteration % available];
+            for worker in selected {
+                let mut slot = worker.slot.lock().unwrap();
+                slot.done = false;
+                slot.epoch = slot.epoch.wrapping_add(1);
+                drop(slot);
+                worker.wake.notify_one();
+            }
+            for worker in selected {
+                let slot = worker.slot.lock().unwrap();
+                let (slot, _) = worker
+                    .done
+                    .wait_timeout_while(slot, std::time::Duration::from_secs(3), |s| !s.done)
+                    .unwrap();
+                assert!(slot.done);
+            }
+        }
+    }
 }
 
 pub(crate) fn recycle(lists: Vec<Detached>, ran: &[usize]) {
@@ -618,36 +687,21 @@ where
         let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
         idle.0.len() >= IDLE_MOST.0 || idle.1 >= IDLE_MOST.1
     };
-    if n < 4 {
-        for (det, did_run) in iter {
-            recycle_item(
-                det,
-                did_run,
-                idle_full,
-                &mut cleared_states,
-                &mut idle_hosts,
-                &mut dyn_ranges,
-                &mut live_serials,
-                &mut chunks,
-                &mut leases,
-            );
-        }
-    } else if let Ok(_par_guard) = RECYCLE_PAR_LOCK.try_lock() {
-        ensure_recycle_workers();
-        let workers = RECYCLE_WORKERS_N;
-        let chunk = n.div_ceil(workers + 1);
-        for wid in 0..workers {
-            let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+    if n >= 4
+        && let Ok(_par_guard) = RECYCLE_PAR_LOCK.try_lock()
+    {
+        let (workers, chunk, extra) = recycle_split(n, ensure_recycle_workers());
+        for (wid, worker) in RECYCLERS[..workers].iter().enumerate() {
+            let mut slot = worker.slot.lock().unwrap_or_else(|e| e.into_inner());
             slot.input.clear();
-            for _ in 0..chunk {
-                let Some(pair) = iter.next() else { break };
-                slot.input.push(pair);
-            }
+            slot.input
+                .extend(iter.by_ref().take(chunk + usize::from(wid < extra)));
             slot.idle_full = idle_full;
             slot.done = false;
             slot.epoch = slot.epoch.wrapping_add(1);
+            drop(slot);
+            worker.wake.notify_one();
         }
-        RECYCLE_WAKE.notify_all();
         for (det, did_run) in iter {
             recycle_item(
                 det,
@@ -662,10 +716,10 @@ where
             );
         }
         let t_join = std::time::Instant::now();
-        for wid in 0..workers {
-            let mut slot = RECYCLE_SLOTS[wid].lock().unwrap_or_else(|e| e.into_inner());
+        for worker in &RECYCLERS[..workers] {
+            let mut slot = worker.slot.lock().unwrap_or_else(|e| e.into_inner());
             while !slot.done {
-                slot = RECYCLE_DONE.wait(slot).unwrap_or_else(|e| e.into_inner());
+                slot = worker.done.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
             cleared_states.append(&mut slot.states);
             idle_hosts.append(&mut slot.hosts);
@@ -1245,7 +1299,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
-    jaxe_tracy::title_thread_name("title: records lists");
+    title_role!("title: records lists");
     let _zone = jaxe_tracy::zone!("list: reset");
     // Every submission of the list has run (submissions are waited for).
     // SAFETY: the title passes one of our lists.

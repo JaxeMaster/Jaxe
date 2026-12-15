@@ -465,11 +465,35 @@ pub(crate) fn second() {
     let was_over = OVER.swap(over, Ordering::Relaxed);
     let passed = over && !was_over;
     let written = Some(WRITTEN.load(Ordering::Relaxed)).filter(|&at| at != NEVER);
-    let level = due(debug, over, passed, now, written);
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    let trace =
+        *TRACE.get_or_init(|| std::env::var("JAXE_VRAM_TRACE").is_ok_and(|s| s.trim() == "1"));
+    let level = if (trace || crate::shadow::pressure_enabled())
+        && written.is_none_or(|t| now.saturating_sub(t) >= 10_000)
+    {
+        Due::Info
+    } else {
+        due(debug, over, passed, now, written)
+    };
     if level == Due::No {
         return;
     }
     WRITTEN.store(now, Ordering::Relaxed);
+    if (trace || crate::shadow::pressure_enabled())
+        && let Some(f) = crate::cardmem::figures()
+    {
+        let (primary, hashes, mapped) = crate::shadow::pressure_stats();
+        tracing::info!(
+            reclaim = crate::shadow::pressure_enabled(),
+            used_mb = f.used >> 20,
+            budget_mb = f.budget >> 20,
+            target_mb = f.target() >> 20,
+            mirrors_mb = primary >> 20,
+            hashes_mb = hashes >> 20,
+            mapped_mb = mapped >> 20,
+            "VRAM sample"
+        );
+    }
     let line = line(groups, passed);
     if level == Due::Info {
         tracing::info!("{line}");

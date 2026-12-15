@@ -1314,9 +1314,21 @@ extern "system" fn submit(
     data: *const c_void,
     notification: u32,
 ) -> HRESULT {
+    #[cfg(feature = "bench")]
+    if command == ADVANCE_XMA_READ {
+        thread_local! {
+            static NOTED: () = {
+                // SAFETY: query this thread only.
+                let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+                tracing::info!(tid, "XMA mixer thread");
+            };
+        }
+        NOTED.with(|_| {});
+    }
     static SEEN: AtomicU64 = AtomicU64::new(0);
     if tracing::enabled!(tracing::Level::DEBUG)
         && command < 64
+        && SEEN.load(Ordering::Relaxed) & (1 << command) == 0
         && SEEN.fetch_or(1 << command, Ordering::Relaxed) & (1 << command) == 0
     {
         tracing::debug!(command, "audio coprocessor: first command of this kind");

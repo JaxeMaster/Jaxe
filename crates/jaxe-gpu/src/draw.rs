@@ -8,6 +8,7 @@
 //! stencil reference, topology, targets) is set on the host list as the
 //! title sets it.
 
+pub(crate) mod cull_trace;
 mod ret_b;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -4206,8 +4207,8 @@ impl State {
             }
             // A program that reads title memory by address and traces no host structure walks
             // the console's structures, which nothing builds.
-            if plan.memory && !plan.structures {
-                crate::rt::walks_unbuilt(&stage.shader.hash);
+            if plan.memory && !plan.structures && !crate::rt::walks_unbuilt(&stage.shader.hash) {
+                return false;
             }
             STORES.set(t.stores);
             #[cfg(feature = "diagnostics")]
@@ -8741,15 +8742,139 @@ impl State {
             why("prepare failed");
             return false;
         }
-        #[cfg(feature = "diagnostics")]
-        list.note_op(|| {
-            self.op_text(
-                format!("indirect kind {kind} max {max} at {arguments:#x}"),
-                kind == DISPATCH,
-            )
-        });
-        #[cfg(not(feature = "diagnostics"))]
-        list.note_program(|| self.program_text("indirect"));
+        let batch_cull = cull_trace::enabled()
+            && kind == DISPATCH
+            && p.stages
+                .first()
+                .is_some_and(|s| s.shader.hash == "3b471c122be79b3e");
+        let mut trace_id = None;
+        if batch_cull && parts.is_none() && max == 1 && stride == 12 && len >= 12 {
+            // BatchCullMeshlets b0 register 1, component 2 in the recovered DXIL.
+            let packed = p
+                .stages
+                .first()
+                .and_then(|stage| stage.user_data)
+                .and_then(|(param, _)| self.sent.had[1].get(param as usize))
+                .filter(|h| h.kind == Arg::Constants as u8)
+                .map(|h| &h.words[..]);
+            let slot = packed
+                .and_then(|words| words.get(6))
+                .map(|v| (v & 0x7ffffff).min(jaxe_shader::emit::view_title_limit()));
+            let heap = self
+                .heaps
+                .iter()
+                .filter(|&&h| h != 0)
+                .map(|&h| crate::descriptor::heap(h as This))
+                .find(|h| !h.samplers());
+            let host = heap.and_then(|h| h.host());
+            let capture = cull_trace::record(
+                list,
+                &bounded,
+                at,
+                counter.as_ref().map(|(s, a)| (&s.buffer, s.offset(*a))),
+                host,
+                slot,
+                p,
+                &self.sent,
+                |id| {
+                    let encoded = *packed?.get(4)?;
+                    // Capture every scratch offset zero and sparse controls.
+                    if encoded != 0 && id % 256 != 0 {
+                        return None;
+                    }
+                    let mut input = cull_trace::Inputs::default();
+                    if slot == Some(20)
+                        && args.offset_in(0x4b00000) == Some(0)
+                        && args.left(0x4b00000) >= 0xae00000
+                    {
+                        input.first_group = packed?.get(8).copied();
+                    }
+                    let (_, param) = p.stages[0]
+                        .root_srvs
+                        .iter()
+                        .find(|(slot, _)| *slot == jaxe_shader::emit::SLOT_TABLES)?;
+                    let sent = self.sent.had[1].get(*param as usize)?;
+                    let scratch = &self.local_scratch;
+                    if scratch.list_id == list.id()
+                        && scratch.raw == self.last_list_view.1
+                        && sent.kind == Arg::Table as u8
+                        && sent.value == host?.gpu_handle(self.last_list_view.2).ptr
+                        && encoded % 32 == 0
+                    {
+                        input.table = scratch.buffer.as_ref().map(|b| (b, u64::from(encoded) / 8));
+                    }
+                    if let Some(Root::Table(base)) = self.roots_ref(true).first() {
+                        for (i, size) in [288u64, 456].into_iter().enumerate() {
+                            let handle = base.checked_add(i as u64 * 32)?;
+                            let h = heap?;
+                            if h.index(handle).and_then(|k| h.handle(k)) != Some(handle) {
+                                continue;
+                            }
+                            let Some(view) = crate::descriptor::view(handle) else {
+                                continue;
+                            };
+                            if let Some((addr, len)) = crate::descriptor::host::buffer_range(&view)
+                                && len == size
+                                && args.offset_in(addr).is_some()
+                                && args.left(addr) >= len
+                            {
+                                input.offsets[i] = Some(args.offset(addr));
+                            }
+                        }
+                    }
+                    Some(input)
+                },
+            );
+            if let Some((id, sample)) = capture {
+                trace_id = Some(id);
+                let mut views = Vec::new();
+                let mut describe = |handle: u64| {
+                    let Some(index) = heap
+                        .and_then(|h| h.index(handle))
+                        .filter(|&i| heap.and_then(|h| h.handle(i)) == Some(handle))
+                    else {
+                        views.push(format!("{handle:#x} outside bound view heap"));
+                        return;
+                    };
+                    let v = crate::descriptor::view(handle);
+                    let range = v.as_ref().and_then(crate::descriptor::host::buffer_range);
+                    let step = v.as_ref().and_then(crate::descriptor::host::view_stride);
+                    let kind = format!("{v:?}").chars().take(85).collect::<String>();
+                    views.push(format!(
+                        "{handle:#x} index={index:?} stride={step:?} range={range:x?} {kind}"
+                    ));
+                };
+                // Resolve only the shader's declared table reads. Keep their
+                // register classes beside the snapshot, including sparse offsets.
+                let mut bindings = Vec::new();
+                for u in &p.stages[0].translated().used {
+                    if u.root != RootType::Table {
+                        continue;
+                    }
+                    if let Some(Root::Table(base)) = self.roots_ref(true).get(usize::from(u.slot))
+                        && let Some(handle) = base.checked_add(u64::from(u.table_offset_dwords) * 4)
+                    {
+                        bindings.push(format!(
+                            "{:?} s{}+{}dw",
+                            u.kind, u.slot, u.table_offset_dwords
+                        ));
+                        describe(handle);
+                    }
+                }
+                if let Some(handle) = heap.and_then(|h| h.handle(slot?)) {
+                    bindings.push("b0[1].z heap pick".to_owned());
+                    describe(handle);
+                }
+                tracing::info!(
+                    id, ?sample, frame = crate::frame::current(), list = list.id(),
+                    ?slot, ?packed, ?bindings, ?views, has_count = counter.is_some(),
+                    args = arguments, offset = at, left = args.left(arguments),
+                    source_id = args.id(),
+                    source_owned = args.owned(), copy_writes_pending = args.writes_pending(),
+                    roots = ?self.roots_ref(true), "cull record"
+                );
+            }
+        }
         #[cfg(feature = "diagnostics")]
         self.draw_bytes(
             list,
@@ -8785,6 +8910,58 @@ impl State {
                 if parts.is_some() { " in parts" } else { "" }
             )
         });
+        // A DRED marker for each physical command, including split scratch reads.
+        let note_indirect = |part: Option<u32>, actual_offset: u64| {
+            let label = || {
+                use std::fmt::Write;
+                // SAFETY: the live buffer used by ExecuteIndirect below.
+                let base = unsafe { bounded.GetGPUVirtualAddress() };
+                let mut text = format!(
+                    "indirect {} frame={} list={} kind={kind} max={max} stride={stride} args={arguments:#x} src_gpu={:#x} source={} left={} owned={} pending={} offset={actual_offset:#x} part={part:?} exec_gpu={:#x}",
+                    p.name,
+                    crate::frame::current(),
+                    list.id(),
+                    args.gpu(arguments),
+                    args.id(),
+                    args.left(arguments),
+                    args.owned(),
+                    args.writes_pending(),
+                    base + actual_offset
+                );
+                if let Some((s, addr)) = &counter {
+                    let _ = write!(
+                        text,
+                        " count={addr:#x} count_gpu={:#x} count_id={} count_owned={}",
+                        s.gpu(*addr),
+                        s.id(),
+                        s.owned()
+                    );
+                }
+                if let Some(id) = trace_id {
+                    let _ = write!(text, " trace={id}");
+                }
+                if batch_cull {
+                    let mut bytes = [0u8; 12];
+                    let cpu = (!args.owned()
+                        && parts.is_none()
+                        && args.left(arguments) >= 12
+                        && crate::host::read_into(arguments as *const u8, &mut bytes))
+                    .then(|| decode_group_counts(bytes));
+                    let _ = write!(
+                        text,
+                        " record_cpu={cpu:?} roots={:x?}",
+                        self.roots_ref(true)
+                    );
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(label = %text, "BatchCullMeshlets: first indirect dispatch"));
+                }
+                text
+            };
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| self.op_text(label(), kind == DISPATCH));
+            #[cfg(not(feature = "diagnostics"))]
+            list.note_program(label);
+        };
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -8796,12 +8973,14 @@ impl State {
                         *dword,
                     );
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
+                    note_indirect(Some(part), at);
                     list.list
                         .ExecuteIndirect(signature, 1, &bounded, at, None, 0);
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
             } else {
+                note_indirect(None, at);
                 list.list.ExecuteIndirect(
                     &signature,
                     max,
@@ -8812,6 +8991,9 @@ impl State {
                 )
             }
         };
+        if let Some(id) = trace_id {
+            cull_trace::after(list, id);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -9583,4 +9765,18 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
             unsafe { l1.OMSetDepthBounds(min, max) };
         }
     }
+}
+
+fn decode_group_counts(bytes: [u8; 12]) -> [u32; 3] {
+    std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
+#[cfg(all(test, not(feature = "diagnostics")))]
+#[test]
+fn indirect_counts_preserve_all_three_dimensions() {
+    assert_eq!(
+        decode_group_counts([0, 4, 0, 0, 17, 0, 0, 0, 1, 0, 0, 0]),
+        [1024, 17, 1]
+    );
+    assert_eq!(decode_group_counts([255; 12]), [u32::MAX; 3]);
 }

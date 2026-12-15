@@ -1280,8 +1280,81 @@ pub(crate) fn released(at: usize, len: usize) {
     }
 }
 
+// Adapted from skuza-oss/vodka's AMD guard for early world-entry ray queries.
+// The shader optimizer override JAXE_REPEATED_TESTS must not change the vendor.
+fn drop_unbuilt_for(amd: bool, value: Option<&str>) -> bool {
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => amd,
+    }
+}
+
+fn drop_unbuilt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let amd = jaxe_shader::emit::host_is_amd_vendor();
+        let enabled = drop_unbuilt_for(amd, std::env::var("JAXE_DROP_UNBUILT_RT").ok().as_deref());
+        tracing::info!(amd, enabled, "unbuilt RT dispatch guard");
+        enabled
+    })
+}
+
+// Only called after a lookup failed to find a built top level. Null and
+// unrelated addresses retain the ordinary empty-structure fallback.
+fn guarded_address(at: u64, base: u64, width: u64) -> bool {
+    at != 0 && at.checked_sub(base).is_some_and(|offset| offset < width)
+}
+
+fn in_structure_memory(at: u64) -> bool {
+    blocks().by_gpu.range(..=at).next_back()
+        .is_some_and(|(&base, block)| guarded_address(at, base, block.width))
+}
+
+fn dropped_unbuilt(hash: &str, address: u64, view: Option<u32>, reason: &'static str) {
+    count(hash, P_DROPPED);
+    static HITS: Mutex<Vec<(String, Option<u32>, u64)>> = Mutex::new(Vec::new());
+    let mut hits = HITS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = match hits.iter_mut().find(|(h, v, _)| h == hash && *v == view) {
+        Some((_, _, n)) => {
+            *n += 1;
+            *n
+        }
+        None => {
+            hits.push((hash.to_owned(), view, 1));
+            1
+        }
+    };
+    drop(hits);
+    if n <= 3 || n.is_power_of_two() {
+        tracing::warn!(hash, frame = crate::frame::current(), ?view,
+            address = format_args!("{address:#x}"), reason, skipped = n,
+            "unbuilt RT guard skipped dispatch");
+    }
+}
+
+#[test]
+fn unbuilt_rt_guard_defaults_and_ranges() {
+    for amd in [false, true] {
+        assert_eq!(drop_unbuilt_for(amd, None), amd);
+        assert_eq!(drop_unbuilt_for(amd, Some("auto")), amd);
+        for value in ["1", " ON ", "true"] {
+            assert!(drop_unbuilt_for(amd, Some(value)));
+        }
+        for value in ["0", "off", "False"] {
+            assert!(!drop_unbuilt_for(amd, Some(value)));
+        }
+    }
+    assert!(!guarded_address(0, 0, 256));
+    assert!(!guarded_address(255, 256, 256));
+    assert!(guarded_address(256, 256, 256));
+    assert!(guarded_address(511, 256, 256));
+    assert!(!guarded_address(512, 256, 256));
+    assert!(guarded_address(u64::MAX, u64::MAX - 1, 2));
+}
+
 /// The host GPU address of the top level a structure view names, for a translated query
-/// (`draw.rs`): the host structure mapped at `title`, else our empty one; kept alive with
+/// (`draw.rs`): the host structure mapped at `title`, else our empty one unless the guard drops it. Kept alive with
 /// what it holds until `list` is reset. `None` before [`Ready`] is made: the dispatch is
 /// dropped. Counted for the program `hash` (as logs name it), whose structure view `view`
 /// (its slot: `sites::view_slot` for a program of the table, the `k` a replacement's
@@ -1340,6 +1413,12 @@ pub(crate) fn structure(
         };
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
+    }
+    if drop_unbuilt()
+        && let Some(at) = title.filter(|&at| at != 0 && in_structure_memory(at))
+    {
+        dropped_unbuilt(hash, at, Some(view), "no built top level in structure memory");
+        return None;
     }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
@@ -2203,8 +2282,12 @@ pub(crate) fn walks_bound(hash: &str) {
 /// nor replaced, whose walks read title memory where nothing
 /// builds a structure. The first of each program is said once; diagnostics builds count the
 /// dispatches by program for the report.
-pub(crate) fn walks_unbuilt(hash: &str) {
-    {
+/// Returns false when the guard skips this console-layout walk.
+pub(crate) fn walks_unbuilt(hash: &str) -> bool {
+    let run = !drop_unbuilt();
+    if !run {
+        dropped_unbuilt(hash, 0, None, "console structure layout is never built");
+    } else {
         static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if !said.iter().any(|h| h == hash) {
@@ -2223,6 +2306,7 @@ pub(crate) fn walks_unbuilt(hash: &str) {
             None => u.push((hash.to_owned(), 1)),
         }
     }
+    run
 }
 
 /// [`walks_unbuilt`]'s dispatches since the last report: program, count.

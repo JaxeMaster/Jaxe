@@ -1287,21 +1287,53 @@ extern "system" fn hit_record_built(
     result
 }
 
-/// In place of `gpupool_record48_rebuild_q(set)`: whether it writes a
-/// record is read at entry; then the function, and the record it wrote, by
-/// the index it returns (passed back).
+// Adapted from LinkoArts-build e0d44881c (larpcity/larp#6419).
+static DEFERRED_REBUILDS: AtomicU64 = AtomicU64::new(0);
+
+/// The allocator's free-list head uses 17 bits, unlike the set's record index.
+fn record_head_empty(head: u64) -> bool {
+    head & 0x1_ffff == 0x1_ffff
+}
+
+#[test]
+fn record_head_ignores_generation_bits() {
+    assert!(record_head_empty(0x1_ffff));
+    assert!(record_head_empty(0xabcd_ffff));
+    assert!(!record_head_empty(0x1_fffe));
+    assert!(!record_head_empty(0x2_0000));
+}
+
+/// Keep the current record when allocation would write through a null pointer.
 extern "system" fn record_rebuilt(set: usize) -> u64 {
     // SAFETY: the function as it was.
     let original: extern "system" fn(usize) -> u64 = unsafe { original(RECORD_REBUILD) };
-    if !heapfeed::on() {
-        return original(set);
-    }
     let Some((t, image)) = TABLE.get() else {
         return original(set);
     };
     let r = &t.record_pool;
-    // SAFETY: the set the title passed, alive for this call.
-    let writes = set != 0 && unsafe { load::<i64>(set + r.rebuild_at) } < 0;
+    // SAFETY: the title owns the live set for this call.
+    let word = if set == 0 {
+        0
+    } else {
+        unsafe { load::<u64>(set + r.rebuild_at) }
+    };
+    let writes = (word as i64) < 0;
+    if writes {
+        // SAFETY: the supported title's global points to a persistent descriptor.
+        // Its aligned free-list head is a snapshot, not a reservation.
+        let pool: usize = unsafe { global(image + r.pool) };
+        if pool != 0 && record_head_empty(unsafe { global::<u64>(pool + 0x18) }) {
+            let count = DEFERRED_REBUILDS.fetch_add(1, Ordering::Relaxed) + 1;
+            if count.is_power_of_two() {
+                tracing::warn!(count, "record48: pool empty, deferred rebuild");
+            }
+            // Leave the dirty bit set so the next call can retry.
+            return word & r.index_mask;
+        }
+    }
+    if !heapfeed::on() {
+        return original(set);
+    }
     let result = original(set);
     if writes {
         // SAFETY: the title's global, the pool's descriptor (read only when

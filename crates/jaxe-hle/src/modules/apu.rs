@@ -389,6 +389,17 @@ pub extern "system" fn XApuEnqueueCommand(
         DEACTIVATE | RESET | NOTIFY => Command::Other(id),
         _ => return INVALID_COMMAND,
     };
+    #[cfg(feature = "bench")]
+    if id.kind == PROCESS {
+        thread_local! {
+            static NOTED: () = {
+                // SAFETY: query this thread only.
+                let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+                tracing::info!(tid, "Opus processing thread");
+            };
+        }
+        NOTED.with(|_| {});
+    }
     let mut state = lock(connection);
     let stream = id.stream as usize;
     if stream >= state.queued.len() {
@@ -532,7 +543,11 @@ fn report(id: &CommandId, process: u32, result: &ApuResult) {
     let (kind, stream, error) = (id.kind, id.stream, result.error);
     let (frames, bytes, input) = (result.frames, result.input_length, result.input);
     if error == S_OK {
-        if kind == PROCESS && frames > 0 && !DECODED.swap(true, Ordering::Relaxed) {
+        if kind == PROCESS
+            && frames > 0
+            && !DECODED.load(Ordering::Relaxed)
+            && !DECODED.swap(true, Ordering::Relaxed)
+        {
             tracing::info!(
                 process,
                 frames,

@@ -104,17 +104,47 @@ impl Debug {
         let Ok(mut writer) = stream.try_clone() else {
             return;
         };
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { return };
+        // On Windows a receive already blocked on a duplicate socket can
+        // outlive shutdown on the handle held by stop(). Check the stop
+        // flag periodically without losing partial lines or split UTF-8.
+        if stream
+            .set_read_timeout(Some(Duration::from_millis(250)))
+            .is_err()
+        {
+            return;
+        }
+        let mut reader = BufReader::new(stream);
+        let mut bytes = Vec::new();
+        while !self.stopping.load(Ordering::Acquire) {
+            match reader.read_until(b'\n', &mut bytes) {
+                Ok(0) if bytes.is_empty() => return,
+                Ok(_) => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => return,
+            }
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                return;
+            };
             let line = line.trim().to_owned();
+            bytes.clear();
             if line.is_empty() {
                 continue;
             }
             let (tx, rx) = channel();
-            self.asked
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back((line, tx));
+            {
+                let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+                if self.stopping.load(Ordering::Acquire) {
+                    return;
+                }
+                asked.push_back((line, tx));
+            }
             let answer = rx
                 .recv_timeout(ANSWER_WITHIN)
                 .unwrap_or_else(|_| "no answer: the game's tick is not running".to_owned());

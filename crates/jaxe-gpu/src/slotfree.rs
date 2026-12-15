@@ -105,7 +105,13 @@ impl Queue {
 
     /// Stamps newly eligible entries starting at `self.stamped` and drains all
     /// entries whose wait is over (or that exceed `LIMIT`).
-    fn take_ready(&mut self, frame: u64, started: u64, finished: u64) -> (Vec<u64>, u64, u64) {
+    fn take_ready(
+        &mut self,
+        frame: u64,
+        started: u64,
+        finished: u64,
+        allow_early: bool,
+    ) -> (Vec<u64>, u64, u64) {
         if self.entries.is_empty() {
             return (Vec::new(), 0, 0);
         }
@@ -122,7 +128,7 @@ impl Queue {
         let mut early = 0u64;
         let mut waited_frames = 0u64;
         while let Some(w) = self.entries.front() {
-            let over = self.entries.len() > LIMIT;
+            let over = allow_early && self.entries.len() > LIMIT;
             if !over && (w.stamp == 0 || finished < w.stamp) {
                 break;
             }
@@ -164,12 +170,14 @@ static MOST: AtomicU64 = AtomicU64::new(0);
 static EARLY_SAID: AtomicU64 = AtomicU64::new(0);
 /// Diagnostics: the slots in [`QUEUE`], by their record's address, for
 /// [`nulled`].
-#[cfg(feature = "diagnostics")]
 static WAITING: Mutex<Option<std::collections::HashSet<u64>>> = Mutex::new(None);
 
 /// Diagnostics: whether the slot at `slot` (its record's address) waits
 /// here for its push.
-#[cfg(feature = "diagnostics")]
+pub(crate) fn active() -> bool {
+    PUSH.load(Relaxed) != 0
+}
+
 pub(crate) fn waits(slot: u64) -> bool {
     WAITING
         .lock()
@@ -192,18 +200,20 @@ pub fn defer(slot: u64) {
     // (`crate::descriptor::writing`).
     {
         let _writing = crate::descriptor::writing(slot);
+        if cfg!(feature = "diagnostics") || jaxe_shader::emit::host_is_amd_vendor() {
+            WAITING
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(Default::default)
+                .insert(slot);
+        }
         // SAFETY: the slot's record, which the title gave up with this call
         // and which no thread writes until the pool hands the slot out
         // again; the push writes this word.
         unsafe { (slot as *mut u32).write_unaligned(0) };
     }
     FRAME[DEFERRED].fetch_add(1, Relaxed);
-    #[cfg(feature = "diagnostics")]
-    WAITING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get_or_insert_with(Default::default)
-        .insert(slot);
+
     let push = PUSH.load(Relaxed);
     let (ready, early, waited_frames) = {
         let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
@@ -212,7 +222,12 @@ pub fn defer(slot: u64) {
         MOST.fetch_max(q.entries.len() as u64, Relaxed);
         let out = if push != 0 {
             let (started, finished) = (crate::host::started(), crate::host::finished());
-            q.take_ready(frame, started, finished)
+            q.take_ready(
+                frame,
+                started,
+                finished,
+                !jaxe_shader::emit::host_is_amd_vendor(),
+            )
         } else {
             (Vec::new(), 0, 0)
         };
@@ -241,7 +256,12 @@ pub(crate) fn send() {
         }
         let frame = crate::frame::current();
         let (started, finished) = (crate::host::started(), crate::host::finished());
-        let out = q.take_ready(frame, started, finished);
+        let out = q.take_ready(
+            frame,
+            started,
+            finished,
+            !jaxe_shader::emit::host_is_amd_vendor(),
+        );
         if q.entries.is_empty() {
             HAS_WAITING.store(false, Release);
         }
@@ -267,7 +287,6 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
         return;
     }
     FRAME[PUSHED].fetch_add(ready.len() as u64, Relaxed);
-    #[cfg(feature = "diagnostics")]
     if let Some(w) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         for &slot in &ready {
             w.remove(&slot);
@@ -491,7 +510,7 @@ mod tests {
                     frame,
                     stamp: 0,
                 });
-                let got = fast.take_ready(frame, started, finished);
+                let got = fast.take_ready(frame, started, finished, true);
                 let exp = ref_take_ready(&mut reference, frame, started, finished);
                 assert_eq!(got, exp);
                 check_invariant(&fast, &reference);
@@ -502,7 +521,7 @@ mod tests {
         frame += FRAMES + 1;
         started += 1;
         finished = started;
-        let got = fast.take_ready(frame, started, finished);
+        let got = fast.take_ready(frame, started, finished, true);
         let exp = ref_take_ready(&mut reference, frame, started, finished);
         assert_eq!(got, exp);
         assert!(fast.entries.is_empty());
@@ -518,7 +537,13 @@ mod tests {
                 stamp: 0,
             });
         }
-        let got = fast.take_ready(frame, started, finished);
+        assert!(
+            fast.take_ready(frame, started, finished, false)
+                .0
+                .is_empty()
+        );
+        assert_eq!(fast.entries.len(), LIMIT + 11);
+        let got = fast.take_ready(frame, started, finished, true);
         let exp = ref_take_ready(&mut reference, frame, started, finished);
         assert_eq!(got, exp);
         assert_eq!(got.1, 11);
@@ -528,7 +553,7 @@ mod tests {
         // Exceed LIMIT with a mix of stamped (unfinished) and unstamped entries.
         frame += FRAMES;
         started += 10;
-        let got = fast.take_ready(frame, started, finished);
+        let got = fast.take_ready(frame, started, finished, true);
         let exp = ref_take_ready(&mut reference, frame, started, finished);
         assert_eq!(got, exp);
         assert_eq!(fast.stamped, LIMIT);
@@ -541,7 +566,7 @@ mod tests {
                 stamp: 0,
             });
         }
-        let got = fast.take_ready(frame, started, finished);
+        let got = fast.take_ready(frame, started, finished, true);
         let exp = ref_take_ready(&mut reference, frame, started, finished);
         assert_eq!(got, exp);
         assert_eq!(got.1, 5);
@@ -569,7 +594,7 @@ mod tests {
             }
         }
         // Frame 4: frame-1 entries get stamped with stamp=10 (still in flight, finished=9).
-        let _ = fast.take_ready(4, 10, 9);
+        let _ = fast.take_ready(4, 10, 9, true);
         let _ = ref_take_ready(&mut old, 4, 10, 9);
 
         let defers = 2_800u64;
@@ -590,7 +615,7 @@ mod tests {
         for i in 0..defers {
             let s = (5u64 << 20) + i * 32;
             fast.push(s, 4);
-            let (ready, _, _) = fast.take_ready(4, 10, 9);
+            let (ready, _, _) = fast.take_ready(4, 10, 9, true);
             std::hint::black_box(ready);
         }
         let new_dt = t1.elapsed();

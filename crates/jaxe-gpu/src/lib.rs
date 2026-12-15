@@ -15,6 +15,32 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+// Identify a thread by its actual role on first use, independent of the
+// order in which the game creates threads or reuses Windows thread IDs.
+static ON_TITLE_PRESENT: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+/// Register before the title starts. Called once per presenting thread.
+pub fn on_title_present(start: fn()) {
+    let _ = ON_TITLE_PRESENT.set(start);
+}
+
+macro_rules! title_role {
+    ($name:literal) => {{
+        jaxe_tracy::title_thread_name($name);
+        #[cfg(feature = "bench")]
+        {
+            std::thread_local! {
+                static LOGGED: () = {
+                    // SAFETY: reads only the calling thread's ID.
+                    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+                    tracing::info!(tid, role = $name, "GPU thread role");
+                };
+            }
+            LOGGED.with(|_| {});
+        }
+    }};
+}
+
 #[cfg(feature = "aftermath")]
 mod aftermath;
 mod allocators;
@@ -69,6 +95,7 @@ mod submitzones;
 #[cfg(feature = "diagnostics")]
 pub mod tableslots;
 mod texheap;
+mod uploadjournal;
 mod xefg;
 pub mod xess;
 #[cfg(feature = "diagnostics")]

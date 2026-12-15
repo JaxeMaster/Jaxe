@@ -85,6 +85,7 @@ fn build() -> &'static [u8; 32] {
             u8::from(jaxe_shader::emit::join_edges()),
             u8::from(jaxe_shader::emit::heap_first_lane()),
             u8::from(jaxe_shader::emit::host_is_amd()),
+            u8::from(jaxe_shader::emit::host_is_amd_vendor()),
         ]);
         // And the programs whose heap indices are marked non-uniform: their default list
         // depends on the host (RDNA 2), not only on JAXE_HEAP_NONUNIFORM.

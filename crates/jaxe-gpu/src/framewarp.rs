@@ -71,6 +71,7 @@ fn edge_mode() -> u32 {
         "1" | "mirror" => 1,
         "2" | "black" => 2,
         "3" | "fade" => 3,
+        "4" | "inpaint" => 4,
         _ => 0,
     })
 }
@@ -116,6 +117,50 @@ pub(crate) fn hud_free() -> Option<windows::Win32::Graphics::Direct3D12::ID3D12R
 /// Gives the warp the title's pending mouse turn.
 pub fn set_pending_source(source: fn() -> (f32, f32)) {
     let _ = PENDING.set(source);
+}
+
+/// The right stick as the host pad reads it now (x right, y up, -1..1), set by `jaxe-hle`'s pad reader.
+static PAD_RIGHT: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+pub fn set_pad_right(x: f32, y: f32) {
+    PAD_RIGHT[0].store(x.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    PAD_RIGHT[1].store(y.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Controller turn speed at full stick, degrees per second (`JAXE_FRAME_WARP_PAD_DPS`, default 200; 0: no pad
+/// warp). The title turns the camera from the stick once a frame; the warp shows the turn of the time from that
+/// read to the present (one frame), so a stick turn reaches the screen a frame sooner, as a mouse turn does.
+fn pad_dps() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| env_f32("JAXE_FRAME_WARP_PAD_DPS", 0.0..=720.0, 200.0))
+}
+
+/// Smoothing of the shown turn (`JAXE_FRAME_WARP_SMOOTH`, percent of the last frame's turn kept, default 35): calms
+/// the shake from mouse reports arriving unevenly between frames.
+fn smooth() -> f32 {
+    static V: OnceLock<f32> = OnceLock::new();
+    *V.get_or_init(|| env_f32("JAXE_FRAME_WARP_SMOOTH", 0.0..=90.0, 35.0) / 100.0)
+}
+
+/// The pad's pending turn: stick past its dead zone, times speed, times the last frame's time.
+fn pad_turn() -> (f32, f32) {
+    let dps = pad_dps();
+    if dps <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let x = f32::from_bits(PAD_RIGHT[0].load(std::sync::atomic::Ordering::Relaxed));
+    let y = f32::from_bits(PAD_RIGHT[1].load(std::sync::atomic::Ordering::Relaxed));
+    let dz = |v: f32| if !v.is_finite() || v.abs() < 0.24 { 0.0 } else { (v.abs() - 0.24) / 0.76 * v.signum() };
+    let (x, y) = (dz(x), dz(y));
+    if x == 0.0 && y == 0.0 {
+        return (0.0, 0.0);
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = now_ns();
+    let prev = LAST.swap(now, std::sync::atomic::Ordering::Relaxed);
+    let dt = if prev == 0 { 0.016 } else { ((now - prev) as f32 / 1e9).clamp(0.004, 0.05) };
+    let r = dps.to_radians() * dt;
+    // Response curve close to the usual squared stick curve.
+    (x * x.abs() * r, y * y.abs() * r)
 }
 
 /// Frame warp asked for (`JAXE_FRAME_WARP=1`).
@@ -179,9 +224,17 @@ pub(crate) fn constants(size: [u32; 2]) -> Option<[u32; 16]> {
     if !wanted() || size[1] == 0 {
         return None;
     }
-    let (yaw, pitch) = (PENDING.get()?)();
+    let (my, mp) = PENDING.get().map_or((0.0, 0.0), |f| f());
+    let (py, pp) = pad_turn();
     SAMPLED_NS.store(now_ns(), std::sync::atomic::Ordering::Relaxed);
+    let (yaw, pitch) = (my + py, mp + pp);
     let (yaw, pitch) = if yaw.is_finite() && pitch.is_finite() { (yaw, pitch) } else { (0.0, 0.0) };
+    static SMOOTHED: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
+    let k = smooth();
+    let prev = |i: usize| f32::from_bits(SMOOTHED[i].load(std::sync::atomic::Ordering::Relaxed));
+    let (yaw, pitch) = (prev(0) * k + yaw * (1.0 - k), prev(1) * k + pitch * (1.0 - k));
+    SMOOTHED[0].store(yaw.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    SMOOTHED[1].store(pitch.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let (m, k) = (max_turn(), strength());
     let (yaw, pitch) = ((yaw * k).clamp(-m, m), (pitch * k).clamp(-m, m));
     LAST_TURN.store(yaw.hypot(pitch).to_degrees().to_bits(), std::sync::atomic::Ordering::Relaxed);

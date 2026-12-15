@@ -351,6 +351,19 @@ fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
 }
 
 /// The clamp compiled from `source`.
+pub(crate) fn group_probe() -> Option<(&'static ID3D12RootSignature, &'static ID3D12PipelineState)>
+{
+    static PROBE: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    let probe = PROBE
+        .get_or_init(|| {
+            make_from(&host()?.device, include_str!("draw/cull_groups.hlsl"))
+                .map_err(|e| tracing::warn!(%e, "group probe unavailable"))
+                .ok()
+        })
+        .as_ref()?;
+    Some((&probe.root, &probe.pso))
+}
+
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
@@ -865,6 +878,30 @@ mod clamp_shader_tests {
     use windows::core::{Interface, PCSTR, s};
 
     use super::{IN_PARTS, SOURCE, make_for, record_clamp_at};
+
+    #[test]
+    fn group_probe_compiles() {
+        let source = include_str!("draw/cull_groups.hlsl");
+        let mut code = None;
+        // SAFETY: static source and entry names, local output.
+        unsafe {
+            D3DCompile(
+                source.as_ptr().cast(),
+                source.len(),
+                PCSTR::null(),
+                None,
+                None,
+                s!("main"),
+                s!("cs_5_1"),
+                0,
+                0,
+                &mut code,
+                None,
+            )
+            .unwrap();
+        }
+        assert!(code.is_some());
+    }
 
     #[test]
     fn clamp_shader_compiles_and_uses_group_aggregated_atomics() {

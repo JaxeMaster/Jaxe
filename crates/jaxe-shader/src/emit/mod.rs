@@ -127,6 +127,7 @@ pub use lower::{
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
+pub use shader::SLOT_STRIDE_CBV;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE,
     SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_SHIFTS, SLOT_STRIDES, SLOT_STRIDES_COUNT,

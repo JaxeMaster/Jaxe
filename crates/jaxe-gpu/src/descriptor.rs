@@ -254,7 +254,9 @@ pub fn view_slot_freed(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
     {
-        host.buffer_slot_freed(index);
+        if !(jaxe_shader::emit::host_is_amd_vendor() && crate::slotfree::active()) {
+            host.buffer_slot_freed(index);
+        }
     }
 }
 
@@ -273,7 +275,7 @@ pub fn view_slot_freed(handle: u64) {
 pub(crate) fn view_slot_returning(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
-        && host.keeps(index)
+        && (host.keeps(index) || jaxe_shader::emit::host_is_amd_vendor())
     {
         mirror_now(handle);
     }
@@ -1277,6 +1279,12 @@ fn write_record(handle: u64, view: View) -> bool {
 /// after them ([`Record::carried`]).
 fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) {
     let _writing = writing(handle);
+    crate::uploadjournal::note(
+        4,
+        handle,
+        if carried.is_some() { 32 } else { 12 },
+        (u64::from(generation) << 32) | u64::from(i),
+    );
     match carried {
         Some([a, b, c, d, e]) => {
             // SAFETY: the handle is a view's descriptor slot, 32 bytes.

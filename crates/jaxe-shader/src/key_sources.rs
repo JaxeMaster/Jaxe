@@ -50,24 +50,6 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),
         upstream_fnv: 0xcdf1daf6711d467d,
     },
-    Kept {
-        path: "emit/lower.rs",
-        ours: 0x8a04af545114119d,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/lower.rs.txt"),
-        upstream_fnv: 0x20e0166875a33ac5,
-    },
-    Kept {
-        path: "emit/mod.rs",
-        ours: 0x60f3705de9d88be0,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/mod.rs.txt"),
-        upstream_fnv: 0x7a381ecb603e0e9e,
-    },
-    Kept {
-        path: "emit/shader.rs",
-        ours: 0xba8c3522e11f63d0,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/shader.rs.txt"),
-        upstream_fnv: 0x2fc88ab45f361d9f,
-    },
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text

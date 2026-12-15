@@ -105,28 +105,57 @@ pub(crate) const START: &str = "list start, before a draw or dispatch";
 /// Whether the card's time is summed by what ran (`JAXE_CARD_TIMES`
 /// set and not 0).
 pub(crate) fn times() -> bool {
+    capture() && !sampled()
+}
+
+fn capture() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         std::env::var("JAXE_CARD_TIMES").is_ok_and(|value| !value.is_empty() && value != "0")
     })
 }
 
+/// One full recording frame in sixteen. Vary the phase between blocks so
+/// periodic work is not always selected or always skipped. An even nonzero
+/// key is reserved for skipped lists (all real keys are odd).
+const SKIPPED: u64 = 2;
+fn sampled() -> bool {
+    static SAMPLE: OnceLock<bool> = OnceLock::new();
+    *SAMPLE.get_or_init(|| std::env::var("JAXE_CARD_TIMES").as_deref() == Ok("sample"))
+}
+
+fn select_frame(frame: u64) -> bool {
+    let phase = (frame >> 4).wrapping_mul(0x9e3779b97f4a7c15) >> 60;
+    frame & 15 == phase
+}
+
+#[test]
+fn sample_once_per_block_with_varying_phase() {
+    let mut phases = 0u16;
+    for block in 0..1024 {
+        let hits: Vec<_> = (0..16).filter(|i| select_frame(block * 16 + i)).collect();
+        assert_eq!(hits.len(), 1);
+        phases |= 1 << hits[0];
+    }
+    assert_eq!(phases, u16::MAX);
+}
+
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
 fn on() -> bool {
-    jaxe_tracy::ON || times()
+    jaxe_tracy::ON || capture()
 }
 
 /// Whether a draw is marked by its pipeline and not by its targets.
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    times()
+    capture()
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if times() { 4095 } else { 255 }
+    if capture() { 4095 } else { 255 }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -146,7 +175,7 @@ static FRAMES: AtomicU64 = AtomicU64::new(0);
 /// At each frame presented.
 #[inline(always)]
 pub(crate) fn frame() {
-    if times() {
+    if capture() {
         FRAMES.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -293,9 +322,17 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     if !on() {
         return;
     }
+    let previous = list.zones.key.load(Ordering::Relaxed);
+    if previous == SKIPPED {
+        return;
+    }
+    if previous == 0 && sampled() && !jaxe_tracy::ON && !select_frame(crate::frame::current()) {
+        list.zones.key.store(SKIPPED, Ordering::Relaxed);
+        return;
+    }
     let scope = SCOPE.get();
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
-    if list.zones.key.load(Ordering::Relaxed) != key {
+    if previous != key {
         marked(&list.list, &list.zones, key, scope, name());
     }
 }
@@ -347,7 +384,7 @@ fn marked(
     zones.key.store(key, Ordering::Relaxed);
     let mut m = zones.marks();
     if m.marks.is_empty() {
-        m.on = times() || jaxe_tracy::connected();
+        m.on = capture() || jaxe_tracy::connected();
         if m.on && m.stamps.is_none() {
             m.stamps = stamps(limit() as u32 + 2);
             m.on = m.stamps.is_some();
@@ -472,7 +509,10 @@ static SPARE: Mutex<Vec<Layer>> = Mutex::new(Vec::new());
 /// goes to the graphics queue at once, ahead of the submission's lists;
 /// else it runs among them. [`layer_close`] takes its last.
 pub(crate) fn layer(list: &ID3D12GraphicsCommandList, ahead: bool, name: &'static str) {
-    if !on() || !(times() || jaxe_tracy::connected()) {
+    if !on() || !(capture() || jaxe_tracy::connected()) {
+        return;
+    }
+    if sampled() && !jaxe_tracy::ON && !select_frame(crate::frame::current()) {
         return;
     }
     let spare = SPARE.lock().unwrap_or_else(|e| e.into_inner()).pop();
@@ -748,8 +788,12 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     // SAFETY: the mapped buffer the list's run copied `closed` timestamps
     // into; the run is over.
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
-    if times() {
+    if capture() {
         sum(queue, &m.marks, t);
+        // Gaps in this mode include unmeasured lists and cannot measure idle time.
+        if sampled() && !jaxe_tracy::ON {
+            return;
+        }
         // The list's end: its close, or behind the read-back a close that
         // measured it took first, so that the time to the next list holds
         // one read-back as any list's does.
@@ -967,7 +1011,7 @@ fn between(queue: usize, late: u64) -> Gaps {
 /// summed over all pipelines by the program of their last stage, the
 /// heaviest thirty.
 pub(crate) fn report() {
-    if !times() {
+    if !capture() {
         return;
     }
     let frames = FRAMES.swap(0, Ordering::Relaxed).max(1) as f64;
@@ -991,6 +1035,45 @@ pub(crate) fn report() {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        if sampled() && !jaxe_tracy::ON {
+            let mut buckets = [0u64; 6];
+            for (name, s) in &sums {
+                let i = if name.starts_with(DRAWS) {
+                    0
+                } else if name == TITLE_BARRIERS {
+                    1
+                } else if name.starts_with("layer:") {
+                    2
+                } else if name == START {
+                    3
+                } else if name.starts_with("title:") {
+                    4
+                } else {
+                    5
+                };
+                buckets[i] += s.ticks;
+            }
+            let [draw, barrier, layer, start, title, other] = buckets.map(ms);
+            let mut top: Vec<_> = sums.iter().collect();
+            top.sort_unstable_by_key(|(_, s)| std::cmp::Reverse(s.ticks));
+            let names: Vec<_> = top
+                .iter()
+                .take(10)
+                .map(|(name, s)| format!("{} {:.3}", name, ms(s.ticks)))
+                .collect();
+            tracing::info!(
+                queue,
+                draw,
+                barrier,
+                layer,
+                start,
+                title,
+                other,
+                "sampled GPU ms, totals across marked lists, top zones: {}",
+                names.join(", ")
+            );
+            continue;
+        }
         queues[queue] = (
             sums.values().map(|s| ms(s.ticks)).sum::<f64>() / frames,
             sums.len(),
@@ -1082,6 +1165,12 @@ pub(crate) fn report() {
                 );
             }
         }
+    }
+    if sampled() && !jaxe_tracy::ON {
+        FULL.swap(0, Ordering::Relaxed);
+        BARRIER_CALLS.swap(0, Ordering::Relaxed);
+        BARRIER_IN_ROW.swap(0, Ordering::Relaxed);
+        return;
     }
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let heaviest: Vec<String> = all

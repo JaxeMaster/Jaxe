@@ -397,6 +397,11 @@ struct Lanes {
     staging: u64,
     /// A start waited for staging space since the last finish.
     starved: bool,
+    /// Updated under the lane lock on either side of Condvar::wait.
+    sleepers: usize,
+    completion_waiters: usize,
+    #[cfg(feature = "bench")]
+    wake_counts: [u64; 4],
     /// Weighted round robin: each class's virtual time (bytes × cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
@@ -460,6 +465,10 @@ fn scheduler() -> Option<&'static Scheduler> {
                     staged: 0,
                     staging: staging_override().unwrap_or(STAGING),
                     starved: false,
+                    sleepers: 0,
+                    completion_waiters: 0,
+                    #[cfg(feature = "bench")]
+                    wake_counts: [0; 4],
                     clock: [0; 3],
                     now: 0,
                     lane_now: [0; 3],
@@ -489,6 +498,37 @@ fn scheduler() -> Option<&'static Scheduler> {
 impl Scheduler {
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // Publish exactly the newly available reads under the same lock as
+    // worker registration. A status may complete here without any read.
+    fn publish(&self, lanes: &mut Lanes, id: u64) {
+        let reads = lanes.submit(id);
+        let wake = reads.min(lanes.sleepers);
+        #[cfg(feature = "bench")]
+        {
+            lanes.wake_counts[0] += 1;
+            lanes.wake_counts[1] += reads as u64;
+            lanes.wake_counts[2] += lanes.sleepers as u64;
+            lanes.wake_counts[3] += wake as u64;
+        }
+        if wake == 0 {
+            return;
+        }
+        if wake == lanes.sleepers {
+            self.work.notify_all();
+        } else {
+            for _ in 0..wake {
+                self.work.notify_one();
+            }
+        }
+    }
+
+    fn wait_completion<'a>(&self, mut lanes: MutexGuard<'a, Lanes>) -> MutexGuard<'a, Lanes> {
+        lanes.completion_waiters += 1;
+        let mut lanes = self.finished.wait(lanes).unwrap_or_else(|e| e.into_inner());
+        lanes.completion_waiters -= 1;
+        lanes
     }
 }
 
@@ -658,10 +698,12 @@ fn work(scheduler: &'static Scheduler) {
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
+            lanes.sleepers += 1;
             lanes = scheduler
                 .work
                 .wait(lanes)
                 .unwrap_or_else(|e| e.into_inner());
+            lanes.sleepers -= 1;
             continue;
         };
         drop(lanes);
@@ -685,7 +727,9 @@ fn work(scheduler: &'static Scheduler) {
         if std::mem::take(&mut lanes.starved) {
             scheduler.work.notify_all();
         }
-        scheduler.finished.notify_all();
+        if lanes.completion_waiters != 0 {
+            scheduler.finished.notify_all();
+        }
     }
 }
 
@@ -694,11 +738,20 @@ impl Lanes {
     /// its lane that has started the fewest bytes, if the staging buffer
     /// has room for it (or nothing else holds any).
     fn start(&mut self) -> Option<Job> {
-        let busy = || self.lanes.iter().filter(|(_, l)| !l.reads.is_empty());
-        let (_, class) = busy().map(|(_, l)| (self.clock[l.class], l.class)).min()?;
-        let (_, _, id) = busy()
-            .filter(|(_, l)| l.class == class)
-            .filter_map(|(&id, l)| Some((l.clock, l.reads.front()?.0, id)))
+        // The class and lane tie-breaks are lexicographic. One traversal
+        // gives the same order as selecting a class and then scanning again.
+        let (_, class, _, _, id) = self
+            .lanes
+            .iter()
+            .filter_map(|(&id, l)| {
+                Some((
+                    self.clock[l.class],
+                    l.class,
+                    l.clock,
+                    l.reads.front()?.0,
+                    id,
+                ))
+            })
             .min()?;
         let lane = self.lanes.get_mut(&id)?;
         let staging = staging_bytes(&lane.reads.front()?.1);
@@ -740,9 +793,9 @@ impl Lanes {
 
     /// Moves a queue's enqueued commands to the workers (on the title's
     /// Submit, or because the queue fills).
-    fn submit(&mut self, id: u64) {
+    fn submit(&mut self, id: u64) -> usize {
         let Some(class) = self.lanes.get(&id).map(|l| l.class) else {
-            return;
+            return 0;
         };
         // A class that had nothing waiting starts from now, not from the
         // credit it left behind.
@@ -754,13 +807,14 @@ impl Lanes {
             self.clock[class] = self.clock[class].max(self.now);
         }
         let Some(lane) = self.lanes.get_mut(&id) else {
-            return;
+            return 0;
         };
         if lane.reads.is_empty() {
             lane.clock = lane.clock.max(self.lane_now[class]);
         }
         let now = Stamp::now();
-        for command in std::mem::take(&mut lane.unsubmitted) {
+        let before = lane.reads.len();
+        for command in lane.unsubmitted.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
@@ -772,7 +826,9 @@ impl Lanes {
             }
         }
         lane.flush();
+        let added = lane.reads.len() - before;
         stats::depth(self.lanes.values().map(|l| l.reads.len()).sum());
+        added
     }
 }
 
@@ -864,10 +920,7 @@ fn close_lane(id: u64) {
     }
     lane.statuses.clear(); // releases their arrays
     while lanes.lanes.get(&id).is_some_and(|l| !l.running.is_empty()) {
-        lanes = scheduler
-            .finished
-            .wait(lanes)
-            .unwrap_or_else(|e| e.into_inner());
+        lanes = scheduler.wait_completion(lanes);
     }
     lanes.lanes.remove(&id);
     scheduler.finished.notify_all();
@@ -1084,14 +1137,10 @@ fn queue(this: QueueRef, command: Command) {
         // Full with commands the title has not submitted: nothing would
         // ever make room. They go now.
         if !lane.unsubmitted.is_empty() {
-            lanes.submit(id);
-            scheduler.work.notify_all();
+            scheduler.publish(&mut lanes, id);
             continue;
         }
-        lanes = scheduler
-            .finished
-            .wait(lanes)
-            .unwrap_or_else(|e| e.into_inner());
+        lanes = scheduler.wait_completion(lanes);
     }
     let Lanes {
         lanes: queues,
@@ -1117,8 +1166,19 @@ extern "system" fn submit(this: QueueRef) {
     let mut lanes = scheduler.lock();
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::trace!(commands = pending, "dstorage: submit");
-    lanes.submit(id);
-    scheduler.work.notify_all();
+    scheduler.publish(&mut lanes, id);
+    #[cfg(feature = "bench")]
+    if lanes.wake_counts[0] >= 1024 {
+        let [submits, reads, sleepers, requested] = std::mem::take(&mut lanes.wake_counts);
+        drop(lanes);
+        tracing::info!(
+            submits,
+            reads,
+            sleepers,
+            requested,
+            "dstorage: worker wake requests"
+        );
+    }
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -1557,6 +1617,10 @@ pub(crate) fn module() -> HleModule {
 mod queue_tests {
     use super::*;
 
+    // Both tests use the shared scheduler. Keep the manual start() in the
+    // cancellation test from racing submissions in the live worker test.
+    static QUEUE_TEST: Mutex<()> = Mutex::new(());
+
     fn queue_for_test() -> *mut Instance<Queue> {
         let desc = QueueDesc {
             source_type: 0,
@@ -1575,6 +1639,7 @@ mod queue_tests {
 
     #[test]
     fn cancelling_a_queue_leaves_an_overlapping_running_read_protected() {
+        let _guard = QUEUE_TEST.lock().unwrap();
         let (a, b) = (queue_for_test(), queue_for_test());
         let mut bytes = [0u8; 96];
         let source = [1u8; 32];
@@ -1620,5 +1685,84 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    #[test]
+    fn storage_workers_publish_only_completed_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        exercise([0, 1, 2, 6, 16, 1, 0].into_iter().cycle().take(224), false);
+    }
+
+    #[test]
+    #[ignore = "timing comparison on the host with JAXE_DSTORAGE_WORKERS=8"]
+    fn compare_storage_wakes() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        exercise(std::iter::repeat_n(1, 256), false);
+        for broadcast in [true, false, false, true] {
+            let start = std::time::Instant::now();
+            exercise([1, 0, 1, 2].into_iter().cycle().take(20_000), broadcast);
+            println!("broadcast={broadcast}, elapsed={:?}", start.elapsed());
+        }
+    }
+
+    fn exercise(counts: impl Iterator<Item = usize>, broadcast: bool) {
+        let queue = queue_for_test();
+        let mut raw = std::ptr::null_mut();
+        assert_eq!(
+            create_status_array(
+                std::ptr::null(),
+                1,
+                std::ptr::null(),
+                std::ptr::null(),
+                &mut raw
+            ),
+            S_OK
+        );
+        let status: Array = raw.cast();
+        let input = [0xabu8; 32];
+        let mut output = [0u8; 32 * 16];
+        for n in counts {
+            output.fill(0);
+            let dst = output.as_mut_ptr();
+            for i in 0..n {
+                let r = Request {
+                    options: MEMORY_SOURCE,
+                    destination: dst.wrapping_add(i * 32).cast(),
+                    _page_offset: 0,
+                    destination_size: 32,
+                    source: input.as_ptr().cast(),
+                    offset: 0,
+                    source_size: 32,
+                    intermediate_size: 0,
+                    tag: 0,
+                    name: std::ptr::null(),
+                };
+                enqueue_request(queue, &r);
+            }
+            enqueue_status(queue, status, 0);
+            if broadcast {
+                let scheduler = scheduler().unwrap();
+                let mut lanes = scheduler.lock();
+                // SAFETY: queue_for_test created this live queue.
+                lanes.submit(unsafe { (*queue).state.id });
+                scheduler.work.notify_all();
+            } else {
+                submit(queue);
+            }
+            let start = std::time::Instant::now();
+            while !is_complete(status, 0) {
+                if start.elapsed().as_secs() >= 3 {
+                    close(queue);
+                    panic!("storage worker stalled on {n} requests");
+                }
+                std::thread::yield_now();
+            }
+            assert_eq!(status_result(status, 0), S_OK);
+            assert!(output[..n * 32].iter().all(|&b| b == 0xab));
+            assert!(output[n * 32..].iter().all(|&b| b == 0));
+        }
+        close(queue);
+        release(queue);
+        release(status);
     }
 }

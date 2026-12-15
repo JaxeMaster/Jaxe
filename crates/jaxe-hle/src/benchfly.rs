@@ -6,7 +6,7 @@
 //!
 //! The sequence:
 //! 1. Menus: Enter (the pad's A) for 0.2 s every 4 s until the world is
-//!    reached: 500 draws a frame or more over the last 5 s. Gives up after
+//!    reached: five seconds of sustained world rendering. Gives up after
 //!    `JAXE_DRIVE_BOOT` s (600). Load your save so that Enter alone gets you
 //!    into the world.
 //! 2. 8 s later: the frame boundary must run (once a second at least; asked
@@ -369,6 +369,9 @@ fn sleep(d: Duration) {
 
 /// Menus: Enter every 4 s once the shader queue is drained, until sustained
 /// gameplay (>= 1500 draws a frame, every 1 s sample >= 1000) over 5 s.
+/// A loading transition briefly exceeds 500 draws/frame, then the
+/// profile modal draws about 425. Require sustained gameplay before
+/// moving the player, or the save can restore its position mid-warp.
 fn wait_world(plan: &Plan, log: &TpLog) -> Result<(), String> {
     let started = Instant::now();
     let mut window: VecDeque<(Instant, u64, u64)> = VecDeque::new();

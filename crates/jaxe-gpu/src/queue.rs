@@ -950,7 +950,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
     if let Some(host) = crate::host::host() {
         // SAFETY: the title passes `count` lists.
         let lists = unsafe { std::slice::from_raw_parts(lists, count as usize) };
-        jaxe_tracy::title_thread_name("title: submits");
+        title_role!("title: submits");
         let _zones = crate::submitzones::enter(crate::submitzones::Place::Queue);
         #[cfg(feature = "diagnostics")]
         crate::passes::submitted(
@@ -1279,7 +1279,15 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
-    jaxe_tracy::title_thread_name("title: presents");
+    title_role!("title: presents");
+    std::thread_local! {
+        static PLACED: () = {
+            if let Some(start) = crate::ON_TITLE_PRESENT.get() {
+                start();
+            }
+        };
+    }
+    PLACED.with(|_| {});
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Present);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Present);
     #[cfg(feature = "diagnostics")]

@@ -51,6 +51,8 @@
 //! flight landed or by which flip, and whether it carried the bytes the
 //! list was sent beside, or never within [`FOLLOW_FLIPS`] flips.
 
+mod plan;
+
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -318,7 +320,11 @@ const FAULTED: usize = 2 * EVENTS + 4;
 const HELD_US: usize = 2 * EVENTS + 5;
 
 fn count(at: usize, n: u64) {
-    COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    // Only the debug frame report consumes these. Avoid contending on
+    // shared counters across all recording threads during normal play.
+    if tracing::enabled!(tracing::Level::DEBUG) {
+        COUNTS[at].fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 /// Upload buffers made for the feed since the start: arenas, buffers of
@@ -680,7 +686,7 @@ pub fn written(address: usize, len: usize, event: Event) {
             written_direct(at, end, event, base);
             return;
         }
-        let held = std::time::Instant::now();
+        let held = tracing::enabled!(tracing::Level::DEBUG).then(std::time::Instant::now);
         let Some(heap) = &feed.heap else {
             drop(feed);
             drop(made);
@@ -692,11 +698,21 @@ pub fn written(address: usize, len: usize, event: Event) {
         // The range that wants upload memory, and where it begins.
         let mut wanted: Option<(Want, usize)> = None;
         if from < to {
-            let pieces = outside(from, to, &feed.cards_own);
+            // Most announcements are wholly CPU-owned. Avoid allocating
+            // a one-element Vec inside this shared lock on every write.
+            let single = [(from, to)];
+            let split;
+            let pieces = if feed.cards_own.iter().any(|&(a, b)| a < to && b > from) {
+                split = outside(from, to, &feed.cards_own);
+                split.as_slice()
+            } else {
+                &single[..]
+            };
             let mut kept = 0;
-            for (a, b) in pieces {
+            for &(a, b) in pieces {
                 match feed.queue(start, a, b, &mut made) {
                     Ok(()) => {
+                        crate::uploadjournal::note(1, a as u64, (b - a) as u64, event as u64);
                         kept += b - a;
                         count(2 * event as usize, 1);
                         count(2 * event as usize + 1, (b - a) as u64);
@@ -728,7 +744,9 @@ pub fn written(address: usize, len: usize, event: Event) {
             }
         }
         drop(feed);
-        count(HELD_US, held.elapsed().as_micros() as u64);
+        if let Some(held) = held {
+            count(HELD_US, held.elapsed().as_micros() as u64);
+        }
         // Made for a range that came out otherwise: dropped unlocked.
         drop(made.take());
         let Some((want, a)) = wanted else { return };
@@ -2025,6 +2043,7 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
         static SEND_BATCHED: std::cell::RefCell<Vec<Queued>> = const { std::cell::RefCell::new(Vec::new()) };
         static SEND_SLICES: std::cell::RefCell<Vec<(&'static ID3D12Resource, u64, u64, u64)>> =
             const { std::cell::RefCell::new(Vec::new()) };
+        static PLAN: std::cell::RefCell<plan::Plan> = std::cell::RefCell::default();
     }
     SEND_QUEUED.with_borrow_mut(|queued| {
         queued.clear();
@@ -2056,13 +2075,37 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
             if crate::cardzones::times() {
                 lie(batched);
             }
+            // JAXE_RESOLVE_UPLOADS (default on, backend patch): writes that overlap in the card's heap are resolved to
+            // the newest writer before recording, so each byte is copied once (plan.rs).
+            static RESOLVE: OnceLock<bool> = OnceLock::new();
+            let resolve = *RESOLVE.get_or_init(|| std::env::var_os("JAXE_RESOLVE_UPLOADS").is_none_or(|v| v != "0"));
             SEND_SLICES.with_borrow_mut(|slices| {
                 slices.clear();
-                slices.extend(sent.iter().map(|q| {
-                    // SAFETY: `&q.buffer` borrows `batched` only during `copy_send_same`.
-                    let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
-                    (r, q.offset, q.at, q.len)
-                }));
+                if resolve {
+                    PLAN.with_borrow_mut(|plan| {
+                        plan.build(sent.len(), |i| (sent[i].at, sent[i].len));
+                        slices.extend(plan.spans.iter().map(|span| {
+                            let q = sent[span.index];
+                            // SAFETY: `&q.buffer` borrows `batched` only during `copy_send_same`.
+                            let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
+                            (r, q.offset + (span.at - q.at), span.at, span.len)
+                        }));
+                    });
+                } else {
+                    slices.extend(sent.iter().map(|q| {
+                        // SAFETY: `&q.buffer` borrows `batched` only during `copy_send_same`.
+                        let r: &'static ID3D12Resource = unsafe { &*std::ptr::from_ref(&q.buffer) };
+                        (r, q.offset, q.at, q.len)
+                    }));
+                }
+                for q in &sent {
+                    crate::uploadjournal::note(
+                        2,
+                        RANGE[0].load(Ordering::Acquire) as u64 + q.at,
+                        q.len,
+                        number,
+                    );
+                }
                 host.copy_send_same(number, CopyClass::Heap, &buffer, slices);
                 slices.clear();
             });

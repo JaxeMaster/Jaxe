@@ -10,6 +10,8 @@
 //! cores of a faster class.
 //!
 //! `JAXE_CORES` says what is done:
+//! - `split_l3`: assign the title's task and recording pools to
+//!   separate L3 domains. Leave mixed masks and other threads unrestricted.
 //! - `fast`, the default: the threads that run the title are bound to the
 //!   host's better cores ([`better`]), with the layer's threads that do a
 //!   frame's work beside them, and the title's masks are not passed on: the
@@ -266,6 +268,7 @@ const MIN_BOUND: u32 = 12;
 /// What `JAXE_CORES` asks for (the module's text).
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    SplitL3,
     Fast,
     Title,
     Free,
@@ -276,11 +279,19 @@ fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let mode = match std::env::var("JAXE_CORES").as_deref().map(str::trim) {
+            Ok("split_l3") => Mode::SplitL3,
             Ok("title") => Mode::Title,
             Ok("free") => Mode::Free,
-            Ok("fast") | Err(_) => Mode::Fast,
+            Ok("fast") => Mode::Fast,
+            // Not asked: split_l3 where the CPU has two equal L3 domains (dual-CCD Ryzen: 7950X, 9950X, 5950X...), so
+            // the title's task and recording pools each keep one L3; everything else as before (fast).
+            Err(_) if split_l3_pools().is_some() => {
+                tracing::info!("thread placement: two L3 domains found; split_l3 by default (JAXE_CORES=fast turns it off)");
+                Mode::SplitL3
+            }
+            Err(_) => Mode::Fast,
             Ok(other) => {
-                tracing::warn!("thread placement: JAXE_CORES={other} is none of fast, title and free; fast is used");
+                tracing::warn!("thread placement: unknown JAXE_CORES={other}; fast is used");
                 Mode::Fast
             }
         };
@@ -295,6 +306,9 @@ fn mode() -> Mode {
 /// bound to, and has the layer's frame threads bound and optionally raised
 /// as they start ([`frame_thread`]). Called once, before any title code runs.
 pub fn start() {
+    if mode() == Mode::SplitL3 && split_l3_present_core() != 0 {
+        jaxe_gpu::on_title_present(place_present);
+    }
     if bound_to().is_some() || recording_on() {
         jaxe_gpu::on_frame_thread(frame_thread);
     }
@@ -388,8 +402,6 @@ fn current_thread() -> *mut c_void {
     host!("kernel32.dll", "GetCurrentThread": extern "system" fn() -> *mut c_void)()
 }
 
-/// Binds the calling thread, one that runs title code, where the title's
-/// threads run (the module's text). Called first by such a thread.
 /// MXCSR's flush-to-zero (results) and denormals-are-zero (inputs) bits.
 const FTZ_DAZ: u32 = 0x8000 | 0x0040;
 
@@ -446,6 +458,7 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
     start(parameter)
 }
 
+/// Bind the calling title thread to its selected processors.
 pub fn title_thread() {
     console_float_mode();
     bind(current_thread(), Side::Title);
@@ -690,6 +703,221 @@ fn said(mask: u64, host: Option<u64>, done: bool) {
 /// threads (processors 8 to 12), apart from its task workers (0 to 7).
 const RECORDING_PROCESSORS: u64 = 0x1F00;
 
+// Keep the full set of SMT siblings in each pool. Windows can balance
+// within each CCD without migrating the shared recording state across L3s.
+fn split_l3_pools() -> Option<[u64; 2]> {
+    static POOLS: OnceLock<Option<[u64; 2]>> = OnceLock::new();
+    *POOLS.get_or_init(|| {
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 || allowed == 0 {
+            return None;
+        }
+        let caches = described(CACHE)?;
+        let mut masks = caches.iter()
+            .filter(|c| c.len() >= 56 && c[8] == 3 && word(c, 48, 2) == 0)
+            .map(|c| word(c, 40, 8) & allowed as u64)
+            .filter(|m| m.count_ones() >= 4);
+        let (a, b) = (masks.next()?, masks.next()?);
+        if a & b != 0 || (a | b) != allowed as u64 || a.count_ones() != b.count_ones() || masks.next().is_some() {
+            return None;
+        }
+        tracing::info!(tasks = listed(a), recording = listed(b), "Split L3 thread pools");
+        Some([a, b])
+    })
+}
+
+/// Leave a whole core on the first CCD out of the task pool so the
+/// presenting thread can run between submissions without crossing CCDs.
+/// Other Windows processes and non-title threads retain normal placement.
+fn split_l3_present_core() -> u64 {
+    static CORE_MASK: OnceLock<u64> = OnceLock::new();
+    *CORE_MASK.get_or_init(|| {
+        if !std::env::var_os("JAXE_L3_RENDER_CORE").is_some_and(|s| s == "1") {
+            return 0;
+        }
+        let Some([tasks, _]) = split_l3_pools() else {
+            return 0;
+        };
+        let Ok(cores) = classed_cores() else { return 0 };
+        cores
+            .into_iter()
+            .rev()
+            .map(|(_, m)| m)
+            .find(|&m| m.count_ones() == 2 && m & tasks == m)
+            .unwrap_or(0)
+    })
+}
+
+fn place_present() {
+    let mask = split_l3_present_core() as usize;
+    let set = host!("kernel32.dll", "SetThreadAffinityMask": extern "system" fn(*mut c_void, usize) -> usize);
+    if set(current_thread(), mask) == 0 {
+        tracing::warn!(mask, "Split L3 presentation affinity refused");
+    } else {
+        tracing::info!(processors = listed(mask as u64), "Split L3 presentation core");
+    }
+}
+
+fn split_l3_pool(mask: u64, pools: Option<[u64; 2]>) -> Placed {
+    match pools {
+        Some([tasks, _]) if mask != 0 && mask & !0xff == 0 => Placed::Host(tasks),
+        Some([_, rec]) if mask != 0 && mask & !RECORDING_PROCESSORS == 0 => Placed::Host(rec),
+        _ => Placed::Dropped,
+    }
+}
+
+/// Keep the five busiest primary jobs on the local die. Give each of the
+/// remaining workers one extra physical core, with local fallback if the
+/// recording pool is busy. Keep the two SMT siblings together in all masks.
+struct BurstPlan {
+    local: u64,
+    cores: [u64; 8],
+}
+
+impl BurstPlan {
+    fn new([tasks, recording]: [u64; 2], present: u64, cores: &[(u8, u64)]) -> Option<Self> {
+        if tasks & recording != 0 || present.count_ones() != 2 || present & tasks != present {
+            return None;
+        }
+        let local = tasks & !present;
+        let mut preferred = [0; 8];
+        let mut seen = 0u64;
+        for (pool, slots) in [(local, 0..5), (recording, 5..8)] {
+            let mut matching = cores.iter().map(|&(_, m)| m).filter(|m| m & pool != 0);
+            for slot in slots {
+                let mask = matching.next()?;
+                if mask.count_ones() != 2 || mask & pool != mask || seen & mask != 0 {
+                    return None;
+                }
+                preferred[slot] = mask;
+                seen |= mask;
+            }
+        }
+        if seen & local != local {
+            return None;
+        }
+        Some(Self {
+            local,
+            cores: preferred,
+        })
+    }
+
+    fn worker(&self, rank: usize) -> Option<(u64, u32)> {
+        let core = *self.cores.get(rank)?;
+        Some((self.local | core, core.trailing_zeros()))
+    }
+}
+
+/// Distribute worker preferences across physical cores before reusing
+/// sibling processors. Keep the whole cache domain available to Windows.
+fn preferred_order(pool: u64, cores: &[(u8, u64)]) -> Option<Vec<u32>> {
+    let mut group = Vec::new();
+    let mut seen = 0u64;
+    for &(_, mask) in cores {
+        let local = mask & pool;
+        if local == 0 {
+            continue;
+        }
+        if seen & local != 0 {
+            return None;
+        }
+        group.push(local);
+        seen |= local;
+    }
+    if pool == 0 || seen != pool {
+        return None;
+    }
+    let mut order = Vec::new();
+    while order.len() < pool.count_ones() as usize {
+        for mask in &mut group {
+            if *mask != 0 {
+                order.push(mask.trailing_zeros());
+                *mask &= *mask - 1;
+            }
+        }
+    }
+    Some(order)
+}
+
+fn local_worker(thread: *mut c_void, mask: usize) -> Option<(u64, u32)> {
+    static LAYOUT: OnceLock<Option<[(u64, Vec<u32>); 2]>> = OnceLock::new();
+    static IDS: Mutex<[Vec<u32>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+    if mode() != Mode::SplitL3 || mask == 0 {
+        return None;
+    }
+    let pool = if mask == 0xff {
+        0
+    } else if (mask as u64) & !RECORDING_PROCESSORS == 0 {
+        1
+    } else {
+        return None;
+    };
+    let layout = LAYOUT.get_or_init(|| {
+        if std::env::var("JAXE_L3_SPREAD").as_deref() != Ok("1") {
+            return None;
+        }
+        let [tasks, recording] = split_l3_pools()?;
+        let tasks = tasks & !split_l3_present_core();
+        let cores = classed_cores().ok()?;
+        Some([
+            (tasks, preferred_order(tasks, &cores)?),
+            (recording, preferred_order(recording, &cores)?),
+        ])
+    }).as_ref()?;
+    let (domain, order) = &layout[pool];
+    let id = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
+    if id == 0 {
+        return None;
+    }
+    let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    let workers = &mut ids[pool];
+    let rank = workers.iter().position(|&old| old == id).unwrap_or_else(|| {
+        workers.push(id);
+        workers.len() - 1
+    });
+    Some((*domain, order[rank % order.len()]))
+}
+
+#[cfg(test)]
+#[test]
+fn prefer_distinct_cores_before_siblings_with_sparse_affinity() {
+    let cores = &[(0, 0b010001), (0, 0b100010), (0, 0b001100)];
+    assert_eq!(preferred_order(0b111111, cores), Some(vec![0, 1, 2, 4, 5, 3]));
+    assert_eq!(preferred_order(0b111100, cores), Some(vec![4, 5, 2, 3]));
+    assert_eq!(preferred_order(0, cores), None);
+    assert_eq!(preferred_order(1 << 8, cores), None);
+    assert_eq!(preferred_order(3, &[(0, 1), (0, 3)]), None);
+}
+
+fn burst_worker(thread: *mut c_void, mask: usize) -> Option<(u64, u32)> {
+    static PLAN: OnceLock<Option<BurstPlan>> = OnceLock::new();
+    static WORKERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+    if mask != 0xff || mode() != Mode::SplitL3 {
+        return None;
+    }
+    let plan = PLAN
+        .get_or_init(|| {
+            if std::env::var("JAXE_L3_BURST").as_deref() != Ok("1") {
+                return None;
+            }
+            BurstPlan::new(split_l3_pools()?, split_l3_present_core(), &classed_cores().ok()?)
+        })
+        .as_ref()?;
+    let tid = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);
+    if tid == 0 {
+        return None;
+    }
+    let mut ids = WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    let rank = ids.iter().position(|&id| id == tid).unwrap_or(ids.len());
+    let worker = plan.worker(rank)?;
+    if rank == ids.len() {
+        ids.push(tid);
+    }
+    Some(worker)
+}
+
 /// `THREAD_PRIORITY_HIGHEST`.
 const PRIORITY_HIGHEST: i32 = 2;
 
@@ -757,10 +985,15 @@ pub extern "system" fn SetThreadGroupAffinity(
     // SAFETY: the title passes a `GROUP_AFFINITY`.
     let asked = unsafe { affinity.read_unaligned() };
     recording_priority(thread, asked.mask as u64);
-    let placed = if mode() == Mode::Title {
-        placed(asked.mask as u64)
-    } else {
-        Placed::Dropped
+    let burst = burst_worker(thread, asked.mask).or_else(|| local_worker(thread, asked.mask));
+    let placed = match (mode(), burst) {
+        (Mode::Title, _) => placed(asked.mask as u64),
+        (Mode::SplitL3, Some((mask, _))) => Placed::Host(mask),
+        (Mode::SplitL3, None) => split_l3_pool(
+            asked.mask as u64,
+            split_l3_pools().map(|[a, b]| [a & !split_l3_present_core(), b]),
+        ),
+        _ => Placed::Dropped,
     };
     match placed {
         Placed::AsItIs => set(thread, affinity, previous),
@@ -772,6 +1005,23 @@ pub extern "system" fn SetThreadGroupAffinity(
                 ..asked
             };
             let done = set(thread, &host, previous);
+            if done != 0
+                && let Some((_, preferred)) = burst
+            {
+                let ideal = host!("kernel32.dll", "SetThreadIdealProcessor": extern "system" fn(*mut c_void, u32) -> u32);
+                let accepted = ideal(thread, preferred) != u32::MAX;
+                tracing::info!(mask, preferred, accepted, "Worker processor preference");
+            }
+            #[cfg(feature = "bench")]
+            if mode() == Mode::SplitL3 {
+                let tid = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(
+                    thread,
+                );
+                tracing::info!(tid, console = asked.mask, mask, "Split L3 pool assignment");
+            }
+            if mode() == Mode::SplitL3 && done == 0 {
+                tracing::warn!(mask, "Split L3 placement refused");
+            }
             said(asked.mask as u64, Some(mask), done != 0);
             done
         }
@@ -868,7 +1118,68 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+    use super::{CONSOLE_PROCESSORS, Placed, largest_cache_mask, split_l3_pool};
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn title_start_forwards_parameter_and_sets_only_denormal_flags() {
+        fn read() -> u32 {
+            let mut csr = 0u32;
+            // SAFETY: stmxcsr writes a single u32 to this local.
+            unsafe { std::arch::asm!("stmxcsr [{}]", in(reg) &raw mut csr, options(nostack)) };
+            csr
+        }
+        extern "system" fn check(parameter: *mut std::ffi::c_void) -> u32 {
+            read() ^ (parameter as usize as u32)
+        }
+        std::thread::spawn(|| {
+            let parameter = std::ptr::without_provenance_mut(42);
+            let boxed = Box::new(super::Start {
+                start: check,
+                parameter,
+            });
+            let flags = if super::flush_denormals() {
+                super::FTZ_DAZ
+            } else {
+                0
+            };
+            let expected = read() | flags;
+            let actual = super::title_start(Box::into_raw(boxed).cast()) ^ 42;
+            // Ignore the six cumulative arithmetic exception status flags.
+            assert_eq!(expected & !63, actual & !63);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
+    fn physical_worker_preferences_exclude_the_present_core() {
+        let cores: Vec<_> = (0..12).map(|i| (0, 3u64 << (2 * i))).collect();
+        let plan = super::BurstPlan::new([0xfff, 0xfff000], 0xc00, &cores).unwrap();
+        let mut preferred = 0;
+        for i in 0..8 {
+            let (mask, p) = plan.worker(i).unwrap();
+            assert_eq!(mask & 0xfff, 0x3ff);
+            assert_eq!(mask.count_ones(), if i < 5 { 10 } else { 12 });
+            assert_eq!(mask & (3 << p), 3 << p);
+            assert_eq!(preferred & (3 << p), 0);
+            preferred |= 3u64 << p;
+        }
+        assert!(plan.worker(8).is_none());
+        assert!(super::BurstPlan::new([0xfff, 0xfff000], 0x800, &cores).is_none());
+        assert!(super::BurstPlan::new([0xfff, 0xfff000], 0xc00, &cores[..7]).is_none());
+    }
+
+    #[test]
+    fn split_l3_only_places_known_worker_pools() {
+        let pools = Some([0xfff, 0xfff000]);
+        assert!(matches!(split_l3_pool(0x10, pools), Placed::Host(0xfff)));
+        assert!(matches!(split_l3_pool(0x1f00, pools), Placed::Host(0xfff000)));
+        for mask in [0, 0x101, 0x2000, 0xffff] {
+            assert!(matches!(split_l3_pool(mask, pools), Placed::Dropped));
+        }
+        assert!(matches!(split_l3_pool(0xff, None), Placed::Dropped));
+    }
 
     #[test]
     fn symmetric_l3_domains_choose_one_when_enabled() {

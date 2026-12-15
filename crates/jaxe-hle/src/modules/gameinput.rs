@@ -1033,7 +1033,7 @@ impl Hub {
         let keys = record_keys(keys);
         let (mut pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
         // JAXE_DRIVE_BENCH's presses (off: one load). With no pad plugged in (keyboard players) the bench's presses
-        // need a pad of their own: without it Enter never reached the menus and the run sat there.
+        // need a pad of their own from the start: without it the title showed "controller disconnected".
         if pads[0].is_none() && crate::benchfly::on() {
             pads[0] = Some(PadState::default());
         }
@@ -1046,6 +1046,9 @@ impl Hub {
         // Every host pad joined into the first: the title's one player gets any of them (a second pad-like device,
         // a wheel or a remapper's virtual pad no longer leaves the real one unseen).
         let pads = joined(pads);
+        // Frame warp turns the shown picture by the right stick too (a controller turn a frame sooner).
+        let (rx, ry) = pads[0].map_or((0.0, 0.0), |p| (p.right_x, p.right_y));
+        jaxe_gpu::framewarp::set_pad_right(rx, ry);
         let mut overlay = native_mouse::sample_overlay(&pads, &keys);
         if auto_prompts() {
             jaxe_game::prompts::driving_keys(overlay.seat == crate::mousehook::VehicleSeat::Driver);

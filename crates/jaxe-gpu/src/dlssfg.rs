@@ -259,7 +259,10 @@ pub fn ask_line(choice: u32) {
         }
         2 => {
             crate::xefg::ask_running(false);
-            crate::fsrfg::pin_version(Some("3.1"));
+            // The line's text says 3.1, but the version is the launcher's per-card pick (JAXE_FSR_FG_VERSION: 3.1 on
+            // cards without FSR 4 frame generation, unset on RX 9000 so the newest, FSR 4, runs): pinning 3.1 here kept
+            // every RX 9000 on FSR 3.1's frame generation.
+            crate::fsrfg::pin_version(None);
             ask_generator(Some(2));
             let _ = ask(1);
         }

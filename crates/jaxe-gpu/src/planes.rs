@@ -33,6 +33,15 @@ Texture2D<float4> plane : register(t0);
 Texture2D<float4> overlay_plane : register(t1);
 Texture2D<float4> hud_free : register(t2);
 SamplerState stretch : register(s0);
+// Frame warp's inpaint edge fill: the uncovered strip filled from a blur of the picture's nearest edge.
+float4 inpaint(Texture2D<float4> t, float2 uv, float r) {
+    float4 a = 0.0;
+    [unroll] for (int i = 0; i < 8; i++) {
+        float ang = (float)i * 0.785398;
+        a += t.SampleLevel(stretch, saturate(uv + float2(cos(ang), sin(ang)) * r), 0.0);
+    }
+    return a / 8.0;
+}
 cbuffer Params : register(b0) {
     float exposure_mul;
     float paper_white_nits;
@@ -130,6 +139,7 @@ float3 light(float3 c, uint space) {
 float4 texel(Corner c) : SV_Target {
     float2 suv = c.uv;
     float edge_fade = 1.0;
+    float blur = 0.0;
     if (warp_r2.w > 0.5) {
         suv = warped(0.5 + (c.uv - 0.5) * warp_ex.x);
         float2 out_by = max(max(-suv, suv - 1.0), 0.0);
@@ -142,6 +152,9 @@ float4 texel(Corner c) : SV_Target {
                 edge_fade = 0.0;
             } else if (mode == 3u) {
                 edge_fade = exp(-od * 25.0);
+            } else if (mode == 4u) {
+                suv = saturate(suv);
+                blur = od * 0.8 + 0.003;
             }
         }
     }
@@ -153,11 +166,11 @@ float4 texel(Corner c) : SV_Target {
         float4 bare = hud_free.Sample(stretch, c.uv);
         float3 d = abs(shown.rgb - bare.rgb);
         float hud = saturate(max(d.r, max(d.g, d.b)) * 48.0 - 0.25);
-        float4 scene = hud_free.Sample(stretch, suv);
+        float4 scene = blur > 0.0 ? inpaint(hud_free, suv, blur) : hud_free.Sample(stretch, suv);
         scene.rgb *= edge_fade;
         col = lerp(scene, shown, hud);
     } else {
-        col = plane.Sample(stretch, suv);
+        col = blur > 0.0 ? inpaint(plane, suv, blur) : plane.Sample(stretch, suv);
         col.rgb *= edge_fade;
     }
     // flags & 1: the HDR composer, both planes blended in linear light and

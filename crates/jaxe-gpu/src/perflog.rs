@@ -1,9 +1,9 @@
 //! The performance log: one CSV row a second, `logs\perf-<local time>.csv`
 //! under the working folder (the launcher's install folder), for benches
 //! and for finding what holds a frame up. Off unless `JAXE_PERF_LOG` is `1`
-//! or `on` (the bench's settings turn it on): a play build keeps no work of
-//! it, neither the lock at each present nor the second's thread and memory
-//! readings.
+//! or `on`. The last column contains the individual present intervals in
+//! microseconds, in presentation order, separated by spaces. This preserves
+//! the tail across a lap without averaging percentiles of one-second bins.
 //!
 //! A row: the second's frames (rate, average and percentiles of the times
 //! between presents), the host's share of a frame (preparing submissions,
@@ -51,18 +51,9 @@ pub(crate) fn marks() -> u32 {
     MARKS.load(Ordering::Relaxed)
 }
 
-/// The times between presents (µs) since the last row.
-static PRESENTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
-/// A present `us` after the one before.
-pub(crate) fn presented(us: u32) {
-    if on() {
-        PRESENTS.lock().unwrap_or_else(|e| e.into_inner()).push(us);
-    }
-}
-
 /// What the host's second counted (`crate::host`'s frame line): per frame.
-pub(crate) struct Second {
+pub(crate) struct Second<'a> {
+    pub(crate) intervals: &'a [u32],
     pub(crate) fps: f64,
     pub(crate) ms: f64,
     pub(crate) preparing: f64,
@@ -108,7 +99,7 @@ process_cpu_pct,thread1,thread1_pct,thread2,thread2_pct,thread3,thread3_pct,subm
 ram_private_mb,ram_commit_mb,pc_free_mb,vram_used_mb,vram_budget_mb,shared_used_mb,\
 pipelines_making,shader_cache_hits,shader_cache_misses,\
 card_busy_pct,card_idle_ms,card_idle_behind_jaxe_ms,card_idle_title_ms,submit_stood_ms,card_both_queues_ms,\
-graphics_waits_compute_ms,compute_waits_graphics_ms";
+graphics_waits_compute_ms,compute_waits_graphics_ms,present_us";
 
 struct Log {
     out: std::io::BufWriter<std::fs::File>,
@@ -118,11 +109,11 @@ struct Log {
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
 /// Writes the second's row (from the presenting thread, once a second).
-pub(crate) fn second(s: &Second) {
+pub(crate) fn second(s: &Second<'_>) {
     if !on() {
         return;
     }
-    let mut times = std::mem::take(&mut *PRESENTS.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut times = s.intervals.to_vec();
     times.sort_unstable();
     let at = |q: f64| {
         times
@@ -174,9 +165,9 @@ pub(crate) fn second(s: &Second) {
         c.graphics,
         c.compute
     );
-    let row = format!(
+    let mut row = format!(
         "{unix_ms},{:.1},{},{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{:.1},{:.1},\
-         {process:.1},{},{:.1},{},{:.1},{},{:.1},{submit:.1},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{},{hits},{misses}{clock}\n",
+         {process:.1},{},{:.1},{},{:.1},{},{:.1},{submit:.1},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{},{hits},{misses}{clock},",
         log.started.elapsed().as_secs_f64(),
         MARKS.load(Ordering::Relaxed),
         s.fps,
@@ -208,6 +199,14 @@ pub(crate) fn second(s: &Second) {
         mb(card[3]),
         crate::pipeline::making(),
     );
+    use std::fmt::Write as _;
+    for (i, us) in s.intervals.iter().enumerate() {
+        if i != 0 {
+            row.push(' ');
+        }
+        write!(row, "{us}").unwrap();
+    }
+    row.push('\n');
     if log
         .out
         .write_all(row.as_bytes())
