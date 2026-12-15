@@ -105,6 +105,7 @@ pub mod overlay;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
 pub mod pipeline;
+pub mod framewarp;
 pub mod planes;
 mod primitive;
 pub mod query;

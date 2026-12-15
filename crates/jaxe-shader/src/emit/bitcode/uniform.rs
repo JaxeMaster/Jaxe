@@ -426,6 +426,7 @@ impl Module {
             self.insts.push(super::Inst {
                 ty,
                 op: Op::Call(f, vec![code, V::Inst(i)]),
+                flags: 0,
             });
             repl.insert(i, V::Inst(r));
             blocks.push(b);

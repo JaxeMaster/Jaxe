@@ -56,6 +56,40 @@ public class FlatCombo : ComboBox {
 $Root = $PSScriptRoot
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
+$ExeMain = $Exe
+# RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
+# after 10-30 min, crashes in fights, fps falling to ~9 after a while; no RDNA2 card here to find the cause). Auto runs
+# it on RX 6000 only; the Engine choice (Graphics > Memory and stability) picks either on any card. It is a download of
+# its own (12 MB, fetched once, hash checked) so the release zip stays under the host's 100 MB limit for everyone:
+# bin\jaxe-rx6000.exe and its own replacement shaders in bin\shader-replace-rx6000 (JAXE_SHADER_REPLACE).
+$ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
+$Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-1/jaxe-rx6000-engine.zip',
+    'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-1/jaxe-rx6000-engine.zip')
+$Rx6000Sha = 'E667C0238AAF8732D9DCC892331043A698D090CF069DB3B2406023650E86FFBB'
+# The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
+function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
+function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Use-Engine($hw, $s) {
+    if ((Test-WantOldEngine $hw $s) -and -not (Test-Path -LiteralPath $ExeRx6000)) {
+        foreach ($url in $Rx6000Urls) {
+            $tmp = Join-Path $env:TEMP "jaxe-rx6000-$(Get-Random)"
+            try {
+                $x = Invoke-Background $LargeZipFetch @($url, $Rx6000Sha, $tmp, 240) 300
+                if ($x -and "$x" -notlike 'err:*' -and $x -ne 'hash mismatch' -and (Test-Path -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'))) {
+                    Remove-Item -LiteralPath (Join-Path $Bin 'shader-replace-rx6000') -Recurse -Force -ErrorAction SilentlyContinue
+                    Copy-Item -Path (Join-Path $x '*') -Destination $Bin -Recurse -Force
+                    Get-ChildItem -LiteralPath $Bin -Recurse -File -Filter '*rx6000*' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+                    break
+                }
+            } catch { }
+            finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        if (-not (Test-Path -LiteralPath $ExeRx6000)) {
+            Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
+        }
+    }
+    $script:Exe = if (Test-OldEngine $hw $s) { $ExeRx6000 } else { $ExeMain }
+}
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
 $MirrorRepo = 'JaxeMaster/Jaxe'  # GitHub: where updates are checked for and downloaded from
@@ -117,7 +151,7 @@ function Get-Hardware {
 $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'
+    CrashReports = 'Ask'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
@@ -125,6 +159,9 @@ $Defaults = [ordered]@{
     AmdNrRuntime = 'Off'; AmdNrStyle = 'Auto'; AmdNrPlacement = 'Before upscaling (Faster)'; AmdNrPasses = '1'; AmdNrWorkingScale = 'Auto'; AmdNrFinalImage = 'Off (Recommended)'; AmdNrIntensity = 'Auto'; AmdNrTemporal = '0.65'
     AmdNrSkinProtect = 'On'; AmdNrSkinIndep = 'On'; AmdNrHaloGuard = 'Auto'; AmdNrInterleave = 'Off'; AmdNrChainedHist = 'Auto'; AmdNrFastMode = 'Auto'; AmdNrDynamicRes = 'Off'
     AmdNrFsr4Fast = 'Off (Stock)'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrNeuralLight = 'Auto'
+    AmdNrOtterRR = 'Off'
+    FwOn = 'Off'; FwWithFg = 'Off'; FwStrength = '100%'; FwMaxDeg = '6'; FwFov = '70'; FwEdge = 'Stretch'; FwOverscan = '0%'
+    AmdNrQuickNr = 'Off'; AmdNrQuickRr = 'Off'; AmdNrQuickPt = 'Off'; AmdNrQuickPreset = 'Balanced'
 }
 
 # Shader and pipeline cache: one shared folder for every jaxe install and version (%LOCALAPPDATA%\jaxe\cache, where
@@ -317,7 +354,7 @@ function Measure-RunFps($err, $from) {
 
 function Invoke-Tune($target) {
     if (-not (Test-Ready $s)) { return }
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself up to $($TuneSteps.Count) times (about 3-4 minutes each, so up to 25 minutes). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps on this PC (your profile, 1080p and FSR 4 anti-aliasing stay).`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
     $keep = @{}; foreach ($k in @($s.Keys)) { $keep[$k] = $s[$k] }
     $script = Join-Path $env:TEMP 'jaxe-tune-input.txt'
@@ -420,7 +457,37 @@ public static bool On() {
         [jaxeLauncher.Hdr]::On()
     } catch { $false }
 }
+# Neural page, Quick setup: three switches and one preset over the advanced AMD-NR settings below them. A switch
+# left Off changes nothing, so advanced setups from earlier versions stay as they were; a switch On sets the advanced
+# values it needs from the preset (Quality: sharpest and steadiest; Balanced; Low latency: fewest passes and the
+# quickest pacing).
+function Resolve-AmdNrQuick($s, $hw) {
+    # Ray reconstruction / path tracing are not offered here: AMD-NR's Ray Regeneration only replaces a game's DLSS Ray
+    # Reconstruction call, and this title makes none (players saw no Ray Regeneration with GPU spoofing either).
+    $nr = $s.AmdNrQuickNr -eq 'On'
+    if (-not $nr) { return $s }
+    $o = [ordered]@{}; foreach ($k in @($s.Keys)) { $o[$k] = $s[$k] }
+    $p = [string]$s.AmdNrQuickPreset
+    $o.AmdNrEnabled = 'On'
+    if ($p -ne 'Custom') {
+        $o.AmdNrFgPacing = switch ($p) { 'Quality' { 'Smooth (Extra pacing)' } 'Low latency' { 'Low latency' } default { 'Auto' } }
+    }
+    if ($nr) {
+        if ($o.AmdNrRuntime -eq 'Off') { $o.AmdNrRuntime = 'Auto' }
+        if ($p -ne 'Custom') {
+            $o.AmdNrPasses = switch ($p) { 'Quality' { '3' } 'Low latency' { '1' } default { '2' } }
+            $o.AmdNrPlacement = if ($p -eq 'Quality') { 'After upscaling (Sharper)' } else { 'Before upscaling (Faster)' }
+            $o.AmdNrWorkingScale = switch ($p) { 'Quality' { '100%' } 'Low latency' { '67%' } default { '85%' } }
+            $o.AmdNrFastMode = if ($p -eq 'Low latency') { 'On' } else { 'Auto' }
+            $o.AmdNrInterleave = if ($p -eq 'Low latency') { 'On (Faster)' } else { 'Off' }
+        }
+    }
+    $o
+}
 function Get-Launch($hw, $s) {
+    $s = Resolve-AmdNrQuick $s $hw
+    # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
+    if ($s.AmdNrOtterRR -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off') { $c = [ordered]@{}; foreach ($k in @($s.Keys)) { $c[$k] = $s[$k] }; $c.AmdNrOtterRR = 'Off'; $c.AmdNrRayRegen = 'Off'; $s = $c }
     $prof = Get-Profile $hw $s
     $low = $prof -eq 'Low end'
     $ultra = $prof -eq 'Ultra'
@@ -550,7 +617,7 @@ function Get-Launch($hw, $s) {
             if ($hw.Gen -ne 'RDNA4') { $e.JAXE_FSR_FG_VERSION = '3.1' }
             $fgPick = 'FSR 2x'
         }
-        $nrAnyActive = ($nrCount -gt 0 -or $s.AmdNrRuntime -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off' -or $s.AmdNrRtgi -ne 'Off' -or $s.AmdNrGi -ne 'Off' -or $s.AmdNrLook -ne 'Off' -or $s.AmdNrFsr4Fast -ne 'Off (Stock)')
+        $nrAnyActive = ($nrCount -gt 0 -or $s.AmdNrRuntime -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off' -or $s.AmdNrRtgi -ne 'Off' -or $s.AmdNrGi -ne 'Off' -or $s.AmdNrLook -ne 'Off' -or $s.AmdNrFsr4Fast -ne 'Off (Stock)' -or $s.AmdNrOtterRR -eq 'On')
         if ($nrAnyActive -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
             $native = ($up -eq 'Off')
             $e.JAXE_UPSCALER = 'fsr'; $up = 'FSR'
@@ -565,8 +632,19 @@ function Get-Launch($hw, $s) {
             WorkingScale = [string]$s.AmdNrWorkingScale; FinalImage = [string]$s.AmdNrFinalImage; Intensity = [string]$s.AmdNrIntensity; Temporal = [string]$s.AmdNrTemporal
             SkinProtect = [string]$s.AmdNrSkinProtect; SkinIndep = [string]$s.AmdNrSkinIndep; HaloGuard = [string]$s.AmdNrHaloGuard
             Interleave = [string]$s.AmdNrInterleave; ChainedHist = [string]$s.AmdNrChainedHist; FastMode = [string]$s.AmdNrFastMode; DynamicRes = [string]$s.AmdNrDynamicRes
-            Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight
+            Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight; OtterRR = [string]$s.AmdNrOtterRR
             Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
+        }
+        # F9 panel: what AMD-NR runs (shown ON only while its proxy DLL is loaded) and its path-traced denoiser profile.
+        $nrParts = @()
+        if ($s.AmdNrRuntime -ne 'Off') { $nrParts += "$((([string]$s.AmdNrRuntime) -split ' ')[0].ToUpper()) X$($s.AmdNrPasses)" }
+                if ($s.AmdNrRtgi -ne 'Off') { $nrParts += 'RTGI' }
+        if ($s.AmdNrGi -ne 'Off') { $nrParts += 'GI' }
+        if ($s.AmdNrLook -ne 'Off') { $nrParts += 'LOOK' }
+        if ($nrParts) {
+            $e.JAXE_NR_SHOWN = $nrParts -join ' + '
+            $proxyDll = if ($s.AmdNrProxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $s.AmdNrProxy } else { 'winmm.dll' }
+            $e.JAXE_NR_PROXY = Join-Path $Bin $proxyDll
         }
     }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
@@ -611,6 +689,20 @@ function Get-Launch($hw, $s) {
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
+    $oldEngine = Test-OldEngine $hw $s
+    # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
+    if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
+    # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
+    if ($s.FwOn -eq 'On' -and -not $s.Contains('_Bench')) {
+        $e.JAXE_FRAME_WARP = 1
+        if ($s.FwWithFg -eq 'On') { $e.JAXE_FRAME_WARP_WITH_FG = 1 }
+        $e.JAXE_FRAME_WARP_STRENGTH = ([string]$s.FwStrength).TrimEnd('%')
+        $e.JAXE_FRAME_WARP_MAX_DEG = [string]$s.FwMaxDeg
+        $e.JAXE_FRAME_WARP_FOV = [string]$s.FwFov
+        $e.JAXE_FRAME_WARP_EDGE = ([string]$s.FwEdge).ToLower()
+        $e.JAXE_FRAME_WARP_OVERSCAN = ([string]$s.FwOverscan).TrimEnd('%')
+    }
+    if ($oldEngine) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') {
@@ -909,7 +1001,7 @@ function Set-GameSettings($game) {
 function Test-Ready($s) {
     if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\jaxe.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
     if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not (Test-Path -LiteralPath (Join-Path $s.GameDir $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
-    $running = @(Get-Process jaxe -ErrorAction SilentlyContinue)
+    $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)
     if ($running) {
         if ((Show-Msg "The game is already running (it may still be starting, or be stuck with no window).`n`nEnd it and start again?" 'YesNo' 'Question') -ne 'Yes') { return $false }
         $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -1302,7 +1394,7 @@ function Set-Sixm($on) {
     $false
 }
 function Update-Sixm {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update multiplayer.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update multiplayer.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Get-Sixm $true)) { Show-Msg 'sixm could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
     $v = "$(Get-Content -LiteralPath (Join-Path $SixmDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     $live = Join-Path $Root 'mods\sixm\sixm.dll'
@@ -1362,7 +1454,7 @@ function Set-Kerosene($on) {
     $false
 }
 function Update-Kerosene {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Get-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
     if ($s.Kerosene -eq 'On') { [void](Set-Kerosene $true) }
     $newer = ''
@@ -1399,7 +1491,7 @@ function Get-Agility([bool]$force = $false) {
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Update-Agility {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update DirectX.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update DirectX.' 'OK' 'Warning' | Out-Null; return }
     if (Get-Agility $true) { Show-Msg "DirectX 12 Agility SDK $AgilityVer is installed and checked (the version this jaxe build runs with)." | Out-Null }
     else { Show-Msg 'The DirectX 12 Agility SDK could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null }
 }
@@ -1548,6 +1640,26 @@ function Test-AmdNrMochi {
 function Test-AmdNrLauncher {
     Test-Path -LiteralPath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
 }
+# OtterRR (TheAutomatic, PolyForm Noncommercial: free use, credit kept): ray reconstruction for AMD as an OptiScaler
+# .asi plugin, run through AMD-NR's OptiScaler. Fetched on demand into amdnr\otterrr, hash pinned.
+$OtterUrl = 'https://github.com/TheAutomatic/OtterRR/releases/download/v2.0.1/OtterRR-v2.0.1.zip'
+$OtterSha = 'D6981B1CBC07AFD0D144E3160DC0E5EBBB1745365D89B4138C04888C672DA6D7'
+$OtterDir = Join-Path $AmdNrDir 'otterrr'
+function Test-OtterRR { Test-Path -LiteralPath (Join-Path $OtterDir 'OptiScaler\plugins\OtterRR.asi') }
+function Get-OtterRR([bool]$fresh = $false) {
+    if (-not $fresh -and (Test-OtterRR)) { return $true }
+    $tmp = Join-Path $env:TEMP "jaxe-otterrr-$(Get-Random)"
+    try {
+        $x = Invoke-Background $LargeZipFetch @($OtterUrl, $OtterSha, $tmp, 240) 300
+        if (-not $x -or $x -eq 'hash mismatch' -or "$x" -like 'err:*' -or -not (Test-Path -LiteralPath (Join-Path $x 'OptiScaler\plugins\OtterRR.asi'))) { return $false }
+        Remove-Item -LiteralPath $OtterDir -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force $OtterDir | Out-Null
+        Copy-Item -Path (Join-Path $x '*') -Destination $OtterDir -Recurse -Force
+        Get-ChildItem -LiteralPath $OtterDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+        Test-OtterRR
+    } catch { $false }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
 $LargeZipFetch = {
     param($Url, $Sha, $Tmp, $TimeoutSec)
     $ErrorActionPreference = 'Stop'
@@ -1667,7 +1779,7 @@ function Set-AmdNr($nr) {
         $to = Join-Path $own $xf
         if ((Test-Path -LiteralPath $from) -and -not (Test-Path -LiteralPath $to)) { Copy-Item -LiteralPath $from $to -Force }
     }
-    $keyHex = switch ($nr.MenuKey) { 'Insert' { '0x2D' } 'End' { '0x23' } 'F11' { '0x7A' } default { '0x24' } }
+    $keyHex = switch ($nr.MenuKey) { 'Insert' { '0x2D' } 'End' { '0x23' } 'Page Up' { '0x21' } 'Page Down' { '0x22' } 'F11' { '0x7A' } 'F12' { '0x7B' } 'Pause' { '0x13' } default { '0x24' } }
     $spoof = if ($nr.Spoofing -eq 'Auto') { 'auto' } else { 'false' }
     $libs = @{
         FfxDx12Path = 'fsr\amd_fidelityfx_loader_dx12.dll'
@@ -1686,6 +1798,16 @@ function Set-AmdNr($nr) {
         'Menu'      = @{ ShortcutKey = $keyHex }
         'Log'       = @{ LogToFile = 'false' }
         'Inputs'    = @{ EnableDlssInputs = 'false'; EnableXeSSInputs = 'true'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'true'; UseFfxInputs = 'true' }
+    }
+    # OtterRR: its .asi in bin\OptiScaler\plugins, its ini and model folder in bin\; taken out again when off.
+    $otterAsi = Join-Path $own 'plugins\OtterRR.asi'
+    if ($nr.OtterRR -eq 'On' -and (Test-OtterRR)) {
+        Copy-Item -LiteralPath (Join-Path $OtterDir 'OptiScaler\plugins\OtterRR.asi') $otterAsi -Force
+        if (-not (Test-Path -LiteralPath (Join-Path $Bin 'OtterRR.ini'))) { Copy-Item -LiteralPath (Join-Path $OtterDir 'OtterRR.ini') (Join-Path $Bin 'OtterRR.ini') -Force }
+        if (-not (Test-Path -LiteralPath (Join-Path $Bin 'OtterRR'))) { Copy-Item -LiteralPath (Join-Path $OtterDir 'OtterRR') (Join-Path $Bin 'OtterRR') -Recurse -Force }
+        $set['Plugins'] = @{ LoadAsiPlugins = 'true' }
+    } elseif (Test-Path -LiteralPath $otterAsi) {
+        Remove-Item -LiteralPath $otterAsi -Force -ErrorAction SilentlyContinue
     }
     # FSR 4 version & FSR 4 Fast shader overrides (RDNA 2/3/iGPU; RDNA 4 stays native FP8)
     $fsrSec = @{}
@@ -1932,7 +2054,44 @@ $BenchPreset = [ordered]@{
     D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrFgMode = 'Off'; AmdNrRuntime = 'Off'; AmdNrRayRegen = 'Off'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrFsr4Fast = 'Off (Stock)'
 }
+# RX 6000 (or the RX 6000 engine picked): the benchmark runs the newest engine (the 12.12.2 one has no route script),
+# not the one RX 6000 cards play on, so its fps is not what they get in play. Asked every time, accepted by holding
+# the button down for 3 s so it is read, not clicked away.
+function Confirm-Rx6000Bench($hw, $s) {
+    if ($NoGui -or -not ($hw.Gen -eq 'RDNA2' -or $s.Engine -eq 'RX 6000 build')) { return $true }
+    $dlg = New-UiDialog 'Benchmark on RX 6000' 560
+    $sp = New-Stack
+    $t1 = New-Tb 'The benchmark does not run on the RX 6000 engine.' 15 'TextBrush' 'SemiBold' -Wrap
+    $t2 = New-Tb ("On RX 6000 cards you play on the RX 6000 engine (the stable 2026.12.12.2 one). The benchmark always runs the newest engine, " +
+        "because the older one cannot drive the benchmark route. So the benchmark's fps is lower than (and not the same as) what you get when you play, " +
+        "and a crash in the benchmark does not mean the game crashes in play.`n`nHold the button below for 3 seconds to start the benchmark anyway.") 13 'MutedBrush' -Wrap
+    $t2.Margin = '0,10,0,14'; $t2.LineHeight = 19
+    $bar = New-Object Windows.Controls.ProgressBar; $bar.Minimum = 0; $bar.Maximum = 100; $bar.Height = 40; $bar.Value = 0
+    Res $bar 'Foreground' 'AccentBrush'; Res $bar 'Background' 'Surface2Brush'; $bar.BorderThickness = 0
+    $lbl = New-Tb 'Hold to accept and start' 14 'TextBrush' 'SemiBold'; $lbl.HorizontalAlignment = 'Center'; $lbl.VerticalAlignment = 'Center'
+    $hold = New-Object Windows.Controls.Grid; $hold.Cursor = 'Hand'; $hold.Background = 'Transparent'
+    [void]$hold.Children.Add($bar); [void]$hold.Children.Add($lbl)
+    [void](Add-Kids $sp @($t1, $t2, $hold))
+    [void]$dlg.Body.Children.Add($sp)
+    $state = @{ Start = $null; Ok = $false }
+    $timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromMilliseconds(30)
+    $timer.Add_Tick({
+        if (-not $state.Start) { return }
+        $p = ((Get-Date) - $state.Start).TotalMilliseconds / 30
+        $bar.Value = [math]::Min(100, $p)
+        if ($p -ge 100) { $timer.Stop(); $state.Ok = $true; $dlg.Win.Close() }
+    }.GetNewClosure())
+    $hold.Add_PreviewMouseLeftButtonDown({ $state.Start = Get-Date; $hold.CaptureMouse() | Out-Null; $timer.Start() }.GetNewClosure())
+    $stop = { $state.Start = $null; $timer.Stop(); $bar.Value = 0; $hold.ReleaseMouseCapture() }.GetNewClosure()
+    $hold.Add_PreviewMouseLeftButtonUp($stop)
+    $hold.Add_LostMouseCapture({ if (-not $state.Ok) { $state.Start = $null; $timer.Stop(); $bar.Value = 0 } }.GetNewClosure())
+    [void](Add-DialogButton $dlg 'Cancel' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void]$dlg.Win.ShowDialog()
+    $timer.Stop()
+    $state.Ok
+}
 function Start-Benchmark($s, $hw) {
+    if (-not (Confirm-Rx6000Bench $hw $s)) { return }
     # _Bench: Save-Settings leaves jaxe.ini alone for this copy.
     $b = [ordered]@{ _Bench = '1' }; foreach ($k in $s.Keys) { $b[$k] = $s[$k] }
     foreach ($k in $BenchPreset.Keys) { if ($b.Contains($k)) { $b[$k] = $BenchPreset[$k] } }
@@ -1949,6 +2108,7 @@ function Start-Benchmark($s, $hw) {
 function Start-Game($s, $hw) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
+    Use-Engine $hw $s
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
@@ -2089,7 +2249,7 @@ function Start-Game($s, $hw) {
 }
 
 function Reset-Shaders {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then use Fix Shaders.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then use Fix Shaders.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Test-Path -LiteralPath $Cache)) { Show-Msg 'There is no shader cache to reset.' | Out-Null; return }
     $parent = Split-Path $Cache
     $old = Join-Path $parent "cache-old-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -2170,7 +2330,7 @@ function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [
 # The release zip of this build is jaxe-v<version>.zip; it is unpacked over this install, keeping what the
 # player made (settings, saves, shader cache, logs).
 function Install-Update($r) {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
     $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
     if (-not $asset) { Show-Msg 'The release has no zip for this build. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
     $tmp = Join-Path $env:TEMP "jaxe-update-$(Get-Random)"
@@ -2249,7 +2409,7 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
 
 # The game's settings file back to defaults (the F10 menu's choices included); the launcher's own settings stay.
 function Reset-GameSettings {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
     $file = Join-Path $Root "data\$TitleId\settings.ini"
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
@@ -2395,7 +2555,8 @@ function Get-ReportResultText($r) {
 
 # Compiles every shader pipeline earlier runs met, in a window of its own with progress, without the game (all cores).
 function Start-Compile {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    Use-Engine $hw $s
     if (-not (Test-Path -LiteralPath $Exe)) { return }
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
     Initialize-Cache
@@ -2444,7 +2605,7 @@ foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'amdnr')) 
     if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
 }
 if ($s.CacheDir) { $Cache = $s.CacheDir }
-if (-not (Get-Process jaxe -ErrorAction SilentlyContinue)) { Remove-OldMods }
+if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) { Remove-OldMods }
 # -Tune <fps>: the tuner without the window (and without its question).
 if ($Tune) { Invoke-Tune $Tune; exit }
 if ($NoGui) { if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }; exit }
@@ -2487,7 +2648,7 @@ function Get-LangKey($v) { return [string](([string]$v) -replace '\s*\([^)]+\)$'
 function Get-LangLabel($v) { $k = Get-LangKey $v; if ($script:LangShow.Contains($k)) { return [string]$script:LangShow[$k] }; return [string]$v }
 $i18n = @{}
 $i18n['English'] = @{
-    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
+    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings...'
@@ -5691,13 +5852,14 @@ $help = @{
     FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
+    Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU (half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "sixm online multiplayer (third-party, GPL-3.0; downloaded once). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
-    Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off.`nF10 > Controls rebinds keys in the game."
+    Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off. Steam Controller Support: reads the controller through Steam Input (Steam Controller, Steam Deck, any pad Steam knows; Steam must be running; Steam shows you as playing Spacewar). Falls back to the normal controller support if Steam Input is not there; not on the RX 6000 engine.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F9 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F9 toggles it in the game either way."
     OverlayCorner  = "Which corner of the screen the F9 performance overlay sits in."
     Compile        = "A shader met for the first time while playing.`nSmooth (default): no waits; things can pop in late, a rare one-time effect (face, hair) may look wrong until redone.`nComplete: the game waits for it: nothing missing, but it stutters until every shader is compiled (Tools > Compile Shaders first)."
@@ -5738,7 +5900,7 @@ $help = @{
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
-    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game to unlock up to 6x XeFG Multi-Frame Generation, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
+    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
     AmdNrProxy        = "Which proxy DLL name AMD-NR uses in bin\. winmm.dll is the safest default (avoids ReShade dxgi.dll and VISE xinput1_4.dll conflicts). Switch only if another mod already uses that slot."
     AmdNrMenuKey      = "In-game key that opens the AMD-NR / OptiScaler overlay menu. Default is Home so it does not clash with VISE (Insert/F5)."
     AmdNrSpoofing     = "DXGI & Streamline GPU spoofing inside AMD-NR.`nKeep Off (Recommended) so jaxe still detects your AMD Radeon card and keeps all AMD crash fixes and RDNA4 optimizations active."
@@ -5746,7 +5908,15 @@ $help = @{
     AmdNrDynamicMfg   = "Dynamic Multi-Frame Generation (XeFG): automatically adjusts the generated frame multiplier to hit the target FPS without wasting GPU headroom."
     AmdNrMfgTargetFps = "Target display frame rate for Dynamic Multi-Frame Generation (e.g. 120, 144, 165 or 240 Hz)."
     AmdNrFgPacing     = "Frame pacing mode for XeFG Multi-Frame Generation. Low latency disables extra swapchain pacing; Smooth enables ExtraPacing + PaceOnSwapchain."
-    AmdNrRayRegen     = "Ray Regeneration denoiser for ray-traced lighting and reflections.`nAuto lets AMD-NR choose, FSR-RR (4.1.2) uses AMD FidelityFX Denoiser 4.1.2, and WrongGPU-RR uses the WrongGPU bridge."
+    FwOn              = "Frame warp: when a frame is shown, the 3D picture is turned by the mouse movement the game has not read yet, so camera turns reach the screen about one frame sooner (the F9 panel's FRAME WARP row shows that turn's delay). The HUD stays still. Clicks and movement are not sped up. Not used in the Benchmark."
+    FwWithFg          = "Keeps frame warp on with XeSS frame generation (2x to 6x, the launcher's or AMD-NR's). Generated frames are then made from warped pictures: compare with it Off. FSR frame generation is never warped."
+    FwEdge            = "What fills the strip a fast turn uncovers at the screen edge (the game never drew it). Stretch: repeats the edge pixels (least noticeable in motion). Mirror: mirrors the picture into it. Fade: darkens it. Black: plain black, like Reflex 2."
+    FwOverscan        = "Zooms the picture in a little all the time so a turn's uncovered strip stays outside the screen. 2-4% hides most of it; higher crops more of the picture."
+    FwStrength        = "How much of the pending turn is shown. 100%: all of it. Lower: calmer edges, less of the speed-up. Above 100%: draws a little ahead (can overshoot when you stop)."
+    FwMaxDeg          = "The biggest turn one frame may be warped by. Larger flicks are capped so the picture never jumps far. Lower if fast flicks show big stretched edges."
+    FwFov             = "The game's field of view frame warp assumes. If turns look like they overshoot, lower it; if they lag behind the mouse, raise it. 70 fits the on-foot camera; aiming zooms in (the warp then under-turns, never over-turns)."
+    AmdNrOtterRR      = "OtterRR by TheAutomatic: the fastest ray reconstruction for AMD (RX 9000; RX 7000 experimental), an OptiScaler plugin. Downloaded once (30 MB) when turned on; turns AMD-NR on with it. In-game: Home (or the AMD-NR menu key picked on this page) > PLUGINS > OtterRR for its presets. It replaces DLSS ray reconstruction, which this game may not ask for: if its panel shows it idle, it has nothing to work on here. Free for non-commercial use (PolyForm Noncommercial)."
+    AmdNrRayRegen     = "Note: this game never asks for DLSS ray reconstruction, which is what Ray Regeneration replaces, so it has no effect here (GPU spoofing does not change that). Ray Regeneration denoiser for ray-traced lighting and reflections.`nAuto lets AMD-NR choose, FSR-RR (4.1.2) uses AMD FidelityFX Denoiser 4.1.2, and WrongGPU-RR uses the WrongGPU bridge."
     AmdNrRrPreRdna4   = "Allows AMD FSR Ray Regeneration to run on RX 6000 (RDNA 2), RX 7000 (RDNA 3) and RDNA 3/3.5 APUs instead of RDNA 4 only."
     AmdNrRrPathTraced = "Enables AMD-NR's Path Traced denoiser profile and temporal filter for cleaner ray-traced reflections and shadows."
     AmdNrRrSkinSmooth = "Enables FSR-RR skin smoothing to reduce ray-tracing speckle and noise on character faces and skin."
@@ -5771,6 +5941,8 @@ $help = @{
     AmdNrGi           = "AMD-NR Global Illumination enhancement pass (Off by default; costs GPU time)."
     AmdNrLook         = "AMD Look material detail, local lighting and tone enhancement pass (Off by default)."
     AmdNrNeuralLight  = "Enables neural lighting enhancement inside the active Neural Rendering runtime."
+    AmdNrQuickNr      = "Neural rendering: AMD-NR's neural image model over the game's picture (more detail, more natural light). Costs GPU time: Low latency costs least. Needs the AMD-NR Suite download (asked for when you turn it on)."
+    AmdNrQuickPreset  = "Quality: sharpest and steadiest picture (3 neural passes, full size, smooth frame pacing). Balanced: in between. Low latency: 1 pass at 67% size and the quickest frame pacing. Custom: the switch only turns neural rendering on; the advanced settings below decide the rest."
 }
 
 # ---- state ----
@@ -7615,7 +7787,6 @@ function Show-SwitchesGuide {
         ,@('JAXE_PIECES_DIRECT', '1', 'Testing: uploads written straight into card memory with Resizable BAR / Smart Access Memory instead of a staging copy. Off by default while measured.')
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
-        ,@('JAXE_SKIP_EMPTY_LISTS', '1', 'Testing: GPU command lists with nothing in them are not sent.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
         ,@('JAXE_BARRIER_RANGE_DEDUP', '0', 'Turns off dropping repeated GPU barriers for the same texture parts (on by default; also off with JAXE_BARRIER_DEDUP=0).')
         ,@('JAXE_RT_FAST_TRACE', 'blas', 'Ray tracing structures: 1 = fast tracing (RX 9000 default); blas / tlas_fast = faster building. blas and tlas_fast were slower on RX 9000 in tests.')
@@ -7626,6 +7797,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')
         ,@('JAXE_XMA_THREADS', '2', 'Sound: XMA decoding split over 1-8 threads (default 1).')
+        ,@('JAXE_SHADER_OPT', '16716031', 'Testing (RX 9000): larp-amd 4.7''s shader optimizer (as SAS 1.8 uses): about 19% smaller shaders, so possibly more fps. Shaders are prepared again once. RX 6000 / 7000: use 16711935 (same without the bit RX 6000 crashes on). Remove it to go back.')
         ,@('JAXE_RADIO_SCROLL', '0', 'On by default: the mouse wheel changes the radio station while driving (up: next, down: previous). Existing wheel bindings keep priority; on foot unchanged. 0 turns it off.')
         ,@('JAXE_VSYNC', '1', 'V-sync: every frame waits for the screen''s refresh, so no tearing on a screen without FreeSync / G-SYNC (the game''s own v-sync only paces frames). Costs a little input lag; 0 or unset: off.')
         ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
@@ -8173,7 +8345,7 @@ function Select-Page($i) {
         Update-AmdNrStatusCard
         if (-not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
             $script:nrAutoPrompted = $true
-            Show-AmdNrDownloadDialog 'AMD-NR Suite is not installed yet. Download the components you want below to enable 6x FrameGen, Ray Regeneration and Neural Rendering.'
+            Show-AmdNrDownloadDialog 'AMD-NR Suite is not installed yet. Download the components you want below to enable frame generation (2x to 6x), Ray Regeneration and Neural Rendering.'
         }
     }
     if ($pg.Key -eq 'Changelog' -and -not $script:uiLogShown) { Set-LogView $script:logMode }
@@ -8418,7 +8590,16 @@ function Invoke-RowChanged([string]$key) {
         return
     }
     Show-Tier
-    if ($key -in 'AmdNrEnabled', 'AmdNrRuntime', 'AmdNrFgMode', 'FrameGen') {
+    if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On') {
+        if ($s.AmdNrEnabled -ne 'On') { $s.AmdNrEnabled = 'On'; Set-Val 'AmdNrEnabled' }
+        if (-not (Test-OtterRR)) {
+            Show-Toast 'Downloading OtterRR (30 MB)... please wait.' 'E896'
+            if (Get-OtterRR $true) { Show-Toast 'OtterRR installed.' 'E73E' }
+            else { Show-Msg 'OtterRR could not be downloaded (offline or hash mismatch). Try again later.' 'OK' 'Warning' | Out-Null }
+        }
+    }
+    if ($key -in 'AmdNrEnabled', 'AmdNrRuntime', 'AmdNrFgMode', 'FrameGen', 'AmdNrQuickNr', 'AmdNrOtterRR') {
+        $s = Resolve-AmdNrQuick $s $hw
         $needCore = ($s.AmdNrEnabled -eq 'On' -or $s.FrameGen -match '\(AMD-NR\)$') -and -not (Test-AmdNr)
         $needMochi = ($s.AmdNrEnabled -eq 'On' -and $s.AmdNrRuntime -like 'Mochi*') -and -not (Test-AmdNrMochi)
         $needXessPop = (($s.AmdNrEnabled -eq 'On' -and $s.AmdNrFgMode -like 'XeFG*') -or $s.FrameGen -match '^XeSS [56]x \(AMD-NR\)$') -and -not (Test-Xess)
@@ -8873,6 +9054,7 @@ Add-Choice $sec 'Anti-Lag 2 (AMD)' 'AntiLag' @('Off', 'On')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
+Add-Choice $sec 'Engine' 'Engine' @('Auto', 'Newest', 'RX 6000 build')
 
 $pDe = New-UiPage 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 'E790' $true
 $sec = New-UiSection $pDe 'Textures and world'
@@ -8900,7 +9082,7 @@ Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75
 
 # =============================== Neural Rendering (AMD-NR) ===============================
 $script:nrAutoPrompted = $false
-$pNr = New-UiPage 'Neural' 'AMD-NR 6x FrameGen, Ray Regeneration, Mochi / lmxxf / NeuralHub & FSR 4 Fast (credit: 3zwr1).' 'E950' $true
+$pNr = New-UiPage 'Neural' 'Quick setup: switch neural rendering on and pick a preset. Advanced settings below (AMD-NR by 3zwr1).' 'E950' $true
 
 # Status & inline Download card at top of the Neural Rendering page.
 $nrStatusCard = New-Card '20,16'; $nrStatusCard.Margin = '0,0,0,22'
@@ -8910,7 +9092,7 @@ $nrStTitle = New-Tb 'AMD-NR Packages & Runtimes' 16 'TextBrush' 'SemiBold'; $nrS
 $nrStSub = New-Tb "Downloaded on demand into amdnr\ (not bundled in the jaxe zip). Offline single-player only." 12.5 'MutedBrush' -Wrap; $nrStSub.Margin = '0,3,0,0'
 $nrStHead = Add-Kids (New-Stack) @($nrStTitle, $nrStSub)
 $nrPopupBtn = New-Btn 'Download missing...' 'BtnAccent' 'E896'; $nrPopupBtn.VerticalAlignment = 'Center'
-$nrPopupBtn.Add_Click({ Show-AmdNrDownloadDialog 'Download or reinstall AMD-NR Suite, Mochi Direct D3D12 ACO runtime, Intel XeSS SDK (for 6x XeFG), or the optional AMD-NR Launcher.' })
+$nrPopupBtn.Add_Click({ Show-AmdNrDownloadDialog 'Download or reinstall AMD-NR Suite, Mochi Direct D3D12 ACO runtime, Intel XeSS SDK (for XeSS frame generation 2x-6x), or the optional AMD-NR Launcher.' })
 [void]$nrTopRow.Children.Add($nrStHead); [void]$nrTopRow.Children.Add((Set-Cell $nrPopupBtn 1))
 $nrChipRow = New-Object Windows.Controls.WrapPanel; $nrChipRow.Margin = '0,12,0,10'
 $script:nrChipSuite = New-Chip 'AMD-NR Suite: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipSuite.Margin = '0,0,8,6'
@@ -8950,7 +9132,7 @@ function Update-AmdNrStatusCard {
 }
 
 function Invoke-AmdNrPackageDownload([string]$pkg) {
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first before downloading or updating AMD-NR files.' 'OK' 'Warning' | Out-Null; return $false }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first before downloading or updating AMD-NR files.' 'OK' 'Warning' | Out-Null; return $false }
     $ok = $false
     switch ($pkg) {
         'suite' {
@@ -9013,7 +9195,7 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
     [void]$sp.Children.Add($stLine)
 
     $pkgList = @(
-        @{ Id = 'suite';    Name = "AMD-NR Suite ($AmdNrVer)";                Size = '430 MB'; Desc = 'Core OptiScaler AMD-NR DLL, 6x XeFG MFG, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy & dlssnr-amd (Required).' }
+        @{ Id = 'suite';    Name = "AMD-NR Suite ($AmdNrVer)";                Size = '430 MB'; Desc = 'Core OptiScaler AMD-NR DLL, XeSS frame generation 2x-6x, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy & dlssnr-amd (Required).' }
         @{ Id = 'mochi';    Name = "Mochi Direct D3D12 ACO ($AmdNrMochiVer)"; Size = '121 MB'; Desc = 'Fast in-process Mochi neural rendering runtime (MochizukiNrRuntime.dll) for RDNA 2 / 3 / 4.' }
         @{ Id = 'xess';     Name = 'Intel XeSS SDK (3.0.2)';                  Size = '60 MB';  Desc = 'Intel XeSS upscaler + XeFG + XeLL DLLs needed for 2x to 6x XeFG Multi-Frame Generation.' }
         @{ Id = 'launcher'; Name = "AMD-NR Launcher ($AmdNrLauncherVer)";     Size = '76 MB';  Desc = 'Optional official AMDNR tool for local NR model extraction, Play Anywhere & Desktop NR.' }
@@ -9067,26 +9249,17 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
     [void]$dlg.Win.ShowDialog()
 }
 
-$sec = New-UiSection $pNr 'AMD-NR Suite & Proxy'
-Add-Choice $sec 'Enable AMD-NR Suite' 'AmdNrEnabled' @('Off', 'On')
-Add-Choice $sec 'Proxy DLL slot' 'AmdNrProxy' @('winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') -Combo
-Add-Choice $sec 'In-game menu hotkey' 'AmdNrMenuKey' @('Home (default)', 'Insert', 'End', 'F11')
-Add-Choice $sec 'GPU spoofing' 'AmdNrSpoofing' @('Off (Recommended)', 'Auto')
+$sec = New-UiSection $pNr 'Quick setup'
+Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' @('Off', 'On')
+Add-Choice $sec 'Preset' 'AmdNrQuickPreset' @('Quality', 'Balanced', 'Low latency', 'Custom')
 
-$sec = New-UiSection $pNr '6x Multi-Frame Generation (XeFG / FSR-FG)'
+$sec = New-UiSection $pNr 'Frame generation (XeSS 2x-6x / FSR 2x)'
 Add-Choice $sec 'AMD-NR Frame Generation' 'AmdNrFgMode' @('Off', 'XeFG 2x', 'XeFG 3x', 'XeFG 4x', 'XeFG 5x', 'XeFG 6x', 'FSR-FG 2x') -Combo
 Add-Choice $sec 'Dynamic MFG (XeFG)' 'AmdNrDynamicMfg' @('Off', 'On')
 Add-Choice $sec 'Dynamic MFG target FPS' 'AmdNrMfgTargetFps' @('Auto', '60', '90', '120', '144', '165', '180', '240') -Combo
 Add-Choice $sec 'XeFG frame pacing' 'AmdNrFgPacing' @('Auto', 'Low latency', 'Smooth (Extra pacing)')
 
-$sec = New-UiSection $pNr 'Ray Regeneration (FSR-RR / WrongGPU-RR)'
-Add-Choice $sec 'Ray Regeneration backend' 'AmdNrRayRegen' @('Off', 'Auto', 'FSR-RR (4.1.2)', 'WrongGPU-RR')
-Add-Choice $sec 'Allow Pre-RDNA4 (RX 6000/7000)' 'AmdNrRrPreRdna4' @('Auto', 'On', 'Off')
-Add-Choice $sec 'Path Traced profile' 'AmdNrRrPathTraced' @('Auto', 'On', 'Off')
-Add-Choice $sec 'Ray Regen skin smoothing' 'AmdNrRrSkinSmooth' @('Auto', 'On', 'Off')
-Add-Choice $sec 'Ray Regen stability bias' 'AmdNrRrStability' @('Auto', 'Default', 'Stable', 'Responsive')
-
-$sec = New-UiSection $pNr 'Neural Rendering Runtime & Style'
+$sec = New-UiSection $pNr 'Neural rendering: picture'
 Add-Choice $sec 'Neural runtime' 'AmdNrRuntime' @('Off', 'Auto', 'Mochi (Direct D3D12 ACO)', 'lmxxf', 'Daniel NeuralHub') -Combo
 Add-Choice $sec 'NR Style preset' 'AmdNrStyle' @('Auto', 'Standard', 'Natural', 'Cinematic', 'Balanced Cinema', 'Full Look') -Combo
 Add-Choice $sec 'Neural placement' 'AmdNrPlacement' @('Before upscaling (Faster)', 'After upscaling (Sharper)') -Combo
@@ -9096,7 +9269,7 @@ Add-Choice $sec 'Final Image Mode' 'AmdNrFinalImage' @('Off (Recommended)', 'On'
 Add-Choice $sec 'NR Intensity' 'AmdNrIntensity' @('Auto', '0.25', '0.50', '0.75', '1.00', '1.25') -Combo
 Add-Choice $sec 'Temporal stability' 'AmdNrTemporal' @('Auto', '0.35', '0.50', '0.65', '0.80', '0.95') -Combo
 
-$sec = New-UiSection $pNr 'Protection, Interleave & Performance'
+$sec = New-UiSection $pNr 'Neural rendering: protection and speed'
 Add-Choice $sec 'Person & Face Protection' 'AmdNrSkinProtect' @('On', 'Off')
 Add-Choice $sec 'Independent Skin Detail (Mochi)' 'AmdNrSkinIndep' @('On', 'Off')
 Add-Choice $sec 'Silhouette Halo Guard' 'AmdNrHaloGuard' @('Auto', 'Off', '0.50', '0.65', '0.75')
@@ -9105,14 +9278,41 @@ Add-Choice $sec 'Multi-pass Chained History' 'AmdNrChainedHist' @('Auto', 'On', 
 Add-Choice $sec 'Runtime Fast Mode' 'AmdNrFastMode' @('Auto', 'On', 'Off')
 Add-Choice $sec 'Dynamic NR resolution' 'AmdNrDynamicRes' @('Off', 'On')
 
-$sec = New-UiSection $pNr 'FSR 4 Fast, RTGI, GI & AMD Look'
+$sec = New-UiSection $pNr 'Extras: FSR 4 Fast, lighting and look'
 Add-Choice $sec 'FSR 4 Fast shaders (RX 6000/7000)' 'AmdNrFsr4Fast' @('Off (Stock)', 'Exact', 'Lossy', 'Exact Experimental', 'Lossy Experimental') -Combo
 Add-Choice $sec 'AMD-NR RTGI' 'AmdNrRtgi' @('Off', 'Low', 'Medium', 'High')
 Add-Choice $sec 'AMD-NR GI' 'AmdNrGi' @('Off', 'Low', 'Medium', 'High')
 Add-Choice $sec 'AMD Look enhancement' 'AmdNrLook' @('Off', 'Auto', 'Subtle', 'Balanced', 'Vivid') -Combo
 Add-Choice $sec 'Neural lighting' 'AmdNrNeuralLight' @('Auto', 'On', 'Off')
 
+# Ray reconstruction (OtterRR, FSR-RR / WrongGPU-RR) hidden 2026-12-15: the title never asks for DLSS ray
+# reconstruction, so neither has anything to work on (OtterRR loaded idle in three test sessions). Settings kept.
+# $sec = New-UiSection $pNr 'Ray reconstruction (no effect in this game yet)'
+# Add-Choice $sec 'OtterRR ray reconstruction (fastest on AMD)' 'AmdNrOtterRR' @('Off', 'On')
+# Add-Choice $sec 'Ray Regeneration backend' 'AmdNrRayRegen' @('Off', 'Auto', 'FSR-RR (4.1.2)', 'WrongGPU-RR')
+# Add-Choice $sec 'Allow Pre-RDNA4 (RX 6000/7000)' 'AmdNrRrPreRdna4' @('Auto', 'On', 'Off')
+# Add-Choice $sec 'Path Traced profile' 'AmdNrRrPathTraced' @('Auto', 'On', 'Off')
+# Add-Choice $sec 'Ray Regen skin smoothing' 'AmdNrRrSkinSmooth' @('Auto', 'On', 'Off')
+# Add-Choice $sec 'Ray Regen stability bias' 'AmdNrRrStability' @('Auto', 'Default', 'Stable', 'Responsive')
+
+$sec = New-UiSection $pNr 'Setup: AMD-NR suite, menu key and proxy'
+Add-Choice $sec 'Enable AMD-NR Suite' 'AmdNrEnabled' @('Off', 'On')
+Add-Choice $sec 'Proxy DLL slot' 'AmdNrProxy' @('winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') -Combo
+Add-Choice $sec 'In-game menu hotkey' 'AmdNrMenuKey' @('Home (default)', 'Insert', 'End', 'Page Up', 'Page Down', 'F11', 'F12', 'Pause')
+Add-Choice $sec 'GPU spoofing' 'AmdNrSpoofing' @('Off (Recommended)', 'Auto')
+
 Update-AmdNrStatusCard
+
+$pFw = New-UiPage 'Frame warp' 'Camera turns shown at the moment the frame is displayed (like NVIDIA Reflex 2 Frame Warp, on any AMD card).' 'E7C1' $true
+$sec = New-UiSection $pFw 'Frame warp'
+Add-Choice $sec 'Frame warp' 'FwOn' @('Off', 'On')
+Add-Choice $sec 'With frame generation' 'FwWithFg' @('Off', 'On')
+$sec = New-UiSection $pFw 'Screen edges and strength'
+Add-Choice $sec 'Edge fill' 'FwEdge' @('Stretch', 'Mirror', 'Fade', 'Black')
+Add-Choice $sec 'Overscan (zoom)' 'FwOverscan' @('0%', '2%', '4%', '6%', '8%', '10%')
+Add-Choice $sec 'Strength' 'FwStrength' @('50%', '75%', '90%', '100%', '110%', '125%')
+Add-Choice $sec 'Largest turn (degrees)' 'FwMaxDeg' @('2', '4', '6', '10', '15')
+Add-Choice $sec 'Field of view (degrees)' 'FwFov' @('55', '60', '65', '70', '75', '80', '90')
 
 $pSy = New-UiPage 'System' 'Window, controls and advanced switches.' 'E713' $true
 $sec = New-UiSection $pSy 'Launcher'
@@ -9122,7 +9322,7 @@ Add-Choice $sec 'UI scale' 'UiScale' @('Auto', '75%', '85%', '100%', '115%', '12
 Add-Choice $sec 'Auto-hide help bar' 'AutoHideHelp' @('Off', 'On')
 $sec = New-UiSection $pSy 'Game window and input'
 Add-Choice $sec 'Window' 'Window' @('Borderless', 'Fullscreen', 'Windowed', 'Borderless (No Signal fix)')
-Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only')
+Add-Choice $sec 'Controls' 'Controls' @('Auto', 'Mouse and keyboard', 'Controller only', 'Steam Controller Support')
 Add-Choice $sec 'Button icons' 'Prompts' @('Auto', 'Keyboard', 'PlayStation', 'Xbox')
 Add-Choice $sec 'First-person view' 'FirstPerson' @('Off', 'On')
 Add-Choice $sec 'F9 overlay at start' 'Overlay' @('Off', 'On')
@@ -9218,7 +9418,7 @@ Add-Tool 'Shaders' 'E945' 'Compile Shaders' "Compile every shader the game has m
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "Move the shader cache aside when the picture looks broken or the game crashes on load. The next start compiles everything again." { Reset-Shaders; Update-Status $true }
 Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are kept (several GB). Default: %LOCALAPPDATA%\jaxe\cache on C:. Pick a folder on another drive to move the cache there; it is moved, nothing is compiled again." {
     Read-Form
-    if (Get-Process jaxe -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     $picked = Select-Folder "Folder for the shader cache (now: $Cache)"
     if (-not $picked) { return }
     $new = Join-Path $picked 'jaxe-cache'
@@ -9769,7 +9969,7 @@ function Update-GameRunning {
     # compile started elsewhere (a console, a script) would be taken for the
     # game, and the launcher would say "game running" with no game.
     $p = $null
-    foreach ($proc in @(Get-Process jaxe -ErrorAction SilentlyContinue)) {
+    foreach ($proc in @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) {
         if ($proc.Id -eq $script:compilePid) { continue }
         $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
         if (-not $cmd) { continue }

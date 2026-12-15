@@ -354,13 +354,19 @@ fn barrier_fence_all() -> bool {
 }
 
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
+    lower_for_binding(parts, false)
+}
+
+pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered, ShaderError> {
     let _zone = jaxe_tracy::zone!("shader: lower");
     let mut bad = HashMap::new();
     let (mut ask, mut together, mut wavewise) = (HashSet::new(), HashSet::new(), HashSet::new());
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
-        match Lower::new(parts, &bad, &ask, &together, &wavewise).run() {
+        let mut lower = Lower::new(parts, &bad, &ask, &together, &wavewise);
+        lower.relay_b = relay_b;
+        match lower.run() {
             Ok(l) => return Ok(l),
             Err(Stop::Retry(v, why)) => {
                 if bad.insert(v, why).is_some() {
@@ -689,6 +695,8 @@ struct Lower<'a> {
     console_lanes: bool,
     /// Mesh: the thread index in the group (made in the entry block).
     flat: Option<V>,
+    relay_b: bool,
+    relay: Option<Box<super::relay::Relay>>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
     /// Mesh with `JAXE_MESH_COUNTS=exact` ([`mesh_counts_exact`]): the IR block whose first
@@ -3880,6 +3888,8 @@ impl<'a> Lower<'a> {
             halves,
             wave_base: None,
             flat: None,
+            relay_b: false,
+            relay: None,
             no_barrier,
             mesh_counts,
             alloc_region,
@@ -4708,6 +4718,15 @@ impl<'a> Lower<'a> {
             self.s
                 .pair_lanes(MEETING_MODE)
                 .map_err(|w| unsupported(0, w))?;
+        }
+        if self.relay_b {
+            let relay = self
+                .relay
+                .take()
+                .ok_or_else(|| unsupported(0, "B relay missing at finish"))?;
+            relay
+                .lower_to_cs(&mut self.s)
+                .map_err(|why| unsupported(0, why))?;
         }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
@@ -7531,6 +7550,14 @@ impl<'a> Lower<'a> {
             // still emitted with the lower maxima (drivers take them);
             // refuse them here if one hangs.
             self.s.mesh = Some(mesh);
+        }
+        if self.relay_b {
+            if self.mesh_counts.is_some() || self.x.mesh_stride != 128 || self.relay.is_some() {
+                return Err("B producer counts must be fixed");
+            }
+            let flat = self.mesh_thread();
+            self.relay = Some(Box::new(super::relay::Relay::begin(&mut self.s, flat)?));
+            return Ok(());
         }
         if self.mesh_counts.is_some() {
             // (both after the barrier that follows the request: `mesh_counts_now`)
@@ -15911,6 +15938,15 @@ impl<'a> Lower<'a> {
                 }
                 _ => (".i32", x),
             };
+            if self.relay_b {
+                if !mesh || primitive || guard.is_some() || b != 43 {
+                    return Err("B vertex guard changed");
+                }
+                let lane = self.mesh_thread();
+                let relay = self.relay.as_mut().ok_or("B relay missing at vertex")?;
+                relay.take(&mut self.s, self.cur, lane, id, col, x)?;
+                continue;
+            }
             let mut args = vec![
                 self.s.m.i32(id as u32),
                 self.s.m.i32(0),
@@ -15985,9 +16021,14 @@ impl<'a> Lower<'a> {
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));
         }
-        let void = self.s.t.void;
-        self.s
-            .op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
+        if self.relay_b {
+            let relay = self.relay.as_mut().ok_or("B relay missing at index")?;
+            relay.indices(&mut self.s, c, flat, [args[1], args[2], args[3]])?;
+        } else {
+            let void = self.s.t.void;
+            self.s
+                .op(c, "emitIndices", Attr::NoUnwind, void, 169, &args);
+        }
         self.end_guarded(at, &[]);
         Ok(())
     }

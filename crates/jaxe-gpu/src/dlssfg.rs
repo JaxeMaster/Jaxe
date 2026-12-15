@@ -1293,13 +1293,14 @@ impl Presenting {
                             (source, DXGI_FORMAT(pictures.made_for.2), crate::hdr::Space::Pq2020),
                             overlay,
                             crate::hdr::Out::Pq,
+                            false,
                         );
                     } else {
                         if !whole {
-                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
+                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false, false);
                         }
                         for (plane, viewed, _) in &pictures.over {
-                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true, false);
                         }
                     }
                 }
@@ -2012,6 +2013,7 @@ pub(crate) fn present(
                     (&shown.texture, base_viewed, base_space),
                     None,
                     crate::hdr::Out::Pq,
+                    false,
                 ) {
                     failure = Some("the HDR scene could not be converted for generation".into());
                     convert_failed = true;

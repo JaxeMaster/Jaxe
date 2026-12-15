@@ -169,6 +169,25 @@ const AUTO_CENTER_MODE_OFF: u8 = 2;
 const AUTO_CENTER_IDLE_DELAY_US: u64 = 1_500_000;
 
 static LAST_LOOK_MOUSE_MOVE_US: AtomicU64 = AtomicU64::new(0);
+/// The look block's last zoom scale (x, y), f32 bits: frame warp turns pending mouse counts into the radians
+/// the next look call will add, as this hook will.
+static LAST_ZOOM: [std::sync::atomic::AtomicU32; 2] =
+    [std::sync::atomic::AtomicU32::new(0x3f80_0000), std::sync::atomic::AtomicU32::new(0x3f80_0000)];
+
+/// Frame warp's pending turn (`jaxe_gpu::framewarp`): (yaw right, pitch up), radians, of the mouse movement
+/// the next look call will apply.
+fn pending_turn() -> (f32, f32) {
+    let (dx, dy) = gameinput::pending_mouse_delta();
+    if dx == 0 && dy == 0 {
+        return (0.0, 0.0);
+    }
+    let sens = gameinput::mouse_sensitivity();
+    let sx = f32::from_bits(LAST_ZOOM[0].load(Ordering::Relaxed));
+    let sy = f32::from_bits(LAST_ZOOM[1].load(Ordering::Relaxed));
+    let pitch = if gameinput::mouse_invert_y() { dy as f32 } else { -(dy as f32) } * sens * sy;
+    // The look code's heading grows to the left (`-dx`); the warp's yaw to the right.
+    (dx as f32 * sens * sx, pitch)
+}
 static AUTO_CENTER_MODE: LazyLock<AtomicU8> =
     LazyLock::new(|| AtomicU8::new(env_auto_center_mode()));
 
@@ -353,6 +372,8 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
             // RAGE Z-up right-handed axes (+X right, +Y forward, +Z up):
             // moving mouse right (+dx) rotates camera clockwise (-Heading),
             // moving mouse up (-dy) increases elevation (+Pitch).
+            LAST_ZOOM[0].store(sx.to_bits(), Ordering::Relaxed);
+            LAST_ZOOM[1].store(sy.to_bits(), Ordering::Relaxed);
             let dh = -(dx as f32) * sens * sx;
             let dp = if invert_y { dy as f32 } else { -(dy as f32) } * sens * sy;
 
@@ -2340,6 +2361,7 @@ pub unsafe fn install(base: usize) {
     };
     AFTER.store(stub, Ordering::Relaxed);
     BASE.store(base, Ordering::Release);
+    jaxe_gpu::framewarp::set_pending_source(pending_turn);
     // SAFETY: caller's promise; `hook_entry` validates the exact 8-byte prologue.
     match unsafe { callhook::hook_entry(base + LOOK_PULL, &LOOK_PULL_PROLOGUE, look_entered) } {
         Ok(()) => tracing::info!(

@@ -125,18 +125,6 @@ mod tests {
     }
 }
 
-/// Host lists that hold no work (`HostList::untouched`) are not sent
-/// (`JAXE_SKIP_EMPTY_LISTS=1`; off unless set).
-#[inline]
-pub(crate) fn skip_empty_lists() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("JAXE_SKIP_EMPTY_LISTS").is_ok_and(|v| v.trim() == "1");
-        tracing::info!(on, "perf: empty host lists not sent (JAXE_SKIP_EMPTY_LISTS)");
-        on
-    })
-}
-
 /// Range-aware texture barrier dedup within one title call
 /// (`JAXE_BARRIER_RANGE_DEDUP=0` turns it off; off with `barrier_dedup()`).
 #[inline]

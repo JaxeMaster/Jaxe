@@ -895,10 +895,20 @@ impl Shader {
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
+        // On an AMD host the first-lane reads ahead of heap handles and the handles' non-uniform
+        // marks are a driver workaround: the clean-up leaves them as the lowering made them.
+        let amd_heap_forms = super::lower::heap_first_lane();
+        self.m.set_keep_first_lane(amd_heap_forms && self.pixel);
+        self.m.set_keep_non_uniform(amd_heap_forms);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
-            let used = self.m.usage();
+            let used = if passes & super::bitcode::opt::NEW != 0 {
+                self.m.usage()
+            } else {
+                let u = self.m.old_usage();
+                super::bitcode::opt::Usage::from_old(&u)
+            };
             for (flag, used) in [
                 (flags::WAVE_OPS, used.wave_ops),
                 (flags::INT64, used.int64),

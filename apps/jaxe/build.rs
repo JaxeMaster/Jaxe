@@ -28,6 +28,7 @@ use std::time::SystemTime;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    steam_input_runtime();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
@@ -38,6 +39,46 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/NOEXP");
     }
     replacements();
+}
+
+/// With the Steam Input feature, keep the runtime DLL, action manifest, and
+/// one-time installation patch beside the executable.
+fn steam_input_runtime() {
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_STEAM_INPUT");
+    if std::env::var_os("CARGO_FEATURE_STEAM_INPUT").is_none() {
+        return;
+    }
+    // steam_api64.dll is loaded the first time Steam Input is used, not at start: without it beside jaxe.exe
+    // (every install but those that picked Steam Controller Support) the program would not start at all.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:steam_api64.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    let profile = out
+        .ancestors()
+        .nth(3)
+        .expect("OUT_DIR is below the target profile");
+    let build = profile.join("build");
+    let dll = std::fs::read_dir(&build)
+        .unwrap_or_else(|e| panic!("{}: {e}", build.display()))
+        .flatten()
+        .map(|entry| entry.path().join("out/steam_api64.dll"))
+        .find(|path| path.is_file())
+        .unwrap_or_else(|| panic!("Steam Input is enabled but steam_api64.dll was not built"));
+    println!("cargo:rerun-if-changed={}", dll.display());
+    let destination = profile.join("steam_api64.dll");
+    std::fs::copy(&dll, &destination)
+        .unwrap_or_else(|e| panic!("{}: {e}", destination.display()));
+
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let manifest = repo.join("release/steam-controller-support/steam-controller-support.vdf");
+    println!("cargo:rerun-if-changed={}", manifest.display());
+    let manifest_out = profile.join("steam-controller-support/steam-controller-support.vdf");
+    std::fs::create_dir_all(manifest_out.parent().expect("manifest has a parent"))
+        .unwrap_or_else(|e| panic!("{}: {e}", manifest_out.display()));
+    std::fs::copy(&manifest, &manifest_out)
+        .unwrap_or_else(|e| panic!("{}: {e}", manifest_out.display()));
 }
 
 /// A replacement's stage names and dxc's target profiles.

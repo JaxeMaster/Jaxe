@@ -12237,11 +12237,6 @@ impl Host {
             // allocator may have been reset since.
             if list.released() {
                 crate::allocators::skipped();
-            } else if crate::perf_flags::skip_empty_lists() && list.untouched() {
-                // Nothing in it does work (state and buffer-only barriers alone, which do not
-                // carry past a list's end): not sent (`JAXE_SKIP_EMPTY_LISTS=1`).
-                list.layouts_submitted();
-                crate::allocators::skipped();
             } else {
                 #[cfg(feature = "diagnostics")]
                 if list.untouched() {
@@ -13569,7 +13564,12 @@ impl HostList {
     /// Before the close: every texture of the layer's own the list has out
     /// of its resting state goes back to it ([`HostList::own_use`]).
     fn own_back(&self) {
-        let away = std::mem::take(&mut *self.away.lock().unwrap_or_else(|e| e.into_inner()));
+        // No texture of the layer's own left its resting state since the list opened (`own_use` sets bit 2
+        // before it adds one): nothing to put back, and `away` is not locked (larp-amd LARP_OPT_LIST_REUSE).
+        if self.dirty.load(Ordering::Relaxed) & (1 << 2) == 0 {
+            return;
+        }
+        let away =std::mem::take(&mut *self.away.lock().unwrap_or_else(|e| e.into_inner()));
         let barriers: Vec<D3D12_RESOURCE_BARRIER> = away
             .iter()
             .filter_map(|(copy, state)| {
@@ -17107,7 +17107,10 @@ impl Host {
         };
         // The base plane is copied where it has the picture's size and no
         // adjustment or conversion is active; otherwise it is drawn.
-        let whole = !composed
+        // Frame warp draws the scene plane (it turns it); the plain copy cannot.
+        let warp = crate::framewarp::wanted();
+        let whole = !warp
+            && !composed
             && base.2 == format
             && own == (width, height)
             && !crate::planes::exposure_active()
@@ -17300,6 +17303,7 @@ impl Host {
                         (&base.0.texture, base.2, base.5),
                         overlay,
                         out,
+                        warp,
                     );
                     // XeSS frame generation wants the scene without the
                     // interface in the back buffer's HDR10 space.
@@ -17337,6 +17341,7 @@ impl Host {
                                     (&base.0.texture, base.2, base.5),
                                     None,
                                     crate::hdr::Out::Pq,
+                                    false,
                                 );
                                 list.ResourceBarrier(&[transition(
                                     &hudless,
@@ -17356,6 +17361,16 @@ impl Host {
                     }
                 } else {
                     if !whole {
+                        // Frame warp turns the picture without the interface and keeps the interface still.
+                        let hud_free = hudless.as_ref().filter(|_| warp && over.is_empty());
+                        if let Some(h) = hud_free {
+                            list.ResourceBarrier(&[transition(
+                                h,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            )]);
+                            crate::framewarp::set_hud_free(Some(h.clone()));
+                        }
                         crate::planes::record(
                             self,
                             list,
@@ -17365,7 +17380,16 @@ impl Host {
                             &base.0.texture,
                             base.2,
                             false,
+                            warp,
                         );
+                        if let Some(h) = hud_free {
+                            crate::framewarp::set_hud_free(None);
+                            list.ResourceBarrier(&[transition(
+                                h,
+                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                D3D12_RESOURCE_STATE_COPY_DEST,
+                            )]);
+                        }
                         if crate::xefg::on() {
                             // The picture before the interface planes, at the back buffer's size (XeSS FG wants both
                             // of one size).
@@ -17416,6 +17440,7 @@ impl Host {
                             &plane.0.texture,
                             plane.2,
                             true,
+                            false,
                         );
                     }
                 }
@@ -17498,6 +17523,7 @@ impl Host {
                 let called = std::time::Instant::now();
                 crate::xefg::before_present();
                 presented(p.swap_chain.Present(present_interval(), present_flags()));
+                crate::framewarp::presented();
                 crate::xefg::after_present();
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());

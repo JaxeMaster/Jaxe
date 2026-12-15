@@ -6,10 +6,10 @@ $done = Join-Path $Dir 'done.txt'
 $until = (Get-Date).AddMinutes($MaxMin)
 while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $until) {
     Start-Sleep 2
-    if (-not (Get-Process jaxe -ErrorAction SilentlyContinue) -and (Get-Date) -gt $until.AddMinutes(-$MaxMin + 1)) { break }
+    if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) -and (Get-Date) -gt $until.AddMinutes(-$MaxMin + 1)) { break }
 }
 Start-Sleep 2
-Get-Process jaxe -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue | Stop-Process -Force
 
 $tp = Join-Path $Dir 'tp-log.txt'
 $lines = if (Test-Path -LiteralPath $tp) { Get-Content -LiteralPath $tp } else { @() }

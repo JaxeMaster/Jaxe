@@ -52,6 +52,8 @@ opus-pure = "0.2.4"
 # the translation workers and the title's threads from queueing on the system
 # heap's locks.
 mimalloc = { version = "0.1.52", default-features = false }
+# Optional native Steam Input API support (Steamworks; disabled by default).
+steamworks = "0.13.1"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

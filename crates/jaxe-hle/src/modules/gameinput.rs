@@ -36,6 +36,8 @@ mod playstation;
 mod ps5_trigger;
 mod script;
 mod sdl;
+#[cfg(feature = "steam-input")]
+mod steam_input;
 mod stats;
 #[cfg(any(windows, test))]
 mod touchpad;
@@ -207,7 +209,7 @@ pub use native_mouse::{
     on_ui_xbutton_down, on_ui_xbutton_up, on_window_unfocused, refresh_cursor_clip,
     refresh_ui_cursor, register_raw_mouse, right_stick_mouse_active, set_map_mouse_cursor_active,
     take_map_cursor_if_moved, take_map_drag_step, take_map_zoom_wheel_delta,
-    take_menu_hover_cursor_if_moved, take_mouse_delta_for_block, toggle_user_mouse_capture,
+    pending_mouse_delta, take_menu_hover_cursor_if_moved, take_mouse_delta_for_block, toggle_user_mouse_capture,
     ui_cursor_norm,
 };
 
@@ -1235,6 +1237,15 @@ impl State {
 /// The host's input: pads from SDL when it starts, else from XInput; the
 /// keyboard either way.
 fn host() -> Box<dyn Source> {
+    if std::env::var("JAXE_INPUT_BACKEND").is_ok_and(|v| v.eq_ignore_ascii_case("steam-controller-support")) {
+        #[cfg(feature = "steam-input")]
+        match steam_input::start() {
+            Ok(source) => return source,
+            Err(why) => tracing::warn!("Steam Controller Support unavailable; trying SDL/XInput: {why}"),
+        }
+        #[cfg(not(feature = "steam-input"))]
+        tracing::warn!("Steam Controller Support requested but this build lacks the steam-input feature; trying SDL/XInput");
+    }
     match sdl::start() {
         Ok(sdl) => sdl,
         Err(why) => {

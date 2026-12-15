@@ -33,16 +33,40 @@ struct Kept {
 
 const KEPT: &[Kept] = &[
     Kept {
+        path: "emit/bitcode.rs",
+        ours: 0xa1d9a5ecdde66b86,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode.rs.txt"),
+        upstream_fnv: 0x8bd579a654de384a,
+    },
+    Kept {
+        path: "emit/bitcode/opt.rs",
+        ours: 0x357ba3aebda74f2c,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/opt.rs.txt"),
+        upstream_fnv: 0x53672654e23d2536,
+    },
+    Kept {
+        path: "emit/bitcode/pairs.rs",
+        ours: 0x4ec22beaaec11e20,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),
+        upstream_fnv: 0xcdf1daf6711d467d,
+    },
+    Kept {
+        path: "emit/lower.rs",
+        ours: 0x8a04af545114119d,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/lower.rs.txt"),
+        upstream_fnv: 0x20e0166875a33ac5,
+    },
+    Kept {
         path: "emit/mod.rs",
-        ours: 0x60e2480175b78d8d,
+        ours: 0x60f3705de9d88be0,
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/mod.rs.txt"),
         upstream_fnv: 0x7a381ecb603e0e9e,
     },
     Kept {
-        path: "emit/lower.rs",
-        ours: 0xc2095c0de5d84ee3,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/lower.rs.txt"),
-        upstream_fnv: 0xcee9a3276e909891,
+        path: "emit/shader.rs",
+        ours: 0xba8c3522e11f63d0,
+        upstream: include_str!("../key-sources/v2026.12.14.1/emit/shader.rs.txt"),
+        upstream_fnv: 0x2fc88ab45f361d9f,
     },
 ];
 

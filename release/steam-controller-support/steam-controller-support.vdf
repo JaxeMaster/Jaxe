@@ -1,0 +1,62 @@
+"In Game Actions"
+{
+	"actions"
+	{
+		"GameControls"
+		{
+			"title" "#Set_GameControls"
+			"StickPadGyro"
+			{
+				"Move" { "title" "#Action_Move" "input_mode" "joystick_move" }
+				"Look" { "title" "#Action_Look" "input_mode" "joystick_camera" }
+			}
+			"AnalogTrigger"
+			{
+				"LeftTrigger" "#Action_LeftTrigger"
+				"RightTrigger" "#Action_RightTrigger"
+			}
+			"Button"
+			{
+				"A" "#Action_A"
+				"B" "#Action_B"
+				"X" "#Action_X"
+				"Y" "#Action_Y"
+				"View" "#Action_View"
+				"Menu" "#Action_Menu"
+				"LeftStickClick" "#Action_LeftStickClick"
+				"RightStickClick" "#Action_RightStickClick"
+				"LeftShoulder" "#Action_LeftShoulder"
+				"RightShoulder" "#Action_RightShoulder"
+				"DpadUp" "#Action_DpadUp"
+				"DpadDown" "#Action_DpadDown"
+				"DpadLeft" "#Action_DpadLeft"
+				"DpadRight" "#Action_DpadRight"
+			}
+		}
+	}
+	"localization"
+	{
+		"english"
+		{
+			"Set_GameControls" "Game Controls"
+			"Action_Move" "Move"
+			"Action_Look" "Look"
+			"Action_LeftTrigger" "Left Trigger"
+			"Action_RightTrigger" "Right Trigger"
+			"Action_A" "A"
+			"Action_B" "B"
+			"Action_X" "X"
+			"Action_Y" "Y"
+			"Action_View" "View"
+			"Action_Menu" "Menu"
+			"Action_LeftStickClick" "Left Stick Click"
+			"Action_RightStickClick" "Right Stick Click"
+			"Action_LeftShoulder" "Left Shoulder"
+			"Action_RightShoulder" "Right Shoulder"
+			"Action_DpadUp" "D-pad Up"
+			"Action_DpadDown" "D-pad Down"
+			"Action_DpadLeft" "D-pad Left"
+			"Action_DpadRight" "D-pad Right"
+		}
+	}
+}

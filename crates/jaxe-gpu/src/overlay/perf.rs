@@ -1399,6 +1399,29 @@ mod sampler {
                     rows.push(line("PROFILE", console, Tone::Value));
                 }
                 rows.push(line("RT", rt_line.0, rt_line.1));
+                // AMD-NR (Neural Rendering page): the launcher names what it set up (JAXE_NR_SHOWN) and the proxy DLL
+                // it put in bin (JAXE_NR_PROXY); ON only while that DLL is loaded in this process. Path tracing: the
+                // path-traced denoiser profile of its Ray Regeneration (JAXE_PT_SHOWN), so off without AMD-NR loaded.
+                let nr_shown = std::env::var("JAXE_NR_SHOWN").unwrap_or_default();
+                let nr_loaded = !nr_shown.is_empty()
+                    && std::env::var("JAXE_NR_PROXY").is_ok_and(|p| {
+                        let wide: Vec<u16> = p.encode_utf16().chain(Some(0)).collect();
+                        // SAFETY: a NUL-ended path; only looks up a module already loaded, takes no reference.
+                        !unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide.as_ptr()) }
+                            .is_null()
+                    });
+                let nr = match (nr_shown.as_str(), nr_loaded) {
+                    ("", _) => ("OFF".to_owned(), Tone::Dim),
+                    (s, true) => (s.to_owned(), Tone::Rgb(GENERATED)),
+                    (_, false) => ("NOT LOADED".to_owned(), Tone::Dim),
+                };
+                rows.push(line("NEURAL RENDERING", nr.0, nr.1));
+                let pt = std::env::var("JAXE_PT_SHOWN").unwrap_or_default();
+                let pt = match pt.as_str() {
+                    "ON" | "AUTO" if nr_loaded => (pt.clone(), Tone::Rgb(GENERATED)),
+                    _ => ("OFF".to_owned(), Tone::Dim),
+                };
+                rows.push(line("PATH TRACING", pt.0, pt.1));
                 // Upscaler: who upscales and which version runs. The title's own FSR call is answered by AMD's PC
                 // runtime too (its version shows), so "GAME" means the title picked it, not that the console's runs.
                 let up = match (crate::dlss::upscaler(), crate::fsr::version()) {
@@ -1476,6 +1499,16 @@ mod sampler {
                     _ => ("OFF".to_owned(), Tone::Dim),
                 };
                 rows.push(line("ANTI-LAG 2", al.0, al.1));
+                // Frame warp: camera turns reach the screen at present time (about one frame sooner); the rest of
+                // the input-to-screen time (clicks, movement) is unchanged, so no latency figure is claimed.
+                if let Some(deg) = crate::framewarp::status() {
+                    let text = if crate::framewarp::wanted() {
+                        format!("TURN {:.1} MS  ({deg:.2} DEG)", crate::framewarp::turn_ms())
+                    } else {
+                        "ON, PAUSED (FRAME GEN)".to_owned()
+                    };
+                    rows.push(line("FRAME WARP", text, Tone::Rgb(GENERATED)));
+                }
             }
             if on(PAD)
                 && let Some((text, tone)) = pad_line(PAD_STATE.load(Ordering::Relaxed))

@@ -31,6 +31,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 const SOURCE: &str = r#"
 Texture2D<float4> plane : register(t0);
 Texture2D<float4> overlay_plane : register(t1);
+Texture2D<float4> hud_free : register(t2);
 SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float exposure_mul;
@@ -41,7 +42,22 @@ cbuffer Params : register(b0) {
     uint over_on;
     uint out_kind;       // hdr::Out codes
     uint reserved;
+    // Frame warp (framewarp.rs): one row of the turn per float4 (float4s, not float3s: HLSL starts each float3
+    // on a 16-byte boundary, which the CPU side's packed values did not follow). w: half-FOV tangents, then on.
+    float4 warp_r0;   // xyz row 0, w tan(half horizontal FOV)
+    float4 warp_r1;   // xyz row 1, w tan(half vertical FOV)
+    float4 warp_r2;   // xyz row 2, w 1.0 when on
+    float4 warp_ex;   // x zoom factor (overscan), y edge mode (0 stretch, 1 mirror, 2 black, 3 fade), z 1: hud_free bound
 };
+// Where the screen point `uv` of the turned camera was in the scene plane (rotation only, no depth).
+float2 warped(float2 uv) {
+    float warp_tx = warp_r0.w;
+    float warp_ty = warp_r1.w;
+    float3 d = float3((uv.x * 2.0 - 1.0) * warp_tx, (1.0 - uv.y * 2.0) * warp_ty, -1.0);
+    float3 o = float3(dot(warp_r0.xyz, d), dot(warp_r1.xyz, d), dot(warp_r2.xyz, d));
+    float2 n = float2(o.x / max(-o.z, 1e-3) / warp_tx, o.y / max(-o.z, 1e-3) / warp_ty);
+    return float2((n.x + 1.0) * 0.5, (1.0 - n.y) * 0.5);
+}
 struct Corner {
     float4 at : SV_Position;
     float2 uv : TEXCOORD0;
@@ -112,7 +128,38 @@ float3 light(float3 c, uint space) {
     return x;
 }
 float4 texel(Corner c) : SV_Target {
-    float4 col = plane.Sample(stretch, c.uv);
+    float2 suv = c.uv;
+    float edge_fade = 1.0;
+    if (warp_r2.w > 0.5) {
+        suv = warped(0.5 + (c.uv - 0.5) * warp_ex.x);
+        float2 out_by = max(max(-suv, suv - 1.0), 0.0);
+        float od = max(out_by.x, out_by.y);
+        if (od > 0.0) {
+            uint mode = (uint)(warp_ex.y + 0.5);
+            if (mode == 1u) {
+                suv = 1.0 - abs(1.0 - abs(suv));
+            } else if (mode == 2u) {
+                edge_fade = 0.0;
+            } else if (mode == 3u) {
+                edge_fade = exp(-od * 25.0);
+            }
+        }
+    }
+    float4 col;
+    if (warp_r2.w > 0.5 && warp_ex.z > 0.5) {
+        // The game drew its interface into this picture: turn the picture without it, and keep the interface
+        // (where the shown picture differs from the one without it) where it is.
+        float4 shown = plane.Sample(stretch, c.uv);
+        float4 bare = hud_free.Sample(stretch, c.uv);
+        float3 d = abs(shown.rgb - bare.rgb);
+        float hud = saturate(max(d.r, max(d.g, d.b)) * 48.0 - 0.25);
+        float4 scene = hud_free.Sample(stretch, suv);
+        scene.rgb *= edge_fade;
+        col = lerp(scene, shown, hud);
+    } else {
+        col = plane.Sample(stretch, suv);
+        col.rgb *= edge_fade;
+    }
     // flags & 1: the HDR composer, both planes blended in linear light and
     // written as PQ (HDR10) or gamma 2.2 (the way down to SDR).
     if ((flags & 1u) != 0u) {
@@ -231,7 +278,7 @@ impl Pass {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         let range = D3D12_DESCRIPTOR_RANGE {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-            NumDescriptors: 2,
+            NumDescriptors: 3,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
             OffsetInDescriptorsFromTableStart: D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND,
@@ -253,7 +300,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 8,
+                        Num32BitValues: 24,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -450,6 +497,7 @@ fn draw(
     blend: bool,
     fit_window: bool,
     constants: [u32; 8],
+    warp: bool,
 ) -> bool {
     let Some(pass) = pass(&host.device) else {
         return false;
@@ -459,7 +507,7 @@ fn draw(
     };
     // Two adjacent slots. One is left unused at the end so a descriptor
     // table of two never runs past the heap.
-    let slot = pass.next.fetch_add(2, Ordering::Relaxed) % (VIEWS - 1);
+    let slot = pass.next.fetch_add(3, Ordering::Relaxed) % (VIEWS - 2);
     let view = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -493,11 +541,28 @@ fn draw(
         host.device
             .CreateShaderResourceView(second, Some(&view(second_view)), cpu_over);
         crate::shows::wrote(cpu_over, Some(second), "as a pass's view of a plane");
+        // Third slot: frame warp's picture without the interface, else the base again (never read then).
+        let hud_free = if warp { crate::framewarp::hud_free() } else { None };
+        let cpu_hud = D3D12_CPU_DESCRIPTOR_HANDLE {
+            ptr: cpu_over.ptr + pass.step as usize,
+        };
+        let third = hud_free.as_ref().unwrap_or(base.0);
+        host.device
+            .CreateShaderResourceView(third, Some(&view(base.1)), cpu_hud);
+        crate::shows::wrote(cpu_hud, Some(third), "as a pass's view of a plane");
         list.SetDescriptorHeaps(&[Some(pass.views.clone())]);
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
+        let mut all = [0u32; 24];
+        all[..8].copy_from_slice(&constants);
+        if warp && let Some(w) = crate::framewarp::constants(size) {
+            all[8..].copy_from_slice(&w);
+            if hud_free.is_some() {
+                all[22] = 1.0f32.to_bits();
+            }
+        }
+        list.SetGraphicsRoot32BitConstants(1, all.len() as u32, all.as_ptr().cast(), 0);
         let full = D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -538,6 +603,7 @@ pub(crate) fn record(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
+    warp: bool,
 ) -> bool {
     let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
     let constants = [
@@ -561,6 +627,7 @@ pub(crate) fn record(
         blend,
         true,
         constants,
+        warp && !blend,
     )
 }
 
@@ -594,6 +661,7 @@ pub(crate) fn record_hdr(
     base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
     overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
     out: crate::hdr::Out,
+    warp: bool,
 ) -> bool {
     let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
     let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
@@ -608,6 +676,7 @@ pub(crate) fn record_hdr(
         false,
         true,
         constants,
+        warp,
     )
 }
 
@@ -622,6 +691,7 @@ pub(crate) fn record_hdr_whole(
     base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
     overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
     out: crate::hdr::Out,
+    warp: bool,
 ) -> bool {
     let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
     let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
@@ -636,6 +706,7 @@ pub(crate) fn record_hdr_whole(
         false,
         false,
         constants,
+        warp,
     )
 }
 

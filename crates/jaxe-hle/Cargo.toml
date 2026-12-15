@@ -20,6 +20,7 @@ zlib-rs.workspace = true
 blake3.workspace = true
 tracing.workspace = true
 jaxe-tracy.workspace = true
+steamworks = { workspace = true, optional = true }
 # DualSense audio haptics (`gameinput/haptics.rs`, ported from upstream).
 windows = { workspace = true, features = [
     "Win32_Foundation",
@@ -61,6 +62,7 @@ diagnostics = ["jaxe-gpu/diagnostics", "jaxe-loader/diagnostics"]
 aftermath = ["jaxe-gpu/aftermath"]
 # The bench's measuring (`jaxe-gpu` `bench`).
 bench = ["jaxe-gpu/bench"]
+steam-input = ["dep:steamworks"]
 
 [lints]
 workspace = true

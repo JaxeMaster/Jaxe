@@ -566,7 +566,8 @@ fn parse_shader_opt(value: Option<&str>) -> u32 {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
             None => v.parse().ok(),
         });
-    parsed.map_or(bitcode::opt::ALL, |n| n & (bitcode::opt::ALL | OPT_EXTRA))
+    // Unset: every pass of jaxe's own optimizer; larp-amd's (bitcode::opt::NEW) only when asked for.
+    parsed.map_or(bitcode::opt::ALL & !(bitcode::opt::NEW | bitcode::opt::NEW_PASSES), |n| n & (bitcode::opt::ALL | OPT_EXTRA))
 }
 
 /// `JAXE_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
@@ -1935,18 +1936,19 @@ mod opt_bits_tests {
 
     #[test]
     fn extra_bits_are_kept_and_off_unless_given() {
-        assert_eq!(parse_shader_opt(None), bitcode::opt::ALL);
+        let old = bitcode::opt::ALL & !(bitcode::opt::NEW | bitcode::opt::NEW_PASSES);
+        assert_eq!(parse_shader_opt(None), old);
         assert_eq!(
             parse_shader_opt(Some("0xff")),
-            bitcode::opt::ALL | OPT_NATIVE_F16
+            old | OPT_NATIVE_F16
         );
         assert_eq!(
             parse_shader_opt(Some("511")),
-            bitcode::opt::ALL | OPT_NATIVE_F16 | OPT_PLAIN_LEGACY_MUL
+            old | OPT_NATIVE_F16 | OPT_PLAIN_LEGACY_MUL
         );
         assert_eq!(
             parse_shader_opt(Some("767")),
-            bitcode::opt::ALL | OPT_NATIVE_F16 | OPT_SCRUBBED_LEGACY_MUL
+            old | OPT_NATIVE_F16 | OPT_SCRUBBED_LEGACY_MUL
         );
         assert_eq!(
             parse_shader_opt(Some("0x1c00")),

@@ -29,6 +29,7 @@ tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
 
 [features]
+default = ["steam-input"]
 # Debug-level logs and the debugging switches (frame capture, stack dumps,
 # the host debug layer, scripted keys). Off in a plain release build.
 diagnostics = [
@@ -47,6 +48,7 @@ aftermath = ["jaxe-hle/aftermath"]
 # The bench build: the performance log and card-time marks (`jaxe-gpu` `bench`).
 # The play build leaves it out.
 bench = ["jaxe-hle/bench"]
+steam-input = ["jaxe-hle/steam-input"]
 
 [lints]
 workspace = true
