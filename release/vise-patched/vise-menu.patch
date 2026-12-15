@@ -63,6 +63,24 @@ index 4911517..bfeaa34 100644
  };
 
  // XInput buttons consumed by vise-menu while open (masked out from game XInputGetState).
+diff --git a/plugins/vise-menu/src/menu_ui.cpp b/plugins/vise-menu/src/menu_ui.cpp
+index e84a7fc..53b5260 100644
+--- a/plugins/vise-menu/src/menu_ui.cpp
++++ b/plugins/vise-menu/src/menu_ui.cpp
+@@ -1156,10 +1156,10 @@ void draw_toast(ImDrawList* dl, float screen_w, float screen_h,
+
+ MenuLayout compute_menu_layout(const MenuSettings& settings, float screen_w, float screen_h,
+                                bool show_filter) noexcept {
+-    constexpr float kReferenceHeight = 1080.0f;
+-    const float ref_h = std::min(screen_h, kReferenceHeight);
++    // Keep the original menu dimensions above 1080p and respect user scaling.
++    const float ref_h = screen_h;
+     const float ui_scale = sanitize_ui_scale(settings.ui_scale);
+-    const float s = ui_scale * std::max(1.0f, screen_h / kReferenceHeight);
++    const float s = ui_scale;
+
+     const float safe_width = std::isfinite(settings.width) ? settings.width : 0.225f;
+     const float safe_pos_x = std::isfinite(settings.pos_x) ? settings.pos_x : 0.024f;
 diff --git a/plugins/vise-menu/src/menu_ui.hpp b/plugins/vise-menu/src/menu_ui.hpp
 index 8570415..675698d 100644
 --- a/plugins/vise-menu/src/menu_ui.hpp
