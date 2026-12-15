@@ -2232,6 +2232,13 @@ function Start-Game($s, $hw) {
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content "$Root\logs\settings-$stamp.txt"
+    # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
+    if ($choices) {
+        try {
+            New-Item -ItemType Directory -Force "$Root\logs\launcher" | Out-Null
+            Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
+        } catch { Write-Warning "Could not save launcher settings: $_" }
+    }
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
     # Rolling save backup: a copy of data\<title id>\saves before every start; the 3 newest copies are kept.
@@ -2415,6 +2422,12 @@ function Reset-GameSettings {
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
     Show-Msg "In-game settings reset (the old file is settings.ini.old). The launcher's profile applies at the next Play." | Out-Null
 }
+# Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
+function Write-LauncherSettings($settings, [string]$path) {
+    $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
+        ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $path -Encoding UTF8
+}
+
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
@@ -2438,6 +2451,20 @@ function New-LogBundle([int]$TailChars = 0) {
             if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
         }
         [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
+    }
+    if ($TailChars -eq 0) {
+        # Pair each included run with its launch-time choices, even after a restart or a profile change.
+        $stamps = foreach ($f in $files) {
+            if ($f.Name -match '^(?:run|settings)-(\d{8}-\d{6})\.(?:log(?:\.err)?|txt)$') { $Matches[1] }
+        }
+        foreach ($stamp in ($stamps | Sort-Object -Unique)) {
+            $snapshot = Join-Path $logs "launcher\launcher-$stamp.jaxe.ini"
+            if (Test-Path -LiteralPath $snapshot -PathType Leaf) { Copy-Item -LiteralPath $snapshot -Destination $tmp }
+        }
+        # Older runs have no snapshot. Label the current choices separately so they cannot be mistaken for a run.
+        if ($choices -and -not (Get-ChildItem -LiteralPath $tmp -Filter 'launcher-*.jaxe.ini')) {
+            Write-LauncherSettings $s (Join-Path $tmp 'current.jaxe.ini')
+        }
     }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
     Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
@@ -9442,7 +9469,7 @@ Add-Tool 'Settings' 'EDE1' 'Export Settings' "Save all launcher settings to a fi
     Read-Form; Save-Settings $s
     $d = New-Object Microsoft.Win32.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'my-settings.jaxe.ini' }
     if (-not (Show-FileDialog $d)) { return }
-    $s.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $d.FileName -Encoding UTF8
+    Write-LauncherSettings $s $d.FileName
     Show-Msg "Settings saved to $($d.FileName)." | Out-Null
 }
 Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
