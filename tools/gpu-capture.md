@@ -16,3 +16,11 @@ python tools/inspect_gpu_capture.py logs/run-<timestamp>.log.err --trace 58546 -
 The first command reports the first unfinished operation in each partially executed list and the number of GPU-tagged dispatches. Use a matching breadcrumb's trace ID to inspect its argument values, sampled group records and CPU-side bindings. A missing completion tag alone cannot identify the cause of a hang. Use the same scene and capture settings to compare builds.
 
 For a direct engine launch, set `JAXE_D3D12_DRED=1`, `JAXE_CULL_TRACE` and `JAXE_UPLOAD_JOURNAL`. The latter two take output file paths in an existing directory. Use the launcher's timestamped naming pattern to use the decoder. Other shaders can still appear in the driver breadcrumbs.
+
+## Reading indirect command failures
+
+With DRED enabled, the engine keeps recent submitted marker text so a failure reported on another thread can still name the command. History is bounded to 4,096 lists and a 32 MiB marker budget. A missing or mismatched marker count leaves the command unresolved.
+
+Each physical ExecuteIndirect marker identifies the pipeline, frame, list, source buffer and execution address. Use the guest address in `args` with `--address`. For split dispatches, `part` identifies the individual call and `exec_gpu` points into scratch space. The GPU can change an owned buffer after recording. Only the BatchCull probe captures GPU argument values.
+
+The first unfinished command narrows the search. Check adjacent commands between the same barriers because their execution can overlap. A journal contains only the latest 262,144 events. The decoder warns about incomplete trailing data and reads the whole records that remain. A missing event cannot rule out an earlier write.

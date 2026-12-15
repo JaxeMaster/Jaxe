@@ -8876,40 +8876,6 @@ impl State {
             }
         }
         #[cfg(feature = "diagnostics")]
-        list.note_op(|| {
-            if let Some(id) = trace_id {
-                return self.op_text(format!("indirect trace={id}"), true);
-            }
-            self.op_text(
-                format!("indirect kind {kind} max {max} at {arguments:#x}"),
-                kind == DISPATCH,
-            )
-        });
-        #[cfg(not(feature = "diagnostics"))]
-        list.note_program(|| {
-            let mut label = self.program_text("indirect");
-            if batch_cull {
-                use std::fmt::Write;
-                // At recording time the CPU copy can differ from what the card
-                // eventually sees. Never read a GPU-owned buffer through its mirror.
-                let mut bytes = [0u8; 12];
-                let cpu = (!args.owned()
-                    && parts.is_none()
-                    && args.left(arguments) >= 12
-                    && crate::host::read_into(arguments as *const u8, &mut bytes))
-                    .then(|| decode_group_counts(bytes));
-                let _ = write!(
-                    label,
-                    " trace={trace_id:?} max={max} stride={stride} split={} args={arguments:#x} gpu={:#x} left={} owned={} record_cpu={cpu:?} roots={:x?}",
-                    parts.is_some(), args.gpu(arguments), args.left(arguments), args.owned(),
-                    self.roots_ref(true)
-                );
-                static FIRST: std::sync::Once = std::sync::Once::new();
-                FIRST.call_once(|| tracing::info!(%label, "BatchCullMeshlets: first indirect dispatch"));
-            }
-            label
-        });
-        #[cfg(feature = "diagnostics")]
         self.draw_bytes(
             list,
             Some(crate::capture::ByteView {
@@ -8944,6 +8910,58 @@ impl State {
                 if parts.is_some() { " in parts" } else { "" }
             )
         });
+        // A DRED marker for each physical command, including split scratch reads.
+        let note_indirect = |part: Option<u32>, actual_offset: u64| {
+            let label = || {
+                use std::fmt::Write;
+                // SAFETY: the live buffer used by ExecuteIndirect below.
+                let base = unsafe { bounded.GetGPUVirtualAddress() };
+                let mut text = format!(
+                    "indirect {} frame={} list={} kind={kind} max={max} stride={stride} args={arguments:#x} src_gpu={:#x} source={} left={} owned={} pending={} offset={actual_offset:#x} part={part:?} exec_gpu={:#x}",
+                    p.name,
+                    crate::frame::current(),
+                    list.id(),
+                    args.gpu(arguments),
+                    args.id(),
+                    args.left(arguments),
+                    args.owned(),
+                    args.writes_pending(),
+                    base + actual_offset
+                );
+                if let Some((s, addr)) = &counter {
+                    let _ = write!(
+                        text,
+                        " count={addr:#x} count_gpu={:#x} count_id={} count_owned={}",
+                        s.gpu(*addr),
+                        s.id(),
+                        s.owned()
+                    );
+                }
+                if let Some(id) = trace_id {
+                    let _ = write!(text, " trace={id}");
+                }
+                if batch_cull {
+                    let mut bytes = [0u8; 12];
+                    let cpu = (!args.owned()
+                        && parts.is_none()
+                        && args.left(arguments) >= 12
+                        && crate::host::read_into(arguments as *const u8, &mut bytes))
+                    .then(|| decode_group_counts(bytes));
+                    let _ = write!(
+                        text,
+                        " record_cpu={cpu:?} roots={:x?}",
+                        self.roots_ref(true)
+                    );
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(label = %text, "BatchCullMeshlets: first indirect dispatch"));
+                }
+                text
+            };
+            #[cfg(feature = "diagnostics")]
+            list.note_op(|| self.op_text(label(), kind == DISPATCH));
+            #[cfg(not(feature = "diagnostics"))]
+            list.note_program(label);
+        };
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -8955,12 +8973,14 @@ impl State {
                         *dword,
                     );
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
+                    note_indirect(Some(part), at);
                     list.list
                         .ExecuteIndirect(signature, 1, &bounded, at, None, 0);
                 }
                 list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
                 self.sent.forget(true, *param);
             } else {
+                note_indirect(None, at);
                 list.list.ExecuteIndirect(
                     &signature,
                     max,
@@ -9747,7 +9767,6 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     }
 }
 
-#[cfg(not(feature = "diagnostics"))]
 fn decode_group_counts(bytes: [u8; 12]) -> [u32; 3] {
     std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
 }

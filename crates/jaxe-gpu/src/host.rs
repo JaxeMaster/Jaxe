@@ -3052,6 +3052,87 @@ pub(crate) const STAMPS: u32 = 4096;
 /// A marker's text and the host range its command reads.
 type Note = (String, Option<(u64, u64)>);
 
+// A reset or upload thread can report removal with runs = []. Keep the
+// existing marker texts independently of the flight lock and list reuse.
+struct SubmittedNotes {
+    raw: usize,
+    id: u64,
+    submission: u64,
+    notes: Vec<Note>,
+    bytes: usize,
+}
+
+#[derive(Default)]
+struct RecentNotes {
+    lists: std::collections::VecDeque<SubmittedNotes>,
+    bytes: usize,
+}
+static RECENT_NOTES: Mutex<RecentNotes> = Mutex::new(RecentNotes {
+    lists: std::collections::VecDeque::new(),
+    bytes: 0,
+});
+
+fn remember_markers(list: &HostList, submission: u64) {
+    let notes = list.notes.lock().unwrap_or_else(|e| e.into_inner());
+    if notes.is_empty() {
+        return;
+    }
+    let id = list.id();
+    name(&list.list, || format!("jaxe-list-{id}"));
+    let bytes = notes
+        .iter()
+        .map(|n| n.0.len() + size_of::<Note>())
+        .sum::<usize>();
+    let saved = SubmittedNotes {
+        raw: list.list.as_raw() as usize,
+        id,
+        submission,
+        notes: notes.clone(),
+        bytes,
+    };
+    drop(notes);
+    let mut recent = RECENT_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    recent.bytes += bytes;
+    recent.lists.push_back(saved);
+    while recent.lists.len() > 4096 || recent.bytes > 32 * 1024 * 1024 {
+        let Some(old) = recent.lists.pop_front() else {
+            break;
+        };
+        recent.bytes -= old.bytes;
+    }
+}
+
+impl RecentNotes {
+    fn lookup(&self, raw: Option<usize>, id: Option<u64>) -> Option<&SubmittedNotes> {
+        // A named generation wins over the address of a recycled COM object.
+        self.lists.iter().rev().find(|r| match id {
+            Some(id) => r.id == id,
+            None => Some(r.raw) == raw,
+        })
+    }
+}
+
+fn dred_markers(
+    history: &[D3D12_AUTO_BREADCRUMB_OP],
+    notes: &[Note],
+    fault: Option<u64>,
+) -> Vec<(u32, String)> {
+    let positions = history
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER);
+    if positions.clone().count() != notes.len() {
+        return Vec::new();
+    }
+    positions
+        .zip(notes)
+        .map(|((at, _), (note, range))| {
+            let place = fault.zip(*range).map(|(va, r)| fault_in(va, r));
+            (at as u32, format!("{note}{}", place.unwrap_or_default()))
+        })
+        .collect()
+}
+
 /// What a title list submitted holds beside its host list
 /// (`crate::list`'s `taking`).
 #[derive(Clone, Copy, Default)]
@@ -12028,6 +12109,11 @@ impl Host {
         // The title's freed view slots whose lists have finished go back to its pool.
         crate::slotfree::send();
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+        if dred_on() {
+            for list in runs {
+                remember_markers(list, this_submission);
+            }
+        }
         // The graphics queue's work of this submission (its sends, and its
         // lists if they run there) goes behind a compute flight the title's
         // value waits before it wait for. Otherwise it waits for compute
@@ -12816,8 +12902,13 @@ impl Host {
     /// command in a diagnostics build, the program in one without; or, in
     /// lists that never started, the pipelines they bind).
     fn removal_data(&self, runs: &[&HostList]) -> String {
-        crate::draw::cull_trace::dump();
-        crate::uploadjournal::dump();
+        // Several workers may observe the same removal. Wait for one complete
+        // capture before any of them can exit via fail() and truncate it.
+        static DUMP: std::sync::Once = std::sync::Once::new();
+        DUMP.call_once(|| {
+            crate::draw::cull_trace::dump();
+            crate::uploadjournal::dump();
+        });
         let Ok(dred) = self.device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
             // vkd3d-proton has only the settings, as stubs: no data.
             return if dred_on() {
@@ -12893,21 +12984,41 @@ impl Host {
                     ));
                     let list = p.pCommandList.as_ref().map(|l| l.as_raw());
                     let run = runs.iter().find(|r| Some(r.list.as_raw()) == list);
-                    // The k-th marker command is the k-th note.
-                    let markers: Vec<(u32, String)> = run.map_or_else(Vec::new, |r| {
-                        let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
-                        history
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, op)| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
-                            .zip(notes.iter())
-                            .map(|((at, _), (note, range))| {
-                                let place = fault_va.zip(*range).map(|(va, r)| fault_in(va, r));
-                                (at as u32, format!("{note}{}", place.unwrap_or_default()))
-                            })
-                            .collect()
-                    });
                     if done > 0 {
+                        let id = if p.pCommandListDebugNameW.is_null() {
+                            None
+                        } else {
+                            p.pCommandListDebugNameW
+                                .to_string()
+                                .ok()
+                                .and_then(|n| n.strip_prefix("jaxe-list-")?.parse::<u64>().ok())
+                        };
+                        let raw = list.map(|p| p as usize);
+                        let recent = RECENT_NOTES.lock().unwrap_or_else(|e| e.into_inner());
+                        let markers = if let Some(record) = recent.lookup(raw, id) {
+                            text.push_str(&format!(
+                                ", list={} submission={} notes={}",
+                                record.id,
+                                record.submission,
+                                record.notes.len()
+                            ));
+                            dred_markers(history, &record.notes, fault_va)
+                        } else if let Some(r) = run.filter(|r| id.is_none_or(|n| n == r.id())) {
+                            drop(recent);
+                            let notes = r.notes.lock().unwrap_or_else(|e| e.into_inner());
+                            dred_markers(history, &notes, fault_va)
+                        } else {
+                            Vec::new()
+                        };
+                        if markers.is_empty() {
+                            let marks = history
+                                .iter()
+                                .filter(|op| **op == D3D12_AUTO_BREADCRUMB_OP_SETMARKER)
+                                .count();
+                            text.push_str(&format!(
+                                ", unresolved markers raw={raw:x?} id={id:?} GPU marks={marks}"
+                            ));
+                        }
                         text.push_str(&in_flight(history, &markers, done as usize));
                     } else if let Some(r) = run {
                         let pipelines = r.pipelines.lock().unwrap_or_else(|e| e.into_inner());
@@ -18650,6 +18761,56 @@ fn in_flight(
 #[cfg(test)]
 mod in_flight_tests {
     use super::*;
+
+    #[test]
+    fn indirect_markers_survive_missing_runs_and_reused_lists() {
+        let mut recent = RecentNotes::default();
+        for id in [42, 43] {
+            recent.lists.push_back(SubmittedNotes {
+                raw: 7,
+                id,
+                submission: 8,
+                notes: vec![
+                    ("first".into(), None),
+                    (format!("indirect list={id} args=0x1234"), None),
+                ],
+                bytes: 0,
+            });
+        }
+        let mut history = vec![NEW; 272];
+        history[122..126].copy_from_slice(&[
+            MARK,
+            DRAW,
+            MARK,
+            D3D12_AUTO_BREADCRUMB_OP_EXECUTEINDIRECT,
+        ]);
+        let record = recent.lookup(Some(7), Some(42)).unwrap();
+        let markers = dred_markers(&history, &record.notes, None);
+        assert!(
+            in_flight(&history, &markers, 125)
+                .contains("command 125 (op 5): indirect list=42 args=0x1234")
+        );
+        assert_eq!(recent.lookup(Some(7), None).unwrap().id, 43);
+        assert!(recent.lookup(Some(7), Some(44)).is_none());
+        assert!(dred_markers(&history, &record.notes[..1], None).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 and JAXE_D3D12_DRED=1"]
+    fn saved_markers_on_device() {
+        jaxe_core::logging::init();
+        assert!(dred_on());
+        let list = host().unwrap().new_list().unwrap();
+        list.marker("indirect test args=0x1234".into(), None);
+        list.close();
+        remember_markers(&list, 77);
+        let recent = RECENT_NOTES.lock().unwrap();
+        let record = recent
+            .lookup(Some(list.list.as_raw() as usize), None)
+            .unwrap();
+        assert_eq!(record.id, list.id());
+        assert_eq!(record.notes[0].0, "indirect test args=0x1234");
+    }
 
     const MARK: D3D12_AUTO_BREADCRUMB_OP = D3D12_AUTO_BREADCRUMB_OP_SETMARKER;
     const DRAW: D3D12_AUTO_BREADCRUMB_OP = D3D12_AUTO_BREADCRUMB_OP_DRAWINSTANCED;

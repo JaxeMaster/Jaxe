@@ -33,15 +33,41 @@ pub(crate) fn dump() {
     let Some(Some(j)) = JOURNAL.get() else { return };
     let result = (|| -> std::io::Result<()> {
         let state = j.records.lock().unwrap_or_else(|e| e.into_inner());
-        let mut out = BufWriter::new(std::fs::File::create(&j.path)?);
+        let temp = j.path.with_extension("bin.partial");
+        let mut out = BufWriter::new(std::fs::File::create(&temp)?);
         for row in &state.1 {
             for v in row {
                 out.write_all(&v.to_le_bytes())?;
             }
         }
-        out.flush()
+        out.flush()?;
+        let rows = state.1.len();
+        drop(state);
+        drop(out);
+        std::fs::rename(temp, &j.path)?;
+        tracing::info!(rows, bytes = rows * 48, "upload journal saved");
+        Ok::<(), std::io::Error>(())
     })();
     if let Err(e) = result {
         tracing::error!(%e,"upload journal dump failed");
     }
+}
+
+#[test]
+#[ignore = "isolated process with JAXE_UPLOAD_JOURNAL set to a fresh test path"]
+fn journal_rollover_on_disk() {
+    let path = std::path::PathBuf::from(std::env::var_os("JAXE_UPLOAD_JOURNAL").unwrap());
+    assert!(!path.exists() && !path.with_extension("bin.partial").exists());
+    for id in 0..CAP + 1 {
+        note(3, id as u64, 0, 77);
+    }
+    dump();
+    let data = std::fs::read(&path).unwrap();
+    assert_eq!(data.len(), CAP * 48);
+    assert!(!path.with_extension("bin.partial").exists());
+    for (index, row) in data.chunks_exact(48).enumerate() {
+        assert_eq!(&row[..8], &(index as u64 + 2).to_le_bytes());
+        assert_eq!(&row[24..32], &(index as u64 + 1).to_le_bytes());
+    }
+    std::fs::remove_file(path).unwrap();
 }

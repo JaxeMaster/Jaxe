@@ -3,6 +3,7 @@
 import argparse
 import re
 import struct
+import sys
 from pathlib import Path
 
 DISPATCH = struct.Struct("<8I")
@@ -18,8 +19,10 @@ EVENT_NAMES = {
 def records(path, layout):
     with path.open("rb") as stream:
         while block := stream.read(layout.size * 1024):
-            if len(block) % layout.size:
-                raise ValueError(f"{path.name} ends with an incomplete record")
+            if trailing := len(block) % layout.size:
+                if layout is not EVENT:
+                    raise ValueError(f"{path.name} ends with an incomplete record")
+                block = block[:-trailing]
             yield from layout.iter_unpack(block)
 
 
@@ -30,6 +33,12 @@ def inspect(log, trace_id, address):
     stamp = stamp[1]
     capture = log.with_name(f"cull-{stamp}.bin")
     journal = log.with_name(f"journal-{stamp}.bin")
+    if journal.exists():
+        rows, tail = divmod(journal.stat().st_size, EVENT.size)
+        print(f"Journal: {rows} whole records")
+        if tail:
+            print(f"Warning: truncated journal, ignoring {tail} trailing bytes", file=sys.stderr)
+    seen = set()
     sample = None
     inputs_tagged = False
     with log.open(encoding="utf-8", errors="replace") as stream:
@@ -43,6 +52,9 @@ def inspect(log, trace_id, address):
                     marker = re.search(
                         rf"; command {command} \(op {op}\): ([^;\n]+)", stop
                     )
+                    if stop in seen:
+                        continue
+                    seen.add(stop)
                     print(
                         f"First unfinished command {command}/{count}, op {op}:",
                         marker[1] if marker else "no matching marker",
