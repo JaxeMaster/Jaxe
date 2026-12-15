@@ -24,6 +24,8 @@ pub const ROOT_CBV_SPACE: u32 = 1;
 /// root SRV also tells the host that the buffer views of the whole heap
 /// must be ready when it runs, not only those its tables name.
 pub const SLOT_STRIDES: u8 = 255;
+/// Radeon constant-buffer discriminator in the stride table (Vodka v0.7.1).
+pub const SLOT_STRIDE_CBV: u32 = (1 << 30) - 1;
 /// Dwords of the [`SLOT_STRIDES`] buffer: heap indices are clamped to it.
 pub const SLOT_STRIDES_COUNT: u32 = 1 << 21;
 

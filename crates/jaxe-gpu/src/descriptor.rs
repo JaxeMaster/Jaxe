@@ -254,7 +254,9 @@ pub fn view_slot_freed(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
     {
-        host.buffer_slot_freed(index);
+        if !(jaxe_shader::emit::host_is_amd_vendor() && crate::slotfree::active()) {
+            host.buffer_slot_freed(index);
+        }
     }
 }
 
@@ -273,7 +275,7 @@ pub fn view_slot_freed(handle: u64) {
 pub(crate) fn view_slot_returning(handle: u64) {
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
-        && host.keeps(index)
+        && (host.keeps(index) || jaxe_shader::emit::host_is_amd_vendor())
     {
         mirror_now(handle);
     }

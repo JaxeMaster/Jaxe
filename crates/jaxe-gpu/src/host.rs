@@ -2637,6 +2637,10 @@ fn create() -> windows::core::Result<Host> {
             .and_then(|a| a.GetDesc1().ok())
             .is_some_and(|d| d.VendorId == 0x1002);
         jaxe_shader::emit::set_host_amd(is_amd);
+        tracing::info!(
+            radeon_guard = is_amd,
+            "descriptor guard build: deferred freed views and typed heap loads"
+        );
         // The kill form the pixel programs are translated with: on an AMD card under
         // Windows the console's form removed the device seconds after entering the world
         // (0x887A0006), so the killed pixels leave at the kill there.

@@ -1423,7 +1423,15 @@ impl HostHeap {
                 .get(index as usize)
                 .map(|h| h.load(std::sync::atomic::Ordering::Relaxed))
                 .unwrap_or(u32::MAX);
-            let value = stride.unwrap_or(0);
+            let value = stride.unwrap_or_else(|| {
+                if matches!(view, Some(View::Constant(..)))
+                    && jaxe_shader::emit::host_is_amd_vendor()
+                {
+                    jaxe_shader::emit::SLOT_STRIDE_CBV
+                } else {
+                    0
+                }
+            });
             if held != value {
                 // SAFETY: inside the mapping; shaders read it while we write (a
                 // dword, either value is one the slot had).
@@ -1557,8 +1565,16 @@ impl HostHeap {
 
     /// Makes slot `index` read nothing: a null view, or a plain sampler.
     pub(crate) fn make_null(&self, index: u32) {
+        self.clear_host_slot(index, None, false);
+    }
+
+    fn clear_host_slot(&self, index: u32, old: Option<&View>, was_buffer: bool) {
         if self.sampler {
             self.null_sampler(index);
+        } else if let Some(view) = old {
+            write_null(view, self.cpu(index), |_| was_buffer);
+        } else if was_buffer {
+            null_buffer_view(self.cpu(index));
         } else {
             null_view(self.cpu(index));
         }
@@ -1885,6 +1901,12 @@ impl HostHeap {
         // Generations start at 1, so a made slot's key is never 0.
         let key = u64::from(generation) << 32 | u64::from(i);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
+        if view.is_none()
+            && jaxe_shader::emit::host_is_amd_vendor()
+            && crate::slotfree::waits(handle)
+        {
+            return None;
+        }
         // A slot the title freed while it showed a texture of
         // `crate::texevents`' registry keeps showing it until the title's
         // pool has it back, for the lists that may pick it by an index from
@@ -1993,12 +2015,30 @@ impl HostHeap {
                         });
                     }
                 }
+                let old_key = made[index as usize];
                 made[index as usize] = 0;
                 self.made_fast[index as usize].store(0, std::sync::atomic::Ordering::Release);
-                self.make_null(index);
-                self.note_buffer(index, None);
+                if jaxe_shader::emit::host_is_amd_vendor() {
+                    let was_buffer = !self.sampler
+                        && self
+                            .buffers
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .contains(&index);
+                    let old = (old_key != REMADE_AWAY)
+                        .then(|| view_at(old_key as u32, (old_key >> 32) as u32))
+                        .flatten();
+                    self.note_buffer(index, None);
+                    self.clear_host_slot(index, old.as_ref(), was_buffer);
+                } else {
+                    self.make_null(index);
+                    self.note_buffer(index, None);
+                }
                 crate::texevents::not_shown(handle);
-            } else if for_draw {
+            } else if for_draw || (by == By::Drain && jaxe_shader::emit::host_is_amd_vendor()) {
+                if !for_draw {
+                    crate::texevents::not_held(handle);
+                }
                 // Left for later and stale since: out of the sets and the stride table.
                 self.note_buffer(index, None);
             } else {
@@ -2056,7 +2096,9 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
-            self.note_buffer(index, Some(&view));
+            if !jaxe_shader::emit::host_is_amd_vendor() {
+                self.note_buffer(index, Some(&view));
+            }
             // A view of a texture object that has no host copy yet waits
             // for it, as buffer views wait for a draw: the slot is made
             // when the texture gets its copy (`super::make_waiting`), or
@@ -2175,6 +2217,9 @@ impl HostHeap {
                 }
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
+            if jaxe_shader::emit::host_is_amd_vendor() {
+                self.note_buffer(index, Some(&view));
+            }
             let kept = kept.map(|k| k.0);
             // A title slot keeps why it reads nothing for the draws that
             // read it later; a texture not copied yet is copied by then.
@@ -4031,8 +4076,13 @@ pub(crate) mod texture_check {
 /// cannot make: unordered access (to a buffer or a 2D texture) or a shader
 /// view. Writes to it are dropped, reads give zeros.
 pub(super) fn null_for(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) {
+    write_null(view, at, |r| {
+        crate::resource::buffer_bytes(*r as crate::object::This).is_some()
+    });
+}
+
+fn write_null(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE, is_buffer: impl Fn(&usize) -> bool) {
     let Some(host) = host() else { return };
-    let is_buffer = |r: &usize| crate::resource::buffer_bytes(*r as crate::object::This).is_some();
     // Unordered views: whether a buffer, and the title's view dimension.
     let (buffer, dimension) = match view {
         View::Unordered(r, _, desc) => (
