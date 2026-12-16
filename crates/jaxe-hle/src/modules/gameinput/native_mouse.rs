@@ -129,12 +129,14 @@ struct RightStickMouseState {
     active: bool,
     cx: f32,
     cy: f32,
+    motion_until_us: u64,
 }
 
 static RIGHT_STICK_STATE: Mutex<RightStickMouseState> = Mutex::new(RightStickMouseState {
     active: false,
     cx: 0.0,
     cy: 0.0,
+    motion_until_us: 0,
 });
 static LAST_LOOK_PULL_US: AtomicU64 = AtomicU64::new(0);
 static RIGHT_STICK_MOUSE_HELD: AtomicBool = AtomicBool::new(false);
@@ -921,6 +923,7 @@ fn overlay_mouse_mapping(
     seat: VehicleSeat,
     cinematic: bool,
     wheel_active: bool,
+    stick_camera: bool,
     swallow_lmb: bool,
     swallow_rmb: bool,
     swallow_mmb: bool,
@@ -951,6 +954,24 @@ fn overlay_mouse_mapping(
 
     let lt_mouse = b.axes[0].iter().copied().any(held);
     let rt_mouse = b.axes[1].iter().copied().any(held);
+
+    // On-foot optics use D-pad zoom, including stick-controlled telescope views.
+    let scoped = !wheel_active && !stick_camera && !b.uses_wheel()
+        && crate::mousehook::is_first_person_aim_camera_active();
+    let zoom_key = if scoped {
+        lock(&SCOPE_SCROLL).direction(now() / 1000)
+    } else {
+        *lock(&SCOPE_SCROLL) = ScopeScroll::default();
+        wheel_key.filter(|_| (lt_mouse || stick_camera) && seat == VehicleSeat::None
+            && !cinematic && !b.uses_wheel())
+    };
+    if let Some(key) = zoom_key {
+        buttons |= match key {
+            mnk::WHEEL_UP => super::UP,
+            mnk::WHEEL_DOWN => super::DOWN,
+            _ => 0,
+        };
+    }
 
     if seat == VehicleSeat::Driver {
         if wheel_active {
@@ -1199,6 +1220,28 @@ static RADIO_SCROLL: LazyLock<bool> = LazyLock::new(|| {
     !std::env::var("JAXE_RADIO_SCROLL").is_ok_and(|v| matches!(v.trim(), "0" | "off"))
 });
 static RADIO: Mutex<Option<RadioScroll>> = Mutex::new(None);
+#[derive(Default)]
+struct ScopeScroll {
+    key: Option<u8>,
+    until_ms: u64,
+}
+
+impl ScopeScroll {
+    fn scroll(&mut self, delta: i16, ms: u64) {
+        if delta != 0 {
+            self.key = Some(if delta > 0 { mnk::WHEEL_UP } else { mnk::WHEEL_DOWN });
+            // Zoom reads a held direction. Renew it on motion and reverse on
+            // the next poll, even if the previous direction was still held.
+            self.until_ms = ms + 100;
+        }
+    }
+
+    fn direction(&self, ms: u64) -> Option<u8> {
+        self.key.filter(|_| ms < self.until_ms)
+    }
+}
+
+static SCOPE_SCROLL: LazyLock<Mutex<ScopeScroll>> = LazyLock::new(Default::default);
 
 const RADIO_SETTLE_MS: u64 = 100;
 const RADIO_HOLD_MS: u64 = 1000;
@@ -1616,6 +1659,7 @@ pub fn apply_effective_capture(
     if prev == capture {
         return;
     }
+    *lock(&SCOPE_SCROLL) = ScopeScroll::default();
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
     clear_map_inputs();
@@ -1626,6 +1670,7 @@ pub fn apply_effective_capture(
         GAME_HWND.load(Ordering::Relaxed) as windows_sys::Win32::Foundation::HWND
     };
     if capture {
+        LAST_LOOK_PULL_US.store(now().max(1), Ordering::Relaxed);
         // SAFETY: plain virtual key queries so clicking in cannot misfire.
         let (lmb_down, rmb_down, mmb_down) = unsafe {
             (
@@ -1789,6 +1834,17 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     }
     // SAFETY: `dwType == RIM_TYPEMOUSE`.
     let mouse = unsafe { &raw.data.mouse };
+    // Scoped look receives raw mouse packets, including signed wheel deltas.
+    // Keep these pulses separate from legacy wheel bindings and telescope input.
+    let buttons = unsafe { mouse.Anonymous.Anonymous };
+    if buttons.usButtonFlags & 0x0400 != 0
+        && !cached_radial_wheel_active()
+        && crate::mousehook::is_first_person_aim_camera_active()
+        && !crate::mousehook::is_script_camera_active()
+        && !mnk::current().uses_wheel()
+    {
+        lock(&SCOPE_SCROLL).scroll(buttons.usButtonData as i16, now() / 1000);
+    }
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
         super::prompts::motion(mouse.lLastX, mouse.lLastY);
         RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
@@ -2263,8 +2319,22 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let sw_lmb = SWALLOW_LMB.load(Ordering::Relaxed);
             let sw_rmb = SWALLOW_RMB.load(Ordering::Relaxed);
             let sw_mmb = SWALLOW_MMB.load(Ordering::Relaxed);
-            let (mut buttons, left_trigger, right_trigger, lt_mouse) =
-                overlay_mouse_mapping(seat, cinematic, wheel_active, sw_lmb, sw_rmb, sw_mmb);
+            let now_us = now();
+            let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
+            let auto_rs =
+                last_look != 0 && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
+            let script_look = !wheel_active
+                && seat == VehicleSeat::None
+                && crate::mousehook::is_script_camera_active();
+            let (mut buttons, left_trigger, right_trigger, lt_mouse) = overlay_mouse_mapping(
+                seat,
+                cinematic,
+                wheel_active,
+                script_look,
+                sw_lmb,
+                sw_rmb,
+                sw_mmb,
+            );
             buttons |= radio;
             if *WHEEL_HOLD_ON && seat == VehicleSeat::Driver {
                 let mut latch = WHEEL_HOLD_LATCH.load(Ordering::Relaxed);
@@ -2316,24 +2386,33 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                         keys.iter().any(|k| binding_held(vk, k))
                     }
                 });
-                RIGHT_STICK_MOUSE_HELD.store(manual_rs, Ordering::Relaxed);
-                let now_us = now();
-                if manual_rs {
+                RIGHT_STICK_MOUSE_HELD.store(manual_rs || script_look, Ordering::Relaxed);
+                if manual_rs || script_look {
                     // Refresh so releasing the modifier returns cleanly to camera aiming
                     // instead of tripping `auto_rs` before the next `look_pull` frame.
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
-                let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
-                let auto_rs =
-                    last_look != 0 && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
-                let active_rs = manual_rs || auto_rs;
+                let active_rs = manual_rs || script_look || auto_rs;
                 let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
                     let dx = RAW_DX.swap(0, Ordering::AcqRel);
                     let dy = RAW_DY.swap(0, Ordering::AcqRel);
                     *lock(&BLEND_LATCH) = (0, 0, 0, 0);
-                    let rs_sens = DEFAULT_WHEEL_SENS
-                        * (mouse_sensitivity() / mnk::DEFAULT_NATIVE_SENS).clamp(0.4, 2.5);
+                    let rs_sens = if script_look {
+                        0.065
+                    } else {
+                        DEFAULT_WHEEL_SENS
+                    } * (mouse_sensitivity() / mnk::DEFAULT_NATIVE_SENS)
+                        .clamp(0.4, 2.5);
+                    // A stick-only camera needs a brief deflection per mouse movement.
+                    // Let the game sample it across polls, then center the stick.
+                    if !manual_rs && (dx != 0 || dy != 0 || now_us >= rs.motion_until_us) {
+                        rs.cx = 0.0;
+                        rs.cy = 0.0;
+                        if dx != 0 || dy != 0 {
+                            rs.motion_until_us = now_us + 32_000;
+                        }
+                    }
                     step_right_stick_mouse(
                         &mut rs,
                         true,
@@ -2375,6 +2454,20 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_scroll_reverses_immediately_after_a_burst() {
+        let mut zoom = ScopeScroll::default();
+        for ms in 0..24 {
+            zoom.scroll(120, ms);
+            assert_eq!(zoom.direction(ms), Some(mnk::WHEEL_UP));
+        }
+        zoom.scroll(-15, 24);
+        assert_eq!(zoom.direction(24), Some(mnk::WHEEL_DOWN));
+        zoom.scroll(-120, 75);
+        assert_eq!(zoom.direction(174), Some(mnk::WHEEL_DOWN));
+        assert_eq!(zoom.direction(175), None);
+    }
 
     #[test]
     fn radio_waits_for_hud_then_steps_and_releases() {
