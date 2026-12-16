@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw ($errors -join "`n") }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -47,3 +47,27 @@ foreach ($n in 3,4) {
     }
 }
 'XeFG launch settings passed'
+
+foreach ($n in 3,4,5,6) {
+    $neural = "XeFG ${n}x"
+    $display = Get-LinkedFrameGen AmdNrFgMode $neural
+    $provider = if ($n -le 4) { 'OptiScaler' } else { 'AMD-NR' }
+    if ($display -ne "XeSS ${n}x ($provider)" -or (Get-LinkedFrameGen FrameGen $display) -ne $neural) {
+        throw "Frame generation controls disagree for $neural"
+    }
+    $Defaults.AmdNrEnabled = 'On'
+    $Defaults.AmdNrQuickNr = 'Off'
+    $Defaults.FrameGen = $display
+    $Defaults.AmdNrFgMode = $neural
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.AmdNr.FgMode -ne $neural -or $launch.Env.JAXE_XESS_FG_UNCAPPED -ne 1 -or
+        $launch.Env.JAXE_XESS_FG -ne "$n") { throw "Neural selection lost for $neural" }
+}
+foreach ($n in 3,4) {
+    $Defaults.FrameGen = "XeSS ${n}x"
+    $Defaults.AmdNrFgMode = "XeFG ${n}x"
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.Env.JAXE_XESS_FG_UNCAPPED -ne 1) { throw "Lost saved Neural selection for ${n}x" }
+    if ((Get-LinkedFrameGen FrameGen $Defaults.FrameGen) -ne 'Off') { throw "Native ${n}x linked to suite" }
+}
+'XeFG control and saved settings checks passed'

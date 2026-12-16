@@ -497,6 +497,19 @@ function Resolve-AmdNrQuick($s, $hw) {
     }
     $o
 }
+function Get-LinkedFrameGen($key, $v) {
+    if ($key -eq 'FrameGen') {
+        if ($v -match '^XeSS ([34])x \(OptiScaler\)$' -or $v -match '^XeSS ([56])x \(AMD-NR\)$') {
+            return "XeFG $($Matches[1])x"
+        }
+        return 'Off'
+    }
+    if ($v -match '^XeFG ([56])x$') { return "XeSS $($Matches[1])x (AMD-NR)" }
+    if ($v -match '^XeFG ([34])x$') { return "XeSS $($Matches[1])x (OptiScaler)" }
+    if ($v -eq 'XeFG 2x') { return 'XeSS 2x' }
+    if ($v -eq 'FSR-FG 2x') { return 'FSR 2x' }
+    return 'Off'
+}
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -568,6 +581,11 @@ function Get-Launch($hw, $s) {
     $game['frame_rate'] = if ($rate -eq 'Uncapped') { '0' } elseif ($fg30) { '30' } else { "$rate" }
     # XeSS frame generation for it (testers: FSR's generated frames came out uneven, looking like 30; XeSS's do not).
     $fgPick = if ($fg30 -and $s.FrameGen -eq 'Off') { 'XeSS 2x' } else { $s.FrameGen }
+    # Older Neural selections saved a matching plain Display value. Native picks saved Off on Neural.
+    if ($s.AmdNrEnabled -eq 'On' -and -not $s.Contains('_Bench') -and
+        $fgPick -match '^XeSS ([34])x$' -and $s.AmdNrFgMode -eq "XeFG $($Matches[1])x") {
+        $fgPick = Get-LinkedFrameGen AmdNrFgMode $s.AmdNrFgMode
+    }
     $uw = Get-UltrawideSize $s.Ultrawide
     # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
     # like the upscaler's lines; under the ultrawide output the file's resolution is left as it is. jaxe.exe patches
@@ -8853,13 +8871,7 @@ function Invoke-RowChanged([string]$key) {
     # so both always show what will run.
     if ($key -in 'FrameGen', 'AmdNrFgMode' -and $boxes.Contains('FrameGen') -and $boxes.Contains('AmdNrFgMode')) {
         $v = [string](Get-Val $boxes[$key])
-        $other = if ($key -eq 'FrameGen') {
-            # Plain XeSS 2x-4x and FSR 2x are jaxe's own frame generation: AMD-NR's stays Off (its OptiScaler XeFG stuttered).
-            if ($v -match '^XeSS ([56])x \(AMD-NR\)$') { "XeFG $($Matches[1])x" } else { 'Off' }
-        } else {
-            if ($v -match '^XeFG ([5-6])x$') { "XeSS $($Matches[1])x (AMD-NR)" } elseif ($v -match '^XeFG ([2-4])x$') { "XeSS $($Matches[1])x" }
-            elseif ($v -eq 'FSR-FG 2x') { 'FSR 2x' } else { 'Off' }
-        }
+        $other = Get-LinkedFrameGen $key $v
         $ok = if ($key -eq 'FrameGen') { 'AmdNrFgMode' } else { 'FrameGen' }
         if ($s[$ok] -ne $other) {
             $s[$key] = $v; $s[$ok] = $other
