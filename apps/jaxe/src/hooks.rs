@@ -2600,7 +2600,8 @@ pub fn settings(blake3_hex: &str, base: usize) {
 /// (`jaxe_game::hooks::FirstPerson`).
 static FIRST_PERSON_SELECT: AtomicUsize = AtomicUsize::new(0);
 static FIRST_PERSON_STATE: AtomicUsize = AtomicUsize::new(0);
-static FIRST_PERSON_MODE_AT: AtomicUsize = AtomicUsize::new(0);
+static CAMERA_LAYOUT: std::sync::OnceLock<(&'static jaxe_game::hooks::FirstPerson, usize)> =
+    std::sync::OnceLock::new();
 
 /// At the entry of the title's camera selector, on its camera thread: the
 /// view mode is held at first person or given back
@@ -2613,11 +2614,20 @@ extern "C" fn first_person_selecting() {
             FIRST_PERSON_STATE.load(Ordering::Acquire),
         )
     }();
-    if state != 0 {
-        // SAFETY: the live object whose view mode the title's own test reads.
+    if state != 0 && let Some(&(layout, base)) = CAMERA_LAYOUT.get() {
+        // SAFETY: the image hash identifies the manager layout and the native
+        // cycle function, which takes this manager on the camera thread.
         unsafe {
             jaxe_hle::firstperson::selecting(
-                (state + FIRST_PERSON_MODE_AT.load(Ordering::Acquire)) as *mut u32,
+                (state + layout.view_mode_at) as *mut u32,
+                || {
+                    let distance = (state + layout.distance_at) as *mut u32;
+                    let hood = (state + layout.hood_at) as *mut u8;
+                    let cycle = std::mem::transmute::<usize, unsafe extern "C" fn(usize)>(
+                        base + layout.cycle_distance,
+                    );
+                    jaxe_hle::firstperson::cycle_distance(distance, hood, || cycle(state))
+                },
             )
         };
     }
@@ -2768,7 +2778,7 @@ pub fn first_person(blake3_hex: &str, base: usize) {
         return;
     };
     FIRST_PERSON_STATE.store(base + p.view_state, Ordering::Release);
-    FIRST_PERSON_MODE_AT.store(p.view_mode_at, Ordering::Release);
+    let _ = CAMERA_LAYOUT.set((p, base));
     let f = &p.select;
     // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
     // code runs yet; the hook keeps the selector's registers and stack.

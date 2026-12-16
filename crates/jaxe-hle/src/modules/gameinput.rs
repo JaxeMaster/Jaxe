@@ -200,6 +200,28 @@ fn install_console_ctrl_handler() {
 }
 
 pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, want_key_prompts};
+
+pub(super) fn camera_key_down(vk: u8, lparam: isize) {
+    if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
+        return;
+    }
+    let scan = ((lparam >> 16) & 0xff) as u32;
+    let extended = lparam & (1 << 24) != 0;
+    let key = KeyState {
+        scan_code: if extended { 0xe000 | scan } else { scan },
+        virtual_key: match vk {
+            0x10 => if scan == 0x36 { 0xa1 } else { 0xa0 },
+            0x11 => 0xa2 + u8::from(extended),
+            0x12 => 0xa4 + u8::from(extended),
+            _ => vk,
+        },
+        ..Default::default()
+    };
+    if native_mouse::camera_key_held(&[key]) {
+        crate::firstperson::camera_press();
+    }
+}
+
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -1127,9 +1149,11 @@ impl State {
         // store page's message) held for the title while its store page is closed.
         crate::mousehook::watch_store_page();
         let confirm = crate::mousehook::confirm_wanted();
-        // The camera key (V) cycles the title's camera distances and first person (`crate::firstperson::camera`);
-        // the controller's View is the title's map and stays its own.
-        crate::firstperson::camera(mnk_active && native_mouse::camera_key_held(&keys));
+        // Only poll fallback windows. The title window handles even sub-frame taps directly.
+        crate::firstperson::camera(
+            mnk_active && native_mouse::camera_key_held(&keys)
+                && !super::lifecycle::foreground_receives_key_messages(),
+        );
         let confirm_filter = |mut pad: PadState| {
             if confirm {
                 pad.buttons |= A;
