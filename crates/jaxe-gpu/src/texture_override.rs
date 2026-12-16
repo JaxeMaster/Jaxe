@@ -14,6 +14,8 @@
 //! then it shows the title's texels. The thread paints at most [`BATCH`]
 //! textures per [`GAP`], so that no submission carries thousands of copies
 //! (one that did lost the device).
+//! The copy aside of a texture the title has let go of goes too, on the
+//! thread's next look (`crate::mips::prune_backups`).
 //!
 //! Formats written: BC1-BC7 (simple encoders: one subset, one region) and
 //! the plain 8/16/32-bit ones in [`encoding`]. Only plain 2D textures are
@@ -99,6 +101,7 @@ fn watch() {
                         continue;
                     }
                     since_look = Duration::ZERO;
+                    crate::mips::prune_backups();
                     let ids: Vec<(u32, u32)> = live()
                         .as_ref()
                         .map(|m| m.keys().copied().collect())

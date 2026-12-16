@@ -1648,6 +1648,46 @@ pub(crate) fn source_of(hosted: &Arc<Hosted>) -> Arc<Hosted> {
 static RETIRED: Mutex<Vec<(std::time::Instant, Arc<Hosted>)>> = Mutex::new(Vec::new());
 const RETIRE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Copies aside of textures the title has let go of (held by nothing but
+/// [`BACKUPS`]) go too, so that a long session with overrides does not keep
+/// every texture it ever painted on the card; old copies given back go as
+/// well. The number of copies let go.
+pub(crate) fn prune_backups() -> usize {
+    let mut b = BACKUPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut gone = Vec::new();
+    if let Some(b) = b.as_mut() {
+        for list in b.values_mut() {
+            list.retain(|(hosted, twin)| {
+                // A queued copy or a handle holds another reference.
+                let held = Arc::strong_count(hosted) > 1;
+                if !held {
+                    gone.push((hosted.clone(), twin.clone()));
+                }
+                held
+            });
+        }
+        b.retain(|_, list| !list.is_empty());
+    }
+    let now = std::time::Instant::now();
+    let old: Vec<(std::time::Instant, Arc<Hosted>)>;
+    {
+        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+        let cut = retired.partition_point(|(at, _)| now.duration_since(*at) >= RETIRE_FOR);
+        let keep = retired.split_off(cut);
+        old = std::mem::replace(&mut *retired, keep);
+        for (hosted, twin) in &gone {
+            with_twins(|t| t.remove(&(Arc::as_ptr(hosted) as usize)));
+            retired.push((now, twin.clone()));
+        }
+    }
+    drop(b);
+    let n = gone.len();
+    // Let go after the locks (COM releases can enter the driver).
+    drop(gone);
+    drop(old);
+    n
+}
+
 /// Overrides of `contents` are gone: the textures they painted on the card
 /// get the title's texels back from their copies aside. The number given back.
 pub(crate) fn restore_many(contents: &[Content]) -> usize {
