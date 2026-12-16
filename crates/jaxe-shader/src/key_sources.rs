@@ -34,7 +34,7 @@ struct Kept {
 const KEPT: &[Kept] = &[
     Kept {
         path: "emit/bitcode.rs",
-        ours: 0xa1d9a5ecdde66b86,
+        ours: 0xb0e9070a33fda086,
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode.rs.txt"),
         upstream_fnv: 0x8bd579a654de384a,
     },
