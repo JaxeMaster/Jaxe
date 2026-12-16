@@ -51,7 +51,8 @@ cbuffer Record : register(b0) {
     uint stride;
     uint records;
     uint args_offset;
-    // Bit 0: a count buffer bounds the records. Bit 2: one dispatch,
+    // Bit 0: a count buffer bounds the records. Bit 1: the watched mesh
+    // and pixel pair (telemetry only). Bit 2: one dispatch,
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
     // the check below.
     uint has_count;
@@ -104,6 +105,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         eff_count = 0;
     }
     bool split = (has_count & 4u) != 0;
+    bool watched = (has_count & 2u) != 0;
     if ((has_count & 1u) != 0) {
         eff_count = min(eff_count, count_buf[count_offset / 4u]);
     }
@@ -168,11 +170,12 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         }
         asked = g.x;
         g = uint3(g.x, min(g.y, 1u), min(g.z, 1u));
-        // Word 4 counts bad dimensions once per active mesh record, before
-        // the list budget can empty an otherwise valid dispatch.
+        // Words 10..12 count checked, bad dimensions and budget drops.
+        // Words 13..15 are the same counters for the watched pair only.
         if (any(g != orig)) {
             uint was;
-            InterlockedAdd(budget[4], 1u, was);
+            InterlockedAdd(budget[11], 1u, was);
+            if (watched) InterlockedAdd(budget[14], 1u, was);
         }
         cost = g.x * g.y * g.z * 128u;
         groups = g;
@@ -252,6 +255,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     }
     GroupMemoryBarrierWithGroupSync();
     bool over = active && group_all_fit == 0u && fits[gi] == 0u;
+    if (over && rkind > 2) {
+        uint was;
+        InterlockedAdd(budget[12], 1u, was);
+        if (watched) InterlockedAdd(budget[15], 1u, was);
+    }
     if (active) {
         // Diagnostics, budget words 5 and 6: aggregate changed records in
         // group-shared memory instead of issuing per-thread global atomics,
@@ -273,8 +281,9 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     if (gi == 0 && n > 0) {
         uint was;
         if (rkind > 2) {
-            // Word 3 includes empty records, even an entire group of them.
-            InterlockedAdd(budget[3], n, was);
+            // Count empty records too, even an entire group of them.
+            InterlockedAdd(budget[10], n, was);
+            if (watched) InterlockedAdd(budget[13], n, was);
             if (all_asked != 0) {
                 InterlockedMax(budget[1], largest_asked, was);
                 InterlockedAdd(budget[2], all_asked, was);
@@ -523,15 +532,18 @@ pub(crate) fn bound_mesh(
     stride: u32,
     records: u32,
     count: Option<(&ID3D12Resource, u64)>,
+    watched: bool,
 ) -> Option<(ID3D12Resource, u64)> {
     let bytes = mesh_bytes(stride, records, src.1, count.map(|(_, off)| off))?;
     let (c, budget) = (clamp()?, list.budget()?);
     let (dst, at) = list.indirect_slot(bytes)?;
     let spec = (MESH, stride, records);
-    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, 0).then_some((dst, at))
+    let flags = if watched { WATCHED_MESH } else { 0 };
+    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, flags).then_some((dst, at))
 }
 
 /// Bits of the clamp's `has_count`.
+const WATCHED_MESH: u32 = 2;
 const IN_PARTS: u32 = 4;
 /// The check of a record executed as made ([`record_check`]).
 #[cfg(feature = "diagnostics")]
@@ -799,7 +811,7 @@ fn clamp_into_at(
 
 /// Records the clamp, the records written from `dst_at` bytes into `dst`,
 /// with no barrier and no transition ([`record_passes`]). `how`:
-/// [`IN_PARTS`], one dispatch in parts ([`bound_split`]); 0, not. False,
+/// [`IN_PARTS`] splits one dispatch, [`WATCHED_MESH`] adds counters. False,
 /// with nothing recorded, if the layout or the addresses do not fit the
 /// clamp.
 #[allow(clippy::too_many_arguments)]
@@ -923,7 +935,7 @@ mod clamp_shader_tests {
     use windows::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingleObject};
     use windows::core::{Interface, PCSTR, s};
 
-    use super::{IN_PARTS, MESH, SOURCE, make_for, mesh_bytes, record_clamp_at};
+    use super::{IN_PARTS, MESH, SOURCE, WATCHED_MESH, make_for, mesh_bytes, record_clamp_at};
 
     #[test]
     fn mesh_guard_checks_layout_and_dispatch_limit() {
@@ -1219,7 +1231,7 @@ mod clamp_shader_tests {
                 (&padded_src, 4),
                 Some((&count, 8)),
                 (MESH, 16, 5),
-                0,
+                WATCHED_MESH,
             ));
             assert!(record_clamp_at(
                 &clamp,
@@ -1298,7 +1310,7 @@ mod clamp_shader_tests {
             );
             assert_eq!(*split_budget_p.add(0), 115_200 * 64);
             assert_eq!(
-                *split_budget_p.add(3),
+                *split_budget_p.add(10),
                 0,
                 "compute is excluded from mesh totals"
             );
@@ -1321,8 +1333,10 @@ mod clamp_shader_tests {
             assert_eq!(*mesh_budget_p.add(0), 60 * 128);
             assert_eq!(*mesh_budget_p.add(1), 50, "largest_asked = 50");
             assert_eq!(*mesh_budget_p.add(2), 60, "all_asked = 10 + 50");
-            assert_eq!(*mesh_budget_p.add(3), 3);
-            assert_eq!(*mesh_budget_p.add(4), 1);
+            assert_eq!(
+                std::slice::from_raw_parts(mesh_budget_p.add(10), 6),
+                &[3, 1, 0, 0, 0, 0]
+            );
             assert_eq!(*mesh_budget_p.add(5), 1, "1 mesh sentinel record changed");
             assert_eq!(*mesh_budget_p.add(6), 3, "all 3 mesh records counted");
 
@@ -1333,8 +1347,10 @@ mod clamp_shader_tests {
             assert_eq!(&out[8..12], &[0, 0, 0, 9]);
             assert_eq!(&out[12..16], &[0, 0, 0, 10]);
             assert_eq!(out[16], 123, "the inactive tail stays untouched");
-            assert_eq!(*padded_budget_p.add(3), 4, "only active records");
-            assert_eq!(*padded_budget_p.add(4), 2, "bad x and bad y/z");
+            assert_eq!(
+                std::slice::from_raw_parts(padded_budget_p.add(10), 6),
+                &[4, 2, 1, 4, 2, 1]
+            );
             assert_eq!(*padded_budget_p.add(5), 3, "also includes the budget cut");
             assert_eq!(*count_p.add(2), 4);
             assert_eq!(

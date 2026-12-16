@@ -3873,10 +3873,21 @@ pub(crate) fn dred_on() -> bool {
 static MESH_GROUPS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
-/// Cumulative active mesh records and records with out-of-range dimensions.
+/// Active mesh records, invalid dimensions and budget drops, first for
+/// all guarded records, then for the shader pair tracked in execute_indirect.
 /// Read with the other budget words one list use late, without a GPU wait.
-static MESH_GUARD: [std::sync::atomic::AtomicU64; 2] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static MESH_GUARD: [std::sync::atomic::AtomicU64; MESH_GUARD_WORDS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; MESH_GUARD_WORDS];
+const BASE_BUDGET_WORDS: usize = 10;
+const MESH_GUARD_WORDS: usize = 6;
+
+fn budget_words() -> usize {
+    if crate::indirect::mesh_guard_enabled() {
+        BASE_BUDGET_WORDS + MESH_GUARD_WORDS
+    } else {
+        BASE_BUDGET_WORDS
+    }
+}
 
 /// The indirect budget the lists spent since the last frame line (a run
 /// late, as [`MESH_GROUPS`]): the most one list's run spent, and the runs
@@ -15089,11 +15100,11 @@ impl HostList {
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
                 MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
                 MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
-                // Words 3 and 4 belong only to the mesh guard. The general
+                // Words 10..15 belong only to the mesh guard. The general
                 // clamp totals below include split compute and budget cuts.
                 if crate::indirect::mesh_guard_enabled() {
                     for (k, note) in MESH_GUARD.iter().enumerate() {
-                        let n = words.add(3 + k).read_volatile();
+                        let n = words.add(BASE_BUDGET_WORDS + k).read_volatile();
                         if n != 0 {
                             note.fetch_add(u64::from(n), Ordering::Relaxed);
                         }
@@ -15121,7 +15132,7 @@ impl HostList {
                     asked[1].fetch_max(u64::from(words.add(8).read_volatile()), Ordering::Relaxed);
                     asked[2].fetch_max(u64::from(words.add(9).read_volatile()), Ordering::Relaxed);
                 }
-                for k in 0..10 {
+                for k in 0..budget_words() {
                     words.add(k).write_volatile(0);
                 }
             })));
@@ -15153,12 +15164,13 @@ impl HostList {
     fn zero_card_budget(&self, card: &ID3D12Resource) {
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
-        let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| {
+        let zeros = std::array::from_fn::<_, { BASE_BUDGET_WORDS + MESH_GUARD_WORDS }, _>(|i| {
             D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
-                Dest: at + offset,
+                Dest: at + 4 * i as u64,
                 Value: 0,
             }
         });
+        let zeros = &zeros[..budget_words()];
         if draw_fast() {
             self.note_gpu_work();
             // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List2);
@@ -15222,7 +15234,8 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
             // The budget spent too, for the frame line (`BUDGET_SPENT`).
-            self.list.CopyBufferRegion(mapped, 0, card, 0, 40);
+            self.list
+                .CopyBufferRegion(mapped, 0, card, 0, 4 * budget_words() as u64);
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -17062,10 +17075,13 @@ impl Meter {
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
         if crate::indirect::mesh_guard_enabled() {
-            let [checked, invalid] = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
+            let [checked, invalid, dropped, pair_checked, pair_invalid, pair_dropped] =
+                MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
             if checked != 0 {
                 tracing::info!(
-                    "indirect mesh guard totals: checked={checked} invalid_dimensions={invalid}"
+                    frame = crate::frame::current(),
+                    "indirect mesh guard totals: checked={checked} invalid_dimensions={invalid} budget_drops={dropped} \
+                     pair_checked={pair_checked} pair_invalid={pair_invalid} pair_budget_drops={pair_dropped}"
                 );
             }
         }

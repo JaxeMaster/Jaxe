@@ -8812,9 +8812,19 @@ impl State {
             } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
-                match crate::indirect::bound_mesh(list, src, stride, max, count_arg) {
+                // This pair recurred at the first unfinished ExecuteIndirect.
+                // Tag its counters only. All mesh draws use the same bounds.
+                let watched = matches!(p.stages.as_slice(), [mesh, pixel, ..]
+                    if mesh.shader.hash == "4e12d1e7c112dfc2" && pixel.shader.hash == "a5650efaef2741c6");
+                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watched) {
                     Some(scratch) => {
                         mesh_guarded = true;
+                        if watched {
+                            static PAIR: std::sync::Once = std::sync::Once::new();
+                            PAIR.call_once(|| {
+                                tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching pair")
+                            });
+                        }
                         static FIRST: std::sync::Once = std::sync::Once::new();
                         FIRST.call_once(|| {
                             tracing::info!(
