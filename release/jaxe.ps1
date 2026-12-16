@@ -1,6 +1,6 @@
 ﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
-param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark)
+param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -56,6 +56,11 @@ public class FlatCombo : ComboBox {
 $Root = $PSScriptRoot
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
+if ($IrradianceLimit) {
+    if (!$NoGui -or $Benchmark -or $Tune) { throw 'Use Jaxe-Irradiance-Limit.cmd to launch this profile.' }
+    $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
+    if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+}
 $ExeMain = $Exe
 # RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
 # after 10-30 min, crashes in fights, fps falling to ~9 after a while; no RDNA2 card here to find the cause). Auto runs
@@ -863,6 +868,8 @@ function Get-Launch($hw, $s) {
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $e[$k] = $v } }
+    # Force the game's documented on value for a temporal lighting comparison.
+    if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
@@ -2287,6 +2294,57 @@ function Start-Benchmark($s, $hw) {
     }
     $r
 }
+# Reproduce the Radeon lighting run with its GPU copies, barriers and counters.
+# Keep the rest of the user's graphics and hardware profile.
+function Set-IrradianceLimitProfile($launch) {
+    $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
+    foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
+            'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
+            'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
+            'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
+        if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
+            throw "Incomplete irradiance profile. Missing $required"
+        }
+    }
+    $launch.Game['frame_rate'] = '0'
+    # The observed run used the pre-12.16 High profile. Keep the two
+    # later launcher-only quality keys out of its settings writes.
+    $launch.Game['taa'] = 'default'
+    $launch.Game['reflection_quality'] = 'default'
+    $launch.Game['directional_shadow_quality'] = 'default'
+    $launch.Game.Remove('local_shadow_quality')
+    $launch.Game.Remove('tex_lod_scale_global')
+    $launch.Game['motion_blur'] = 'default'
+    $launch.Game['upscaler_sharpening'] = '0.4'
+    $launch.Summary = ($launch.Summary -replace '\b\d+ fps\b', 'uncapped') + ', irradiance limit trace'
+    $e = $launch.Env
+    $e.JAXE_SHADER_REPLACE = $profile
+    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    $e.JAXE_PRELOAD_THREADS = '24'
+    $e.JAXE_SUBRENDER_WORKERS = '5'
+    $e.JAXE_LOG = 'info'
+    $e.Remove('JAXE_LIGHTING_TAA')
+    # The RX 9000 preset gained these switches after the reference launcher.
+    $e.JAXE_ALIAS_SHARE = '0'
+    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+        $e.Remove("JAXE_$flag")
+    }
+    # The guard needs the ordered graphics queue. Broad probe captures would
+    # disable the limit trace and change the synchronization under test.
+    foreach ($flag in 'FRAME_RATE','ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
+            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
+            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+        $e["JAXE_$flag"] = '0'
+    }
+    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
+            'IRRADIANCE_LIMIT_TRACE') {
+        $e["JAXE_$flag"] = '1'
+    }
+}
+
 function Start-Game($s, $hw) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
@@ -2399,6 +2457,10 @@ function Start-Game($s, $hw) {
         }
     }
     Set-FrameGenKey $l
+    if ($script:IrradianceLimit) {
+        Set-IrradianceLimitProfile $l
+        $env:RUST_LOG = 'info'
+    }
     Set-GameSettings $l.Game
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
@@ -2859,6 +2921,7 @@ if ($s.CacheDir) { $Cache = $s.CacheDir }
 if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) { Remove-OldMods }
 # -Tune <fps>: the tuner without the window (and without its question).
 if ($Tune) { Invoke-Tune $Tune; exit }
+if ($IrradianceLimit) { $s.Engine = 'Newest' }
 if ($NoGui) { if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }; exit }
 
 Add-Type -Namespace jaxeLauncher -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr h, int a, ref int v, int s);'
@@ -8046,6 +8109,23 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
+        ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
+        ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')
+        ,@('JAXE_LOCAL_SHADOW_ISOLATION', '1', 'AMD test: isolate matching auxiliary local shadow depth writes. Use observe to log matches only.')
+        ,@('JAXE_LIGHTING_TAA', '1', 'Request native temporal anti-aliasing mode 1 instead of the game default. Keeps the selected upscaler.')
+        ,@('JAXE_FINAL_GATHER_0', '1', 'Experimental AMD FinalGather shader 2dc364df5d3278b8.')
+        ,@('JAXE_FINAL_GATHER_1', '1', 'Experimental AMD FinalGather shader 940c2635dc1312f4.')
+        ,@('JAXE_REFLECTION_PROBES', '1', 'Sample reflection passes and log dispatch history with lighting probes.')
+        ,@('JAXE_REFLECTION_RULES', '1', 'Apply linked temporal cache and spatial-filter corrections. Changes the four affected shader keys.')
+        ,@('JAXE_FIXED_PARITY', '1', 'Test fixed checkerboard parity in selected FinalGather replacements. Keeps frame-varying noise.')
+        ,@('JAXE_REFLECTION_SYNC', '1', 'AMD test: GPU barriers before and after recognized reflection passes.')
+        ,@('JAXE_LIGHTING_PROBES', '1', 'AMD diagnostics: measure lighting and FSR textures around flicker events. Off by default. May affect performance.')
+        ,@('JAXE_LIGHTING_DEEP', '1', 'Identify candidate atlas writers and measure adjacent shadow updates. Requires lighting probes.')
+        ,@('JAXE_PROBE_CHAIN', '1', 'Sample ray records, atlas injection, filter mips and temporal GI. Enable the lighting monitor and probes too. Readbacks can affect timing.')
+        ,@('JAXE_PROBE_CHAIN_SYNC', '1', 'AMD test with GPU barriers around probe lighting passes. Can reduce frame rate. Independent of diagnostic readbacks.')
+        ,@('JAXE_KEEP_READBACK', '0', 'AMD test: allow splitting submissions with pending texture readbacks when send-as-prepared is live.')
+        ,@('JAXE_RT_MIN_T', '0', 'AMD test: disable the nonnegative ray start guard. Changes the shader cache key.')
         ,@('JAXE_BARRIER_RANGE_DEDUP', '0', 'Turns off dropping repeated GPU barriers for the same texture parts (on by default; also off with JAXE_BARRIER_DEDUP=0).')
         ,@('JAXE_RT_FAST_TRACE', 'blas', 'Ray tracing structures: 1 = fast tracing (RX 9000 default); blas / tlas_fast = faster building. blas and tlas_fast were slower on RX 9000 in tests.')
         ,@('JAXE_RT_NO_UPDATE', '1', 'Testing: ray tracing structures rebuilt in full instead of updated.')
