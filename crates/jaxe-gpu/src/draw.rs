@@ -8705,7 +8705,7 @@ impl State {
         const DRAW: u32 = 0;
         const INDEXED: u32 = 1;
         const DISPATCH: u32 = 2;
-        const MESH: u32 = 10;
+        use crate::indirect::MESH;
         // (done: nothing of it exists)
         if kind != DISPATCH && self.masked_out() {
             return true;
@@ -8793,7 +8793,7 @@ impl State {
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
-        let (bounded, at) = {
+        let (bounded, at, mesh_guarded) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
@@ -8804,15 +8804,34 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`), and the title bounds nothing itself;
-            // a clamp pass per such
-            // record changed the counts of none. The list's budget does not
-            // apply to it. Records executed in parts are clamped: a clamp
-            // binds a compute pipeline of its own and copies clamped active
-            // records into a place of a scratch buffer.
-            let unclamped = parts.is_none();
+            // `cut`). Only split dispatches and explicitly guarded mesh
+            // draws use the clamp's scratch buffer and the list's budget.
+            let mut mesh_guarded = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
+            } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
+                let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                let src = (&args.buffer, offset);
+                match crate::indirect::bound_mesh(list, src, stride, max, count_arg) {
+                    Some(scratch) => {
+                        mesh_guarded = true;
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| {
+                            tracing::info!(
+                                "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT=1)"
+                            )
+                        });
+                        Some(scratch)
+                    }
+                    None => {
+                        static FAILED: std::sync::Once = std::sync::Once::new();
+                        FAILED.call_once(|| tracing::warn!(
+                            stride, max, offset,
+                            "indirect mesh guard unavailable for this draw, using original arguments (reported once)"
+                        ));
+                        Some((args.buffer.clone(), offset))
+                    }
+                }
             } else {
                 Some((args.buffer.clone(), offset))
             };
@@ -8835,14 +8854,14 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if !unclamped || checked {
+            if parts.is_some() || mesh_guarded || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
-            (bounded, at)
+            (bounded, at, mesh_guarded)
         };
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
@@ -9040,6 +9059,9 @@ impl State {
                     args.writes_pending(),
                     base + actual_offset
                 );
+                if mesh_guarded {
+                    let _ = write!(text, " mesh_guard=1 src_offset={offset:#x}");
+                }
                 if let Some((s, addr)) = &counter {
                     let _ = write!(
                         text,

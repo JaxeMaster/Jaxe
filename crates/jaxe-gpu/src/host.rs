@@ -3873,6 +3873,11 @@ pub(crate) fn dred_on() -> bool {
 static MESH_GROUPS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
 
+/// Cumulative active mesh records and records with out-of-range dimensions.
+/// Read with the other budget words one list use late, without a GPU wait.
+static MESH_GUARD: [std::sync::atomic::AtomicU64; 2] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
 /// The indirect budget the lists spent since the last frame line (a run
 /// late, as [`MESH_GROUPS`]): the most one list's run spent, and the runs
 /// that spent all of it (their later records ran empty).
@@ -15084,6 +15089,16 @@ impl HostList {
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
                 MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
                 MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
+                // Words 3 and 4 belong only to the mesh guard. The general
+                // clamp totals below include split compute and budget cuts.
+                if crate::indirect::mesh_guard_enabled() {
+                    for (k, note) in MESH_GUARD.iter().enumerate() {
+                        let n = words.add(3 + k).read_volatile();
+                        if n != 0 {
+                            note.fetch_add(u64::from(n), Ordering::Relaxed);
+                        }
+                    }
+                }
                 // Word 0: the budget the last run spent (with the card's
                 // copy, as the list's end copied it here).
                 let spent = u64::from(words.read_volatile());
@@ -17046,6 +17061,14 @@ impl Meter {
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
+        if crate::indirect::mesh_guard_enabled() {
+            let [checked, invalid] = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
+            if checked != 0 {
+                tracing::info!(
+                    "indirect mesh guard totals: checked={checked} invalid_dimensions={invalid}"
+                );
+            }
+        }
         let [spent, full] = [0, 1].map(|i| BUDGET_SPENT[i].swap(0, Ordering::Relaxed));
         tracing::debug!(
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame \
