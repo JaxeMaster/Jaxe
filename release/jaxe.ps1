@@ -9120,32 +9120,72 @@ $tuneBtn = New-Btn (TL 'ui.tuneBtn' 'Run tune') 'Btn' 'E768'; $tuneBtn.Margin = 
 $tuneBtn.Add_Click({ Read-Form; Invoke-Tune ([int]$tuneBox.SelectedItem) })
 [void](Add-Kids $tuneRow @($tuneBox, $tuneBtn))
 $acTune.Slot.Content = $tuneRow
-# A fixed 32 GB page file on the Windows drive: the game commits far more than 16 GB RAM holds, and a small or
-# growing page file ends in "out of memory" crashes and stalls while Windows grows it. Needs admin and a restart.
+function Select-PagefileDrive {
+    $disks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType = 3' -ErrorAction Stop |
+        Where-Object { $_.DeviceID -cmatch '^[A-Z]:$' -and $null -ne $_.FreeSpace } |
+        Sort-Object DeviceID)
+    if (-not $disks.Count) { throw 'No fixed drives available.' }
+
+    $dlg = New-UiDialog (TL 'page.title' 'Set 32 GB page file') 480
+    $box = New-Object Windows.Controls.ComboBox
+    $box.Margin = '0,0,0,12'
+    $box.MaxDropDownHeight = 240
+    foreach ($disk in $disks) {
+        $name = $disk.DeviceID
+        if ($name -eq $env:SystemDrive) { $name += ' (Windows)' }
+        elseif ($disk.VolumeName) { $name += ' ' + $disk.VolumeName }
+        $label = (TL 'page.free' '{0}  -  {1:N0} GB free') -f $name, [math]::Floor($disk.FreeSpace / 1GB)
+        $index = $box.Items.Add($label)
+        if ($disk.DeviceID -eq $env:SystemDrive) { $box.SelectedIndex = $index }
+    }
+    if ($box.SelectedIndex -lt 0) { $box.SelectedIndex = 0 }
+    $note = New-Tb (TL 'page.note' 'Requires 40 GB free, administrator access and a restart. This turns off automatic page file management for all drives and does not move existing page files.') 13 'MutedBrush' -Wrap
+    [void]$dlg.Body.Children.Add((Add-Kids (New-Stack) @($box, $note)))
+    [void](Add-DialogButton $dlg (TL 'page.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'ui.pageBtn' 'Set page file') 'BtnAccent' { [Windows.Window]::GetWindow($this).DialogResult = $true })
+    if ($dlg.Win.ShowDialog() -and $box.SelectedIndex -ge 0) { $disks[$box.SelectedIndex].DeviceID }
+}
+
 function Set-Pagefile32 {
     $want = 32768
-    $drive = $env:SystemDrive
+    try { $drive = Select-PagefileDrive }
+    catch { Show-Msg 'Could not list local drives. Check your drives and try again.' 'OK' 'Warning' | Out-Null; return }
+    if ($drive -cnotmatch '^[A-Z]:$') { return }
     $cur = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$drive*" })
     $auto = (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
     if (-not $auto -and $cur.Count -and $cur[0].InitialSize -ge $want) { Show-Msg "The page file on $drive is already set to $($cur[0].InitialSize) MB. Nothing to change." | Out-Null; return }
-    $free = [math]::Floor((Get-PSDrive $drive.TrimEnd(':')).Free / 1GB)
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive' AND DriveType = 3" -ErrorAction SilentlyContinue
+    if ($null -eq $disk.FreeSpace) { Show-Msg "$drive is no longer available. Choose another drive." 'OK' 'Warning' | Out-Null; return }
+    $free = [math]::Floor($disk.FreeSpace / 1GB)
     if ($free -lt 40) { Show-Msg "$drive has $free GB free; a 32 GB page file needs about 40 GB free. Free some space first." 'OK' 'Warning' | Out-Null; return }
-    if ((Show-Msg "Set a fixed 32 GB page file on $drive?`n`nWindows asks for admin rights, and the change takes effect after a restart. It uses 32 GB of disk space." 'YesNo' 'Question') -ne 'Yes') { return }
     $cmd = @"
+`$ErrorActionPreference = 'Stop'
+`$disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive' AND DriveType = 3"
+if (`$disk.FreeSpace -lt 40GB) { exit 1 }
 `$cs = Get-CimInstance Win32_ComputerSystem
 if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$false } }
-`$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
-if (-not `$pf) { `$pf = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = '$drive\pagefile.sys' } }
-Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+try {
+    `$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
+    `$sizes = @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+    if (`$pf) {
+        Set-CimInstance -InputObject `$pf -Property `$sizes
+    } else {
+        `$sizes.Name = '$drive\pagefile.sys'
+        New-CimInstance -ClassName Win32_PageFileSetting -Property `$sizes | Out-Null
+    }
+} catch {
+    if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$true } }
+    exit 1
+}
 "@
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -EncodedCommand $enc" }
     catch { Show-Msg 'The page file was not changed (admin rights were refused).' 'OK' 'Warning' | Out-Null; return }
     $now = @(Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "$drive*" })
-    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
+    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want -and $now[0].MaximumSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
     else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
 }
-$acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "A fixed page file on the Windows drive stops the out-of-memory crashes and stalls 16 GB PCs get. Needs admin rights and a restart.")
+$acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "Choose a drive for a fixed 32 GB page file. Requires administrator access and a restart.")
 $pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'
 $pageBtn.Add_Click({ Set-Pagefile32 })
 $acPage.Slot.Content = $pageBtn
