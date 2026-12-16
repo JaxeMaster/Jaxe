@@ -2509,7 +2509,9 @@ function Install-Update($r) {
         # previous one's (2026.12.11.1), so the launcher showed the old version and offered the same update again.
         if ($asset.name -match '^jaxe-v(.+)\.zip$') { Set-Content -LiteralPath (Join-Path $Root 'version.txt') $Matches[1] -Encoding ASCII }
         Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
-        Start-Process -FilePath (Join-Path $Root 'jaxe Launcher.cmd') -WorkingDirectory $Root
+        # Start again the way players start it: jaxe Launcher.exe (no console window), or the .cmd in an older folder.
+        $again = Join-Path $Root 'jaxe Launcher.exe'; if (-not (Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+        Start-Process -FilePath $again -WorkingDirectory $Root
         if ($f) { $f.Close() }
     } catch { Show-Msg "Update failed: $($_.Exception.Message)`nYour settings and saves were not touched; the release page opens." 'OK' 'Error' | Out-Null; Start-Process $r.html_url }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
@@ -2539,8 +2541,13 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'jaxe.lnk'
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
-        $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        # jaxe Launcher.exe when the folder has it (the shortcut then opens a program, not PowerShell).
+        $starter = Join-Path $Root 'jaxe Launcher.exe'
+        if (Test-Path -LiteralPath $starter) { $l.TargetPath = $starter; $l.Arguments = '' }
+        else {
+            $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        }
         $l.WorkingDirectory = $Root
         $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
         $l.Description = 'jaxe launcher'
