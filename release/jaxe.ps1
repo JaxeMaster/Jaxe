@@ -630,6 +630,8 @@ function Get-Launch($hw, $s) {
     # Daniel NeuralHub, FSR 4 Fast, RTGI, GI and AMD Look. Disabled automatically during benchmarks.
     if (-not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
         $nrFg = if ($amdnr -and $amdnr.FgMode) { $amdnr.FgMode } else { [string]$s.AmdNrFgMode }
+        # The suite replaces standalone OptiScaler. Pass its XeFG request to the suite before clearing $opti.
+        if ($opti -and $opti.Mode -eq 'xefg') { $nrFg = "XeFG $($opti.Count)x" }
         # A plain pick on the Frame generation page (XeSS 2x-4x, FSR 2x) runs jaxe's own generator, never AMD-NR's.
         if ($fgPick -match '^(XeSS [2-4]x|FSR 2x)$') { $nrFg = 'Off' }
         $nrCount = 0
