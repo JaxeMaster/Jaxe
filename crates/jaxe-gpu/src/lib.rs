@@ -73,6 +73,8 @@ mod made;
 mod minmax_watch;
 /// Streamed mip levels on the card, under handles (in the title's memory's place).
 pub mod mips;
+/// Live texture overrides for native mods (exported by the exe as `larp_texture_*`).
+pub mod texture_override;
 mod ownedslab;
 pub mod pager;
 /// What ends the host's render passes, counted.

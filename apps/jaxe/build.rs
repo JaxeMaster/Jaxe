@@ -32,6 +32,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        // Live texture overrides for native mods (`src/texture_api.rs`).
+        for f in ["api_version", "list", "override", "clear"] {
+            println!("cargo:rustc-link-arg-bins=/EXPORT:larp_texture_{f}");
+        }
         // Exports from an executable need no import library: none is
         // written (link.exe's "Creating library" line, a build warning
         // where the tools' messages are not in English).

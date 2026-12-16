@@ -18,6 +18,7 @@ mod pieces;
 mod run;
 mod shader;
 mod subrender;
+mod texture_api;
 mod translate;
 mod weather;
 mod ziplogs;
