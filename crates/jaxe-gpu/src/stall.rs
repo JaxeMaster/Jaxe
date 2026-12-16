@@ -49,11 +49,15 @@ pub(crate) enum Doing {
     PipelineWait,
     /// Making a pipeline on this thread (a draw or dispatch waits for it).
     PipelineMake,
+    /// Recording or submitting a relay readback (argument: its private fence target).
+    RelayReadback,
+    /// Waiting for the relay's private readback fence.
+    ReadbackWait,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 12] = [
+        const ALL: [Doing; 14] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -66,6 +70,8 @@ impl Doing {
             Doing::WideWait,
             Doing::PipelineWait,
             Doing::PipelineMake,
+            Doing::RelayReadback,
+            Doing::ReadbackWait,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -177,6 +183,8 @@ fn zone(what: Doing) -> jaxe_tracy::Zone {
         Doing::WideWait => at!("wait: the other threads' refresh jobs"),
         Doing::PipelineWait => at!("pipeline: wait for another thread's"),
         Doing::PipelineMake => at!("pipeline: make here"),
+        Doing::RelayReadback => at!("relay: submit readback"),
+        Doing::ReadbackWait => at!("relay: wait for readback"),
     })
 }
 
@@ -379,7 +387,12 @@ pub(crate) fn say(why: &str) {
         }
         let thread = s.thread.load(Relaxed);
         let arg = s.arg.load(Relaxed);
-        let at = format!("at {arg:#x}");
+        let at = match what {
+            Doing::CardWait | Doing::RelayReadback | Doing::ReadbackWait => {
+                format!("target fence {arg}")
+            }
+            _ => format!("at {arg:#x}"),
+        };
         lines.push(format!(
             "thread {thread} \"{}\": {what:?} {at} for {} ms",
             name_of(thread),
@@ -388,7 +401,8 @@ pub(crate) fn say(why: &str) {
     }
     // What waiting queues hold: a title thread may wait for a fence whose
     // signal a queue holds behind a wait (`crate::queue::held_report`).
-    let queues = crate::queue::held_report();
+    let mut queues = crate::queue::held_report();
+    queues.push(crate::host::relay_report());
     let locks = crate::watch::locks_state();
     let taker = |w: usize| {
         let (t, at) = (TAKER[w][0].load(Relaxed), TAKER[w][1].load(Relaxed));

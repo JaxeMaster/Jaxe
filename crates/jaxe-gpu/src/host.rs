@@ -2218,8 +2218,7 @@ fn say_answered(what: &str, ms: u64) {
 fn hang_text(what: &str, done: [u64; 2], sent: [u64; 2], submitting: &str) -> String {
     format!(
         "not responding: {what} has waited 10 s for the card: graphics queue at fence {} of {}, compute queue at {} of \
-         {}; {submitting}. The run goes on. If the title crashes within about 20 s of its frames stopping here, with no \
-         host GPU failure line, it ended at this wait; if the card answers, a line after this one says so",
+         {}; {submitting}. The run continues. A later message reports when this wait ends.",
         done[0], sent[0], done[1], sent[1]
     )
 }
@@ -2227,8 +2226,7 @@ fn hang_text(what: &str, done: [u64; 2], sent: [u64; 2], submitting: &str) -> St
 /// [`say_answered`]'s line.
 fn answered_text(what: &str, ms: u64) -> String {
     format!(
-        "responding again: {what}'s wait for the card ended after {ms} ms and the host device is still there. A crash \
-         long after this line is not this wait's"
+        "responding again: {what}'s wait for the card ended after {ms} ms. Frame progress is unconfirmed."
     )
 }
 
@@ -7410,6 +7408,7 @@ fn relay_worker() {
             Ok(items) => host.relay_land(items, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
+                let _noted = crate::stall::doing(crate::stall::Doing::CardWait, target);
                 // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
                     host.fences[queue]
@@ -11021,6 +11020,7 @@ impl Host {
         // event are this thread's.
         let ran = unsafe {
             (|| -> windows::core::Result<u64> {
+                let recording = crate::stall::doing(crate::stall::Doing::RelayReadback, sent);
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in &pieces {
@@ -11064,7 +11064,9 @@ impl Host {
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let waiting = jaxe_tracy::zone!("wait: the card (card copies fetched)");
-                WaitForSingleObject(event, INFINITE);
+                drop(recording);
+                let _noted = crate::stall::doing(crate::stall::Doing::ReadbackWait, sent);
+                wait_card(event, "the relay readback");
                 drop(waiting);
                 Ok(after)
             })()
@@ -11548,6 +11550,7 @@ impl Host {
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
                     let was_working = working(false);
+                    let _noted = crate::stall::doing(crate::stall::Doing::CardWait, value);
                     wait_card(self.event, "a submission waited for at once");
                     stood(waiting);
                     working(was_working);
@@ -16265,6 +16268,45 @@ fn read_pieces(src: *const u8, dst: *mut u8, len: usize, in_place: bool) {
     });
 }
 
+/// The stall watcher must be able to dump stacks even if a driver call
+/// holds the line lock. Never call into D3D12 from this path.
+pub(crate) fn relay_report() -> String {
+    let Ok(line) = LINE.try_lock() else {
+        return "relay: submission line unavailable".into();
+    };
+    let lists = line.lists;
+    let settling = line.settling;
+    let mut pending = 0;
+    let mut first = [None; 2];
+    for item in &line.line {
+        if let Late::Run(flight) = item {
+            pending += 1;
+            first[flight.queue].get_or_insert(flight.fence);
+        }
+    }
+    drop(line);
+    format!(
+        "relay: {lists} lists (limit {LATE_MOST}), landing in progress {settling}, {pending} queued flights, first queued fences graphics {:?}, compute {:?}",
+        first[crate::queues::GRAPHICS],
+        first[crate::queues::COMPUTE]
+    )
+}
+
+#[test]
+fn card_event_distinguishes_timeout_from_completion() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::SetEvent;
+    // SAFETY: this test owns the auto-reset event until close.
+    unsafe {
+        let event = CreateEventW(None, false, false, None).unwrap();
+        assert!(!card_event_ready(event, 0, "test"));
+        SetEvent(event).unwrap();
+        assert!(card_event_ready(event, 0, "test"));
+        assert!(!card_event_ready(event, 0, "test"));
+        CloseHandle(event).unwrap();
+    }
+}
+
 /// The flights in `line`, oldest first.
 fn flights_of(line: &Line) -> Vec<&Flight> {
     line.line
@@ -16342,13 +16384,32 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
 /// when a wait for the card does not end ([`wait_card`]).
 #[cfg(feature = "diagnostics")]
 fn unfinished_flights() {
-    let line = line();
+    let Ok(line) = LINE.try_lock() else {
+        tracing::warn!("unfinished: submission line unavailable");
+        return;
+    };
     let flights = flights_of(&line);
     if flights.is_empty() {
         tracing::warn!("unfinished: no flight in the line");
         return;
     }
     say_flights(&flights, "unfinished", 1, false);
+}
+
+/// A failed OS wait must never authorize reading GPU-owned memory.
+fn card_event_ready(event: HANDLE, timeout_ms: u32, what: &str) -> bool {
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    // SAFETY: the caller keeps the event alive for the entire wait.
+    match unsafe { WaitForSingleObject(event, timeout_ms) } {
+        WAIT_OBJECT_0 => true,
+        WAIT_TIMEOUT => false,
+        status => {
+            let error = std::io::Error::last_os_error();
+            fail(format_args!(
+                "GPU event wait failed for {what} ({status:?}, {error})"
+            ))
+        }
+    }
 }
 
 /// Diagnostics: the rest of a wait for the card that already took long, in
@@ -16359,8 +16420,7 @@ fn unfinished_flights() {
 #[cfg(feature = "diagnostics")]
 fn wait_long(event: HANDLE, what: &str) {
     loop {
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
+        if card_event_ready(event, 1000, what) {
             return;
         }
         // SAFETY: a plain query.
@@ -16381,13 +16441,10 @@ fn wait_long(event: HANDLE, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
-    let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
     #[cfg(feature = "diagnostics")]
     {
         let started = std::time::Instant::now();
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 10_000) } != windows::Win32::Foundation::WAIT_TIMEOUT
-        {
+        if card_event_ready(event, 10_000, what) {
             return;
         }
         tracing::warn!(what, "card wait: not ended after 10 s");
@@ -16408,10 +16465,7 @@ fn wait_card(event: HANDLE, what: &'static str) {
         let mut said = false;
         let mut hang_said = false;
         loop {
-            // SAFETY: an event of ours.
-            if unsafe { WaitForSingleObject(event, 1000) }
-                != windows::Win32::Foundation::WAIT_TIMEOUT
-            {
+            if card_event_ready(event, 1000, what) {
                 if said {
                     let ms = started.elapsed().as_millis() as u64;
                     tracing::warn!(what, ms, "card wait: ended after all");
