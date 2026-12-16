@@ -94,7 +94,7 @@ pub(crate) const SYNC_NONE: u32 = 0;
 pub(crate) const SYNC_ALL: u32 = 0x1;
 const SYNC_DEPTH_STENCIL: u32 = 0x20;
 const SYNC_RENDER_TARGET: u32 = 0x40;
-const SYNC_COMPUTE_SHADING: u32 = 0x80;
+pub(crate) const SYNC_COMPUTE_SHADING: u32 = 0x80;
 pub(crate) const SYNC_COPY: u32 = 0x200;
 pub(crate) const SYNC_EXECUTE_INDIRECT: u32 = 0x800;
 pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
@@ -479,7 +479,6 @@ pub(crate) fn around(
 /// writes the stencil plane alone, which has the depth plane in a read
 /// layout; a depth view that writes no plane and is not sampled, whose
 /// layout, DEPTH_STENCIL_READ, does not hold the copy's read.)
-#[cfg(feature = "diagnostics")]
 pub(crate) fn read_first(texture: &ID3D12Resource, last: u32, depth: bool) -> Option<[Texture; 2]> {
     let layout = match last {
         0x4 => LAYOUT_RENDER_TARGET,
@@ -4300,4 +4299,62 @@ mod alias_zero_tests {
         assert!(!should_fold_barriers(false, true));
         assert!(!should_fold_barriers(true, true));
     }
+}
+
+// Adapted for Jaxe from xmorvay/Morfin 596682cc (GPL-3.0), 2026-12-16.
+/// Records a buffer barrier from `sync`/`access` to the second pair's state
+/// on all of `dst` (an open list; `dst` is borrowed from the caller).
+pub(crate) fn buffer_wait(list: &HostList, dst: &ID3D12Resource, sync: [u32; 2], access: [u32; 2]) {
+    use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER;
+    let barrier = Buffer {
+        sync,
+        access,
+        resource: dst.as_raw(),
+        offset: 0,
+        size: u64::MAX,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_BUFFER,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 {
+            pBufferBarriers: (&barrier as *const Buffer).cast(),
+        },
+    };
+    // SAFETY: an open list; `Buffer` has `D3D12_BUFFER_BARRIER`'s layout;
+    // `barrier` outlives the call.
+    list.note_gpu_work();
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+#[repr(C)]
+struct Buffer {
+    sync: [u32; 2],
+    access: [u32; 2],
+    resource: *mut core::ffi::c_void,
+    offset: u64,
+    size: u64,
+}
+
+pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
+    use windows::core::Interface;
+    let resource = texture.as_raw();
+    let sub = [u32::MAX, 0, 0, 0, 0, 0];
+    [
+        Texture {
+            sync: [SYNC_ALL_SHADING, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS],
+            resource,
+            sub,
+            flags: 0,
+        },
+        Texture {
+            sync: [SYNC_COMPUTE_SHADING, SYNC_ALL_SHADING],
+            access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE],
+            resource,
+            sub,
+            flags: 0,
+        },
+    ]
 }

@@ -256,6 +256,20 @@ impl<'a> Lower<'a> {
                 self.i32_of(v)?
             }
         };
+        // Preserve NaNs for the ordered validity test. Clamp the lower bound
+        // before testing tmax, so a wholly negative interval is rejected.
+        let tmin_bits = if crate::emit::host_is_amd_vendor()
+            && std::env::var("JAXE_RT_MIN_T").as_deref() != Ok("0")
+            && !matches!(site.tmin, Tmin::Const(f) if f >= 0.0 && !f.is_sign_negative())
+        {
+            let t = self.as_float(tmin_bits);
+            let zero = self.s.m.f32(0);
+            let nonpositive = self.s.m.cmp(self.cur, pred::OLE, t, zero);
+            let zero_bits = self.s.m.i32(0);
+            self.s.m.select(self.cur, nonpositive, zero_bits, tmin_bits)
+        } else {
+            tmin_bits
+        };
         bits.push(tmin_bits);
         let x: Vec<V> = bits.iter().map(|&b| self.as_float(b)).collect();
         Ok(Ray {

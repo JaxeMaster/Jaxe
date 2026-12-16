@@ -121,6 +121,11 @@ mod host;
 pub(crate) mod hudless;
 pub use host::{note_title_window, set_cursor_wanted, set_on_close};
 mod indirect;
+mod flash;
+mod lighting;
+mod local_shadow;
+mod lighting_probe;
+pub use lighting_probe::set_lighting_ui;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
@@ -260,3 +265,5 @@ pub use watch::{
 pub fn draws_so_far() -> u64 {
     draw::drawn()
 }
+
+mod reflection;

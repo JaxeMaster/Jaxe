@@ -61,10 +61,76 @@ const S_NOP: u32 = 0xBF80_0000;
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
-    let (len, fnv) = (code.len(), code_key(code));
+    code_rules_for(code.len(), code_key(code))
+}
+
+const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
+const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
+
+fn reflection_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_REFLECTION_RULES").map_or(cfg!(test), |s| s == "1"))
+}
+
+fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
+        .chain(if reflection_enabled() {
+            REFLECTION_CODE
+        } else {
+            &[]
+        })
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
+}
+
+fn lds_rule(len: usize, fnv: u64) -> Option<u32> {
+    if !reflection_enabled() {
+        return None;
+    }
+    LDS_BYTES
+        .iter()
+        .find(|e| e.0 == len && e.1 == fnv)
+        .map(|e| e.2)
+}
+
+pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
+    if reflection_enabled() && LDS_BYTES.iter().any(|e| e.0 == code.len()) {
+        if let Some(bytes) = lds_rule(code.len(), code_key(code)) {
+            return bytes;
+        }
+    }
+    cs.lds_bytes()
+}
+
+#[cfg(test)]
+mod reflection_tests;
+
+fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
+    let mut any = false;
+    for rule in code_rules_for(len, fnv) {
+        let Code {
+            len,
+            fnv,
+            from,
+            to,
+            words,
+            every_host,
+        } = rule;
+        f.u64(1);
+        f.usize(*len);
+        f.u64(*fnv);
+        f.usize(*from);
+        f.usize(*to);
+        f.list(words, |f, &w| f.u32(w));
+        f.bool(*every_host);
+        any = true;
+    }
+    if let Some(bytes) = lds_rule(len, fnv) {
+        f.u64(10);
+        f.u32(bytes);
+        any = true;
+    }
+    any
 }
 
 /// `code` (a program's GFX10 code as stored) with what [`CODE`] replaces in that program on
@@ -477,23 +543,8 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // [`CODE`], by the code of the program `translate` builds from
     // (`NativeProgram::patched_code`), on this host
     let program = super::translated_program(&c).ok();
-    for rule in program.iter().flat_map(|p| code_rules(&p.code)) {
-        let Code {
-            len,
-            fnv,
-            from,
-            to,
-            words,
-            every_host,
-        } = rule;
-        f.u64(1);
-        f.usize(*len);
-        f.u64(*fnv);
-        f.usize(*from);
-        f.usize(*to);
-        f.list(words, |f, &w| f.u32(w));
-        f.bool(*every_host);
-        any = true;
+    if let Some(program) = program {
+        any |= feed_code(&mut f, program.code.len(), code_key(&program.code));
     }
     // [`TABLE`], by the code's key
     let r = rules(&c);

@@ -2815,6 +2815,7 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         if is_amd {
+            crate::lighting::startup(rdna2);
             tracing::info!(
                 bvh_fences = jaxe_shader::emit::bvh_fences_enabled(),
                 rdna2,
@@ -3014,6 +3015,7 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
     /// queue COMPUTE is a compute queue and the list is for it; its
@@ -4787,6 +4789,9 @@ struct Deferred {
     /// What else the list's commands need alive until it has run: a DLSS
     /// feature it evaluated (`crate::dlss`).
     held: Vec<Box<dyn std::any::Any + Send>>,
+    probes: Vec<crate::lighting_probe::Probe>,
+    lighting_ops: Vec<String>,
+    irradiance_pair: crate::lighting_probe::guard::Pair,
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: FastSet<(usize, usize, usize)>,
@@ -4865,6 +4870,9 @@ impl Deferred {
             copies_held,
             held_batches,
             held,
+            probes,
+            lighting_ops,
+            irradiance_pair,
             refreshed,
             textures,
             writes,
@@ -4894,6 +4902,9 @@ impl Deferred {
         copies_held.reuse();
         held_batches.reuse();
         held.reuse();
+        probes.reuse();
+        lighting_ops.reuse();
+        *irradiance_pair = Default::default();
         refreshed.reuse();
         textures.reuse();
         writes.reuse();
@@ -8214,6 +8225,7 @@ impl Host {
                 .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
                 .flatten();
             Ok(HostList {
+                local_shadow: Default::default(),
                 list,
                 kind,
                 list7,
@@ -11715,7 +11727,7 @@ impl Host {
         ends: &[usize],
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         // JAXE_BATCH_SIGNALS: one ECL over all lists, one signal at the end.
-        // Every mark names that final value — conservative for `late_met`
+        // Every mark names that final value â€” conservative for `late_met`
         // (the fence value is monotonically increasing, so the final signal
         // covers at least as much work as each group's original signal).
         // The signal is on the queue before this returns, so any later
@@ -12637,7 +12649,7 @@ impl Host {
                     settled += waited;
                 }
             }
-            PLANNED.with(|p| list.run_deferred(&mut batch, &p.borrow()));
+            PLANNED.with(|p| list.run_deferred(&mut batch, &p.borrow(), queue, this_submission, i));
             sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
@@ -13883,6 +13895,7 @@ impl HostList {
 
     fn clear_inner(&self, chunks_out: Option<&mut Vec<(Chunk, u64)>>) -> u64 {
         self._alive.used();
+        self.local_shadow.reset();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.gpu_work.store(GPU_EMPTY, Ordering::Relaxed);
         {
@@ -14057,7 +14070,6 @@ impl HostList {
 
     /// The list's last use of `copy` ([`HostList::uses`]), if it has one:
     /// for the diagnostics that read a texture inside the list.
-    #[cfg(feature = "diagnostics")]
     pub(crate) fn last_use(
         &self,
         copy: &std::sync::Arc<crate::resource::HostTexture>,
@@ -14524,6 +14536,7 @@ impl HostList {
                 && deferred.copies_held.is_empty()
                 && deferred.held_batches.is_empty()
                 && deferred.held.is_empty()
+                && deferred.probes.is_empty()
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
                 && deferred.backs.is_empty()
@@ -14559,6 +14572,7 @@ impl HostList {
     /// far: a call into the kernel for some 480 bytes, 14,042 times a frame
     /// in one run (6.8 MB; "moves 19 ms" with the refreshes' own reads).
     pub(crate) fn defer_copy(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) {
+        crate::lighting_probe::trace::write(self, "deferred_copy", dst as u64, len as u64, None);
         let mut deferred = self.deferred();
         deferred
             .copies
@@ -14768,6 +14782,7 @@ impl HostList {
         len: usize,
         ask: Ask,
     ) {
+        crate::lighting_probe::trace::write(self, "refresh_requested", address as u64, len as u64, Some(shadow));
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
@@ -15465,6 +15480,23 @@ impl HostList {
         self.deferred().kept_ids.insert(id)
     }
 
+    pub(crate) fn irradiance_call(&self, selector: Option<u32>, id: u64, offset: u64) -> bool {
+        self.deferred().irradiance_pair.observe(selector, id, offset)
+    }
+
+    pub(crate) fn lighting_op(&self, label: String) {
+        let mut d = self.deferred();
+        if d.lighting_ops.len() < 256 {
+            d.lighting_ops.push(label);
+        } else if d.lighting_ops.len() == 256 {
+            d.lighting_ops.push("overflow".to_owned());
+        }
+    }
+
+    pub(crate) fn lighting_probe(&self, sample: crate::lighting_probe::Probe) {
+        self.deferred().probes.push(sample);
+    }
+
     /// Keeps `thing` until the list is reset (after it has run, or without
     /// running).
     pub(crate) fn hold(&self, thing: Box<dyn std::any::Any + Send>) {
@@ -15524,7 +15556,8 @@ impl HostList {
     /// Runs the list's submission-time steps; refreshes go into `batch`
     /// (the title's big buffers, a 174 MB one among them, are read by most
     /// lists of a submission, through many ranges).
-    fn run_deferred(&self, batch: &mut Batch, planned: &FastMap<usize, Planned>) {
+    fn run_deferred(&self, batch: &mut Batch, planned: &FastMap<usize, Planned>,
+                    queue: usize, submission: u64, index: usize) {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         let _zone = jaxe_tracy::zone!("steps of a list");
@@ -15532,6 +15565,13 @@ impl HostList {
         crate::texlevels::submitted(std::ptr::from_ref(self) as usize, started());
         {
             let mut deferred = self.deferred();
+            if !deferred.probes.is_empty() || !deferred.lighting_ops.is_empty() {
+                let frame = crate::queue::presented() + 1;
+                for probe in &mut deferred.probes { probe.submitted(frame); }
+                crate::lighting_probe::trace::submitted(
+                    frame, queue, submission, index, self.id(), &deferred.lighting_ops,
+                );
+            }
             // Fills held for a close that did not come; with the check,
             // those done at the close against their sources now.
             deferred.at_close.run(false);
@@ -15547,6 +15587,7 @@ impl HostList {
             #[cfg(feature = "diagnostics")]
             deferred.fed_reads.check();
         }
+        self.local_shadow.submitted();
         // Diagnostics: the pass recorder's executions on the list get their
         // submission (`crate::passrec`).
         #[cfg(feature = "diagnostics")]
@@ -17041,6 +17082,8 @@ impl Meter {
         });
         let [back_ms, back_mb] =
             [0, 1].map(|i| COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames);
+        crate::lighting::report();
+        crate::flash::report();
         let dropped = crate::draw::take_dropped() as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
@@ -18127,6 +18170,20 @@ impl Host {
                     }
                 })
                 .flatten();
+            // Sample the rendered frame before the performance overlay. The
+            // composited path reads the base as an SRV, so copy the back buffer.
+            let rows = if crate::flash::enabled() {
+                if drawn {
+                    if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    }
+                    crate::flash::rows(list, &back, frame)
+                } else {
+                    crate::flash::rows(list, &base.0.texture, frame)
+                }
+            } else {
+                false
+            };
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -18153,9 +18210,6 @@ impl Host {
             } else {
                 crate::capture::probe(&self.device, list, &base.0.texture)
             };
-            // Diagnostics: rows for the pass recorder's flash detector.
-            #[cfg(feature = "diagnostics")]
-            let rows = crate::passrec::rows(list, &base.0.texture, frame);
             crate::barriers::record_textures(list, &unread);
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
@@ -18173,8 +18227,7 @@ impl Host {
                     0
                 }
             };
-            #[cfg(feature = "diagnostics")]
-            crate::passrec::rows_sent(rows, flown);
+            crate::flash::rows_sent(rows, flown);
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);

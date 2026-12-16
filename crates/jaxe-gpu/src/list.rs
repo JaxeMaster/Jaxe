@@ -1571,6 +1571,8 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
         len,
         crate::askwhy::Ask::sized(crate::askwhy::Who::CopyDest, len),
     );
+    crate::lighting_probe::trace::write(list, "card_copy", dst, len, Some(&to));
+    let watched_copy = crate::lighting_probe::trace::card_copy(list, &to, dst, len, None);
     to.gpu_writes(list, dst, len);
     let (at, into) = (from.offset(src), to.offset(dst));
     #[cfg(feature = "diagnostics")]
@@ -1615,6 +1617,9 @@ fn copy_owned(list: &crate::host::HostList, dst: u64, src: u64, len: u64) -> boo
         }
     }
     crate::barriers::wait(list, crate::barriers::Wait::CopyAfter);
+    if watched_copy.is_some() {
+        crate::lighting_probe::trace::card_copy(list, &to, dst, len, watched_copy);
+    }
     true
 }
 
@@ -2343,7 +2348,12 @@ extern "system" fn clear_dsv(
     if crate::resource::depth_and_unordered(record.resource) {
         crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
-    let dsv = host.dsv(texture, record.depth_desc().as_ref());
+    let view = record.depth_desc();
+    let private = list.local_shadow.clear(
+        list, record.resource as usize, texture, view,
+        flags == 1 && depth == 1.0 && count == 0 && stencil == 0,
+    );
+    let dsv = host.dsv(private.as_ref().unwrap_or(texture), view.as_ref());
     // SAFETY: an open list, a fresh view of a live texture.
     list.note_gpu_work();
     unsafe {
@@ -2366,6 +2376,7 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
         && src != 0
         && !copy_owned(list, dst, src, len)
     {
+        crate::lighting_probe::trace::write(list, "memory_copy", dst, len, None);
         let len = len as usize;
         list.defer(move || {
             if crate::texture::committed(src as *const u8, len)
@@ -3220,6 +3231,9 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
 /// submissions are sent ahead (`crate::host::late`): a submission that
 /// runs at once has nothing in the air for a queue to wait behind.
 fn write_value(this: This, address: u64, what: Written, bytes: usize) {
+    if crate::lighting_probe::trace::enabled() && let Some(list) = host_list(this) {
+        crate::lighting_probe::trace::write(list, "immediate_write", address, bytes as u64, None);
+    }
     if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes) {
         crate::queues::write(crate::queues::WRITE_WAITED);
         end_at_write(this, address, what, bytes);

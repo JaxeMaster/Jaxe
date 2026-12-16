@@ -2107,6 +2107,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     };
 
     if !native_mouse_enabled() {
+        jaxe_gpu::set_lighting_ui(crate::mousehook::menu_or_paused_cause());
         CACHED_RADIAL_WHEEL_ACTIVE.store(false, Ordering::Relaxed);
         apply_effective_capture(std::ptr::null_mut(), false, false);
         return PadOverlay::default();
@@ -2123,6 +2124,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     }
     let map_active = crate::mousehook::is_map_active();
     let menu_cause = crate::mousehook::menu_or_paused_cause_with_map(map_active);
+    jaxe_gpu::set_lighting_ui(menu_cause);
     let in_menu = menu_cause.is_some();
     let want = should_capture_mouse(
         native_mouse_enabled(),

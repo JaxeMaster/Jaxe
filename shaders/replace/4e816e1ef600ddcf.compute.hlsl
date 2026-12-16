@@ -2172,7 +2172,10 @@ void comp_main()
         precise float _7234 = _7233 * 2.0f;
         if (_6296 == 0u)
         {
-            heap_RWTexture2D_float4(min(asuint(asfloat(table_lists.Load<uint>((_7064 >> 2u) * 4 + 0))), 999999u))[uint2(_7207, _7203)] = asfloat(uint(mad(255.0f, _6294, 0.5f))).xxxx;
+            float linearShadow = asfloat(uint(mad(255.0f, _6294, 0.5f)));
+            uint secondary = min(table_lists.Load<uint>(min(((_102 + 352u) >> 5u) * 4u, 2147483584u)), 999999u);
+            heap_RWTexture2D_float4(min(table_lists.Load<uint>(_7064), 999999u))[uint2(_7207, _7203)] = linearShadow.xxxx;
+            heap_RWTexture2D_float4(secondary)[uint2(_7207, _7203)] = linearShadow.xxxx;
         }
         else
         {

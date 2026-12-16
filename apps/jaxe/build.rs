@@ -158,7 +158,11 @@ fn compile(
     profile: &str,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
-    let run = Command::new(dxc)
+    let mut command = Command::new(dxc);
+    if to.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("finalgather-static")) {
+        command.arg("-DJAXE_FIXED_PARITY=1");
+    }
+    let run = command
         .args([
             "-nologo",
             "-T",
@@ -197,6 +201,14 @@ fn replacements() {
     replacements_in(
         &repo.join("shaders").join("replace"),
         &repo.join("target").join("shader-replace"),
+    );
+    replacements_in(
+        &repo.join("shaders").join("replace").join("finalgather"),
+        &repo.join("target").join("shader-replace").join("finalgather"),
+    );
+    replacements_in(
+        &repo.join("shaders").join("replace").join("finalgather"),
+        &repo.join("target").join("shader-replace").join("finalgather-static"),
     );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).

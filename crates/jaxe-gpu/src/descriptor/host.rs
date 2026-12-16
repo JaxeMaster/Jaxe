@@ -504,7 +504,10 @@ impl HostHeap {
             dynamic_base + SINGLES + STAGED
         };
         // The dynamic slots that are never handed out.
-        let fixed = if cfg!(feature = "diagnostics") && jaxe_shader::emit::loop_report() {
+        let fixed = if !sampler && crate::lighting_probe::stats::requested() {
+            // Reserve the heap view, loop report and private lighting counters.
+            3
+        } else if cfg!(feature = "diagnostics") && jaxe_shader::emit::loop_report() {
             2
         } else {
             1
@@ -584,6 +587,7 @@ impl HostHeap {
             );
             #[cfg(feature = "diagnostics")]
             crate::loopreport::show(&h, dynamic_base);
+            crate::lighting_probe::stats::show(&h, dynamic_base);
         }
         Some(h)
     }

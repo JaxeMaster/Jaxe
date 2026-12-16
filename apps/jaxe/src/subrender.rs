@@ -777,6 +777,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
     };
     // Eight at most: a recording thread's context takes a bit of a byte.
     let Some(threads) = asked((BUILT + s.added.len().min(jaxe_loader::MAX_ADDED)).min(8)) else {
+        tracing::info!("recording threads: native {BUILT}, no expanded recording contexts");
         return;
     };
     let added = &s.added[..threads - BUILT];

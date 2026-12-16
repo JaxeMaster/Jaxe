@@ -1,3 +1,18 @@
+#ifdef JAXE_LIGHTING_STATS
+#include "lighting-counters.hlsli"
+#else
+#define LIGHT_COUNT(i, n)
+#endif
+// Experimental variants: Palmline committed guards, SandBar front-distance
+// bound, and Ravana-inspired nearest-first traversal of nonopaque candidates.
+#ifdef JAXE_PROBE_ORDERED
+#define PROBE_READ(q, field) q.Committed##field()
+#define CommittedTriangleRayT CommittedRayT
+#define PROBE_STATUS(q) (exhausted##q ? 0u : q.CommittedStatus())
+#else
+#define PROBE_READ(q, field) q.Candidate##field()
+#define PROBE_STATUS(q) q.CommittedStatus()
+#endif
 // f22a76fcb967ee59, compute: ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar.
 //
 // The layer's translation of the console program with its query sites as host ray queries (the translator's
@@ -810,12 +825,19 @@ void comp_main()
                                     _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                                     float _1180 = asfloat(_1066);
                                     bool _1214 = ((((((0.0f <= _1180) && (!(isnan(_1174) || isnan(_1174)))) && (!(isnan(_1175) || isnan(_1175)))) && (!(isnan(_1172) || isnan(_1172)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+#ifdef JAXE_PROBE_ORDERED
+                                    RayDesc _10ident = {float3(_1174, _1175, _1172), 0.0f, float3(_460, _471, _476), _1180};
+                                        // Site 1 (console entry 0x8b0): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop;
+                                    bool accepted_1183 = false, exhausted_1183 = false;
+                                    uint steps_1183 = 0;
+#else
                                     if (_1214)
                                     {
                                         RayDesc _10ident = {float3(_1174, _1175, _1172), 0.0f, float3(_460, _471, _476), _1180};
                                         // Site 1 (console entry 0x8b0): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
                                         _1183.TraceRayInline(_36, 16u, 218u, _10ident);
                                     }
+#endif
                                     uint _1220;
                                     uint _1222;
                                     _1220 = 1176256512u;
@@ -832,7 +854,35 @@ void comp_main()
                                         bool _1225;
                                         if (_1214)
                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                            bool _1224 = false;
+                                            if (!accepted_1183)
+                                            {
+                                                // Preserve native opacity. Only nonopaque triangles enter Proceed.
+                                                // Commit provisionally to bound the walk by the closest intersection.
+                                                LIGHT_COUNT(28u, uint(steps_1183 >= 16u));
+                                                exhausted_1183 = steps_1183 >= 16u || _10ident.TMin > _10ident.TMax;
+                                                if (!exhausted_1183)
+                                                {
+                                                    ++steps_1183;
+                                                    _1183.TraceRayInline(_36, 16u, 218u, _10ident);
+                                                    float nearest = asfloat(0x7f800000u);
+                                                    while (_1183.Proceed())
+                                                    {
+                                                        nearest = min(nearest, _1183.CandidateTriangleRayT());
+                                                        _1183.CommitNonOpaqueTriangleHit();
+                                                    }
+                                                    [branch] if (_1183.CommittedStatus() == 1u)
+                                                    {
+                                                        float t = _1183.CommittedRayT();
+                                                        _1224 = t == nearest;
+                                                        _10ident.TMin = asfloat(asuint(t) + 1u);
+                                                    }
+                                                }
+                                            }
+#else
                                             bool _1224 = _1183.Proceed();
+#endif
                                             _1225 = _1224;
                                         }
                                         else
@@ -850,16 +900,20 @@ void comp_main()
                                         _1218 += 1u;
                                         if (_cap <= _1218)
                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                            exhausted_1183 = true;
+#else
                                             _1183.Abort();
+#endif
                                             _capped1 = true;
                                             _4433 = false;
                                             _3971 = true;
                                             break;
                                         }
-                                        float _1291 = _1183.CandidateTriangleRayT();
-                                        uint _1293 = _1183.CandidateInstanceID();
-                                        uint _1294 = _1183.CandidateInstanceContributionToHitGroupIndex();
-                                        uint _1295 = _1183.CandidateGeometryIndex();
+                                        float _1291 = PROBE_READ(_1183, TriangleRayT);
+                                        uint _1293 = PROBE_READ(_1183, InstanceID);
+                                        uint _1294 = PROBE_READ(_1183, InstanceContributionToHitGroupIndex);
+                                        uint _1295 = PROBE_READ(_1183, GeometryIndex);
                                         uint _1300 = (((_1295 << 8u) >> 8u) + (16777215u & _1294)) * 116u;
                                         uint _1315 = _1300 + shift_T4_260;
                                         uint _1325 = asuint(asfloat(heap_ByteAddressBuffer(view_T4_260).Load<uint>((min(((_1315 < shift_T4_260) ? _1300 : _1315), 2147483584u) >> 2u) * 4 + 0)));
@@ -941,7 +995,11 @@ void comp_main()
                                         }
                                         if (_1358 == 4294967295u)
                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                            accepted_1183 = true;
+#else
                                             _1183.CommitNonOpaqueTriangleHit();
+#endif
                                         }
                                         _1220 = _1221;
                                         _1222 = _1223;
@@ -973,7 +1031,28 @@ void comp_main()
                                         uint _1249;
                                         if (_1214)
                                         {
-                                            uint _1228 = _1183.CommittedStatus();
+                                            uint _1228 = PROBE_STATUS(_1183);
+#ifdef JAXE_PROBE_GUARD
+                                            float _1230 = (float)0;
+                                            bool _1231 = (bool)0;
+                                            float2 _1232 = (float2)0;
+                                            float2 _1234 = (float2)0;
+                                            uint _1236 = (uint)0;
+                                            uint _1237 = (uint)0;
+                                            uint _1238 = (uint)0;
+                                            uint _1240 = (uint)0;
+                                            [branch] if (_1228 == 1u)
+                                            {
+                                                _1230 = _1183.CommittedRayT();
+                                                _1231 = _1183.CommittedTriangleFrontFace();
+                                                _1232 = _1183.CommittedTriangleBarycentrics();
+                                                _1234 = _1183.CommittedTriangleBarycentrics();
+                                                _1236 = _1183.CommittedInstanceContributionToHitGroupIndex();
+                                                _1237 = _1183.CommittedInstanceIndex();
+                                                _1238 = _1183.CommittedGeometryIndex();
+                                                _1240 = _1183.CommittedPrimitiveIndex();
+                                            }
+#else
                                             float _1230 = _1183.CommittedRayT();
                                             bool _1231 = _1183.CommittedTriangleFrontFace();
                                             float2 _1232 = _1183.CommittedTriangleBarycentrics();
@@ -982,6 +1061,7 @@ void comp_main()
                                             uint _1237 = _1183.CommittedInstanceIndex();
                                             uint _1238 = _1183.CommittedGeometryIndex();
                                             uint _1240 = _1183.CommittedPrimitiveIndex();
+#endif
                                             _1241 = _1228 == 1u;
                                             _1242 = _1230;
                                             _1243 = _1231;
@@ -1454,12 +1534,19 @@ void comp_main()
                                         bool _1517 = !(isnan(_471) || isnan(_471));
                                         bool _1522 = !(isnan(_476) || isnan(_476));
                                         bool _1523 = ((((((0.0f <= _1491) && (!(isnan(_1485) || isnan(_1485)))) && (!(isnan(_1486) || isnan(_1486)))) && (!(isnan(_1487) || isnan(_1487)))) && _1512) && _1517) && _1522;
+#ifdef JAXE_PROBE_ORDERED
+                                        RayDesc _11ident = {float3(_1485, _1486, _1487), 0.0f, float3(_460, _471, _476), _1491};
+                                            // Site 2 (console entry 0x1738): structure view 1, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda;
+                                        bool accepted_1492 = false, exhausted_1492 = false;
+                                        uint steps_1492 = 0;
+#else
                                         if (_1523)
                                         {
                                             RayDesc _11ident = {float3(_1485, _1486, _1487), 0.0f, float3(_460, _471, _476), _1491};
                                             // Site 2 (console entry 0x1738): structure view 1, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop.
                                             _1492.TraceRayInline(_37, 16u, 218u, _11ident);
                                         }
+#endif
                                         uint _1528;
                                         uint _1530;
                                         uint _1532;
@@ -1490,7 +1577,35 @@ void comp_main()
                                             bool _1543;
                                             if (_1523)
                                             {
+#ifdef JAXE_PROBE_ORDERED
+                                                bool _1542 = false;
+                                                if (!accepted_1492)
+                                                {
+                                                    // Preserve native opacity. Only nonopaque triangles enter Proceed.
+                                                    // Commit provisionally to bound the walk by the closest intersection.
+                                                    LIGHT_COUNT(29u, uint(steps_1492 >= 16u));
+                                                    exhausted_1492 = steps_1492 >= 16u || _11ident.TMin > _11ident.TMax;
+                                                    if (!exhausted_1492)
+                                                    {
+                                                        ++steps_1492;
+                                                        _1492.TraceRayInline(_37, 16u, 218u, _11ident);
+                                                        float nearest = asfloat(0x7f800000u);
+                                                        while (_1492.Proceed())
+                                                        {
+                                                            nearest = min(nearest, _1492.CandidateTriangleRayT());
+                                                            _1492.CommitNonOpaqueTriangleHit();
+                                                        }
+                                                        [branch] if (_1492.CommittedStatus() == 1u)
+                                                        {
+                                                            float t = _1492.CommittedRayT();
+                                                            _1542 = t == nearest;
+                                                            _11ident.TMin = asfloat(asuint(t) + 1u);
+                                                        }
+                                                    }
+                                                }
+#else
                                                 bool _1542 = _1492.Proceed();
+#endif
                                                 _1543 = _1542;
                                             }
                                             else
@@ -1508,17 +1623,21 @@ void comp_main()
                                             _1526 += 1u;
                                             if (_cap <= _1526)
                                             {
+#ifdef JAXE_PROBE_ORDERED
+                                                exhausted_1492 = true;
+#else
                                                 _1492.Abort();
+#endif
                                                 _4439 = false;
                                                 _3975 = true;
                                                 break;
                                             }
-                                            float _1817 = _1492.CandidateTriangleRayT();
+                                            float _1817 = PROBE_READ(_1492, TriangleRayT);
                                             uint _1818 = asuint(_1817);
-                                            uint _1819 = _1492.CandidateInstanceID();
-                                            uint _1820 = _1492.CandidateInstanceContributionToHitGroupIndex();
-                                            uint _1821 = _1492.CandidateGeometryIndex();
-                                            uint _1823 = _1492.CandidatePrimitiveIndex();
+                                            uint _1819 = PROBE_READ(_1492, InstanceID);
+                                            uint _1820 = PROBE_READ(_1492, InstanceContributionToHitGroupIndex);
+                                            uint _1821 = PROBE_READ(_1492, GeometryIndex);
+                                            uint _1823 = PROBE_READ(_1492, PrimitiveIndex);
                                             uint _1826 = ((_1821 << 8u) >> 8u) + (16777215u & _1820);
                                             uint _1827 = _1826 * 116u;
                                             uint _1841 = _1827 + shift_T4_260;
@@ -1695,7 +1814,11 @@ void comp_main()
                                             _1531 = _1919 ? asuint(((_1922 & 2147483647u) == 0u) ? asfloat(_1922) : min(asfloat(_1530), _1817)) : _1530;
                                             if ((_1919 ? 0u : _1918) == 4294967295u)
                                             {
+#ifdef JAXE_PROBE_ORDERED
+                                                accepted_1492 = true;
+#else
                                                 _1492.CommitNonOpaqueTriangleHit();
+#endif
                                             }
                                             _1528 = _1529;
                                             _1530 = _1531;
@@ -1735,7 +1858,28 @@ void comp_main()
                                             uint _1567;
                                             if (_1523)
                                             {
-                                                uint _1546 = _1492.CommittedStatus();
+                                                uint _1546 = PROBE_STATUS(_1492);
+#ifdef JAXE_PROBE_GUARD
+                                                float _1548 = (float)0;
+                                                bool _1549 = (bool)0;
+                                                float2 _1550 = (float2)0;
+                                                float2 _1552 = (float2)0;
+                                                uint _1554 = (uint)0;
+                                                uint _1555 = (uint)0;
+                                                uint _1556 = (uint)0;
+                                                uint _1558 = (uint)0;
+                                                [branch] if (_1546 == 1u)
+                                                {
+                                                    _1548 = _1492.CommittedRayT();
+                                                    _1549 = _1492.CommittedTriangleFrontFace();
+                                                    _1550 = _1492.CommittedTriangleBarycentrics();
+                                                    _1552 = _1492.CommittedTriangleBarycentrics();
+                                                    _1554 = _1492.CommittedInstanceContributionToHitGroupIndex();
+                                                    _1555 = _1492.CommittedInstanceIndex();
+                                                    _1556 = _1492.CommittedGeometryIndex();
+                                                    _1558 = _1492.CommittedPrimitiveIndex();
+                                                }
+#else
                                                 float _1548 = _1492.CommittedRayT();
                                                 bool _1549 = _1492.CommittedTriangleFrontFace();
                                                 float2 _1550 = _1492.CommittedTriangleBarycentrics();
@@ -1744,6 +1888,7 @@ void comp_main()
                                                 uint _1555 = _1492.CommittedInstanceIndex();
                                                 uint _1556 = _1492.CommittedGeometryIndex();
                                                 uint _1558 = _1492.CommittedPrimitiveIndex();
+#endif
                                                 _1559 = _1546 == 1u;
                                                 _1560 = _1548;
                                                 _1561 = _1549;
@@ -1844,12 +1989,19 @@ void comp_main()
                                                     float _1617 = mad(_1609, _476, _1487);
                                                     _48[_1489] = 4294967295u;
                                                     bool _1637 = ((((((0.0f <= _1610) && (!(isnan(_1615) || isnan(_1615)))) && (!(isnan(_1616) || isnan(_1616)))) && (!(isnan(_1617) || isnan(_1617)))) && _1512) && _1517) && _1522;
+#ifdef JAXE_PROBE_ORDERED
+                                                    RayDesc _12ident = {float3(_1615, _1616, _1617), 0.0f, float3(_460, _471, _476), _1610};
+                                                        // Site 3 (console entry 0x22e8): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop;
+                                                    bool accepted_1618 = false, exhausted_1618 = false;
+                                                    uint steps_1618 = 0;
+#else
                                                     if (_1637)
                                                     {
                                                         RayDesc _12ident = {float3(_1615, _1616, _1617), 0.0f, float3(_460, _471, _476), _1610};
                                                         // Site 3 (console entry 0x22e8): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop; told by the diagnostics build's counters.
                                                         _1618.TraceRayInline(_36, 16u, 218u, _12ident);
                                                     }
+#endif
                                                     uint _1642;
                                                     uint _1644;
                                                     uint _1645;
@@ -1870,7 +2022,35 @@ void comp_main()
                                                         bool _1650;
                                                         if (_1637)
                                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                                            bool _1649 = false;
+                                                            if (!accepted_1618)
+                                                            {
+                                                                // Preserve native opacity. Only nonopaque triangles enter Proceed.
+                                                                // Commit provisionally to bound the walk by the closest intersection.
+                                                                LIGHT_COUNT(30u, uint(steps_1618 >= 16u));
+                                                                exhausted_1618 = steps_1618 >= 16u || _12ident.TMin > _12ident.TMax;
+                                                                if (!exhausted_1618)
+                                                                {
+                                                                    ++steps_1618;
+                                                                    _1618.TraceRayInline(_36, 16u, 218u, _12ident);
+                                                                    float nearest = asfloat(0x7f800000u);
+                                                                    while (_1618.Proceed())
+                                                                    {
+                                                                        nearest = min(nearest, _1618.CandidateTriangleRayT());
+                                                                        _1618.CommitNonOpaqueTriangleHit();
+                                                                    }
+                                                                    [branch] if (_1618.CommittedStatus() == 1u)
+                                                                    {
+                                                                        float t = _1618.CommittedRayT();
+                                                                        _1649 = t == nearest;
+                                                                        _12ident.TMin = asfloat(asuint(t) + 1u);
+                                                                    }
+                                                                }
+                                                            }
+#else
                                                             bool _1649 = _1618.Proceed();
+#endif
                                                             _1650 = _1649;
                                                         }
                                                         else
@@ -1888,16 +2068,20 @@ void comp_main()
                                                         _1640 += 1u;
                                                         if (_cap <= _1640)
                                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                                            exhausted_1618 = true;
+#else
                                                             _1618.Abort();
+#endif
                                                             _4440 = false;
                                                             _3979 = true;
                                                             break;
                                                         }
-                                                        float _1747 = _1618.CandidateTriangleRayT();
+                                                        float _1747 = PROBE_READ(_1618, TriangleRayT);
                                                         uint _1748 = asuint(_1747);
-                                                        uint _1749 = _1618.CandidateInstanceID();
-                                                        uint _1750 = _1618.CandidateInstanceContributionToHitGroupIndex();
-                                                        uint _1751 = _1618.CandidateGeometryIndex();
+                                                        uint _1749 = PROBE_READ(_1618, InstanceID);
+                                                        uint _1750 = PROBE_READ(_1618, InstanceContributionToHitGroupIndex);
+                                                        uint _1751 = PROBE_READ(_1618, GeometryIndex);
                                                         uint _1756 = (((_1751 << 8u) >> 8u) + (16777215u & _1750)) * 116u;
                                                         uint _1770 = _1756 + shift_T4_260;
                                                         uint _1780 = asuint(asfloat(heap_ByteAddressBuffer(view_T4_260).Load<uint>((min(((_1770 < shift_T4_260) ? _1756 : _1770), 2147483584u) >> 2u) * 4 + 0)));
@@ -1968,7 +2152,11 @@ void comp_main()
                                                         _1643 = _1805 ? asuint(((_1808 & 2147483647u) == 0u) ? asfloat(_1808) : min(asfloat(_1642), _1747)) : _1642;
                                                         if ((_1805 ? 0u : _1804) == 4294967295u)
                                                         {
+#ifdef JAXE_PROBE_ORDERED
+                                                            accepted_1618 = true;
+#else
                                                             _1618.CommitNonOpaqueTriangleHit();
+#endif
                                                         }
                                                         _1642 = _1643;
                                                         _1644 = 1u;
@@ -2006,7 +2194,28 @@ void comp_main()
                                                         uint _1674;
                                                         if (_1637)
                                                         {
-                                                            uint _1653 = _1618.CommittedStatus();
+                                                            uint _1653 = PROBE_STATUS(_1618);
+#ifdef JAXE_PROBE_GUARD
+                                                            float _1655 = (float)0;
+                                                            bool _1656 = (bool)0;
+                                                            float2 _1657 = (float2)0;
+                                                            float2 _1659 = (float2)0;
+                                                            uint _1661 = (uint)0;
+                                                            uint _1662 = (uint)0;
+                                                            uint _1663 = (uint)0;
+                                                            uint _1665 = (uint)0;
+                                                            [branch] if (_1653 == 1u)
+                                                            {
+                                                                _1655 = _1618.CommittedRayT();
+                                                                _1656 = _1618.CommittedTriangleFrontFace();
+                                                                _1657 = _1618.CommittedTriangleBarycentrics();
+                                                                _1659 = _1618.CommittedTriangleBarycentrics();
+                                                                _1661 = _1618.CommittedInstanceContributionToHitGroupIndex();
+                                                                _1662 = _1618.CommittedInstanceIndex();
+                                                                _1663 = _1618.CommittedGeometryIndex();
+                                                                _1665 = _1618.CommittedPrimitiveIndex();
+                                                            }
+#else
                                                             float _1655 = _1618.CommittedRayT();
                                                             bool _1656 = _1618.CommittedTriangleFrontFace();
                                                             float2 _1657 = _1618.CommittedTriangleBarycentrics();
@@ -2015,6 +2224,7 @@ void comp_main()
                                                             uint _1662 = _1618.CommittedInstanceIndex();
                                                             uint _1663 = _1618.CommittedGeometryIndex();
                                                             uint _1665 = _1618.CommittedPrimitiveIndex();
+#endif
                                                             _1666 = _1653 == 1u;
                                                             _1667 = _1655;
                                                             _1668 = _1656;
@@ -2598,7 +2808,15 @@ void comp_main()
                                     if (_2013)
                                     {
                                         uint _2046 = _1984.CommittedStatus();
+#ifdef JAXE_PROBE_GUARD
+                                        float _2048 = (float)0;
+                                        [branch] if (_2046 == 1u)
+                                        {
+                                            _2048 = _1984.CommittedRayT();
+                                        }
+#else
                                         float _2048 = _1984.CommittedRayT();
+#endif
                                         _2049 = _2046 == 1u;
                                         _2050 = _2048;
                                     }
@@ -2623,6 +2841,9 @@ void comp_main()
                                         float _2078 = _2077.w;
                                         float _2089 = asfloat(_2049 ? asuint(_2050) : 1176256512u);
                                         float _2090 = asfloat(_2019);
+#ifdef JAXE_PROBE_MIN
+                                        if (_2049 && !(_2090 < _2050)) _2090 = asfloat(1176256512u);
+#endif
                                         precise float _2092 = 0.001000000047497451305389404296875f - _2078;
                                         precise float _2094 = 0.001000000047497451305389404296875f + _2078;
                                         precise float _2095 = 0.001000000047497451305389404296875f - asfloat(uint4(_587, _587, _587, heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 480u), 2147483584u) >> 2u) + 3u) * 4 + 0))).w;
@@ -2768,7 +2989,15 @@ void comp_main()
                                         if (_2203)
                                         {
                                             uint _2214 = _2174.CommittedStatus();
+#ifdef JAXE_PROBE_GUARD
+                                            float _2216 = (float)0;
+                                            [branch] if (_2214 == 1u)
+                                            {
+                                                _2216 = _2174.CommittedRayT();
+                                            }
+#else
                                             float _2216 = _2174.CommittedRayT();
+#endif
                                             _2217 = _2214 == 1u;
                                             _2218 = _2216;
                                         }
@@ -2793,6 +3022,9 @@ void comp_main()
                                             precise float _2246 = _2244 + _2245;
                                             precise float _2247 = _2245 - _2244;
                                             float _2248 = asfloat(_2208);
+#ifdef JAXE_PROBE_MIN
+                                            if (_2217 && !(_2248 < _2218)) _2248 = asfloat(1176256512u);
+#endif
                                             bool _2249 = _2246 > _2248;
                                             float _2250 = asfloat(_2217 ? asuint(_2218) : 1176256512u);
                                             bool _2251 = _2247 < _2250;
