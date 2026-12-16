@@ -552,18 +552,16 @@ impl UiState {
         }
         let prev_dragging = self.is_map_dragging();
         if !phys.lmb {
-            self.swallow_entry_lmb = false;
-            self.lmb_down = false;
-            self.lmb_dragged = false;
+            // Async polling can see release before WM_LBUTTONUP. Whichever
+            // arrives first consumes the press and resolves click vs drag.
+            self.on_lmb_up(mode, ctx);
         }
         if !phys.rmb {
             self.swallow_entry_rmb = false;
             self.rmb_down = false;
         }
         if !phys.mmb {
-            self.swallow_entry_mmb = false;
-            self.mmb_down = false;
-            self.mmb_dragged = false;
+            self.on_mmb_up(mode, ctx);
         }
         if !phys.xb1 {
             self.xb1_down = false;
@@ -2166,6 +2164,9 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         0
     };
 
+    // Serialize the physical snapshot with button messages so an old "up"
+    // sample cannot consume a new press.
+    let mut ui = lock(&UI_STATE);
     // SAFETY: plain async key state queries for button release / entry-exit swallow.
     let (phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2) = unsafe {
         (
@@ -2184,7 +2185,6 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     };
     let ui_ctx = ui_step_ctx();
     let (ui_pad, drag_ended) = {
-        let mut ui = lock(&UI_STATE);
         let transition_drag_ended = ui.sync_mode(ui_mode, phys_lmb, phys_rmb, phys_mmb);
         if ui_mode != UiMode::Map {
             set_map_mouse_cursor_active(false);
@@ -2205,6 +2205,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         );
         (pad, transition_drag_ended || step_drag_ended)
     };
+    drop(ui);
     if drag_ended && let Some(hwnd) = focused {
         notify_window_cursor(hwnd);
     }
@@ -2375,6 +2376,44 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn map_click_survives_polled_release_before_message() {
+        let mut ui = UiState::default();
+        let mode = UiMode::Map;
+        let ctx = WheelStepCtx::default();
+        ui.on_lmb_down_norm(mode, 10, 10, [0.0; 2], ctx);
+        let (pad, _) = ui.step(mode, ctx, PhysMouseButtons::default());
+        assert_eq!(pad.buttons & A, A);
+        let later = WheelStepCtx {
+            now_us: UI_PHASE_FALLBACK_US,
+            ..ctx
+        };
+        ui.on_lmb_up(mode, later);
+        let (pad, _) = ui.step(mode, later, PhysMouseButtons::default());
+        assert_eq!(pad.buttons & A, 0);
+    }
+
+    #[test]
+    fn map_middle_click_survives_polled_release() {
+        let mut ui = UiState::default();
+        let mode = UiMode::Map;
+        ui.on_mmb_down_norm(mode, 10, 10, [0.0; 2]);
+        let (pad, _) = ui.step(mode, WheelStepCtx::default(), PhysMouseButtons::default());
+        assert_eq!(pad.buttons & (A | X), X);
+    }
+
+    #[test]
+    fn map_drag_release_does_not_confirm() {
+        let mut ui = UiState::default();
+        let mode = UiMode::Map;
+        let ctx = WheelStepCtx::default();
+        ui.on_lmb_down_norm(mode, 10, 10, [0.0; 2], ctx);
+        ui.on_mouse_move_with_norm(mode, 20, 10, [0.1, 0.0]);
+        let (pad, ended) = ui.step(mode, ctx, PhysMouseButtons::default());
+        assert!(ended);
+        assert_eq!(pad.buttons & A, 0);
+    }
 
     #[test]
     fn radio_waits_for_hud_then_steps_and_releases() {
