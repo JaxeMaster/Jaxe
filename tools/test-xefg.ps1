@@ -71,3 +71,20 @@ foreach ($n in 3,4) {
     if ((Get-LinkedFrameGen FrameGen $Defaults.FrameGen) -ne 'Off') { throw "Native ${n}x linked to suite" }
 }
 'XeFG control and saved settings checks passed'
+
+$hw.Gen = 'RDNA3'
+foreach ($n in 2,3,4) {
+    foreach ($suite in 'Off','On','Quick') {
+        $Defaults.AmdNrEnabled = if ($suite -eq 'On') { 'On' } else { 'Off' }
+        $Defaults.AmdNrQuickNr = if ($suite -eq 'Quick') { 'On' } else { 'Off' }
+        $Defaults.AmdNrFgMode = 'XeFG 4x'
+        $Defaults.FrameGen = "ANR ${n}x (OptiScaler)"
+        $launch = Get-Launch $hw $Defaults
+        if ($launch.AmdNr -or $launch.Opti.Mode -ne 'anr' -or $launch.Opti.Count -ne $n -or
+            $launch.Env.JAXE_FRAME_GENERATOR -ne 'dlss' -or $launch.Env.JAXE_FRAME_GENERATION -ne "${n}x" -or
+            $launch.Env.JAXE_XESS_FG -or $launch.Env.JAXE_FG_LABEL -ne 'ANR') {
+            throw "ANR ${n}x lost its launch configuration with suite $suite"
+        }
+    }
+}
+'ANR launch settings passed'
