@@ -1952,8 +1952,16 @@ function Set-AmdNr($nr) {
     foreach ($dirName in 'dlssnr-amd', 'FSR4Fast') {
         $sd = Join-Path $AmdNrDir $dirName
         $dd = Join-Path $Bin $dirName
-        if ((Test-Path -LiteralPath $sd) -and -not (Test-Path -LiteralPath $dd)) {
-            Copy-Item -LiteralPath $sd $dd -Recurse -Force
+        if (-not (Test-Path -LiteralPath $sd -PathType Container)) { continue }
+        [void][IO.Directory]::CreateDirectory($dd)
+        foreach ($entry in Get-ChildItem -LiteralPath $sd -Recurse -Force -ErrorAction Stop) {
+            $relative = $entry.FullName.Substring($sd.Length + 1)
+            $dest = Join-Path $dd $relative
+            if ($entry.PSIsContainer) {
+                [void][IO.Directory]::CreateDirectory($dest)
+            } else {
+                Update-OptiFile $dest $entry.FullName
+            }
         }
     }
     foreach ($xf in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') {
