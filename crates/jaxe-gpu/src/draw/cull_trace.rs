@@ -94,6 +94,7 @@ pub(super) fn record<'a>(
     unsafe {
         let l = &list.list;
         crate::barriers::sync_wait(list);
+        list.note_gpu_work();
         l.CopyBufferRegion(&t.dst, off, src, at, 12);
         // Only copy validated subranges of the already-bound argument
         // resource and the verified live scratch chunk. No refresh or rebind.
@@ -210,6 +211,7 @@ pub(super) fn record<'a>(
 pub(super) fn after(list: &HostList, id: u64) {
     let Some(Some(t)) = TRACE.get() else { return };
     crate::barriers::sync_wait(list);
+    list.note_gpu_work();
     unsafe {
         list.list
             .CopyBufferRegion(&t.dst, id * SIZE + 24, &t.tags, id * 4, 4);

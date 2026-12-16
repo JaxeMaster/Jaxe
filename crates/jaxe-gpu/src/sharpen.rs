@@ -527,6 +527,7 @@ pub(crate) fn record(
     list.note_op(|| {
         "NIS sharpening (ours): DLSS's output copied, sharpened back into it".to_owned()
     });
+    list.note_gpu_work();
     let l = &list.list;
     // SAFETY: an open list; slots of our heap; the output, live, and our
     // texture, which the list keeps; our heap, root signature and pipeline,

@@ -393,6 +393,7 @@ fn lay_out(
     };
     struct One {
         address: usize,
+        console_bytes: u64,
         desc: D3D12_RESOURCE_DESC,
         size: u64,
         alignment: u64,
@@ -448,6 +449,7 @@ fn lay_out(
         };
         ones.push(One {
             address,
+            console_bytes: m.end.saturating_sub(address) as u64,
             desc: m.desc,
             size,
             alignment,
@@ -455,10 +457,38 @@ fn lay_out(
         });
     }
     let mut shares: Vec<Vec<bool>> = vec![vec![false; ones.len()]; ones.len()];
+    let guard_float_alias = crate::barriers::alias_zero_discard();
+    let mut common_pages: Vec<Vec<u64>> = if guard_float_alias {
+        vec![vec![0; ones.len()]; ones.len()]
+    } else {
+        Vec::new()
+    };
     for there in by_page.values() {
         for &i in there {
             for &j in there {
-                shares[i][j] = i != j;
+                if i != j {
+                    shares[i][j] = true;
+                    if guard_float_alias {
+                        common_pages[i][j] += 1;
+                    }
+                }
+            }
+        }
+    }
+    if guard_float_alias {
+        for i in 0..ones.len() {
+            for j in i + 1..ones.len() {
+                if shares[i][j] {
+                    let common = common_pages[i][j].saturating_mul(PAGE as u64);
+                    if incompatible_float_alias(
+                        (&ones[i].desc, ones[i].console_bytes),
+                        (&ones[j].desc, ones[j].console_bytes),
+                        common,
+                    ) {
+                        shares[i][j] = false;
+                        shares[j][i] = false;
+                    }
+                }
             }
         }
     }
@@ -679,4 +709,84 @@ fn the_scene_colour_format_is_kept_apart_unless_asked_otherwise() {
     assert_eq!(own_formats(None), vec![26]);
     assert_eq!(own_formats(Some("")), Vec::<i32>::new());
     assert_eq!(own_formats(Some("26, 10 x")), vec![26, 10]);
+}
+
+/// Quick format/dimension/flag check for the shoreline RGBA32F UAV and
+/// R11G11B10_FLOAT RT+UAV pair (ported from larp-amd `poolheap.rs`, PR #443 /
+/// issues #295 & #322, GPL-3.0-or-later).
+fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    };
+    let (storage, target) = match (a.Format, b.Format) {
+        (DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT) => (a, b),
+        (DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT) => (b, a),
+        _ => return false,
+    };
+    storage.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && target.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && storage.Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+        && target.Flags
+            == (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+}
+
+/// The shoreline pass writes an RGBA32F UAV and later samples it while a
+/// packed-float R11G11B10_FLOAT render target partially aliases it on the
+/// console; on D3D12 those opaque native layouts leave a coloured fringe on
+/// water edges when placed on the same heap.
+fn incompatible_float_alias(
+    (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
+    (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
+    common: u64,
+) -> bool {
+    if common >= bytes_a && common >= bytes_b {
+        return false;
+    }
+    is_shoreline_float_pair(a, b)
+}
+
+#[cfg(test)]
+mod alias_guard_tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    };
+
+    #[test]
+    fn shoreline_float_pair_is_separated_on_partial_overlap() {
+        let mut storage = D3D12_RESOURCE_DESC::default();
+        storage.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        storage.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        storage.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+        let mut target = D3D12_RESOURCE_DESC::default();
+        target.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        target.Format = DXGI_FORMAT_R11G11B10_FLOAT;
+        target.Flags =
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+        assert!(is_shoreline_float_pair(&storage, &target));
+        assert!(is_shoreline_float_pair(&target, &storage));
+        assert!(incompatible_float_alias(
+            (&storage, 16 << 20),
+            (&target, 8 << 20),
+            4 << 20
+        ));
+        assert!(!incompatible_float_alias(
+            (&storage, 8 << 20),
+            (&target, 8 << 20),
+            8 << 20
+        ));
+
+        let mut other = target;
+        other.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        assert!(!is_shoreline_float_pair(&storage, &other));
+    }
 }

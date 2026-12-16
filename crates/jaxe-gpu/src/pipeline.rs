@@ -61,6 +61,9 @@ pub(crate) struct Shader {
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
     container: Vec<u8>,
+    /// Reflections' miss program (`CS_RayMiss_<8 hex>_`), recognised from the
+    /// console container bytes ([`is_ray_miss`]).
+    pub(crate) ray_miss: bool,
     translated: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
@@ -112,11 +115,27 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 hash: full.to_hex()[..16].to_owned(),
                 // (Depth of field off changes a few programs' bytes: `crate::nodof`.)
                 container: crate::nodof::container(bytes, &full.to_hex()[..16]),
+                ray_miss: stage == "compute" && is_ray_miss(bytes),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
             })
         })
         .clone()
+}
+
+/// Whether a console compute shader container is the reflections' miss program:
+/// `CS_RayMiss_` followed by eight ASCII hex digits and `_` (not
+/// `CS_RayMiss_Volumetrics` nor the screen probes' miss programs). Ported from
+/// OP-lite commit `ffe6b5c` (`ambient.rs::is_ray_miss`, GPL-3.0-or-later).
+pub(crate) fn is_ray_miss(container: &[u8]) -> bool {
+    const NAME: &[u8] = b"CS_RayMiss_";
+    container.windows(NAME.len() + 9).any(|w| {
+        w.starts_with(NAME)
+            && w[NAME.len()..NAME.len() + 8]
+                .iter()
+                .all(u8::is_ascii_hexdigit)
+            && w[NAME.len() + 8] == b'_'
+    })
 }
 
 /// A translated shader and the console resources its code reads.
@@ -391,6 +410,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
+        ray_miss: false,
         translated,
         quad: OnceLock::new(),
     }))
@@ -1159,5 +1179,17 @@ mod stream_tests {
         assert_eq!(subobject_end(8, 9, 16), None);
         assert_eq!(subobject_end(usize::MAX, 1, usize::MAX), None);
         assert_eq!(subobject_end(usize::MAX - 3, 8, usize::MAX), None);
+    }
+
+    #[test]
+    fn ray_miss_recognises_only_reflections_miss_variants() {
+        use super::is_ray_miss;
+        assert!(is_ray_miss(b"\0DXBC...CS_RayMiss_1a2b3c4d_Opaque\0"));
+        assert!(is_ray_miss(b"CS_RayMiss_ABCDEF09_"));
+        assert!(!is_ray_miss(b"CS_RayMiss_Volumetrics_00"));
+        assert!(!is_ray_miss(b"CS_RayMiss_1234567_"));
+        assert!(!is_ray_miss(b"CS_RayMiss_12345678X"));
+        assert!(!is_ray_miss(b"CS_RayMiss_1234567g_"));
+        assert!(!is_ray_miss(b""));
     }
 }

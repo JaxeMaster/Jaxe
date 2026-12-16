@@ -713,6 +713,7 @@ pub(crate) fn record_check(
         l.SetComputeRoot32BitConstants(0, 6, constants.as_ptr().cast(), 0);
         l.SetComputeRootShaderResourceView(1, src_gpu);
         l.SetComputeRootShaderResourceView(2, src_gpu);
+        list.note_gpu_work();
         // Not written in the check mode.
         l.SetComputeRootUnorderedAccessView(3, budget);
         l.Dispatch(1, 1, 1);
@@ -746,6 +747,7 @@ fn clamp_into_at(
 ) -> bool {
     let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
     if recorded {
+        list.note_gpu_work();
         crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
     }
     recorded

@@ -290,6 +290,7 @@ pub fn run(
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
+    crate::hooks::population(&hash, image.base());
     crate::hooks::camera_turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // Weather and season cycle fixes (JAXE_WEATHER_FIX=0 turns them off).
@@ -316,6 +317,9 @@ pub fn run(
     // hooks (active when `JAXE_MNK != 0` and `JAXE_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { jaxe_hle::mousehook::install(image.base()) };
+    // Safe-drill detection, for gradual mouse and keyboard triggers while drilling.
+    // SAFETY: as above.
+    unsafe { jaxe_hle::drillhook::install(&hash, image.base()) };
     // Waking the title's job workers at its main thread's joins (`JAXE_JOIN_WAKE`, off by default).
     // SAFETY: as above.
     unsafe { jaxe_hle::joinwake::install(&hash, image.base()) };

@@ -32,6 +32,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
+        // Live texture overrides for native mods (`src/texture_api.rs`).
+        for f in ["api_version", "list", "override", "clear"] {
+            println!("cargo:rustc-link-arg-bins=/EXPORT:larp_texture_{f}");
+        }
         // Exports from an executable need no import library: none is
         // written (link.exe's "Creating library" line, a build warning
         // where the tools' messages are not in English).
@@ -146,7 +150,13 @@ fn dxc() -> PathBuf {
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+fn compile(
+    dxc: &Path,
+    include_dir: &Path,
+    from: &Path,
+    to: &Path,
+    profile: &str,
+) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
         .args([
@@ -160,6 +170,8 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
             "-O3",
             "-Qstrip_reflect",
         ])
+        .arg("-I")
+        .arg(include_dir)
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -192,11 +204,19 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("vignette"),
         &repo.join("target").join("shader-replace").join("vignette"),
     );
+    // Opt-in structured -O3 / native Wave32 compute replacements (`JAXE_FAST_COMPUTE_SHADERS=1`).
+    // Ported from victory-bogdy V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164,
+    // GPL-3.0-or-later).
+    replacements_in(
+        &repo.join("shaders").join("replace").join("fast-cs"),
+        &repo.join("target").join("shader-replace").join("fast-cs"),
+    );
 }
 
 fn replacements_in(sources: &Path, out: &Path) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
+    let include_dir = shaders.join("replace");
     let (sources, out) = (sources.to_path_buf(), out.to_path_buf());
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
@@ -242,7 +262,13 @@ fn replacements_in(sources: &Path, out: &Path) {
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
         }
-        if let Err(e) = compile(compiler.get_or_insert_with(dxc), path, &to, profile) {
+        if let Err(e) = compile(
+            compiler.get_or_insert_with(dxc),
+            &include_dir,
+            path,
+            &to,
+            profile,
+        ) {
             failed.push(e);
         }
     }

@@ -40,21 +40,49 @@ static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f
 
 struct Heaps {
     D3D12MA::Allocator* allocator;
-    // [0] textures that are no targets, [1] targets, [2] textures placed on 4 KiB (no targets).
-    D3D12MA::Pool* pools[3];
+    // Legacy (pool_count == 3): [0] non-targets, [1] targets, [2] 4 KiB small non-targets.
+    // Size-segregated (pool_count == 5, ported from victory-bogdy V2.4, GPL-3.0-or-later):
+    //   [0] medium non-RT (<= 1 MiB, 64 KiB aligned) -> block / 2
+    //   [1] RT / DS targets (<= block)               -> block
+    //   [2] tiny 4 KiB-aligned non-RT (<= 128 KiB)   -> block / 4
+    //   [3] large non-RT (1 MiB < size <= 4 MiB)     -> block / 2
+    //   [4] xlarge non-RT (> 4 MiB, <= block)        -> block
+    D3D12MA::Pool* pools[5];
+    UINT64 sizes[5];
+    int pool_count;
     UINT64 block;
     // The residency priority of the heaps of targets; 0: none set.
     D3D12_RESIDENCY_PRIORITY target_priority;
 };
 
+static const UINT64 MEDIUM_MOST = 1ULL << 20;
+static const UINT64 LARGE_MOST = 4ULL << 20;
+static const UINT64 XLARGE_MOST = 16ULL << 20;
+
 static D3D12_HEAP_FLAGS holds(int target) {
     return target ? D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES : D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
 }
 
-// The allocator and its pools of heaps of `block` bytes; the heaps of targets with `target_priority`
+static int pool_for_segregated(int target, bool on_small, UINT64 size) {
+    if (target) return 1;
+    if (on_small) return 2;
+    if (size <= MEDIUM_MOST) return 0;
+    if (size <= LARGE_MOST) return 3;
+    return 4;
+}
+
+static UINT64 block_for_pool(UINT64 block, int pool) {
+    const UINT64 tiny_block = block >= (16ULL << 20) ? (block / 4) : block;
+    const UINT64 med_block = block >= (16ULL << 20) ? (block / 2) : block;
+    const UINT64 sizes[5] = { med_block, block, tiny_block, med_block, block };
+    return sizes[pool];
+}
+
+// The allocator and its pools of heaps (3 x `block` bytes when `segregated == 0`, or 5 size-segregated
+// pools topped at `block` bytes when `segregated != 0`); the heaps of targets with `target_priority`
 // (0: none set).
 extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
-                                          INT32 target_priority, Heaps** heaps) {
+                                          INT32 segregated, INT32 target_priority, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -63,13 +91,16 @@ extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
     desc.Flags = D3D12MA::ALLOCATOR_FLAG_DEFAULT_POOLS_NOT_ZEROED;
     Heaps made = {};
     made.block = block;
+    made.pool_count = segregated ? 5 : 3;
     made.target_priority = (D3D12_RESIDENCY_PRIORITY)target_priority;
     HRESULT hr = D3D12MA::CreateAllocator(&desc, &made.allocator);
-    for (int i = 0; SUCCEEDED(hr) && i < 3; ++i) {
+    for (int i = 0; SUCCEEDED(hr) && i < made.pool_count; ++i) {
+        const UINT64 pblock = segregated ? block_for_pool(block, i) : block;
+        made.sizes[i] = pblock;
         D3D12MA::POOL_DESC pool = {};
         pool.HeapProperties.Type = D3D12_HEAP_TYPE_DEFAULT;
         pool.HeapFlags = holds(i == 1) | D3D12MA_RECOMMENDED_HEAP_FLAGS;
-        pool.BlockSize = block;
+        pool.BlockSize = pblock;
         if (i == 1) pool.ResidencyPriority = made.target_priority;
         hr = made.allocator->CreatePool(&pool, &made.pools[i]);
     }
@@ -184,7 +215,15 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
     const int target = (desc->Flags & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)) != 0;
     D3D12MA::Allocation* piece = nullptr;
     HRESULT hr;
-    if (info->SizeInBytes > heaps->block) {
+    const bool segregated = heaps->pool_count == 5;
+    const int pool_idx = segregated
+                             ? pool_for_segregated(target, on_small, info->SizeInBytes)
+                             : (on_small ? 2 : target);
+    const UINT64 compact_block = 32ULL << 20;
+    const UINT64 committed_over = (segregated && !target && heaps->block > compact_block)
+                                      ? XLARGE_MOST
+                                      : heaps->sizes[pool_idx];
+    if (info->SizeInBytes > committed_over || (segregated && desc->SampleDesc.Count > 1)) {
         D3D12MA::ALLOCATION_DESC own = {};
         own.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         own.ExtraHeapFlags = holds(target);
@@ -203,11 +242,15 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         }
     } else {
         D3D12MA::ALLOCATION_DESC in = {};
-        in.CustomPool = heaps->pools[on_small ? 2 : target];
-        in.Flags = grow ? D3D12MA::ALLOCATION_FLAG_NONE : D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE;
+        in.CustomPool = heaps->pools[pool_idx];
+        const D3D12MA::ALLOCATION_FLAGS strategy =
+            segregated ? D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY : D3D12MA::ALLOCATION_FLAG_NONE;
+        in.Flags = grow
+                       ? strategy
+                       : static_cast<D3D12MA::ALLOCATION_FLAGS>(strategy | D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE);
         hr = heaps->allocator->AllocateMemory(&in, info, &piece);
         if (FAILED(hr) && !grow) {
-            in.Flags = D3D12MA::ALLOCATION_FLAG_NONE;
+            in.Flags = strategy;
             hr = heaps->allocator->AllocateMemory(&in, info, &piece);
             *how = 1;
         }
@@ -267,9 +310,9 @@ extern "C" void jaxe_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
 extern "C" void jaxe_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
     *count = 0;
     *bytes = 0;
-    for (D3D12MA::Pool* pool : heaps->pools) {
+    for (int i = 0; i < heaps->pool_count; ++i) {
         D3D12MA::Statistics s = {};
-        pool->GetStatistics(&s);
+        heaps->pools[i]->GetStatistics(&s);
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
     }

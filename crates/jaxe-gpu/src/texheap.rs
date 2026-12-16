@@ -60,6 +60,7 @@ unsafe extern "C" {
         device: *mut c_void,
         adapter: *mut c_void,
         block: u64,
+        segregated: i32,
         target_priority: i32,
         heaps: *mut *mut c_void,
     ) -> HRESULT;
@@ -78,12 +79,46 @@ unsafe extern "C" {
     fn jaxe_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// The size of a heap of the pools': textures of up to this are cut from
-/// such heaps (the allocator's own default size for its heaps).
+/// Default heap size of the texture pools (when `JAXE_COMPACT_HEAPS` and
+/// `JAXE_TEX_BLOCK_MB` are unset).
 pub(crate) const BLOCK: u64 = 64 << 20;
+/// Top block size used by size-segregated pools under `JAXE_COMPACT_HEAPS=1`
+/// (ported from victory-bogdy V2.4 `vb-engine` `texheap.rs`, GPL-3.0-or-later).
+const BLOCK_COMPACT: u64 = 32 << 20;
+
+/// Selects `(top_block_bytes, use_size_segregated_pools)`.
+/// - `JAXE_TEX_BLOCK_MB=<8..=256>`: enables 5 size-segregated pools with that
+///   top block size.
+/// - `JAXE_COMPACT_HEAPS=1`: enables 5 size-segregated pools with a 32 MiB top
+///   block (8 / 16 / 16 / 32 / 32 MiB).
+/// - Both unset: keeps the exact legacy 3 x 64 MiB pools.
+fn select_block_size(override_mb: Option<&str>, compact: bool) -> (u64, bool) {
+    if let Some(raw) = override_mb
+        && let Ok(mb) = raw.trim().parse::<u64>()
+        && (8..=256).contains(&mb)
+    {
+        return (mb << 20, true);
+    }
+    if compact {
+        (BLOCK_COMPACT, true)
+    } else {
+        (BLOCK, false)
+    }
+}
+
+/// Active top block size of the texture pools (for `cardmem` reporting).
+pub(crate) fn block() -> u64 {
+    ALLOCATOR
+        .get()
+        .and_then(|a| a.as_ref())
+        .map_or(BLOCK, |a| a.block)
+}
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
-struct Allocator(*mut c_void);
+struct Allocator {
+    raw: *mut c_void,
+    block: u64,
+}
 // SAFETY: D3D12 Memory Allocator's allocator is made for use from any
 // thread (its own locks).
 unsafe impl Send for Allocator {}
@@ -93,6 +128,11 @@ unsafe impl Sync for Allocator {}
 static ALLOCATOR: OnceLock<Option<Allocator>> = OnceLock::new();
 
 fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
+    if let Some(a) = ALLOCATOR.get() {
+        return a.as_ref();
+    }
+    let override_mb = std::env::var("JAXE_TEX_BLOCK_MB").ok();
+    let (block, segregated) = select_block_size(override_mb.as_deref(), crate::heaps::compact_heaps());
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -104,18 +144,36 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let mut allocator = std::ptr::null_mut();
                     let target_priority = crate::residency::raw_for_heaps(crate::residency::Priority::Critical);
                     jaxe_d3d12ma_info_cache(i32::from(info_cache()));
-                    jaxe_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, target_priority, &mut allocator)
-                        .ok()?;
-                    Ok(Allocator(allocator))
+                    jaxe_d3d12ma_create(
+                        host.device.as_raw(),
+                        adapter.as_raw(),
+                        block,
+                        i32::from(segregated),
+                        target_priority,
+                        &mut allocator,
+                    )
+                    .ok()?;
+                    Ok(Allocator {
+                        raw: allocator,
+                        block,
+                    })
                 })()
             };
             match made {
                 Ok(allocator) => {
-                    tracing::info!(
-                        "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
-                         layer's pools, a heap made while the card's budget allows",
-                        BLOCK >> 20
-                    );
+                    if segregated {
+                        tracing::info!(
+                            "placed textures: host textures cut from D3D12 Memory Allocator's 5 size-segregated pools \
+                             (top block {} MB; JAXE_COMPACT_HEAPS / JAXE_TEX_BLOCK_MB)",
+                            block >> 20
+                        );
+                    } else {
+                        tracing::info!(
+                            "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
+                             layer's pools, a heap made while the card's budget allows",
+                            block >> 20
+                        );
+                    }
                     Some(allocator)
                 }
                 Err(e) => {
@@ -140,12 +198,12 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    let grow = crate::cardmem::may_grow(BLOCK);
+    let grow = crate::cardmem::may_grow(allocator.block);
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
         jaxe_d3d12ma_texture(
-            allocator.0,
+            allocator.raw,
             host.device.as_raw(),
             desc,
             state.0,
@@ -192,7 +250,7 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     let allocator = ALLOCATOR.get()?.as_ref()?;
     let (mut heaps, mut taken) = (0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
-    unsafe { jaxe_d3d12ma_bytes(allocator.0, &mut heaps, &mut taken) };
+    unsafe { jaxe_d3d12ma_bytes(allocator.raw, &mut heaps, &mut taken) };
     Some([heaps, taken])
 }
 
@@ -204,8 +262,8 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
     let (mut count, mut pooled, mut all, mut taken) = (0u64, 0u64, 0u64, 0u64);
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe {
-        jaxe_d3d12ma_blocks(allocator.0, &mut count, &mut pooled);
-        jaxe_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
+        jaxe_d3d12ma_blocks(allocator.raw, &mut count, &mut pooled);
+        jaxe_d3d12ma_bytes(allocator.raw, &mut all, &mut taken);
     }
     Some([count, pooled, all])
 }
@@ -216,4 +274,21 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
 fn info_cache() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     crate::perf_flags::env_bool(&ON, "JAXE_TEXTURE_ALLOC_INFO_CACHE", "placed textures' allocation info asked once")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn select_block_size_default_compact_and_override() {
+        assert_eq!(select_block_size(None, false), (64 << 20, false));
+        assert_eq!(select_block_size(None, true), (32 << 20, true));
+        assert_eq!(select_block_size(Some("32"), false), (32 << 20, true));
+        assert_eq!(select_block_size(Some("16"), true), (16 << 20, true));
+        // Out-of-range or unparseable overrides fall back cleanly.
+        assert_eq!(select_block_size(Some("4"), false), (64 << 20, false));
+        assert_eq!(select_block_size(Some("512"), true), (32 << 20, true));
+        assert_eq!(select_block_size(Some("bad"), false), (64 << 20, false));
+    }
 }

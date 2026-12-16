@@ -64,9 +64,104 @@ const HEAP: u64 = 128 << 20;
 const MOST: u64 = 32 << 20;
 /// What a buffer is placed on (`D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT`).
 const STEP: u64 = 64 << 10;
+/// Fixed-tile heap size for [`Kind::CardTilesFixed`] when compact heaps are
+/// enabled: isolates immovable RT structure/position sparse tiles (64 KiB and
+/// 1 MiB) from transient frame buffer heaps so `Kind::Card` heaps can empty
+/// (upstream PR #5692 via victory-bogdy V2.4 `vb-engine` `heaps.rs`,
+/// GPL-3.0-or-later).
+const FIXED_TILE_HEAP: u64 = 4 << 20;
+
+/// `JAXE_COMPACT_HEAPS=1` (off by default): reduces pure unused heap slack on
+/// the card without altering any rendered asset by combining:
+/// 1. `heaps.rs`: 4 MiB [`Kind::CardTilesFixed`] heaps for RT sparse tiles and
+///    32 MiB `Kind::Card` buffer heaps (keeping `MOST = 32 MiB`);
+/// 2. `texheap.rs` + `d3d12ma/shim.cpp`: 5 size-segregated texture pools with a
+///    32 MiB top block (8 / 16 / 16 / 32 / 32 MiB) instead of 3 x 64 MiB pools.
+///
+/// Granular overrides `JAXE_CARD_HEAP_MB=32|64|128` and
+/// `JAXE_TEX_BLOCK_MB=8..256` also opt in independently. With all unset,
+/// behaviour is byte-identical to upstream. Ported from victory-bogdy V2.4
+/// (`vb-engine` `heaps.rs`, `texheap.rs`, `d3d12ma/shim.cpp`, GPL-3.0-or-later).
+pub(crate) fn compact_heaps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_COMPACT_HEAPS").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "on" | "true" | "yes"
+            )
+        });
+        if on {
+            tracing::info!(
+                "heaps: compact card buffer heaps (32 MiB + 4 MiB fixed tiles) and 32 MiB size-segregated texture pools (JAXE_COMPACT_HEAPS=1)"
+            );
+        }
+        on
+    })
+}
+
+fn card_heap_override(raw: &str) -> Option<u64> {
+    match raw.trim() {
+        "32" => Some(32 << 20),
+        "64" => Some(64 << 20),
+        "128" => Some(128 << 20),
+        _ => None,
+    }
+}
+
+fn configured_card_heap() -> Option<u64> {
+    static CARD: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CARD.get_or_init(|| {
+        let raw = std::env::var("JAXE_CARD_HEAP_MB").ok()?;
+        let size = card_heap_override(&raw);
+        if let Some(bytes) = size {
+            tracing::info!(
+                "heaps: card buffer heap override: {} MiB (JAXE_CARD_HEAP_MB)",
+                bytes >> 20
+            );
+        } else {
+            tracing::warn!("JAXE_CARD_HEAP_MB expects 32, 64 or 128; ignoring");
+        }
+        size
+    })
+}
+
+fn selected_heap_size(kind: Kind, compact: bool, card_override: Option<u64>) -> u64 {
+    match kind {
+        Kind::CardTilesFixed => FIXED_TILE_HEAP,
+        Kind::Card => card_override.unwrap_or(if compact { 32 << 20 } else { HEAP }),
+        Kind::Upload | Kind::ReadBack | Kind::Shared => HEAP,
+    }
+}
+
+fn heap_size_of(kind: Kind) -> u64 {
+    selected_heap_size(kind, compact_heaps(), configured_card_heap())
+}
+
+fn tile_kind(
+    kind: Kind,
+    pool: crate::hostmem::Pool,
+    len: u64,
+    compact: bool,
+    has_card_override: bool,
+) -> Kind {
+    if (compact || has_card_override)
+        && kind == Kind::Card
+        && matches!(pool, crate::hostmem::Pool::RayTracing)
+        && len <= FIXED_TILE_HEAP
+    {
+        Kind::CardTilesFixed
+    } else {
+        kind
+    }
+}
+
+fn is_card_kind(kind: usize) -> bool {
+    kind == Kind::Card as usize || kind == Kind::CardTilesFixed as usize
+}
 
 /// Where a buffer's memory is and how it is reached.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub(crate) enum Kind {
     /// The card's memory; shaders may write it.
@@ -78,12 +173,22 @@ pub(crate) enum Kind {
     /// System memory the CPU maps (write-back) and shaders read and write
     /// (`Host::shared_buffer`'s).
     Shared = 3,
+    /// Card memory for immovable [`Tiles`] (RT structures and positions pool)
+    /// in [`FIXED_TILE_HEAP`] heaps when compact heaps are enabled.
+    CardTilesFixed = 4,
 }
 
+const KINDS: usize = 5;
+
 impl Kind {
+    /// Whether its heaps are in the card's own memory.
+    fn on_card(self) -> bool {
+        matches!(self, Kind::Card | Kind::CardTilesFixed)
+    }
+
     /// Where its heaps lie, for `crate::hostmem`.
     fn place(self) -> crate::hostmem::Place {
-        if self == Kind::Card {
+        if self.on_card() {
             crate::hostmem::Place::Card
         } else {
             crate::hostmem::Place::Pc
@@ -93,6 +198,8 @@ impl Kind {
 
 struct Heap {
     heap: ID3D12Heap,
+    /// This heap's capacity in bytes ([`heap_size_of`] its kind).
+    size: u64,
     /// Free pieces: offset to length, none touching another.
     free: BTreeMap<u64, u64>,
     /// Their bytes.
@@ -101,7 +208,7 @@ struct Heap {
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == HEAP
+        self.free_bytes == self.size
     }
 }
 
@@ -117,34 +224,21 @@ struct Pool {
 // SAFETY: D3D12 heaps are free-threaded.
 unsafe impl Send for Pool {}
 
-static POOLS: Mutex<[Pool; 4]> = Mutex::new([
-    Pool {
-        heaps: Vec::new(),
-        refused: false,
-        spare: None,
-    },
-    Pool {
-        heaps: Vec::new(),
-        refused: false,
-        spare: None,
-    },
-    Pool {
-        heaps: Vec::new(),
-        refused: false,
-        spare: None,
-    },
-    Pool {
-        heaps: Vec::new(),
-        refused: false,
-        spare: None,
-    },
-]);
+static POOLS: Mutex<[Pool; KINDS]> = Mutex::new(
+    [const {
+        Pool {
+            heaps: Vec::new(),
+            refused: false,
+            spare: None,
+        }
+    }; KINDS],
+);
 
 /// Buffers placed, buffers given back, pieces lost (a buffer that took no
 /// private data), heaps released.
 static COUNT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
-fn pools() -> std::sync::MutexGuard<'static, [Pool; 4]> {
+fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -194,10 +288,11 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
             return None;
         }
     }
+    let heap_bytes = heap_size_of(kind);
     let desc = D3D12_HEAP_DESC {
-        SizeInBytes: HEAP,
+        SizeInBytes: heap_bytes,
         Properties: match kind {
-            Kind::Card => D3D12_HEAP_PROPERTIES {
+            Kind::Card | Kind::CardTilesFixed => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_DEFAULT,
                 ..Default::default()
             },
@@ -234,12 +329,12 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
         return None;
     };
-    crate::made::at("heap of placed buffers", HEAP);
-    crate::hostmem::heap_of_pieces(kind.place(), HEAP);
+    crate::made::at("heap of placed buffers", heap_bytes);
+    crate::hostmem::heap_of_pieces(kind.place(), heap_bytes);
     crate::residency::set_heap(
         device,
         &heap,
-        if kind == Kind::Card {
+        if kind.on_card() {
             crate::residency::Priority::Critical
         } else {
             crate::residency::Priority::Low
@@ -247,13 +342,14 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
-    if HEAP > len {
-        free.insert(len, HEAP - len);
+    if heap_bytes > len {
+        free.insert(len, heap_bytes - len);
     }
     let made = Heap {
         heap: heap.clone(),
+        size: heap_bytes,
         free,
-        free_bytes: HEAP - len,
+        free_bytes: heap_bytes - len,
     };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
@@ -312,7 +408,91 @@ fn put_back(kind: usize, heap: usize, mut at: u64, mut len: u64) {
     };
     // Dropped outside the lock: the host's release of the heap.
     if let Some(h) = released {
-        release(kind, h);
+        retire(kind, h);
+    }
+}
+
+/// `JAXE_HEAP_RELEASE_THREAD=1`: an emptied heap is released on a thread of its
+/// own at below-normal priority, so the driver's teardown of 128 MiB does not
+/// stall the thread that gave the last piece back (ported from victory-bogdy
+/// V2.4 / vodka 0.7.3, GPL-3.0-or-later). Off by default; the launcher turns it
+/// on per card series.
+fn release_thread() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_HEAP_RELEASE_THREAD")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes"));
+        if on {
+            tracing::info!("heaps: emptied heaps released on a background thread (JAXE_HEAP_RELEASE_THREAD)");
+        }
+        on
+    })
+}
+
+/// Card bytes handed to the release thread and not yet gone.
+static DEFERRED: AtomicU64 = AtomicU64::new(0);
+/// The most card bytes that may wait for the release thread.
+const MAX_DEFERRED: u64 = 256 << 20;
+
+/// Whether `bytes` more may wait: under [`MAX_DEFERRED`] in all and the card
+/// under its target (past it, memory goes back at once).
+fn may_defer(bytes: u64, pending: &AtomicU64, card: Option<crate::cardmem::Figures>) -> bool {
+    if card.is_some_and(|f| f.budget != 0 && f.used >= f.target()) {
+        return false;
+    }
+    pending
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_add(bytes).filter(|&t| t <= MAX_DEFERRED)
+        })
+        .is_ok()
+}
+
+/// Releases `heap` on the release thread when [`release_thread`] is on and
+/// it may wait; here otherwise (no thread, its queue full, or no headroom).
+fn retire(kind: usize, heap: Heap) {
+    use std::sync::{OnceLock, mpsc};
+    if !release_thread() {
+        return release(kind, heap);
+    }
+    let card = is_card_kind(kind);
+    let bytes = heap.size;
+    if card && !may_defer(bytes, &DEFERRED, crate::cardmem::figures()) {
+        return release(kind, heap);
+    }
+    static REAPER: OnceLock<Option<mpsc::SyncSender<(usize, Heap)>>> = OnceLock::new();
+    let tx = REAPER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<(usize, Heap)>(8);
+        std::thread::Builder::new()
+            .name("jaxe-heap-release".into())
+            .spawn(move || {
+                // SAFETY: lowers this thread's own priority only.
+                unsafe {
+                    use windows::Win32::System::Threading::{
+                        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                    };
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                }
+                for (kind, heap) in rx {
+                    let bytes = heap.size;
+                    release(kind, heap);
+                    if is_card_kind(kind) {
+                        DEFERRED.fetch_sub(bytes, Ordering::Relaxed);
+                    }
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    let sent = match tx {
+        Some(tx) => tx.try_send((kind, heap)),
+        None => Err(mpsc::TrySendError::Disconnected((kind, heap))),
+    };
+    if let Err(mpsc::TrySendError::Full((kind, heap)) | mpsc::TrySendError::Disconnected((kind, heap))) = sent {
+        let bytes = heap.size;
+        release(kind, heap);
+        if card {
+            DEFERRED.fetch_sub(bytes, Ordering::Relaxed);
+        }
     }
 }
 
@@ -337,19 +517,21 @@ pub(crate) fn trim_empty() -> (usize, u64) {
         }
     }
     let count = released.len();
+    let mut bytes = 0u64;
     for (kind, h) in released {
+        bytes += h.size;
         release(kind, h);
     }
-    (count, count as u64 * HEAP)
+    (count, bytes)
 }
 
 fn release(kind: usize, heap: Heap) {
-    let place = if kind == Kind::Card as usize {
+    let place = if is_card_kind(kind) {
         crate::hostmem::Place::Card
     } else {
         crate::hostmem::Place::Pc
     };
-    crate::hostmem::heap_of_pieces_gone(place, HEAP);
+    crate::hostmem::heap_of_pieces_gone(place, heap.size);
     COUNT[3].fetch_add(1, Ordering::Relaxed);
     drop(heap);
 }
@@ -394,10 +576,10 @@ pub(crate) fn release_idle(now: u64, available: Option<u64>) {
     let ram_ms = ram_spare_ms(available);
     let released = {
         let mut pools = pools();
-        std::array::from_fn::<_, 4, _>(|kind| {
+        std::array::from_fn::<_, KINDS, _>(|kind| {
             let pool = &mut pools[kind];
             let (index, since) = pool.spare?;
-            let timeout = if kind == Kind::Card as usize {
+            let timeout = if is_card_kind(kind) {
                 NORMAL_SPARE_MS
             } else {
                 ram_ms
@@ -621,6 +803,13 @@ pub(crate) fn tiles(
     if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
         return None;
     }
+    let kind = tile_kind(
+        kind,
+        pool,
+        len,
+        compact_heaps(),
+        configured_card_heap().is_some(),
+    );
     let (heap, number, at) = take(device, kind, len)?;
     crate::hostmem::piece(pool, kind.place(), len);
     Some(Tiles {
@@ -647,4 +836,63 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[3].load(Ordering::Relaxed),
     ]
+}
+
+#[cfg(test)]
+mod release_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_releases_stop_at_the_cap_and_past_the_target() {
+        use crate::cardmem::Figures;
+        let pending = AtomicU64::new(0);
+        assert!(may_defer(128 << 20, &pending, None));
+        assert!(may_defer(128 << 20, &pending, None));
+        assert!(!may_defer(1, &pending, None));
+        pending.store(0, Ordering::Relaxed);
+        let f = Figures { budget: 8 << 30, system: 12 << 30, used: 8 << 30 };
+        assert!(!may_defer(1, &pending, Some(f)));
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn compact_heap_sizing_and_fixed_tile_routing() {
+        assert_eq!(card_heap_override("32"), Some(32 << 20));
+        assert_eq!(card_heap_override("64"), Some(64 << 20));
+        assert_eq!(card_heap_override("128"), Some(128 << 20));
+        assert_eq!(card_heap_override("16"), None);
+        assert_eq!(card_heap_override("invalid"), None);
+
+        // Default off: exact 128 MiB card heaps and no fixed-tile split.
+        assert_eq!(selected_heap_size(Kind::Card, false, None), 128 << 20);
+        assert_eq!(
+            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 64 << 10, false, false),
+            Kind::Card
+        );
+
+        // Compact mode: 32 MiB card heaps, 4 MiB fixed-tile heaps for <= 4 MiB RT tiles only.
+        assert_eq!(selected_heap_size(Kind::Card, true, None), 32 << 20);
+        assert_eq!(selected_heap_size(Kind::CardTilesFixed, true, None), 4 << 20);
+        assert_eq!(selected_heap_size(Kind::Upload, true, None), 128 << 20);
+        assert_eq!(
+            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 64 << 10, true, false),
+            Kind::CardTilesFixed
+        );
+        assert_eq!(
+            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 1 << 20, true, false),
+            Kind::CardTilesFixed
+        );
+        assert_eq!(
+            tile_kind(Kind::Card, crate::hostmem::Pool::RayTracing, 8 << 20, true, false),
+            Kind::Card
+        );
+        // 4 MiB streamed geometry chunks stay in 32 MiB Card heaps (avoid 4 MiB heap churn).
+        assert_eq!(
+            tile_kind(Kind::Card, crate::hostmem::Pool::Geometry, 4 << 20, true, false),
+            Kind::Card
+        );
+        assert!(is_card_kind(Kind::Card as usize));
+        assert!(is_card_kind(Kind::CardTilesFixed as usize));
+        assert!(!is_card_kind(Kind::Upload as usize));
+    }
 }

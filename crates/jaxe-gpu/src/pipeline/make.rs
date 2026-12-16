@@ -2149,10 +2149,9 @@ fn set_own_priority(normal: bool) -> bool {
     unsafe {
         use windows::Win32::System::Threading::{
             GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
-            THREAD_PRIORITY_NORMAL,
         };
         let priority = if normal {
-            THREAD_PRIORITY_NORMAL
+            crate::perf_flags::wait_boost_level()
         } else {
             THREAD_PRIORITY_BELOW_NORMAL
         };

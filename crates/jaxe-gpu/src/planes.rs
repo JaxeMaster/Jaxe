@@ -33,6 +33,32 @@ Texture2D<float4> plane : register(t0);
 Texture2D<float4> overlay_plane : register(t1);
 Texture2D<float4> hud_free : register(t2);
 SamplerState stretch : register(s0);
+// Frame warp's sharp lookup: a 5-tap Catmull-Rom (bicubic with the four corner taps left out; a public
+// technique, the same idea AMDNR's frame warp names) in place of one bilinear tap, so a warped picture is
+// not softened. At a texel's centre (no turn) it returns that texel exactly.
+float4 sample_sharp(Texture2D<float4> t, float2 uv) {
+    float2 size;
+    t.GetDimensions(size.x, size.y);
+    float2 pos = uv * size;
+    float2 c = floor(pos - 0.5) + 0.5;
+    float2 f = pos - c;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 t12 = (c + w2 / w12) / size;
+    float2 t0 = (c - 1.0) / size;
+    float2 t3 = (c + 2.0) / size;
+    float4 r = t.SampleLevel(stretch, float2(t12.x, t0.y), 0.0) * (w12.x * w0.y)
+             + t.SampleLevel(stretch, float2(t0.x, t12.y), 0.0) * (w0.x * w12.y)
+             + t.SampleLevel(stretch, t12, 0.0) * (w12.x * w12.y)
+             + t.SampleLevel(stretch, float2(t3.x, t12.y), 0.0) * (w3.x * w12.y)
+             + t.SampleLevel(stretch, float2(t12.x, t3.y), 0.0) * (w12.x * w3.y);
+    float wsum = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    // The negative lobes can undershoot at hard edges: never below zero (HDR keeps values above 1).
+    return max(r / wsum, 0.0);
+}
 // Frame warp's inpaint edge fill: the uncovered strip filled from a blur of the picture's nearest edge.
 float4 inpaint(Texture2D<float4> t, float2 uv, float r) {
     float4 a = 0.0;
@@ -56,7 +82,7 @@ cbuffer Params : register(b0) {
     float4 warp_r0;   // xyz row 0, w tan(half horizontal FOV)
     float4 warp_r1;   // xyz row 1, w tan(half vertical FOV)
     float4 warp_r2;   // xyz row 2, w 1.0 when on
-    float4 warp_ex;   // x zoom factor (overscan), y edge mode (0 stretch, 1 mirror, 2 black, 3 fade), z 1: hud_free bound
+    float4 warp_ex;   // x zoom factor (overscan), y edge mode (0 stretch, 1 mirror, 2 black, 3 fade), z 1: hud_free bound, w 1: sharp lookup
 };
 // Where the screen point `uv` of the turned camera was in the scene plane (rotation only, no depth).
 float2 warped(float2 uv) {
@@ -166,11 +192,11 @@ float4 texel(Corner c) : SV_Target {
         float4 bare = hud_free.Sample(stretch, c.uv);
         float3 d = abs(shown.rgb - bare.rgb);
         float hud = saturate(max(d.r, max(d.g, d.b)) * 48.0 - 0.25);
-        float4 scene = blur > 0.0 ? inpaint(hud_free, suv, blur) : hud_free.Sample(stretch, suv);
+        float4 scene = blur > 0.0 ? inpaint(hud_free, suv, blur) : (warp_ex.w > 0.5 ? sample_sharp(hud_free, suv) : hud_free.Sample(stretch, suv));
         scene.rgb *= edge_fade;
         col = lerp(scene, shown, hud);
     } else {
-        col = blur > 0.0 ? inpaint(plane, suv, blur) : plane.Sample(stretch, suv);
+        col = blur > 0.0 ? inpaint(plane, suv, blur) : (warp_r2.w > 0.5 && warp_ex.w > 0.5 ? sample_sharp(plane, suv) : plane.Sample(stretch, suv));
         col.rgb *= edge_fade;
     }
     // flags & 1: the HDR composer, both planes blended in linear light and

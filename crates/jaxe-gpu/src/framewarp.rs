@@ -63,6 +63,13 @@ fn overscan() -> f32 {
     *V.get_or_init(|| env_f32("JAXE_FRAME_WARP_OVERSCAN", 0.0..=15.0, 0.0) / 100.0)
 }
 
+/// The warped picture's lookup (`JAXE_FRAME_WARP_FILTER`): a 5-tap Catmull-Rom by default (sharp, as AMDNR's
+/// frame warp does it), `bilinear` for the single tap of before (softer, a little cheaper).
+fn sharp() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| !std::env::var("JAXE_FRAME_WARP_FILTER").is_ok_and(|v| v.trim().eq_ignore_ascii_case("bilinear")))
+}
+
 /// What fills a turn's uncovered strip (`JAXE_FRAME_WARP_EDGE`): 0 stretch the edge (default), 1 mirror, 2 black,
 /// 3 fade to black.
 fn edge_mode() -> u32 {
@@ -246,6 +253,7 @@ pub(crate) fn constants(size: [u32; 2]) -> Option<[u32; 16]> {
     let mut out = [0u32; 16];
     out[12] = (1.0 / (1.0 + overscan())).to_bits();
     out[13] = (edge_mode() as f32).to_bits();
+    out[15] = if sharp() { 1.0f32.to_bits() } else { 0 };
     for (i, row) in r.iter().enumerate() {
         out[i * 4] = row[0].to_bits();
         out[i * 4 + 1] = row[1].to_bits();

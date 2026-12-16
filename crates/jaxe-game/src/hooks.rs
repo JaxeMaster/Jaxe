@@ -1155,6 +1155,22 @@ pub struct FenceWait {
 
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
+/// The title's population density getters, each returning an `f32` multiplier in
+/// `xmm0`; scaling their returns thins ambient pedestrians and traffic live
+/// (ported from larp-amd 4.7 / larpcity #2563, GPL-3.0-or-later).
+pub struct Population {
+    /// Desired active pedestrian count fraction.
+    pub ped_desired_scale: Function,
+    /// Ambient / zone pedestrian density.
+    pub ped_density: Function,
+    /// Scenario pedestrian density.
+    pub ped_scenario_density: Function,
+    /// Road vehicle density.
+    pub vehicle_density: Function,
+    /// Parked vehicle density.
+    pub vehicle_parked_density: Function,
+}
+
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
@@ -1238,6 +1254,8 @@ pub struct Hooks {
     pub weather: Option<Weather>,
     pub speech: Option<Speech>,
     pub first_person: Option<FirstPerson>,
+    /// Crowd and traffic density getters (`apps/jaxe` `hooks::population`).
+    pub population: Option<Population>,
     /// Limit on camera turn rate between frames; removing it keeps motion vectors accurate during fast turns.
     pub camera_turn_limit: Option<Load>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
@@ -2403,6 +2421,36 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+    }),
+    // Population density getters, ported from larp-amd 4.7 (GPL-3.0-or-later).
+    population: Some(Population {
+        // sub rsp, 48h; vmovaps [rsp+30h], xmm7.
+        ped_desired_scale: Function {
+            rva: 0x4_0580,
+            entry: &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30],
+            rip_relative: &[],
+        },
+        // vmovss xmm0, [rip+disp32]: a leaf returning the density multiplier.
+        ped_density: Function {
+            rva: 0x4ED_4F00,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x09, 0xF0, 0x01],
+            rip_relative: &[4],
+        },
+        ped_scenario_density: Function {
+            rva: 0xE_9F40,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x3C, 0xB9, 0xCE, 0x06],
+            rip_relative: &[4],
+        },
+        vehicle_density: Function {
+            rva: 0x513_F300,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x0C, 0x8A, 0x36, 0x05],
+            rip_relative: &[4],
+        },
+        vehicle_parked_density: Function {
+            rva: 0x4F5_66A0,
+            entry: &[0xC5, 0xFA, 0x10, 0x05, 0x78, 0x16, 0x55, 0x05],
+            rip_relative: &[4],
+        },
     }),
     // ja +326h -> nops (ported from SAS 1.4.2, GPL-3.0-or-later).
     camera_turn_limit: Some(Load {

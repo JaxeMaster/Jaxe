@@ -192,7 +192,7 @@ fn taken_met(at: usize, len: usize) -> String {
 }
 
 /// How many of a kind of read of bytes the GPU does not keep in title
-/// memory are said one by one ([`stale_read`], [`window_over_taken`]);
+/// memory are said one by one ([`stale_read`], [`mirror_clipped`]);
 /// after them, each one that doubles the count.
 const SAID_EACH: u64 = 16;
 
@@ -529,32 +529,89 @@ pub(crate) fn in_taken(at: usize, len: usize) -> bool {
         .is_some_and(|(_, v)| end <= v.0 && v.1 == Owner::Taken)
 }
 
-/// The part of `[lo, hi)` around `[at, end)` that no taken buffer lies in: (start, end), the start
-/// raised to a multiple of 64 KiB past the taken buffers below. None if `[at, end)` itself meets a taken
-/// buffer, or the raised start would pass `at`.
+/// Choose a mirror key inside the free gap around the entire request.
 pub(crate) fn clear_of_taken(
     lo: usize,
     hi: usize,
     at: usize,
     end: usize,
 ) -> Option<(usize, usize)> {
-    let map = owned_map();
-    let mut from = lo;
-    let mut to = hi;
-    for (s, e, o) in meeting(&map, lo, hi) {
-        if o != Owner::Taken {
+    if !ANY_TAKEN.load(Acquire) {
+        return Some((lo, hi));
+    }
+    mirror_gap(lo, hi, at, end, meeting(&owned_map(), lo, hi))
+}
+
+fn mirror_gap(
+    lo: usize,
+    hi: usize,
+    at: usize,
+    end: usize,
+    ranges: impl Iterator<Item = (usize, usize, Owner)>,
+) -> Option<(usize, usize)> {
+    let (mut from, mut to) = (lo, hi);
+    for (s, e, owner) in ranges {
+        if owner != Owner::Taken {
             continue;
         }
-        if s < end && e > at {
+        if e <= at {
+            from = from.max(e);
+        } else if s >= end {
+            to = to.min(s);
+        } else {
             return None;
         }
-        if e <= at {
-            from = from.max(e.next_multiple_of(0x1_0000));
-        } else {
-            to = to.min(s);
-        }
     }
-    (from <= at && to >= end).then_some((from, to))
+    // Preserve the usual host view alignment where the gap permits it. In a
+    // sub-page gap, starting at the request gives that view a zero byte offset.
+    let start = [0x10000, 0x1000]
+        .into_iter()
+        .filter_map(|alignment| from.checked_next_multiple_of(alignment))
+        .find(|&aligned| aligned <= at)
+        .unwrap_or(at);
+    Some((start, to))
+}
+
+/// Keep ownership stable through the actual reads. The callback must not
+/// acquire OWNED again (a pending writer can block a recursive read).
+pub(super) fn refresh_mirror(from: usize, to: usize, copy: impl FnMut(usize, usize)) -> usize {
+    let (copied, first) = copy_gaps(&owned_map(), from, to, copy);
+    if let Some(at) = first {
+        mirror_refresh_skipped(from, to, at, copied);
+    }
+    copied
+}
+
+fn copy_gaps(
+    map: &BTreeMap<usize, (usize, Owner)>,
+    from: usize,
+    to: usize,
+    mut copy: impl FnMut(usize, usize),
+) -> (usize, Option<usize>) {
+    if from >= to {
+        return (0, None);
+    }
+    // meeting visits disjoint allocations high to low. Walk backwards so
+    // even a split refresh needs neither a temporary allocation nor a sort.
+    let mut limit = to;
+    let mut copied = 0;
+    let mut first = None;
+    for (s, e, owner) in meeting(map, from, to) {
+        if owner != Owner::Taken {
+            continue;
+        }
+        if e < limit {
+            copy(e, limit);
+            copied += limit - e;
+        }
+        limit = s.max(from);
+        first = Some(limit);
+    }
+    if from < limit {
+        copy(from, limit);
+        copied += limit - from;
+    }
+    (copied, first)
 }
 
 /// The starts of the taken buffers sharing a byte with `[at, at + len)`.
@@ -1250,8 +1307,8 @@ const REFUSED_WORDS: [&str; 9] = [
     "constants in it read from title memory (no room on the card for the list)",
     "title copies over it not made (no host copy)",
     "windows of title memory outside buffers made in it",
-    "windows of title memory made partly over a taken buffer (mirrored: their bytes there are title memory's)",
-    "windows of title memory already over a buffer when it was taken (mirrored as before)",
+    "loose mirror requests refused because the requested bytes intersect a GPU-owned buffer",
+    "loose mirrors retired when the GPU took ownership",
     "title copies partly over it made in title memory (a side neither wholly the GPU's nor wholly not)",
 ];
 
@@ -1264,7 +1321,7 @@ pub(crate) enum Refused {
     Constants,
     Copy,
     Window,
-    /// A window outside buffers made partly over a taken buffer.
+    /// A loose mirror request intersected a taken buffer and was refused.
     WindowPart,
     /// A window outside buffers that lay over a buffer when it was taken.
     WindowBefore,
@@ -1285,34 +1342,35 @@ pub(crate) fn refused(kind: Refused, at: usize, len: usize) {
     }
 }
 
-/// A window of title memory outside buffers, `[start, start + bytes)` for
-/// an ask of `[at, at + len)` made at `asker`, lies partly over a taken
-/// buffer: it is mirrored as any window, so on the card it shows title
-/// memory's bytes there and not what the GPU wrote into the buffer.
-/// Counted with [`REFUSED`] and said as an error, the first [`SAID_EACH`]
-/// one by one with the buffers met and the frame.
 #[cold]
-pub(crate) fn window_over_taken(
-    at: usize,
-    len: usize,
-    start: usize,
-    bytes: usize,
-    asker: &'static std::panic::Location<'static>,
-) {
-    let nth = REFUSED[Refused::WindowPart as usize].fetch_add(1, Relaxed) + 1;
+fn mirror_refresh_skipped(from: usize, to: usize, first: usize, copied: usize) {
+    static SKIPPED: AtomicU64 = AtomicU64::new(0);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    let skipped = to - from - copied;
+    let protected_total = BYTES.fetch_add(skipped as u64, Relaxed) + skipped as u64;
+    let nth = SKIPPED.fetch_add(1, Relaxed) + 1;
     if nth <= SAID_EACH || nth.is_power_of_two() {
-        tracing::error!(
-            at = format_args!("{at:#x}"),
-            len,
-            window = format_args!("{start:#x}+{bytes:#x}"),
-            asker = %asker,
-            nth,
+        tracing::info!(
+            at = format_args!("{from:#x}"), len = to - from,
+            gpu_owned = format_args!("{first:#x}"), copied, skipped, protected_total, nth,
             frame = crate::frame::current(),
-            buffers = %taken_met(start, bytes),
-            "memory the GPU owns: a window of title memory outside buffers is made partly over a buffer the \
-             GPU owns: it shows title memory's bytes there, not what the GPU holds (the first 16 said, then \
-             each that doubles the count)"
+            "mirror refresh skipped GPU-owned bytes"
         );
+    }
+}
+
+/// Report successful allocations separately from requests refused by the ownership check.
+#[cold]
+#[track_caller]
+pub(crate) fn mirror_clipped(at: u64, len: u64, grid: (u64, u64), start: u64, bytes: u64) {
+    static CLIPPED: AtomicU64 = AtomicU64::new(0);
+    let nth = CLIPPED.fetch_add(1, Relaxed) + 1;
+    if nth <= SAID_EACH || nth.is_power_of_two() {
+        tracing::info!(at = format_args!("{at:#x}"), len,
+            original = format_args!("{:#x}+{:#x}", grid.0, grid.1),
+            mirror = format_args!("{start:#x}+{bytes:#x}"), nth,
+            asker = %std::panic::Location::caller(), frame = crate::frame::current(),
+            "loose mirror clipped around GPU-owned memory");
     }
 }
 
@@ -1589,6 +1647,53 @@ pub(crate) fn log(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn issue_96_copy_gaps_cover_each_safe_byte_once() {
+        let map = BTreeMap::from([
+            (2, (4, Owner::Taken)),
+            (4, (6, Owner::Taken)),
+            (7, (8, Owner::Pool)),
+            (9, (12, Owner::Taken)),
+        ]);
+        for from in 0..=14 {
+            for to in from..=14 {
+                let mut visits = [0; 14];
+                let (copied, first) = copy_gaps(&map, from, to, |a, b| {
+                    assert!(from <= a && a < b && b <= to);
+                    for n in &mut visits[a..b] {
+                        *n += 1;
+                    }
+                });
+                let taken = |i: &usize| (2..6).contains(i) || (9..12).contains(i);
+                assert_eq!(first, (from..to).find(taken));
+                assert_eq!(copied, (from..to).filter(|i| !taken(i)).count());
+                for (i, n) in visits.iter().enumerate() {
+                    assert_eq!(*n, usize::from((from..to).contains(&i) && !taken(&i)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loose_mirror_preserves_both_issue_73_requests() {
+        for (at, len, below, above) in [
+            (0xd5d9c7d80, 248, 0xd5d9c2020, 0xd5d9c7ef0),
+            (0xd7f19cec0, 11044, 0xd7f19ad38, 0xd7f1bfe00),
+        ] {
+            let lo = at & !(0x400000 - 1);
+            let ranges = [
+                (above, above + 8, Owner::Taken),
+                (below - 8, below, Owner::Taken),
+            ];
+            let gap = |at, end| mirror_gap(lo, lo + 0x400000, at, end, ranges.into_iter());
+            let (start, end) = gap(at, at + len).unwrap();
+            assert!(below <= start && start <= at && at + len <= end && end <= above);
+            assert_eq!(gap(below, above), Some((below, above)));
+            assert_eq!(gap(below - 1, below + 1), None);
+            assert_eq!(gap(above - 1, above + 1), None);
+        }
+    }
 
     #[test]
     fn range_set_inline_and_overflow_contains_and_meets() {

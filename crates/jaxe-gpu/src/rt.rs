@@ -98,7 +98,7 @@
 //! instance array).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
@@ -192,6 +192,11 @@ unsafe impl Send for Ready {}
 unsafe impl Sync for Ready {}
 
 static READY: OnceLock<Option<Ready>> = OnceLock::new();
+
+/// Set once at least one host top-level acceleration structure has been
+/// recorded ([`record`]). Unlike `C[C_TOPS]`, this is never reset by
+/// diagnostics reports.
+static TOP_BUILT: AtomicBool = AtomicBool::new(false);
 
 /// [`Ready`], made at the first ask (from a builder hook, the prebuild's or the structure
 /// memory's detour: no lock of the layer is held there, and making it runs a list of ours);
@@ -586,6 +591,7 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
     });
     let list = host.new_list().ok()?;
     let l4 = list.list.cast::<ID3D12GraphicsCommandList4>().ok()?;
+    list.note_gpu_work();
     // SAFETY: an open list of ours and live buffers.
     unsafe {
         let desc = D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC {
@@ -2253,6 +2259,14 @@ pub(crate) fn activity() -> (u64, bool) {
     )
 }
 
+/// Whether the title's rays can find anything: host ray tracing is set up
+/// (false with `JAXE_RT=off`, below tier 1.1, or without the builder hooks)
+/// and at least one top-level structure has been built. Used by
+/// `crate::draw`'s `JAXE_RAYMISS_KEEP` check.
+pub(crate) fn rays_found() -> bool {
+    made().is_some() && TOP_BUILT.load(Ordering::Relaxed)
+}
+
 pub(crate) fn pool() -> Option<u64> {
     Some(made()?.copies.gpu)
 }
@@ -2675,6 +2689,7 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
+        l.note_gpu_work();
         // SAFETY: an open list; both structures live while the list holds them.
         unsafe {
             l4.ResourceBarrier(&[uav_barrier()]);
@@ -3586,6 +3601,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             "ray tracing decoded inputs",
         )
     {
+        l.note_gpu_work();
         // SAFETY: a live buffer.
         let base = unsafe { out.GetGPUVirtualAddress() };
         let mut at = 0u64;
@@ -3710,6 +3726,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     + u64::from(jaxe_shader::emit::sites::RT_COUNTS) * 4,
             );
             l.list.SetComputeRootUnorderedAccessView(6, array_gpu);
+            l.note_gpu_work();
             // The array may be written again in place: after any dispatch on this list that
             // read it.
             l.list.ResourceBarrier(&[uav_barrier()]);
@@ -3930,6 +3947,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             });
             let at = slot.as_ref().map(|s| s.1);
             if job.top {
+                TOP_BUILT.store(true, Ordering::Relaxed);
                 tops.push((job.dest, resource.clone(), gpu, span.clone(), holds.clone()));
             }
             // (an update keeps the full build's qword of the structure it updates, and its own
@@ -4114,6 +4132,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                     InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
                 },
             );
+            l.note_gpu_work();
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
         }
         l4.ResourceBarrier(&[uav_barrier()]);
@@ -4418,6 +4437,7 @@ fn give_sizes(
             };
             copy.refresh(l, dest, 8, Ask::sized(Who::RtRange, 8));
             copy.gpu_writes(l, dest, 8);
+            l.note_gpu_work();
             // SAFETY: an open list; both buffers live while the list holds them (the copy is
             // kept by its refresh).
             unsafe {
@@ -4580,6 +4600,7 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
                 );
                 l.list.SetComputeRootShaderResourceView(1, vb);
                 l.list.SetComputeRootShaderResourceView(2, ib);
+                l.note_gpu_work();
                 l.list.SetComputeRootShaderResourceView(3, tf);
                 l.list.Dispatch(groups, 1, 1);
             }
@@ -6403,5 +6424,10 @@ mod hazard_tests {
         assert!(!meets((0, 16), (16, 1)));
         assert!(!meets((16, 1), (0, 16)));
         assert!(meets((u64::MAX - 4, 16), (u64::MAX - 1, 1)));
+    }
+
+    #[test]
+    fn rays_found_is_false_before_rt_setup() {
+        assert!(!super::rays_found());
     }
 }

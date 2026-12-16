@@ -348,6 +348,7 @@ impl State {
         list.keep_pair(&p.cs, &p.cs_root);
         list.keep_pair(&p.gfx, &p.gfx_root);
         list.keep_pair(&scratch, &stream);
+        list.note_gpu_work();
         let l = &list.list;
         // SAFETY: all checks and allocations succeeded before the first transition.
         unsafe {

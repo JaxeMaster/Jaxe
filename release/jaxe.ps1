@@ -158,7 +158,7 @@ $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
-    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -281,16 +281,21 @@ function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Conta
 $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 'volumetrics_quality', 'directional_shadow_quality',
     'reflection_quality', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
     'rt_directional_shadows', 'rt_local_shadows', 'rt_lod_light_shadows', 'rt_dynamic_shadows', 'bvh_quality', 'global_illumination_quality',
-    'motion_blur', 'upscaler_sharpening', 'taa'
+    'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global'
 # High end: the console's detail, draw distance included (0.5 in 07.2 measured within noise, 48.0 vs 47.2 fps, and
 # players saw textures and buildings flip between low and high detail).
-$HighGame = @{}
+# 2026-12-16: the tested picks of victory-bogdy V2.4 (RX 9060 XT): sun shadows, local shadows and reflections medium,
+# far textures sharper (texture distance 1.5). Medium shadows were already the RX 6000/7000 fix for flickering shadows.
+$HighGame = @{
+    directional_shadow_quality = 'medium'; local_shadow_quality = 'medium'; reflection_quality = 'medium'; tex_lod_scale_global = '1.5'
+}
 $LowGame = @{
     # Series X with a few steps down, video memory kept under 8 GB (players on 8 GB cards stayed off Series S for its
     # look). Global illumination medium: at low the bounce lighting flickered (testers: zero flicker at medium).
     texture_detail = '1 level down'; lod_scale = '0.75'; grass_lod = '0.5'
     volumetrics_quality = 'medium'; directional_shadow_quality = 'medium'; reflection_quality = 'medium'
     hair_gpu_memory_budget = 'low'; texture_streaming_quality = 'low'; global_illumination_quality = 'medium'
+    local_shadow_quality = 'medium'
 }
 
 # Ultra (maxed PC): Series X base with every Detail setting at its top safe value. Global illumination stays high: at ultra it
@@ -504,12 +509,27 @@ function Get-Launch($hw, $s) {
     # The Detail page's picks over the profile's (each written to the game's settings file).
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
-    $game['motion_blur'] = 'default'
-    $game['upscaler_sharpening'] = '0.4'   # FSR's own sharpening, as the reference build runs it
+    # 2026-12-16: victory-bogdy V2.4's picks: motion blur off, FSR sharpening 1.0 (Ultra keeps 0.4).
+    $game['motion_blur'] = 'off'
+    $game['upscaler_sharpening'] = if ($ultra) { '0.4' } else { '1' }
     # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
     # and less GPU time. The Detail page still sets them.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
+    # Draw distance / crowd / traffic (Detail page, as vodka-amd offers them; 100% = unchanged). Draw distance scales the
+    # world detail distance picked above (the title's own 1 where none is); crowd and traffic thin the title's ambient
+    # pedestrians and vehicles live (engine hooks, ported from larp-amd). Lower = more fps in busy streets.
+    $pctOf = { param($v) if ("$v" -match '^(\d+)\s*%?$') { [int]$Matches[1] } else { 100 } }
+    $dd = & $pctOf $s.DrawDistance
+    if ($dd -ne 100) {
+        $base = 1.0; if ("$($game['lod_scale'])" -match '^[\d.]+$') { $base = [double]$game['lod_scale'] }
+        # The title takes only these values (settings.rs): the nearest one at or under the scaled distance.
+        $want = $base * $dd / 100; $snap = @(4, 2, 1.5, 1, 0.75, 0.5, 0.25) | Where-Object { $_ -le $want + 0.001 } | Select-Object -First 1
+        if ($null -eq $snap) { $snap = 0.25 }
+        $game['lod_scale'] = ([double]$snap).ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    $cd = & $pctOf $s.CrowdDensity; if ($cd -ne 100) { $e.JAXE_CROWD_DENSITY = $cd }
+    $td = & $pctOf $s.TrafficDensity; if ($td -ne 100) { $e.JAXE_TRAFFIC_DENSITY = $td }
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
     $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
@@ -723,6 +743,15 @@ function Get-Launch($hw, $s) {
     # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
     # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
+    # 2026-12-16: alias sharing + managed stream pool + capped trim measured +8% fps on RX 9000, but the user saw
+    # textures stay blurry (streaming starved): the frames came from textures not loading. Not a default.
+    # RX 9000 (2026-12-16, RX 9070 XT bench, texture budgets untouched): memory shared between render targets where
+    # safe, capped texture trim, compacted heaps, coarse levels only for kept textures not drawn for a while, buffer
+    # copies written in place, copies on the graphics queue, and ten faster compute shaders: more frames and about 1.2 GB
+    # less video memory, textures load as before. RX 6000 / 7000 unchanged until measured there (Extra still overrides).
+    if ($hw.Gen -eq 'RDNA4') {
+        foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
+    }
     # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
     if ($hw.Gen -eq 'RDNA4') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
@@ -736,6 +765,9 @@ function Get-Launch($hw, $s) {
     # RX 9000 too (12-14): the bench pair with the cap on was 42.0 / 41.8 against 40.4 / 41.9 without it, and on a
     # 1440p screen it stops the 4K present and its downscale every frame. A 4K screen caps to 4K: no change there.
     if ($hw.Gen -eq 'RDNA4') { $e.JAXE_PRESENT_CAP = 1 }
+    # Every card (2026-12-16): a Win10 RX 6000/7000 player with more than 10 GB kept a 4K swap chain (small, scaled window)
+    # until JAXE_PRESENT_CAP=1; the cap only makes the presented buffers the monitor's size. JAXE_PRESENT_CAP=0 in Extra turns it off.
+    if (-not $e.Contains('JAXE_PRESENT_CAP')) { $e.JAXE_PRESENT_CAP = 1 }
     # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
     # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
     # fewer threads keep them off (polling takes processor time those PCs do not have spare).
@@ -1289,12 +1321,16 @@ function Set-Vise($on) {
             try {
                 if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
                 if ((Get-Sha256 $from) -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
-            } catch { $bad += $c[0] }
+            } catch {
+                # Keep the error on one line for Save Logs and omit local installation paths.
+                $reason = $_.Exception.GetBaseException().Message.Replace($from, $c[0]).Replace($to, $c[0]).Replace($Root, '<jaxe>') -replace '[\r\n]+', ' '
+                $bad += "$($c[0]) ($reason)"
+            }
         }
         if ($bad.Count) {
             # Half of it in bin\ would load at the game's start: the proxy and the core go, so the game starts without VISE.
             foreach ($p in $proxy, $core) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
-            $script:viseWhy = "these files could not be put in bin\ (in use, or taken out by an antivirus tool?): $($bad -join ', ')"
+            $script:viseWhy = "could not copy or verify these files in bin\: $($bad -join '; ')"
             $script:viseNote += "; not used: $($script:viseWhy)"
             return $false
         }
@@ -1655,6 +1691,19 @@ function Update-OptiFile($path, $source) {
         }
     }
 }
+# Whether a player's own OptiScaler.ini makes frames itself: [FrameGen] with an input other than auto/nofg and not
+# Enabled=false (OptiScaler's defaults: no frame generation). An own OptiScaler kept only for AMD-NR or an upscaler
+# then leaves the launcher's frame generation on (players: external AMD-NR worked, but FG was always turned off).
+function Test-OwnOptiFg($ini) {
+    $sec = ''; $v = @{}
+    try { foreach ($line in (Get-Content -LiteralPath $ini -ErrorAction Stop)) {
+        if ($line -match '^\s*\[(.+?)\]') { $sec = $Matches[1]; continue }
+        if ($sec -eq 'FrameGen' -and $line -match '^\s*(Enabled|FGInput|FGOutput)\s*=\s*([^;\s]*)') { $v[$Matches[1]] = $Matches[2].ToLower() }
+    } } catch { return $true }
+    if ($v['Enabled'] -eq 'false') { return $false }
+    if ("$($v['FGInput'])" -in '', 'auto', 'nofg') { return $false }
+    "$($v['FGOutput'])" -ne 'nofg'
+}
 function Set-OptiScaler($opti) {
     $src = Join-Path $Root 'optiscaler'
     $dll = Join-Path $Bin 'winmm.dll'
@@ -1662,8 +1711,11 @@ function Set-OptiScaler($opti) {
     $mark = Join-Path $Bin 'OptiScaler.jaxe'
     # A pick of ours over the player's own OptiScaler (no mark: not written by the launcher) is refused: theirs stays.
     if ($opti -and (Test-Path -LiteralPath $ini) -and -not (Test-Path -LiteralPath $mark)) {
-        Show-Msg "Your own OptiScaler is installed in bin\ (winmm.dll and OptiScaler.ini). The launcher leaves it as it is, so the launcher's frame generation is off this time: your OptiScaler's own menu (Insert) sets it. Remove your files (winmm.dll, OptiScaler.ini) to use the launcher's picks instead." 'OK' 'Information' | Out-Null
         $script:OwnOpti = $true
+        $script:OwnOptiFg = Test-OwnOptiFg $ini
+        if ($script:OwnOptiFg) {
+            Show-Msg "Your own OptiScaler is installed in bin\ (winmm.dll and OptiScaler.ini) and makes frames itself. The launcher leaves it as it is, so the launcher's frame generation is off this time: your OptiScaler's own menu (Insert) sets it. Remove your files (winmm.dll, OptiScaler.ini) to use the launcher's picks instead." 'OK' 'Information' | Out-Null
+        }
         return $false
     }
     if ($opti -and (Test-Path -LiteralPath (Join-Path $src 'OptiScaler.dll'))) {
@@ -1863,8 +1915,9 @@ function Set-AmdNr($nr) {
     $mark = Join-Path $Bin 'OptiScaler.jaxe'
     # Never overwrite a player's own manually installed OptiScaler.
     if ($nr -and (Test-Path -LiteralPath $ini) -and -not (Test-Path -LiteralPath $mark)) {
-        Show-Msg "Your own OptiScaler is installed in bin\ (OptiScaler.ini without launcher mark). The launcher leaves it untouched. Remove bin\OptiScaler.ini to let the launcher manage AMD-NR." 'OK' 'Information' | Out-Null
+        Show-Msg "Your own OptiScaler is installed in bin\ (OptiScaler.ini without launcher mark). The launcher leaves it untouched (its own AMD-NR is used). Remove bin\OptiScaler.ini to let the launcher manage AMD-NR." 'OK' 'Information' | Out-Null
         $script:OwnOpti = $true
+        $script:OwnOptiFg = Test-OwnOptiFg $ini
         return $false
     }
     if (-not $nr) { return (Set-OptiScaler $null) }
@@ -2180,7 +2233,7 @@ $BenchPreset = [ordered]@{
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
-    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'
     AmdNrEnabled = 'Off'; AmdNrFgMode = 'Off'; AmdNrRuntime = 'Off'; AmdNrRayRegen = 'Off'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrFsr4Fast = 'Off (Stock)'
 }
 # RX 6000 (or the RX 6000 engine picked): the benchmark runs the newest engine (the 12.12.2 one has no route script),
@@ -2313,14 +2366,14 @@ function Start-Game($s, $hw) {
         $l.Game['frame_generation'] = '2x'; $l.Game['frame_generator'] = 'fsr'
         if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
     }
-    $script:OwnOpti = $false
+    $script:OwnOpti = $false; $script:OwnOptiFg = $false
     [void](Repair-OwnOptiScaler)
     try {
         $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr } else { Set-OptiScaler $l.Opti }
     } catch [OperationCanceledException] { return }
     if ($l.AmdNr) {
         if (-not $optiReady) {
-            if ($script:OwnOpti) {
+            if ($script:OwnOpti -and $script:OwnOptiFg) {
                 $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
                 $l.Game['frame_generation'] = 'off'
             } elseif ($l.AmdNr.FgMode -like 'XeFG*') {
@@ -2329,16 +2382,16 @@ function Start-Game($s, $hw) {
             $l.AmdNr = $null
         }
     } elseif (-not $optiReady) {
-        if ($l.Opti -and $script:OwnOpti) {
+        if ($l.Opti -and $script:OwnOpti -and $script:OwnOptiFg) {
             # The player's own OptiScaler does the frame generation: none of ours beside it.
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED'); $l.Env.Remove('JAXE_FRAME_GENERATION'); $l.Env.Remove('JAXE_FRAME_GENERATOR')
             $l.Game['frame_generation'] = 'off'
         } elseif ($l.Opti) {
             if ($l.Opti.Mode -eq 'xefg') {
-                Show-Msg "OptiScaler is missing from this install (optiscaler\). XeSS 2x is used instead this time." | Out-Null
+                if (-not $script:OwnOpti) { Show-Msg "OptiScaler is missing from this install (optiscaler\). XeSS 2x is used instead this time." | Out-Null }
                 $l.Env.JAXE_XESS_FG = 2
             } else {
-                Show-Msg "OptiScaler is missing from this install (optiscaler\). FSR 2x is used instead this time." | Out-Null
+                if (-not $script:OwnOpti) { Show-Msg "OptiScaler is missing from this install (optiscaler\). FSR 2x is used instead this time." | Out-Null }
                 $l.Env.JAXE_FRAME_GENERATION = '2x'; $l.Env.JAXE_FRAME_GENERATOR = 'fsr'
                 $l.Game['frame_generation'] = '2x'; $l.Game['frame_generator'] = 'fsr'
                 if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
@@ -2501,15 +2554,22 @@ function Install-Update($r) {
         if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'the download took too long or was stopped' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'jaxe.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
         if (-not $src) { throw 'the zip has no launcher' }
+        # The player's own key bindings (bin\bindings.ini, F10 Controls) stay: the zip's default copy went over them on
+        # every update (players: "keybinds reset on every update"). Keys the new version adds are filled in by the game.
+        $binds = Join-Path $Bin 'bindings.ini'
+        $bindsKept = if (Test-Path -LiteralPath $binds) { [IO.File]::ReadAllBytes($binds) } else { $null }
         foreach ($item in Get-ChildItem -LiteralPath $src.DirectoryName -Force) {
             if ($keep -contains $item.Name -and (Test-Path -LiteralPath (Join-Path $Root $item.Name))) { continue }
             Copy-Item -LiteralPath $item.FullName -Destination $Root -Recurse -Force
         }
+        if ($bindsKept) { [IO.File]::WriteAllBytes($binds, $bindsKept) }
         # version.txt says the release just installed, whatever the zip held: jaxe-v2026.12.11.2.zip shipped the
         # previous one's (2026.12.11.1), so the launcher showed the old version and offered the same update again.
         if ($asset.name -match '^jaxe-v(.+)\.zip$') { Set-Content -LiteralPath (Join-Path $Root 'version.txt') $Matches[1] -Encoding ASCII }
         Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
-        Start-Process -FilePath (Join-Path $Root 'jaxe Launcher.cmd') -WorkingDirectory $Root
+        # Start again the way players start it: jaxe Launcher.exe (no console window), or the .cmd in an older folder.
+        $again = Join-Path $Root 'jaxe Launcher.exe'; if (-not (Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+        Start-Process -FilePath $again -WorkingDirectory $Root
         if ($f) { $f.Close() }
     } catch { Show-Msg "Update failed: $($_.Exception.Message)`nYour settings and saves were not touched; the release page opens." 'OK' 'Error' | Out-Null; Start-Process $r.html_url }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
@@ -2539,8 +2599,13 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'jaxe.lnk'
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
-        $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-        $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        # jaxe Launcher.exe when the folder has it (the shortcut then opens a program, not PowerShell).
+        $starter = Join-Path $Root 'jaxe Launcher.exe'
+        if (Test-Path -LiteralPath $starter) { $l.TargetPath = $starter; $l.Arguments = '' }
+        else {
+            $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        }
         $l.WorkingDirectory = $Root
         $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
         $l.Description = 'jaxe launcher'
@@ -9274,6 +9339,9 @@ $sec = New-UiSection $pDe 'Textures and world'
 Add-Choice $sec 'Textures' 'D_texture_detail' @('Profile', ($Star + 'full'), '1 level down', '2 levels down')
 Add-Choice $sec 'Texture streaming' 'D_texture_streaming_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'World detail (LOD)' 'D_lod_scale' @('Profile', '0.5', '0.75', '1', ($Star + '1.5'))
+Add-Choice $sec 'Draw distance' 'DrawDistance' @('100%', '90%', '75%', '60%', '50%')
+Add-Choice $sec 'Crowd density' 'CrowdDensity' @('100%', '75%', '50%', '25%', '0%')
+Add-Choice $sec 'Traffic density' 'TrafficDensity' @('100%', '75%', '50%', '25%', '0%')
 Add-Choice $sec 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($Star + '1.5'))
 Add-Choice $sec 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
 $sec = New-UiSection $pDe 'Lighting and shadows'

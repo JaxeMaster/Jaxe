@@ -31,6 +31,7 @@ macro_rules! assert_layout {
 /// `JAXE_DRIVE_BENCH=1`: the unattended teleport + noclip benchmark route (off by default).
 pub mod benchfly;
 pub mod coopui;
+pub mod drillhook;
 pub mod firstperson;
 mod host;
 pub mod iconswap;

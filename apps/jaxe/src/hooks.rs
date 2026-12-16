@@ -2671,6 +2671,95 @@ extern "C" fn first_person_select() {
 /// build we have it for: the `first_person` option (the settings file, the
 /// menu's row, F7) then switches the title's first-person view. Call
 /// before the title runs.
+static ORIG_PED_DESIRED_SCALE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PED_SCENARIO_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_DENSITY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_VEHICLE_PARKED_DENSITY: AtomicUsize = AtomicUsize::new(0);
+/// The multipliers the detours apply, as `f32` bits.
+static CROWD_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+static TRAFFIC_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000);
+
+/// A density getter's detour: the title's own, its return times the scale.
+/// Flags kept (pushfq) and the stack 16-byte aligned at the call, as larp-amd's.
+macro_rules! pop_density_hook {
+    ($name:ident, $orig:ident, $scale:ident) => {
+        #[unsafe(naked)]
+        extern "C" fn $name() {
+            core::arch::naked_asm!(
+                "pushfq",
+                "sub rsp, 0x20",
+                "call qword ptr [rip + {orig}]",
+                "vmulss xmm0, xmm0, dword ptr [rip + {scale}]",
+                "add rsp, 0x20",
+                "popfq",
+                "ret",
+                orig = sym $orig,
+                scale = sym $scale,
+            )
+        }
+    };
+}
+pop_density_hook!(ped_desired_scale_hook, ORIG_PED_DESIRED_SCALE, CROWD_SCALE);
+pop_density_hook!(ped_density_hook, ORIG_PED_DENSITY, CROWD_SCALE);
+pop_density_hook!(ped_scenario_density_hook, ORIG_PED_SCENARIO_DENSITY, CROWD_SCALE);
+pop_density_hook!(vehicle_density_hook, ORIG_VEHICLE_DENSITY, TRAFFIC_SCALE);
+pop_density_hook!(vehicle_parked_density_hook, ORIG_VEHICLE_PARKED_DENSITY, TRAFFIC_SCALE);
+
+/// A density percent (`JAXE_CROWD_DENSITY` / `JAXE_TRAFFIC_DENSITY`) as a multiplier: 0..150 %, else none.
+fn density(v: Option<&str>) -> Option<f32> {
+    let pct: f32 = v?.trim().trim_end_matches('%').parse().ok()?;
+    pct.is_finite().then(|| (pct / 100.0).clamp(0.0, 1.5))
+}
+
+#[test]
+fn density_percent_parses_and_clamps() {
+    assert_eq!(density(Some("50")), Some(0.5));
+    assert_eq!(density(Some(" 75% ")), Some(0.75));
+    assert_eq!(density(Some("400")), Some(1.5));
+    assert_eq!(density(Some("x")), None);
+    assert_eq!(density(None), None);
+}
+
+/// Crowd and traffic density (launcher Graphics options): detours the title's population
+/// density getters only when a density other than 100 % is asked, so the default leaves the
+/// title's code as it is. Ported from larp-amd 4.7 (GPL-3.0-or-later).
+pub fn population(blake3_hex: &str, base: usize) {
+    let crowd = density(std::env::var("JAXE_CROWD_DENSITY").ok().as_deref());
+    let traffic = density(std::env::var("JAXE_TRAFFIC_DENSITY").ok().as_deref());
+    let asked = |s: Option<f32>| s.is_some_and(|s| s != 1.0);
+    if !asked(crowd) && !asked(traffic) {
+        return;
+    }
+    let Some(p) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.population.as_ref()) else {
+        tracing::warn!("hook: none for this build (population): crowd/traffic density do nothing");
+        return;
+    };
+    let place = |name: &str, f: &jaxe_game::hooks::Function, hook: usize, slot: &AtomicUsize| -> bool {
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, before title code runs.
+        match unsafe { jaxe_loader::detour(base + f.rva, f.entry, f.rip_relative, hook, slot) } {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("hook: {name} at title+{:#x} not placed: {e}", f.rva);
+                false
+            }
+        }
+    };
+    if let Some(c) = crowd.filter(|&c| c != 1.0) {
+        CROWD_SCALE.store(c.to_bits(), Ordering::Release);
+        let ok = place("ped desired scale", &p.ped_desired_scale, ped_desired_scale_hook as *const () as usize, &ORIG_PED_DESIRED_SCALE)
+            && place("ped density", &p.ped_density, ped_density_hook as *const () as usize, &ORIG_PED_DENSITY)
+            && place("ped scenario density", &p.ped_scenario_density, ped_scenario_density_hook as *const () as usize, &ORIG_PED_SCENARIO_DENSITY);
+        tracing::info!(ok, percent = (c * 100.0).round(), "population: crowd density (JAXE_CROWD_DENSITY)");
+    }
+    if let Some(t) = traffic.filter(|&t| t != 1.0) {
+        TRAFFIC_SCALE.store(t.to_bits(), Ordering::Release);
+        let ok = place("vehicle density", &p.vehicle_density, vehicle_density_hook as *const () as usize, &ORIG_VEHICLE_DENSITY)
+            && place("vehicle parked density", &p.vehicle_parked_density, vehicle_parked_density_hook as *const () as usize, &ORIG_VEHICLE_PARKED_DENSITY);
+        tracing::info!(ok, percent = (t * 100.0).round(), "population: traffic density (JAXE_TRAFFIC_DENSITY)");
+    }
+}
+
 pub fn first_person(blake3_hex: &str, base: usize) {
     let Some(p) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.first_person.as_ref()) else {
         tracing::warn!(

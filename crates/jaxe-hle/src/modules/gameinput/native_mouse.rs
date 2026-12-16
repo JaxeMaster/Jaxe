@@ -2016,6 +2016,55 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
     }
 }
 
+/// Makes the triggers mouse and keyboard ask for (`typed`, `mouse`) gradual while the
+/// safe drill runs or a light-trigger key is held ([`super::analog`]). Call once a poll.
+pub(super) fn analog_triggers(
+    keys: &[KeyState],
+    seat: VehicleSeat,
+    typed: &mut PadState,
+    mouse: &mut PadState,
+) {
+    static STATE: Mutex<Option<(super::analog::AnalogTriggers, std::time::Instant)>> =
+        Mutex::new(None);
+    let active = native_mouse_enabled()
+        && seat == VehicleSeat::None
+        && !crate::settings::menu_open()
+        && !jaxe_gpu::pipeline::holding_input()
+        && !cached_radial_wheel_active()
+        && focused_window().is_some()
+        && !crate::mousehook::is_menu_or_paused();
+    let b = mnk::current();
+    let held = |i: usize| {
+        b.analog[i].iter().any(|&vk| {
+            if mnk::is_mouse_button(vk) {
+                mnk::mouse_or_wheel_held(vk, None, false, false, false)
+            } else {
+                keys.iter().any(|k| binding_held(vk, k))
+            }
+        })
+    };
+    let pressed = super::analog::Keys {
+        light: [held(0), held(1)],
+        less: [held(2), held(4)],
+        more: [held(3), held(5)],
+        full_rt: held(6),
+    };
+    let now = std::time::Instant::now();
+    let mut state = lock(&STATE);
+    let (triggers, last) = state.get_or_insert_with(|| (Default::default(), now));
+    let dt = now.duration_since(std::mem::replace(last, now)).as_secs_f32();
+    let drill = crate::drillhook::context() == crate::drillhook::TriggerContext::Drill;
+    let digital = [
+        typed.left_trigger.max(mouse.left_trigger),
+        typed.right_trigger.max(mouse.right_trigger),
+    ];
+    let out = triggers.step(dt, active, drill, digital, pressed);
+    if active {
+        [typed.left_trigger, typed.right_trigger] = out;
+        [mouse.left_trigger, mouse.right_trigger] = out;
+    }
+}
+
 pub(super) fn apply_trigger_overrides(
     mut pad: PadState,
     lt: Option<f32>,

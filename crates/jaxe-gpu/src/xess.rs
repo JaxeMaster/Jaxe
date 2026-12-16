@@ -469,6 +469,7 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
                 descriptor_heap_offset: 0,
             };
             let handle = *runtime.handle.lock().unwrap_or_else(|e| e.into_inner());
+            list.note_gpu_work();
             // SAFETY: a made context, an open host list and live host resources.
             result = Some(unsafe { (api.execute)(handle, list.list.as_raw(), &params) });
         } else {

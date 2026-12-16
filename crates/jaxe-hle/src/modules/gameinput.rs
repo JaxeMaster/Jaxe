@@ -24,6 +24,7 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod analog;
 mod haptics;
 pub mod mnk;
 mod prompts;
@@ -1110,7 +1111,8 @@ impl State {
         let mut events = std::mem::take(&mut self.pending);
         let any_pad = pads.iter().any(Option::is_some);
         let mnk_active = mnk::enabled() || native_mouse::native_mouse_enabled();
-        let typed = if crate::settings::menu_open() || jaxe_gpu::pipeline::holding_input() {
+        let mut overlay = overlay;
+        let mut typed = if crate::settings::menu_open() || jaxe_gpu::pipeline::holding_input() {
             PadState::default()
         } else if mnk_active {
             native_mouse::fallback_for_seat(&keys, overlay.seat, overlay.cinematic)
@@ -1119,6 +1121,8 @@ impl State {
         } else {
             fallback(&keys)
         };
+        // Before any host pad is merged in: a controller's triggers stay its own.
+        native_mouse::analog_triggers(&keys, overlay.seat, &mut typed, &mut overlay.pad);
         // The pause menu's store entry as Exit to Desktop (`crate::mousehook::watch_store_page`): A (the OK of the
         // store page's message) held for the title while its store page is closed.
         crate::mousehook::watch_store_page();

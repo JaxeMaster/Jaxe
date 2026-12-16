@@ -296,6 +296,7 @@ impl Queries {
             return;
         };
         let chunk = &self.chunks[(slot / CHUNK) as usize];
+        list.note_gpu_work();
         // SAFETY: an open list; our heap, the slot begun on it.
         unsafe {
             list.list.EndQuery(
@@ -334,6 +335,7 @@ impl Queries {
             SLOTS_MOST.fetch_max(u64::from(self.used), Ordering::Relaxed);
         }
         let chunk = &self.chunks[(slot / CHUNK) as usize];
+        list.note_gpu_work();
         // SAFETY: an open list and our heap; no other host occlusion query
         // is active on it.
         unsafe {
@@ -646,6 +648,7 @@ pub(crate) fn close(list: &crate::host::HostList) {
         if from >= used {
             break;
         }
+        list.note_gpu_work();
         // SAFETY: an open list; our heap and read-back buffer, the slots
         // begun and ended on this list.
         unsafe {

@@ -2904,9 +2904,42 @@ fn vertices_fit(first: u32, count: u32, stride: u64, size: u64) -> bool {
         .is_some_and(|len| len <= size)
 }
 
+/// The reflections' miss program's first root constant for opaque surfaces'
+/// rays (1 is transparent surfaces; water follows). Ported from OP-lite commit
+/// `ffe6b5c` (`ambient.rs::MISS_OPAQUE`, GPL-3.0-or-later).
+const MISS_OPAQUE: u32 = 0;
+
+/// `JAXE_RAYMISS_KEEP`: controls whether the reflections' miss program for
+/// opaque surfaces (`CS_RayMiss_<8 hex>_`, first root constant
+/// [`MISS_OPAQUE`]) runs when dispatched indirectly.
+/// - unset or empty: skip only when ray tracing is off
+///   (`!crate::rt::rays_found()`), leaving RT-on sessions unchanged while
+///   preventing the bright-mirror indoor phone screen when rays find nothing;
+/// - `1` (or `on` / `true`): always run;
+/// - `0` (or `off` / `false`): never run.
+/// Transparent and water runs (`layer != 0`) are always kept. Ported from
+/// OP-lite commit `ffe6b5c` (`draw.rs::sky_miss_left_out`, GPL-3.0-or-later).
+fn parse_raymiss_keep(value: Option<&str>) -> Option<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => Some(true),
+        Some("0" | "off" | "false") => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether an opaque reflections' miss dispatch should be left out given its
+/// first root constant (`layer`), the `JAXE_RAYMISS_KEEP` override (`asked`),
+/// and whether the title's rays can find anything (`rays_found`).
+fn should_skip_sky_miss(layer: Option<u32>, asked: Option<bool>, rays_found: bool) -> bool {
+    layer == Some(MISS_OPAQUE) && !asked.unwrap_or(rays_found)
+}
+
 #[cfg(test)]
 mod ported_tests {
-    use super::{names_the_same, sized_for, vertices_fit};
+    use super::{
+        MISS_OPAQUE, names_the_same, parse_raymiss_keep, should_skip_sky_miss, sized_for,
+        vertices_fit,
+    };
 
     #[test]
     fn short_lists_and_wrapped_ranges_are_refused() {
@@ -2917,6 +2950,36 @@ mod ported_tests {
         assert!(!sized_for(7, 6, 6) && !sized_for(7, 7, 6) && !sized_for(0, 0, 0));
         assert!(!vertices_fit(0xFFFF_FFF0, 0x20, 4, 4096));
         assert!(vertices_fit(100, 300, 16, 6400));
+    }
+
+    #[test]
+    fn raymiss_keep_parsing_and_skip_matrix() {
+        assert_eq!(parse_raymiss_keep(None), None);
+        assert_eq!(parse_raymiss_keep(Some("")), None);
+        assert_eq!(parse_raymiss_keep(Some("  ")), None);
+        assert_eq!(parse_raymiss_keep(Some("1")), Some(true));
+        assert_eq!(parse_raymiss_keep(Some(" 1 ")), Some(true));
+        assert_eq!(parse_raymiss_keep(Some("on")), Some(true));
+        assert_eq!(parse_raymiss_keep(Some("TRUE")), Some(true));
+        assert_eq!(parse_raymiss_keep(Some("0")), Some(false));
+        assert_eq!(parse_raymiss_keep(Some("0 ")), Some(false));
+        assert_eq!(parse_raymiss_keep(Some("off")), Some(false));
+        assert_eq!(parse_raymiss_keep(Some("false")), Some(false));
+
+        // Unset: skip opaque layer only when ray tracing is off.
+        assert!(!should_skip_sky_miss(Some(MISS_OPAQUE), None, true));
+        assert!(should_skip_sky_miss(Some(MISS_OPAQUE), None, false));
+        // JAXE_RAYMISS_KEEP=1: always run even with ray tracing off.
+        assert!(!should_skip_sky_miss(Some(MISS_OPAQUE), Some(true), false));
+        assert!(!should_skip_sky_miss(Some(MISS_OPAQUE), Some(true), true));
+        // JAXE_RAYMISS_KEEP=0: never run opaque layer even with ray tracing on.
+        assert!(should_skip_sky_miss(Some(MISS_OPAQUE), Some(false), true));
+        assert!(should_skip_sky_miss(Some(MISS_OPAQUE), Some(false), false));
+        // Transparent (1), water (2), or missing root constants: always run.
+        for layer in [Some(1), Some(2), None] {
+            assert!(!should_skip_sky_miss(layer, None, false));
+            assert!(!should_skip_sky_miss(layer, Some(false), false));
+        }
     }
 }
 
@@ -5324,6 +5387,7 @@ impl State {
                 // More than the host runs in one dimension: in parts.
                 // SAFETY: an open list with everything set; the parameter
                 // and dword are the pipeline's.
+                list.note_gpu_work();
                 unsafe {
                     let mut base = 0;
                     while base < x {
@@ -5337,8 +5401,12 @@ impl State {
                 self.sent.forget(true, param);
             }
             // SAFETY: an open list with everything set.
-            _ => unsafe { list.list.Dispatch(x, y, z) },
+            _ => {
+                list.note_gpu_work();
+                unsafe { list.list.Dispatch(x, y, z) }
+            }
         }
+        note_rt_source(p, "direct");
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -6341,12 +6409,14 @@ impl State {
         self.trace("mesh", x, 0);
         let ran = self.prepare_for(list, false, true)
             && if crate::host::draw_fast() {
+                list.note_gpu_work();
                 self.record_mesh(list, x, || {
                     // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List6) with everything set.
                     unsafe { list.list7.DispatchMesh(x, 1, 1) };
                 });
                 true
             } else if let Ok(l6) = list.list.cast::<ID3D12GraphicsCommandList6>() {
+                list.note_gpu_work();
                 self.record_mesh(list, x, || {
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x, 1, 1) };
@@ -6386,6 +6456,40 @@ impl State {
         #[cfg(feature = "diagnostics")]
         self.note_views(list, false, None);
         DRAWN.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether this indirect dispatch of `p` is the reflections' miss program
+    /// for opaque surfaces and should be left out (see [`parse_raymiss_keep`]
+    /// and [`should_skip_sky_miss`]). Ported from OP-lite commit `ffe6b5c`
+    /// (`draw.rs::sky_miss_left_out`, GPL-3.0-or-later).
+    fn sky_miss_left_out(&self, p: &HostPipeline) -> bool {
+        static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        let Some(stage) = p.stages.first() else {
+            return false;
+        };
+        if !stage.shader.ray_miss {
+            return false;
+        }
+        let layer = stage
+            .translated()
+            .used
+            .iter()
+            .find(|u| u.root == RootType::Constants)
+            .and_then(|u| match self.roots_ref(true).get(usize::from(u.slot)) {
+                Some(Root::Constants(c)) => c.first().copied(),
+                _ => None,
+            });
+        let asked = *ASKED.get_or_init(|| {
+            let v = parse_raymiss_keep(std::env::var("JAXE_RAYMISS_KEEP").ok().as_deref());
+            if let Some(keep) = v {
+                tracing::info!(
+                    keep,
+                    "reflections' miss program for opaque surfaces override (JAXE_RAYMISS_KEEP)"
+                );
+            }
+            v
+        });
+        should_skip_sky_miss(layer, asked, crate::rt::rays_found())
     }
 
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {
@@ -8364,6 +8468,7 @@ impl State {
                 format!("draw {count}x{instances} from {from} instance {first_instance}")
             });
             // SAFETY: an open list with everything set.
+            list.note_gpu_work();
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
@@ -8552,6 +8657,7 @@ impl State {
                 format!("indexed {indices}x{instances} from {first} base {base} instance {first_instance}")
             });
             // SAFETY: an open list with everything set.
+            list.note_gpu_work();
             unsafe {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
@@ -8627,6 +8733,12 @@ impl State {
             && !p.inputs.iter().any(|e| !e.per_instance);
         if made_rects {
             once!("rectangles: indirect ones without vertex inputs drawn as their first triangle");
+        }
+        if kind == DISPATCH && self.sky_miss_left_out(p) {
+            once!(
+                "reflections' miss program left out for opaque surfaces: ray tracing off or JAXE_RAYMISS_KEEP=0 (=1 runs it)"
+            );
+            return false;
         }
         let matches_kind = match kind {
             DRAW | INDEXED => {
@@ -8962,6 +9074,7 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             list.note_program(label);
         };
+        list.note_gpu_work();
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
@@ -8991,6 +9104,9 @@ impl State {
                 )
             }
         };
+        if kind == DISPATCH {
+            note_rt_source(p, "indirect");
+        }
         if let Some(id) = trace_id {
             cull_trace::after(list, id);
         }
@@ -9015,6 +9131,36 @@ impl State {
         }
         true
     }
+}
+
+/// Report the final shader choice on recording, so prewarming and skipped
+/// dispatches cannot count as evidence that the program was used.
+fn note_rt_source(p: &HostPipeline, dispatch: &'static str) {
+    if !tracing::enabled!(tracing::Level::INFO) {
+        return;
+    }
+    let Some(stage) = p.stages.first() else {
+        return;
+    };
+    let hash = stage.shader.hash.as_str();
+    let Some(index) = crate::shader_replace::rt_program(hash) else {
+        return;
+    };
+    static FIRST: [std::sync::Once; 7] = [const { std::sync::Once::new() }; 7];
+    FIRST[index].call_once(|| {
+        let source = if stage.translated().replaced {
+            "replacement"
+        } else {
+            "translator"
+        };
+        tracing::info!(
+            hash,
+            source,
+            dispatch,
+            frame = crate::frame::current(),
+            "RT shader: first dispatch recorded"
+        );
+    });
 }
 
 /// The thread groups that hold `threads` threads in each dimension of a

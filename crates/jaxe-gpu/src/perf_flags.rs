@@ -149,3 +149,58 @@ pub(crate) fn upload_arena_ahead() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(&ON, "JAXE_UPLOAD_ARENA_AHEAD", "background texture upload arena refill")
 }
+
+/// The priority a pipeline worker takes while a draw waits for the pipeline it
+/// makes: `JAXE_WAIT_BOOST=above` / `highest` lifts it over the title's own
+/// threads (capped at above normal by the title priority clamp), so they do not
+/// keep it off a processor while the render thread waits; unset: normal, as
+/// before. Our take on victory-bogdy V2.4's wait boost of the threads the title
+/// waits for (GPL-3.0-or-later).
+pub(crate) fn wait_boost_level() -> windows::Win32::System::Threading::THREAD_PRIORITY {
+    use windows::Win32::System::Threading::*;
+    static LEVEL: OnceLock<i32> = OnceLock::new();
+    THREAD_PRIORITY(*LEVEL.get_or_init(|| {
+        let level = level_of(std::env::var("JAXE_WAIT_BOOST").ok().as_deref()).unwrap_or(THREAD_PRIORITY_NORMAL.0);
+        tracing::info!(level, "perf: pipeline worker priority while a draw waits (JAXE_WAIT_BOOST)");
+        level
+    }))
+}
+
+/// `above` / `highest` to their priority levels; anything else: none.
+fn level_of(v: Option<&str>) -> Option<i32> {
+    use windows::Win32::System::Threading::*;
+    match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("above" | "1") => Some(THREAD_PRIORITY_ABOVE_NORMAL.0),
+        Some("highest" | "2") => Some(THREAD_PRIORITY_HIGHEST.0),
+        _ => None,
+    }
+}
+
+/// `JAXE_RECYCLE_PRIORITY=above` / `highest`: the command list recyclers, which
+/// the submitting thread always waits for (fork and join), run at that priority
+/// so the title's raised threads do not hold the join up. Unset: as spawned.
+pub(crate) fn raise_recycler() {
+    static LEVEL: OnceLock<Option<i32>> = OnceLock::new();
+    let level = *LEVEL.get_or_init(|| {
+        let l = level_of(std::env::var("JAXE_RECYCLE_PRIORITY").ok().as_deref());
+        if let Some(level) = l {
+            tracing::info!(level, "perf: list recyclers raised (JAXE_RECYCLE_PRIORITY)");
+        }
+        l
+    });
+    if let Some(level) = level {
+        // SAFETY: this thread's own pseudo handle.
+        unsafe {
+            use windows::Win32::System::Threading::*;
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(level));
+        }
+    }
+}
+
+#[test]
+fn boost_levels_parse() {
+    assert_eq!(level_of(Some(" above ")), Some(1));
+    assert_eq!(level_of(Some("HIGHEST")), Some(2));
+    assert_eq!(level_of(Some("0")), None);
+    assert_eq!(level_of(None), None);
+}

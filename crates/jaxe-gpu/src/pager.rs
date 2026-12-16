@@ -360,7 +360,7 @@ fn lower_budget() {
         }
     }
     // SAFETY: the title's pool budget, as above.
-    unsafe { (t.budget as *mut u64).write_volatile(asked) };
+    unsafe { (t.budget as *mut u64).write_volatile(kept_total(asked, own)) };
     OWN.store(own, Relaxed);
     LOWERED.store(asked, Relaxed);
     for (i, c) in categories.iter().enumerate() {
@@ -381,6 +381,33 @@ fn lower_budget() {
         mb(0),
         mb(1)
     );
+}
+
+/// `JAXE_STREAM_KEEP_TOTAL=1`: the title's total pool budget is never set under its own; only the category
+/// budgets are lowered (and moved by `JAXE_STREAM_AUTO`). The total pool also admits loads that category fitting
+/// cannot discard (what the phone's screen and a map need to finish opening): lowered, near the card's target
+/// those were refused and the phone's screen stayed black until the world gave pages back (issue #94). From
+/// victory-bogdy V2.4 `pager.rs` (GPL-3.0-or-later). Off by default; the launcher turns it on per series.
+fn keep_total() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if on {
+            tracing::info!("streamed memory: the title's total pool budget is kept, categories alone lowered (JAXE_STREAM_KEEP_TOTAL)");
+        }
+        on
+    })
+}
+
+/// The pool budget to write for `v`: with [`keep_total`], never under the title's `own` (0: not known yet).
+fn kept_total(v: u64, own: u64) -> u64 {
+    if keep_total() { v.max(own & !0xFFFF) } else { v }
+}
+
+#[test]
+fn kept_total_without_switch_is_unchanged() {
+    // The switch is read from the environment once; unset in tests.
+    assert_eq!(kept_total(3600 << 20, 6236 << 20), 3600 << 20);
 }
 
 fn is_small_card(physical: u64) -> bool {
@@ -661,6 +688,7 @@ impl Locked {
         }
     }
     fn set_budget(&self, v: u64) {
+        let v = kept_total(v, OWN.load(Relaxed));
         // SAFETY: the title's pool budget, eight bytes in its image; the
         // title reads it under the lock this holds (its own reservations
         // from the pool, `xmem_pool_reserve_q`, take the same lock).

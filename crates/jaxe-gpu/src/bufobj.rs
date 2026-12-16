@@ -69,6 +69,26 @@ pub(crate) mod rings;
 #[cfg(feature = "diagnostics")]
 pub(crate) mod seen;
 
+fn parse_direct_switch(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| matches!(v.trim(), "1" | "on" | "true"))
+}
+
+/// `JAXE_OBJECT_DIRECT=1` (opt-in, default off; ported from `vb-engine` /
+/// upstream #5707, GPL-3.0-or-later): buffer objects' copies lie in CPU-mapped
+/// card memory (`D3D12_HEAP_TYPE_GPU_UPLOAD`, packed in shared 256 KiB heaps
+/// for small objects via `crate::copyheaps`) and are written in place at first
+/// use and write-lock closes (`crate::shadow::objdirect`).
+pub(crate) fn direct_wanted() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_direct_switch(std::env::var("JAXE_OBJECT_DIRECT").ok().as_deref());
+        if on {
+            tracing::info!("JAXE_OBJECT_DIRECT=1: buffer objects written in place into GPU upload card memory");
+        }
+        on
+    })
+}
+
 /// The heap an object of the class lies in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
@@ -2078,5 +2098,19 @@ mod tests {
             new_dt.as_secs_f64() * 1e3,
             old_dt.as_secs_f64() / new_dt.as_secs_f64(),
         );
+    }
+
+    #[test]
+    fn direct_switch_defaults_off_and_parses_truthy_values() {
+        assert!(!parse_direct_switch(None));
+        assert!(!parse_direct_switch(Some("")));
+        assert!(!parse_direct_switch(Some("0")));
+        assert!(!parse_direct_switch(Some("off")));
+        assert!(!parse_direct_switch(Some("false")));
+        assert!(parse_direct_switch(Some("1")));
+        assert!(parse_direct_switch(Some(" 1 ")));
+        assert!(parse_direct_switch(Some("on")));
+        assert!(parse_direct_switch(Some("true")));
+        assert!(!parse_direct_switch(Some("yes")));
     }
 }

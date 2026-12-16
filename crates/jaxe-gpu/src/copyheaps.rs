@@ -83,12 +83,16 @@ struct Filling {
 }
 
 static FILLING: Mutex<Option<Filling>> = Mutex::new(None);
+static GPU_UPLOAD_FILLING: Mutex<Option<Filling>> = Mutex::new(None);
 
 /// Copies placed in heaps here, heaps made, and copies made committed for a
 /// place refused.
 static PLACED: AtomicU64 = AtomicU64::new(0);
 static HEAPS: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
+static GPU_UPLOAD_PLACED: AtomicU64 = AtomicU64::new(0);
+static GPU_UPLOAD_HEAPS: AtomicU64 = AtomicU64::new(0);
+static GPU_UPLOAD_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// A place for a copy of `size` bytes: a heap and the offset in it. A new
 /// heap where the one being filled has no room.
@@ -120,6 +124,36 @@ fn place(size: u64) -> Option<(ID3D12Heap, u64)> {
     Some((heap, offset))
 }
 
+/// A place for a CPU-mapped `GPU_UPLOAD` copy of `size` bytes (`JAXE_OBJECT_DIRECT=1`):
+/// packed in 256 KiB `D3D12_HEAP_TYPE_GPU_UPLOAD` heaps so small 64 KiB buffer
+/// objects avoid AMD's 256 KiB per-committed-allocation alignment overhead.
+fn place_gpu_upload(size: u64) -> Option<(ID3D12Heap, u64)> {
+    let mut filling = GPU_UPLOAD_FILLING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = filling.as_mut()
+        && let Some(offset) = f.cutter.cut(size)
+    {
+        return Some((f.heap.clone(), offset));
+    }
+    let heap = crate::host::host()?.gpu_upload_buffer_heap(Pool::Copies, SLAB)?;
+    crate::host::name(&heap, || "small direct buffer objects, a GPU_UPLOAD heap of them".to_owned());
+    if GPU_UPLOAD_HEAPS.fetch_add(1, Relaxed) == 0 {
+        tracing::info!(
+            slab = SLAB,
+            most = MOST,
+            "host copies (JAXE_OBJECT_DIRECT): direct buffer objects up to {} KiB packed into {} KiB GPU_UPLOAD heaps",
+            MOST >> 10,
+            SLAB >> 10
+        );
+    }
+    let mut cutter = Cutter::default();
+    let offset = cutter.cut(size)?;
+    *filling = Some(Filling {
+        heap: heap.clone(),
+        cutter,
+    });
+    Some((heap, offset))
+}
+
 /// The buffer of a copy of `size` bytes, placed by `make` in a heap shared
 /// with other copies at the offset given, where copies are packed
 /// (`crate::cardmem::pack_copies`) and it is small enough. `None` where it
@@ -138,6 +172,35 @@ pub(crate) fn buffer(
         None => REFUSED.fetch_add(1, Relaxed),
     };
     placed
+}
+
+/// As [`buffer`], placing a small direct buffer object in a shared 256 KiB
+/// `GPU_UPLOAD` heap (`JAXE_OBJECT_DIRECT=1`). `None` when packing is off, the
+/// buffer is larger than [`MOST`], or placement fails (caller falls back to a
+/// committed `GPU_UPLOAD` buffer).
+pub(crate) fn gpu_upload_buffer(
+    size: u64,
+    make: impl FnOnce(&ID3D12Heap, u64) -> Option<(ID3D12Resource, *mut u8)>,
+) -> Option<(ID3D12Resource, *mut u8)> {
+    if !packed(size) || !crate::cardmem::pack_copies() {
+        return None;
+    }
+    let placed = place_gpu_upload(size)
+        .and_then(|(heap, offset)| make(&heap, offset).filter(|(buffer, _)| hold(buffer, &heap)));
+    match placed {
+        Some(_) => GPU_UPLOAD_PLACED.fetch_add(1, Relaxed),
+        None => GPU_UPLOAD_REFUSED.fetch_add(1, Relaxed),
+    };
+    placed
+}
+
+/// Direct `GPU_UPLOAD` copies placed, 256 KiB heaps made, and placements refused.
+pub(crate) fn gpu_upload_counts() -> [u64; 3] {
+    [
+        GPU_UPLOAD_PLACED.load(Relaxed),
+        GPU_UPLOAD_HEAPS.load(Relaxed),
+        GPU_UPLOAD_REFUSED.load(Relaxed),
+    ]
 }
 
 /// Copies placed, heaps made and places refused, since the start (for the

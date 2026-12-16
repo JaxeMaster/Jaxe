@@ -226,7 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`JAXE_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -513,6 +513,12 @@ static MIPS: Mutex<Option<Mips>> = Mutex::new(None);
 fn with_mips<R>(f: impl FnOnce(&mut Mips) -> R) -> R {
     let mut g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
     f(g.get_or_insert_with(Mips::default))
+}
+
+/// A look at the handles, none before the first (`crate::texture_override`).
+fn with_mips_read<R>(f: impl FnOnce(Option<&Mips>) -> R) -> R {
+    let g = MIPS.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.as_ref())
 }
 
 /// Buffers registered and not landed: with none, a request's destination
@@ -1430,6 +1436,255 @@ fn relocated(
     r
 }
 
+/// Subresources of a texture of description `d`: a volume's depth is no
+/// array.
+fn subresources(d: &D3D12_RESOURCE_DESC) -> u32 {
+    let arrays = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+        1
+    } else {
+        u32::from(d.DepthOrArraySize.max(1))
+    };
+    u32::from(d.MipLevels.max(1)) * arrays
+}
+
+/// A texture the live paints may write and copy aside: one this encodes,
+/// a plain 2D texture (no samples, no planes beyond one).
+fn repaintable(d: &D3D12_RESOURCE_DESC) -> bool {
+    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
+        && d.SampleDesc.Count <= 1
+        && crate::texture_override::paintable(d.Format)
+        && subresources(d) <= 64
+}
+
+/// Writes each paint over every texture on the card that a handle of its
+/// content shows (copied aside first), by an upload ahead of the next
+/// submission, the card looked through once. The number of textures queued.
+pub(crate) fn repaint_many(paints: &[(Content, crate::texture_override::Paint)]) -> usize {
+    repaint_where(paints, false)
+}
+
+/// [`repaint_many`] of only the textures not painted yet (none copied aside).
+pub(crate) fn repaint_new(paints: &[(Content, crate::texture_override::Paint)]) -> usize {
+    repaint_where(paints, true)
+}
+
+fn repaint_where(paints: &[(Content, crate::texture_override::Paint)], only_new: bool) -> usize {
+    let wanted: HashSet<Content> = paints.iter().map(|(c, _)| *c).collect();
+    let mut card = on_card(&wanted);
+    let mut ops = Vec::new();
+    let mut guard = BACKUPS.lock().unwrap_or_else(|e| e.into_inner());
+    let backups = guard.get_or_insert_with(Default::default);
+    for (content, paint) in paints {
+        let shown = card.remove(content).unwrap_or_default();
+        let backups = backups.entry((content.path, content.index)).or_default();
+        for hosted in shown {
+            if !repaintable(hosted.desc()) {
+                continue;
+            }
+            // The title's texels first, for a clear ([`restore_many`]).
+            if backups.iter().any(|(h, _)| Arc::ptr_eq(h, &hosted)) {
+                if only_new {
+                    continue;
+                }
+            } else {
+                let twin = hosted.twin();
+                let subs = subresources(hosted.desc());
+                ops.push(Op::Copy {
+                    from: hosted.clone(),
+                    into: twin.clone(),
+                    subresources: (0..subs).map(|s| (s, s)).collect(),
+                });
+                TWINS_USED.store(true, std::sync::atomic::Ordering::Release);
+                with_twins(|t| t.insert(Arc::as_ptr(&hosted) as usize, twin.clone()));
+                backups.push((hosted.clone(), twin));
+            }
+            let desc = *hosted.desc();
+            let subs = subresources(&desc);
+            let mut parts = Vec::new();
+            let mut total = 0u64;
+            for sub in 0..subs {
+                let Some((mut f, rows, row_bytes, n)) = footprint(&desc, sub) else {
+                    continue;
+                };
+                total = total.next_multiple_of(PLACEMENT);
+                f.Offset = total;
+                total += n;
+                parts.push((sub, f, rows, row_bytes));
+            }
+            if parts.is_empty() {
+                continue;
+            }
+            let Some((buffer, at, data)) = crate::texevents::upload_memory(total) else {
+                continue;
+            };
+            let mut copies = Vec::new();
+            for (sub, mut f, rows, row_bytes) in parts {
+                // SAFETY: the upload memory holds `total` bytes, every footprint.
+                unsafe {
+                    crate::texture_override::fill(
+                        data,
+                        f.Offset,
+                        f.Footprint.RowPitch,
+                        f.Footprint.Width,
+                        f.Footprint.Height,
+                        rows,
+                        f.Footprint.Depth,
+                        row_bytes,
+                        desc.Format,
+                        paint,
+                    );
+                }
+                f.Offset += at;
+                copies.push((sub, f));
+            }
+            ops.push(Op::Upload {
+                into: hosted,
+                buffer,
+                copies,
+            });
+        }
+    }
+    let n = ops
+        .iter()
+        .filter(|o| matches!(o, Op::Upload { .. }))
+        .count();
+    // Queued under the lock: a restore taking these copies queues after.
+    queue(ops);
+    drop(guard);
+    n
+}
+
+/// Every complete texture of the contents `wanted` on the card: the ones
+/// handles show, and the kept ones (a level set shown before, which a handle
+/// going back to it shows again without an upload).
+fn on_card(wanted: &HashSet<Content>) -> HashMap<Content, Vec<Arc<Hosted>>> {
+    with_mips_read(|m| {
+        let mut out: HashMap<Content, Vec<Arc<Hosted>>> = HashMap::new();
+        let mut add = |c: Content, h: &Arc<Hosted>| {
+            let v = out.entry(c).or_default();
+            if h.ready() && !v.iter().any(|o| Arc::ptr_eq(o, h)) {
+                v.push(h.clone());
+            }
+        };
+        let Some(m) = m else { return HashMap::new() };
+        for slot in &m.slots {
+            let Some(r) = &slot.record else { continue };
+            if let Some(c) = r.range.content
+                && wanted.contains(&c)
+                && let Some((_, _, hosted)) = &r.shown
+            {
+                add(c, hosted);
+            }
+        }
+        for (name, stored) in &m.store.by_name {
+            let c = Content {
+                path: name.path,
+                index: name.index,
+            };
+            if wanted.contains(&c) {
+                add(c, &stored.hosted);
+            }
+        }
+        out
+    })
+}
+
+/// The streamed textures a handle shows now that an override can paint
+/// ([`crate::texture_override::texture_list`]), `min` to `max` texels on their longer
+/// side: content, width, height and DXGI format.
+pub(crate) fn listed(min: u32, max: u32) -> Vec<(Content, u32, u32, i32)> {
+    with_mips_read(|m| {
+        let Some(m) = m else { return Vec::new() };
+        let mut out: HashMap<Content, (u32, u32, i32)> = HashMap::new();
+        for slot in &m.slots {
+            let Some(r) = &slot.record else { continue };
+            if let Some(c) = r.range.content
+                && let Some((_, _, hosted)) = &r.shown
+                && hosted.ready()
+                && repaintable(hosted.desc())
+            {
+                let d = hosted.desc();
+                let (w, h) = (d.Width as u32, d.Height);
+                if (min..=max).contains(&w.max(h)) {
+                    out.insert(c, (w, h, d.Format.0));
+                }
+            }
+        }
+        out.into_iter().map(|(c, (w, h, f))| (c, w, h, f)).collect()
+    })
+}
+
+/// The title's texels of overridden textures, copied aside before the first
+/// paint: (the texture, its copy), by (path, index).
+type Backups = HashMap<(u32, u32), Vec<(Arc<Hosted>, Arc<Hosted>)>>;
+static BACKUPS: Mutex<Option<Backups>> = Mutex::new(None);
+/// The copy aside of each painted texture, by its address: a copy out of a
+/// painted texture into a new one (a level set changing, a move to another
+/// heap) reads the copy instead, so the paint never spreads to a texture
+/// with no copy aside.
+/// Set once the first twin is made ([`source_of`]'s fast path).
+static TWINS_USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TWINS: Mutex<Option<HashMap<usize, Arc<Hosted>>>> = Mutex::new(None);
+
+fn with_twins<R>(f: impl FnOnce(&mut HashMap<usize, Arc<Hosted>>) -> R) -> R {
+    f(TWINS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new))
+}
+
+/// What a copy out of `hosted` into a new texture reads: the title's texels.
+pub(crate) fn source_of(hosted: &Arc<Hosted>) -> Arc<Hosted> {
+    // No override ever painted (no texture mod): no lock on the streaming path.
+    if !TWINS_USED.load(std::sync::atomic::Ordering::Acquire) {
+        return hosted.clone();
+    }
+    with_twins(|t| t.get(&(Arc::as_ptr(hosted) as usize)).cloned())
+        .unwrap_or_else(|| hosted.clone())
+}
+
+/// Copies given back, kept a while so that no texture goes while a copy may
+/// read it (frames end well inside it).
+static RETIRED: Mutex<Vec<(std::time::Instant, Arc<Hosted>)>> = Mutex::new(Vec::new());
+const RETIRE_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Overrides of `contents` are gone: the textures they painted on the card
+/// get the title's texels back from their copies aside. The number given back.
+pub(crate) fn restore_many(contents: &[Content]) -> usize {
+    // Held to the queueing: a repaint's copies aside are queued before.
+    let mut b = BACKUPS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut taken = Vec::new();
+    if let Some(b) = b.as_mut() {
+        for c in contents {
+            taken.extend(b.remove(&(c.path, c.index)).unwrap_or_default());
+        }
+    }
+    let mut ops = Vec::new();
+    let now = std::time::Instant::now();
+    // Old copies go after the locks are let go (COM releases can enter the driver).
+    let old: Vec<(std::time::Instant, Arc<Hosted>)>;
+    {
+        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+        let cut = retired.partition_point(|(at, _)| now.duration_since(*at) >= RETIRE_FOR);
+        let keep = retired.split_off(cut);
+        old = std::mem::replace(&mut *retired, keep);
+        for (hosted, twin) in taken {
+            with_twins(|t| t.remove(&(Arc::as_ptr(&hosted) as usize)));
+            let subs = subresources(hosted.desc());
+            ops.push(Op::Copy {
+                from: twin.clone(),
+                into: hosted,
+                subresources: (0..subs).map(|s| (s, s)).collect(),
+            });
+            retired.push((now, twin));
+        }
+    }
+    let n = ops.len();
+    queue(ops);
+    drop(b);
+    drop(old);
+    n
+}
 /// Detiles the levels of `new` whose bytes lie whole in a buffer holding the
 /// range's image from `offset` (`bytes`) into upload memory, as uploads into
 /// `hosted`, of `shape`. A buffer that holds the whole image is detiled by
@@ -1733,7 +1988,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                 add(CARD_BYTES, bytes);
                 if !subresources.is_empty() {
                     ops.push(Op::Copy {
-                        from: old.clone(),
+                        from: source_of(old),
                         into: hosted.clone(),
                         subresources,
                     });
@@ -1832,10 +2087,19 @@ struct Stored {
     /// The description it is of: a name found with another is not taken.
     key: [u32; 14],
     /// The handles that show it and the open changes that took it; none:
-    /// kept, at `since` in [`Store::kept`], of `bytes`.
+    /// kept, at `(tier, since)` in [`Store::kept`], of `bytes`.
     users: u32,
     since: u64,
     bytes: u64,
+    /// Priority tier in [`Store::kept`] (`TIER_FINE`..=`TIER_SMALL`). Always
+    /// `TIER_FINE` when both `JAXE_SMART_TRIM` and `JAXE_VIEW_RESIDENCY` are off.
+    tier: u8,
+    /// Expiry frame scheduled in [`Store::evict_at`] when `JAXE_VIEW_RESIDENCY=1`
+    /// and this entry is in `TIER_FINE`; `None` otherwise.
+    deadline: Option<u64>,
+    /// Times this texture was brought back from [`Store::kept`] (capped at
+    /// [`MAX_REUSE_DOUBLINGS`]), widening its unseen grace period on repeat turns.
+    reuses: u8,
     /// With [`kept_check`]: its pieces' hashes.
     hashes: Option<Arc<Hashes>>,
 }
@@ -1845,8 +2109,17 @@ struct Stored {
 #[derive(Default)]
 struct Store {
     by_name: crate::host::FastMap<Name, Stored>,
-    /// The kept side, least recently kept first: by when, the name.
-    kept: BTreeMap<u64, Name>,
+    /// The kept side, in drop order: `(tier, since)`, where `tier` is
+    /// `TIER_FINE` (0) for evictable fine textures (and everywhere with both
+    /// switches off), `TIER_COARSE` (1) for coarse kept levels retained by
+    /// `JAXE_VIEW_KEEP_LEVELS`, `TIER_PROBE` (2) for 3D/array/cubemap probe
+    /// textures, and `TIER_SMALL` (3) for textures `<= SMALL_KEPT_BYTES`
+    /// (`JAXE_SMART_TRIM` or `JAXE_VIEW_RESIDENCY`); within each tier, least
+    /// recently kept first.
+    kept: BTreeMap<(u8, u64), Name>,
+    /// Evictable fine kept textures ordered by `(deadline_frame, since)` when
+    /// `JAXE_VIEW_RESIDENCY=1`; always empty when the switch is off.
+    evict_at: BTreeMap<(u64, u64), Name>,
     tick: u64,
     kept_bytes: u64,
     /// Bytes dropped that the system may count still: submissions started
@@ -1888,8 +2161,12 @@ impl Store {
             return None;
         }
         if s.users == 0 {
-            self.kept.remove(&s.since);
+            self.kept.remove(&(s.tier, s.since));
+            if let Some(deadline) = s.deadline.take() {
+                self.evict_at.remove(&(deadline, s.since));
+            }
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            s.reuses = s.reuses.saturating_add(1).min(MAX_REUSE_DOUBLINGS);
             add(FROM_KEPT, 1);
         } else {
             add(FROM_SHOWN, 1);
@@ -1915,7 +2192,10 @@ impl Store {
                 add(NOT_INDEXED, 1);
                 return false;
             }
-            self.kept.remove(&s.since);
+            self.kept.remove(&(s.tier, s.since));
+            if let Some(deadline) = s.deadline {
+                self.evict_at.remove(&(deadline, s.since));
+            }
             self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
             add(SUPERSEDED, 1);
         }
@@ -1927,6 +2207,9 @@ impl Store {
                 users: 1,
                 since: 0,
                 bytes: 0,
+                tier: TIER_FINE,
+                deadline: None,
+                reuses: 0,
                 hashes,
             },
         );
@@ -1952,9 +2235,26 @@ impl Store {
             self.by_name.remove(&name);
             return;
         };
+        let view = view_residency();
+        let tier = kept_tier(
+            bytes,
+            name.first,
+            view.enabled && is_probe_or_volume(s.hosted.desc()),
+            smart_trim(),
+            view,
+        );
+        let kept_frame = if view.enabled {
+            crate::frame::current()
+        } else {
+            0
+        };
+        let deadline = unseen_deadline(kept_frame, tier, s.reuses, view);
         self.tick += 1;
-        (s.since, s.bytes) = (self.tick, bytes);
-        self.kept.insert(self.tick, name);
+        (s.since, s.bytes, s.tier, s.deadline) = (self.tick, bytes, tier, deadline);
+        self.kept.insert((tier, self.tick), name);
+        if let Some(deadline) = deadline {
+            self.evict_at.insert((deadline, self.tick), name);
+        }
         self.kept_bytes += bytes;
         add(KEPT_ENTERED, 1);
         self.trim();
@@ -1986,6 +2286,9 @@ impl Store {
         // A ceiling on the kept side by the target, as a fork of this layer (GPL-3.0-or-later): kept up to the
         // card's target, a session's kept textures filled a 16 GB card where the fork's held near 6 GB.
         self.limit = kept_limit(f.target(), kept_cap());
+        if view_residency().enabled {
+            self.evict_unseen(frame);
+        }
         self.trim_to_limit(frame);
         let finished = crate::host::finished();
         self.going
@@ -1998,12 +2301,42 @@ impl Store {
         let Some([heaps, taken]) = crate::texheap::bytes() else {
             return;
         };
+        let goal = smart_trim_goal(asked, heaps, smart_trim());
         let mut free = heaps.saturating_sub(taken) + going;
-        while free < asked {
+        while free < goal {
             let Some(bytes) = self.drop_oldest(frame) else {
                 break;
             };
             free += bytes;
+        }
+    }
+
+    /// Drops evictable fine kept textures whose unseen deadline has passed
+    /// (`JAXE_VIEW_RESIDENCY=1`). Runs in O(evicted log N) via `evict_at`.
+    fn evict_unseen(&mut self, frame: u64) {
+        loop {
+            let Some((&(deadline, _), _)) = self.evict_at.first_key_value() else {
+                break;
+            };
+            if frame < deadline {
+                break;
+            }
+            let Some((_, name)) = self.evict_at.pop_first() else {
+                break;
+            };
+            let Some(s) = self.by_name.remove(&name) else {
+                continue;
+            };
+            self.kept.remove(&(s.tier, s.since));
+            self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
+            self.going
+                .push_back((crate::host::started(), frame, s.bytes));
+            add(DROPPED, 1);
+            add(DROPPED_BYTES, s.bytes);
+            add(VIEW_EVICTED, 1);
+            add(VIEW_EVICTED_BYTES, s.bytes);
+            crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
+            crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         }
     }
 
@@ -2015,11 +2348,14 @@ impl Store {
         }
     }
 
-    /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
+    /// The least recently kept texture (within the lowest priority tier) leaves
+    /// the store (counted): its bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
         let s = self.by_name.remove(&name)?;
+        if let Some(deadline) = s.deadline {
+            self.evict_at.remove(&(deadline, s.since));
+        }
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going
             .push_back((crate::host::started(), frame, s.bytes));
@@ -3004,7 +3340,9 @@ const NOT_INDEXED: usize = 40;
 const CHECK_COMPARED: usize = 41;
 const CHECK_DIFFERENT: usize = 42;
 const CHECK_UNCOMPARED: usize = 43;
-const COUNTS: usize = 44;
+const VIEW_EVICTED: usize = 44;
+const VIEW_EVICTED_BYTES: usize = 45;
+const COUNTS: usize = 46;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
@@ -3094,6 +3432,7 @@ pub(crate) fn line(frames: f64) {
             NOT_FOUND,
             KEPT_ENTERED,
             DROPPED,
+            VIEW_EVICTED,
             CHECK_COMPARED,
             CHECK_UNCOMPARED,
         ];
@@ -3118,9 +3457,10 @@ pub(crate) fn line(frames: f64) {
             tracing::debug!(
                 "kept mip textures per frame: changes answered from a shown texture {:.2}, from a kept one {:.2}, not \
                  found {:.2}; reads not made {:.2}, {:.2} MB; textures kept {:.2}, dropped for the limit {:.2} ({:.2} \
-                 MB), kept ones replaced by a new texture of their name {:.2}, new textures of a name shown elsewhere \
-                 (not indexed) {:.2}; the check: pieces compared {:.1}, different {:.2} (expected 0), with nothing to \
-                 compare {:.1}; now {kept} kept textures, {:.1} MB, {} shown; the card: {card}",
+                 MB), dropped unseen {:.2} ({:.2} MB), kept ones replaced by a new texture of their name {:.2}, new \
+                 textures of a name shown elsewhere (not indexed) {:.2}; the check: pieces compared {:.1}, different \
+                 {:.2} (expected 0), with nothing to compare {:.1}; now {kept} kept textures, {:.1} MB, {} shown; the \
+                 card: {card}",
                 c[FROM_SHOWN],
                 c[FROM_KEPT],
                 c[NOT_FOUND],
@@ -3129,6 +3469,8 @@ pub(crate) fn line(frames: f64) {
                 c[KEPT_ENTERED],
                 c[DROPPED],
                 mb(DROPPED_BYTES),
+                c[VIEW_EVICTED],
+                mb(VIEW_EVICTED_BYTES),
                 c[SUPERSEDED],
                 c[NOT_INDEXED],
                 c[CHECK_COMPARED],
@@ -3184,6 +3526,223 @@ fn kept_cap() -> Option<u64> {
     })
 }
 
+/// Floor for the capped trim goal in [`smart_trim_goal`] (256 MiB).
+const SMART_TRIM_FLOOR: u64 = 256 << 20;
+
+/// Maximum texture size (256 KiB) treated as small (interface and phone-screen
+/// textures) and dropped last when `JAXE_SMART_TRIM=1` is active.
+const SMALL_KEPT_BYTES: u64 = 256 << 10;
+
+/// `JAXE_SMART_TRIM=1`: smooths [`Store::trim`] under card-memory pressure by
+/// (a) capping the free-space goal at `asked.min((heaps / 4).max(256 MiB))`
+/// (never above the original ask), so one pressure spike does not drop every
+/// kept texture, and (b) trimming small kept textures (`<= 256 KiB`, the size
+/// of interface and phone-screen textures) last so they survive trims near the
+/// card target (GitHub issue #94). Trim-goal cap adapted from larp's
+/// `LARP_SMART_TRIM` (GPL-3.0-or-later). Off by default; unset leaves trim
+/// goals and drop order unchanged.
+fn smart_trim() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_smart_trim(std::env::var("JAXE_SMART_TRIM").ok().as_deref());
+        if on {
+            tracing::info!(
+                "kept mip levels: trim goal capped at max(heaps/4, 256 MB) and textures <= 256 KB dropped last (JAXE_SMART_TRIM)"
+            );
+        }
+        on
+    })
+}
+
+fn parse_smart_trim(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
+}
+
+/// The free-space trim goal in [`Store::trim`]: with `smart`, capped at
+/// `max(heaps / 4, 256 MiB)` and never above `asked`; with `smart` off,
+/// `asked` unchanged.
+fn smart_trim_goal(asked: u64, heaps: u64, smart: bool) -> u64 {
+    if smart {
+        asked.min((heaps / 4).max(SMART_TRIM_FLOOR))
+    } else {
+        asked
+    }
+}
+
+/// Priority tiers in [`Store::kept`] (lower tier dropped first):
+/// - `TIER_FINE` (0): evictable fine-detail single-slice 2D textures (and every
+///   texture when both `JAXE_SMART_TRIM` and `JAXE_VIEW_RESIDENCY` are off).
+/// - `TIER_COARSE` (1): coarse kept mip levels retained past
+///   `JAXE_VIEW_UNSEEN_FRAMES` per `JAXE_VIEW_KEEP_LEVELS`.
+/// - `TIER_PROBE` (2): off-screen / 360-degree probe and volume textures
+///   (3D volumes, cubemaps, texture arrays).
+/// - `TIER_SMALL` (3): small UI and phone-screen textures (`<= SMALL_KEPT_BYTES`,
+///   256 KiB; GitHub issue #94).
+const TIER_FINE: u8 = 0;
+const TIER_COARSE: u8 = 1;
+const TIER_PROBE: u8 = 2;
+const TIER_SMALL: u8 = 3;
+
+/// Number of detail bands in the title's mip streamer (`band 0..=3`,
+/// `first 3..=0` in `apps/jaxe` `hooks::stream_band`).
+const STREAM_BANDS: u32 = 4;
+
+/// Default unseen-frame grace period for `JAXE_VIEW_UNSEEN_FRAMES` (~1.33 s at
+/// 45 fps / 1.0 s at 60 fps — over 4x a 0.3 s 180-degree camera turn, yet well
+/// below the ~160-frame natural LRU lifetime of the 450 MB kept cap on flight).
+const DEFAULT_VIEW_UNSEEN_FRAMES: u64 = 60;
+const MAX_VIEW_UNSEEN_FRAMES: u64 = 36_000;
+
+/// Default coarse bands kept past `JAXE_VIEW_UNSEEN_FRAMES` (`first >= 2`,
+/// retaining 512x512 on a 2K texture at 6.25% of full VRAM while evicting
+/// `first = 0, 1` which hold 93.75% of mip-chain bytes).
+const DEFAULT_VIEW_KEEP_LEVELS: u32 = 2;
+
+/// Maximum reuse-bounce doublings (`1x -> 2x -> 4x` unseen grace frames) for
+/// textures repeatedly hit from [`Store::kept`].
+const MAX_REUSE_DOUBLINGS: u8 = 2;
+
+/// Parsed settings for `JAXE_VIEW_RESIDENCY`, `JAXE_VIEW_UNSEEN_FRAMES`, and
+/// `JAXE_VIEW_KEEP_LEVELS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewResidencyConfig {
+    enabled: bool,
+    unseen_frames: u64,
+    keep_levels: u32,
+}
+
+#[cfg(test)]
+impl ViewResidencyConfig {
+    const OFF: Self = Self {
+        enabled: false,
+        unseen_frames: DEFAULT_VIEW_UNSEEN_FRAMES,
+        keep_levels: DEFAULT_VIEW_KEEP_LEVELS,
+    };
+}
+
+/// `JAXE_VIEW_RESIDENCY=1`: proactively evicts unused fine kept mip textures
+/// from [`Store::kept`] once they sit unreferenced for `JAXE_VIEW_UNSEEN_FRAMES`
+/// frames (default `60`, clamped `1..=36000`), while keeping coarse mip levels
+/// per `JAXE_VIEW_KEEP_LEVELS` (default `2`, clamped `0..=4`: `0` evicts all
+/// non-exempt levels, `1` keeps `first >= 3`, `2` keeps `first >= 2`, `3` keeps
+/// `first >= 1`, `4` keeps all bands) for instant turn-back hits.
+///
+/// Exemptions never age-evicted: small UI and phone-screen textures (`<= 256 KiB`,
+/// GitHub issue #94, dropped last under pressure) and 3D/array/cubemap probe
+/// textures (`Dimension == TEXTURE3D || DepthOrArraySize > 1`, sampled off-screen
+/// by RT reflections, GI probes, and water/sky captures). Textures brought back
+/// from [`Store::kept`] widen their grace period (`1x -> 2x -> 4x`) to avoid
+/// churn during rapid back-and-forth turns.
+///
+/// Priority/exemption design informed by `larp-amd`'s `LARP_SMART_TRIM` and
+/// `adaptive_drop`, and unseen-texture aging from `wip/texture-feedback` /
+/// `victory-memory-stack` (GPL-3.0-or-later). Off by default; unset leaves kept
+/// texture lifetime and trim order byte-identical.
+fn view_residency() -> ViewResidencyConfig {
+    static CFG: std::sync::OnceLock<ViewResidencyConfig> = std::sync::OnceLock::new();
+    *CFG.get_or_init(|| {
+        let cfg = parse_view_residency(
+            std::env::var("JAXE_VIEW_RESIDENCY").ok().as_deref(),
+            std::env::var("JAXE_VIEW_UNSEEN_FRAMES").ok().as_deref(),
+            std::env::var("JAXE_VIEW_KEEP_LEVELS").ok().as_deref(),
+        );
+        if cfg.enabled {
+            tracing::info!(
+                unseen_frames = cfg.unseen_frames,
+                keep_levels = cfg.keep_levels,
+                "kept mip levels: proactive unseen-fine eviction active (JAXE_VIEW_RESIDENCY)"
+            );
+        }
+        cfg
+    })
+}
+
+fn parse_view_residency(
+    enabled: Option<&str>,
+    unseen: Option<&str>,
+    keep_levels: Option<&str>,
+) -> ViewResidencyConfig {
+    let enabled = parse_smart_trim(enabled);
+    let unseen_frames = unseen
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(DEFAULT_VIEW_UNSEEN_FRAMES, |n| {
+            n.clamp(1, MAX_VIEW_UNSEEN_FRAMES)
+        });
+    let keep_levels = keep_levels
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .map_or(DEFAULT_VIEW_KEEP_LEVELS, |n| n.min(STREAM_BANDS));
+    ViewResidencyConfig {
+        enabled,
+        unseen_frames,
+        keep_levels,
+    }
+}
+
+/// Returns whether `d` is a 3D volume, cubemap, or texture array (often sampled
+/// off-screen by RT reflections, GI probes, water reflections, and env captures).
+fn is_probe_or_volume(d: &D3D12_RESOURCE_DESC) -> bool {
+    d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D || d.DepthOrArraySize > 1
+}
+
+/// First mip level retained past `JAXE_VIEW_UNSEEN_FRAMES` when `keep_levels`
+/// coarse streamed bands are preserved, or `None` when `keep_levels == 0`.
+fn coarse_first_floor(keep_levels: u32) -> Option<u32> {
+    (keep_levels > 0).then(|| STREAM_BANDS.saturating_sub(keep_levels))
+}
+
+/// Priority tier in [`Store::kept`]. When both `smart` and `view.enabled` are
+/// false, every texture gets `TIER_FINE` (pure LRU, byte-identical to legacy).
+fn kept_tier(
+    bytes: u64,
+    first: u32,
+    probe_or_volume: bool,
+    smart: bool,
+    view: ViewResidencyConfig,
+) -> u8 {
+    if (smart || view.enabled) && bytes <= SMALL_KEPT_BYTES {
+        return TIER_SMALL;
+    }
+    if !view.enabled {
+        return TIER_FINE;
+    }
+    if probe_or_volume {
+        return TIER_PROBE;
+    }
+    if coarse_first_floor(view.keep_levels).is_some_and(|floor| first >= floor) {
+        return TIER_COARSE;
+    }
+    TIER_FINE
+}
+
+/// Effective unseen-frame threshold for a texture reused `reuses` times from
+/// [`Store::kept`] (`base_unseen << min(reuses, MAX_REUSE_DOUBLINGS)`).
+fn effective_unseen_frames(base_unseen: u64, reuses: u8) -> u64 {
+    base_unseen.saturating_mul(1u64 << reuses.min(MAX_REUSE_DOUBLINGS))
+}
+
+/// Frame at which a kept texture released at `kept_frame` expires under `view`,
+/// or `None` when age eviction does not apply (switch off or exempt/coarse tier).
+fn unseen_deadline(
+    kept_frame: u64,
+    tier: u8,
+    reuses: u8,
+    view: ViewResidencyConfig,
+) -> Option<u64> {
+    if !view.enabled || tier != TIER_FINE {
+        return None;
+    }
+    Some(kept_frame.saturating_add(effective_unseen_frames(view.unseen_frames, reuses)))
+}
+
+/// Ordering key in [`Store::kept`] for legacy/smart-trim tests: with `smart`,
+/// textures of [`SMALL_KEPT_BYTES`] or less sort after larger ones so they are
+/// dropped last; within each bucket (and everywhere with `smart` off), least
+/// recently kept first.
+#[cfg(test)]
+fn kept_key(since: u64, bytes: u64, smart: bool) -> (u8, u64) {
+    (kept_tier(bytes, 0, false, smart, ViewResidencyConfig::OFF), since)
+}
+
 #[cfg(test)]
 mod kept_limit_tests {
     #[test]
@@ -3193,5 +3752,311 @@ mod kept_limit_tests {
         assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn smart_trim_switch_defaults_off_and_parses_values() {
+        use super::{parse_smart_trim, smart_trim};
+        assert!(!smart_trim());
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some(" 0 ")] {
+            assert!(!parse_smart_trim(off));
+        }
+        for on in [Some("1"), Some(" 1 "), Some("on"), Some("true"), Some("TRUE")] {
+            assert!(parse_smart_trim(on));
+        }
+    }
+
+    #[test]
+    fn smart_trim_goal_caps_spikes_without_exceeding_ask() {
+        use super::smart_trim_goal;
+        // Switch off: always returns `asked` unchanged.
+        assert_eq!(smart_trim_goal(1500 << 20, 2048 << 20, false), 1500 << 20);
+        assert_eq!(smart_trim_goal(400 << 20, 512 << 20, false), 400 << 20);
+        assert_eq!(smart_trim_goal(0, 0, false), 0);
+        // Switch on, heaps / 4 > 256 MiB: capped at heaps / 4, never above ask.
+        assert_eq!(smart_trim_goal(1500 << 20, 2048 << 20, true), 512 << 20);
+        assert_eq!(smart_trim_goal(300 << 20, 2048 << 20, true), 300 << 20);
+        // Switch on, heaps / 4 < 256 MiB: 256 MiB floor, never above ask.
+        assert_eq!(smart_trim_goal(400 << 20, 512 << 20, true), 256 << 20);
+        assert_eq!(smart_trim_goal(100 << 20, 512 << 20, true), 100 << 20);
+        assert_eq!(smart_trim_goal(0, 512 << 20, true), 0);
+    }
+
+    #[test]
+    fn kept_key_drops_small_textures_last_only_with_smart_trim() {
+        use super::kept_key;
+        use std::collections::BTreeMap;
+
+        let items = [
+            (1u64, 64u64 << 10, "ui_64k"),
+            (2, 256 << 10, "ui_256k"),
+            (3, (256 << 10) + 1, "world_256k_plus_1"),
+            (4, 4 << 20, "world_4m"),
+            (5, 32 << 10, "ui_32k"),
+        ];
+
+        // Switch off: pure least-recently-kept order regardless of size.
+        let mut plain = BTreeMap::new();
+        for &(tick, bytes, name) in &items {
+            plain.insert(kept_key(tick, bytes, false), name);
+        }
+        let plain_order: Vec<&str> = std::iter::from_fn(|| plain.pop_first().map(|(_, n)| n)).collect();
+        assert_eq!(
+            plain_order,
+            vec!["ui_64k", "ui_256k", "world_256k_plus_1", "world_4m", "ui_32k"]
+        );
+
+        // Switch on: > 256 KiB dropped first (LRU), then <= 256 KiB (LRU).
+        let mut smart = BTreeMap::new();
+        for &(tick, bytes, name) in &items {
+            smart.insert(kept_key(tick, bytes, true), name);
+        }
+        let smart_order: Vec<&str> = std::iter::from_fn(|| smart.pop_first().map(|(_, n)| n)).collect();
+        assert_eq!(
+            smart_order,
+            vec!["world_256k_plus_1", "world_4m", "ui_64k", "ui_256k", "ui_32k"]
+        );
+
+        // Removing a small entry by `(since, bytes)` matches its inserted key.
+        let mut lookup = BTreeMap::new();
+        for &(tick, bytes, name) in &items {
+            lookup.insert(kept_key(tick, bytes, true), name);
+        }
+        assert_eq!(lookup.remove(&kept_key(2, 256 << 10, true)), Some("ui_256k"));
+        assert_eq!(lookup.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod view_residency_tests {
+    use super::{
+        DEFAULT_VIEW_KEEP_LEVELS, DEFAULT_VIEW_UNSEEN_FRAMES, MAX_VIEW_UNSEEN_FRAMES,
+        SMALL_KEPT_BYTES, STREAM_BANDS, TIER_COARSE, TIER_FINE, TIER_PROBE, TIER_SMALL,
+        ViewResidencyConfig, coarse_first_floor, effective_unseen_frames, is_probe_or_volume,
+        kept_tier, parse_view_residency, unseen_deadline, view_residency,
+    };
+    use std::collections::BTreeMap;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+    };
+
+    #[test]
+    fn switch_defaults_off_and_clamps_tunables() {
+        let live = view_residency();
+        assert!(!live.enabled);
+        assert_eq!(live.unseen_frames, DEFAULT_VIEW_UNSEEN_FRAMES);
+        assert_eq!(live.keep_levels, DEFAULT_VIEW_KEEP_LEVELS);
+
+        let off = parse_view_residency(None, None, None);
+        assert_eq!(off, ViewResidencyConfig::OFF);
+
+        let custom = parse_view_residency(Some("1"), Some("90"), Some("3"));
+        assert_eq!(
+            custom,
+            ViewResidencyConfig {
+                enabled: true,
+                unseen_frames: 90,
+                keep_levels: 3,
+            }
+        );
+
+        // Clamping and malformed input handling.
+        let clamped_low = parse_view_residency(Some("true"), Some("0"), Some("0"));
+        assert_eq!(clamped_low.unseen_frames, 1);
+        assert_eq!(clamped_low.keep_levels, 0);
+
+        let clamped_high = parse_view_residency(Some("ON"), Some("999999"), Some("99"));
+        assert_eq!(clamped_high.unseen_frames, MAX_VIEW_UNSEEN_FRAMES);
+        assert_eq!(clamped_high.keep_levels, STREAM_BANDS);
+
+        let invalid = parse_view_residency(Some("1"), Some("abc"), Some("-1"));
+        assert_eq!(invalid.unseen_frames, DEFAULT_VIEW_UNSEEN_FRAMES);
+        assert_eq!(invalid.keep_levels, DEFAULT_VIEW_KEEP_LEVELS);
+    }
+
+    #[test]
+    fn exemptions_and_tiers_protect_ui_probes_and_coarse_levels() {
+        let two_d = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            DepthOrArraySize: 1,
+            ..Default::default()
+        };
+        let cube = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            DepthOrArraySize: 6,
+            ..Default::default()
+        };
+        let array = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            DepthOrArraySize: 4,
+            ..Default::default()
+        };
+        let volume = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D,
+            DepthOrArraySize: 1,
+            ..Default::default()
+        };
+        assert!(!is_probe_or_volume(&two_d));
+        assert!(is_probe_or_volume(&cube));
+        assert!(is_probe_or_volume(&array));
+        assert!(is_probe_or_volume(&volume));
+
+        // Switch off (and smart_trim off): every texture lands in TIER_FINE.
+        assert_eq!(
+            kept_tier(64 << 10, 3, true, false, ViewResidencyConfig::OFF),
+            TIER_FINE
+        );
+        assert_eq!(
+            kept_tier(4 << 20, 0, false, false, ViewResidencyConfig::OFF),
+            TIER_FINE
+        );
+
+        // Coarse cutoff across keep_levels 0..=4.
+        assert_eq!(coarse_first_floor(0), None);
+        assert_eq!(coarse_first_floor(1), Some(3));
+        assert_eq!(coarse_first_floor(2), Some(2));
+        assert_eq!(coarse_first_floor(3), Some(1));
+        assert_eq!(coarse_first_floor(4), Some(0));
+
+        let cfg = ViewResidencyConfig {
+            enabled: true,
+            unseen_frames: 60,
+            keep_levels: 2,
+        };
+        // Fine 2D textures (> 256 KiB, first 0 or 1) are evictable.
+        assert_eq!(kept_tier(4 << 20, 0, false, false, cfg), TIER_FINE);
+        assert_eq!(kept_tier(1 << 20, 1, false, false, cfg), TIER_FINE);
+        // Coarse 2D textures (first >= 2) are retained past unseen_frames.
+        assert_eq!(kept_tier(512 << 10, 2, false, false, cfg), TIER_COARSE);
+        assert_eq!(kept_tier(512 << 10, 3, false, false, cfg), TIER_COARSE);
+        // Probes/cubes/3D volumes are exempt regardless of mip level.
+        assert_eq!(kept_tier(2 << 20, 0, true, false, cfg), TIER_PROBE);
+        // Small UI/phone textures (<= 256 KiB) always sort last (GitHub #94).
+        assert_eq!(kept_tier(SMALL_KEPT_BYTES, 0, false, false, cfg), TIER_SMALL);
+        assert_eq!(kept_tier(64 << 10, 0, true, false, cfg), TIER_SMALL);
+
+        // keep_levels = 0 makes even first = 3 evictable for large single-slice 2D.
+        let aggressive = ViewResidencyConfig {
+            keep_levels: 0,
+            ..cfg
+        };
+        assert_eq!(kept_tier(512 << 10, 3, false, false, aggressive), TIER_FINE);
+        assert_eq!(kept_tier(512 << 10, 3, true, false, aggressive), TIER_PROBE);
+        assert_eq!(
+            kept_tier(SMALL_KEPT_BYTES, 3, false, false, aggressive),
+            TIER_SMALL
+        );
+    }
+
+    #[test]
+    fn unseen_deadline_and_reuse_hysteresis_widen_grace_period() {
+        let cfg = ViewResidencyConfig {
+            enabled: true,
+            unseen_frames: 60,
+            keep_levels: 2,
+        };
+        // Disabled or non-fine tiers never receive an eviction deadline.
+        assert_eq!(unseen_deadline(100, TIER_FINE, 0, ViewResidencyConfig::OFF), None);
+        assert_eq!(unseen_deadline(100, TIER_COARSE, 0, cfg), None);
+        assert_eq!(unseen_deadline(100, TIER_PROBE, 0, cfg), None);
+        assert_eq!(unseen_deadline(100, TIER_SMALL, 0, cfg), None);
+
+        // Reuse hysteresis: 1x -> 2x -> 4x, capped at 4x.
+        assert_eq!(effective_unseen_frames(60, 0), 60);
+        assert_eq!(effective_unseen_frames(60, 1), 120);
+        assert_eq!(effective_unseen_frames(60, 2), 240);
+        assert_eq!(effective_unseen_frames(60, 9), 240);
+
+        assert_eq!(unseen_deadline(100, TIER_FINE, 0, cfg), Some(160));
+        assert_eq!(unseen_deadline(100, TIER_FINE, 1, cfg), Some(220));
+        assert_eq!(unseen_deadline(100, TIER_FINE, 2, cfg), Some(340));
+        assert_eq!(unseen_deadline(u64::MAX - 10, TIER_FINE, 2, cfg), Some(u64::MAX));
+    }
+
+    #[test]
+    fn deadline_queue_evicts_expired_fine_out_of_since_order_and_preserves_exempt() {
+        let cfg = ViewResidencyConfig {
+            enabled: true,
+            unseen_frames: 60,
+            keep_levels: 2,
+        };
+        let mut kept: BTreeMap<(u8, u64), &'static str> = BTreeMap::new();
+        let mut evict_at: BTreeMap<(u64, u64), &'static str> = BTreeMap::new();
+        let mut meta: BTreeMap<&'static str, (u8, u64, Option<u64>)> = BTreeMap::new();
+
+        let mut release = |name: &'static str,
+                           tick: u64,
+                           frame: u64,
+                           bytes: u64,
+                           first: u32,
+                           probe: bool,
+                           reuses: u8| {
+            let tier = kept_tier(bytes, first, probe, false, cfg);
+            let deadline = unseen_deadline(frame, tier, reuses, cfg);
+            kept.insert((tier, tick), name);
+            if let Some(d) = deadline {
+                evict_at.insert((d, tick), name);
+            }
+            meta.insert(name, (tier, tick, deadline));
+        };
+
+        // Oscillating fine texture (reused once -> deadline 220) released BEFORE
+        // a one-shot fly-by fine texture (reuses 0 -> deadline 170).
+        release("fine_reused", 1, 100, 4 << 20, 0, false, 1);
+        release("fine_flyby", 2, 110, 4 << 20, 0, false, 0);
+        release("coarse_512", 3, 100, 512 << 10, 2, false, 0);
+        release("cube_probe", 4, 100, 2 << 20, 0, true, 0);
+        release("phone_ui", 5, 100, 128 << 10, 0, false, 0);
+        drop(release);
+
+        let evict_at_frame = |frame: u64,
+                              kept: &mut BTreeMap<(u8, u64), &'static str>,
+                              evict_at: &mut BTreeMap<(u64, u64), &'static str>,
+                              meta: &mut BTreeMap<&'static str, (u8, u64, Option<u64>)>| {
+            let mut dropped = Vec::new();
+            loop {
+                let Some((&(deadline, _), _)) = evict_at.first_key_value() else {
+                    break;
+                };
+                if frame < deadline {
+                    break;
+                }
+                let (_, name) = evict_at.pop_first().unwrap();
+                if let Some((tier, tick, _)) = meta.remove(name) {
+                    kept.remove(&(tier, tick));
+                    dropped.push(name);
+                }
+            }
+            dropped
+        };
+
+        // Frame 169: nothing expired yet.
+        assert!(evict_at_frame(169, &mut kept, &mut evict_at, &mut meta).is_empty());
+
+        // Frame 170: `fine_flyby` (deadline 170) evicts even though `fine_reused`
+        // has an earlier `since` tick (1 < 2, deadline 220).
+        assert_eq!(
+            evict_at_frame(170, &mut kept, &mut evict_at, &mut meta),
+            vec!["fine_flyby"]
+        );
+
+        // Frame 219: `fine_reused` still protected by 2x reuse grace.
+        assert!(evict_at_frame(219, &mut kept, &mut evict_at, &mut meta).is_empty());
+
+        // Frame 220: `fine_reused` expires now.
+        assert_eq!(
+            evict_at_frame(220, &mut kept, &mut evict_at, &mut meta),
+            vec!["fine_reused"]
+        );
+
+        // Even at frame 10_000, coarse, cube probe, and phone UI remain kept.
+        assert!(evict_at_frame(10_000, &mut kept, &mut evict_at, &mut meta).is_empty());
+
+        // Under memory pressure (`drop_oldest`), remaining tiers drop strictly:
+        // COARSE -> PROBE -> SMALL (phone UI last).
+        let pressure_order: Vec<&str> =
+            std::iter::from_fn(|| kept.pop_first().map(|(_, n)| n)).collect();
+        assert_eq!(pressure_order, vec!["coarse_512", "cube_probe", "phone_ui"]);
     }
 }

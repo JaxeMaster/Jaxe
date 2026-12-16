@@ -233,6 +233,7 @@ pub(crate) fn before_target_draw(
     // SAFETY: an open list; the source is in a copy-source layout in it,
     // ours is a copy's destination; same size, one level, formats of one
     // family.
+    list.note_gpu_work();
     unsafe { list.list.CopyResource(&copy, texture) };
     crate::barriers::record_textures(&list.list, std::slice::from_ref(&back));
     list.keep(&copy);

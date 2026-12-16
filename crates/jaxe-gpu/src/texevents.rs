@@ -588,6 +588,26 @@ impl Hosted {
         Hosted::make(shape, MIP_HANDLE).map(Arc::new)
     }
 
+    /// A texture of the same description, not made yet: where a texture's
+    /// texels are kept before an override paints it
+    /// (`crate::mips::repaint_many`).
+    pub(crate) fn twin(&self) -> Arc<Hosted> {
+        Arc::new(Hosted {
+            desc: self.desc,
+            title: self.title,
+            made: OnceLock::new(),
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: SHADER_READ,
+            #[cfg(feature = "diagnostics")]
+            present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
+        })
+    }
+
     /// For a loaded handle's texture of `shape` (`crate::mips`): as
     /// [`Hosted::for_handle`], resting in the shader-read and copy-source
     /// states together, which a view and a copy out of it both read with

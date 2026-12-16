@@ -232,6 +232,140 @@ fn folder() -> Result<PathBuf, String> {
     })
 }
 
+// These earlier translations override the current ray-query sites in
+// jaxe-shader/src/emit/sites/table.rs. Keep the current translation even
+// when an upgrade leaves the old files in the replacement folder.
+pub(crate) fn rt_program(hash: &str) -> Option<usize> {
+    match hash {
+        "0873f80dd84a3c5c" => Some(0),
+        "32ed072b9f845048" => Some(1),
+        "3592426e3e9142d8" => Some(2),
+        "36f04a4ed0ad1d9b" => Some(3),
+        "b58eb3ca6ee46427" => Some(4),
+        "f22a76fcb967ee59" => Some(5),
+        "f607780aa8e502d0" => Some(6),
+        _ => None,
+    }
+}
+
+/// `JAXE_RETIRE_RT7=1`: the seven older RT replacements are left out ([`retired_rt_file`]) and the translator's
+/// ray-query versions run (PR #97). Off by default: a GPU hang (device hung, 2026-12-16) had all seven from the
+/// translator in flight, not yet ruled out as the cause.
+fn retire_rt() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_RETIRE_RT7").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")))
+}
+
+fn retired_rt_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let Some((hash, suffix)) = name.split_once('.') else {
+        return false;
+    };
+    matches!(suffix, "compute.dxil" | "compute.views" | "compute.interface")
+        && rt_program(hash).is_some()
+}
+
+/// Opt-in selection mode for `JAXE_FAST_COMPUTE_SHADERS` (off by default):
+/// - unset / `0` / `off` / `false` / `no`: disabled (default replacements unchanged);
+/// - `1` / `on` / `true` / `yes` / `all`: load every compute `.dxil` from `<dir>\fast-cs\`,
+///   overriding matching base replacements and adding new ones;
+/// - comma-separated 16-hex hashes: load only those compute hashes from `<dir>\fast-cs\`
+///   for single-shader A/B bisecting without rebuilding.
+///
+/// Active structured `-O3` / native Wave32 compute replacements ported from victory-bogdy
+/// V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164, GPL-3.0-or-later).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FastComputeMode {
+    Off,
+    All,
+    Only(Vec<String>),
+}
+
+impl FastComputeMode {
+    fn is_on(&self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    fn matches(&self, hash: &str, stage: &str) -> bool {
+        if stage != "compute" {
+            return false;
+        }
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Only(hashes) => hashes.iter().any(|h| h == hash),
+        }
+    }
+}
+
+fn parse_fast_compute_mode(value: Option<&str>) -> FastComputeMode {
+    let Some(raw) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return FastComputeMode::Off;
+    };
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "0" | "off" | "false" | "no" => FastComputeMode::Off,
+        "1" | "on" | "true" | "yes" | "all" => FastComputeMode::All,
+        _ => {
+            let mut hashes = Vec::new();
+            for token in lower.split(',') {
+                let h = token.trim();
+                if h.len() == 16
+                    && h.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && !hashes.iter().any(|seen| seen == h)
+                {
+                    hashes.push(h.to_owned());
+                }
+            }
+            if hashes.is_empty() {
+                FastComputeMode::Off
+            } else {
+                FastComputeMode::Only(hashes)
+            }
+        }
+    }
+}
+
+fn fast_compute_mode() -> FastComputeMode {
+    parse_fast_compute_mode(std::env::var("JAXE_FAST_COMPUTE_SHADERS").ok().as_deref())
+}
+
+fn apply_fast_compute_overlay<T>(
+    files: &mut HashMap<(String, &'static str), T>,
+    mode: &FastComputeMode,
+    entries: impl IntoIterator<Item = ((String, &'static str), T)>,
+) -> (u64, u64) {
+    let mut overridden = 0u64;
+    let mut added = 0u64;
+    if !mode.is_on() {
+        return (0, 0);
+    }
+    for (k, file) in entries {
+        if !mode.matches(&k.0, k.1) {
+            continue;
+        }
+        if files.insert(k, file).is_some() {
+            overridden += 1;
+        } else {
+            added += 1;
+        }
+    }
+    (overridden, added)
+}
+
+#[test]
+fn retired_rt_files_include_sidecars_only_for_the_compute_stage() {
+    for suffix in ["dxil", "views", "interface"] {
+        let name = format!("b58eb3ca6ee46427.compute.{suffix}");
+        assert!(retired_rt_file(Path::new(&name)));
+    }
+    assert!(!retired_rt_file(Path::new("b58eb3ca6ee46427.pixel.dxil")));
+    assert!(!retired_rt_file(Path::new("3b471c0000000000.compute.dxil")));
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -244,7 +378,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut paths: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        .filter(|p| p.is_file() && !(retire_rt() && retired_rt_file(p)))
         .collect();
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
@@ -270,6 +404,59 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             Err(why) => {
                 refused += 1;
                 tracing::warn!(file = %path.display(), "shader replacement refused: {why}; the translation is used");
+            }
+        }
+    }
+    let fast_mode = fast_compute_mode();
+    if fast_mode.is_on() {
+        let fast_dir = dir.join("fast-cs");
+        match std::fs::read_dir(&fast_dir) {
+            Ok(fast_entries) => {
+                let mut fast_paths: Vec<PathBuf> = fast_entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.is_file())
+                    .collect();
+                fast_paths.sort();
+                let mut loaded = Vec::new();
+                let mut fast_refused = 0u64;
+                for path in fast_paths {
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let Some((hash, stage, _)) = key(name, ".dxil") else {
+                        continue;
+                    };
+                    if !fast_mode.matches(&hash, stage) {
+                        continue;
+                    }
+                    match load(&path) {
+                        Ok(entry) => loaded.push(entry),
+                        Err(why) => {
+                            fast_refused += 1;
+                            tracing::warn!(
+                                file = %path.display(),
+                                "fast compute shader replacement refused: {why}; keeping base"
+                            );
+                        }
+                    }
+                }
+                refused += fast_refused;
+                let (overridden, added) = apply_fast_compute_overlay(&mut files, &fast_mode, loaded);
+                tracing::info!(
+                    folder = %fast_dir.display(),
+                    overridden,
+                    added,
+                    refused = fast_refused,
+                    "JAXE_FAST_COMPUTE_SHADERS: fast compute shader replacements loaded"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    folder = %fast_dir.display(),
+                    error = %e,
+                    "JAXE_FAST_COMPUTE_SHADERS: fast-cs folder not found beside shader-replace; using default shaders"
+                );
             }
         }
     }
@@ -986,4 +1173,91 @@ pub(crate) fn report() {
          from the layout), files refused (when the folder was read or at the program's first use), files for \
          programs that do not translate"
     );
+}
+
+#[cfg(test)]
+mod fast_compute_tests {
+    use super::{FastComputeMode, apply_fast_compute_overlay, parse_fast_compute_mode};
+    use std::collections::HashMap;
+
+    #[test]
+    fn fast_compute_mode_defaults_off_and_parses_all_and_hash_lists() {
+        for off in [None, Some(""), Some("0"), Some("off"), Some("FALSE"), Some(" no ")] {
+            assert_eq!(parse_fast_compute_mode(off), FastComputeMode::Off);
+            assert!(!parse_fast_compute_mode(off).is_on());
+        }
+        for all in [Some("1"), Some("on"), Some("TRUE"), Some("yes"), Some(" all ")] {
+            assert_eq!(parse_fast_compute_mode(all), FastComputeMode::All);
+            assert!(parse_fast_compute_mode(all).is_on());
+        }
+        assert_eq!(
+            parse_fast_compute_mode(Some(
+                "191ECAED66EEA3B1, 2dc364df5d3278b8, invalid, 191ecaed66eea3b1"
+            )),
+            FastComputeMode::Only(vec![
+                "191ecaed66eea3b1".to_owned(),
+                "2dc364df5d3278b8".to_owned(),
+            ])
+        );
+        assert_eq!(
+            parse_fast_compute_mode(Some("not-a-hash,1234")),
+            FastComputeMode::Off
+        );
+    }
+
+    #[test]
+    fn fast_compute_mode_matches_compute_stage_only() {
+        let all = FastComputeMode::All;
+        assert!(all.matches("191ecaed66eea3b1", "compute"));
+        assert!(!all.matches("191ecaed66eea3b1", "pixel"));
+        assert!(!all.matches("191ecaed66eea3b1", "mesh"));
+
+        let only = FastComputeMode::Only(vec!["2dc364df5d3278b8".to_owned()]);
+        assert!(only.matches("2dc364df5d3278b8", "compute"));
+        assert!(!only.matches("191ecaed66eea3b1", "compute"));
+        assert!(!only.matches("2dc364df5d3278b8", "pixel"));
+        assert!(!FastComputeMode::Off.matches("2dc364df5d3278b8", "compute"));
+    }
+
+    #[test]
+    fn apply_fast_compute_overlay_overrides_existing_and_adds_new() {
+        let mut base = HashMap::new();
+        base.insert(("191ecaed66eea3b1".to_owned(), "compute"), "flat");
+        base.insert(("6d7fe7745ab9c6d8".to_owned(), "compute"), "rt");
+
+        // Default Off leaves base completely untouched.
+        let (ov_off, add_off) = apply_fast_compute_overlay(
+            &mut base,
+            &FastComputeMode::Off,
+            vec![
+                (("191ecaed66eea3b1".to_owned(), "compute"), "structured"),
+                (("2dc364df5d3278b8".to_owned(), "compute"), "new_gi"),
+            ],
+        );
+        assert_eq!((ov_off, add_off), (0, 0));
+        assert_eq!(base.get(&("191ecaed66eea3b1".to_owned(), "compute")), Some(&"flat"));
+        assert!(!base.contains_key(&("2dc364df5d3278b8".to_owned(), "compute")));
+
+        // All mode overrides existing compute entries, adds new compute entries, and ignores non-compute.
+        let (ov, add) = apply_fast_compute_overlay(
+            &mut base,
+            &FastComputeMode::All,
+            vec![
+                (("191ecaed66eea3b1".to_owned(), "compute"), "structured"),
+                (("2dc364df5d3278b8".to_owned(), "compute"), "new_gi"),
+                (("43e24028d4a1faef".to_owned(), "pixel"), "ignored_pixel"),
+            ],
+        );
+        assert_eq!((ov, add), (1, 1));
+        assert_eq!(
+            base.get(&("191ecaed66eea3b1".to_owned(), "compute")),
+            Some(&"structured")
+        );
+        assert_eq!(
+            base.get(&("2dc364df5d3278b8".to_owned(), "compute")),
+            Some(&"new_gi")
+        );
+        assert_eq!(base.get(&("6d7fe7745ab9c6d8".to_owned(), "compute")), Some(&"rt"));
+        assert!(!base.contains_key(&("43e24028d4a1faef".to_owned(), "pixel")));
+    }
 }
