@@ -248,6 +248,11 @@ pub(crate) fn rt_program(hash: &str) -> Option<usize> {
     }
 }
 
+pub(crate) fn verify_gather() -> bool {
+    static VERIFY: OnceLock<bool> = OnceLock::new();
+    *VERIFY.get_or_init(|| std::env::var("JAXE_VERIFY_GATHER").as_deref() == Ok("1"))
+}
+
 /// `JAXE_RETIRE_RT7=1`: the seven older RT replacements are left out ([`retired_rt_file`]) and the translator's
 /// ray-query versions run (PR #97). Off by default: a GPU hang (device hung, 2026-12-16) had all seven from the
 /// translator in flight, not yet ruled out as the cause.
@@ -392,6 +397,15 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let vignette = std::env::var("JAXE_VIGNETTE").is_ok_and(|v| v == "on" || v == "1");
     for path in paths {
         let path = match path.file_name() {
+            Some(name)
+                if verify_gather()
+                    && matches!(
+                        name.to_str(),
+                        Some("b58eb3ca6ee46427.compute.dxil" | "3592426e3e9142d8.compute.dxil")
+                    ) =>
+            {
+                dir.join("gather-verify").join(name)
+            }
             Some(name) if vignette && dir.join("vignette").join(name).is_file() => {
                 dir.join("vignette").join(name)
             }
@@ -913,7 +927,7 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
-    let with = match with_views(host, &file.views) {
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -926,6 +940,19 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    if verify_gather()
+        && stage == "compute"
+        && matches!(hash, "b58eb3ca6ee46427" | "3592426e3e9142d8")
+        && file.bindings.iter().any(|b| {
+            b.kind == 7
+                && b.space == ROOT_CBV_SPACE
+                && b.lower == u32::from(SLOT_RT_COUNTS)
+                && b.upper == b.lower
+        })
+        && !with.root_uavs.contains(&SLOT_RT_COUNTS)
+    {
+        with.root_uavs.push(SLOT_RT_COUNTS);
+    }
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
         (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)

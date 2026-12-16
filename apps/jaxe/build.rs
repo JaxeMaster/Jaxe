@@ -156,6 +156,7 @@ fn compile(
     from: &Path,
     to: &Path,
     profile: &str,
+    define: Option<&str>,
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
@@ -170,6 +171,7 @@ fn compile(
             "-O3",
             "-Qstrip_reflect",
         ])
+        .args(define.into_iter().flat_map(|symbol| ["-D", symbol]))
         .arg("-I")
         .arg(include_dir)
         .arg(from)
@@ -258,6 +260,26 @@ fn replacements_in(sources: &Path, out: &Path) {
             }
             continue;
         }
+        if matches!(
+            name,
+            "b58eb3ca6ee46427.compute" | "3592426e3e9142d8.compute"
+        ) {
+            let dir = out.join("gather-verify");
+            std::fs::create_dir_all(&dir).expect("create gather-verify directory");
+            let variant = dir.join(format!("{name}.dxil"));
+            if !modified(&variant).is_some_and(|made| Some(made) >= from && Some(made) >= include)
+                && let Err(e) = compile(
+                    compiler.get_or_insert_with(dxc),
+                    &include_dir,
+                    path,
+                    &variant,
+                    profile,
+                    Some("JAXE_VERIFY_GATHER"),
+                )
+            {
+                failed.push(e);
+            }
+        }
         let to = out.join(format!("{name}.dxil"));
         if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
             continue;
@@ -268,6 +290,7 @@ fn replacements_in(sources: &Path, out: &Path) {
             path,
             &to,
             profile,
+            None,
         ) {
             failed.push(e);
         }

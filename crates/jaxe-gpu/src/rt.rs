@@ -167,7 +167,6 @@ struct Ready {
     /// The sites' counters (`jaxe_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here.
     counts: ID3D12Resource,
-    #[cfg(feature = "diagnostics")]
     counts_data: usize,
     copies: Copies,
 }
@@ -285,7 +284,6 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         counts,
-        #[cfg(feature = "diagnostics")]
         counts_data: data as usize,
         copies,
     })
@@ -351,7 +349,45 @@ const POSITION_COUNTS: u32 = 16;
 const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
 /// Dwords of the counts buffer.
-const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const GATHER_COUNTS_AT: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const _: () = assert!(GATHER_COUNTS_AT * 4 == 34064);
+const COUNTS_DWORDS: u32 = GATHER_COUNTS_AT + 4;
+
+/// Sample the two hit/miss pairs in the same CPU-visible UAV as the RT diagnostics.
+/// Each GPU word is an independent atomic counter. Extend its wrapping value
+/// across the one-second samples. The log describes GPU work observed so far.
+pub(crate) fn report_gather_counts(frame: u64) {
+    let Some(ready) = made() else { return };
+    static TOTALS: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+    let mut totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+    for (shader, (hash, counts)) in ["b58eb3ca6ee46427", "3592426e3e9142d8"]
+        .into_iter()
+        .zip(totals.chunks_exact_mut(2))
+        .enumerate()
+    {
+        let mut delta = [0; 2];
+        for (i, total) in counts.iter_mut().enumerate() {
+            let at = GATHER_COUNTS_AT as usize + 2 * shader + i;
+            // SAFETY: the aligned mapped resource lives with Ready. The GPU only
+            // increments these slots, and the host never clears them during play.
+            let now = unsafe { (ready.counts_data as *const u32).add(at).read_volatile() };
+            delta[i] = now.wrapping_sub(*total as u32);
+            *total += u64::from(delta[i]);
+        }
+        if delta != [0, 0] {
+            tracing::info!(
+                hash,
+                frame,
+                tested = counts[0] + counts[1],
+                triangle_hits = counts[0],
+                misses_skipping_triangle_reads = counts[1],
+                hits_delta = delta[0],
+                skipped_delta = delta[1],
+                "gather triangle guard GPU counters"
+            );
+        }
+    }
+}
 
 // ---- the pool ----
 

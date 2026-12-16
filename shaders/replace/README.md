@@ -293,3 +293,16 @@ log line.
 - Diagnostics report: `host ray tracing, vertex positions`: the pool, the copies
   and arrays alive, what was written and refused per frame, instances with and without a copy, and the
   counters a replacement added ("The hit triangle's positions").
+
+### Verifying the gather shaders on a GPU
+
+Set `JAXE_VERIFY_GATHER=1` and `JAXE_LOG=info`. The two compute shaders
+in `shader-replace/gather-verify` count active lanes on the GPU. Keep this
+subdirectory beside the regular replacements. Confirm the loaded paths in
+`shader replaced` and the hashes in `RT shader: first dispatch recorded`.
+
+Search the run log for `gather triangle guard GPU counters`. Each hash has
+its own cumulative `tested`, `triangle_hits` and `misses_skipping_triangle_reads`.
+A positive `skipped_delta` means lanes took the miss branch in that interval.
+The counters cover the seven sites per shader that read a triangle record.
+A missing counter line provides no coverage. GPU instrumentation can affect timing.

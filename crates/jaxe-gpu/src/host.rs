@@ -17074,6 +17074,9 @@ impl Meter {
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
+        if crate::shader_replace::verify_gather() {
+            crate::rt::report_gather_counts(crate::frame::current());
+        }
         if crate::indirect::mesh_guard_enabled() {
             let [checked, invalid, dropped, pair_checked, pair_invalid, pair_dropped] =
                 MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));

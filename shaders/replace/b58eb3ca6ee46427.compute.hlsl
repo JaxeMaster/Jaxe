@@ -220,6 +220,7 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _67[512];
+#define GATHER_COUNTER_BYTE 34064u
 #include "gather_triangle.hlsli"
 
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1058;
