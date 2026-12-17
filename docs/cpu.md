@@ -21,6 +21,31 @@ shader compilation, with a possible cost to streaming throughput. Above 12 logic
 the launcher continues to request eight workers. Direct launches above 12 keep the previous
 RAM-based limit. Explicit worker counts take precedence.
 
+## DirectStorage while driving
+
+The first visit to an area still reads and decodes new assets. Later visits can reuse
+decoded file data from the `dstorage` cache, even after restarting Jaxe. BCPack textures
+and plain ZLIB requests with destinations of at least 16 KiB share the existing files
+and use separate size limits. Memory sources bypass the cache.
+
+Use the launcher's Advanced switches to compare the same route with one change at a time.
+Compare first visits and repeat visits separately. Watch for long frames and late textures,
+especially on 8 GiB cards. A cache hit reads more bytes from disk than the compressed
+source, so slower drives may benefit from disabling plain ZLIB caching.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `JAXE_DSTORAGE_PRIORITY` | `auto` | Workers start below normal. One worker on up to 12 logical processors or two on larger CPUs can temporarily raise priority for a backlog or an overdue request. A fixed value from `-2` to `2` disables the boosts. Use `-1` for the previous behavior. |
+| `JAXE_DSTORAGE_PARALLEL_READS` | `1` | Workers open independent handles on demand. Set `0` to share one handle per archive. |
+| `JAXE_DSTORAGE_STORE_ZLIB` | `1` | Set `0` to bypass plain ZLIB cache reads and writes while keeping BCPack caching. |
+| `JAXE_DSTORAGE_ZLIB_CAP_MB` | `8192` | Plain ZLIB data limit in MiB. Zero disables plain ZLIB caching. |
+| `JAXE_DSTORAGE_CACHE_GB` | `256` | BCPack data limit in GiB. |
+| `JAXE_KEEP_MIN_FREE_MB` | `4096` | Target free space on the cache volume in MiB, with a minimum of 2048. Low or unknown space pauses new cache writes for 30 seconds. Reads continue. |
+
+Limits apply to new writes. Lowering a limit or disabling caching leaves existing files intact.
+On Windows error 1450, a worker releases spare buffers and pending cache copies and retries
+the unread portion once. This leaves previously stored entries and active game requests intact.
+
 ## Descriptor reads
 
 Readers check one of 4,096 writer counters selected from the 32-byte slot

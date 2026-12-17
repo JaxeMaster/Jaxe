@@ -7499,7 +7499,12 @@ sw.JAXE_COHERENT_VIEWS|Shader \u00e7evirisi: AMD'de grup bariyerleri boyunca i\u
 sw.JAXE_COLD_SKIP|De\u011fi\u015fmemi\u015f veriler i\u00e7in bellek denetimlerini atlamay\u0131 kapat\u0131r (varsay\u0131lan a\u00e7\u0131k; kapal\u0131 daha yava\u015ft\u0131r). Yaln\u0131zca sorun test etmek i\u00e7in.
 sw.JAXE_D3D12_BACKGROUND|Test: oyun s\u0131ras\u0131nda s\u00fcr\u00fcc\u00fcn\u00fcn shader'lar\u0131 arka planda yeniden iyile\u015ftirmesini durdurur. Daha az tak\u0131lma hedefler; shader'lar biraz daha az iyile\u015ftirilmi\u015f \u00e7al\u0131\u015fabilir.
 sw.JAXE_DSP_THREAD|Ses: yank\u0131 i\u015flemi oyunun mikser i\u015f par\u00e7ac\u0131\u011f\u0131 yerine kendi ses i\u015f par\u00e7ac\u0131\u011f\u0131m\u0131zda hesaplan\u0131r. Ses c\u0131z\u0131rt\u0131s\u0131 i\u00e7in.
-sw.JAXE_DSTORAGE_PRIORITY|DirectStorage i\u015f par\u00e7ac\u0131klar\u0131n\u0131n \u00f6nceli\u011fi: -2 ile 2 aras\u0131. Verilmezse normalin alt\u0131; b\u00f6ylece bir a\u00e7ma patlamas\u0131 oyunun \u00e7izim i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6n\u00fcne ge\u00e7mez.
+sw.JAXE_DSTORAGE_PRIORITY|Otomatik modda geciken okumalarda bir veya iki i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6nceli\u011fi ge\u00e7ici olarak artar. Sabit de\u011ferler -2 ile 2 aras\u0131ndad\u0131r. Eski davran\u0131\u015f i\u00e7in -1 kullan\u0131n.
+sw.JAXE_DSTORAGE_PARALLEL_READS|Ar\u015fivi paralel okumak i\u00e7in ayr\u0131 dosya tan\u0131t\u0131c\u0131lar\u0131 kullan\u0131r. 0 ile tek tan\u0131t\u0131c\u0131 payla\u015f\u0131l\u0131r.
+sw.JAXE_DSTORAGE_STORE_ZLIB|En az 16 KiB boyutundaki ZLIB sonu\u00e7lar\u0131n\u0131 diskte saklar. 0 yaln\u0131zca BCPack \u00f6nbelle\u011fini kullan\u0131r.
+sw.JAXE_DSTORAGE_ZLIB_CAP_MB|ZLIB \u00f6nbellek s\u0131n\u0131r\u0131 (MiB). 0 kapat\u0131r.
+sw.JAXE_DSTORAGE_CACHE_GB|BCPack \u00f6nbellek s\u0131n\u0131r\u0131 (GiB). Mevcut verileri silmez.
+sw.JAXE_KEEP_MIN_FREE_MB|\u00d6nbellek diskinde bo\u015f tutulacak alan (MiB, en az 2048). Alan yetersizse yazma duraklat\u0131l\u0131r.
 sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
 sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
 sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
@@ -9613,6 +9618,8 @@ function Show-SwitchesGuide {
     # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add. JAXE_D3D12_DRED is left out:
     # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
+        JAXE_DSTORAGE_PRIORITY = 'auto'; JAXE_DSTORAGE_PARALLEL_READS = '1'; JAXE_DSTORAGE_STORE_ZLIB = '1'
+        JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
@@ -9708,7 +9715,12 @@ function Show-SwitchesGuide {
         ,@('JAXE_KILLS_GO_ON', 'auto', 'Shader translation: the pixel programs whose every lane goes on past a kill (the killed ones until the export). Unset: on an AMD card under Windows, where the console''s form removed the device (0x887A0006); keeps foliage edges clean. 0: none (with JAXE_NO_LIVE_QUADS=0 too: the console''s form). all: every program. Or a list of program hashes.')
         ,@('JAXE_RDNA_FLOAT', '13', 'Shader translation: the host''s own float forms on AMD RDNA (1 = the exact minimum and maximum, 13 = all the exact ones, the default). 0 turns them off.')
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
-        ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
+        ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'Auto briefly boosts one or two storage workers for backlogs and delayed reads. Set a fixed priority from -2 to 2 to disable boosts. Use -1 for the previous behavior.')
+        ,@('JAXE_DSTORAGE_PARALLEL_READS', '0', 'Use separate archive handles for parallel reads. Set 0 to share one handle per archive.')
+        ,@('JAXE_DSTORAGE_STORE_ZLIB', '0', 'Cache decoded ZLIB requests of at least 16 KiB on disk across runs. Set 0 to keep only BCPack caching.')
+        ,@('JAXE_DSTORAGE_ZLIB_CAP_MB', '4096', 'Plain ZLIB cache limit in MiB. Zero disables ZLIB caching.')
+        ,@('JAXE_DSTORAGE_CACHE_GB', '64', 'BCPack cache limit in GiB. Lowering it leaves existing entries intact.')
+        ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
