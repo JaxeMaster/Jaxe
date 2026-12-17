@@ -26,6 +26,8 @@ foreach ($state in 'full','partial','limited','shared','unknown') {
     if ($record.Label -notlike "ReBAR: $state*" -or $record.Tip -notlike '*Test GPU*') { throw $state }
     if ($state -eq 'limited' -and $record.Color -ne 'WarnBrush') { throw 'Missing warning' }
 }
+$full = ConvertFrom-GpuProbe "JAXE_GPU`tfull`t16304`t16191`tyes`tTest GPU"
+if ($full.Tip -notlike '*Vulkan*16304 MiB*DXGI*16191 MiB*') { throw 'Separate memory measurements' }
 if ($ProbeExe) {
     Add-Type -AssemblyName PresentationFramework
     $ExeMain = (Resolve-Path $ProbeExe).Path

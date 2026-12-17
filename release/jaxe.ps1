@@ -535,7 +535,8 @@ function ConvertFrom-GpuProbe([string]$text) {
     $label = @{ full='Full'; partial='Partial'; limited='Limited'; shared='Shared memory'; unknown='Unknown' }[$state]
     $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
     if ($state -in 'limited','partial','full') {
-        $tip += "CPU-visible VRAM: $($g[2].Value) / $($g[3].Value) MiB (Vulkan estimate)"
+        $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
+        $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
     }
     if ($state -eq 'limited') { $tip += 'Small VRAM window. Check Resizable BAR or Smart Access Memory in firmware if supported.' }
     if ($state -eq 'shared') { $tip += 'This adapter uses unified memory.' }
