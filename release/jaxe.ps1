@@ -10225,6 +10225,78 @@ $benchBtn.Add_Click({ Read-Form; Start-Benchmark $s $hw | Out-Null })
 $acBench.Slot.Content = $benchBtn
 [void](Add-Kids $qsGrid @($acDetect, $acTune, $acBench, $acPage))
 [void]$pPlBody.Children.Add($uiPlayLower)
+# ---- Last session: how the newest game ran, read from its log (the host writes its fps and frame spacing every 5 s) ----
+# Only time in the world counts (5 s windows of over 1000 draws; menus and loading screens draw far fewer). Busy areas
+# are the windows of 7000 draws or more. A freeze is a gap of half a second or more between two frames, counted from
+# 30 s into play so that loading the world is left out.
+function Get-LastSession {
+    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $err) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $fpsRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+([\d.]+) fps, .*?, (\d+) draws/frame'
+    $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
+    $all = New-Object Collections.Generic.List[double]; $busy = New-Object Collections.Generic.List[double]
+    $gaps = New-Object Collections.Generic.List[object]; $start = $null; $end = $null; $fs = $null; $rd = $null
+    try {
+        # Read shared: the game may still be writing this log.
+        $fs = New-Object IO.FileStream($err.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $rd = New-Object IO.StreamReader($fs)
+        while ($null -ne ($line = $rd.ReadLine())) {
+            if ($line.IndexOf('jaxe_gpu::host', [StringComparison]::Ordinal) -lt 0) { continue }
+            $line = $line -replace "\x1b\[[0-9;]*m", ''
+            $m = $fpsRx.Match($line)
+            if ($m.Success) {
+                $draws = [int]$m.Groups[3].Value
+                if ($draws -lt 1000) { continue }
+                $ts = [datetime]::Parse($m.Groups[1].Value, $inv); if (-not $start) { $start = $ts }; $end = $ts
+                $f = [double]::Parse($m.Groups[2].Value, $inv); $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
+                continue
+            }
+            $m = $gapRx.Match($line)
+            if ($m.Success) { $gaps.Add(@([datetime]::Parse($m.Groups[1].Value, $inv), [double]::Parse($m.Groups[2].Value, $inv))) }
+        }
+    } catch { return $null } finally { if ($rd) { $rd.Dispose() } elseif ($fs) { $fs.Dispose() } }
+    if (-not $start) { return $null }
+    $freezes = 0; foreach ($g in $gaps) { if ($g[0] -ge $start.AddSeconds(30) -and $g[1] -ge 500) { $freezes++ } }
+    $b = @($busy | Sort-Object)
+    $when = if ($err.Name -match '^run-(\d{8}-\d{6})') { [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', $inv) } else { $err.LastWriteTime }
+    [pscustomobject]@{
+        When = $when; Minutes = [int]($end - $start).TotalMinutes; Avg = [int][Math]::Round(($all | Measure-Object -Average).Average)
+        Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes
+    }
+}
+$uiLsBox = New-Stack; $uiLsBox.Margin = '0,28,0,0'
+$lsHead = New-Eyebrow (TL 'sec.Last session' 'Last session')
+Reg-T $lsHead 'sec.Last session' 'Last session' '' 'Text' { param($v) $v.ToUpper() }
+[void]$uiLsBox.Children.Add($lsHead)
+$uiLsCard = New-Card '24,18'; [void]$uiLsBox.Children.Add($uiLsCard)
+[void]$pPlBody.Children.Add($uiLsBox)
+function New-LsStat([string]$label, [string]$value, [string]$sub, [int]$col, [bool]$warn = $false) {
+    $st = New-Stack; $st.Margin = '0,0,16,0'
+    $l = New-Tb $label 12 'MutedBrush'; $l.Margin = '0,0,0,4'
+    $v = New-Tb $value 22 $(if ($warn) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'
+    $n = New-Tb $sub 11.5 'FaintBrush'; $n.Margin = '0,3,0,0'
+    [void](Add-Kids $st @($l, $v, $n)); Set-Cell $st $col
+}
+function Update-LastSession {
+    $ls = try { Get-LastSession } catch { $null }
+    if (-not $ls) { $uiLsCard.Child = New-Tb (TL 'ui.lsNone' 'Play once and this shows how the game ran: time played, frame rate and freezes.') 13 'MutedBrush' -Wrap; return }
+    $tip = if ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
+        elseif ($ls.Freezes -gt 2) { TL 'ui.lsTipFreeze' 'Several freezes: if they keep coming, run Tools > Compile Shaders before playing.' }
+        else { TL 'ui.lsTipOk' 'Ran smoothly. Nothing to change.' }
+    $tipT = New-Tb $tip 12.5 'MutedBrush' -Wrap; $tipT.VerticalAlignment = 'Center'; $tipT.LineHeight = 18
+    $g = New-Grid @('*', '*', '*', '*', '1.6*')
+    [void](Add-Kids $g @(
+        (New-LsStat (TL 'ui.lsPlayed' 'Played') ((TL 'ui.runMin' '{0} min') -f $ls.Minutes) $ls.When.ToString('d MMM HH:mm') 0),
+        (New-LsStat (TL 'ui.lsAvg' 'Average') "$($ls.Avg) fps" (TL 'ui.lsAvgSub' 'whole session') 1),
+        (New-LsStat (TL 'ui.lsBusy' 'Busy areas') $(if ($ls.Busy) { "$($ls.Busy) fps" } else { '-' }) (TL 'ui.lsBusySub' 'city, traffic') 2),
+        (New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)),
+        (Set-Cell $tipT 4)))
+    $uiLsCard.Child = $g
+}
+$uiLsCard.Child = New-Tb '' 13 'MutedBrush'
+# Filled once the window is up (a long session's log takes a moment to read), and again each time a game ends.
+[void]$uiLsCard.Dispatcher.BeginInvoke([Action]{ try { Update-LastSession } catch { } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 
 # ---- Profile slots: Slot 1 to Slot 5 keep all of the launcher's choices in profiles.json beside this file ----
 $ProfFile = Join-Path $Root 'profiles.json'
@@ -11311,7 +11383,7 @@ function Update-GameRunning {
     if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { Set-GameRunningLook $on }
-    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder } }
+    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder; try { Update-LastSession } catch { } } }
 }
 $script:gameTimer = New-Object Windows.Threading.DispatcherTimer
 $script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
@@ -11416,6 +11488,7 @@ function Apply-Language {
     Update-SlotButtons
     Update-AmdNrStatusCard
     if ($script:fixRows) { Update-FixRows }
+    if ($uiLsCard) { try { Update-LastSession } catch { } }
     if (-not $script:gameRunning) { Update-Folder }
     $xtBtn.ToolTip = (T 'btn.switches')
     if ($script:uiLogShown) { try { Set-LogView $script:logMode } catch { } }
