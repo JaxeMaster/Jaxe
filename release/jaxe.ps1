@@ -104,7 +104,35 @@ function Use-Engine($hw, $s) {
             Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
         }
     }
-    $script:Exe = if (Test-OldEngine $hw $s) { $ExeRx6000 } else { $ExeMain }
+    $script:Exe = Select-PlayEngine $hw $s
+}
+function Select-PlayEngine($hw, $s) {
+    if (Test-OldEngine $hw $s) { return $ExeRx6000 }
+    return $ExeMain
+}
+# Alternate builds can be replaced independently. Detect the actual setting key
+# in the selected binary, once per file revision, without executing the engine.
+$script:FlareEngines = @{}
+function Test-FlareEngine([string]$Path, [string]$key = 'lens_flare_intensity') {
+    try {
+        $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $id = "$key|$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+        if (!$script:FlareEngines.ContainsKey($id)) {
+            $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::ASCII, $false)
+            try {
+                $chars = New-Object char[] 65536
+                $tail = ''
+                $found = $false
+                while (($n = $reader.Read($chars, 0, $chars.Length)) -gt 0) {
+                    $block = $tail + [string]::new($chars, 0, $n)
+                    if ($block.Contains($key)) { $found = $true; break }
+                    $tail = $block.Substring([math]::Max(0, $block.Length - $key.Length + 1))
+                }
+                $script:FlareEngines[$id] = $found
+            } finally { $reader.Dispose() }
+        }
+        return $script:FlareEngines[$id]
+    } catch { return $false }
 }
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
@@ -166,10 +194,12 @@ function Get-Hardware {
 
 $Defaults = [ordered]@{
     UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
+    LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
-    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -643,6 +673,49 @@ function Start-RebarProbe {
     }
 }
 
+
+# The launcher, engine and final picture shaders may have been updated separately.
+# Report the missing component instead of offering controls that silently do nothing.
+function Get-LensEffectsIssue($hw, $s) {
+    $engine = Select-PlayEngine $hw $s
+    if ((Test-WantOldEngine $hw $s) -and $engine -eq $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
+        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+        return 'Update the launcher and game engine together to use lens effects.'
+    }
+    $folder = if ($script:IrradianceLimit -and $script:standaloneLighting) { 'shader-sort-Irradiance-Clear-Half' }
+        elseif ($engine -ne $ExeMain) { 'shader-replace-rx6000' } else { 'shader-replace' }
+    $base = Join-Path $Bin $folder
+    if ($s.Vignette -eq 'On') { $base = Join-Path $base 'vignette' }
+    if (!(Test-Path -LiteralPath (Join-Path $base 'soft-bloom\7c649c422f6208e4.pixel.dxil') -PathType Leaf)) {
+        return 'Install the matching lighting shaders to use lens effects.'
+    }
+}
+
+# Launch and precompile use the same settings. Native leaves all overrides absent.
+# Keep the independent F10 multiplier and last custom values when switching presets.
+function Set-LensEffects($hw, $s, $envMap) {
+    if ($s.Contains('_Bench') -or $s.LensEffects -notin 'Soft','Custom') { return }
+    if (Get-LensEffectsIssue $hw $s) { return }
+    if ($s.LensEffects -eq 'Soft') {
+        $envMap.JAXE_STARBURST = '65'
+        $envMap.JAXE_LENS_GHOSTS = '50'
+        $envMap.JAXE_SOFT_BLOOM = '1'
+        return
+    }
+    foreach ($pair in @(@('StarburstStrength','JAXE_STARBURST'), @('GhostStrength','JAXE_LENS_GHOSTS'))) {
+        $value = [string]$s[$pair[0]]
+        if ($value -match '^([0-9]|[1-9][0-9])%$' -and [int]$Matches[1] % 5 -eq 0) {
+            $envMap[$pair[1]] = $Matches[1]
+        }
+    }
+    if ($s.LensBloom -eq 'Soft') { $envMap.JAXE_SOFT_BLOOM = '1' }
+    if ($s.LensPrecision -in 'Glare','Both') { $envMap.JAXE_GLARE_PRECISION = '1' }
+    if ($s.LensPrecision -in 'Bloom','Both') { $envMap.JAXE_BLOOM_PRECISION = '1' }
+    if ($s.LensExposure -in 'Stabilize transitions','Both') { $envMap.JAXE_EXPOSURE_WAIT = '1' }
+    if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -656,6 +729,7 @@ function Get-Launch($hw, $s) {
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
     # 2026-12-16: victory-bogdy V2.4's picks: motion blur off, FSR sharpening 1.0 (Ultra keeps 0.4).
+    $game['lens_flare_intensity'] = '1.0'
     $game['motion_blur'] = 'off'
     $game['upscaler_sharpening'] = if ($ultra) { '0.4' } else { '1' }
     # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
@@ -1048,6 +1122,7 @@ function Get-Launch($hw, $s) {
     # 1920 wide (the reference build's render size), unless a pick or an explicit resolution says
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
+    if ($s.LensEffects -in 'Soft','Custom') { Set-LensEffects $hw $s $e }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
@@ -1189,12 +1264,15 @@ function Sync-FromGameNow {
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|lens_flare_intensity)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
     $now = (Get-Launch $hw $s).Game
+    $flareMap = @{}
+    foreach ($v in $FlareChoices) { if ($v -ne 'Profile') { $flareMap[$v] = $v } }
     $links = @(
+        @{ Key = 'lens_flare_intensity'; Pick = 'D_lens_flare_intensity'; Map = $flareMap },
         @{ Key = 'upscaler_mode'; Pick = 'UpscaleQuality'; Map = $LinkedQuality },
         @{ Key = 'fsr_version'; Pick = 'FsrVersion'; Map = $LinkedFsr },
         @{ Key = 'frame_gen'; Pick = 'FrameGen'; Map = $LinkedFrameGen },
@@ -1213,6 +1291,8 @@ function Sync-FromGameNow {
         # another size from run to run, which made an F10 resolution never stick: back to the monitor's 4K).
         $pk = "pick_$($ln.Pick)"
         $launcherSame = if ($wrote.ContainsKey($pk)) { "$($s[$ln.Pick])" -eq $wrote[$pk] } else { "$($now[$k])" -eq $wrote[$k] }
+        # Earlier builds wrote the old profile at 50% without a pick marker.
+        if ($k -eq 'lens_flare_intensity' -and !$wrote.ContainsKey($pk) -and $s[$ln.Pick] -eq 'Profile') { $launcherSame = $true }
         if ($f10 -eq $wrote[$k] -or -not $launcherSame) { continue }
         # The FSR line sets the upscaler too: off is the game's own (Game), a version is FSR at that version.
         if ($k -eq 'fsr_version') {
@@ -1238,7 +1318,10 @@ function Sync-FromGameNow {
 # a key missing is added under the right section). What it wrote is kept beside it (launcher-wrote.ini): a key whose
 # value in the file differs from that while the launcher's own pick did not change since was changed in the game's F10
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
+# Shared with headless launches so a live F10 adjustment survives the next start.
+$FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 function Set-GameSettings($game) {
+    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
     if (-not $TitleId) { return }
     $dir = Join-Path $Root "data\$TitleId"
     $file = Join-Path $dir 'settings.ini'
@@ -1254,7 +1337,14 @@ function Set-GameSettings($game) {
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
-        if ($null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
+        $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
+        if ($k -eq 'lens_flare_intensity') {
+            # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
+            $same = if ($wrote.ContainsKey("pick_$d")) { $s[$d] -eq $wrote["pick_$d"] }
+                else { $s[$d] -eq 'Profile' -or $game[$k] -eq $wrote[$k] }
+            $take = $same -and $inFile -ne $wrote[$k] -and $inFile -ne 'Profile'
+        }
+        if ($null -ne $inFile -and $take -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
@@ -1267,7 +1357,10 @@ function Set-GameSettings($game) {
     for ($try = 1; $try -le 5; $try++) {
         try {
             [IO.File]::WriteAllText($file, $text)
-            [IO.File]::WriteAllLines($wroteFile, [string[]](@($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
+            # Unsupported engines leave both the saved setting and its ownership alone.
+            $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
+                else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
+            [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
                 @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
@@ -2492,7 +2585,7 @@ $BenchPreset = [ordered]@{
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
-    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'
+    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'
     AmdNrEnabled = 'Off'; AmdNrFgMode = 'Off'; AmdNrRuntime = 'Off'; AmdNrRayRegen = 'Off'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrFsr4Fast = 'Off (Stock)'
 }
 # RX 6000 (or the RX 6000 engine picked): the benchmark runs the newest engine (the 12.12.2 one has no route script),
@@ -2711,6 +2804,8 @@ function Start-Game($s, $hw) {
         Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
+    $hasFlare = Test-FlareEngine $Exe
+    if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     Set-GameSettings $l.Game
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
@@ -2728,7 +2823,11 @@ function Start-Game($s, $hw) {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
-    @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
+    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
+    $shaderPath = if ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
+    $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
+    @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
+        "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
@@ -7047,6 +7146,13 @@ $help = @{
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
+    LensEffects = "Choose Soft for gentler glare or Custom to tune it. Native restores the original streaks, ghosts and bloom. Lens flare intensity stays independent. Changes apply the next time you start the game."
+    StarburstStrength = "Controls the streaks around bright lights. Each glare pass uses this strength. 0% removes streaks, 100% keeps the original."
+    GhostStrength = "Controls the faint reflections across the lens. 0% removes ghosts and 100% keeps the original."
+    LensBloom = "Soft reduces the glow around very bright areas. Native keeps the original bloom."
+    LensPrecision = "Tests more precise glare or bloom calculations. Try Glare for shimmering streaks or Bloom for flickering highlights. Default keeps the usual calculations."
+    LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
+    D_lens_flare_intensity = "Scales lens flares in 5% steps (default 100%). 0% disables them, 100% keeps the game's intensity. Also adjustable in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -9679,6 +9785,7 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
     Set-Val $key
 }
 function Get-SliderText($key, $v) {
+    if ($v -eq 'Profile' -and $key -eq 'D_lens_flare_intensity') { return '100%' }
     if ($v -eq 'Profile') { return (TL 'opt.Profile' 'Profile') }
     if ($v -eq 'off') { return (TL 'ui.sliderOff' '0% (Off)') }
     $d = 0.0
@@ -9694,6 +9801,7 @@ function Add-Slider($sec, [string]$label, [string]$key, $items) {
     $rec.Last = if ($key -eq 'D_exposure') { [math]::Max(0, [array]::IndexOf($rec.Steps, '0.0')) } else { 0 }
     $g = New-Grid @('Auto', '*', '84'); $g.Width = $script:uiCtlW
     $pb = New-Btn 'Profile' 'Pill'; $pb.Tag = $key; $pb.Margin = '0,0,14,0'
+    if ($items -notcontains 'Profile') { $pb.Visibility = 'Collapsed' }
     Reg-T $pb.Label 'opt.Profile' 'Profile'
     $pb.Add_Click({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) } else { Set-SliderState $r 'Profile' }; Invoke-RowChanged $r.Key })
     $sl = New-Object Windows.Controls.Slider; $sl.Style = Sty 'Sld'
@@ -9713,6 +9821,7 @@ function Set-SliderState($rec, [string]$v) {
     $rec.State = $v
     $prev = $script:uiSetting; $script:uiSetting = $true
     try {
+        if ($v -eq 'Profile' -and $rec.Key -eq 'D_lens_flare_intensity') { $rec.Last = [array]::IndexOf($rec.Steps, '1.0') }
         if ($v -ne 'Profile') { $ix = [array]::IndexOf($rec.Steps, $v); if ($ix -ge 0) { $rec.Last = $ix } }
         $rec.Slider.Value = $rec.Last
     } finally { $script:uiSetting = $prev }
@@ -9812,6 +9921,10 @@ function Invoke-RowChanged([string]$key) {
         }
     }
     Show-Tier
+    if ($script:searchActive -and $key -in 'LensEffects','Engine','Vignette') {
+        Update-LensEffectsView
+        Update-GlobalSearch $uiSearchText.Text
+    }
     if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On') {
         if ($s.AmdNrEnabled -ne 'On') { $s.AmdNrEnabled = 'On'; Set-Val 'AmdNrEnabled' }
         if (-not (Test-OtterRR)) {
@@ -10373,6 +10486,17 @@ Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
 Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
 Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
+
+# The preset is the only new row in the default view. Custom reveals its controls.
+$script:lensSection = New-UiSection $pDe 'Lighting & effects'
+Add-Choice $script:lensSection 'Lens effects' 'LensEffects' @('Native', 'Soft', 'Custom')
+Add-Slider $script:lensSection 'Lens flare intensity' 'D_lens_flare_intensity' $FlareChoices
+$gainSteps = @(0..20 | ForEach-Object { "$($_ * 5)%" })
+Add-Slider $script:lensSection 'Starburst strength' 'StarburstStrength' $gainSteps
+Add-Slider $script:lensSection 'Lens ghost strength' 'GhostStrength' $gainSteps
+Add-Choice $script:lensSection 'Bloom' 'LensBloom' @('Native', 'Soft')
+Add-Choice $script:lensSection 'Precision (experimental)' 'LensPrecision' @('Default', 'Glare', 'Bloom', 'Both')
+Add-Choice $script:lensSection 'Exposure (experimental)' 'LensExposure' @('Default', 'Stabilize transitions', 'Upscaler auto exposure', 'Both') -Combo
 
 # =============================== Neural Rendering (AMD-NR) ===============================
 $script:nrAutoPrompted = $false
@@ -11018,14 +11142,40 @@ function Update-RowLines($sec) {
         $r.Border.BorderThickness = $(if ($firstRow) { '0' } else { '0,1,0,0' }); $firstRow = $false
     }
 }
+function Update-LensEffectsView {
+    $issue = Get-LensEffectsIssue $hw $s
+    $row = $script:uiRows['LensEffects']
+    $row.Ctl.IsEnabled = !$issue
+    $row.Hint.Text = if ($issue) { $issue }
+        elseif ($s.Extra -match '(?i)(^|;)\s*JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|MASKED_GLARE|UNMASKED_GLARE|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)=') {
+            'Advanced switches override some lens settings.'
+        } elseif ($s.LensEffects -eq 'Soft') { '65% starbursts, 50% lens ghosts and softer bloom.' }
+        elseif ($s.LensEffects -eq 'Custom') { 'Tune the effects below. Changes apply on the next launch.' }
+        else { Get-HelpHint 'LensEffects' }
+    foreach ($item in $script:lensSection.Items) {
+        $visible = switch ($item.Key) {
+            'LensEffects' { $true }
+            'D_lens_flare_intensity' { $script:flareVisible }
+            default { !$issue -and $s.LensEffects -eq 'Custom' }
+        }
+        $item.Border.Visibility = $(if ($visible) { 'Visible' } else { 'Collapsed' })
+    }
+    Update-RowLines $script:lensSection
+}
+
 function Stop-GlobalSearch($restore) {
     if (-not $script:searchActive) { return }
     $script:searchActive = $false
     $uiSearchHead.Visibility = 'Collapsed'
     foreach ($pg in $script:uiPages) {
         $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
-        foreach ($sec in $pg.Sections) { $sec.Wrap.Visibility = 'Visible'; foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }; Update-RowLines $sec }
+        foreach ($sec in $pg.Sections) {
+            $sec.Wrap.Visibility = 'Visible'
+            foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }
+            Update-RowLines $sec
+        }
     }
+    Update-LensEffectsView
     if ($restore) { Select-Page $script:searchPrev }
 }
 function Reset-GlobalSearchBox {
@@ -11052,7 +11202,10 @@ function Update-GlobalSearch($query) {
             $secHits = 0
             foreach ($r in $sec.Items) {
                 $hay = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
-                $hit = $true
+                if ($r.Key -eq 'LensEffects') { $hay += ' starburst streaks ghosts bloom flare glare precision exposure' }
+                $hit = if ($sec -ne $script:lensSection) { $true }
+                    elseif ($r.Key -eq 'D_lens_flare_intensity') { $script:flareVisible }
+                    else { $r.Key -eq 'LensEffects' -or ($s.LensEffects -eq 'Custom' -and $boxes['LensEffects'].IsEnabled) }
                 foreach ($wd in $words) { if (-not $hay.Contains($wd)) { $hit = $false; break } }
                 $r.Border.Visibility = $(if ($hit) { 'Visible' } else { 'Collapsed' })
                 if ($hit) { $secHits++ }
@@ -11344,6 +11497,10 @@ function Show-Tier {
     $uiProfNoteText.Text = $(if ($low) { TL 'ui.profLowNote' 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     $boxes['UpscaleQuality'].IsEnabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
+    $selectedEngine = Select-PlayEngine $hw $s
+    $script:flareVisible = (Test-FlareEngine $selectedEngine) -and
+        !(($selectedEngine -eq $ExeMain) -and (Test-WantOldEngine $hw $s))
+    if (!$script:searchActive) { Update-LensEffectsView }
     $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
     Set-StatusLine
 
@@ -11351,6 +11508,9 @@ function Show-Tier {
     $modCount = @{}
     foreach ($key in @($keyPage.Keys)) {
         $rec = $script:uiRows[$key]; if (-not $rec) { continue }
+        if ($key -eq 'D_lens_flare_intensity' -and !$script:flareVisible) { continue }
+        if ($rec.Sec -eq $script:lensSection -and $key -ne 'D_lens_flare_intensity' -and
+            (!$boxes['LensEffects'].IsEnabled -or ($key -ne 'LensEffects' -and $s.LensEffects -ne 'Custom'))) { continue }
         if ($key -eq 'Theme' -or $key -eq 'Language') { $rec.Dot.Visibility = 'Collapsed'; continue }
         if ($key -eq 'Extra') { $cur = $xt.Text.Trim() }
         else { if (-not $boxes.ContainsKey($key)) { continue }; $cur = Get-Val $boxes[$key] }

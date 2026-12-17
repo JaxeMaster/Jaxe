@@ -87,6 +87,10 @@ if ($actual -ne '52e3109f30797f38b7cf9e9a0e9cc173b1474ac1e2c9534e36cf1247279d03c
     if ($VerifyReference) { throw $reason }
     Write-Warning $reason
 }
+# The capture predates optional soft bloom. Keep its manifest comparable.
+foreach ($prefix in '', 'vignette\') {
+    Build-LightingShader "${prefix}7c649c422f6208e4.pixel" "${prefix}soft-bloom\7c649c422f6208e4.pixel" @('-DJAXE_SOFT_BLOOM=1')
+}
 Copy-Item -LiteralPath $exe -Destination "$out\bin\jaxe-irradiance-limit.exe"
 Copy-Item -LiteralPath "$root\release\jaxe.ps1" -Destination "$out\jaxe-irradiance-limit.ps1"
 Copy-Item -LiteralPath "$root\release\Jaxe-Irradiance-Limit.cmd" -Destination $out

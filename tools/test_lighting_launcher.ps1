@@ -17,7 +17,8 @@ foreach ($node in $ast.EndBlock.Statements) {
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
             'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
-            'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
+            'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects',
+            'Select-PlayEngine','Test-FlareEngine','Get-LensEffectsIssue','Test-WantOldEngine') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
          $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
@@ -123,6 +124,8 @@ if ($Reference) {
     $checked = 0
     foreach ($file in Get-ChildItem -LiteralPath $referenceDir -File -Recurse) {
         $name = $file.FullName.Substring($referenceDir.Length + 1)
+        # The optical variants are checked against the build above. The capture predates them.
+        if ($name -in 'soft-bloom\7c649c422f6208e4.pixel.dxil','vignette\soft-bloom\7c649c422f6208e4.pixel.dxil') { continue }
         if ($name.StartsWith('finalgather\') -or $name.Contains('\counters\')) { continue }
         $candidate = Join-Path $dir "radeon-lighting\$name"
         if (!(Test-Path -LiteralPath $candidate)) { $candidate = Join-Path $dir $name }
@@ -145,6 +148,21 @@ $Defaults.Resolution = '1440p'
 $Defaults.UpscaleQuality = 'Ultra Quality'
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
+$ExeMain = Join-Path $Bin $exe
+$script:FlareEngines = @{}
+$native = Get-Launch $hw $Defaults
+if ($native.Env.JAXE_RADEON_LIGHTING -or $native.Env.JAXE_STARBURST -or $native.Env.JAXE_SOFT_BLOOM) {
+    throw 'Lighting presets must be opt-in'
+}
+$Defaults.LensEffects = 'Soft'
+$soft = Get-Launch $hw $Defaults
+if ($soft.Env.JAXE_STARBURST -ne '65' -or $soft.Env.JAXE_LENS_GHOSTS -ne '50' -or
+    $soft.Env.JAXE_SOFT_BLOOM -ne '1' -or $soft.Env.JAXE_RADEON_LIGHTING) {
+    throw 'Soft effects must work independently of the Radeon lighting pack'
+}
+$Defaults.LensEffects = 'Native'
+# Upstream ships the Radeon lighting profile as an opt-in.
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
 $normal = Get-Launch $hw $Defaults
 foreach ($key in $expected.Keys) {
     if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }

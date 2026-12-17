@@ -10,7 +10,7 @@ foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Get-LinkedFrameGen','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
-            'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
+            'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
          $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
