@@ -106,6 +106,17 @@ struct Signals {
     stalls: u64,
 }
 impl Signals {
+    fn with_refusals(mut self, room: u64, budget: u64, growing: bool) -> Self {
+        // A pool-limit miss during the growth window is not a shortage
+        // of card memory. Never hide a room miss or current host pressure.
+        self.refused = if growing && !self.block_growth() {
+            room
+        } else {
+            room.saturating_add(budget)
+        };
+        self
+    }
+
     fn block_growth(self) -> bool {
         self.target == 0 || self.used >= self.target || self.host_hot()
     }
@@ -231,19 +242,23 @@ pub(crate) fn tick(now: u64) {
         return;
     }
     static STATE: std::sync::LazyLock<Mutex<Control>> = std::sync::LazyLock::new(Default::default);
-    let refused = crate::pager::take_refusals();
+    let (room, budget, growing) = crate::pager::take_refusals();
     let stalls = STALLS.swap(0, Relaxed);
-    let (figures, _, shared) = super::look();
-    let signal = figures
+    let sample = super::look();
+    let signal = sample
+        .figures
         .filter(|_| !crate::pager::in_stream_pause())
-        .map(|f| Signals {
-            budget: f.budget,
-            used: f.used,
-            target: f.target(),
-            refused,
-            stalls,
-            free: crate::host::memory_headroom(),
-            shared,
+        .map(|f| {
+            Signals {
+                budget: f.budget,
+                used: f.used,
+                target: f.target(),
+                refused: 0,
+                stalls,
+                free: crate::host::memory_headroom(),
+                shared: sample.shared,
+            }
+            .with_refusals(room, budget, growing)
         });
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     state.sample(size, signal);
@@ -350,6 +365,24 @@ mod tests {
         assert_eq!(drop_for(6, c.level, 2, 1), 1);
         assert_eq!(drop_for(6, c.level, 3, 0), 0);
     }
+    #[test]
+    fn budget_misses_can_wait_for_growth_but_room_misses_cannot() {
+        let mut c = Control::default();
+        for second in 1..=20 {
+            c.sample(12, Some(healthy().with_refusals(0, 1, second >= 2)));
+        }
+        assert_eq!(c.level, 0);
+        for (size, room, growing) in [(12, 1, true), (12, 0, false), (8, 0, false), (6, 0, false)] {
+            let mut c = Control::default();
+            for _ in 0..14 {
+                c.sample(size, Some(healthy().with_refusals(room, 1, growing)));
+            }
+            assert!(c.level >= 2);
+        }
+        let tight = Signals { used: 9000 * MIB, ..healthy() };
+        assert_eq!(tight.with_refusals(1, 2, true).refused, 3);
+    }
+
     #[test]
     fn starvation_then_recovery() {
         let mut c = Control::default();

@@ -493,6 +493,10 @@ mod auto {
     pub(super) const STEP: u64 = 256 << 20;
     pub(super) const HEADROOM: u64 = 2 << 30;
     pub(super) const GROW_TICKS: u32 = 5;
+    // Only the active pool manager sets this. Fixed pools and manual
+    // budgets never suppress a signal of starvation.
+    pub(super) static GROWING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     const TICK: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub(super) fn on() -> bool {
@@ -615,6 +619,7 @@ mod auto {
             loop {
                 std::thread::sleep(TICK);
                 let Some(f) = crate::cardmem::figures() else {
+                    GROWING.store(false, Relaxed);
                     pressure = Pressure::default();
                     full_ticks = 0;
                     continue;
@@ -630,14 +635,12 @@ mod auto {
                     pressure = Pressure::default();
                     next(now, ceiling, floor, pool_used(), f.used, target)
                 };
+                let growing = candidate > now && !in_pause() && !crate::cardmem::auto::block_pool_growth();
+                GROWING.store(growing, Relaxed);
                 let to = if candidate < now {
                     full_ticks = 0;
                     candidate
-                } else if candidate > now {
-                    if in_pause() || crate::cardmem::auto::block_pool_growth() {
-                        full_ticks = 0;
-                        continue;
-                    }
+                } else if growing {
                     full_ticks += 1;
                     if full_ticks < GROW_TICKS {
                         continue;
@@ -650,6 +653,9 @@ mod auto {
                 };
                 rescale(own, to);
                 LOWERED.store(to, Relaxed);
+                if to >= ceiling {
+                    GROWING.store(false, Relaxed);
+                }
                 tracing::info!(
                     from_mb = now >> 20,
                     to_mb = to >> 20,
@@ -1812,14 +1818,22 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
 // Independent of the variable interval of the diagnostic frame log.
-static REFUSALS: AtomicU64 = AtomicU64::new(0);
-pub(crate) fn take_refusals() -> u64 {
-    REFUSALS.swap(0, Relaxed)
+static ROOM_REFUSALS: AtomicU64 = AtomicU64::new(0);
+static BUDGET_REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn take_refusals() -> (u64, u64, bool) {
+    (
+        ROOM_REFUSALS.swap(0, Relaxed),
+        BUDGET_REFUSALS.swap(0, Relaxed),
+        auto::GROWING.load(Relaxed),
+    )
 }
 
 fn add(i: usize, n: u64) {
-    if matches!(i, REFUSED_BUDGET | REFUSED_ROOM) {
-        REFUSALS.fetch_add(n, Relaxed);
+    if i == REFUSED_ROOM {
+        ROOM_REFUSALS.fetch_add(n, Relaxed);
+    } else if i == REFUSED_BUDGET {
+        BUDGET_REFUSALS.fetch_add(n, Relaxed);
     }
     FRAME[i].fetch_add(n, Relaxed);
 }
