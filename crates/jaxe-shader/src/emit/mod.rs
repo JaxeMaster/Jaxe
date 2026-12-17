@@ -967,7 +967,7 @@ pub fn no_live_quads_key() -> Option<String> {
 /// The AMD default: 12.13.1 sent those programs straight to the second form (killed lanes
 /// leave at the kill), which loses the derivatives at the edge of alpha-tested foliage
 /// ("box lines" / blocky outlines above the trees against the sky). This form keeps them
-/// and still does neither of the two things the driver removed the device on.
+/// for most shaders. Five programs on AMD Windows drivers need immediate discard.
 ///
 /// A third form beside the two of [`NoLiveQuads`]: as the first, a lane that goes on past
 /// a kill has its quad partners, so a sample past the kill has its derivatives; as the
@@ -984,10 +984,38 @@ fn read_kills_go_on(value: Option<&str>) -> NoLiveQuads {
     read_no_live_quads(value).0
 }
 
-/// `JAXE_KILLS_GO_ON` as it comes out on this host, for the translation cache's key and
-/// the log: `all`, a list of hashes, or nothing.
+// VGLALALA/vodka-rdna #63. These pixel programs hung Radeon Windows
+// drivers with continued execution after discard. Keep explicit overrides.
+const AMD_DISCARD: [u64; 5] = [
+    0x35df_f737_5942_8365,
+    0x43fc_2af1_f709_20f1,
+    0x59b1_ba49_4f18_c894,
+    0xb375_6505_5f2f_7d3b,
+    0xc10e_7d95_d826_6d2a,
+];
+
+fn discard_exception(mode: &NoLiveQuads, amd_windows: bool, hash: u64) -> bool {
+    amd_windows && matches!(mode, NoLiveQuads::ByHost) && AMD_DISCARD.contains(&hash)
+}
+
+/// Whether the default Radeon workaround selects immediate discard for this program.
+pub fn amd_immediate_discard(hash: u64) -> bool {
+    let host = live_quads_host();
+    discard_exception(kills_go_on(), host, hash) && no_live_quads().takes(host, hash)
+}
+
+fn continued_kill_key(mode: &NoLiveQuads, amd_windows: bool) -> Option<String> {
+    if amd_windows && matches!(mode, NoLiveQuads::ByHost) {
+        let hashes = AMD_DISCARD.map(|hash| format!("{hash:016x}")).join(",");
+        return Some(format!("all-except:{hashes}"));
+    }
+    mode.key(amd_windows)
+}
+
+/// Effective continuation policy for the cache and startup log. An explicit
+/// "all" must never reuse the AMD default translation of an excluded shader.
 pub fn kills_go_on_key() -> Option<String> {
-    kills_go_on().key(live_quads_host())
+    continued_kill_key(kills_go_on(), live_quads_host())
 }
 
 /// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only.
@@ -1007,7 +1035,13 @@ fn translate_built(
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    if kills_go_on().takes(live_quads_host(), by_hash::hash(c)) && !structure::live_quad_sources(p).is_empty() {
+    let hash = by_hash::hash(c);
+    let host = live_quads_host();
+    let mode = kills_go_on();
+    if mode.takes(host, hash)
+        && !discard_exception(mode, host, hash)
+        && !structure::live_quad_sources(p).is_empty()
+    {
         // Every lane goes on past the kills; a program that does not translate so leaves at
         // them, as one that does not translate in the first form does.
         return match lower::with_kills_going_on(|| translate_structured(c, native, p)) {
@@ -1018,9 +1052,7 @@ fn translate_built(
             r => r,
         };
     }
-    if no_live_quads().takes(live_quads_host(), by_hash::hash(c))
-        && !structure::live_quad_sources(p).is_empty()
-    {
+    if no_live_quads().takes(host, hash) && !structure::live_quad_sources(p).is_empty() {
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
     match translate_structured(c, native, p) {
@@ -1933,6 +1965,25 @@ mod opt_bits_tests {
         assert!(unset.takes(true, 1) && !unset.takes(false, 1));
         assert!(!read_kills_go_on(Some("0")).takes(true, 1));
         assert!(read_kills_go_on(Some("all")).takes(false, 1));
+    }
+
+    #[test]
+    fn radeon_discard_exceptions_are_default_only_and_cache_distinct() {
+        let auto = read_kills_go_on(None);
+        let all = read_kills_go_on(Some("all"));
+        let key = continued_kill_key(&auto, true).unwrap();
+        assert_ne!(Some(key.clone()), continued_kill_key(&all, true));
+        assert_eq!(continued_kill_key(&auto, false), None);
+        assert!(!discard_exception(&auto, true, 1));
+        for hash in AMD_DISCARD {
+            let text = format!("{hash:016x}");
+            assert!(key.contains(&text));
+            assert!(discard_exception(&auto, true, hash));
+            assert!(!discard_exception(&auto, false, hash));
+            for arg in ["0", "all", text.as_str()] {
+                assert!(!discard_exception(&read_kills_go_on(Some(arg)), true, hash));
+            }
+        }
     }
 
     #[test]

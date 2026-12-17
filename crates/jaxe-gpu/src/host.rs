@@ -1124,6 +1124,7 @@ fn sweep() {
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
     crate::shadow::reclaim_pressure();
+    crate::cardmem::rx6000::sweep();
     trim_empty_heaps_over_budget(now);
 }
 
@@ -1144,7 +1145,8 @@ fn trim_empty_heaps_over_budget(now: u64) {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    if f.budget == 0 || f.used <= f.budget {
+    let limit = if crate::cardmem::rx6000::trim_early() { f.target() } else { f.budget };
+    if limit == 0 || f.used <= limit {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1155,7 +1157,7 @@ fn trim_empty_heaps_over_budget(now: u64) {
     let (heaps, bytes) = crate::heaps::trim_empty();
     if heaps > 0 {
         tracing::info!(
-            "card memory: over the budget, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
+            "card memory: above trim threshold, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
             bytes >> 20,
             f.used >> 20,
             f.budget >> 20
@@ -2030,6 +2032,7 @@ fn card_clock_line(frames: f64, ms: f64) -> f64 {
     } else {
         0.0
     };
+    crate::draw::vrs::sample(busy, ms, stood);
     crate::perflog::card(crate::perflog::Card {
         busy,
         idle,
@@ -2451,6 +2454,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         if let Err(e) = unsafe { host.device.GetDeviceRemovedReason() } {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
+            let (overlaps, nulls) = crate::draw::guard_totals();
+            text.push_str(&format!(
+                "; descriptor guard: sweep_overlaps={overlaps} refused_nulls={nulls}"
+            ));
             // A copy/upload/view thread can discover the removal before a
             // submitting thread does. Collect DRED here too, or that first
             // failure loses the fault address and command-list breadcrumbs.
@@ -2753,13 +2760,13 @@ fn create() -> windows::core::Result<Host> {
         if let Some(programs) = jaxe_shader::emit::no_live_quads_key() {
             tracing::info!(
                 programs,
-                "shader translation: killed pixels leave at the kill, not with their quad (JAXE_NO_LIVE_QUADS; 0 turns it off)"
+                "shader translation: immediate discard candidates (JAXE_NO_LIVE_QUADS, after continuation overrides)"
             );
         }
         if let Some(programs) = jaxe_shader::emit::kills_go_on_key() {
             tracing::info!(
                 programs,
-                "shader translation: every pixel goes on past a kill, the killed ones until the export (JAXE_KILLS_GO_ON)"
+                "shader translation: pixel programs continuing after discard (JAXE_KILLS_GO_ON)"
             );
         }
         let unread = jaxe_shader::emit::no_live_quads_unread();
@@ -2796,6 +2803,14 @@ fn create() -> windows::core::Result<Host> {
                 || options[1] == 0
         };
         jaxe_shader::emit::set_host_rdna2(rdna2);
+        let rx_name = adapter.as_ref().and_then(|a| a.GetDesc1().ok())
+            .map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
+        tracing::info!(
+            radeon = is_amd,
+            "descriptor guard: per-heap synchronization and null fallback enabled"
+        );
+        crate::draw::vrs::init(&device, rx6000);
         // A driver that has not come back from a GPU failure of an earlier run
         // gives a device that is removed, or that takes seconds to make and is
         // removed at the first submission ([`start_note`]).
@@ -17140,6 +17155,13 @@ impl Meter {
         let elapsed = self.since.elapsed();
         if elapsed < std::time::Duration::from_secs(1) {
             return;
+        }
+        // The individual events are sampled. Report exact cumulative counts
+        // on the existing maintenance tick, including non-power-of-two totals.
+        static GUARD_TICKS: AtomicU32 = AtomicU32::new(0);
+        if GUARD_TICKS.fetch_add(1, Ordering::Relaxed) % 30 == 29 {
+            let (sweep_overlaps, refused_nulls) = crate::draw::guard_totals();
+            tracing::info!(sweep_overlaps, refused_nulls, "descriptor guard: session totals");
         }
         let drawn = crate::draw::drawn();
         // The five-second history is cleared only just after a whole-second

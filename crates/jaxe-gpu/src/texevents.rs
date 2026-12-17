@@ -956,6 +956,37 @@ impl Late {
     }
 }
 
+// A worker unwinding while it owns a read must not strand the drain.
+// As in vodka-rdna #213, preserve cancellation and any completed upload.
+fn abandon_read(bytes: &mut Bytes) {
+    if matches!(bytes, Bytes::Reading) {
+        *bytes = Bytes::Read(None, 0);
+    }
+}
+
+struct ReadGuard<'a>(&'a Late);
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            abandon_read(&mut self.0.state());
+            self.0.settled.notify_all();
+        }
+    }
+}
+
+#[test]
+fn abandoned_texture_read_preserves_cancellation_and_results() {
+    let mut reading = Bytes::Reading;
+    abandon_read(&mut reading);
+    assert!(matches!(reading, Bytes::Read(None, 0)));
+    let mut cancelled = Bytes::Dropped;
+    abandon_read(&mut cancelled);
+    assert!(matches!(cancelled, Bytes::Dropped));
+    let mut ready = Bytes::Read(None, 64);
+    abandon_read(&mut ready);
+    assert!(matches!(ready, Bytes::Read(None, 64)));
+}
+
 /// Reads and detiles `late`'s bytes unless that is done, being done by the
 /// other reader (a drain then waits for it) or of no use any more.
 /// `by_drain`: a drain reads what the texture thread has not reached; the
@@ -963,14 +994,24 @@ impl Late {
 fn read_late(late: &Late, by_drain: bool) {
     {
         let mut state = late.state();
-        while by_drain && matches!(*state, Bytes::Reading) {
-            state = late.settled.wait(state).unwrap_or_else(|e| e.into_inner());
+        if by_drain && matches!(*state, Bytes::Reading) {
+            let (waiting, timeout) = late.settled.wait_timeout_while(
+                state, std::time::Duration::from_secs(2), |s| matches!(s, Bytes::Reading),
+            ).unwrap_or_else(|e| e.into_inner());
+            state = waiting;
+            if timeout.timed_out() && matches!(*state, Bytes::Reading) {
+                drop(state);
+                tracing::warn!("texture drain waiting over two seconds for a worker");
+                state = late.settled.wait_while(late.state(), |s| matches!(s, Bytes::Reading))
+                    .unwrap_or_else(|e| e.into_inner());
+            }
         }
         if !matches!(*state, Bytes::Waiting) {
             return;
         }
         *state = Bytes::Reading;
     }
+    let _guard = ReadGuard(late);
     let _zone = jaxe_tracy::zone!("texture events: detile");
     #[cfg(feature = "diagnostics")]
     let began = std::time::Instant::now();

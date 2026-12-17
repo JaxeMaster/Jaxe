@@ -15,7 +15,7 @@ if ($errors) { throw $errors[0] }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
-            'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+            'Get-LinkedFrameGen','Set-UploadPolicy','Set-StreamPolicy','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and

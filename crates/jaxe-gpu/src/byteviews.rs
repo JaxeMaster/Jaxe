@@ -23,6 +23,10 @@
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Only failed TryCreate calls, excluding preflight range checks.
+pub(crate) static REFUSED_NULLS: AtomicU64 = AtomicU64::new(0);
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -155,11 +159,23 @@ fn byte_offset_desc(desc: &D3D12_SHADER_RESOURCE_VIEW_DESC, element: u64) -> Opt
     })
 }
 
+/// A refused buffer view must overwrite any previous texture in this slot.
+fn write_null_srv(
+    device: &ID3D12Device,
+    desc: &D3D12_SHADER_RESOURCE_VIEW_DESC,
+    at: D3D12_CPU_DESCRIPTOR_HANDLE,
+) {
+    let null_desc = null_buffer_srv_desc(desc);
+    // SAFETY: a null view of the same kind into a slot of a heap of ours.
+    unsafe { device.CreateShaderResourceView(None, Some(&null_desc), at) };
+    crate::shows::wrote(at, None, "as a null buffer view");
+}
+
 /// The buffer view `desc` (dimension BUFFER) of `buffer` into the slot `at`:
 /// by byte offset where the device has it, else by element. `element` is the
 /// bytes of one of its elements (4 for a raw view, the stride of a
 /// structured one, the format's size of a typed one). A view the runtime
-/// refuses by byte offset leaves the slot as it was, said once.
+/// refuses by byte offset is replaced with a null buffer view.
 pub(crate) fn srv(
     device: &ID3D12Device,
     buffer: &ID3D12Resource,
@@ -186,10 +202,7 @@ pub(crate) fn srv(
                     "buffer view by element ending past 4 GiB (no byte offset views on this device): made null (said once)"
                 );
             });
-            let null_desc = null_buffer_srv_desc(desc);
-            // SAFETY: a null view of the same kind into a slot of a heap of ours.
-            unsafe { device.CreateShaderResourceView(None, Some(&null_desc), at) };
-            crate::shows::wrote(at, None, "as a null buffer view");
+            write_null_srv(device, desc, at);
             return;
         }
         // SAFETY: a live buffer and a slot of a heap of ours.
@@ -209,10 +222,7 @@ pub(crate) fn srv(
                 "buffer view by byte offset: byte range overflows u64, made null (said once)"
             );
         });
-        let null_desc = null_buffer_srv_desc(desc);
-        // SAFETY: a null view of the same kind into a slot of a heap of ours.
-        unsafe { device.CreateShaderResourceView(None, Some(&null_desc), at) };
-        crate::shows::wrote(at, None, "as a null buffer view");
+        write_null_srv(device, desc, at);
         return;
     };
     // SAFETY: the device's own method, a live buffer, a slot of a heap of ours.
@@ -220,20 +230,23 @@ pub(crate) fn srv(
         unsafe { (by_offset.create)(by_offset.device.as_raw(), buffer.as_raw(), &by_bytes, at) };
     if made.is_ok() {
         crate::shows::wrote(at, Some(buffer), "as a buffer view");
-    }
-    if made.is_err() {
-        static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| {
+    } else {
+        write_null_srv(device, desc, at);
+        let total = REFUSED_NULLS.fetch_add(1, Ordering::Relaxed) + 1;
+        if total.is_power_of_two() {
             tracing::warn!(
+                frame = crate::frame::current(),
+                refused_nulls = total,
+                slot = format_args!("{:#x}", at.ptr),
                 error = %windows::core::Error::from(made),
                 format = desc.Format.0,
                 offset = format_args!("{:#x}", by_bytes.offset),
                 size = format_args!("{:#x}", by_bytes.size),
                 stride = by_bytes.stride,
                 flags = by_bytes.flags.0,
-                "buffer view by byte offset: refused, its slot is left as it was"
+                "descriptor guard: replaced refused byte-offset view with a null buffer view"
             );
-        });
+        }
     }
 }
 

@@ -410,6 +410,10 @@ fn kept_total_without_switch_is_unchanged() {
     assert_eq!(kept_total(3600 << 20, 6236 << 20), 3600 << 20);
 }
 
+pub(crate) fn in_stream_pause() -> bool {
+    auto::in_pause()
+}
+
 fn is_small_card(physical: u64) -> bool {
     physical != 0 && physical < 10 << 30
 }
@@ -478,7 +482,7 @@ static CATEGORY_OWN: [AtomicU64; CATEGORIES] = [const { AtomicU64::new(0) }; CAT
 /// by the card's memory. Up toward the title's own while the card has
 /// [`auto::HEADROOM`] to spare under its target, down by at least what it is
 /// over (the title's own pager then frees as its use falls, `repaid`), never
-/// under the budget picked for the card at launch. A size fixed at launch was either too small for a
+/// under the configured pressure floor. A size fixed at launch was either too small for a
 /// card with room (fewer textures, more streaming work each frame) or too
 /// large for one shared with other programs.
 mod auto {
@@ -493,7 +497,7 @@ mod auto {
         std::env::var("JAXE_STREAM_AUTO").is_ok_and(|v| matches!(v.trim(), "1" | "on"))
     }
 
-    /// The least the pool goes to: `JAXE_STREAM_FLOOR_MB` (the launcher's: 3600 for Series X, where 2000 left ground
+    /// The normal floor: `JAXE_STREAM_FLOOR_MB` (the launcher's: 3600 for Series X, where 2000 left ground
     /// and trees missing, 2000 for Series S), at most `start`; else `start`.
     pub(super) fn floor(start: u64) -> u64 {
         std::env::var("JAXE_STREAM_FLOOR_MB")
@@ -503,9 +507,33 @@ mod auto {
             & !0xFFFF
     }
 
-    /// The next pool budget from `now`, by the card's `used` and `target`: never under `floor`, the budget picked
-    /// for the card at launch (smaller pools stream too slowly: ground and trees missing as the player moves), never
-    /// over the title's `own`.
+    /// Below the normal floor, recover texture detail with less spare memory than
+    /// growing beyond it requires. The caller still requires five consecutive ticks.
+    #[derive(Default)]
+    pub(super) struct Pressure {
+        over: u8,
+    }
+
+    impl Pressure {
+        pub(super) fn adjust(&mut self, now: u64, floor: u64, low: u64, used: u64, target: u64, paused: bool) -> u64 {
+            if paused || target == 0 || used <= target {
+                self.over = 0;
+            } else {
+                self.over = self.over.saturating_add(1);
+            }
+            if paused || target == 0 {
+                return now;
+            }
+            if self.over >= 2 {
+                return now.saturating_sub(STEP).max(low);
+            }
+            if now < floor && target.saturating_sub(used) >= HEADROOM / 2 {
+                return (now + STEP).min(floor);
+            }
+            now
+        }
+    }
+
     /// The next pool budget from `now`, with the pool's `pool_used` and the card's `used` and `target`: down by the
     /// card's overshoot and a step while the card is over its target (never under `floor`); up a step only while the
     /// pool is full (the title waits for room, the world loads late) and the card has [`HEADROOM`] to spare, never
@@ -546,7 +574,7 @@ mod auto {
         }
     }
 
-    fn in_pause() -> bool {
+    pub(super) fn in_pause() -> bool {
         let streaming = TITLE.get().is_some_and(|t| {
             // SAFETY: the title's pause reasons, a byte in its mapped image.
             t.pause != 0 && unsafe { (t.pause as *const u8).read_volatile() } & STREAMING_PAUSE != 0
@@ -558,20 +586,41 @@ mod auto {
         if !on() || own == 0 {
             return;
         }
+        // Only automatic budgets may dip below the launch floor. Zero disables it.
+        let low = std::env::var("JAXE_STREAM_PRESSURE_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&mb| mb >= 3000 && ASKED.load(Relaxed) == 0)
+            .map_or(floor, |mb| mb.saturating_mul(1 << 20).min(floor));
         tracing::info!(
             own_mb = own >> 20,
             floor_mb = floor >> 20,
+            pressure_floor_mb = low >> 20,
             ceiling_mb = ceiling >> 20,
             start_mb = LOWERED.load(Relaxed) >> 20,
             "streamed memory: the pool budget follows the card's memory (JAXE_STREAM_AUTO)"
         );
         let _ = std::thread::Builder::new().name("jaxe-stream-auto".into()).spawn(move || {
             let mut full_ticks: u32 = 0;
+            let mut pressure = Pressure::default();
             loop {
                 std::thread::sleep(TICK);
-                let Some(f) = crate::cardmem::figures() else { continue };
+                let Some(f) = crate::cardmem::figures() else {
+                    pressure = Pressure::default();
+                    full_ticks = 0;
+                    continue;
+                };
                 let now = LOWERED.load(Relaxed);
-                let candidate = next(now, ceiling, floor, pool_used(), f.used, f.target());
+                let target = f.target();
+                let candidate = if target == 0 {
+                    pressure = Pressure::default();
+                    now
+                } else if low < floor && (now < floor || (now == floor && f.used > target)) {
+                    pressure.adjust(now, floor, low, f.used, target, in_pause())
+                } else {
+                    pressure = Pressure::default();
+                    next(now, ceiling, floor, pool_used(), f.used, target)
+                };
                 let to = if candidate < now {
                     full_ticks = 0;
                     candidate
@@ -1851,6 +1900,27 @@ mod tests {
     use std::sync::Mutex;
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn pressure_floor_requires_consecutive_samples_and_recovers_in_steps() {
+        let mut pressure = auto::Pressure::default();
+        let mut tick = |now, used, paused| {
+            pressure.adjust(now * MIB, 3600 * MIB, 3000 * MIB, used * MIB, 9600 * MIB, paused) / MIB
+        };
+        assert_eq!(tick(3600u64, 9700u64, false), 3600);
+        assert_eq!(tick(3600, 9700, true), 3600);
+        assert_eq!(tick(3600, 9700, false), 3600);
+        assert_eq!(tick(3600, 9600, false), 3600);
+        assert_eq!(tick(3600, 9700, false), 3600);
+        assert_eq!(tick(3600, 9700, false), 3344);
+        assert_eq!(tick(3344, 9700, false), 3088);
+        assert_eq!(tick(3088, 9700, false), 3000);
+        assert_eq!(tick(3000, 9700, false), 3000);
+        assert_eq!(tick(3000, 9000, false), 3000);
+        assert_eq!(tick(3000, 8000, true), 3000);
+        assert_eq!(tick(3000, 8000, false), 3256);
+        assert_eq!(tick(3512, 8000, false), 3600);
+    }
 
     /// In the pause a hand-out is lent up to the title's own budget even with
     /// no room on the card: a refusal there is the title's deadlock `int3`.

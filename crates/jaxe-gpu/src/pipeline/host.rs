@@ -633,6 +633,7 @@ fn shadow_pipeline(
 }
 
 pub(crate) struct HostPipeline {
+    pub(crate) coarse_geometry: bool,
     pub(crate) depth_bias: Option<[f32; 3]>,
     _shared_shadow: Option<Arc<ShadowSlot>>,
     /// A compute pipeline (else graphics).
@@ -975,6 +976,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                coarse_geometry: false,
                 samples: 1,
                 sample_mask: u32::MAX,
                 quad_stage: false,
@@ -1063,6 +1065,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                coarse_geometry: false,
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
@@ -1213,6 +1216,17 @@ impl HostPipeline {
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),
+            coarse_geometry: !quad
+                && rect_gs.is_none()
+                && g.samples.Count <= 1
+                && g.depth.DepthEnable.as_bool()
+                && g.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
+                && !g.blend.AlphaToCoverageEnable.as_bool()
+                && g.targets.NumRenderTargets >= 2
+                && g.blend.RenderTarget.iter().all(|rt| !rt.BlendEnable.as_bool() && !rt.LogicOpEnable.as_bool())
+                && find("pixel").is_some()
+                && shaders.iter().all(|shader| translation(shader, false).is_some_and(|t|
+                    !t.stores && !t.stores_images && !t.replaced)),
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),

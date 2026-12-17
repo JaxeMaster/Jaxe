@@ -67,14 +67,9 @@ if ($IrradianceLimit) {
     }
 }
 $ExeMain = $Exe
-# RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
-# after 10-30 min, crashes in fights, fps falling to ~9 after a while; no RDNA2 card here to find the cause). Auto runs
-# it on RX 6000 only; the Engine choice (Graphics > Memory and stability) picks either on any card. It is a download of
-# its own (12 MB, fetched once, hash checked) so the release zip stays under the host's 100 MB limit for everyone:
-# bin\jaxe-rx6000.exe and its own replacement shaders in bin\shader-replace-rx6000 (JAXE_SHADER_REPLACE).
+# RDNA2 Auto runs the current engine with the RX 6000 shader package.
+# The separate executable is kept for explicit rollback and older cached packages.
 $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
-# Engine 2: 12.12.2 plus the F9 overlay position (JAXE_PERF_CORNER) and the built-in ultrawide (JAXE_ULTRAWIDE). An install with engine 1 fetches it once (the
-# stamp bin\jaxe-rx6000.ver); offline, engine 1 keeps running.
 $Rx6000Ver = '3'
 $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
 $Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine-3.zip',
@@ -104,7 +99,14 @@ function Use-Engine($hw, $s) {
             Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
         }
     }
-    $script:Exe = if (Test-OldEngine $hw $s) { $ExeRx6000 } else { $ExeMain }
+    $script:Exe = Select-PlayEngine $hw $s
+}
+function Select-PlayEngine($hw, $s) {
+    if (!(Test-OldEngine $hw $s)) { return $ExeMain }
+    if ($hw.Gen -eq 'RDNA2' -and $s.Engine -eq 'Auto' -and
+        (Test-Path -LiteralPath $Rx6000Stamp -PathType Leaf) -and
+        [IO.File]::ReadAllText($Rx6000Stamp).Trim() -eq $Rx6000Ver) { return $ExeMain }
+    return $ExeRx6000
 }
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
@@ -643,6 +645,26 @@ function Start-RebarProbe {
     }
 }
 
+function Set-StreamPolicy($hw, $s, $console, $e) {
+    $autoDisabled = $e.JAXE_RX6000_AUTO -in '0','off' -or (!$e.Contains('JAXE_RX6000_AUTO') -and $env:JAXE_RX6000_AUTO -in '0','off')
+    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -le 12) {
+        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) {
+            $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 })
+            # Keep the usual launch budget. Only allow a smaller pool after sustained VRAM pressure.
+            if (!$autoDisabled -and $hw.Gen -eq 'RDNA2' -and $hw.VramGB -ge 10 -and $console -ne 'Series S' -and
+                !$e.Contains('JAXE_STREAM_PRESSURE_MB') -and !$env:JAXE_STREAM_PRESSURE_MB) {
+                $e.JAXE_STREAM_PRESSURE_MB = 3000
+            }
+        }
+    }
+    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
+    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
+        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    }
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -1081,12 +1103,7 @@ function Get-Launch($hw, $s) {
     # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
     # 10-12 GB cards too (12-15): an RX 6700 (12 GB) filled the card after ~30 min and fell to 8 fps with the game's
     # full pool; the managed pool only shrinks while the card is short, so a card with room keeps the game's own.
-    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -le 12) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
-    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
-    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
-        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
-        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
-    }
+    Set-StreamPolicy $hw $s $console $e
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }

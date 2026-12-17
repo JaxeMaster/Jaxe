@@ -31,6 +31,8 @@ pub(crate) struct HostHeap {
     /// title's ([`HostHeap::title_null`]).
     dynamic_base: u32,
     sampler: bool,
+    /// Last completed buffer-view sweep for this heap. Published under HEAP_PICKS.
+    pub(crate) buffer_views_frame: std::sync::atomic::AtomicU64,
     /// View heaps: the title memory the raw view at the first dynamic slot
     /// shows, its first address and its end (both 0: no view), and under
     /// the lock whether its making was tried ([`HostHeap::heap_view`]).
@@ -205,6 +207,31 @@ pub(crate) fn view_stride(view: &View) -> Option<u32> {
     } else {
         crate::resource::element(format.0 as u32).map_or(0, |(bytes, _)| bytes as u32)
     })
+}
+
+// A zero stride-table entry disables Radeon heap loads. Clear it before
+// replacing a buffer with a texture or acceleration structure. Enable loads
+// only after writing the new buffer descriptor and its shift.
+fn publish_stride_after_write(view: &View) -> bool {
+    matches!(view, View::Constant(..)) || view_stride(view).is_some()
+}
+
+#[test]
+fn heap_load_publication_order_follows_descriptor_kind() {
+    let mut desc = [0; 10];
+    desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
+    desc[6] = 1; // NumElements
+    desc[7] = 16; // StructureByteStride
+    assert_eq!(view_stride(&View::Shader(0, Some(desc))), Some(16));
+    assert!(publish_stride_after_write(&View::Shader(0, Some(desc))));
+    assert!(publish_stride_after_write(&View::Constant(0, 256)));
+    for kind in [
+        D3D12_SRV_DIMENSION_TEXTURE2D,
+        D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+    ] {
+        desc[1] = kind.0 as u32;
+        assert!(!publish_stride_after_write(&View::Shader(0, Some(desc))));
+    }
 }
 
 /// Host heaps' GPU ranges (start, bytes, bytes per slot, sampler), for
@@ -521,6 +548,7 @@ impl HostHeap {
             dynamic,
             dynamic_base,
             sampler,
+            buffer_views_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
             heap_view: Default::default(),
             made: Mutex::new(vec![0; count as usize]),
             made_fast: (0..count as usize)
@@ -2100,7 +2128,12 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
-            if !jaxe_shader::emit::host_is_amd_vendor() {
+            // Readers that miss the fast path wait for the made lock.
+            let fast = &self.made_fast[index as usize];
+            fast.store(0, std::sync::atomic::Ordering::Release);
+            let publish_after =
+                jaxe_shader::emit::host_is_amd_vendor() && publish_stride_after_write(&view);
+            if !publish_after {
                 self.note_buffer(index, Some(&view));
             }
             // A view of a texture object that has no host copy yet waits
@@ -2154,7 +2187,6 @@ impl HostHeap {
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
             let next_made = if later { 0 } else { key };
             made[index as usize] = next_made;
-            self.made_fast[index as usize].store(next_made, std::sync::atomic::Ordering::Release);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -2193,8 +2225,6 @@ impl HostHeap {
                     // be shown.) It shows nothing of the registry.
                     (None, _) => {
                         made[index as usize] = 0;
-                        self.made_fast[index as usize]
-                            .store(0, std::sync::atomic::Ordering::Release);
                         crate::texevents::unshown(handle);
                     }
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
@@ -2221,7 +2251,7 @@ impl HostHeap {
                 }
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
-            if jaxe_shader::emit::host_is_amd_vendor() {
+            if publish_after {
                 self.note_buffer(index, Some(&view));
             }
             let kept = kept.map(|k| k.0);
@@ -2235,6 +2265,8 @@ impl HostHeap {
                     .unwrap_or(0),
             );
             self.keep(index, kept.flatten());
+            // The event path can reset the key if its texture is unavailable.
+            fast.store(made[index as usize], std::sync::atomic::Ordering::Release);
         }
         Some(view)
     }

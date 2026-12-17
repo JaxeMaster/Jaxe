@@ -295,6 +295,13 @@ pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
 }
 
+pub(crate) mod rx6000;
+
+/// Additional distance-aware reduction for the band selected by the title.
+pub fn texture_drop_for_band(band: u32) -> u32 {
+    rx6000::drop_at(band, texture_drop())
+}
+
 /// The texture detail's line for the menu: empty when it takes effect.
 pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
