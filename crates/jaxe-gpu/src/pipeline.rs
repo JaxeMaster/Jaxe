@@ -57,6 +57,8 @@ pub(crate) struct ComputeHead {
 /// A shader container a title passed, shared by every pipeline with the
 /// same bytes.
 pub(crate) struct Shader {
+    /// Depth and culling results feed the next indirect dispatch.
+    pub(crate) cull: bool,
     pub(crate) reflection: Option<&'static str>,
     pub(crate) stage: &'static str,
     /// The first 8 bytes of its BLAKE3, as logged.
@@ -113,6 +115,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Arc::new(Shader {
                 stage,
+                cull: crate::cullfirst::of_container(stage, bytes),
                 reflection: if stage == "compute" && crate::lighting::watch_reflections() {
                     crate::lighting::reflection_role(&full.to_hex()[..16], bytes)
                 } else { None },
@@ -413,6 +416,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
         reflection: None,
+        cull: first.cull,
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
         ray_miss: false,
@@ -715,7 +719,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         let value = std::env::var("JAXE_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() {
+    if hashes.is_empty() || (crate::cullfirst::on() && shaders.iter().any(|s| s.cull)) {
         return None;
     }
     shaders
