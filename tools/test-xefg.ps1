@@ -17,7 +17,7 @@ foreach ($node in $ast.EndBlock.Statements) {
     }
 }
 function Get-UltrawideSize { $null }
-function Test-OldEngine { $false }
+function Test-Rx6000Package { $false }
 function Test-WindowsHdr { $false }
 $hw = @{ Gen = 'RDNA4'; IsAMD = $true }
 $Defaults.Resolution = '1080p'

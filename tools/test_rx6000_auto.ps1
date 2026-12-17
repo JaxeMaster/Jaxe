@@ -5,8 +5,19 @@ $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher)
 if ($errors) { throw $errors[0] }
 foreach ($helper in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Test-WantOldEngine','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy'
+    $n.Name -in 'Test-WantOldEngine','Test-Rx6000Package','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
+        'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+        'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
+        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$') {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+function Get-UltrawideSize { $null }
+function Test-WindowsHdr { $false }
 $Bin=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory $Bin | Out-Null
 $ExeMain=Join-Path $Bin 'jaxe.exe'
@@ -30,7 +41,58 @@ try {
     $map=@{JAXE_RX6000_AUTO='0'}
     Set-StreamPolicy $hw $auto 'Series X' $map
     if ($map.Contains('JAXE_STREAM_PRESSURE_MB')) {throw 'Auto opt-out ignored'}
-    'RX 6000 engine and rollback checks passed'
+    $Root = $Bin
+    $Defaults.Resolution = '1440p'
+    $Defaults.FrameRate = '60'
+    $Defaults.UpscaleQuality = 'Quality'
+    $Defaults.Console = 'Profile'
+    $Defaults.CrashData = 'On'
+    $Defaults.Engine = 'Auto'
+    $Defaults.StreamBudget = 'Auto'
+    $hw.Threads = 24
+    $hw.RamGB = 32
+    foreach ($card in '6700M','6700 XT') {
+        $hw.Gpu = "AMD Radeon RX $card"
+        $hw.VramGB = if ($card -eq '6700M') { 10 } else { 12 }
+        $Defaults.MeshGuard = 'Auto'
+        $map = (Get-Launch $hw $Defaults).Env
+        if ($map.JAXE_SHADER_REPLACE -ne (Join-Path $Bin 'shader-replace-rx6000')) { throw "Missing $card package" }
+        foreach ($k in 'MESH_WAVE32','SMART_TRIM','COPY_ON_GRAPHICS','HEAP_FIRST_LANE','GUARD_MESH_INDIRECT') {
+            if ($map["JAXE_$k"] -ne 1) { throw "Missing $k on $card" }
+        }
+        if ($map.JAXE_MESH_COUNTS -ne 'exact' -or $map.JAXE_STREAM_PRESSURE_MB -ne 3000) { throw "$card profile" }
+        if ($map.JAXE_TEST_RX6700XT -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Diagnostic settings leaked' }
+    }
+    $Defaults.MeshGuard = 'Off'
+    $Defaults.Engine = 'RX 6000 build'
+    $legacy = (Get-Launch $hw $Defaults).Env
+    if ($legacy.JAXE_MESH_WAVE32 -or $legacy.JAXE_GUARD_MESH_INDIRECT -ne 0) { throw 'Legacy defaults changed' }
+    $Defaults.Engine = 'Auto'
+    $hw.Gpu = 'AMD Radeon RX 9070 XT'
+    if (Test-MeshGuardGpu $hw) { throw 'Wrong guard model' }
+    $hw.Gen = 'RDNA4'
+    $hw.VramGB = 16
+    $script:MeshGuardTest = $true
+    $map = (Get-Launch $hw $Defaults).Env
+    if ($map.JAXE_GUARD_MESH_INDIRECT -ne 1 -or $map.JAXE_MESH_COUNTS -ne 'exact' -or
+        $map.JAXE_TEST_RX6700XT -or $map.JAXE_STREAM_PRESSURE_MB) { throw 'Native test profile' }
+    $script:MeshGuardTest = $false
+    $hw.Gen = 'RDNA2'
+    $hw.VramGB = 12
+    $script:Rx6700Test = $true
+    $launch = Get-Launch $hw $Defaults
+    $map = $launch.Env
+    if ($map.JAXE_TEST_RX6700XT -ne 1 -or $map.JAXE_PRELOAD_THREADS -ne 24 -or
+        $map.JAXE_GUARD_MESH_INDIRECT -ne 1 -or $map.JAXE_D3D12_DRED -ne 1 -or
+        ($launch.Cmd -join ' ') -notmatch '--card-budget 10240' -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Forced profile' }
+    $script:MeshLaneTest = $true
+    $map = (Get-Launch $hw $Defaults).Env
+    if ($map.JAXE_HEAP_NONUNIFORM -ne 'default,59b1ba494f18c894') { throw 'Wrong per-lane shader' }
+    $Defaults.Extra = 'JAXE_GUARD_MESH_INDIRECT=0;JAXE_PRELOAD_THREADS=12;JAXE_CARD_BUDGET_MB=9216'
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.Env.JAXE_GUARD_MESH_INDIRECT -ne 0 -or $launch.Env.JAXE_PRELOAD_THREADS -ne 12 -or
+        ($launch.Cmd -join ' ') -notmatch '--card-budget 9216') { throw 'Extra lost priority' }
+    'RX 6000 launch, test profile and rollback checks passed'
 } finally {
     foreach ($file in $ExeRx6000,$Rx6000Stamp) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }
     Remove-Item -LiteralPath $Bin

@@ -1,0 +1,105 @@
+//! Opt-in regression using the user's own created-shaders.bin. This creates
+//! pipelines on the default D3D12 adapter without launching the game.
+#![cfg(all(windows, feature = "host"))]
+
+use jaxe_shader::emit::{self, host::Host};
+use std::collections::HashMap;
+
+const MESH: &str = "45f081396c2c59ba";
+const PIXEL: &str = "59b1ba494f18c894";
+const CULL: &str = "3b471c122be79b3e";
+
+fn shaders(cache: &[u8]) -> HashMap<String, &[u8]> {
+    let mut found = HashMap::new();
+    let mut bytes = &cache[8..];
+    while let Some((size, rest)) = bytes.split_first_chunk::<4>() {
+        let n = u32::from_le_bytes(*size) as usize;
+        let (shader, remaining) = rest.split_at(n);
+        bytes = remaining;
+        let hash = blake3::hash(shader).to_hex();
+        let id = &hash.as_str()[..16];
+        if matches!(id, MESH | PIXEL | CULL) {
+            found.insert(id.to_owned(), shader);
+            if found.len() == 3 {
+                break;
+            }
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "requires JAXE_MESH_TEST_CACHE, exact counts, DXC, DXV and D3D12 mesh hardware"]
+fn teleport_mesh_bounds() {
+    assert_eq!(std::env::var("JAXE_MESH_COUNTS").as_deref(), Ok("exact"));
+    let file = std::env::var_os("JAXE_MESH_TEST_CACHE").unwrap();
+    let cache = std::fs::read(file).unwrap();
+    let inputs = shaders(&cache);
+    emit::set_view_heap_limit(999_999);
+    emit::set_view_title_limit(606_782);
+    emit::set_host_amd(true);
+    emit::set_host_max_wave(64);
+    emit::set_host_native_16bit(true);
+    emit::set_host_rdna(true);
+    emit::set_host_rdna2(true);
+
+    let mesh = emit::translate(inputs[MESH]).unwrap();
+    let pixel = emit::translate(inputs[PIXEL]).unwrap();
+    let cull = emit::translate(inputs[CULL]).unwrap();
+    let probe = emit::translate_mesh_probe(inputs[MESH], emit::heap_view_slot() + 3).unwrap();
+    assert_eq!(emit::translate(inputs[MESH]).unwrap().dxil, mesh.dxil);
+    let asm = |dxil: &[u8]| {
+        let path = std::env::temp_dir().join(format!("jaxe-mesh-{}.dxil", std::process::id()));
+        std::fs::write(&path, dxil).unwrap();
+        let valid = std::process::Command::new("dxv")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let dump = std::process::Command::new("dxc")
+            .arg("-dumpbin")
+            .arg(&path)
+            .output()
+            .unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(valid.status.success(), "{valid:?}");
+        assert!(dump.status.success(), "{dump:?}");
+        String::from_utf8(dump.stdout).unwrap()
+    };
+    for (shader, instrumented) in [(&mesh, false), (&probe, true)] {
+        let ir = asm(&shader.dxil);
+        let (before, after) = ir
+            .split_once("call void @dx.op.setMeshOutputCounts(")
+            .unwrap();
+        assert!(before.contains("call void @dx.op.barrier("));
+        let args = after.split_once(')').unwrap().0;
+        let counts: Vec<_> = args.split(", i32 ").skip(1).collect();
+        assert_eq!(counts.len(), 2);
+        for n in &counts {
+            assert!(n.starts_with('%'));
+            assert!(
+                after
+                    .lines()
+                    .any(|line| line.contains("icmp ult i32") && line.ends_with(n))
+            );
+        }
+        let vertex = counts[0];
+        let refs = after
+            .lines()
+            .filter(|line| line.contains("icmp uge i32") && line.ends_with(vertex));
+        assert!(refs.count() >= 3);
+        assert!(after.contains("@dx.op.storeVertexOutput"));
+        assert!(after.contains("@dx.op.emitIndices"));
+        assert_eq!(after.contains("@dx.op.atomicBinOp.i32"), instrumented);
+    }
+    assert_eq!(
+        asm(&pixel.dxil)
+            .matches("call void @dx.op.discard(")
+            .count(),
+        1
+    );
+    asm(&cull.dxil);
+    let host = Host::new().unwrap();
+    host.compute_pipeline(&cull).unwrap();
+    host.mesh_pipeline(&mesh, &pixel).unwrap();
+    host.mesh_pipeline(&probe, &pixel).unwrap();
+}

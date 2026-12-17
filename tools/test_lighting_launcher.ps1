@@ -138,7 +138,9 @@ if ($Reference) {
 # Exercise the real Get-Launch path used by Play and Compile Shaders.
 function Get-UltrawideSize { $null }
 function Test-WindowsHdr { $false }
-function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
+function Test-Rx6000Package($hw, $s) { $s.Engine -eq 'RX 6000 build' }
+$ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
+function Select-PlayEngine { $ExeRx6000 }
 $Root = $Package
 $hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
 $Defaults.Resolution = '1440p'

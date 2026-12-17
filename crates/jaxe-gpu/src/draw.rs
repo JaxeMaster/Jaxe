@@ -9022,14 +9022,21 @@ impl State {
             } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
-                // This pair recurred at the first unfinished ExecuteIndirect.
-                // Tag its counters only. All mesh draws use the same bounds.
-                let watched = matches!(p.stages.as_slice(), [mesh, pixel, ..]
-                    if mesh.shader.hash == "4e12d1e7c112dfc2" && pixel.shader.hash == "a5650efaef2741c6");
-                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watched) {
+                use crate::indirect::MeshWatch;
+                let watch = match p.stages.as_slice() {
+                    [mesh, pixel, ..] => crate::mesh_report::watch(&mesh.shader.hash, &pixel.shader.hash),
+                    _ => MeshWatch::Other,
+                };
+                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watch) {
                     Some(scratch) => {
                         mesh_guarded = true;
-                        if watched {
+                        if watch == MeshWatch::Teleport {
+                            static TELEPORT: std::sync::Once = std::sync::Once::new();
+                            TELEPORT.call_once(|| {
+                                tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching teleport pair")
+                            });
+                        }
+                        if watch == MeshWatch::Original {
                             static PAIR: std::sync::Once = std::sync::Once::new();
                             PAIR.call_once(|| {
                                 tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching pair")
@@ -9044,6 +9051,9 @@ impl State {
                         Some(scratch)
                     }
                     None => {
+                        if watch == MeshWatch::Teleport {
+                            crate::mesh_report::skipped();
+                        }
                         static FAILED: std::sync::Once = std::sync::Once::new();
                         FAILED.call_once(|| tracing::warn!(
                             stride, max, offset,

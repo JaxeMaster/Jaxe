@@ -814,13 +814,9 @@ impl Shader {
         self.annotate(block, h, props0, props.1)
     }
 
-    /// Stores, in `block`, the loop report's entry of the loop at console
-    /// offset `offset` of program `hash` ([`loop_report_entry`]) through the
-    /// view at [`loop_report_slot`]. Every lane that gets here stores the
-    /// same dwords.
-    pub fn report_loop(&mut self, block: usize, hash: u64, offset: u32) {
-        let (entry, d) = loop_report_entry(hash, offset);
-        let slot = self.m.i32(loop_report_slot());
+    /// The host reserves these UAV slots outside the title's descriptor range.
+    pub fn report_handle(&mut self, block: usize, slot: u32) -> V {
+        let slot = self.m.i32(slot);
         let (s, n) = (self.m.bool(false), self.m.bool(false));
         let h = self.op(
             block,
@@ -833,6 +829,16 @@ impl Shader {
         // (a raw buffer, writable)
         let h = self.annotate(block, h, 11 | 0x1000, 0);
         self.flags |= flags::RESOURCE_HEAP | flags::RAW_BUFFERS;
+        h
+    }
+
+    /// Stores, in `block`, the loop report's entry of the loop at console
+    /// offset `offset` of program `hash` ([`loop_report_entry`]) through the
+    /// view at [`loop_report_slot`]. Every lane that gets here stores the
+    /// same dwords.
+    pub fn report_loop(&mut self, block: usize, hash: u64, offset: u32) {
+        let (entry, d) = loop_report_entry(hash, offset);
+        let h = self.report_handle(block, loop_report_slot());
         let at = self.m.i32(entry * 16);
         let undef = self.m.undef(self.t.i32);
         let [d0, d1, d2, d3] = d.map(|x| self.m.i32(x));

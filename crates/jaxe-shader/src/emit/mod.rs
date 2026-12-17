@@ -689,6 +689,12 @@ pub struct UserData {
     pub dword: u32,
 }
 
+/// Build an uncached diagnostic variant. The host must bind a raw UAV with three
+/// u32 counters at `slot` for the lifetime of every pipeline using this variant.
+pub fn translate_mesh_probe(container: &[u8], slot: u32) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_probe(slot, || translate(container))
+}
+
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {

@@ -1,6 +1,7 @@
 ﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
-param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit)
+param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
+      [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -77,7 +78,7 @@ $Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-eng
 $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
-function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Test-Rx6000Package($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
 function Use-Engine($hw, $s) {
     $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
     if ((Test-WantOldEngine $hw $s) -and $stale) {
@@ -102,7 +103,7 @@ function Use-Engine($hw, $s) {
     $script:Exe = Select-PlayEngine $hw $s
 }
 function Select-PlayEngine($hw, $s) {
-    if (!(Test-OldEngine $hw $s)) { return $ExeMain }
+    if (!(Test-Rx6000Package $hw $s)) { return $ExeMain }
     if ($hw.Gen -eq 'RDNA2' -and $s.Engine -eq 'Auto' -and
         (Test-Path -LiteralPath $Rx6000Stamp -PathType Leaf) -and
         [IO.File]::ReadAllText($Rx6000Stamp).Trim() -eq $Rx6000Ver) { return $ExeMain }
@@ -566,7 +567,7 @@ function Test-RadeonLightingFiles($dir) {
 }
 
 function Test-MeshGuardGpu($hw) {
-    return $hw.Gpu -match '\bRX\s*7900\s*XTX?\b'
+    return $hw.Gpu -match '\bRX\s*(6700\s*(M|XT)|7900\s*XTX?)\b'
 }
 
 function Set-UploadPolicy($settings, $envMap) {
@@ -920,7 +921,10 @@ function Get-Launch($hw, $s) {
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
-    $oldEngine = Test-OldEngine $hw $s
+    # The current executable can use the separate RX 6000 shader package.
+    # Gate engine features on the executable that Play actually selected.
+    $rxPackage = Test-Rx6000Package $hw $s
+    $oldEngine = $rxPackage -and (Select-PlayEngine $hw $s) -eq $ExeRx6000
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
@@ -935,7 +939,7 @@ function Get-Launch($hw, $s) {
         $e.JAXE_FRAME_WARP_SMOOTH = ([string]$s.FwSmooth).TrimEnd('%')
         $e.JAXE_FRAME_WARP_PAD_DPS = $(if ($s.FwPad -eq 'Off') { '0' } else { [string]$s.FwPad })
     }
-    if ($oldEngine) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
+    if ($rxPackage) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
     # 2026-12-17: every RDNA card gets the batching (most RX 6000 / 7000 players never set the switches); Extra
@@ -955,10 +959,9 @@ function Get-Launch($hw, $s) {
     if ($rdna) {
         foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
+    # Current RDNA engine defaults. Extra can re-enable asynchronous compute.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
-    # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
-    # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
+    # Prefer wave32 for mesh programs and build acceleration structures for fast tracing.
     if ($rdna) { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
     # RX 6000 / 7000 under 10 GB: the swap chain no bigger than the monitor. The console's interface plane is 4K, so
     # every PC presented 3840x2160 and Windows scaled it down; on 8 GB cards those buffers (and XeSS frame
@@ -1070,6 +1073,20 @@ function Get-Launch($hw, $s) {
     # 1920 wide (the reference build's render size), unless a pick or an explicit resolution says
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
+    # One-run diagnostics. Preserve the user's explicit Extra overrides.
+    if (($script:MeshGuardTest -or $script:MeshLaneTest -or $script:Rx6700Test) -and $hw.IsAMD -and !$s.Contains('_Bench')) {
+        $e.JAXE_D3D12_DRED = 1
+        $e.JAXE_GUARD_MESH_INDIRECT = 1
+        $e.JAXE_MESH_COUNTS = 'exact'
+        $e.JAXE_HEAP_FIRST_LANE = 1
+        $e.JAXE_LOG = 'info'
+        if ($script:MeshLaneTest) { $e.JAXE_HEAP_NONUNIFORM = 'default,59b1ba494f18c894' }
+        if ($script:Rx6700Test) {
+            $e.JAXE_TEST_RX6700XT = 1
+            $e.JAXE_PRELOAD_THREADS = 24
+            $e.JAXE_CARD_BUDGET_MB = 10240
+        }
+    }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
@@ -1077,7 +1094,7 @@ function Get-Launch($hw, $s) {
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $false }  # opt-in: +1.3 GB VRAM on the RX 9070 XT bench (memory stack off)
     $extra.Remove('JAXE_RADEON_LIGHTING')
-    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
+    if ($wanted -and $hw.IsAMD -and !$rxPackage -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
         Set-RadeonLighting $e
         $e.JAXE_RADEON_LIGHTING = '1'
         # Keep every copy. Suppress the four verbose records per frame unless
@@ -1109,7 +1126,7 @@ function Get-Launch($hw, $s) {
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
-    if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
+    if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($e.JAXE_RADEON_LIGHTING -eq '1') { $sum += ', Radeon lighting' }
@@ -2605,7 +2622,20 @@ function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
 function Start-Game($s, $hw) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
+    if ($script:Rx6700Test -and !$s.Contains('_Bench')) {
+        # These choices only affect this launch. Keep the saved settings intact.
+        $oneRun = @{}
+        foreach ($k in $s.Keys) { $oneRun[$k] = $s[$k] }
+        $s = $oneRun
+        $s.Engine = 'Auto'
+        $s.Profile = 'RX 6000'
+        $s.ModMenu = 'On'
+        $s.StreamBudget = 'Auto'
+    }
     Use-Engine $hw $s
+    if (($script:MeshGuardTest -or $script:MeshLaneTest -or $script:Rx6700Test) -and $Exe -ne $ExeMain) {
+        throw 'Mesh diagnostics need the current engine. The launcher selected the legacy executable.'
+    }
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
@@ -3226,6 +3256,11 @@ function Start-Compile {
 # ---------- window ----------
 try {
 $hw = Get-Hardware
+if ($Rx6700Test) {
+    if (!$hw.IsAMD -or $Benchmark -or $Tune -or $IrradianceLimit) { throw 'RX 6700 XT test mode requires normal play on an AMD GPU.' }
+    $hw.Gen = 'RDNA2'
+    $hw.VramGB = 12
+}
 $firstEver = -not (Test-Path -LiteralPath $Ini)
 $s = Load-Settings
 # The very first start only: the PC's own best settings (Detect best settings), with a fixed resolution from the card's
@@ -7003,7 +7038,7 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
-    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
+    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU, at most 8 on AMD cards (their driver crashes under more; half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
@@ -9019,7 +9054,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
         ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
-        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. May reduce performance or hide geometry.')
+        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')

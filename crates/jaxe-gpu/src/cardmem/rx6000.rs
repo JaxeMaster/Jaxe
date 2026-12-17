@@ -23,12 +23,19 @@ fn matches_card(name: &str) -> bool {
 }
 
 pub(crate) fn init(name: &str, amd: bool) -> bool {
-    let supported = amd && matches_card(name);
-    let enabled = supported
-        && !matches!(
-            std::env::var("JAXE_RX6000_AUTO").as_deref(),
-            Ok("0" | "off")
+    // Profile-only smoke test. Never spoof device feature queries or driver
+    // workarounds. The launcher also selects the 12 GB streaming policy.
+    let forced = amd && std::env::var("JAXE_TEST_RX6700XT").is_ok_and(|v| v.trim() == "1");
+    if forced {
+        tracing::info!(
+            actual = %name.trim_end_matches(char::from(0)),
+            "SMOKE ONLY: RX 6700 XT adaptive profile forced on real AMD adapter"
         );
+    }
+    let supported = amd && (matches_card(name) || forced);
+    let enabled = supported
+        && !std::env::var("JAXE_RX6000_AUTO")
+            .is_ok_and(|s| s.trim() == "0" || s.trim().eq_ignore_ascii_case("off"));
     ENABLED.store(enabled, Relaxed);
     if supported {
         tracing::info!(enabled, "RX 6000 adaptive streaming and shading");

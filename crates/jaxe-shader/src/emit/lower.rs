@@ -703,6 +703,8 @@ struct Lower<'a> {
     /// `s_barrier` is followed by the output counts, and the shared-memory dword the request
     /// is kept in (the next one: whether the request's own path exported a primitive).
     mesh_counts: Option<(usize, u32)>,
+    /// SSA operands of SetMeshOutputCounts, dominating the exact path's exports.
+    mesh_limits: Option<(V, V)>,
     /// With [`Lower::mesh_counts`]: the IR blocks the allocation request dominates, which the
     /// requesting thread alone runs; their exports are left out.
     alloc_region: HashSet<usize>,
@@ -3019,10 +3021,33 @@ pub(super) fn with_measured_descriptors<R>(f: impl FnOnce() -> R) -> R {
 thread_local! {
     /// See [`with_lane_pairs`].
     static LANE_PAIRS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MESH_PROBE: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     /// See [`with_quad_mask`].
     static QUAD_MASK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_kills_going_on`].
     static KILLS_GO_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn mesh_probe_does_not_leak_into_cached_translation() {
+    assert_eq!(MESH_PROBE.get(), None);
+    with_mesh_probe(12, || {
+        assert_eq!(MESH_PROBE.get(), Some(12));
+        let _ = std::panic::catch_unwind(|| with_mesh_probe(18, || panic!("test")));
+        assert_eq!(MESH_PROBE.get(), Some(12));
+    });
+    assert_eq!(MESH_PROBE.get(), None);
+}
+
+pub(super) fn with_mesh_probe<T>(slot: u32, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<u32>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            MESH_PROBE.set(self.0);
+        }
+    }
+    let _restore = Restore(MESH_PROBE.replace(Some(slot)));
+    f()
 }
 
 /// Runs `f` with every lane of a pixel program going on past its kills ([`Lower::quad_live`]
@@ -3897,6 +3922,7 @@ impl<'a> Lower<'a> {
             relay: None,
             no_barrier,
             mesh_counts,
+            mesh_limits: None,
             alloc_region,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
@@ -7646,7 +7672,14 @@ impl<'a> Lower<'a> {
             let below = self.s.m.cmp(c, pred::IULT, x, max);
             self.s.m.select(c, below, x, max)
         };
-        let (v, p) = (within(v, mesh.max_vertices), within(p, mesh.max_primitives));
+        // Each lane writes at most its own vertex. Even a degenerate triangle
+        // needs a valid vertex zero, so a group with no vertices emits nothing.
+        let v = within(v, mesh.max_vertices.min(threads));
+        let p = within(p, mesh.max_primitives);
+        let zero = self.s.m.i32(0);
+        let has_vertices = self.s.m.cmp(c, pred::NE, v, zero);
+        let p = self.s.m.select(c, has_vertices, p, zero);
+        self.mesh_limits = Some((v, p));
         let void = self.s.t.void;
         self.s
             .op(c, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
@@ -8869,7 +8902,9 @@ impl<'a> Lower<'a> {
             Fields::Sopp { imm } if name == "s_sendmsg" && *imm & 0xF == GS_ALLOC_REQ => {
                 self.mesh_request(inst)
             }
-            Fields::Sopp { .. } if name == "s_barrier" && self.no_barrier.contains(&b) => Ok(()),
+            // The exact count path adds shared memory even to programs that used none.
+            Fields::Sopp { .. }
+                if name == "s_barrier" && !counts_here && self.no_barrier.contains(&b) => Ok(()),
             Fields::Sopp { .. } if name == "s_barrier" => {
                 // Thread-group sync with a shared-memory fence, and a UAV
                 // fence when the program writes UAVs (the waits before an
@@ -15972,26 +16007,7 @@ impl<'a> Lower<'a> {
         // A mesh lane writes its own vertex or primitive, where it exports.
         let at = if mesh {
             let flat = self.mesh_thread();
-            let limit = if let Some(m) = self.s.mesh {
-                if primitive {
-                    m.max_primitives
-                } else {
-                    m.max_vertices
-                }
-            } else {
-                0
-            };
-            let threads = self.s.threads.map(|t| t[0]).unwrap_or(u32::MAX);
-            let mesh_guard = if limit > 0 && threads > limit {
-                let lim = self.s.m.i32(limit);
-                let in_bounds = self.s.m.cmp(self.cur, pred::IULT, flat, lim);
-                match guard {
-                    Some(g) => Some(self.s.m.bin(self.cur, Bin::And, g, in_bounds)),
-                    None => Some(in_bounds),
-                }
-            } else {
-                guard
-            };
+            let mesh_guard = self.mesh_output_guard(flat, primitive, guard)?;
             self.begin_guarded(mesh_guard)
         } else {
             None
@@ -16061,27 +16077,63 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    // Count rejected instructions, not components or all inactive lanes.
+    fn report_mesh_reject(&mut self, rejected: V, word: u32, slot: u32) {
+        let at = self.begin_guarded(Some(rejected));
+        let c = self.cur;
+        let h = self.s.report_handle(c, slot);
+        let (add, byte, one) = (self.s.m.i32(0), self.s.m.i32(word * 4), self.s.m.i32(1));
+        let undef = self.s.m.undef(self.s.t.i32);
+        self.s.op(
+            c,
+            "atomicBinOp.i32",
+            Attr::NoUnwind,
+            self.s.t.i32,
+            78,
+            &[h, add, byte, undef, undef, one],
+        );
+        self.end_guarded(at, &[]);
+    }
+
+    fn mesh_output_guard(
+        &mut self,
+        flat: V,
+        primitive: bool,
+        guard: Option<V>,
+    ) -> Result<Option<V>, Why> {
+        let Some(mesh) = self.s.mesh else { return Ok(guard) };
+        let limit = if self.mesh_counts.is_some() {
+            let (v, p) = self.mesh_limits.ok_or("mesh export before exact counts")?;
+            if primitive { p } else { v }
+        } else {
+            let n = if primitive { mesh.max_primitives } else { mesh.max_vertices };
+            if self.s.threads.is_some_and(|t| t[0] <= n) {
+                return Ok(guard);
+            }
+            self.s.m.i32(n)
+        };
+        let c = self.cur;
+        let active = |this: &mut Self, test| match guard {
+            Some(g) => this.s.m.bin(c, Bin::And, g, test),
+            None => test,
+        };
+        let inside = self.s.m.cmp(c, pred::IULT, flat, limit);
+        let allowed = active(self, inside);
+        if let Some(slot) = MESH_PROBE.get() {
+            let outside = self.s.m.cmp(c, pred::IUGE, flat, limit);
+            let rejected = active(self, outside);
+            self.report_mesh_reject(rejected, u32::from(primitive), slot);
+        }
+        Ok(Some(allowed))
+    }
+
     /// Mesh: `exp prim` as the lane's primitive. Bit 31 culls it (all
     /// indices 0: no area).
     fn emit_indices(&mut self, e: &Export, guard: Option<V>) -> Result<(), Why> {
         let v = e.values[0].ok_or("a primitive export without its indices")?;
         let x = self.i32_of(v)?;
         let flat = self.mesh_thread();
-        let guard = if let Some(mesh) = self.s.mesh {
-            let threads = self.s.threads.map(|t| t[0]).unwrap_or(u32::MAX);
-            if threads > mesh.max_primitives {
-                let p = self.s.m.i32(mesh.max_primitives);
-                let in_bounds = self.s.m.cmp(self.cur, pred::IULT, flat, p);
-                match guard {
-                    Some(g) => Some(self.s.m.bin(self.cur, Bin::And, g, in_bounds)),
-                    None => Some(in_bounds),
-                }
-            } else {
-                guard
-            }
-        } else {
-            guard
-        };
+        let guard = self.mesh_output_guard(flat, true, guard)?;
         let at = self.begin_guarded(guard);
         let c = self.cur;
         let z = self.s.m.i32(0);
@@ -16089,9 +16141,12 @@ impl<'a> Lower<'a> {
         // A primitive that names a vertex past the declared count, or one
         // no lane writes (lane n writes vertex n alone), is culled too: the
         // host would read a vertex nothing set, at any position.
-        let written = self.s.mesh.map(|m| {
-            m.max_vertices
-                .min(self.s.threads.map_or(u32::MAX, |t| t[0]))
+        let intentional = culled;
+        let written = self.mesh_limits.map(|(v, _)| v).or_else(|| {
+            self.s.mesh.map(|m| {
+                let lanes = self.s.threads.map_or(u32::MAX, |t| t[0]);
+                self.s.m.i32(m.max_vertices.min(lanes))
+            })
         });
         let mut indices = [z; 3];
         for (k, slot) in indices.iter_mut().enumerate() {
@@ -16102,12 +16157,16 @@ impl<'a> Lower<'a> {
             let i = self.s.m.bin(c, Bin::LShr, x, shift);
             let i = self.s.m.bin(c, Bin::And, i, mask);
             if let Some(n) = written {
-                let n = self.s.m.i32(n);
                 let past = self.s.m.cmp(c, pred::IUGE, i, n);
                 culled = self.s.m.bin(c, Bin::Or, culled, past);
             }
             *slot = i;
         }
+        if let Some(slot) = MESH_PROBE.get() {
+            let invalid = self.s.m.bin(c, Bin::Xor, culled, intentional);
+            self.report_mesh_reject(invalid, 2, slot);
+        }
+        let c = self.cur;
         let mut args = vec![flat];
         for i in indices {
             args.push(self.s.m.select(c, culled, z, i));

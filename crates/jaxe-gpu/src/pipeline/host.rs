@@ -916,7 +916,26 @@ impl HostPipeline {
                     return None;
                 }
             };
+        // The extra UAV is accessed only for this exact shader pair. The PSO
+        // cache hashes the selected bytes, while the shader cache stays clean.
+        let probe = mesh.zip(find("pixel")).and_then(|(ms, ps)| {
+            if crate::indirect::mesh_guard_enabled()
+                && crate::mesh_report::watch(&ms.hash, &ps.hash) == crate::indirect::MeshWatch::Teleport
+                && !ms.translated()?.replaced
+                && !translation(ps, quad)?.replaced
+            {
+                crate::mesh_report::variant(&ms.container)
+            } else {
+                None
+            }
+        });
         let code = |i: usize| {
+            if i == 0 && let Some(dxil) = probe {
+                return D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: dxil.as_ptr().cast(),
+                    BytecodeLength: dxil.len(),
+                };
+            }
             stages
                 .get(i)
                 .and_then(|&(s, _, quad)| translation(s, quad))

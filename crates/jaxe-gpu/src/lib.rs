@@ -130,6 +130,7 @@ pub use lighting_probe::set_lighting_ui;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod mesh_report;
 mod memory;
 pub mod memory_saver;
 mod nodof;
