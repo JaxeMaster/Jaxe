@@ -145,6 +145,12 @@ $Defaults.Resolution = '1440p'
 $Defaults.UpscaleQuality = 'Ultra Quality'
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
+# The bundled launcher now requires explicit lighting opt-in, including RDNA4.
+$defaultLaunch = Get-Launch $hw $Defaults
+if ($defaultLaunch.Env.JAXE_RADEON_LIGHTING -or $defaultLaunch.Env.JAXE_IRRADIANCE_GUARD) {
+    throw 'Unexpected lighting profile on default launch'
+}
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
 $normal = Get-Launch $hw $Defaults
 foreach ($key in $expected.Keys) {
     if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }
@@ -161,10 +167,10 @@ $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
 $off = Get-Launch $hw $Defaults
 if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or
     $off.Env.JAXE_FAST_COMPUTE_SHADERS -ne 1 -or $off.Env.JAXE_RT_FAST_TRACE -ne 1) { throw 'Opt-out failed' }
-$Defaults.Extra = 'JAXE_LOG=info;JAXE_IRRADIANCE_LIMIT_TRACE=0'
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1;JAXE_LOG=info;JAXE_IRRADIANCE_LIMIT_TRACE=0'
 $custom = Get-Launch $hw $Defaults
 if ($custom.Env.JAXE_LOG -ne 'info' -or $custom.Env.JAXE_IRRADIANCE_LIMIT_TRACE -ne '0') { throw 'Extra lost priority' }
-$Defaults.Extra = 'JAXE_SHADER_REPLACE=custom'
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1;JAXE_SHADER_REPLACE=custom'
 if ((Get-Launch $hw $Defaults).Env.JAXE_IRRADIANCE_GUARD) { throw 'Changed custom shader directory' }
 $Defaults.Extra = ''
 foreach ($gen in 'RDNA2','RDNA3','RDNA3.5','Other') {
