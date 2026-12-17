@@ -445,6 +445,10 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
     use jaxe_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
+    // Also cover translations requested by pipeline jobs during list discovery.
+    // OnceLock hits never take a permit, and quad translation has already
+    // resolved its dependency on the regular shader.
+    let _permit = compile::translation();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
         Some(part) => jaxe_shader::native_programs(part.data).map_err(|e| e.to_string())?,
@@ -1037,7 +1041,9 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+mod compile;
 mod created;
+mod estimate;
 pub(crate) mod host;
 mod make;
 mod opening;
@@ -1096,14 +1102,15 @@ pub(crate) fn prepare_host() {
     blobs::prepare_host();
 }
 
-/// At the end of a run: the pipelines' blobs still queued are written
-/// (`blobs::end`), and the title's creations the lists on disk lack
-/// (`created::save`).
+/// Offline preparation includes saving the queued pipeline cache entries.
 pub fn precompile() -> Result<u64, String> {
     crate::host::host().ok_or("no D3D12 device")?;
     let made = make::precompile();
-    save_pipeline_cache();
-    Ok(made)
+    let saved = blobs::finish_precompile();
+    blobs::save_created();
+    let count = made?;
+    saved?;
+    Ok(count)
 }
 
 /// At the end of a run: the queued blobs written and the creation lists saved.

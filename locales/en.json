@@ -157,6 +157,8 @@
     "menu.when.now": "now",
     "menu.when.reset": "now, resets",
     "menu.when.start": "next start",
+    "overlay.listing_pipelines": "Reading pipeline list",
+    "overlay.translating_shaders": "Translating shaders",
     "overlay.compiling_pipelines": "Compiling pipelines",
     "perf.01pct_low": "0.1% low",
     "perf.1pct_low": "1% low",

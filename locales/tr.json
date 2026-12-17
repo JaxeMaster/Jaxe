@@ -157,6 +157,8 @@
     "menu.when.now": "hemen",
     "menu.when.reset": "hemen(sıfırla)",
     "menu.when.start": "sonraki açılış",
+    "overlay.listing_pipelines": "İşlem hatları okunuyor",
+    "overlay.translating_shaders": "Gölgelendiriciler çevriliyor",
     "overlay.compiling_pipelines": "Ardışık düzenler derleniyor",
     "perf.01pct_low": "%0,1 düşük",
     "perf.1pct_low": "%1 düşük",

@@ -160,6 +160,8 @@
     "menu.when.now": "立即生效",
     "menu.when.reset": "立即生效(重置)",
     "menu.when.start": "下次启动",
+    "overlay.listing_pipelines": "正在读取管线列表",
+    "overlay.translating_shaders": "正在转换着色器",
     "overlay.compiling_pipelines": "正在编译管线",
     "perf.01pct_low": "0.1% 低帧",
     "perf.1pct_low": "1% 低帧",

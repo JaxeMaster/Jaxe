@@ -35,6 +35,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::Shader;
+use super::estimate::{Batch, Estimate};
 use super::host::{GraphicsState, HostPipeline};
 
 /// Previously drawn graphics PSOs stay live on the next startup.
@@ -57,32 +58,28 @@ struct MemoryStatusEx {
     ull_avail_extended_virtual: u64,
 }
 
-fn system_total_ram() -> u64 {
+fn memory_status() -> Option<MemoryStatusEx> {
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
     }
+    // SAFETY: MEMORYSTATUSEX consists entirely of integers.
     let mut mem: MemoryStatusEx = unsafe { std::mem::zeroed() };
     mem.dw_length = size_of::<MemoryStatusEx>() as u32;
     // SAFETY: initialized MEMORYSTATUSEX with its required structure size.
-    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
-        mem.ull_total_phys
-    } else {
-        0
-    }
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
+}
+
+fn system_total_ram() -> u64 {
+    memory_status().map_or(0, |m| m.ull_total_phys)
+}
+
+pub(super) fn available_for_compile() -> Option<u64> {
+    memory_status().map(|m| m.ull_avail_phys.min(m.ull_avail_page_file))
 }
 
 fn system_commit() -> Option<(u64, u64)> {
-    unsafe extern "system" {
-        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
-    }
-    let mut mem: MemoryStatusEx = unsafe { std::mem::zeroed() };
-    mem.dw_length = size_of::<MemoryStatusEx>() as u32;
-    // SAFETY: initialized MEMORYSTATUSEX with its required structure size.
-    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some((
-        mem.ull_total_page_file
-            .saturating_sub(mem.ull_avail_page_file),
-        mem.ull_total_page_file,
-    ))
+    let m = memory_status()?;
+    Some((m.ull_total_page_file.saturating_sub(m.ull_avail_page_file), m.ull_total_page_file))
 }
 
 fn drawn_commit_headroom_low(headroom: u64) -> bool {
@@ -1159,7 +1156,7 @@ fn make_here(p: &Pending) {
     p.make(None);
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
-    finished();
+    finished(p);
 }
 
 /// Pipelines made by the title's threads that waited for them ([`claim`]).
@@ -1514,8 +1511,9 @@ fn listed() {
             // Translate the shaders of every listed pipeline before workers make the
             // pipelines that use them (the ones made later still find theirs done).
             let pretranslate = unique_shaders.len();
-            if pretranslate > 0 {
+            if pretranslate > 0 && WORKERS.load(Ordering::Relaxed) != 0 {
                 let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
+                TRANSLATION_TOTAL.store(pretranslate as u64, Ordering::Relaxed);
                 queue.pretranslate.extend(unique_shaders);
                 AVAILABLE.notify_all();
             }
@@ -1530,16 +1528,20 @@ fn listed() {
                 ms = began.elapsed().as_millis() as u64,
                 "pipelines: those of the title's creations in earlier runs are queued"
             );
-            LISTED_QUEUED.store(true, Ordering::Relaxed);
+            LISTED_QUEUED.store(true, Ordering::Release);
         });
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "pipelines: no thread to queue the listed ones");
-        LISTED_QUEUED.store(true, Ordering::Relaxed);
+        LIST_FAILED.store(true, Ordering::Relaxed);
+        LISTED_QUEUED.store(true, Ordering::Release);
     }
-    progress();
+    if !PREWARMING.load(Ordering::Relaxed) {
+        progress();
+    }
 }
 
 /// Whether [`listed`] has queued all it had.
+static LIST_FAILED: AtomicBool = AtomicBool::new(false);
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 
 /// Whether the title is kept at its menu ([`holding_input`]).
@@ -1570,7 +1572,7 @@ fn strict_start() -> bool {
 
 /// A benchmark must see the list queued and the queue drained before it starts.
 pub(super) fn ready_for_benchmark() -> bool {
-    LISTED_QUEUED.load(Ordering::Acquire) && !holding_input() && waiting() == 0
+    !holding_input() && current_progress(0).active.complete()
 }
 
 const HOLD_EMPTY: Duration = Duration::from_secs(3);
@@ -1610,7 +1612,7 @@ pub fn wait_until_all_made() {
         .and_then(|v| v.trim().parse::<u64>().ok())
         .map(Duration::from_secs)
         .unwrap_or(Duration::from_secs(120));
-    while WAITING.load(Ordering::Relaxed) > 0 {
+    while WAITING.load(Ordering::Relaxed) > 0 || translations_pending() {
         std::thread::sleep(Duration::from_millis(50));
         let progress = preload_progress();
         if progress != moved.0 {
@@ -1640,81 +1642,76 @@ pub fn wait_until_all_made() {
     );
 }
 
-/// The launcher's precompile (`jaxe precompile`): every pipeline earlier runs met made now, without the title, on
-/// every worker; a progress line every 2 s. Returns the count made. The made ones' blobs go to disk as at a run.
-/// Listed shaders taken for translation ahead of their pipelines: progress too while no pipeline finishes yet
-/// (the first start after an update translates them all again, minutes of it).
-static TRANSLATING: AtomicU64 = AtomicU64::new(0);
+// Jobs are counted when first queued, including ones which finish before
+// the list has been read. Promoting or claiming a job never adds to the total.
+static ENQUEUED: AtomicU64 = AtomicU64::new(0);
+static COMPUTE_PENDING: AtomicU64 = AtomicU64::new(0);
+static TRANSLATION_TOTAL: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn precompile() -> u64 {
+fn translations_pending() -> bool {
+    TRANSLATED.load(Ordering::Relaxed) < TRANSLATION_TOTAL.load(Ordering::Relaxed)
+}
+
+fn current_progress(batch_from: u64) -> Batch {
+    let listed = LISTED_QUEUED.load(Ordering::Acquire);
+    let made = FINISHED.load(Ordering::Acquire);
+    let total = ENQUEUED.load(Ordering::Acquire).max(made);
+    Batch::new(
+        listed,
+        (TRANSLATED.load(Ordering::Relaxed), TRANSLATION_TOTAL.load(Ordering::Relaxed)),
+        (made.saturating_sub(batch_from), total.saturating_sub(batch_from)),
+    )
+}
+
+/// Offline shader preparation. Never describe a timeout as a successful warm.
+pub(crate) fn precompile() -> Result<u64, String> {
     PREWARMING.store(true, Ordering::Relaxed);
     struct Offline;
     impl Drop for Offline {
         fn drop(&mut self) {
             PREWARMING.store(false, Ordering::Relaxed);
+            HOLD.store(false, Ordering::Release);
         }
     }
     let _offline = Offline;
+    let prior_failures = super::blobs::COMPILER_FAILURES.load(Ordering::Relaxed);
     let began = Instant::now();
     listed();
-    while !LISTED_QUEUED.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    if WAITING.load(Ordering::Relaxed) == 0 {
-        // No list yet: the lists are written as the game makes pipelines in play.
-        return 0;
-    }
-    let total = WAITING.load(Ordering::Relaxed).max(1);
-    let mut last = Instant::now();
-    // The last few can be compiles the driver takes minutes over (or never ends): after 60 s without one finished,
-    // the rest is left to the game, and the count of those said.
-    // (Shaders being translated ahead count as progress: none of the pipelines finishes meanwhile.)
-    let mut moved = (WAITING.load(Ordering::Relaxed), TRANSLATING.load(Ordering::Relaxed), Instant::now());
-    println!(
-        "precompile: {total} pipelines to make (compute pipelines are slow on AMD; graphics are fast)"
-    );
+    let mut eta = Estimate::default();
+    let mut printed = None;
+    let activity = || (preload_progress(), ENQUEUED.load(Ordering::Acquire));
+    let mut moved = (activity(), Instant::now());
     loop {
-        let left = WAITING.load(Ordering::Relaxed);
-        let translating = TRANSLATING.load(Ordering::Relaxed);
-        let done = total.saturating_sub(left);
-        if left < moved.0 || translating > moved.1 {
-            moved = (left, translating, Instant::now());
-        } else if !strict_start() && left > 0 && moved.2.elapsed() > Duration::from_secs(60) {
-            println!(
-                "precompile: {left} left to the game (the driver is slow on them; {done} / {total} done)"
-            );
-            break;
+        let batch = current_progress(0);
+        let p = batch.active;
+        if LIST_FAILED.load(Ordering::Acquire) {
+            return Err("could not start the pipeline list reader".into());
         }
-        if last.elapsed() >= Duration::from_secs(2) || left == 0 {
-            let elapsed = began.elapsed().as_secs_f64();
-            let rate = if elapsed > 0.5 {
-                done as f64 / elapsed
-            } else {
-                0.0
-            };
-            let eta = if rate > 0.1 { left as f64 / rate } else { 0.0 };
-            let pct = 100.0 * done as f64 / total as f64;
-            if left == 0 {
-                println!("precompile: done — {done} / {total} ({pct:.0}%), {elapsed:.0}s");
-            } else if done == 0 && translating > 0 {
-                println!("precompile: translating shaders first ({translating} so far, once after an update), {elapsed:.0}s");
-            } else if eta > 60.0 {
-                println!(
-                    "precompile: {done} / {total} ({pct:.0}%), {rate:.1}/s, ETA {:.0}m{:.0}s",
-                    eta / 60.0,
-                    eta % 60.0
-                );
-            } else {
-                println!("precompile: {done} / {total} ({pct:.0}%), {rate:.1}/s, ETA {eta:.0}s");
+        let counts = activity();
+        if counts != moved.0 {
+            moved = (counts, Instant::now());
+        }
+        if p.complete() {
+            let failures = super::blobs::COMPILER_FAILURES.load(Ordering::Relaxed) - prior_failures;
+            if failures != 0 {
+                return Err(format!("precompile incomplete after {failures} driver or memory failures"));
             }
-            last = Instant::now();
+            if p.total > 0 {
+                println!("precompile: {} {} in {:.1}s", p.title(), p.count(), began.elapsed().as_secs_f64());
+            }
+            return Ok(p.done);
         }
-        if left == 0 {
-            break;
+        if !strict_start() && moved.1.elapsed() > Duration::from_secs(60) {
+            return Err(format!("precompile stalled during {} ({}) after 60s without progress", p.title(), p.count()));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        let elapsed = began.elapsed();
+        let remaining = eta.remaining(elapsed, p, COMPUTE_PENDING.load(Ordering::Relaxed));
+        if batch.should_print(printed, elapsed) {
+            println!("precompile: {}", batch.console(remaining.as_deref()));
+            printed = Some((batch, elapsed));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    total
 }
 
 /// Pipelines made of those ever queued (by workers and by title threads).
@@ -1730,9 +1727,20 @@ fn preload_progress() -> (u64, u64) {
 
 static TRANSLATED: AtomicU64 = AtomicU64::new(0);
 
+fn count_new(p: &Pending) {
+    if p.computes() {
+        COMPUTE_PENDING.fetch_add(1, Ordering::Relaxed);
+    }
+    ENQUEUED.fetch_add(1, Ordering::Release);
+    PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+}
+
 /// One left the queue made.
-fn finished() {
-    FINISHED.fetch_add(1, Ordering::Relaxed);
+fn finished(p: &Pending) {
+    if p.computes() {
+        COMPUTE_PENDING.fetch_sub(1, Ordering::Relaxed);
+    }
+    FINISHED.fetch_add(1, Ordering::Release);
     if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
         say_drained();
     }
@@ -1748,14 +1756,17 @@ fn progress() {
     const SHOWN_FROM: u64 = 10;
     let spawned = std::thread::Builder::new().name("jaxe-pipelines-progress".into()).spawn(|| {
         // What was finished when the batch began, and since when the queue is empty.
-        let mut batch_from = FINISHED.load(Ordering::Relaxed);
+        let mut batch_from = 0;
+        let began = Instant::now();
+        let mut eta = Estimate::default();
         let mut empty_since: Option<Instant> = None;
-        let mut shown: Option<(u64, u64)> = None;
+        let mut shown = None;
         let mut stuck = (preload_progress(), Instant::now());
         let mut recorded = false;
         let mut last_counts = Instant::now();
         loop {
-            std::thread::sleep(Duration::from_millis(250));
+            let poll_ms = if shown.is_some() { 100 } else { 250 };
+            std::thread::sleep(Duration::from_millis(poll_ms));
             // Snapshot dispatched compute PSOs 600 frames (~10 s at 60 fps) after entering the world.
             if !recorded
                 && crate::capture::first_world_frame()
@@ -1773,9 +1784,10 @@ fn progress() {
                 drop(shared);
                 super::opening::record(keys);
             }
-            let waiting = WAITING.load(Ordering::Relaxed);
-            let made = FINISHED.load(Ordering::Relaxed).saturating_sub(batch_from);
-            let of = made + waiting;
+            let batch = current_progress(batch_from);
+            let p = batch.active;
+            let made = p.done;
+            let waiting = p.total.saturating_sub(p.done);
             let hold = HOLD.load(Ordering::Relaxed);
             // Let the title proceed after 60 s without a completed pipeline or shader translation
             // (a strict benchmark start keeps waiting and says so).
@@ -1791,15 +1803,16 @@ fn progress() {
                     tracing::warn!(left = waiting, "pipelines: no pipeline or shader translation completed for 60 s; remaining pipelines will be made later");
                 }
             }
-            if waiting == 0 && LISTED_QUEUED.load(Ordering::Acquire) {
+            if p.complete() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Release);
                     tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
                 }
                 if !HOLD.load(Ordering::Relaxed) {
-                    batch_from = FINISHED.load(Ordering::Relaxed);
+                    batch_from += made;
                     if shown.take().is_some() {
+                        eta = Estimate::default();
                         crate::overlay::hide_top();
                     }
                     continue;
@@ -1807,9 +1820,13 @@ fn progress() {
             } else {
                 empty_since = None;
             }
-            if (hold || of >= SHOWN_FROM) && shown != Some((made, of)) {
-                shown = Some((made, of));
-                crate::overlay::show_at_top(progress_panel(made, of));
+            if hold || p.total >= SHOWN_FROM {
+                let remaining = eta.remaining(began.elapsed(), p, COMPUTE_PENDING.load(Ordering::Relaxed));
+                let display = (batch, remaining);
+                if shown.as_ref() != Some(&display) {
+                    crate::overlay::show_at_top(progress_panel(batch, display.1.as_deref()));
+                    shown = Some(display);
+                }
             }
             // The driver's own compile of a pipeline, said every 10 s while
             // they are being made: the count, the total and the longest, by
@@ -1831,55 +1848,36 @@ fn progress() {
     }
 }
 
-/// The progress panel: the count, a bar under it, and what to do meanwhile.
-fn progress_panel(made: u64, of: u64) -> crate::overlay::Panel {
+/// Each bar has its own real total. No bar until the list is available.
+fn progress_panel(batch: Batch, eta: Option<&str>) -> crate::overlay::Panel {
     use crate::overlay::{Band, Panel, Row, Span, Tone};
-    const COLUMNS: u16 = 50;
-    let title = jaxe_core::i18n::text("overlay.compiling_pipelines");
-    const HINT: &str = "You can continue once the pipelines are compiled.";
-    let count = format!("{made} / {of}");
-    let count_w = jaxe_core::i18n::display_width(&count) as u16;
-    let filled = if of == 0 {
-        u16::MAX
-    } else {
-        (made * u64::from(u16::MAX) / of) as u16
-    };
-    Panel {
-        columns: COLUMNS,
-        rows: vec![
-            Row {
-                band: Band::Plain,
-                spans: vec![
-                    Span {
-                        column: 0,
-                        text: title.into(),
-                        tone: Tone::Text,
-                    },
-                    Span {
-                        column: COLUMNS.saturating_sub(count_w),
-                        text: count,
-                        tone: Tone::Value,
-                    },
-                ],
-            },
-            Row {
+    const COLUMNS: u16 = 64;
+    let mut rows = Vec::new();
+    for p in batch.rows() {
+        let mut count = p.count();
+        if p == batch.active && let Some(time) = eta {
+            count.push_str(&format!("  ETA {time}"));
+        }
+        let count_w = jaxe_core::i18n::display_width(&count) as u16;
+        rows.push(Row {
+            band: Band::Plain,
+            spans: vec![
+                Span { column: 0, text: p.title().into(), tone: Tone::Text },
+                Span { column: COLUMNS.saturating_sub(count_w), text: count, tone: Tone::Value },
+            ],
+        });
+        if p.total > 0 {
+            rows.push(Row {
                 band: Band::Meter {
-                    parts: vec![(filled, [120, 170, 255])],
+                    parts: vec![(p.fraction(), [120, 170, 255])],
                     mark: None,
                     thick: 4,
                 },
                 spans: Vec::new(),
-            },
-            Row {
-                band: Band::Plain,
-                spans: vec![Span {
-                    column: 0,
-                    text: HINT.into(),
-                    tone: Tone::Dim,
-                }],
-            },
-        ],
+            });
+        }
     }
+    Panel { columns: COLUMNS, rows }
 }
 
 /// Title pipelines created (with shaders): graphics and mesh, compute.
@@ -2078,7 +2076,6 @@ impl Queue {
         // title's dispatches wait for, and their shaders are the ones the
         // driver is slowest to compile.
         if let Some(shader) = self.pretranslate.pop_front() {
-            TRANSLATING.fetch_add(1, Ordering::Relaxed);
             return Some(Work::Shader(shader));
         }
         // The compute lane comes first among the queued: the title's
@@ -2159,17 +2156,17 @@ fn start(p: &Arc<Pending>, priority: u8) {
     }
     if !workers() {
         if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
+            // Thread creation failed. Count inline work in the same batch.
+            count_new(p);
             p.make(Some(p));
+            finished(p);
         }
         return;
     }
     let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            PEAK.fetch_max(
-                WAITING.fetch_add(1, Ordering::Relaxed) + 1,
-                Ordering::Relaxed,
-            );
+            count_new(p);
         }
         AVAILABLE.notify_one();
     }
@@ -2197,8 +2194,7 @@ fn next(worker: usize) -> Work {
 /// translation on the same threads, 2.06 times): 8 / 1.24 = 6.5 and
 /// 24 / 2.06 = 11.7 compiles' worth at once. Offline, 32 threads made the
 /// 83,579 listed pipelines anew in 253 s.
-fn worker_count() -> usize {
-    let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+fn worker_count(logical: usize) -> usize {
     let default_workers = if logical <= 12 {
         (logical / 2).clamp(2, 6)
     } else {
@@ -2220,26 +2216,16 @@ fn worker_count() -> usize {
             .unwrap_or(default_workers),
         None => default_workers,
     };
-    // On an AMD card the driver's own shader compiler (amdxc64) does not
-    // survive a heavy parallel load: the device is suspended
-    // (DXGI_ERROR_DEVICE_SUSPENDED, 0x887A0005) and every root signature
-    // after it is refused, so the shaders never finish building. The
-    // default is capped at 8 workers there; an explicit
-    // `JAXE_PRELOAD_THREADS` still wins.
+    // Retain the original Radeon Auto limit. The driver gate also covers
+    // explicit worker counts and the Max preset.
     if asked.is_none() && amd_host() {
-        workers = workers.min(8);
-        tracing::info!(
-            workers,
-            logical,
-            "host pipeline workers: AMD default capped at 8 (the driver's compiler does not survive a heavy parallel load)"
-        );
+        workers = workers.min(super::compile::AMD_CALLS);
     }
-    tracing::info!(workers, "host pipeline workers: started");
     workers
 }
 
 /// Whether the host GPU is an AMD card (read-only use of the existing host detector).
-fn amd_host() -> bool {
+pub(super) fn amd_host() -> bool {
     static AMD: OnceLock<bool> = OnceLock::new();
     *AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()))
 }
@@ -2279,7 +2265,8 @@ fn workers() -> bool {
     static RUNNING: OnceLock<bool> = OnceLock::new();
     *RUNNING.get_or_init(|| {
         let mut running = false;
-        let workers = worker_count();
+        let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let workers = worker_count(logical);
         for i in 0..workers {
             let worker = i;
             let spawned = std::thread::Builder::new()
@@ -2329,7 +2316,7 @@ fn workers() -> bool {
                                     |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
                                 WORKER_NS[0].fetch_add(ns(began - asked), Ordering::Relaxed);
                                 WORKER_NS[1].fetch_add(ns(began.elapsed()), Ordering::Relaxed);
-                                finished();
+                                finished(&p);
                             }
                         }
                     }
@@ -2341,6 +2328,11 @@ fn workers() -> bool {
                 running = true;
             }
         }
+        let started = WORKERS.load(Ordering::Relaxed);
+        tracing::info!(
+            workers = started, requested = workers, logical, amd = amd_host(),
+            "host pipeline workers: started"
+        );
         running
     })
 }
@@ -2644,6 +2636,18 @@ pub(super) fn ret_b_ready(p: &Arc<Pending>) -> Option<Arc<RetBHost>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_shows_concurrent_counts_and_no_full_bar_during_discovery() {
+        let listing = progress_panel(Batch::new(false, (0, 0), (0, 0)), None);
+        assert_eq!(listing.rows.len(), 1);
+        let batch = Batch::new(true, (315, 900), (42, 5000));
+        let panel = progress_panel(batch, Some("~5s"));
+        assert_eq!(panel.rows.len(), 4);
+        assert!(panel.rows[0].spans[1].text.contains("315 / 900  35%  ETA ~5s"));
+        assert_eq!(panel.rows[2].spans[1].text, "42 / 5000  0%");
+        assert!(!batch.active.complete());
+    }
 
     #[test]
     fn parse_wait_budget_handles_opt_in_values() {

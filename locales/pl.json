@@ -156,6 +156,8 @@
     "menu.when.now": "teraz",
     "menu.when.reset": "teraz(reset)",
     "menu.when.start": "nast. start",
+    "overlay.listing_pipelines": "Odczyt listy potoków",
+    "overlay.translating_shaders": "Tłumaczenie shaderów",
     "overlay.compiling_pipelines": "Kompilacja potoków",
     "perf.01pct_low": "0,1% low",
     "perf.1pct_low": "1% low",

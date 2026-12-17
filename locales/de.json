@@ -160,6 +160,8 @@
     "menu.when.now": "sofort",
     "menu.when.reset": "sofort(Reset)",
     "menu.when.start": "nächster Start",
+    "overlay.listing_pipelines": "Lese Pipeline-Liste",
+    "overlay.translating_shaders": "Übersetze Shader",
     "overlay.compiling_pipelines": "Kompiliere Pipelines",
     "perf.01pct_low": "0,1%-Low",
     "perf.1pct_low": "1%-Low",

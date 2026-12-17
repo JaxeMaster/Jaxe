@@ -271,6 +271,7 @@ fn main() -> Result<()> {
         Command::Config => show_config(),
         Command::ZipLogs => ziplogs::run(),
         Command::Precompile => {
+            let began = std::time::Instant::now();
             let cfg = jaxe_core::Config::load()?;
             jaxe_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
             jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
@@ -281,7 +282,10 @@ fn main() -> Result<()> {
                 );
                 std::process::exit(3);
             }
-            println!("done: {n} pipelines ready");
+            println!(
+                "done: {n} pipeline jobs processed in {:.1}s including cache writes",
+                began.elapsed().as_secs_f64()
+            );
             Ok(())
         }
         #[cfg(windows)]
