@@ -1979,6 +1979,16 @@ mod tests {
     }
 
     #[test]
+    fn six_gib_pool_is_fixed_and_bounded() {
+        let physical = 6_u64 << 30;
+        assert!(!manage_dynamically(true, physical));
+        assert_eq!(small_card_cap(physical, 5226 * MIB), 1742 * MIB);
+        assert_eq!(small_card_cap(physical, 3 << 30), 1536 * MIB);
+        assert_eq!(small_card_cap(physical, 0), 2048 * MIB);
+        assert_eq!(small_card_cap(physical, 8 << 30), 2048 * MIB);
+    }
+
+    #[test]
     fn small_cards_cap_and_small_categories_keep_their_budget() {
         assert_eq!(small_card_cap(16 << 30, 15 << 30), u64::MAX);
         assert_eq!(small_card_cap(0, 8 << 30), u64::MAX);

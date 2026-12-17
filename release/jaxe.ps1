@@ -662,14 +662,17 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
         $s.MemoryManagement -ne 'Off' -and !$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) {
         $e.JAXE_STREAM_AUTO = 1
     }
+    # The runtime owns the 6 GB tier. The launcher's rounded VRAM value
+    # must not force a streaming or target override on that profile.
+    $legacySmall = $hw.VramGB -gt 0 -and $hw.VramGB -lt 8 -and $hw.VramGB -ne 6
     # The runtime selects the default floor from the active console.
     # Preserve explicit floors and the older standalone opt-in.
-    if (($e.JAXE_STREAM_AUTO -eq '1' -or $env:JAXE_STREAM_AUTO -eq '1' -or ($hw.VramGB -gt 0 -and $hw.VramGB -lt 8)) -and
+    if (($e.JAXE_STREAM_AUTO -eq '1' -or $env:JAXE_STREAM_AUTO -eq '1' -or $legacySmall) -and
         !$e.Contains('JAXE_STREAM_FLOOR_MB') -and !$env:JAXE_STREAM_FLOOR_MB) {
         $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 })
     }
     # Preserve the older small-card policy below the supported profiles.
-    if ($hw.VramGB -gt 0 -and $hw.VramGB -lt 8 -and $s.MemoryManagement -ne 'Off') {
+    if ($legacySmall -and $s.MemoryManagement -ne 'Off') {
         if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 1 }
         if (!$e.Contains('JAXE_VRAM_TARGET_PCT') -and !$env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
     }
@@ -7092,7 +7095,7 @@ $help = @{
     DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
-    MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 8, 10 and 12 GB cards it releases idle resources and temporarily reduces distant texture detail under pressure. Off disables this profile. Applies on next launch.'
+    MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 6, 8, 10 and 12 GB cards it releases idle resources and reduces texture detail under pressure. The 6 GB tier is experimental. Off disables this profile. Applies on next launch.'
     StreamBudget   = "Auto follows memory management. An explicit size fixes the streaming pool. Game's own keeps the original pool size."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."

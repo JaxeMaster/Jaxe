@@ -1,7 +1,7 @@
 //! Sample once per second during submission. Capacity selects a policy once. DXGI
 //! reports the changing process budget independently of that selection.
 //! Distance priority follows vodka-rdna 44bcbcb and LarpCity #5691.
-//! Only the published byte is read in the texture band hook.
+//! The texture band hook only reads published atomics.
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed},
@@ -15,12 +15,13 @@ static BLOCK_POOL_GROWTH: AtomicBool = AtomicBool::new(false);
 static STALLS: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 const MIB: u64 = 1 << 20;
+const CAPACITIES: [u8; 4] = [6, 8, 10, 12];
 
 fn profile(bytes: u64, discrete: bool) -> u8 {
     if !discrete {
         return 0;
     }
-    [8u8, 10, 12]
+    CAPACITIES
         .into_iter()
         .find(|&gb| bytes.abs_diff(u64::from(gb) << 30) <= 256 * MIB)
         .unwrap_or(0)
@@ -30,9 +31,9 @@ pub(crate) fn init(bytes: u64, discrete: bool) {
     // Explicit smoke tests change only the policy, never hardware features.
     let policy_bytes = std::env::var("JAXE_TEST_VRAM_GB")
         .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|n| matches!(n, 8 | 10 | 12))
-        .map_or(bytes, |n| n << 30);
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .filter(|n| CAPACITIES.contains(n))
+        .map_or(bytes, |n| u64::from(n) << 30);
     let size = if std::env::var("JAXE_MEMORY_AUTO").is_ok_and(|v| {
         matches!(
             v.trim().to_ascii_lowercase().as_str(),
@@ -63,7 +64,7 @@ pub(crate) fn percent() -> Option<u64> {
 }
 fn target_for(size: u8) -> Option<u64> {
     match size {
-        8 => Some(88),
+        6 | 8 => Some(88),
         10 => Some(90),
         12 => Some(92),
         _ => None,
@@ -87,6 +88,7 @@ pub(crate) fn trim_ms() -> u64 {
     match (level(), SIZE.load(Relaxed)) {
         (4, _) => 1000,
         (3, _) => 2000,
+        (1.., 6) => 2000,
         (1.., 8) => 3000,
         (1.., 12) => 8000,
         _ => 5000,
@@ -154,7 +156,7 @@ impl Control {
             0
         };
         // Give the managed pool its five two-second growth ticks first.
-        let hungry = self.starved >= if tight || host || size == 8 { 2 } else { 12 };
+        let hungry = self.starved >= if tight || host || size <= 8 { 2 } else { 12 };
         let emergency = over || self.stalled >= 2;
         let critical = s.free.is_some_and(|(_, commit)| commit < 512 * MIB);
         let limit = if emergency {
@@ -172,7 +174,7 @@ impl Control {
         if self.level < limit {
             self.cool = 0;
             self.hot = self.hot.saturating_add(1);
-            if self.level == 0 || emergency || critical || self.hot >= if size == 8 { 1 } else { 2 }
+            if self.level == 0 || emergency || critical || self.hot >= if size <= 8 { 1 } else { 2 }
             {
                 if self.since_restore.take().is_some_and(|age| age <= 12) {
                     self.backoff = (self.backoff + 1).min(2);
@@ -269,15 +271,21 @@ pub(crate) fn status() -> Option<String> {
     })
 }
 pub(super) fn drop_at(band: u32, manual: u32) -> u32 {
-    drop_for(level(), band, manual)
+    drop_for(SIZE.load(Relaxed), level(), band, manual)
 }
-fn drop_for(level: u8, band: u32, manual: u32) -> u32 {
-    manual.max(u32::from(match level {
-        2 => band == 1,
-        3 => band <= 2,
-        4 => true,
-        _ => false,
-    }))
+
+fn drop_for(size: u8, level: u8, band: u32, manual: u32) -> u32 {
+    // The launcher already requests one level down on Low end. On a
+    // 6 GiB card, allow a second step on mid-distance textures at Critical
+    // and nearby textures only at Emergency. The hook saturates at band 0.
+    let max_drop = if size == 6 { 2 } else { 1 };
+    let adaptive = match level {
+        2 if band == 1 => 1,
+        3 if band <= 2 => max_drop,
+        4 => max_drop,
+        _ => 0,
+    };
+    manual.max(adaptive)
 }
 
 #[cfg(test)]
@@ -294,16 +302,53 @@ mod tests {
     #[test]
     fn discrete_only() {
         assert_eq!(
-            [8, 10, 12, 16].map(target_for),
-            [Some(88), Some(90), Some(92), None]
+            [6, 8, 10, 12, 16].map(target_for),
+            [Some(88), Some(88), Some(90), Some(92), None]
         );
-        for n in [8, 10, 12] {
+        for n in [6, 8, 10, 12] {
             assert_eq!(profile((n << 30) - MIB, true), n as u8);
             assert_eq!(profile(n << 30, false), 0);
         }
-        for n in [0, 6, 9, 11, 14, 16] {
+        for n in [0, 4, 5, 7, 9, 11, 14, 16] {
             assert_eq!(profile(n << 30, true), 0);
         }
+    }
+    #[test]
+    fn six_gib_keeps_near_detail_until_emergency() {
+        let bytes = 6_u64 << 30;
+        assert_eq!(profile(bytes - 256 * MIB, true), 6);
+        assert_eq!(profile(bytes + 256 * MIB, true), 6);
+        assert_eq!(profile(bytes - 257 * MIB, true), 0);
+        assert_eq!(profile(bytes + 257 * MIB, true), 0);
+        let mut c = Control::default();
+        let safe = Signals {
+            budget: 5226 * MIB,
+            target: 5226 * MIB / 100 * target_for(6).unwrap(),
+            used: 4000 * MIB,
+            ..Default::default()
+        };
+        let refused = Signals { refused: 1, ..safe };
+        for _ in 0..4 {
+            c.sample(6, Some(refused));
+        }
+        assert_eq!(c.level, 3);
+        assert_eq!(drop_for(6, c.level, 2, 1), 2);
+        assert_eq!(drop_for(6, c.level, 3, 0), 0);
+        assert_eq!(drop_for(6, c.level, 3, 1), 1);
+        c.sample(
+            6,
+            Some(Signals {
+                used: safe.budget + MIB,
+                ..safe
+            }),
+        );
+        assert_eq!(drop_for(6, c.level, 3, 1), 2);
+        for _ in 0..32 {
+            c.sample(6, Some(safe));
+        }
+        assert_eq!(c.level, 0);
+        assert_eq!(drop_for(6, c.level, 2, 1), 1);
+        assert_eq!(drop_for(6, c.level, 3, 0), 0);
     }
     #[test]
     fn starvation_then_recovery() {
@@ -457,7 +502,7 @@ mod tests {
     }
     #[test]
     fn profile_ramp_and_recovery() {
-        for size in [8, 10, 12] {
+        for size in CAPACITIES {
             let mut c = Control::default();
             let hot = Signals {
                 used: 9100 * MIB,
@@ -466,7 +511,7 @@ mod tests {
             c.sample(size, Some(hot));
             assert_eq!(c.level, 1);
             c.sample(size, Some(hot));
-            assert_eq!(c.level, if size == 8 { 2 } else { 1 });
+            assert_eq!(c.level, if size <= 8 { 2 } else { 1 });
             for _ in 0..5 {
                 c.sample(size, Some(hot));
             }
@@ -510,12 +555,12 @@ mod tests {
     }
     #[test]
     fn protect_near_and_manual() {
-        assert_eq!(drop_for(2, 1, 0), 1);
-        assert_eq!(drop_for(2, 2, 0), 0);
-        assert_eq!(drop_for(3, 2, 0), 1);
-        assert_eq!(drop_for(3, 3, 0), 0);
-        assert_eq!(drop_for(4, 3, 0), 1);
-        assert_eq!(drop_for(4, 3, 2), 2);
+        assert_eq!(drop_for(8, 2, 1, 0), 1);
+        assert_eq!(drop_for(8, 2, 2, 0), 0);
+        assert_eq!(drop_for(8, 3, 2, 0), 1);
+        assert_eq!(drop_for(8, 3, 3, 0), 0);
+        assert_eq!(drop_for(8, 4, 3, 0), 1);
+        assert_eq!(drop_for(8, 4, 3, 2), 2);
         let mut c = Control::default();
         c.sample(
             12,

@@ -14,8 +14,8 @@ try {
         $prior[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key,$null)
     }
-    foreach ($gen in 'RDNA2','RDNA3','NVIDIA','Intel') {
-        foreach ($size in 0,8,10,12,16) {
+    foreach ($gen in 'RDNA1','RDNA2','RDNA3','NVIDIA','Intel') {
+        foreach ($size in 0,6,8,10,12,16) {
             foreach ($mode in 'Series X','Series S') {
                 foreach ($budget in 'Auto','3000 MB',"Game's own") {
                     foreach ($management in 'Auto','Off') {
@@ -33,6 +33,9 @@ try {
             }
         }
     }
+    $map = @{}
+    Set-StreamPolicy @{VramGB=4} @{StreamBudget='Auto'} 'Series S' $map
+    if ($map.JAXE_STREAM_AUTO -ne 1 -or $map.JAXE_VRAM_TARGET_PCT -ne 88) { throw 'Legacy small-card behavior changed' }
     $map = @{JAXE_MEMORY_AUTO=0; JAXE_STREAM_FLOOR_MB=3800; JAXE_VRAM_TARGET_PCT=82}
     Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map
     if ($map.JAXE_MEMORY_AUTO -ne 0 -or $map.JAXE_STREAM_FLOOR_MB -ne 3800 -or $map.Contains("JAXE_STREAM_PRESSURE_MB") -or $map.JAXE_VRAM_TARGET_PCT -ne 82) { throw 'Manual override lost' }
