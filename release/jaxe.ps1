@@ -165,7 +165,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
-    UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
@@ -589,6 +589,7 @@ function Set-UploadPolicy($settings, $envMap) {
     $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
     if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
     if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectObjects -eq 'Off') { $envMap.JAXE_OBJECT_DIRECT = 0 }
     if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
     if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
         $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
@@ -1067,9 +1068,11 @@ function Get-Launch($hw, $s) {
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
+    if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
-    # The RX 9070 XT benchmark used about 1.3 GB more VRAM with the lighting fix.
-    # A custom shader directory or the separate RX 6000 package owns its variants.
+    # Only RX 9000 on the current engine has gameplay evidence. A custom shader
+    # directory owns its own variants. Never reinterpret the RX 6000 package.
+    # Allow for the extra 1.3 GB measured on the RX 9070 XT.
     $lightingAvailable = $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')
     $lightingDefault = $lightingAvailable -and $hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16
     $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $lightingDefault }
@@ -1078,6 +1081,12 @@ function Get-Launch($hw, $s) {
     if ($wanted -and $lightingAvailable) {
         $lightingConflicts = @(Set-RadeonLighting $e $extra)
         $e.JAXE_RADEON_LIGHTING = '1'
+        # Direct uploads and ordered copies do not select lighting shaders.
+        # Keep the smaller cards and RX 6000 on their existing lighting path.
+        if ($hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16) {
+            $e.JAXE_COPY_ON_GRAPHICS = 1
+            if ($s.DirectObjects -ne 'Off' -and $s.UploadMode -ne 'Off') { $e.JAXE_OBJECT_DIRECT = 1 }
+        }
         # Keep every copy. Suppress the four verbose records per frame unless
         # logging was explicitly requested. The capture still uses full info.
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
@@ -7066,7 +7075,7 @@ $help = @{
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
-    DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
+    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
@@ -10361,7 +10370,7 @@ Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60'
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
-Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
+Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
 Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))

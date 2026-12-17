@@ -152,7 +152,10 @@ foreach ($key in $expected.Keys) {
     if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }
     if ($normal.Env[$key] -cne $expected[$key]) { throw "Normal Play lost $key" }
 }
-foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS','SHADER_REPLACE','FRAME_RATE') {
+foreach ($key in 'OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+    if ($normal.Env["JAXE_$key"] -ne 1) { throw "Lighting lost JAXE_$key" }
+}
+foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','SHADER_REPLACE','FRAME_RATE') {
     if ($normal.Env.Contains("JAXE_$key")) { throw "Unexpected default JAXE_$key" }
 }
 if ($normal.Game.frame_rate -ne '60' -or $normal.Game.upscaler_mode -ne 'ultra quality' -or
@@ -179,6 +182,9 @@ foreach ($gen in 'RDNA3','RDNA4') {
     foreach ($gb in 0,8,12,15,16,20,24) {
         $hw.VramGB = $gb
         $result = Get-Launch $hw $Defaults
+        if ($result.Env.JAXE_OBJECT_DIRECT -ne 1 -or $result.Env.JAXE_COPY_ON_GRAPHICS -ne 1) {
+            throw "Upload path changed on $gen with $gb GB"
+        }
         if (($result.Env.JAXE_RADEON_LIGHTING -eq '1') -ne ($gb -ge 16) -or
             ($result.Env.JAXE_IRRADIANCE_GUARD -eq '1') -ne ($gb -ge 16) -or
             $result.Env.JAXE_ALIAS_SHARE -ne [int]($gb -lt 16)) { throw "Default on $gen with $gb GB" }
@@ -196,6 +202,26 @@ foreach ($gen in 'RDNA3','RDNA4') {
 }
 $hw.Gen = 'RDNA3'
 $hw.Gpu = 'AMD Radeon RX 7900 GRE'
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
+foreach ($gen in 'RDNA2','RDNA3','RDNA4') {
+    $hw.Gen = $gen
+    foreach ($gb in 8,12,16,24) {
+        $hw.VramGB = $gb
+        $result = Get-Launch $hw $Defaults
+        $uploads = $gen -ne 'RDNA2' -and $gb -ge 16
+        foreach ($flag in 'JAXE_OBJECT_DIRECT','JAXE_COPY_ON_GRAPHICS') {
+            if (($result.Env[$flag] -eq 1) -ne $uploads) { throw "$flag on $gen with $gb GB" }
+        }
+    }
+}
+$hw.Gen = 'RDNA3'
+$hw.VramGB = 16
+$Defaults.DirectObjects = 'Off'
+if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -eq 1) { throw 'Ignored DirectObjects Off' }
+$Defaults.DirectObjects = 'Auto'
+$Defaults.Extra = 'JAXE_OBJECT_DIRECT=0;JAXE_COPY_ON_GRAPHICS=0'
+$result = Get-Launch $hw $Defaults
+if ($result.Env.JAXE_OBJECT_DIRECT -ne 0 -or $result.Env.JAXE_COPY_ON_GRAPHICS -ne 0) { throw 'Upload overrides lost' }
 foreach ($fast in '1','true','yes','all','on','2dc364df5d3278b8','940c2635dc1312f4','34FB51B8A0312E82','0908c3a85098c08c, f0c91b4d2578f5bf') {
     $Defaults.Extra = "JAXE_FAST_COMPUTE_SHADERS=$fast;JAXE_GI_HISTORY=0;JAXE_IRRADIANCE_GUARD=0;" +
         'JAXE_ALIAS_SHARE=1;JAXE_ASYNC_COMPUTE=1;JAXE_PROBE_CHAIN=1'
