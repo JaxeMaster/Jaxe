@@ -1277,7 +1277,11 @@ fn show(s: &State) {
                 } else {
                     Tone::Later
                 };
-                let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
+                let running = if let Some((w, h)) = s.ultrawide_output
+                    && matches!(o.def.target, Target::OutputSize { .. } | Target::Ultrawide)
+                {
+                    jaxe_core::i18n::format("menu.status.this_run", &[&format!("{w}x{h}")])
+                } else if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
                     // Controls > Restart the game takes it up now (the launcher starts the game again).
                     format!(
                         "{}  {}",

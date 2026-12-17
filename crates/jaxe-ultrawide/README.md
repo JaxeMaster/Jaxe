@@ -13,6 +13,8 @@ What jaxe changes around them:
   (`apps/jaxe/src/run.rs`, `native_ultrawide`): no `dxgi.dll` proxy, no search of the process memory, no wait.
 - The size is jaxe's: `JAXE_ULTRAWIDE` (`off`, `auto` or `WxH`), else the settings file's `ultrawide` line
   (F10 lists it now, without the launcher).
+- On ultrawide monitors, `auto` keeps the monitor aspect ratio and caps output height at the selected resolution.
+  For example, 1920x1080 on a 3440x1440 monitor gives 2580x1080. Select 3440x1440 explicitly for native output.
 - Its other options stay in its own `uw-options.ini` (`JAXE_ULTRAWIDE_OPTIONS`, else beside jaxe.exe).
 - Left out: the dll proxy, its borderless window (jaxe's own display mode does that), the checks for other hosts
   (VIctory's `victory.toml`, LarpCity, larp) and the test pad. Its zlib calls use `zlib-rs`, which jaxe already has.

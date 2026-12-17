@@ -349,7 +349,7 @@
     "setting.tree_quality.label": "Qualité des arbres",
     "setting.tree_tessellation_enabled.about": "Tessellation des arbres.",
     "setting.tree_tessellation_enabled.label": "Tessellation arbres",
-    "setting.ultrawide.about": "Ultrawide intégré à jaxe (image plus large, champ de vision et HUD adaptés ; patchs de VI-Ultrawide) : celle de l'écran, une taille, ou off (16:9).",
+    "setting.ultrawide.about": "Auto conserve le format de l’écran et limite la hauteur à la résolution choisie. Une taille fixe remplace la résolution. Off conserve le 16:9.",
     "setting.ultrawide.label": "Ultrawide",
     "setting.upscaler_mode.about": "Taille de rendu : natif 1,0, ultra qualité 0,77, qualité 0,667, équilibré 0,58, performance 0,5, ultra perf. 0,333.",
     "setting.upscaler_mode.label": "Résolution de rendu",

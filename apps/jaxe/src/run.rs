@@ -632,7 +632,11 @@ unsafe fn native_ultrawide(base: usize, exe: &Path) -> bool {
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::env::current_exe().ok()?.parent()?.join(jaxe_ultrawide::INI_NAME)))
         .unwrap_or_else(|| jaxe_ultrawide::INI_NAME.into());
-    let o = jaxe_ultrawide::options(&options, Some(size));
+    let mut o = jaxe_ultrawide::options(&options, Some(size));
+    if size.is_none() {
+        let resolution = jaxe_hle::settings::requested_resolution();
+        o.res = o.res.map(|monitor| jaxe_ultrawide::auto_size(monitor, resolution));
+    }
     let Some((w, h)) = o.res else {
         println!("ultrawide      no size (the monitor's not read): the title's own output");
         return false;
@@ -640,6 +644,7 @@ unsafe fn native_ultrawide(base: usize, exe: &Path) -> bool {
     // SAFETY: the caller's.
     match unsafe { jaxe_ultrawide::patch(&o, base, exe.parent()) } {
         Ok(n) => {
+            jaxe_hle::settings::set_ultrawide_output((w, h));
             println!("ultrawide      {w}x{h}: the title patched for it ({n} patches, VI-Ultrawide's; options {})", options.display());
             tracing::info!(width = w, height = h, patches = n, "ultrawide: title patched");
             true

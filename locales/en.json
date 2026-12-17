@@ -346,7 +346,7 @@
     "setting.tree_quality.label": "Tree quality",
     "setting.tree_tessellation_enabled.about": "Tessellation of trees.",
     "setting.tree_tessellation_enabled.label": "Tree tessellation",
-    "setting.ultrawide.about": "Ultrawide output built into jaxe (wider picture, its field of view and HUD; VI-Ultrawide's patches): the monitor's, a size, or off for 16:9.",
+    "setting.ultrawide.about": "Auto keeps the monitor aspect ratio and limits height to the selected resolution. Choose a fixed size to override Resolution, or off for 16:9.",
     "setting.ultrawide.label": "Ultrawide",
     "setting.upscaler_mode.about": "Render size while upscaling: native 1.0, ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra perf. 0.333.",
     "setting.upscaler_mode.label": "Render resolution",

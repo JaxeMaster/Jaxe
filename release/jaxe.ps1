@@ -604,12 +604,13 @@ function Get-Launch($hw, $s) {
     }
     $uw = Get-UltrawideSize $s.Ultrawide
     # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
-    # like the upscaler's lines; under the ultrawide output the file's resolution is left as it is. jaxe.exe patches
+    # like the upscaler's lines; Auto uses the selected resolution as a height limit. jaxe.exe patches
     # the game for the size itself (jaxe-ultrawide: VI-Ultrawide's patches); its other options: ultrawide\uw-options.ini.
     $game['ultrawide'] = Get-GameUltrawide $s.Ultrawide
     # Off (or Auto on a 16:9 monitor) says so, over the file's line.
+    if (!$uw -or $uw -eq 'auto') { $game['resolution'] = Get-GameResolution $res }
     if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
-    else { $e.JAXE_ULTRAWIDE = 'off'; $game['resolution'] = Get-GameResolution $res }
+    else { $e.JAXE_ULTRAWIDE = 'off' }
     $taa = if ($s.Contains('Taa') -and $s.Taa) { [string]$s.Taa } else { 'Default' }
     # Native TAA (no upscaler) and Off run at native 1/1 without FSR/XeSS (unless frame generation needs FSR inputs).
     # Keeping FSR/XeSS on with taa = 0 left the picture black, blurry and pixelated (06.14: upscalers need jittered frames).
@@ -992,7 +993,7 @@ function Get-Launch($hw, $s) {
 
 # ---- The three settings the launcher shares with the game's F10 menu (game key: launcher value <-> file value) ----
 # Upscale quality <-> upscaler_mode, FSR version <-> fsr_version, Frame generation <-> frame_gen, Resolution <->
-# resolution (not under the ultrawide output), Ultrawide <-> ultrawide.
+# resolution (except with a fixed ultrawide size), Ultrawide <-> ultrawide.
 # The launcher writes
 # them into the game's settings file at Play (Set-GameSettings, which keeps what it wrote in launcher-wrote.ini); F10
 # writes there when they change in game. A value in the file other than the one the launcher wrote, while the
@@ -2242,7 +2243,7 @@ function Get-UltrawideSize($pick) {
     if ($pick -like 'Auto*') {
         $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         if ($b.Width / [double]$b.Height -le 1.85) { return $null }
-        return "$($b.Width)x$($b.Height)"
+        return 'auto'
     }
     ($pick -split ' ')[0]
 }
@@ -3520,7 +3521,7 @@ help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F9 du jeu.\nPu
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
 help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). F5 l'ouvre. Inclut 3 mods Luau dans bin\\scripts (Autosave toutes les 5 min, succ\u00e8s EarnedIt, Nap Mod sur bancs/chaises ; Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
-help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto : la taille de cet \u00e9cran (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
+help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto conserve le format de cet \u00e9cran et limite la hauteur \u00e0 la r\u00e9solution choisie (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
 help.D_texture_detail|Nettet\u00e9 des textures. Moins \u00e9conomise la m\u00e9moire vid\u00e9o (cartes 8 Go : 1 niveau en dessous).
 help.D_texture_streaming_quality|Vitesse et quantit\u00e9 de textures charg\u00e9es en continu. Plus exige plus de m\u00e9moire vid\u00e9o et de vitesse de disque.
 help.D_lod_scale|\u00c0 quelle distance les b\u00e2timents et objets gardent leur plein d\u00e9tail. Moins est plus rapide (0.5 = +2 \u00e0 3 FPS).
@@ -6794,7 +6795,7 @@ $help = @{
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F5 opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs System > Mods On; stays off while Multiplayer is on."
-    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
+    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
     D_lod_scale = "How far away buildings and objects keep full detail. Lower is faster (0.5 = +2 to 3 fps)."

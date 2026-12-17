@@ -23,6 +23,29 @@ pub fn options(path: &Path, size: Option<Option<(u32, u32)>>) -> Options {
     options::options_at(path, size.flatten(), size.is_some_and(|s| s.is_none()))
 }
 
+/// Auto keeps the monitor aspect ratio and never exceeds its native height.
+/// Explicit ultrawide sizes bypass this limit. Round to the nearest even width.
+pub fn auto_size((w, h): (u32, u32), resolution: Option<(u32, u32)>) -> (u32, u32) {
+    match resolution {
+        Some((_, height)) if height < h && w * 9 > h * 16 => {
+            let width = (w * height + h) / (2 * h) * 2;
+            (width, height)
+        }
+        _ => (w, h),
+    }
+}
+
+#[test]
+fn auto_respects_resolution_height() {
+    let monitor = (3440, 1440);
+    assert_eq!(auto_size(monitor, Some((1920, 1080))), (2580, 1080));
+    assert_eq!(auto_size(monitor, Some((1664, 936))), (2236, 936));
+    assert_eq!(auto_size((5120, 1440), Some((1920, 1080))), (3840, 1080));
+    assert_eq!(auto_size(monitor, None), monitor);
+    assert_eq!(auto_size(monitor, Some((3840, 2160))), monitor);
+    assert_eq!(auto_size((2560, 1440), Some((1920, 1080))), (2560, 1440));
+}
+
 /// Whether the options ask for any patch at all.
 pub fn wanted(o: &Options) -> bool {
     patches::wanted(o)

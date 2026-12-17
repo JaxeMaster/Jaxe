@@ -143,6 +143,7 @@ impl Opt {
 }
 
 struct State {
+    ultrawide_output: Option<(u32, u32)>,
     path: PathBuf,
     file: file::File,
     opts: Vec<Opt>,
@@ -590,6 +591,13 @@ pub fn leave_output_size_to_title(why: &str) {
     }
 }
 
+/// Record the successfully patched size separately from the next launch's choices.
+pub fn set_ultrawide_output(size: (u32, u32)) {
+    if let Some(s) = state().as_mut() {
+        s.ultrawide_output = Some(size);
+    }
+}
+
 /// The ultrawide output this run asks for: `JAXE_ULTRAWIDE` (`off`, `auto` or `WxH`), else the settings file's
 /// `ultrawide` line (F10's, or the launcher's). `None`: off; `Some(None)`: the monitor's own size; `Some(Some(size))`.
 /// jaxe sizes the output itself with it (`jaxe-ultrawide`, in `apps/jaxe`'s run), or the community mod when the
@@ -760,6 +768,7 @@ pub fn load(path: PathBuf) {
     }
     menu::load_hud(&path);
     *state() = Some(State {
+        ultrawide_output: None,
         path,
         file,
         opts,

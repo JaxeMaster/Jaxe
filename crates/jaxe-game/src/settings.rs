@@ -309,7 +309,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ultrawide",
         page: Page::Picture,
         label: "Ultrawide",
-        about: "Ultrawide output (wider picture with its field of view and HUD, VI-Ultrawide's patches built into jaxe): the monitor's, a size, or off for 16:9.",
+        about: "Auto keeps the monitor aspect ratio and limits height to the selected resolution. Choose a fixed size to override Resolution, or off for 16:9.",
         target: Target::Ultrawide,
         choices: &[
             c("off", 0.0),
