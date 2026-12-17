@@ -148,6 +148,7 @@ if ($Reference) {
 
 # Exercise the real Get-Launch path used by Play and Compile Shaders.
 function Test-WindowsHdr { $false }
+function Test-Rx6000Package($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 $Root = $Package
 $hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
@@ -246,6 +247,10 @@ $hw.Gen = 'RDNA3'
 $hw.VramGB = 16
 $Defaults.DirectObjects = 'Off'
 if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -eq 1) { throw 'Ignored DirectObjects Off' }
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
+if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 0) { throw 'RDNA preset overrode Off without lighting' }
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0;JAXE_OBJECT_DIRECT=1'
+if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 1) { throw 'Advanced override lost' }
 $Defaults.DirectObjects = 'Auto'
 $Defaults.Extra = 'JAXE_OBJECT_DIRECT=0;JAXE_COPY_ON_GRAPHICS=0'
 $result = Get-Launch $hw $Defaults

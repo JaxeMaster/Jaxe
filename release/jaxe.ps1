@@ -175,17 +175,14 @@ function Initialize-TitleData($id) {
     if (!(Test-Path -LiteralPath $legacy -PathType Container)) { return }
     $existing = Test-Path -LiteralPath $target -PathType Container
     if ($existing -and !(Test-HasSaves "$legacy\saves")) { return }
-    # A shared folder without save slots (left by a run outside the launcher) must not hide this install's
-    # progress: set it aside whole and copy this install's data fresh.
-    if ($existing -and (Test-Path -LiteralPath "$target\saves")) {
-        [IO.Directory]::Move($target, "$target-empty-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        $existing = $false
-    }
+    # An empty saves directory can be left by a run outside the launcher.
+    # Keep the active tree in place until the replacement is complete.
+    $replaceEmpty = $existing -and (Test-Path -LiteralPath "$target\saves" -PathType Container)
     [void][IO.Directory]::CreateDirectory($DataRoot)
     $stage = Join-Path $DataRoot ('.migration-' + [guid]::NewGuid())
     try {
         [void][IO.Directory]::CreateDirectory($stage)
-        if ($existing) {
+        if ($existing -and !$replaceEmpty) {
             # A settings-only launch can already have created this title folder.
             # Publish saves last so an interrupted copy can be retried.
             foreach ($part in 'storage','saves') {
@@ -195,10 +192,33 @@ function Initialize-TitleData($id) {
                 }
             }
         } else {
-            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force) {
+            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force -ErrorAction Stop) {
                 if ($item.Name -ne 'temp') { Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force -ErrorAction Stop }
             }
-            [IO.Directory]::Move($stage, $target)
+            if (!$replaceEmpty) {
+                [IO.Directory]::Move($stage, $target)
+                return
+            }
+            # Keep current F10 choices and the matching launcher sync record.
+            if (Test-Path -LiteralPath "$target\settings.ini" -PathType Leaf) {
+                foreach ($name in 'settings.ini','launcher-wrote.ini') {
+                    if (Test-Path -LiteralPath "$target\$name" -PathType Leaf) {
+                        Copy-Item -LiteralPath "$target\$name" -Destination $stage -Force -ErrorAction Stop
+                    } elseif (Test-Path -LiteralPath "$stage\$name" -PathType Leaf) {
+                        Remove-Item -LiteralPath "$stage\$name" -Force -ErrorAction Stop
+                    }
+                }
+            }
+            # Another install may have populated the shared folder during the copy.
+            if ((Test-HasSaves "$target\saves") -or !(Test-HasSaves "$stage\saves")) { return }
+            $backup = "$target-empty-" + [guid]::NewGuid()
+            [IO.Directory]::Move($target, $backup)
+            try {
+                [IO.Directory]::Move($stage, $target)
+            } catch {
+                [IO.Directory]::Move($backup, $target)
+                throw
+            }
         }
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -696,6 +716,7 @@ function Set-UploadPolicy($settings, $envMap) {
     $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
     if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
     if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectObjects -eq 'Off') { $envMap.JAXE_OBJECT_DIRECT = 0 }
     if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
     if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
         $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
@@ -2870,6 +2891,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (-not $TuneInput) { [void](Sync-FromGame) }
+    # As in Start-Compile, clear the previous child's switches before resolving
+    # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
+    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s
     if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
@@ -2977,7 +3001,6 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
-    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_LAUNCHER_DIR = $Root
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
@@ -7741,7 +7764,7 @@ $help = @{
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
-    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off adds no request of its own (the Radeon profile may still use them).'
+    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 6, 8, 10 and 12 GB cards it releases idle resources and reduces texture detail under pressure. The 6 GB tier is experimental. Off disables this profile. Applies on next launch.'

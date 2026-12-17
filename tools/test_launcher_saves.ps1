@@ -50,14 +50,25 @@ try {
     Write-Story $old 'old'
     Write-Fixture "$old\storage\state" 'original'
     Write-Fixture "$old\settings.ini" 'settings'
+    Write-Fixture "$old\launcher-wrote.ini" 'legacy choices'
     # A run outside the launcher left an empty saves folder and stale storage: it must not hide this progress.
     [void][IO.Directory]::CreateDirectory("$here\saves\$account\empty")
     Write-Fixture "$here\storage\state" 'stale'
+    Write-Fixture "$here\settings.ini" 'shared'
+    # A locked source must leave the active shared tree exactly where it was.
+    $lock = [IO.File]::Open("$old\$slot", 'Open', 'Read', 'None')
+    $failed = $false
+    try { Initialize-TitleData $TitleId } catch { $failed = $true } finally { $lock.Dispose() }
+    if (!$failed) { throw 'Expected migration to fail on a locked source file' }
+    Assert-File "$here\storage\state" 'stale'
+    Assert-File "$here\settings.ini" 'shared'
+    if (Get-ChildItem -LiteralPath $DataRoot -Force -Directory -Filter '.migration-*') { throw 'Leaked migration staging folder' }
     Initialize-TitleData $TitleId
     Assert-File "$here\$slot" 'old'
     Assert-File "$here\storage\state" 'original'
     if (@(Get-ChildItem -LiteralPath $DataRoot -Directory -Filter "$TitleId-empty-*").Count -ne 1) { throw 'Empty shared folder was not set aside' }
-    Assert-File "$here\settings.ini" 'settings'
+    Assert-File "$here\settings.ini" 'shared'
+    if (Test-Path -LiteralPath "$here\launcher-wrote.ini") { throw 'Legacy choices leaked into shared settings' }
     Write-Story $old 'different'
     Initialize-TitleData $TitleId
     Assert-File "$here\$slot" 'old'

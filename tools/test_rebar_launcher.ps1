@@ -24,6 +24,11 @@ foreach ($mode in 'Auto','Staged','Off') {
 $map = @{}
 Set-UploadPolicy @{ DirectObjects='On'; DirectPieces='On'; UploadReserve='1024 MB' } $map
 if ($map.JAXE_OBJECT_DIRECT -ne 1 -or $map.JAXE_PIECES_DIRECT -ne 1 -or $map.JAXE_UPLOAD_RESERVE_MB -ne 1024) { throw 'Overrides' }
+foreach ($mode in 'Auto','Off','On') {
+    $map = @{ JAXE_OBJECT_DIRECT=1 }
+    Set-UploadPolicy @{ DirectObjects=$mode } $map
+    if ($map.JAXE_OBJECT_DIRECT -ne [int]($mode -ne 'Off')) { throw "RDNA preset ignored DirectObjects $mode" }
+}
 if (ConvertFrom-GpuProbe 'unsupported command') { throw 'Invalid probe accepted' }
 foreach ($state in 'full','partial','limited','shared','unknown') {
     $record = ConvertFrom-GpuProbe "log`r`nJAXE_GPU`t$state`t256`t16384`tno`tTest GPU`r`n"
