@@ -194,6 +194,7 @@ struct BufferRecord {
 /// `D3D12_TEXTURE_BARRIER`, with its `D3D12_BARRIER_SUBRESOURCE_RANGE`
 /// (first mip, mips, first slice, slices, first plane, planes).
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct TextureRecord {
     sync: [u32; 2],
     access: [u32; 2],
@@ -2063,21 +2064,54 @@ pub(crate) fn title_transition(
     before: u32,
     after: u32,
 ) {
-    let record = TextureRecord {
+    record_transitions(list, &[transition_record(resource, subresource, before, after)]);
+}
+
+fn transition_record(resource: usize, sub: u32, before: u32, after: u32) -> TextureRecord {
+    TextureRecord {
         sync: [SYNC_ALL, SYNC_ALL],
         access: [ACCESS_COMMON, ACCESS_COMMON],
         layout: [state_layout(before), state_layout(after)],
         resource,
-        sub: [subresource, 0, 0, 0, 0, 0],
+        sub: [sub, 0, 0, 0, 0, 0],
         flags: 0,
         _pad: 0,
-    };
+    }
+}
+
+fn record_transitions(list: &HostList, records: &[TextureRecord]) {
+    if records.is_empty() {
+        return;
+    }
     let group = Group {
         kind: GROUP_TEXTURE,
-        count: 1,
-        records: std::ptr::from_ref(&record).cast(),
+        count: records.len() as u32,
+        records: records.as_ptr().cast(),
     };
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
+}
+
+/// FSR's seven slots. Preserve the title path's layout tracking, alias
+/// initialization and depth twins in both directions around the SDK call.
+pub(crate) fn upscale_transitions(
+    list: &HostList,
+    moves: &[(usize, u32, u32)],
+    restore: bool,
+    batch: bool,
+) {
+    let mut storage = [TextureRecord::default(); 7];
+    let records = &mut storage[..moves.len()];
+    for (record, &(resource, from, to)) in records.iter_mut().zip(moves) {
+        let (before, after) = if restore { (to, from) } else { (from, to) };
+        *record = transition_record(resource, ALL_SUBRESOURCES, before, after);
+    }
+    if batch {
+        record_transitions(list, records);
+    } else {
+        for record in records {
+            record_transitions(list, std::slice::from_ref(record));
+        }
+    }
 }
 
 /// Order the histogram clear before its depth-weighted accumulation dispatch.

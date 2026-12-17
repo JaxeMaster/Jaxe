@@ -510,6 +510,100 @@ fn once_failed(what: &str, result: u32) {
     }
 }
 
+/// Only independent textures can share one barrier group. Preserve the
+/// original scalar calls for depth twins, pooled aliases and repeated
+/// host resources, and for states outside legacy_state's mapping.
+struct UpscalePlan {
+    transitions: [(usize, u32, u32); 7],
+    count: usize,
+    batch: bool,
+    states: [u32; 7],
+}
+
+impl UpscalePlan {
+    fn new(
+        named: [This; 7],
+        mut states: [u32; 7],
+        mut lookup: impl FnMut(This) -> Option<(usize, bool)>,
+    ) -> Self {
+        let mut transitions = [(0, 0, 0); 7];
+        let mut count = 0;
+        let mut seen = [0; 7];
+        let mut batch = true;
+        for (i, &resource) in named.iter().enumerate() {
+            if resource.is_null() {
+                continue;
+            }
+            let Some((id, shared)) = lookup(resource) else {
+                continue;
+            };
+            batch &= !seen[..i].contains(&id);
+            seen[i] = id;
+            let need = if i == OUTPUT {
+                ffx::STATE_UNORDERED_ACCESS
+            } else {
+                ffx::STATE_COMPUTE_READ
+            };
+            if states[i] & need == 0 {
+                const KNOWN: u32 = 0x37f; // bits 0..=6, 8 and 9 in legacy_state
+                batch &= !shared && states[i] != 0 && states[i] & !KNOWN == 0;
+                transitions[count] = (resource as usize, legacy_state(states[i]), legacy_state(need));
+                states[i] = need;
+                count += 1;
+            }
+        }
+        Self {
+            transitions,
+            count,
+            batch,
+            states,
+        }
+    }
+
+    fn record(&self, list: &crate::host::HostList, restore: bool) {
+        static BATCH: OnceLock<bool> = OnceLock::new();
+        if self.count == 0 {
+            return;
+        }
+        let batch = self.batch && self.count > 1 && *BATCH.get_or_init(|| {
+            match std::env::var("JAXE_FSR_BATCH_BARRIERS").as_deref() {
+                Ok("0") => false,
+                Ok("1") => true,
+                _ => crate::host::host().is_some_and(|host| host.is_rdna4()),
+            }
+        });
+        crate::barriers::upscale_transitions(
+            list,
+            &self.transitions[..self.count],
+            restore,
+            batch,
+        );
+    }
+}
+
+#[test]
+fn upscale_plan_brackets_only_present_resources_that_change_state() {
+    let named = [1, 2, 3, 0, 4, 5, 6].map(|n| n as This);
+    let mut states = [ffx::STATE_COMPUTE_READ; 7];
+    states[3..6].fill(ffx::STATE_UNORDERED_ACCESS);
+    let plan = UpscalePlan::new(named, states, |p| Some((p as usize, false)));
+    assert!(plan.batch);
+    assert_eq!(
+        &plan.transitions[..plan.count],
+        &[(4, 8, 64), (5, 8, 64), (6, 64, 8)]
+    );
+    assert_eq!(plan.states[3], ffx::STATE_UNORDERED_ACCESS);
+    assert_eq!(plan.states[4], ffx::STATE_COMPUTE_READ);
+    assert_eq!(plan.states[OUTPUT], ffx::STATE_UNORDERED_ACCESS);
+    let unchanged = UpscalePlan::new(named, plan.states, |p| Some((p as usize, false)));
+    assert_eq!(unchanged.count, 0);
+    assert_eq!(UpscalePlan::new(named, states, |_| None).count, 0);
+    assert!(!UpscalePlan::new(named, states, |_| Some((1, false))).batch);
+    assert!(!UpscalePlan::new(named, states, |p| Some((p as usize, true))).batch);
+    states[4] = 1 << 20;
+    assert!(!UpscalePlan::new(named, states, |p| Some((p as usize, false))).batch);
+}
+
 /// `ffxDispatch` on an FSR context: the title's description recorded by the
 /// runtime into the title's host list where the dispatch stands, with the
 /// host list and host resources in place of the title's (each described as
@@ -531,42 +625,25 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
     crate::list::with_state(title_list, |list, state| {
         ran = true;
         let named = title.resources.map(|r| r.resource as This);
-        // Each resource stated as the title states it, where that holds
-        // the runtime's use; else moved for the dispatch (module comment).
-        let needs = |i: usize| {
-            if i == OUTPUT {
-                ffx::STATE_UNORDERED_ACCESS
-            } else {
-                ffx::STATE_COMPUTE_READ
-            }
+        let plan = UpscalePlan::new(named, title.resources.map(|r| r.state), |resource| {
+            crate::resource::host_side(resource)
+                .map(|(copy, twin)| (copy.texture.as_raw() as usize, twin.is_some() || copy.pooled()))
+        });
+        // Keep transitions before input_resource: it records uses and may
+        // copy a format alias. The SDK receives the same states as before.
+        plan.record(list, false);
+        let host: [_; 7] = std::array::from_fn(|i| match i {
+            OUTPUT => crate::dlss::output_resource(list, named[i]),
+            _ => crate::dlss::input_resource(list, named[i]),
+        });
+        let missing = || {
+            REQUIRED
+                .into_iter()
+                .chain([OUTPUT])
+                .filter(|&i| host[i].is_none())
         };
-        let moved: Vec<(usize, u32, u32)> = (0..7)
-            .filter(|&i| !named[i].is_null() && crate::resource::host_side(named[i]).is_some())
-            .filter(|&i| title.resources[i].state & needs(i) == 0)
-            .map(|i| {
-                (
-                    i,
-                    legacy_state(title.resources[i].state),
-                    legacy_state(needs(i)),
-                )
-            })
-            .collect();
-        for &(i, from, to) in &moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, from, to);
-        }
-        let host: Vec<_> = (0..7)
-            .map(|i| match i {
-                OUTPUT => crate::dlss::output_resource(list, named[i]),
-                _ => crate::dlss::input_resource(list, named[i]),
-            })
-            .collect();
-        let missing: Vec<usize> = REQUIRED
-            .into_iter()
-            .chain([OUTPUT])
-            .filter(|&i| host[i].is_none())
-            .collect();
         let mut result = None;
-        if missing.is_empty() {
+        if missing().next().is_none() {
             let mut d = title;
             d.header.next = std::ptr::null_mut();
             d.command_list = list.list.as_raw();
@@ -576,11 +653,7 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 d.reset = 1;
             }
             for (i, resource) in d.resources.iter_mut().enumerate() {
-                let stated = if moved.iter().any(|m| m.0 == i) {
-                    needs(i)
-                } else {
-                    title.resources[i].state
-                };
+                let stated = plan.states[i];
                 *resource = match host[i] {
                     Some(h) => ffx::resource(h, stated),
                     None => ffx::Resource::NONE,
@@ -610,15 +683,13 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {
                 tracing::warn!(
-                    missing = ?missing,
+                    missing = ?missing().collect::<Vec<_>>(),
                     "FSR: a dispatch recorded nothing; a resource the title named (by its place: colour 0, depth 1, \
                      motion vectors 2, output 6) has no host copy, and the output keeps what it had (said once; counted)"
                 );
             }
         }
-        for &(i, from, to) in &moved {
-            crate::barriers::title_transition(list, named[i] as usize, u32::MAX, to, from);
-        }
+        plan.record(list, true);
         let Some(result) = result else { return };
         // The runtime left the list in a state of its own.
         state.after_foreign(list);
