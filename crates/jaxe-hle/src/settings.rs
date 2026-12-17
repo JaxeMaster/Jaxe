@@ -111,7 +111,8 @@ impl Opt {
                     | Target::Borderless
                     | Target::AntiLag
                     | Target::FsrVersion
-                    | Target::RainFix => {
+                    | Target::RainFix
+                    | Target::InterfaceColour => {
                         jaxe_core::i18n::text("menu.default.as_launched").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
@@ -143,6 +144,7 @@ impl Opt {
 }
 
 struct State {
+    ultrawide_output: Option<(u32, u32)>,
     path: PathBuf,
     file: file::File,
     opts: Vec<Opt>,
@@ -339,7 +341,8 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
         | Target::FrameGen
         | Target::Ultrawide
         | Target::AntiLag
-        | Target::DualSense => s
+        | Target::DualSense
+        | Target::InterfaceColour => s
             .choices
             .iter()
             .find(|c| c.text.eq_ignore_ascii_case(text.trim()))
@@ -432,6 +435,7 @@ fn ours(target: Target, value: Option<f64>) {
         // The launcher gives the mod its size at the next start (from the file).
         Target::Ultrawide => {}
         Target::AntiLag => jaxe_gpu::antilag::ask(value.map(|v| v >= 0.5)),
+        Target::InterfaceColour => jaxe_gpu::overlay::ask_colour(value.map(|v| v.round().clamp(0.0, 8.0) as u8)),
         // The frame-rate cap: the title's field, and the layer's own cap beside it (`jaxe_gpu::frame`), which holds the
         // rates the title rounds to a whole fraction of the display (40, 45, 70, 75).
         Target::Field {
@@ -466,6 +470,11 @@ fn display_choice(target: Target, text: &str) -> String {
         return jaxe_core::i18n::language_name(text)
             .unwrap_or(text)
             .to_owned();
+    }
+    // The launcher's theme names, as it writes them (Sunset, Purple...).
+    if target == Target::InterfaceColour {
+        let mut c = text.chars();
+        return c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
     }
     // Products' names, as they are written; the frame-rate cap's 0, none.
     match (target, text) {
@@ -534,7 +543,7 @@ fn ours_status(target: Target) -> String {
         Target::FrameGenerator => jaxe_gpu::dlssfg::status(),
         Target::FsrVersion => jaxe_gpu::dlss::status(),
         Target::FrameGen => jaxe_gpu::dlssfg::line_status(),
-        Target::Ultrawide => String::new(),
+        Target::Ultrawide | Target::InterfaceColour => String::new(),
         Target::AntiLag => match jaxe_gpu::antilag::state() {
             (true, true, _) => jaxe_core::i18n::text("status.antilag_on").to_owned(),
             (true, false, _) => jaxe_core::i18n::text("status.antilag_missing").to_owned(),
@@ -587,6 +596,13 @@ pub fn leave_output_size_to_title(why: &str) {
             println!("resolution     the title's own output size this run ({why})");
             tracing::info!(why, "settings: the output size left to the title");
         }
+    }
+}
+
+/// Record the successfully patched size separately from the next launch's choices.
+pub fn set_ultrawide_output(size: (u32, u32)) {
+    if let Some(s) = state().as_mut() {
+        s.ultrawide_output = Some(size);
     }
 }
 
@@ -664,7 +680,7 @@ pub fn load(path: PathBuf) {
             String::new()
         }
     };
-    let file = file::File::parse(&text);
+    let mut file = file::File::parse(&text);
     let mut opts: Vec<Opt> = SETTINGS
         .iter()
         .map(|def| Opt {
@@ -704,6 +720,7 @@ pub fn load(path: PathBuf) {
             ),
         }
     }
+    launcher_colour::settle(&path, &mut file, &mut opts);
     for o in &mut opts {
         // A value the environment only suggests (the monitor's render size)
         // gives way to the file's pick; one a variable fixes stays.
@@ -760,6 +777,7 @@ pub fn load(path: PathBuf) {
     }
     menu::load_hud(&path);
     *state() = Some(State {
+        ultrawide_output: None,
         path,
         file,
         opts,
@@ -937,6 +955,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
@@ -985,6 +1004,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
@@ -1160,3 +1180,72 @@ fn thread() -> String {
 
 /// Co-op's page in the F10 menu: not shown in this build (co-op has its own menu, F6).
 pub fn set_other_page(_page: jaxe_abi::page::OtherPage) {}
+
+/// F10's Interface colour against the launcher's Theme, by DexterZoo: the one changed last wins, as with the other
+/// settings the two share. The launcher passes its theme at every start (`JAXE_THEME_ACCENT`, `JAXE_THEME_BG`,
+/// `JAXE_THEME`); when an Interface colour is picked in F10 (or loaded from a graphics profile), the theme of that
+/// run is kept in `interface-colour.theme` beside the settings file. At a later start under another theme (the
+/// launcher's Theme changed after the pick), the pick goes back to its default, the launcher's theme, in the file
+/// too; under the same theme the pick stays.
+pub(crate) mod launcher_colour {
+    use std::path::{Path, PathBuf};
+
+    use jaxe_game::settings::Target;
+
+    use super::{Opt, file, save};
+
+    /// The launcher's theme of this run, as it passes it.
+    fn theme() -> String {
+        ["JAXE_THEME_ACCENT", "JAXE_THEME_BG", "JAXE_THEME"]
+            .map(|v| std::env::var(v).unwrap_or_default().trim().to_ascii_lowercase())
+            .join(" ")
+    }
+
+    fn kept(settings: &Path) -> PathBuf {
+        settings.with_file_name("interface-colour.theme")
+    }
+
+    /// An Interface colour was picked (`true`) or put back to the launcher's theme (`false`) in this run.
+    pub(crate) fn picked(settings: &Path, on: bool) {
+        let at = kept(settings);
+        let done = if on {
+            std::fs::write(&at, theme())
+        } else {
+            match std::fs::remove_file(&at) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        };
+        if let Err(e) = done {
+            tracing::warn!("settings: {} not updated ({e})", at.display());
+        }
+    }
+
+    /// At the start, before the file's picks apply.
+    pub(super) fn settle(settings: &Path, file: &mut file::File, opts: &mut [Opt]) {
+        let Some(o) = opts.iter_mut().find(|o| o.def.target == Target::InterfaceColour) else { return };
+        let Some(pick) = o.wanted else {
+            picked(settings, false);
+            return;
+        };
+        let now = theme();
+        match std::fs::read_to_string(kept(settings)) {
+            Ok(then) if then.trim() != now => {
+                o.wanted = None;
+                file.set(o.def.key, "default", o.def.page);
+                if let Err(e) = save(settings, &file.text()) {
+                    tracing::warn!("settings: {} not written ({e})", settings.display());
+                }
+                picked(settings, false);
+                println!(
+                    "settings       {}: the launcher's theme changed after F10's Interface colour {} was picked: the \
+                     launcher's theme wins",
+                    o.def.key, o.def.choices[pick].text
+                );
+            }
+            Ok(_) => {}
+            // Picked before this rule (no theme kept): this run's theme is taken as the pick's.
+            Err(_) => picked(settings, true),
+        }
+    }
+}

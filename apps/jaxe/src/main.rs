@@ -62,6 +62,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
+    GpuProbe,
     /// Summarise one PE image: headers, sections, imports, TLS, build id.
     Inspect {
         file: PathBuf,
@@ -198,6 +200,7 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     jaxe_core::i18n::initialize(cli.lang.as_deref());
     match cli.command {
+        Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
         Command::Inspect {
             file,
             imports,

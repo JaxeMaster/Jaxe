@@ -387,6 +387,31 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         .map(|e| e.path())
         .filter(|p| p.is_file() && !(retire_rt() && retired_rt_file(p)))
         .collect();
+    // Change only DXIL paths. The root's .views and .interface files
+    // must still attach to the same keys, and gather verification stays usable.
+    let radeon = std::env::var("JAXE_RADEON_LIGHTING").as_deref() == Ok("1");
+    let lighting = if radeon {
+        let overlay = dir.join("radeon-lighting");
+        for path in &mut paths {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if matches!(
+                name,
+                "4e816e1ef600ddcf.compute.dxil"
+                    | "559d9f0184e15fe3.compute.dxil"
+                    | "b1eb5db361c10621.compute.dxil"
+                    | "c07823591d4c66c0.compute.dxil"
+                    | "f22a76fcb967ee59.compute.dxil"
+                    | "f607780aa8e502d0.compute.dxil"
+            ) {
+                *path = overlay.join(name);
+            }
+        }
+        overlay
+    } else {
+        dir.to_owned()
+    };
     for (flag, hash) in [
         ("JAXE_FINAL_GATHER_0", "2dc364df5d3278b8"),
         ("JAXE_FINAL_GATHER_1", "940c2635dc1312f4"),
@@ -397,7 +422,12 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             } else {
                 "finalgather"
             };
-            let path = dir.join(variant).join(format!("{hash}.compute.dxil"));
+            let root = if variant == "finalgather-static" {
+                &lighting
+            } else {
+                dir
+            };
+            let path = root.join(variant).join(format!("{hash}.compute.dxil"));
             if path.is_file() {
                 tracing::info!(hash, flag, variant, "FinalGather experiment requested");
                 paths.push(path);
@@ -406,10 +436,17 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             }
         }
     }
-    for (flag,hash) in [("JAXE_GI_HISTORY","34fb51b8a0312e82"),("JAXE_GI_NORMALS","f0c91b4d2578f5bf")] {
-        if std::env::var(flag).as_deref()==Ok("1") {
-            let path=dir.join("lighting-history").join(format!("{hash}.compute.dxil"));
-            if path.is_file() { paths.push(path); } else {tracing::warn!(hash,"lighting history shader unavailable");}
+    for (flag, hash) in [
+        ("JAXE_GI_HISTORY", "34fb51b8a0312e82"),
+        ("JAXE_GI_NORMALS", "f0c91b4d2578f5bf"),
+    ] {
+        if std::env::var(flag).as_deref() == Ok("1") {
+            let path = lighting.join("lighting-history").join(format!("{hash}.compute.dxil"));
+            if path.is_file() {
+                paths.push(path);
+            } else {
+                tracing::warn!(hash, "lighting history shader unavailable");
+            }
         }
     }
     paths.sort();
@@ -592,6 +629,12 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
                 Err(why) => tracing::warn!(hash, %why, "lighting counters unavailable, using normal shader"),
             }
         }
+    }
+    if radeon {
+        let guarded = files
+            .get(&(crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute"))
+            .is_some_and(|file| file.measured.is_some());
+        tracing::info!(guarded, "Radeon lighting: loaded bundled variants");
     }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(

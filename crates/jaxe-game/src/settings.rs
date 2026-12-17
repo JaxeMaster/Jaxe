@@ -76,6 +76,10 @@ pub enum Target {
     /// Live override of the launcher free-roam rain fix (ported from
     /// `skuza-oss/vodka`, GPL-3.0-or-later): default follows `JAXE_RAIN_FIX`.
     RainFix,
+    /// The colour of the F10 menu and the F9 panel (`jaxe_gpu::overlay::ask_colour`): 1 to 8 the launcher's skins
+    /// (Sunset, Purple, Red, Blue, Green, Gold, Pink, Slate); the default, the skin the launcher started with.
+    /// Live: the next drawing of the menu or the panel.
+    InterfaceColour,
     /// Display language for the layer's menu, overlay and advisor
     /// (`jaxe_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -104,6 +108,7 @@ impl Target {
             Target::FrameGen => Some("as the launcher started it"),
             Target::Ultrawide => Some("as the launcher started it"),
             Target::AntiLag => Some("as the launcher started it"),
+            Target::InterfaceColour => Some("as the launcher started it"),
             Target::TextureDetail => Some("full"),
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
@@ -130,6 +135,7 @@ impl Target {
             | Target::FrameGen
             | Target::Ultrawide
             | Target::AntiLag
+            | Target::InterfaceColour
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
@@ -278,6 +284,25 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("JAXE_LANGUAGE"),
     },
     Setting {
+        key: "interface_colour",
+        page: Page::Picture,
+        label: "Interface colour",
+        about: "The colour of this menu and of the F9 panel: the launcher's theme, or one of its colours. Changes at once.",
+        target: Target::InterfaceColour,
+        choices: &[
+            c("sunset", 1.0),
+            c("purple", 2.0),
+            c("red", 3.0),
+            c("blue", 4.0),
+            c("green", 5.0),
+            c("gold", 6.0),
+            c("pink", 7.0),
+            c("slate", 8.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "resolution",
         page: Page::Picture,
         label: "Resolution",
@@ -309,7 +334,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "ultrawide",
         page: Page::Picture,
         label: "Ultrawide",
-        about: "Ultrawide output (wider picture with its field of view and HUD, VI-Ultrawide's patches built into jaxe): the monitor's, a size, or off for 16:9.",
+        about: "Auto keeps the monitor aspect ratio and limits height to the selected resolution. Choose a fixed size to override Resolution, or off for 16:9.",
         target: Target::Ultrawide,
         choices: &[
             c("off", 0.0),

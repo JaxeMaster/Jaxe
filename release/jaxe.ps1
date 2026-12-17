@@ -58,8 +58,13 @@ $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 if ($IrradianceLimit) {
     if (!$NoGui -or $Benchmark -or $Tune) { throw 'Use Jaxe-Irradiance-Limit.cmd to launch this profile.' }
-    $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
-    if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+    # The standalone archive has its own binary. The normal distribution
+    # can replay the same experiment using its bundled lighting variants.
+    $standaloneLighting = (Split-Path -Leaf $PSCommandPath) -eq 'jaxe-irradiance-limit.ps1'
+    if ($standaloneLighting) {
+        $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
+        if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+    }
 }
 $ExeMain = $Exe
 # RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
@@ -70,11 +75,11 @@ $ExeMain = $Exe
 $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
 # Engine 2: 12.12.2 plus the F9 overlay position (JAXE_PERF_CORNER) and the built-in ultrawide (JAXE_ULTRAWIDE). An install with engine 1 fetches it once (the
 # stamp bin\jaxe-rx6000.ver); offline, engine 1 keeps running.
-$Rx6000Ver = '2'
+$Rx6000Ver = '3'
 $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
-$Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-2/jaxe-rx6000-engine-2.zip',
-    'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-2/jaxe-rx6000-engine.zip')
-$Rx6000Sha = 'BD54A2C881E1A9BA66071354638D2BAFB9AD52216F9E69A725CFB2CC229E3FF0'
+$Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine-3.zip',
+    'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine.zip')
+$Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
 function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
@@ -160,8 +165,9 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
@@ -515,6 +521,128 @@ function Get-LinkedFrameGen($key, $v) {
     if ($v -eq 'FSR-FG 2x') { return 'FSR 2x' }
     return 'Off'
 }
+# Shared with the standalone #109 capture. Even when log output is filtered,
+# the count-table copies and both surrounding GPU barriers must still run.
+function Set-RadeonLighting($e) {
+    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    $e.JAXE_SUBRENDER_WORKERS = '5'
+    # The RX 9000 preset gained these switches after the reference launcher.
+    $e.JAXE_ALIAS_SHARE = '0'
+    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+        $e.Remove("JAXE_$flag")
+    }
+    # The guard needs the ordered graphics queue. Broad probe captures would
+    # disable the limit trace and change the synchronization under test.
+    foreach ($flag in 'ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
+            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
+            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+        $e["JAXE_$flag"] = '0'
+    }
+    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
+            'IRRADIANCE_LIMIT_TRACE') {
+        $e["JAXE_$flag"] = '1'
+    }
+}
+
+# A fast-cs file with the same hash cannot substitute for guarded history or half clears.
+function Test-RadeonLightingFiles($dir) {
+    $required = @(
+        '4e816e1ef600ddcf','559d9f0184e15fe3','b1eb5db361c10621','c07823591d4c66c0',
+        'f22a76fcb967ee59','f607780aa8e502d0',
+        'finalgather-static\2dc364df5d3278b8','finalgather-static\940c2635dc1312f4',
+        'lighting-history\34fb51b8a0312e82','lighting-history\f0c91b4d2578f5bf',
+        'lighting-history\stability\34fb51b8a0312e82'
+    )
+    foreach ($name in $required) {
+        $path = Join-Path $dir "radeon-lighting\$name.compute.dxil"
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    }
+    Test-Path -LiteralPath (Join-Path $dir 'fast-cs\b1317a69b11072be.compute.dxil') -PathType Leaf
+}
+
+function Test-MeshGuardGpu($hw) {
+    return $hw.Gpu -match '\bRX\s*7900\s*XTX?\b'
+}
+
+function Set-UploadPolicy($settings, $envMap) {
+    # Auto preserves the shipped direct feed. Advanced switches are applied last.
+    $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
+    if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
+    if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
+    if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
+        $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
+    }
+}
+
+function ConvertFrom-GpuProbe([string]$text) {
+    $record = [regex]::Match($text, '(?m)^JAXE_GPU\t(full|partial|limited|shared|unknown)\t(\d+)\t(\d+)\t(yes|no|unknown)\t([^\r\n]+)')
+    if (!$record.Success) { return }
+    $g = $record.Groups
+    $state = $g[1].Value
+    $label = @{ full='Full'; partial='Partial'; limited='Limited'; shared='Shared memory'; unknown='Unknown' }[$state]
+    $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
+    if ($state -in 'limited','partial','full') {
+        $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
+        $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
+    }
+    if ($state -eq 'limited') { $tip += 'Small VRAM window. Check Resizable BAR or Smart Access Memory in firmware if supported.' }
+    if ($state -eq 'shared') { $tip += 'This adapter uses unified memory.' }
+    if ($state -eq 'unknown') { $tip += 'The CPU-visible VRAM window could not be verified.' }
+    if ($state -in 'full','partial' -and $g[4].Value -eq 'no') { $tip += 'Windows or the driver does not expose D3D12 GPU uploads.' }
+    $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
+        elseif ($state -eq 'full' -and $g[4].Value -eq 'yes') { 'GoodBrush' } else { 'TextBrush' }
+    [pscustomobject]@{ Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color }
+}
+
+function Start-RebarProbe {
+    # Driver initialization is isolated. Never delay Play or change settings from a probe.
+    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { return }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $ExeMain
+    $info.Arguments = 'gpu-probe'
+    $info.WorkingDirectory = $Bin
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.EnvironmentVariables['VK_LOADER_LAYERS_DISABLE'] = '~implicit~'
+    $script:barProcess = [Diagnostics.Process]::Start($info)
+    $script:barPid = $script:barProcess.Id
+    $script:barRead = $script:barProcess.StandardOutput.ReadToEndAsync()
+    $script:barClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:barTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:barTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $script:barTimer.Add_Tick({
+        if ($script:barClock.ElapsedMilliseconds -lt 8000 -and
+            (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
+        $script:barTimer.Stop()
+        try {
+            if (!$script:barProcess.HasExited) { $script:barProcess.Kill(); return }
+            if ($script:barProcess.ExitCode -ne 0 -or !$script:barRead.IsCompleted) { return }
+            $result = ConvertFrom-GpuProbe $script:barRead.Result
+            if ($result) {
+                $script:barChip.Label.Text = $result.Label
+                $script:barChip.ToolTip = $result.Tip
+                Res $script:barChip.Label 'Foreground' $result.Color
+            }
+        } catch { Write-Verbose $_ } finally { $script:barPid = $null; $script:barProcess.Dispose() }
+    })
+    $script:barTimer.Start()
+    if ($script:uiWin) {
+        $script:uiWin.Add_Closed({
+            if ($script:barTimer.IsEnabled) {
+                $script:barTimer.Stop()
+                try { if (!$script:barProcess.HasExited) { $script:barProcess.Kill() } }
+                catch { Write-Verbose $_ } finally { $script:barProcess.Dispose() }
+            }
+        })
+    }
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -604,12 +732,13 @@ function Get-Launch($hw, $s) {
     }
     $uw = Get-UltrawideSize $s.Ultrawide
     # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
-    # like the upscaler's lines; under the ultrawide output the file's resolution is left as it is. jaxe.exe patches
+    # like the upscaler's lines; Auto uses the selected resolution as a height limit. jaxe.exe patches
     # the game for the size itself (jaxe-ultrawide: VI-Ultrawide's patches); its other options: ultrawide\uw-options.ini.
     $game['ultrawide'] = Get-GameUltrawide $s.Ultrawide
     # Off (or Auto on a 16:9 monitor) says so, over the file's line.
+    if (!$uw -or $uw -eq 'auto') { $game['resolution'] = Get-GameResolution $res }
     if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
-    else { $e.JAXE_ULTRAWIDE = 'off'; $game['resolution'] = Get-GameResolution $res }
+    else { $e.JAXE_ULTRAWIDE = 'off' }
     $taa = if ($s.Contains('Taa') -and $s.Taa) { [string]$s.Taa } else { 'Default' }
     # Native TAA (no upscaler) and Off run at native 1/1 without FSR/XeSS (unless frame generation needs FSR inputs).
     # Keeping FSR/XeSS on with taa = 0 left the picture black, blurry and pixelated (06.14: upscalers need jittered frames).
@@ -756,6 +885,12 @@ function Get-Launch($hw, $s) {
     # (crash fix off: none). On = every AMD card (for those crashes).
     if ($s.CrashFix -eq 'On (all AMD cards)' -or ($s.CrashFix -eq 'Auto' -and $hw.Gen -eq 'RDNA2')) { $e.JAXE_HEAP_FIRST_LANE = 1; $e.JAXE_MESH_COUNTS = 'exact' }
     elseif ($s.CrashFix -eq 'Off') { $e.JAXE_HEAP_FIRST_LANE = 0 }
+
+    if ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
+        $e.JAXE_GUARD_MESH_INDIRECT = 1
+    } elseif ($s.MeshGuard -eq 'Off') {
+        $e.JAXE_GUARD_MESH_INDIRECT = 0
+    }
     # The title's own thread priorities held at above normal at most: the threads it lifts to the highest crowd
     # out the ones it waits for (the priority inversion), which cost the reference 13-28 % of its frames over 50 ms
     # on a 6-core host (2 % with this). The sound threads keep their own class (the sound's own hardware class).
@@ -781,9 +916,8 @@ function Get-Launch($hw, $s) {
     if ($oldEngine) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
-    if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') {
-        foreach ($k in 'COALESCE_LAYER', 'COPY_ECL_BATCH', 'HEAPFEED_BATCH', 'HOST_BATCH', 'MERGE_SUBMISSIONS', 'PIECE_MERGE', 'RESIDENCY_TUNE') { $e["JAXE_$k"] = 0 }
-    }
+    # 2026-12-17: every RDNA card gets the batching (most RX 6000 / 7000 players never set the switches); Extra
+    # JAXE_<name>=0 still takes any of them back.
     # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
     # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
@@ -793,14 +927,17 @@ function Get-Launch($hw, $s) {
     # safe, capped texture trim, compacted heaps, coarse levels only for kept textures not drawn for a while, buffer
     # copies written in place, copies on the graphics queue, and ten faster compute shaders: more frames and about 1.2 GB
     # less video memory, textures load as before. RX 6000 / 7000 unchanged until measured there (Extra still overrides).
-    if ($hw.Gen -eq 'RDNA4') {
+    # 2026-12-17: every RDNA card (RX 6000 / 7000 too, user's call: few players turned the switches on themselves).
+    # The RX 6000 engine (12.12.2) lacks most of them; it keeps its own tested path.
+    $rdna = $hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5', 'RDNA4' -and -not $oldEngine
+    if ($rdna) {
         foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
     # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
-    if ($hw.Gen -eq 'RDNA4') { $e.JAXE_ASYNC_COMPUTE = 0 }
+    if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
     # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
     # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
-    if ($hw.Gen -eq 'RDNA4') { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
+    if ($rdna) { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
     # RX 6000 / 7000 under 10 GB: the swap chain no bigger than the monitor. The console's interface plane is 4K, so
     # every PC presented 3840x2160 and Windows scaled it down; on 8 GB cards those buffers (and XeSS frame
     # generation's, made at their size) pushed card memory over its budget (players' RX 6650 XT: 7.2 of 6.86 GB, fps
@@ -868,8 +1005,10 @@ function Get-Launch($hw, $s) {
     # (0x887A0006) a minute into the world with it, most programs the failure named having its form; with it off,
     # 45 min with no failure (tester, 12/12). The crash message already names 196863 (minmax_watch.rs).
     # RX 9000: plus the larp-amd 4.7 shader optimizer (bit 1<<23, passes 31<<18): 44.7 against 42.9 fps average over
-    # 4 interleaved bench runs each, better 1% lows (12-15). RX 6000/7000 keep the old set until measured there.
-    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($hw.Gen -eq 'RDNA4') { 16716031 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
+    # 4 interleaved bench runs each, better 1% lows (12-15). 2026-12-17: the optimizer bits on every RDNA card; RX 6000
+    # still without bit 4096 (16716031 - 4096).
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 16711935 } elseif ($rdna) { 16716031 } else { 200959 })
+    Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -910,7 +1049,20 @@ function Get-Launch($hw, $s) {
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $e[$k] = $v } }
+    $extra = @{}
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    # Only RX 9000 on the current engine has gameplay evidence. A custom shader
+    # directory owns its own variants. Never reinterpret the RX 6000 package.
+    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $false }  # opt-in: +1.3 GB VRAM on the RX 9070 XT bench (memory stack off)
+    $extra.Remove('JAXE_RADEON_LIGHTING')
+    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
+        Set-RadeonLighting $e
+        $e.JAXE_RADEON_LIGHTING = '1'
+        # Keep every copy. Suppress the four verbose records per frame unless
+        # logging was explicitly requested. The capture still uses full info.
+        if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
+    }
+    foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
     # Force the game's documented on value for a temporal lighting comparison.
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
@@ -943,6 +1095,7 @@ function Get-Launch($hw, $s) {
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    if ($e.JAXE_RADEON_LIGHTING -eq '1') { $sum += ', Radeon lighting' }
     if ($taa -eq 'On (TAA 1)') { $sum += ', TAA 1' }
     elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
     elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
@@ -992,7 +1145,7 @@ function Get-Launch($hw, $s) {
 
 # ---- The three settings the launcher shares with the game's F10 menu (game key: launcher value <-> file value) ----
 # Upscale quality <-> upscaler_mode, FSR version <-> fsr_version, Frame generation <-> frame_gen, Resolution <->
-# resolution (not under the ultrawide output), Ultrawide <-> ultrawide.
+# resolution (except with a fixed ultrawide size), Ultrawide <-> ultrawide.
 # The launcher writes
 # them into the game's settings file at Play (Set-GameSettings, which keeps what it wrote in launcher-wrote.ini); F10
 # writes there when they change in game. A value in the file other than the one the launcher wrote, while the
@@ -1124,7 +1277,9 @@ function Set-GameSettings($game) {
 function Test-Ready($s) {
     if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\jaxe.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
     if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not (Test-Path -LiteralPath (Join-Path $s.GameDir $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
-    $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)
+    # The short-lived hardware probe uses the same executable as the game.
+    $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid })
     if ($running) {
         if ((Show-Msg "The game is already running (it may still be starting, or be stuck with no window).`n`nEnd it and start again?" 'YesNo' 'Question') -ne 'Yes') { return $false }
         $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -2242,7 +2397,7 @@ function Get-UltrawideSize($pick) {
     if ($pick -like 'Auto*') {
         $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
         if ($b.Width / [double]$b.Height -le 1.85) { return $null }
-        return "$($b.Width)x$($b.Height)"
+        return 'auto'
     }
     ($pick -split ' ')[0]
 }
@@ -2393,15 +2548,22 @@ function Start-Benchmark($s, $hw) {
 }
 # Reproduce the Radeon lighting run with its GPU copies, barriers and counters.
 # Keep the rest of the user's graphics and hardware profile.
-function Set-IrradianceLimitProfile($launch) {
-    $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
-    foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
-            'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
-            'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
-            'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
-        if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
-            throw "Incomplete irradiance profile. Missing $required"
+function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
+    if ($Bundled) {
+        $launch.Env.Remove('JAXE_SHADER_REPLACE')
+        $launch.Env.JAXE_RADEON_LIGHTING = '1'
+    } else {
+        $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
+        foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
+                'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
+                'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
+                'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
+            if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
+                throw "Incomplete irradiance profile. Missing $required"
+            }
         }
+        $launch.Env.JAXE_SHADER_REPLACE = $profile
+        $launch.Env.Remove('JAXE_RADEON_LIGHTING')
     }
     $launch.Game['frame_rate'] = '0'
     # The observed run used the pre-12.16 High profile. Keep the two
@@ -2416,31 +2578,11 @@ function Set-IrradianceLimitProfile($launch) {
     $launch.Game['upscaler_sharpening'] = '0.4'
     $launch.Summary = ($launch.Summary -replace '\b\d+ fps\b', 'uncapped') + ', irradiance limit trace'
     $e = $launch.Env
-    $e.JAXE_SHADER_REPLACE = $profile
-    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    Set-RadeonLighting $e
     $e.JAXE_PRELOAD_THREADS = '24'
-    $e.JAXE_SUBRENDER_WORKERS = '5'
     $e.JAXE_LOG = 'info'
+    $e.JAXE_FRAME_RATE = '0'
     $e.Remove('JAXE_LIGHTING_TAA')
-    # The RX 9000 preset gained these switches after the reference launcher.
-    $e.JAXE_ALIAS_SHARE = '0'
-    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
-        $e.Remove("JAXE_$flag")
-    }
-    # The guard needs the ordered graphics queue. Broad probe captures would
-    # disable the limit trace and change the synchronization under test.
-    foreach ($flag in 'FRAME_RATE','ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
-            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
-            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
-        $e["JAXE_$flag"] = '0'
-    }
-    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
-            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
-            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
-            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
-            'IRRADIANCE_LIMIT_TRACE') {
-        $e["JAXE_$flag"] = '1'
-    }
 }
 
 function Start-Game($s, $hw) {
@@ -2473,6 +2615,11 @@ function Start-Game($s, $hw) {
     Install-BundledSave
     [void](Sync-FromGame)
     $l = Get-Launch $hw $s
+    $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
+    if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
+        Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
+        return
+    }
     # A DualSense connected: its adaptive triggers, light bar, R2 notch, haptics and touchpad come from jaxe's own HID
     # reader, which only runs while SDL does not read the pads; SDL is pointed at an empty folder so it stays out.
     # Any other pad keeps SDL. JAXE_DS_TRIGGERS=0 or JAXE_DUALSENSE=0 in Extra keeps SDL too.
@@ -2561,7 +2708,7 @@ function Start-Game($s, $hw) {
     }
     Set-FrameGenKey $l
     if ($script:IrradianceLimit) {
-        Set-IrradianceLimitProfile $l
+        Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
     Set-GameSettings $l.Game
@@ -2795,6 +2942,62 @@ function Write-LauncherSettings($settings, [string]$path) {
 }
 
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
+# Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
+# Keep one extra block for redaction across the eventual cut.
+function Read-ReportTail([string]$path, [int]$limit) {
+    $reader = [IO.StreamReader]::new($path)
+    try {
+        $buffer = [char[]]::new($limit + 4096)
+        $last = ''; $previous = ''; $total = 0L
+        while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
+            $previous = $last
+            $last = [string]::new($buffer, 0, $n)
+            $total += $n
+        }
+        $text = $previous + $last
+        $skipped = $total - $text.Length
+        $text = Protect-ReportText $text
+        # Discard the leading context too if masking shortened the retained blocks.
+        $cut = [Math]::Max([int]($text.Length - $limit), 0)
+        if ($skipped) { $cut = [Math]::Max($cut, [Math]::Min(1024, $text.Length)) }
+        if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
+        if ($skipped + $cut -gt 0) { return "[... earlier text left out ...]`r`n" + $text.Substring($cut) }
+        return $text
+    } finally { $reader.Dispose() }
+}
+
+# Local exports keep the complete log. Hold back enough characters to match a
+# username spanning two reads, including in files without line breaks.
+function Copy-LocalReportLog([string]$path, [string]$destination) {
+    $reader = [IO.StreamReader]::new($path)
+    try {
+        $writer = [IO.StreamWriter]::new($destination, $false, [Text.UTF8Encoding]::new($false))
+        try {
+            $name = $env:USERNAME
+            $pattern = [regex]::new([regex]::Escape([string]$name), 'IgnoreCase')
+            $buffer = [char[]]::new(65536)
+            $pending = ''
+            while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
+                $block = $pending + [string]::new($buffer, 0, $n)
+                if (!$name) { $writer.Write($block); continue }
+                $end = [Math]::Max(0, $block.Length - $name.Length + 1)
+                $match = $pattern.Match($block, [Math]::Max(0, $end - $name.Length + 1))
+                if ($match.Success -and $match.Index -lt $end) {
+                    # Resolve overlapping names in the same order as Replace.
+                    $match = $pattern.Match($block)
+                    while ($match.Success -and $match.Index -lt $end) {
+                        if ($match.Index + $match.Length -gt $end) { $end = $match.Index + $match.Length; break }
+                        $match = $match.NextMatch()
+                    }
+                }
+                $writer.Write($pattern.Replace($block.Substring(0, $end), 'user'))
+                $pending = $block.Substring($end)
+            }
+            $writer.Write($pending)
+        } finally { $writer.Dispose() }
+    } finally { $reader.Dispose() }
+}
+
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
@@ -2822,12 +3025,12 @@ function New-LogBundle([int]$TailChars = 0) {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($capture in $captures) { Copy-Item -LiteralPath $capture.FullName -Destination $tmp }
     foreach ($f in $files) {
-        $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
+        $destination = Join-Path $tmp $f.Name
         if ($TailChars -gt 0) {
-            $text = Protect-ReportText $text
-            if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
+            [IO.File]::WriteAllText($destination, (Read-ReportTail $f.FullName $TailChars))
+        } else {
+            Copy-LocalReportLog $f.FullName $destination
         }
-        [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
     }
     if ($TailChars -eq 0) {
         # Pair each included run with its launch-time choices, even after a restart or a profile change.
@@ -2843,8 +3046,9 @@ function New-LogBundle([int]$TailChars = 0) {
             Write-LauncherSettings $s (Join-Path $tmp 'current.jaxe.ini')
         }
     }
-    $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
-    Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
+    $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$(Get-Random).zip"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip)
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     $zip
 }
@@ -2873,14 +3077,17 @@ function Protect-ReportText([string]$text) {
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
 function Get-CrashHeadline {
     $line = ''
-    $pattern = 'device removed|unhandled exception|panicked'
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:device removed|unhandled exception|panicked)[^\r\n]*')
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($err) { $m = Select-String -LiteralPath $err.FullName -Pattern $pattern | Select-Object -First 1; if ($m) { $line = $m.Line } }
+    if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
-        $m = Select-String -LiteralPath (Join-Path $Root "data\$TitleId\crashes.log") -Pattern $pattern -ErrorAction SilentlyContinue | Select-Object -Last 1
-        if ($m) { $line = $m.Line }
+        $history = Join-Path $Root "data\$TitleId\crashes.log"
+        if (Test-Path -LiteralPath $history) {
+            $match = $pattern.Match((Read-ReportTail $history 400000))
+            while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
+        }
     }
-    $line = (Protect-ReportText $line).Trim()
+    $line = ([string]$line).Trim()
     if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
     if (-not $line) { return [pscustomobject]@{ Summary = ''; Signature = '' } }
     # Without what differs from one PC or run to the next: the detail in brackets and pointers.
@@ -3520,7 +3727,7 @@ help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F9 du jeu.\nPu
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
 help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). F5 l'ouvre. Inclut 3 mods Luau dans bin\\scripts (Autosave toutes les 5 min, succ\u00e8s EarnedIt, Nap Mod sur bancs/chaises ; Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
-help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto : la taille de cet \u00e9cran (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
+help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto conserve le format de cet \u00e9cran et limite la hauteur \u00e0 la r\u00e9solution choisie (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
 help.D_texture_detail|Nettet\u00e9 des textures. Moins \u00e9conomise la m\u00e9moire vid\u00e9o (cartes 8 Go : 1 niveau en dessous).
 help.D_texture_streaming_quality|Vitesse et quantit\u00e9 de textures charg\u00e9es en continu. Plus exige plus de m\u00e9moire vid\u00e9o et de vitesse de disque.
 help.D_lod_scale|\u00c0 quelle distance les b\u00e2timents et objets gardent leur plein d\u00e9tail. Moins est plus rapide (0.5 = +2 \u00e0 3 FPS).
@@ -6257,6 +6464,8 @@ fix.noMods.desc|Sorunun bir moddan kaynaklan\u0131p kaynaklanmad\u0131\u011f\u01
 fix.noMods.title|Bir mod soruna yol a\u00e7\u0131yor olabilir
 fix.reticle9000.desc|Alternatif Ni\u015fang\u00e2h \u00c7izimi (RET-B, te\u015fekk\u00fcrler: Guru#3934): iki ni\u015fang\u00e2h mesh shader'\u0131n\u0131 compute + vertex aktar\u0131m\u0131yla \u00e7izer. AMD RX 9000 (RDNA4) \u00fczerinde varsay\u0131lan olarak zaten a\u00e7\u0131kt\u0131r; Uygula, JAXE_ASTRA_RETICLE_RELAY=1 ile zorla a\u00e7ar.
 fix.reticle9000.title|AMD RX 9000 (RDNA4) \u00fczerinde eksik silah ni\u015fang\u00e2h\u0131
+fix.radeonLighting.desc|I\u015f\u0131k titreme d\u00fczeltmesini \u00e7al\u0131\u015ft\u0131r\u0131r. Yakla\u015f\u0131k 1,3 GB daha fazla video belle\u011fi kullan\u0131r (bellek tasarruflar\u0131 kapan\u0131r); 8-12 GB kartlarda dokular ge\u00e7 y\u00fckleniyorsa kullanmay\u0131n.
+fix.radeonLighting.title|I\u015f\u0131klar veya g\u00f6lgeler titriyor (Radeon)
 fix.reticleWin10.desc|Di\u011fer iki AMD \u00e7\u00f6kme \u00e7\u00f6z\u00fcm\u00fcn\u00fc koruyarak oyunun kendi ni\u015fang\u00e2h shader'\u0131n\u0131 yeniden \u00e7izer. Bir oyuncunun ni\u015fang\u00e2h\u0131 geri geldi ve bir saat \u00e7\u00f6kmeden oynad\u0131. Bu shader bir hastane sahnesinde kartlar\u0131 kilitlemi\u015fti: o sahnede \u00e7\u00f6kerse S\u0131f\u0131rla.
 fix.reticleWin10.title|Ni\u015fan al\u0131rken ni\u015fang\u00e2h h\u00e2l\u00e2 eksik (Windows 10, RX 9060 XT ve di\u011ferleri)
 fix.shaderCrash.desc|Shader'lar\u0131 daha az i\u015f par\u00e7ac\u0131\u011f\u0131nda derler: ilk a\u00e7\u0131l\u0131\u015f daha yava\u015ft\u0131r ama CPU veya RAM darald\u0131\u011f\u0131nda daha kararl\u0131d\u0131r.
@@ -6596,7 +6805,7 @@ sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
 sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
 sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
 sw.JAXE_FIXED_PARITY|Se\u00e7ili FinalGather yedeklerinde sabit dama tahtas\u0131 e\u015fli\u011fini test eder. Kareye g\u00f6re de\u011fi\u015fen g\u00fcr\u00fclt\u00fcy\u00fc korur.
-sw.JAXE_GUARD_MESH_INDIRECT|Deneysel. RX 7900 XT kilitlenmeleri i\u00e7in dolayl\u0131 mesh \u00e7izim arg\u00fcmanlar\u0131n\u0131 GPU'da denetler. Varsay\u0131lan kapal\u0131. Performans\u0131 d\u00fc\u015f\u00fcrebilir veya geometriyi gizleyebilir.
+sw.JAXE_GUARD_MESH_INDIRECT|Deneysel. RX 7900 XT ve XTX kilitlenmeleri i\u00e7in dolayl\u0131 mesh \u00e7izim arg\u00fcmanlar\u0131n\u0131 GPU'da denetler. Otomatik modda sadece RX 7900 XT ve XTX i\u00e7in etkinle\u015fir. Performans\u0131 d\u00fc\u015f\u00fcrebilir veya geometriyi gizleyebilir.
 sw.JAXE_KEEP_READBACK|AMD testi: haz\u0131rland\u0131k\u00e7a g\u00f6nderim a\u00e7\u0131kken bekleyen doku geri okumalar\u0131 i\u00e7eren g\u00f6nderimlerin b\u00f6l\u00fcnmesine izin verir.
 sw.JAXE_KILLS_GO_ON|Shader \u00e7evirisi: \u00f6ld\u00fcr\u00fclen \u015feritlerin d\u0131\u015fa aktar\u0131ma kadar devam etti\u011fi piksel programlar\u0131. Ayars\u0131z: Windows'ta AMD kartta konsol bi\u00e7imi cihaz\u0131 kald\u0131rd\u0131\u011f\u0131nda (0x887A0006) ye\u015fillik kenarlar\u0131n\u0131 temiz tutar. 0: hi\u00e7biri. all: t\u00fcm programlar. Veya hash listesi.
 sw.JAXE_LIGHTING_DEEP|Aday atlas yazarlar\u0131n\u0131 belirler ve biti\u015fik g\u00f6lge g\u00fcncellemelerini \u00f6l\u00e7er. Ayd\u0131nlatma yoklamalar\u0131 gerektirir.
@@ -6777,6 +6986,7 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
+    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU, at most 8 on AMD cards (their driver crashes under more; half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
@@ -6794,7 +7004,7 @@ $help = @{
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). F5 opens it. Includes 3 bundled Luau mods in bin\scripts (Autosave every 5 min, EarnedIt achievements, Nap Mod on benches/chairs; Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs System > Mods On; stays off while Multiplayer is on."
-    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto: this monitor's own size (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
+    Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."
     D_texture_detail = "Texture sharpness. Lower saves video memory (8 GB cards: 1 level down)."
     D_texture_streaming_quality = "How fast and how much the game streams textures in. Higher needs more video memory and disk speed."
     D_lod_scale = "How far away buildings and objects keep full detail. Lower is faster (0.5 = +2 to 3 fps)."
@@ -6831,6 +7041,10 @@ $help = @{
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
+    UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
+    DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
+    DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
+    UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
@@ -8692,13 +8906,14 @@ function Show-SwitchesGuide {
     # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
-        JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '0'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
+        JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
+    if (Test-MeshGuardGpu $hw) { $swHwSet['JAXE_GUARD_MESH_INDIRECT'] = $true }
     if ($hw.Gen -eq 'RDNA3') { $swHwSet['JAXE_OWNED_SLAB'] = $true }
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA4') { $swHwSet['JAXE_HEAP_FIRST_LANE'] = $true; $swHwSet['JAXE_MESH_COUNTS'] = $true }
     if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
@@ -8726,6 +8941,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_RADEON_LIGHTING', '0', 'Lighting flicker fix (opt-in: uses about 1.3 GB more video memory, the memory savings are off with it). 1 turns it on. Requires the bundled shaders.')
         ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
         ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
         ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')
@@ -8765,6 +8981,10 @@ function Show-SwitchesGuide {
         ,@('JAXE_STREAM_FLOOR_MB', '3600', 'Floor of that automatic pool (3600 Series X, 2000 Series S). Too low leaves ground and trees missing.')
         ,@('JAXE_CARD_BUDGET_MB', '7000', 'Testing: runs the game as if the card''s memory budget were this many MB (an 8 GB card''s is about 7000).')
         ,@('JAXE_SHADER_OPT', '200959', 'Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding). A change may rebuild shaders once.')
+        ,@('JAXE_GPU_UPLOAD', '1', 'Set to 0 to disable D3D12 GPU upload heaps for comparison.')
+        ,@('JAXE_UPLOAD_RESERVE_MB', '0', 'Local budget headroom in MiB for new GPU upload allocations.')
+        ,@('JAXE_OBJECT_DIRECT', '0', 'Request direct uploads for eligible buffer objects.')
+        ,@('JAXE_PIECES_DIRECT', '0', 'Request direct uploads for streamed geometry.')
         ,@('JAXE_FEED_DIRECT', '1', 'Graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT.')
         ,@('JAXE_PIPELINE_SMOOTH', '1', 'Smooth shader compiles in play (Compile: Smooth): pipelines met for the first time stall the frame less.')
         ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
@@ -8782,7 +9002,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
         ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
-        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Check indirect mesh draw arguments on the GPU for RX 7900 XT hangs. Off by default. May reduce performance or hide geometry.')
+        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
@@ -8994,7 +9214,7 @@ $uiWinXaml = @'
     <!-- pages and the inspector -->
     <Grid x:Name="Body" Grid.Column="1" Grid.Row="1">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspCol" Width="360"/></Grid.ColumnDefinitions>
-      <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
+      <ScrollViewer x:Name="Scroll" Grid.ColumnSpan="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False" PanningMode="VerticalOnly">
         <ScrollViewer.OpacityMask>
           <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
             <GradientStop Color="Black" Offset="0"/><GradientStop Color="Black" Offset="0.96"/><GradientStop Color="Transparent" Offset="1"/>
@@ -9686,6 +9906,10 @@ foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct)
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
+$script:barChip = New-Chip 'ReBAR: Unknown' 'Surface3Brush' 'MutedBrush'
+$script:barChip.ToolTip = 'CPU-visible VRAM could not be verified. GPU uploads are checked independently at runtime.'
+$script:barChip.Margin = '0,0,6,6'
+[void]$hwChips.Children.Add($script:barChip)
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
 [void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
@@ -10112,8 +10336,13 @@ $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
+Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
+Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
+Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
+Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
+Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Auto', 'On', 'Off')
 Add-Choice $sec 'Engine' 'Engine' @('Auto', 'Newest', 'RX 6000 build')
 
 $pDe = New-UiPage 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 'E790' $true
@@ -10562,6 +10791,7 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         $liRows = New-Object Collections.ArrayList
         [void]$liRows.Add('jaxe launch info (' + (Get-Date -Format 's') + ')')
         [void]$liRows.Add('GPU: ' + [string]$hw.Gpu + ' (' + [string]$hw.Gen + ')')
+        [void]$liRows.Add($script:barChip.Label.Text + [Environment]::NewLine + $script:barChip.ToolTip)
         [void]$liRows.Add('VRAM: ' + [string]$hw.VramGB + ' GB')
         [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
         [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
@@ -10707,6 +10937,7 @@ function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; 
 $FixList = @(
     @{ K = 'reticle9000'; T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
     @{ K = 'reticleWin10'; T = 'Reticle still missing when aiming (Windows 10, RX 9060 XT and others)'; G = 'E81D'; D = "Draws the game's own reticle shader again, keeping the other two AMD crash workarounds. A player's reticle came back with it and an hour played without crashes. That shader once hung cards in one hospital scene: if that scene crashes, Reset." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
+    @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Runs the lighting flicker fix: ordered lighting work and guarded lighting shaders. A player's RX 9070 XT flicker went away with it. Uses about 1.3 GB more video memory (the memory savings are off with it), so skip it on 8-12 GB cards if textures load late." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
     @{ K = 'soundCrackle'; T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
     @{ K = 'damageCrash'; T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
     @{ K = 'tearing'; T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
@@ -10944,7 +11175,11 @@ function Update-InspectorVisibility {
     $pg = $script:uiPages[$script:uiCurPage]
     $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings))
     $uiInsp.Visibility = $(if ($want) { 'Visible' } else { 'Collapsed' })
-    $uiInspCol.Width = $(if ($want) { ConvertTo-GridLength $(if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { '300' } else { '360' }) } else { ConvertTo-GridLength '0' })
+    $w = if ($want) { if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { 300 } else { 360 } } else { 0 }
+    $uiInspCol.Width = ConvertTo-GridLength "$w"
+    # The page scroller spans the panel's column too, so its scroll bar sits at the window's edge on every page (as on
+    # Play) instead of between the page and the panel; the pages keep clear of the panel by this margin.
+    $uiPagesHost.Margin = New-Object Windows.Thickness(44, 14, (34 + $w), 24)
 }
 $uiBody.Add_SizeChanged({ Update-InspectorVisibility })
 # The page fades out over its last 48 px above the dock instead of being cut off flat against it. The fade shrinks
@@ -11381,6 +11616,7 @@ $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
+    try { Start-RebarProbe } catch { Write-Verbose $_ }
     if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
 })
 $script:uiApp.Add_DispatcherUnhandledException({

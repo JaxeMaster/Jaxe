@@ -1312,14 +1312,9 @@ mod sampler {
                 cpu_rows(&mut rows);
             }
             // The card's last second, from the frame line.
-            let [busy, copied] =
-                [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
+            let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
             if on(GPU) && !busy.is_nan() {
-                rows.push(line(
-                    "GPU",
-                    format!("{busy:.0}%  {copied:.0} MB/frame"),
-                    Tone::Value,
-                ));
+                rows.push(line("GPU", format!("{busy:.0}%"), Tone::Value));
             }
             // The card's temperature and fan, where the driver reports them.
             if on(GPU_TEMP) {

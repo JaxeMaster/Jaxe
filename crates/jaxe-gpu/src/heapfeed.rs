@@ -2124,15 +2124,27 @@ pub(crate) fn send(host: &crate::host::Host, number: u64) {
     });
 }
 
-/// Parses `JAXE_FEED_DIRECT` (off by default).
+/// Default to the same capability-gated path as the launcher, including CLI runs.
 fn direct_switch(value: Option<&str>) -> bool {
-    matches!(
-        value.map(str::trim),
-        Some("1" | "on" | "ON" | "true" | "TRUE")
-    )
+    value.is_none_or(|value| {
+        let value = value.trim();
+        ["1", "on", "true", "auto"].iter().any(|v| value.eq_ignore_ascii_case(v))
+    })
 }
 
-/// Whether `JAXE_FEED_DIRECT=1` is requested, read once.
+#[test]
+fn direct_feed_defaults_to_auto_and_respects_overrides() {
+    assert!(direct_switch(None));
+    assert!(!direct_wanted(false), "no direct feed without GPU upload support");
+    for v in ["auto", " Auto ", "1", "on", "TRUE"] {
+        assert!(direct_switch(Some(v)));
+    }
+    for v in ["0", "Off", "false", "", "invalid"] {
+        assert!(!direct_switch(Some(v)));
+    }
+}
+
+/// Read the direct feed preference once per process.
 fn direct_asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| direct_switch(std::env::var("JAXE_FEED_DIRECT").ok().as_deref()))
@@ -2148,7 +2160,7 @@ pub(crate) fn direct_wanted(gpu_upload_supported: bool) -> bool {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
             tracing::info!(
-                "the fed graphics heap: JAXE_FEED_DIRECT asked for, but the host has no D3D12 GPU upload heaps; fed through copies"
+                "the fed graphics heap: GPU uploads unavailable or disabled, using queued copies"
             );
         });
     }

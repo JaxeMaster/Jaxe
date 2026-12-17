@@ -2870,7 +2870,7 @@ fn create() -> windows::core::Result<Host> {
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
-unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
+pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) =
         unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) }
@@ -17478,7 +17478,7 @@ impl Meter {
             );
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} ms preparing: copies {copy_ms:.1} ms {copy_mb:.1} MB; {gpu:.1} ms \
-                 on the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
+                 waiting for the GPU; {back_ms:.1} ms copying back {back_mb:.1} MB), {draws:.0} draws/frame; dropped per frame: \
                  {dropped:.0} without a host pipeline ({making} being made), {indirect:.0} indirect executions",
                 making = crate::pipeline::making(),
             );
@@ -19017,33 +19017,47 @@ impl Host {
         self.card_mapped_buffer_as(pool, size, false)
     }
 
-    /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write
-    /// (unordered access).
-    /// Whether the host device advertises D3D12 GPU upload heaps (CPU-mapped
-    /// card memory over a large BAR), queried once per run.
+    /// D3D12 capability plus the per-run upload switch.
     pub(crate) fn gpu_upload_supported(&self) -> bool {
         static SUPPORTED: OnceLock<bool> = OnceLock::new();
         *SUPPORTED.get_or_init(|| {
-            let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
-            // SAFETY: a plain query into a struct of its size.
-            let asked = unsafe {
-                self.device.CheckFeatureSupport(
-                    D3D12_FEATURE_D3D12_OPTIONS16,
-                    (&raw mut options).cast(),
-                    size_of_val(&options) as u32,
-                )
-            };
-            asked.is_ok() && options.GPUUploadHeapSupported.as_bool()
+            let support = crate::rebar::upload_support(&self.device);
+            let disabled = std::env::var("JAXE_GPU_UPLOAD").as_deref() == Ok("0");
+            tracing::info!(?support, disabled, "D3D12 GPU upload heaps");
+            !disabled && support == Some(true)
         })
     }
 
+    /// Check optional headroom at allocation time. No DXGI query by default.
+    pub(crate) fn upload_room(&self, bytes: u64) -> bool {
+        static RESERVE: OnceLock<u64> = OnceLock::new();
+        let reserve = *RESERVE.get_or_init(|| {
+            std::env::var("JAXE_UPLOAD_RESERVE_MB")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .and_then(|mb| mb.checked_mul(1 << 20))
+                .unwrap_or(0)
+        });
+        if reserve == 0 {
+            return true;
+        }
+        let Some(adapter) = &self.adapter else { return false };
+        let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: node zero, local budget, caller-owned output.
+        let query = unsafe {
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)
+        };
+        query.is_ok() && crate::rebar::fits(local.Budget, local.CurrentUsage, bytes, reserve)
+    }
+
+    /// [`Host::card_mapped_buffer`], with `uav` one shaders may also write.
     pub(crate) fn card_mapped_buffer_as(
         &self,
         pool: Pool,
         size: u64,
         uav: bool,
     ) -> Option<(ID3D12Resource, *mut u8)> {
-        if !self.gpu_upload_supported() {
+        if !self.gpu_upload_supported() || !self.upload_room(size) {
             return None;
         }
         let heap = D3D12_HEAP_PROPERTIES {
@@ -19083,7 +19097,7 @@ impl Host {
                 )
                 .and_then(|()| {
                     let b = buffer.as_ref().ok_or_else(windows::core::Error::empty)?;
-                    b.Map(0, None, Some(&mut data))
+                    b.Map(0, Some(&D3D12_RANGE { Begin: 0, End: 0 }), Some(&mut data))
                 })
         };
         match made {
@@ -19264,7 +19278,7 @@ impl Host {
     /// (`JAXE_OBJECT_DIRECT=1`).
     #[track_caller]
     pub(crate) fn gpu_upload_buffer_heap(&self, pool: Pool, bytes: u64) -> Option<ID3D12Heap> {
-        if !self.gpu_upload_supported() {
+        if !self.gpu_upload_supported() || !self.upload_room(bytes) {
             return None;
         }
         crate::made::at("card heap", bytes);

@@ -29,7 +29,7 @@ function Build-LightingShader([string]$Source, [string]$Destination, [string[]]$
     if ($LASTEXITCODE) { throw "DXC failed for $Destination" }
 }
 # The tested install used the SDK release shaders plus four locally built RT
-# replacements from Cargo's DXC. Keep that compiler boundary for reproduction.
+# replacements from Cargo's Radeon DXC. Keep that compiler boundary for reproduction.
 $local = '4e816e1ef600ddcf','559d9f0184e15fe3','b1eb5db361c10621','c07823591d4c66c0'
 foreach ($file in Get-ChildItem -LiteralPath $src -File) {
     if ($file.Extension -in '.interface','.views') {
@@ -38,7 +38,7 @@ foreach ($file in Get-ChildItem -LiteralPath $src -File) {
         $hash = $Matches[1]
         $name = $file.BaseName
         if ($hash -in $local) {
-            Copy-Item -LiteralPath "$target\shader-replace\$name.dxil" -Destination $profile
+            Copy-Item -LiteralPath "$target\shader-replace\radeon-lighting\$name.dxil" -Destination $profile
         } elseif ($hash -in 'f22a76fcb967ee59','f607780aa8e502d0') {
             # Reference traversal and irradiance control used in the observed run.
             Build-LightingShader $name $name @('-Dprecise=')
@@ -80,7 +80,9 @@ $manifestPath = "$out\shader-profile.sha256"
 [IO.File]::WriteAllText($manifestPath,($manifest -join [char]10) + [char]10,[Text.Encoding]::ASCII)
 $actual = (Get-FileHash -LiteralPath $manifestPath).Hash
 Write-Host "Shader profile ($($names.Count) files) $actual"
-if ($actual -ne '8d156799725aefcf47d41f424e3bbaf89bde436d0a44657293b5474d08300b50') {
+# v2026.12.17.1 includes committed-hit checks in both gather shaders.
+# The historical #109 manifest predates those fixes. Never roll them back.
+if ($actual -ne '52e3109f30797f38b7cf9e9a0e9cc173b1474ac1e2c9534e36cf1247279d03c3') {
     $reason = "Shader files differ from the RX 9070 XT capture. Check compiler versions and $manifestPath"
     if ($VerifyReference) { throw $reason }
     Write-Warning $reason
