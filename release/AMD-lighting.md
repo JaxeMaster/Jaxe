@@ -2,11 +2,12 @@
 
 ## Normal Play
 
-On RX 9000 with the current engine, Play and Compile Shaders select the Radeon lighting variants automatically. No custom executable, shader directory or Advanced variables are needed. The settings snapshot should show `JAXE_RADEON_LIGHTING=1`. The trigger is the detected GPU generation, independent of the selected preset.
+Play and Compile Shaders automatically select Radeon lighting on RX 7000 (RDNA3) and RX 9000 (RDNA4) cards with at least 16 GB of detected VRAM. The RX 9070 XT benchmark used about 1.3 GB more VRAM with the fix. Cards with less or unknown VRAM stay opt-in. The graphics preset, ultrawide resolution and frame generation do not determine the selection.
 
-- For an A/B comparison, set `JAXE_RADEON_LIGHTING=0` in Advanced variables and restart. Remove the override to restore automatic selection.
-- On other AMD cards using the current engine, use `JAXE_RADEON_LIGHTING=1` to test. The separate RX 6000 engine, custom shader directories and non-AMD cards keep their own paths.
-- Individual Advanced variables still take precedence in normal play. Start with an empty list when reproducing. In particular, enabling all fast compute replacements can overwrite both FinalGather passes and both history shaders **after** selection. Keep `JAXE_FAST_COMPUTE_SHADERS=b1317a69b11072be`.
+- **Fixes > Lighting or shadows flicker (Radeon)** shows the setting for the next launch. **Turn off** writes `JAXE_RADEON_LIGHTING=0`, **Apply** writes `1`, and **Reset** removes the override so the hardware default applies again. Restart the game after changing it.
+- Other AMD cards on the current engine can opt in. The separate RX 6000 engine, custom shader directories and non-AMD cards keep their own paths.
+- While lighting is active, the launcher ignores conflicting overrides for guarded shaders, synchronization and alias sharing. In particular, enabling all fast compute replacements would overwrite the two FinalGather and two history shaders. The launcher retains `JAXE_FAST_COMPUTE_SHADERS=b1317a69b11072be` in that case. Unrelated hash lists and explicit fast compute Off still work.
+- The Fixes page and launch summary identify ignored switches. They remain saved for use with Radeon lighting off. Check `logs/settings-*.txt` for `JAXE_RADEON_LIGHTING=1`, `JAXE_IRRADIANCE_GUARD=1` and `JAXE_ASYNC_COMPUTE=0`. Alias sharing defaults to off at 16 GB and above even when lighting is off.
 - Normal Play keeps the player's graphics settings, FPS cap and compiler worker selection. It uses five recording workers. It leaves the driver's conservative automatic shader worker limit intact. The diagnostic shortcut deliberately changes these settings for reproduction.
 - The allocation readbacks stay active even when their log lines are filtered. For a short capture, set `JAXE_LOG=info` in Advanced variables and restart. Remove it afterwards. Four records per active frame can grow the log quickly.
 
@@ -183,7 +184,7 @@ The optional replacement shaders now reject invalid fallback indices before diff
 
 ### Reflection diagnostics
 
-Use JAXE_LIGHTING_MONITOR=1, JAXE_LIGHTING_PROBES=1 and JAXE_REFLECTION_PROBES=1 on AMD. Keep JAXE_RT=on. With JAXE_RT_FAST_TRACE=0, Jaxe reports build counts and preserves the game's original acceleration structure flags. Use 1 to restore the RX 9000 override. Compare the same camera movement and resolution. Change one switch at a time.
+Use JAXE_LIGHTING_MONITOR=1, JAXE_LIGHTING_PROBES=1 and JAXE_REFLECTION_PROBES=1 on AMD. Keep JAXE_RT=on. With JAXE_RT_FAST_TRACE=0, Jaxe reports build counts and preserves the game's original acceleration structure flags. For a fast trace comparison, turn Radeon lighting off with `JAXE_RADEON_LIGHTING=0` for both runs before switching fast trace to 1. Compare the same camera movement and resolution. Change one switch at a time.
 
 JAXE_REFLECTION_SYNC=1 adds same-list barriers before and after the recognized reflection prepasses, temporal resolves, spatial filters, probe reflection resolve and ray-miss work. This can cost performance. Generic blur and history names are observed only. Named stages may be missing in stripped shader containers. The two temporal resolves, two prepasses and two spatial filters also have hash matches. Counts reflect recording, which can differ from GPU execution order.
 
@@ -213,7 +214,7 @@ Run python tools/inspect_lighting.py with the run's .log.err path to summarize s
 
 ### Screen probe lighting tests
 
-The broad chain sampler requires info logging, `JAXE_LIGHTING_MONITOR=1`, `JAXE_LIGHTING_PROBES=1`, `JAXE_LIGHTING_DEEP=1` and `JAXE_PROBE_CHAIN=1`. The sync switch also works independently. Neither switch changes the RT guard, the shader worker count or the upscaler.
+When using the launcher, set `JAXE_RADEON_LIGHTING=0` before testing the broad chain sampler. The sampler takes precedence over guarded temporal lighting and requires info logging, `JAXE_LIGHTING_MONITOR=1`, `JAXE_LIGHTING_PROBES=1`, `JAXE_LIGHTING_DEEP=1` and `JAXE_PROBE_CHAIN=1`. The sync switch also works independently. Neither switch changes the RT guard, the shader worker count or the upscaler.
 
 | Program | Measurement |
 |---|---|

@@ -523,27 +523,44 @@ function Get-LinkedFrameGen($key, $v) {
 }
 # Shared with the standalone #109 capture. Even when log output is filtered,
 # the count-table copies and both surrounding GPU barriers must still run.
-function Set-RadeonLighting($e) {
+function Set-RadeonLighting($e, $extra) {
     $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
     $e.JAXE_SUBRENDER_WORKERS = '5'
-    # The RX 9000 preset gained these switches after the reference launcher.
-    $e.JAXE_ALIAS_SHARE = '0'
     foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
         $e.Remove("JAXE_$flag")
     }
     # The guard needs the ordered graphics queue. Broad probe captures would
     # disable the limit trace and change the synchronization under test.
-    foreach ($flag in 'ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
-            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
-            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+    $off = 'ASYNC_COMPUTE','PROBE_CHAIN','GUIDE_LEGACY','RT_FAST_TRACE','ALIAS_SHARE'
+    $on = 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+          'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+          'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+          'REFLECTION_SYNC','PROBE_CHAIN_SYNC','IRRADIANCE_GUARD'
+    foreach ($flag in $off) { $e["JAXE_$flag"] = '0' }
+    foreach ($flag in $on) { $e["JAXE_$flag"] = '1' }
+    foreach ($flag in 'ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES','LIGHTING_DEEP','LIGHTING_STATS',
+            'LIGHTING_EDGES','REFLECTION_PROBES','PROBE_WRITERS','FILTER_STATS') {
         $e["JAXE_$flag"] = '0'
     }
-    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
-            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
-            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
-            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
-            'IRRADIANCE_LIMIT_TRACE') {
-        $e["JAXE_$flag"] = '1'
+    $e.JAXE_LIGHTING_MONITOR = '1'
+    $e.JAXE_IRRADIANCE_LIMIT_TRACE = '1'
+
+    # Only filter this launch's copy of Advanced. Leave diagnostics and unrelated switches alone.
+    if (!$extra) { return }
+    foreach ($flag in $off + $on) {
+        $key = "JAXE_$flag"
+        if ($extra.Contains($key) -and $extra[$key] -ne $e[$key]) {
+            $extra.Remove($key)
+            $key
+        }
+    }
+    # fast-cs overlays run last. All-mode and these four hashes replace guarded
+    # FinalGather/history shaders. Allow unrelated hash lists and explicit Off.
+    $fast = $extra.JAXE_FAST_COMPUTE_SHADERS
+    if ($fast -in '1','on','true','yes','all' -or
+        $fast -match '(?:^|,)\s*(2dc364df5d3278b8|940c2635dc1312f4|34fb51b8a0312e82|f0c91b4d2578f5bf)\s*(?:,|$)') {
+        $extra.Remove('JAXE_FAST_COMPUTE_SHADERS')
+        'JAXE_FAST_COMPUTE_SHADERS'
     }
 }
 
@@ -918,9 +935,6 @@ function Get-Launch($hw, $s) {
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
     # 2026-12-17: every RDNA card gets the batching (most RX 6000 / 7000 players never set the switches); Extra
     # JAXE_<name>=0 still takes any of them back.
-    # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
-    # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
-    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
     # 2026-12-16: alias sharing + managed stream pool + capped trim measured +8% fps on RX 9000, but the user saw
     # textures stay blurry (streaming starved): the frames came from textures not loading. Not a default.
     # RX 9000 (2026-12-16, RX 9070 XT bench, texture budgets untouched): memory shared between render targets where
@@ -931,9 +945,12 @@ function Get-Launch($hw, $s) {
     # The RX 6000 engine (12.12.2) lacks most of them; it keeps its own tested path.
     $rdna = $hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5', 'RDNA4' -and -not $oldEngine
     if ($rdna) {
-        foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
+        foreach ($k in 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
+    # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
+    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
+    elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
+    # One ordered queue improved the RX 9070 XT benchmark and is required by the irradiance guard.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
     # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
     # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
@@ -1050,13 +1067,16 @@ function Get-Launch($hw, $s) {
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
-    # Only RX 9000 on the current engine has gameplay evidence. A custom shader
-    # directory owns its own variants. Never reinterpret the RX 6000 package.
-    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $false }  # opt-in: +1.3 GB VRAM on the RX 9070 XT bench (memory stack off)
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    # The RX 9070 XT benchmark used about 1.3 GB more VRAM with the lighting fix.
+    # A custom shader directory or the separate RX 6000 package owns its variants.
+    $lightingAvailable = $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')
+    $lightingDefault = $lightingAvailable -and $hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16
+    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $lightingDefault }
     $extra.Remove('JAXE_RADEON_LIGHTING')
-    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
-        Set-RadeonLighting $e
+    $lightingConflicts = @()
+    if ($wanted -and $lightingAvailable) {
+        $lightingConflicts = @(Set-RadeonLighting $e $extra)
         $e.JAXE_RADEON_LIGHTING = '1'
         # Keep every copy. Suppress the four verbose records per frame unless
         # logging was explicitly requested. The capture still uses full info.
@@ -1095,7 +1115,10 @@ function Get-Launch($hw, $s) {
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
-    if ($e.JAXE_RADEON_LIGHTING -eq '1') { $sum += ', Radeon lighting' }
+    if ($e.JAXE_RADEON_LIGHTING -eq '1') {
+        $sum += ', Radeon lighting'
+        if ($lightingConflicts) { $sum += " (ignored $($lightingConflicts -join ', '))" }
+    } elseif ($wanted) { $sum += ', Radeon lighting unavailable' }
     if ($taa -eq 'On (TAA 1)') { $sum += ', TAA 1' }
     elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
     elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
@@ -1138,7 +1161,8 @@ function Get-Launch($hw, $s) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr }
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
+        LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
     Set-FrameGenKey $l
     $l
 }
@@ -8909,7 +8933,7 @@ function Show-SwitchesGuide {
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
-        JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'
+        JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
@@ -8941,7 +8965,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
-        ,@('JAXE_RADEON_LIGHTING', '0', 'Lighting flicker fix (opt-in: uses about 1.3 GB more video memory, the memory savings are off with it). 1 turns it on. Requires the bundled shaders.')
+        ,@('JAXE_RADEON_LIGHTING', '0', 'Automatic on RX 7000 and RX 9000 with 16 GB or more. Set 0 to disable or 1 to enable. Requires bundled shaders. The RX 9070 XT test used about 1.3 GB more VRAM.')
         ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
         ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
         ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')
@@ -10937,7 +10961,7 @@ function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; 
 $FixList = @(
     @{ K = 'reticle9000'; T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
     @{ K = 'reticleWin10'; T = 'Reticle still missing when aiming (Windows 10, RX 9060 XT and others)'; G = 'E81D'; D = "Draws the game's own reticle shader again, keeping the other two AMD crash workarounds. A player's reticle came back with it and an hour played without crashes. That shader once hung cards in one hospital scene: if that scene crashes, Reset." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
-    @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Runs the lighting flicker fix: ordered lighting work and guarded lighting shaders. A player's RX 9070 XT flicker went away with it. Uses about 1.3 GB more video memory (the memory savings are off with it), so skip it on 8-12 GB cards if textures load late." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
+    @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Automatic on RX 7000 and RX 9000 with at least 16 GB of video memory. The fix used about 1.3 GB extra on an RX 9070 XT. Turn it off if textures load late. Requires the current engine and bundled shaders." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
     @{ K = 'soundCrackle'; T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
     @{ K = 'damageCrash'; T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
     @{ K = 'tearing'; T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
@@ -10951,19 +10975,45 @@ $FixList = @(
     @{ K = 'noMods'; T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
     @{ K = 'crashData'; T = 'Report a crash: keep crash data'; G = 'EBE8'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
 )
-function Test-Fix($fxF) {
-    if ($fxF.Sw) { foreach ($fxK in $fxF.Sw.Keys) { if (-not (Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false } }; return $true }
+function Test-Fix($fxF, $fxEnv) {
+    if ($fxF.Sw) {
+        foreach ($fxK in $fxF.Sw.Keys) {
+            if ($null -eq $fxEnv) {
+                if (!(Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false }
+            } elseif ($FixListKeys -contains $fxK) {
+                if (([string]$fxEnv[$fxK] -split '\s*,\s*') -notcontains $fxF.Sw[$fxK]) { return $false }
+            } elseif ([string]$fxEnv[$fxK] -ne $fxF.Sw[$fxK]) { return $false }
+        }
+        return $true
+    }
     foreach ($fxK in $fxF.Set.Keys) { if ([string]$s[$fxK] -ne $fxF.Set[$fxK][0]) { return $false } }; $true
 }
 $script:fixRows = @()
 function Update-FixRows {
+    # Use the same resolved switches as Play. Only saved choices can be reset.
+    $fxLaunch = Get-Launch $hw $s
     foreach ($fxR in $script:fixRows) {
-        $fxOn = Test-Fix $fxR.Fix
-        $fxR.State.Label.Text = $(if ($fxOn) { TL 'ui.fixOn' 'Applied' } else { TL 'ui.fixOff' 'Not applied' })
+        $fxSaved = Test-Fix $fxR.Fix
+        $fxOn = Test-Fix $fxR.Fix $fxLaunch.Env
+        $fxLighting = $fxR.Fix.K -eq 'radeonLighting'
+        $fxUnavailable = $fxLighting -and !$fxLaunch.LightingAvailable
+        $fxCanDisable = $fxLighting -and $fxOn -and $fxLaunch.LightingDefault
+        $fxR.State.Label.Text = if ($fxUnavailable) { TL 'ui.fixUnavailable' 'Unavailable' }
+            elseif ($fxOn -and !$fxSaved) { TL 'ui.fixAuto' 'Auto (on)' }
+            elseif ($fxOn) { TL 'ui.fixOn' 'Applied' }
+            else { TL 'ui.fixOff' 'Not applied' }
+        if ($fxLighting) {
+            $fxR.Apply.Label.Text = if ($fxCanDisable) { TL 'ui.fixDisable' 'Turn off' } else { TL 'ui.apply' 'Apply' }
+            $fxR.Description.Text = TL 'fix.radeonLighting.desc' $fxR.Fix.D
+            if ($fxLaunch.LightingConflicts) {
+                $fxR.Description.Text += ' ' + ((TL 'ui.fixIgnored' 'The fix ignores {0}.') -f ($fxLaunch.LightingConflicts -join ', '))
+            }
+            $fxSaved = $s.Extra -match '(?:^|;)\s*JAXE_RADEON_LIGHTING='
+        }
         Res $fxR.State 'Background' $(if ($fxOn) { 'GoodSoftBrush' } else { 'Surface2Brush' })
         Res $fxR.State.Label 'Foreground' $(if ($fxOn) { 'GoodBrush' } else { 'MutedBrush' })
-        $fxR.Apply.Visibility = $(if ($fxOn) { 'Collapsed' } else { 'Visible' })
-        $fxR.Reset.Visibility = $(if ($fxOn) { 'Visible' } else { 'Collapsed' })
+        $fxR.Apply.Visibility = $(if ($fxUnavailable -or ($fxOn -and !$fxCanDisable)) { 'Collapsed' } else { 'Visible' })
+        $fxR.Reset.Visibility = $(if ($fxSaved) { 'Visible' } else { 'Collapsed' })
         Res $fxR.Card 'BorderBrush' $(if ($fxOn) { 'AccentBrush' } else { 'LineBrush' })
     }
 }
@@ -10986,21 +11036,27 @@ foreach ($fxItem in $FixList) {
     Reg-T $fxRb.Label 'ui.reset' 'Reset'
     $fxAb.Add_Click({
         $fxX = $this.Tag
+        if ($fxX.K -eq 'radeonLighting' -and (Get-Launch $hw $s).Env.JAXE_RADEON_LIGHTING -eq '1') {
+            Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
+            Update-FixRows; Show-Toast (TL 'ui.fixDisabled' 'Radeon lighting turned off.')
+            return
+        }
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Add-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][0] } }
         Update-FixRows; Show-Toast (TL 'ui.fixApplied' 'Fix applied.')
     })
     $fxRb.Add_Click({
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Remove-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][1] } }
-        Update-FixRows; Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777'
+        Update-FixRows
+        if ($fxX.K -eq 'radeonLighting') { Show-Toast (TL 'ui.resetSetting' 'Back to default') 'E777' }
+        else { Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777' }
     })
     [void](Add-Kids $fxR @($fxSt, $fxAb, $fxRb))
     [void]$fxG.Children.Add($fxIc); [void]$fxG.Children.Add((Set-Cell $fxTx 1)); [void]$fxG.Children.Add((Set-Cell $fxR 2))
     $fxCard.Child = $fxG
     [void]$pFx.Body.Children.Add($fxCard)
-    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
+    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; Description = $fxDl; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
 }
-$xt.Add_TextChanged({ if ($script:fixRows) { Update-FixRows } })
 
 # =============================== search ===============================
 # Every setting of Graphics, Detail and System is matched by its name or help text (every typed word must be in it).

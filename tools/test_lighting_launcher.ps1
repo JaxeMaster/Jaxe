@@ -12,14 +12,17 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$null,
 if ($errors) { throw $errors[0] }
 # Load only settings and pure helpers. Never run the launcher, even when
 # testing an unpacked ZIP on a machine with a configured copy of the game.
-foreach ($node in $ast.EndBlock.Statements) {
+# The Fixes page is inside the launcher's top-level try block.
+$ui = $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }
+foreach ($node in @($ast.EndBlock.Statements) + @($ui.Body.Statements)) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
-            'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+            'Set-UploadPolicy','Test-MeshGuardGpu','Get-UltrawideSize','Update-FixRows','Test-Fix','Test-ExtraSwitch',
+            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-         $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
+         $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|FixListKeys|FixList)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -136,7 +139,6 @@ if ($Reference) {
 }
 
 # Exercise the real Get-Launch path used by Play and Compile Shaders.
-function Get-UltrawideSize { $null }
 function Test-WindowsHdr { $false }
 function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 $Root = $Package
@@ -159,7 +161,7 @@ if ($normal.Game.frame_rate -ne '60' -or $normal.Game.upscaler_mode -ne 'ultra q
 }
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
 $off = Get-Launch $hw $Defaults
-if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or
+if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or $off.Env.JAXE_ALIAS_SHARE -ne 0 -or
     $off.Env.JAXE_FAST_COMPUTE_SHADERS -ne 1 -or $off.Env.JAXE_RT_FAST_TRACE -ne 1) { throw 'Opt-out failed' }
 $Defaults.Extra = 'JAXE_LOG=info;JAXE_IRRADIANCE_LIMIT_TRACE=0'
 $custom = Get-Launch $hw $Defaults
@@ -167,11 +169,84 @@ if ($custom.Env.JAXE_LOG -ne 'info' -or $custom.Env.JAXE_IRRADIANCE_LIMIT_TRACE 
 $Defaults.Extra = 'JAXE_SHADER_REPLACE=custom'
 if ((Get-Launch $hw $Defaults).Env.JAXE_IRRADIANCE_GUARD) { throw 'Changed custom shader directory' }
 $Defaults.Extra = ''
-foreach ($gen in 'RDNA2','RDNA3','RDNA3.5','Other') {
+foreach ($gen in 'RDNA2','RDNA3.5','Other') {
     $hw.Gen = $gen
     if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw "Unexpected default on $gen" }
 }
+foreach ($gen in 'RDNA3','RDNA4') {
+    $hw.Gen = $gen
+    $hw.Gpu = if ($gen -eq 'RDNA3') { 'AMD Radeon RX 7900 GRE' } else { 'AMD Radeon RX 9070 XT' }
+    foreach ($gb in 0,8,12,15,16,20,24) {
+        $hw.VramGB = $gb
+        $result = Get-Launch $hw $Defaults
+        if (($result.Env.JAXE_RADEON_LIGHTING -eq '1') -ne ($gb -ge 16) -or
+            ($result.Env.JAXE_IRRADIANCE_GUARD -eq '1') -ne ($gb -ge 16) -or
+            $result.Env.JAXE_ALIAS_SHARE -ne [int]($gb -lt 16)) { throw "Default on $gen with $gb GB" }
+    }
+    $hw.VramGB = 16
+    $Defaults.Ultrawide = '3440x1440 (21:9)'
+    $Defaults.FrameGen = 'XeSS 2x'
+    $Defaults.CrashFix = 'On (all AMD cards)'
+    $result = Get-Launch $hw $Defaults
+    if ($result.Env.JAXE_IRRADIANCE_GUARD -ne '1' -or $result.Env.JAXE_HEAP_FIRST_LANE -ne 1 -or
+        $result.Game.frame_gen -ne 'xess 2x' -or $result.Game.ultrawide -ne '3440x1440') { throw "Lost player settings on $gen" }
+    $Defaults.Ultrawide = 'Off'
+    $Defaults.FrameGen = 'Off'
+    $Defaults.CrashFix = 'Auto'
+}
 $hw.Gen = 'RDNA3'
+$hw.Gpu = 'AMD Radeon RX 7900 GRE'
+foreach ($fast in '1','true','yes','all','on','2dc364df5d3278b8','940c2635dc1312f4','34FB51B8A0312E82','0908c3a85098c08c, f0c91b4d2578f5bf') {
+    $Defaults.Extra = "JAXE_FAST_COMPUTE_SHADERS=$fast;JAXE_GI_HISTORY=0;JAXE_IRRADIANCE_GUARD=0;" +
+        'JAXE_ALIAS_SHARE=1;JAXE_ASYNC_COMPUTE=1;JAXE_PROBE_CHAIN=1'
+    $result = Get-Launch $hw $Defaults
+    if ($result.Env.JAXE_FAST_COMPUTE_SHADERS -ne 'b1317a69b11072be' -or $result.Env.JAXE_GI_HISTORY -ne '1' -or
+        $result.Env.JAXE_IRRADIANCE_GUARD -ne '1' -or $result.Env.JAXE_ALIAS_SHARE -ne '0' -or $result.Env.JAXE_ASYNC_COMPUTE -ne '0' -or
+        $result.Env.JAXE_PROBE_CHAIN -ne '0' -or $result.LightingConflicts.Count -ne 6 -or $result.Summary -notmatch 'JAXE_FAST_COMPUTE_SHADERS') { throw "Lighting conflict with $fast" }
+}
+foreach ($fast in 'off','0908c3a85098c08c') {
+    $Defaults.Extra = "JAXE_FAST_COMPUTE_SHADERS=$fast"
+    $result = Get-Launch $hw $Defaults
+    if ($result.LightingConflicts -or $result.Env.JAXE_FAST_COMPUTE_SHADERS -ne $fast) { throw "Lost safe override $fast" }
+}
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0;JAXE_ALIAS_SHARE=1;JAXE_FAST_COMPUTE_SHADERS=all'
+$result = Get-Launch $hw $Defaults
+if ($result.Env.JAXE_ALIAS_SHARE -ne '1' -or $result.Env.JAXE_FAST_COMPUTE_SHADERS -ne 'all') { throw 'Opt-out blocked Advanced' }
+
+# Exercise the real Fixes rows without opening a window or saving settings.
+function TL($key,$fallback) { $fallback }
+function Res {}
+function Set-ExtraItems($items) { $xt.Text = $s.Extra = $items -join ';' }
+$s = $Defaults
+$xt = @{Text=''}
+$s.Extra = ''
+$script:fixRows = foreach ($fix in $FixList) {
+    @{ Fix=$fix; State=@{Label=@{}}; Apply=@{Label=@{}}; Reset=@{}; Description=@{} }
+}
+$row = $script:fixRows | Where-Object { $_.Fix.K -eq 'radeonLighting' }
+$water = $script:fixRows | Where-Object { $_.Fix.K -eq 'waterTint' }
+Update-FixRows
+if ($row.State.Label.Text -ne 'Auto (on)' -or $row.Apply.Label.Text -ne 'Turn off' -or
+    $water.State.Label.Text -ne 'Auto (on)' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Automatic fixes missing' }
+Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
+Update-FixRows
+if ($row.State.Label.Text -ne 'Not applied' -or $row.Reset.Visibility -ne 'Visible') { throw 'Opt-out is not resettable' }
+Remove-ExtraSwitch 'JAXE_RADEON_LIGHTING' '1'
+Update-FixRows
+if ($row.State.Label.Text -ne 'Auto (on)') { throw 'Reset did not restore Auto' }
+Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '1'
+Add-ExtraSwitch 'JAXE_FAST_COMPUTE_SHADERS' '1'
+Update-FixRows
+if ($row.State.Label.Text -ne 'Applied' -or $row.Description.Text -notmatch 'JAXE_FAST_COMPUTE_SHADERS') { throw 'Missing warning' }
+Add-ExtraSwitch 'JAXE_SHADER_REPLACE' 'custom'
+Update-FixRows
+if ($row.State.Label.Text -ne 'Unavailable' -or $row.Apply.Visibility -ne 'Collapsed') { throw 'False positive with custom shaders' }
+
+$script:IrradianceLimit = $true
+$Defaults.Extra = ''
+if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw 'Diagnostic shortcut inherited Auto' }
+$script:IrradianceLimit = $false
+$hw.VramGB = 12
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
 if ((Get-Launch $hw $Defaults).Env.JAXE_IRRADIANCE_GUARD -ne '1') { throw 'AMD opt-in failed' }
 $Defaults.Engine = 'RX 6000 build'
