@@ -7,6 +7,8 @@ use std::collections::HashMap;
 
 const MESH: &str = "45f081396c2c59ba";
 const PIXEL: &str = "59b1ba494f18c894";
+const FIRE_MESH: &str = "63083c777948927a";
+const FIRE_PIXEL: &str = "b8ca32a6899b87fb";
 const CULL: &str = "3b471c122be79b3e";
 
 fn shaders(cache: &[u8]) -> HashMap<String, &[u8]> {
@@ -18,9 +20,9 @@ fn shaders(cache: &[u8]) -> HashMap<String, &[u8]> {
         bytes = remaining;
         let hash = blake3::hash(shader).to_hex();
         let id = &hash.as_str()[..16];
-        if matches!(id, MESH | PIXEL | CULL) {
+        if matches!(id, MESH | PIXEL | CULL | FIRE_MESH | FIRE_PIXEL) {
             found.insert(id.to_owned(), shader);
-            if found.len() == 3 {
+            if found.len() == 5 {
                 break;
             }
         }
@@ -43,11 +45,7 @@ fn teleport_mesh_bounds() {
     emit::set_host_rdna(true);
     emit::set_host_rdna2(true);
 
-    let mesh = emit::translate(inputs[MESH]).unwrap();
-    let pixel = emit::translate(inputs[PIXEL]).unwrap();
     let cull = emit::translate(inputs[CULL]).unwrap();
-    let probe = emit::translate_mesh_probe(inputs[MESH], emit::heap_view_slot() + 3).unwrap();
-    assert_eq!(emit::translate(inputs[MESH]).unwrap().dxil, mesh.dxil);
     let asm = |dxil: &[u8]| {
         let path = std::env::temp_dir().join(format!("jaxe-mesh-{}.dxil", std::process::id()));
         std::fs::write(&path, dxil).unwrap();
@@ -65,41 +63,73 @@ fn teleport_mesh_bounds() {
         assert!(dump.status.success(), "{dump:?}");
         String::from_utf8(dump.stdout).unwrap()
     };
-    for (shader, instrumented) in [(&mesh, false), (&probe, true)] {
-        let ir = asm(&shader.dxil);
-        let (before, after) = ir
-            .split_once("call void @dx.op.setMeshOutputCounts(")
-            .unwrap();
-        assert!(before.contains("call void @dx.op.barrier("));
-        let args = after.split_once(')').unwrap().0;
-        let counts: Vec<_> = args.split(", i32 ").skip(1).collect();
-        assert_eq!(counts.len(), 2);
-        for n in &counts {
-            assert!(n.starts_with('%'));
-            assert!(
-                after
-                    .lines()
-                    .any(|line| line.contains("icmp ult i32") && line.ends_with(n))
-            );
-        }
-        let vertex = counts[0];
-        let refs = after
-            .lines()
-            .filter(|line| line.contains("icmp uge i32") && line.ends_with(vertex));
-        assert!(refs.count() >= 3);
-        assert!(after.contains("@dx.op.storeVertexOutput"));
-        assert!(after.contains("@dx.op.emitIndices"));
-        assert_eq!(after.contains("@dx.op.atomicBinOp.i32"), instrumented);
-    }
-    assert_eq!(
-        asm(&pixel.dxil)
-            .matches("call void @dx.op.discard(")
-            .count(),
-        1
-    );
     asm(&cull.dxil);
     let host = Host::new().unwrap();
     host.compute_pipeline(&cull).unwrap();
-    host.mesh_pipeline(&mesh, &pixel).unwrap();
-    host.mesh_pipeline(&probe, &pixel).unwrap();
+    for (m, p, offset) in [(MESH, PIXEL, 3), (FIRE_MESH, FIRE_PIXEL, 4)] {
+        let mesh = emit::translate(inputs[m]).unwrap();
+        let pixel = emit::translate(inputs[p]).unwrap();
+        let probe = emit::translate_mesh_probe(inputs[m], emit::heap_view_slot() + offset).unwrap();
+        assert_eq!(emit::translate(inputs[m]).unwrap().dxil, mesh.dxil);
+        assert!(emit::amd_immediate_discard(
+            u64::from_str_radix(p, 16).unwrap()
+        ));
+        for (shader, instrumented) in [(&mesh, false), (&probe, true)] {
+            let ir = asm(&shader.dxil);
+            let (before, after) = ir
+                .split_once("call void @dx.op.setMeshOutputCounts(")
+                .unwrap();
+            assert!(before.contains("call void @dx.op.barrier("));
+            assert!(
+                !before.contains("ret void"),
+                "{m} can exit before setting counts"
+            );
+            if m == FIRE_MESH {
+                let limits = |number: &str| {
+                    before
+                        .lines()
+                        .filter(|line| line.contains("icmp uge i32") && line.ends_with(number))
+                        .count()
+                };
+                assert_eq!(limits(", 4096"), 1);
+                assert_eq!(limits(", 256"), 4);
+                assert_eq!(before.contains("@dx.op.atomicBinOp.i32"), instrumented);
+                if instrumented {
+                    assert!(
+                        before
+                            .lines()
+                            .any(|line| line.contains("@dx.op.atomicBinOp.i32")
+                                && line.contains("i32 0, i32 12,"))
+                    );
+                }
+            }
+            let args = after.split_once(')').unwrap().0;
+            let counts: Vec<_> = args.split(", i32 ").skip(1).collect();
+            assert_eq!(counts.len(), 2);
+            for n in &counts {
+                assert!(n.starts_with('%'));
+                assert!(
+                    after
+                        .lines()
+                        .any(|line| line.contains("icmp ult i32") && line.ends_with(n))
+                );
+            }
+            let vertex = counts[0];
+            let refs = after
+                .lines()
+                .filter(|line| line.contains("icmp uge i32") && line.ends_with(vertex));
+            assert!(refs.count() >= 3);
+            assert!(after.contains("@dx.op.storeVertexOutput"));
+            assert!(after.contains("@dx.op.emitIndices"));
+            assert_eq!(after.contains("@dx.op.atomicBinOp.i32"), instrumented);
+        }
+        assert_eq!(
+            asm(&pixel.dxil)
+                .matches("call void @dx.op.discard(")
+                .count(),
+            1
+        );
+        host.mesh_pipeline(&mesh, &pixel).unwrap();
+        host.mesh_pipeline(&probe, &pixel).unwrap();
+    }
 }

@@ -54,7 +54,7 @@ cbuffer Record : register(b0) {
     // Bit 0: a count buffer bounds the records. Bit 1: the watched mesh
     // and pixel pair (telemetry only). Bit 2: one dispatch,
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
-    // the check below. Bit 4: the teleport pair (telemetry only).
+    // the check below. Bits 4 and 5: teleport and wind/fire pairs (telemetry).
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -107,6 +107,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     bool split = (has_count & 4u) != 0;
     bool watched = (has_count & 2u) != 0;
     bool teleport = (has_count & 16u) != 0;
+    bool wind_fire = (has_count & 32u) != 0;
     if ((has_count & 1u) != 0) {
         eff_count = min(eff_count, count_buf[count_offset / 4u]);
     }
@@ -172,12 +173,13 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         asked = g.x;
         g = uint3(g.x, min(g.y, 1u), min(g.z, 1u));
         // Words 10..12 count checked, bad dimensions and budget drops.
-        // Words 13..15 and 16..18 are independent counters for two pairs.
+        // Words 13..15, 16..18 and 19..21 count three distinct pairs.
         if (any(g != orig)) {
             uint was;
             InterlockedAdd(budget[11], 1u, was);
             if (watched) InterlockedAdd(budget[14], 1u, was);
             if (teleport) InterlockedAdd(budget[17], 1u, was);
+            if (wind_fire) InterlockedAdd(budget[20], 1u, was);
         }
         cost = g.x * g.y * g.z * 128u;
         groups = g;
@@ -262,6 +264,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         InterlockedAdd(budget[12], 1u, was);
         if (watched) InterlockedAdd(budget[15], 1u, was);
         if (teleport) InterlockedAdd(budget[18], 1u, was);
+        if (wind_fire) InterlockedAdd(budget[21], 1u, was);
     }
     if (active) {
         // Diagnostics, budget words 5 and 6: aggregate changed records in
@@ -288,6 +291,7 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
             InterlockedAdd(budget[10], n, was);
             if (watched) InterlockedAdd(budget[13], n, was);
             if (teleport) InterlockedAdd(budget[16], n, was);
+            if (wind_fire) InterlockedAdd(budget[19], n, was);
             if (all_asked != 0) {
                 InterlockedMax(budget[1], largest_asked, was);
                 InterlockedAdd(budget[2], all_asked, was);
@@ -553,6 +557,7 @@ pub(crate) enum MeshWatch {
     Other = 0,
     Original = 2,
     Teleport = 16,
+    WindFire = 32,
 }
 const IN_PARTS: u32 = 4;
 /// The check of a record executed as made ([`record_check`]).
@@ -1145,6 +1150,8 @@ mod clamp_shader_tests {
         let (padded_dst, padded_dst_p) = make_shared(256);
         let (count, count_p) = make_shared(256);
         let (padded_budget, padded_budget_p) = make_shared(256);
+        let (fire_dst, fire_dst_p) = make_shared(256);
+        let (fire_budget, fire_budget_p) = make_shared(256);
         let records = [
             [65_535, 1, 1, 7],
             [32, 2, 3, 8],
@@ -1158,6 +1165,7 @@ mod clamp_shader_tests {
             *count_p.add(2) = 4;
             *padded_budget_p = (1u32 << 29) - (65_535 + 32) * 128;
             *padded_dst_p.add(2 + 4 * 4) = 123;
+            *fire_budget_p = *padded_budget_p;
         }
 
         // 4. Upper-bound saturation stress test: 64 active draw records each at the
@@ -1242,6 +1250,16 @@ mod clamp_shader_tests {
                 Some((&count, 8)),
                 (MESH, 16, 5),
                 MeshWatch::Teleport as u32,
+            ));
+            assert!(record_clamp_at(
+                &clamp,
+                &list,
+                (&fire_dst, 8),
+                fire_budget.GetGPUVirtualAddress(),
+                (&padded_src, 4),
+                Some((&count, 8)),
+                (MESH, 16, 5),
+                MeshWatch::WindFire as u32,
             ));
             assert!(record_clamp_at(
                 &clamp,
@@ -1344,8 +1362,8 @@ mod clamp_shader_tests {
             assert_eq!(*mesh_budget_p.add(1), 50, "largest_asked = 50");
             assert_eq!(*mesh_budget_p.add(2), 60, "all_asked = 10 + 50");
             assert_eq!(
-                std::slice::from_raw_parts(mesh_budget_p.add(10), 9),
-                &[3, 1, 0, 3, 1, 0, 0, 0, 0]
+                std::slice::from_raw_parts(mesh_budget_p.add(10), 12),
+                &[3, 1, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0]
             );
             assert_eq!(*mesh_budget_p.add(5), 1, "1 mesh sentinel record changed");
             assert_eq!(*mesh_budget_p.add(6), 3, "all 3 mesh records counted");
@@ -1358,8 +1376,13 @@ mod clamp_shader_tests {
             assert_eq!(&out[12..16], &[0, 0, 0, 10]);
             assert_eq!(out[16], 123, "the inactive tail stays untouched");
             assert_eq!(
-                std::slice::from_raw_parts(padded_budget_p.add(10), 9),
-                &[4, 2, 1, 0, 0, 0, 4, 2, 1]
+                std::slice::from_raw_parts(padded_budget_p.add(10), 12),
+                &[4, 2, 1, 0, 0, 0, 4, 2, 1, 0, 0, 0]
+            );
+            assert_eq!(std::slice::from_raw_parts(fire_dst_p.add(2), 16), &out[..16]);
+            assert_eq!(
+                std::slice::from_raw_parts(fire_budget_p.add(10), 12),
+                &[4, 2, 1, 0, 0, 0, 0, 0, 0, 4, 2, 1]
             );
             assert_eq!(*padded_budget_p.add(5), 3, "also includes the budget cut");
             assert_eq!(*count_p.add(2), 4);

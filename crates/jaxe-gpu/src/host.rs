@@ -2460,8 +2460,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             ));
             if crate::indirect::mesh_guard_enabled() {
                 let totals = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
-                text.push_str("; ");
-                text.push_str(&crate::mesh_report::summary(&totals[6..]));
+                for probe in &crate::mesh_report::PROBES {
+                    text.push_str("; ");
+                    text.push_str(&probe.summary(&totals));
+                }
             }
             // A copy/upload/view thread can discover the removal before a
             // submitting thread does. Collect DRED here too, or that first
@@ -3899,7 +3901,7 @@ static MESH_GROUPS: [std::sync::atomic::AtomicU64; 2] =
 static MESH_GUARD: [std::sync::atomic::AtomicU64; MESH_GUARD_WORDS] =
     [const { std::sync::atomic::AtomicU64::new(0) }; MESH_GUARD_WORDS];
 const BASE_BUDGET_WORDS: usize = 10;
-const MESH_GUARD_WORDS: usize = 9;
+const MESH_GUARD_WORDS: usize = 6 + 3 * crate::mesh_report::PROBES.len();
 
 fn budget_words() -> usize {
     if crate::indirect::mesh_guard_enabled() {
@@ -15138,7 +15140,7 @@ impl HostList {
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
                 MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
                 MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
-                // Words 10..18 belong only to the mesh guard. The general
+                // Words 10..21 belong only to the mesh guard. The general
                 // clamp totals below include split compute and budget cuts.
                 if crate::indirect::mesh_guard_enabled() {
                     for (k, note) in MESH_GUARD.iter().enumerate() {
@@ -17204,8 +17206,10 @@ impl Meter {
         if crate::indirect::mesh_guard_enabled() {
             let totals = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
             let [checked, invalid, dropped, pair_checked, pair_invalid, pair_dropped, ..] = totals;
-            if totals[6] != 0 || crate::mesh_report::active() {
-                tracing::info!("{}", crate::mesh_report::summary(&totals[6..]));
+            for probe in &crate::mesh_report::PROBES {
+                if probe.active(&totals) {
+                    tracing::info!("{}", probe.summary(&totals));
+                }
             }
             if checked != 0 {
                 tracing::info!(

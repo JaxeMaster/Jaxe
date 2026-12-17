@@ -239,10 +239,13 @@ pub fn join_edges() -> bool {
     *ON.get_or_init(|| windows_switch("JAXE_JOIN_EDGES"))
 }
 
+/// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
+pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
-/// unset (or `lights`), only the light gather's programs ([`FOLDED_PROGRAMS`], where the second way out cost
-/// registers and time); `all`, every program; `0`, none. Part of the shader cache's key ([`crate::SWITCHES`]).
+/// Default to light gathers and the wind/fire mesh. `lights` selects only the light gathers,
+/// `all` selects every program, and `0` disables folding. Part of the cache key ([`crate::SWITCHES`]).
 pub fn loop_fold() -> bool {
     static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -253,12 +256,14 @@ pub fn loop_fold() -> bool {
         {
             Some("0") | Some("off") => 0,
             Some("all") | Some("1") => 2,
-            _ => 1,
+            Some("lights") => 1,
+            _ => 3,
         }
     });
     match asked {
         0 => false,
         2 => true,
+        3 if by_hash::current_hash() == WIND_FIRE_MESH => true,
         _ => FOLDED_PROGRAMS
             .binary_search(&by_hash::current_hash())
             .is_ok(),
@@ -689,7 +694,7 @@ pub struct UserData {
     pub dword: u32,
 }
 
-/// Build an uncached diagnostic variant. The host must bind a raw UAV with three
+/// Build an uncached diagnostic variant. The host must bind a raw UAV with four
 /// u32 counters at `slot` for the lifetime of every pipeline using this variant.
 pub fn translate_mesh_probe(container: &[u8], slot: u32) -> Result<HostShader, ShaderError> {
     lower::with_mesh_probe(slot, || translate(container))
@@ -973,7 +978,7 @@ pub fn no_live_quads_key() -> Option<String> {
 /// The AMD default: 12.13.1 sent those programs straight to the second form (killed lanes
 /// leave at the kill), which loses the derivatives at the edge of alpha-tested foliage
 /// ("box lines" / blocky outlines above the trees against the sky). This form keeps them
-/// for most shaders. Five programs on AMD Windows drivers need immediate discard.
+/// for most shaders. Six programs on AMD Windows drivers default to immediate discard.
 ///
 /// A third form beside the two of [`NoLiveQuads`]: as the first, a lane that goes on past
 /// a kill has its quad partners, so a sample past the kill has its derivatives; as the
@@ -990,13 +995,14 @@ fn read_kills_go_on(value: Option<&str>) -> NoLiveQuads {
     read_no_live_quads(value).0
 }
 
-// VGLALALA/vodka-rdna #63. These pixel programs hung Radeon Windows
-// drivers with continued execution after discard. Keep explicit overrides.
-const AMD_DISCARD: [u64; 5] = [
+// VGLALALA/vodka-rdna #63, plus the fire variant observed in this branch
+// and skuza-oss/vodka #1462. Keep explicit overrides for comparison.
+const AMD_DISCARD: [u64; 6] = [
     0x35df_f737_5942_8365,
     0x43fc_2af1_f709_20f1,
     0x59b1_ba49_4f18_c894,
     0xb375_6505_5f2f_7d3b,
+    0xb8ca_32a6_899b_87fb, // PS_OctaSLODFireReZ
     0xc10e_7d95_d826_6d2a,
 ];
 

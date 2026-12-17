@@ -808,6 +808,8 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
+    /// The folded fire-record loop of MS_VS_OctaSLODWindFire, if present.
+    fire_loop: Option<usize>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// Loops whose back edges are jumps, tested against [`LOOP_LIMIT`] at a way out of their own
@@ -3961,6 +3963,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            fire_loop: None,
             abort: None,
             folded: HashMap::new(),
             rules: super::by_hash::current(),
@@ -4637,9 +4640,9 @@ impl<'a> Lower<'a> {
             }
             self.ways = crate::ir::ways(p);
         }
-        self.fold_limits();
         self.cur = self.s.entry;
         self.find_sections();
+        self.fold_limits();
         self.inputs()?;
         if self.s.pixel && QUAD_MASK.get() {
             let position = self
@@ -16077,9 +16080,9 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
-    // Count rejected instructions, not components or all inactive lanes.
-    fn report_mesh_reject(&mut self, rejected: V, word: u32, slot: u32) {
-        let at = self.begin_guarded(Some(rejected));
+    // Count each active lane that triggers this event once per instruction.
+    fn record_mesh_event(&mut self, event: V, word: u32, slot: u32) {
+        let at = self.begin_guarded(Some(event));
         let c = self.cur;
         let h = self.s.report_handle(c, slot);
         let (add, byte, one) = (self.s.m.i32(0), self.s.m.i32(word * 4), self.s.m.i32(1));
@@ -16122,7 +16125,7 @@ impl<'a> Lower<'a> {
         if let Some(slot) = MESH_PROBE.get() {
             let outside = self.s.m.cmp(c, pred::IUGE, flat, limit);
             let rejected = active(self, outside);
-            self.report_mesh_reject(rejected, u32::from(primitive), slot);
+            self.record_mesh_event(rejected, u32::from(primitive), slot);
         }
         Ok(Some(allowed))
     }
@@ -16164,7 +16167,7 @@ impl<'a> Lower<'a> {
         }
         if let Some(slot) = MESH_PROBE.get() {
             let invalid = self.s.m.bin(c, Bin::Xor, culled, intentional);
-            self.report_mesh_reject(invalid, 2, slot);
+            self.record_mesh_event(invalid, 2, slot);
         }
         let c = self.cur;
         let mut args = vec![flat];
@@ -16347,7 +16350,7 @@ impl<'a> Lower<'a> {
                 let cond = match self.folded.get(&b).copied() {
                     Some((h, out)) => {
                         let (count, _) = self.counters[&h];
-                        let limit = self.limit();
+                        let limit = self.limit(h);
                         let limit = self.s.m.i32(limit);
                         if out == taken {
                             let stop = self.s.m.cmp(self.cur, pred::IUGE, count, limit);
@@ -16387,8 +16390,9 @@ impl<'a> Lower<'a> {
             LaneExit::Indirect => return Err(unsupported(offset, "an indirect jump")),
         };
         let _ = Exit::End;
-        if super::loop_report() {
-            // (a back edge with the loop report ends in a later block: `count_iteration`)
+        if super::loop_report() || (self.fire_loop.is_some() && MESH_PROBE.get().is_some()) {
+            // Either counter can split a back edge. All loop phis must use
+            // the actual predecessor left by `count_iteration`.
             self.tail[b] = Some(self.cur);
         }
         self.s.m.terminate(self.cur, term);
@@ -16412,7 +16416,7 @@ impl<'a> Lower<'a> {
         let (phi, _) = self.counters[&to];
         let one = self.s.m.i32(1);
         let next = self.s.m.bin(c, Bin::Add, phi, one);
-        let limit = self.limit();
+        let limit = self.limit(to);
         let limit = self.s.m.i32(limit);
         // Per stage unless the switch names one: a loop that never meets its
         // exit (a count read from a buffer the host has not got yet, say)
@@ -16441,6 +16445,15 @@ impl<'a> Lower<'a> {
                 .report_loop(self.cur, super::by_hash::current_hash(), offset);
             self.end_guarded(at, &[]);
         }
+        if self.fire_loop == Some(to)
+            && let Some(slot) = MESH_PROBE.get()
+        {
+            // One event per lane and loop entry that reached the old abort
+            // edge. Only the diagnostic PSO writes this fourth dword.
+            let old_limit = self.s.m.i32(256);
+            let crossed = self.s.m.cmp(self.cur, pred::EQ, next, old_limit);
+            self.record_mesh_event(crossed, 3, slot);
+        }
         self.counters
             .get_mut(&to)
             .expect("header")
@@ -16449,9 +16462,10 @@ impl<'a> Lower<'a> {
         over
     }
 
-    /// The iteration limit of this program's loops ([`LOOP_LIMIT`]).
-    fn limit(&self) -> u32 {
+    /// The iteration limit of the loop with this header ([`LOOP_LIMIT`]).
+    fn limit(&self, header: usize) -> u32 {
         match super::loop_limit() {
+            LOOP_LIMIT if self.fire_loop == Some(header) => 1 << 12,
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             LOOP_LIMIT => 1 << 12,
@@ -16524,6 +16538,15 @@ impl<'a> Lower<'a> {
                 .max_by_key(|&(e, _)| index[e]);
             if let Some((e, out)) = way {
                 self.folded.insert(e, (h, out));
+                // clancy-larp e8e120a8 observed more than 256 rounds in this
+                // fire-heat waterfall. Use the compute cap only for this
+                // shader's whole-wave loop, with a normal exit so even a
+                // capped lane still reaches the mesh barrier and exports.
+                if super::by_hash::current_hash() == super::WIND_FIRE_MESH
+                    && self.sections.keys().any(|&b| body[b])
+                {
+                    self.fire_loop = Some(h);
+                }
             }
         }
     }

@@ -532,8 +532,8 @@ impl HostHeap {
         };
         // The dynamic slots that are never handed out.
         let fixed = if !sampler && crate::indirect::mesh_guard_enabled() {
-            // Reserve the first three slots and the mesh output probe.
-            4
+            // The heap view, loop and lighting reports, then one slot per mesh probe.
+            3 + crate::mesh_report::PROBES.len() as u32
         } else if !sampler && crate::lighting_probe::stats::requested() {
             // Reserve the heap view, loop report and private lighting counters.
             3

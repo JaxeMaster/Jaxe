@@ -916,15 +916,15 @@ impl HostPipeline {
                     return None;
                 }
             };
-        // The extra UAV is accessed only for this exact shader pair. The PSO
+        // Each private UAV is accessed only for its exact shader pair. The PSO
         // cache hashes the selected bytes, while the shader cache stays clean.
         let probe = mesh.zip(find("pixel")).and_then(|(ms, ps)| {
             if crate::indirect::mesh_guard_enabled()
-                && crate::mesh_report::watch(&ms.hash, &ps.hash) == crate::indirect::MeshWatch::Teleport
+                && let Some(probe) = crate::mesh_report::probe(crate::mesh_report::watch(&ms.hash, &ps.hash))
                 && !ms.translated()?.replaced
                 && !translation(ps, quad)?.replaced
             {
-                crate::mesh_report::variant(&ms.container)
+                probe.variant(&ms.container)
             } else {
                 None
             }

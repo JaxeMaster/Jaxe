@@ -9030,11 +9030,8 @@ impl State {
                 match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watch) {
                     Some(scratch) => {
                         mesh_guarded = true;
-                        if watch == MeshWatch::Teleport {
-                            static TELEPORT: std::sync::Once = std::sync::Once::new();
-                            TELEPORT.call_once(|| {
-                                tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching teleport pair")
-                            });
+                        if let Some(probe) = crate::mesh_report::probe(watch) {
+                            probe.recorded();
                         }
                         if watch == MeshWatch::Original {
                             static PAIR: std::sync::Once = std::sync::Once::new();
@@ -9051,8 +9048,8 @@ impl State {
                         Some(scratch)
                     }
                     None => {
-                        if watch == MeshWatch::Teleport {
-                            crate::mesh_report::skipped();
+                        if let Some(probe) = crate::mesh_report::probe(watch) {
+                            probe.skipped();
                         }
                         static FAILED: std::sync::Once = std::sync::Once::new();
                         FAILED.call_once(|| tracing::warn!(
