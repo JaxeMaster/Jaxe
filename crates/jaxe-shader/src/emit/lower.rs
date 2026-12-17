@@ -808,14 +808,16 @@ struct Lower<'a> {
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
-    /// The folded fire-record loop of MS_VS_OctaSLODWindFire, if present.
-    fire_loop: Option<usize>,
+    /// Whole-wave loops that need the compute iteration budget.
+    wave_loops: HashSet<usize>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
     /// Loops whose back edges are jumps, tested against [`LOOP_LIMIT`] at a way out of their own
     /// ([`Self::fold_limits`]): by IR block of that way out, the loop's header and the IR block
     /// its branch leaves to.
     folded: HashMap<usize, (usize, usize)>,
+    /// The folded fire-record loop of MS_VS_OctaSLODWindFire, if present.
+    fire_loop: Option<usize>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     /// IR blocks in which the lowering put a group barrier.
@@ -3963,9 +3965,10 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
-            fire_loop: None,
+            wave_loops: HashSet::new(),
             abort: None,
             folded: HashMap::new(),
+            fire_loop: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
             every: if crate::ir::left(p).is_empty() {
@@ -5975,6 +5978,19 @@ impl<'a> Lower<'a> {
             69,
             &[h, past, iu, zero, zero, zero, zero, mask],
         );
+    }
+
+    fn half_mad(&mut self, a: V, b: V, acc: V) -> V {
+        let half = self.s.m.half();
+        self.s.flags |= flags::NATIVE_16BIT;
+        self.s.op(
+            self.cur,
+            "tertiary.f16",
+            Attr::ReadNone,
+            half,
+            46,
+            &[a, b, acc],
+        )
     }
 
     fn fmad(&mut self, a: V, b: V, c: V) -> V {
@@ -12998,7 +13014,17 @@ impl<'a> Lower<'a> {
             return float_result(self, r);
         }
         if float3.contains(&name) {
-            let (a, b) = (self.half_fsrc(inst, 0)?, self.half_fsrc(inst, 1)?);
+            let native = matches!(name, "v_fma_f16" | "v_fmac_f16" | "v_mad_f16" | "v_mac_f16")
+                && v.omod == 0
+                && !v.clamp
+                && self.mode16 == Some(0)
+                && super::f16_mad();
+            let src = if native {
+                Self::half_hsrc
+            } else {
+                Self::half_fsrc
+            };
+            let (a, b) = (src(self, inst, 0)?, src(self, inst, 1)?);
             let acc = if matches!(name, "v_fmac_f16" | "v_mac_f16") {
                 // The accumulator is the destination's half that is written.
                 let Some(Operand::Vector { reg, .. }) = v.dst else {
@@ -13011,13 +13037,25 @@ impl<'a> Lower<'a> {
                 } else {
                     x
                 };
-                let m = self.s.m.i32(0xFFFF);
-                let x = self.s.m.bin(c, Bin::And, x, m);
-                self.s
-                    .op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x])
+                if native {
+                    let (i16t, half) = (self.s.m.int(16), self.s.m.half());
+                    let bits = self.s.m.cast(c, Cast::Trunc, x, i16t);
+                    self.s.m.cast(c, Cast::Bitcast, bits, half)
+                } else {
+                    let m = self.s.m.i32(0xFFFF);
+                    let x = self.s.m.bin(c, Bin::And, x, m);
+                    self.s.op(c, "legacyF16ToF32", Attr::ReadNone, f32t, 131, &[x])
+                }
             } else {
-                self.half_fsrc(inst, 2)?
+                src(self, inst, 2)?
             };
+            if native {
+                let r = self.half_mad(a, b, acc);
+                let i16t = self.s.m.int(16);
+                let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
+                let h = self.s.m.cast(c, Cast::ZExt, bits, i32t);
+                return self.write_half(inst, h, guard);
+            }
             let r = match name {
                 // shortcut: fused f16 multiply-adds as FMad in f32 (the
                 // product is exact; the sum rounds twice).
@@ -13278,17 +13316,18 @@ impl<'a> Lower<'a> {
         let c = self.cur;
         let f32t = self.s.t.f32;
         let mut halves = Vec::new();
-        // Native half operations (`crate::emit::OPT_F16_OPS`): each half added or
-        // multiplied as a half, rounded once to nearest even as the console's are.
-        let native = matches!(op, "add_f16" | "mul_f16")
-            && !v.clamp
-            && self.mode16 != Some(3)
-            && super::f16_ops();
+        // Keep unknown rounding modes on the widened path for multiply-add.
+        let native = !v.clamp
+            && match op {
+                "add_f16" | "mul_f16" => self.mode16 != Some(3) && super::f16_ops(),
+                "fma_f16" => self.mode16 == Some(0) && super::f16_mad(),
+                _ => false,
+            };
         for high in [false, true] {
             if native {
                 let (half, i16t, i32t) = (self.s.m.half(), self.s.m.int(16), self.s.t.i32);
-                let mut xs = Vec::new();
-                for k in 0..2 {
+                let mut xs = Vec::with_capacity(n);
+                for k in 0..n {
                     let mut h = self.packed_src(inst, k, high, true)?;
                     let neg = if high { v.neg_hi } else { v.neg };
                     if neg >> k & 1 != 0 {
@@ -13299,10 +13338,10 @@ impl<'a> Lower<'a> {
                     xs.push(self.s.m.cast(c, Cast::Bitcast, bits, half));
                 }
                 self.s.flags |= flags::NATIVE_16BIT;
-                let r = if op == "add_f16" {
-                    self.s.m.bin(c, Bin::Add, xs[0], xs[1])
-                } else {
-                    self.s.m.bin(c, Bin::Mul, xs[0], xs[1])
+                let r = match op {
+                    "add_f16" => self.s.m.bin(c, Bin::Add, xs[0], xs[1]),
+                    "mul_f16" => self.s.m.bin(c, Bin::Mul, xs[0], xs[1]),
+                    _ => self.half_mad(xs[0], xs[1], xs[2]),
                 };
                 let bits = self.s.m.cast(c, Cast::Bitcast, r, i16t);
                 halves.push(self.s.m.cast(c, Cast::ZExt, bits, i32t));
@@ -16465,7 +16504,7 @@ impl<'a> Lower<'a> {
     /// The iteration limit of the loop with this header ([`LOOP_LIMIT`]).
     fn limit(&self, header: usize) -> u32 {
         match super::loop_limit() {
-            LOOP_LIMIT if self.fire_loop == Some(header) => 1 << 12,
+            LOOP_LIMIT if self.wave_loops.contains(&header) => 1 << 12,
             LOOP_LIMIT if self.s.pixel => 1 << 7,
             LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
             LOOP_LIMIT => 1 << 12,
@@ -16546,6 +16585,7 @@ impl<'a> Lower<'a> {
                     && self.sections.keys().any(|&b| body[b])
                 {
                     self.fire_loop = Some(h);
+                    self.wave_loops.insert(h);
                 }
             }
         }

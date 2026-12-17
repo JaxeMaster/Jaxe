@@ -10,12 +10,17 @@ $launcher = Join-Path $Package $(if ($Bundled) { 'jaxe.ps1' } else { 'jaxe-irrad
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Set-UploadPolicy','Set-StreamPolicy') {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
 # Load only settings and pure helpers. Never run the launcher, even when
 # testing an unpacked ZIP on a machine with a configured copy of the game.
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
-            'Get-LinkedFrameGen','Set-UploadPolicy','Set-StreamPolicy','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+            'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
@@ -139,17 +144,15 @@ if ($Reference) {
 function Get-UltrawideSize { $null }
 function Test-WindowsHdr { $false }
 function Test-Rx6000Package($hw, $s) { $s.Engine -eq 'RX 6000 build' }
-$ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
-function Select-PlayEngine { $ExeRx6000 }
+function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 $Root = $Package
 $hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
 $Defaults.Resolution = '1440p'
 $Defaults.UpscaleQuality = 'Ultra Quality'
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
-# The bundled launcher now requires explicit lighting opt-in, including RDNA4.
 $defaultLaunch = Get-Launch $hw $Defaults
-if ($defaultLaunch.Env.JAXE_RADEON_LIGHTING -or $defaultLaunch.Env.JAXE_IRRADIANCE_GUARD) {
+if (!$defaultLaunch.LightingDefault -and ($defaultLaunch.Env.JAXE_RADEON_LIGHTING -or $defaultLaunch.Env.JAXE_IRRADIANCE_GUARD)) {
     throw 'Unexpected lighting profile on default launch'
 }
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'

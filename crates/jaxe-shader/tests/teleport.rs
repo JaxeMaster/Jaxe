@@ -123,11 +123,14 @@ fn teleport_mesh_bounds() {
             assert!(after.contains("@dx.op.emitIndices"));
             assert_eq!(after.contains("@dx.op.atomicBinOp.i32"), instrumented);
         }
+        let pixel_ir = asm(&pixel.dxil);
+        assert_eq!(pixel_ir.matches("call void @dx.op.discard(").count(), 1);
+        let mad = "call half @dx.op.tertiary.f16(i32 46,";
+        let required = emit::OPT_F16_MAD | emit::OPT_F16_OPS | emit::OPT_NATIVE_F16;
         assert_eq!(
-            asm(&pixel.dxil)
-                .matches("call void @dx.op.discard(")
-                .count(),
-            1
+            pixel_ir.contains(mad),
+            emit::shader_opt() & required == required,
+            "unexpected native half multiply-add selection in {p}"
         );
         host.mesh_pipeline(&mesh, &pixel).unwrap();
         host.mesh_pipeline(&probe, &pixel).unwrap();

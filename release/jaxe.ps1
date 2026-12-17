@@ -79,6 +79,13 @@ $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
 function Test-Rx6000Package($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Test-OldEngine($hw, $s) {
+    if (!(Test-Rx6000Package $hw $s)) { return $false }
+    if ($hw.Gen -eq 'RDNA2' -and $s.Engine -eq 'Auto' -and
+        (Test-Path -LiteralPath $Rx6000Stamp -PathType Leaf) -and
+        [IO.File]::ReadAllText($Rx6000Stamp).Trim() -eq $Rx6000Ver) { return $false }
+    return $true
+}
 function Use-Engine($hw, $s) {
     $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
     if ((Test-WantOldEngine $hw $s) -and $stale) {
@@ -103,11 +110,8 @@ function Use-Engine($hw, $s) {
     $script:Exe = Select-PlayEngine $hw $s
 }
 function Select-PlayEngine($hw, $s) {
-    if (!(Test-Rx6000Package $hw $s)) { return $ExeMain }
-    if ($hw.Gen -eq 'RDNA2' -and $s.Engine -eq 'Auto' -and
-        (Test-Path -LiteralPath $Rx6000Stamp -PathType Leaf) -and
-        [IO.File]::ReadAllText($Rx6000Stamp).Trim() -eq $Rx6000Ver) { return $ExeMain }
-    return $ExeRx6000
+    if (Test-OldEngine $hw $s) { return $ExeRx6000 }
+    return $ExeMain
 }
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
@@ -934,12 +938,10 @@ function Get-Launch($hw, $s) {
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
-    # The current executable can use the separate RX 6000 shader package.
-    # Gate engine features on the executable that Play actually selected.
-    $rxPackage = Test-Rx6000Package $hw $s
-    $oldEngine = $rxPackage -and (Select-PlayEngine $hw $s) -eq $ExeRx6000
+    $oldEngine = Test-OldEngine $hw $s
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
+    if (Test-Rx6000Package $hw $s) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
     if ($s.FwOn -eq 'On' -and -not $s.Contains('_Bench')) {
         $e.JAXE_FRAME_WARP = 1
@@ -952,7 +954,6 @@ function Get-Launch($hw, $s) {
         $e.JAXE_FRAME_WARP_SMOOTH = ([string]$s.FwSmooth).TrimEnd('%')
         $e.JAXE_FRAME_WARP_PAD_DPS = $(if ($s.FwPad -eq 'Off') { '0' } else { [string]$s.FwPad })
     }
-    if ($rxPackage) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
     # 2026-12-17: every RDNA card gets the batching (most RX 6000 / 7000 players never set the switches); Extra
@@ -972,7 +973,7 @@ function Get-Launch($hw, $s) {
     if ($rdna) {
         foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # Current RDNA engine defaults. Extra can re-enable asynchronous compute.
+    # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Prefer wave32 for mesh programs and build acceleration structures for fast tracing.
     if ($rdna) { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
@@ -1043,6 +1044,9 @@ function Get-Launch($hw, $s) {
     # 4 interleaved bench runs each, better 1% lows (12-15). 2026-12-17: the optimizer bits on every RDNA card; RX 6000
     # still without bit 4096 (16716031 - 4096).
     $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 16711935 } elseif ($rdna) { 16716031 } else { 200959 })
+    # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
+    # mask intact. The engine checks native 16-bit support before lowering.
+    if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
     Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -1100,12 +1104,13 @@ function Get-Launch($hw, $s) {
     }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
     # Only RX 9000 on the current engine has gameplay evidence. A custom shader
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $false }  # opt-in: +1.3 GB VRAM on the RX 9070 XT bench (memory stack off)
     $extra.Remove('JAXE_RADEON_LIGHTING')
-    if ($wanted -and $hw.IsAMD -and !$rxPackage -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
+    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
         Set-RadeonLighting $e
         $e.JAXE_RADEON_LIGHTING = '1'
         # Keep every copy. Suppress the four verbose records per frame unless
