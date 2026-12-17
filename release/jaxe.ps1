@@ -347,8 +347,8 @@ function Get-AutoSettings($hw) {
     [pscustomobject]@{ Set = $set; Why = $why }
 }
 
-# Tune for a frame rate: the profile picked stays, and so does the picture (1080p, FSR 4 at native size: anti-aliasing
-# only, Anti-Lag 2); the game runs once per step with less world detail each time (draw distance, grass, small
+# Tune at 1080p with FSR at native size. RX 7000 Auto also tries FSR 3.1
+# before reducing world detail (draw distance, grass, small
 # objects: what the processor draws each frame; then shadows and reflections), each time loading into the world with
 # the camera turning (the busiest view), uncapped. Kept: the most detailed step that reaches the target, else the
 # step closest to it. The game restarts between steps: the settings it reads at start can't change while it runs.
@@ -379,7 +379,7 @@ function Measure-RunFps($err, $from) {
 function Invoke-Tune($target) {
     if (-not (Test-Ready $s)) { return }
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
-    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself up to $($TuneSteps.Count) times (about 3-4 minutes each, so up to 25 minutes). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps on this PC (your profile, 1080p and FSR 4 anti-aliasing stay).`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
+    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself once per step (about 3-4 minutes each, up to 7 steps). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps at 1080p with your profile. RX 7000 on Auto also tries FSR 3.1 before reducing detail.`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
     # Cache migration can save settings. Do it and sync the form once, before applying test values.
     Initialize-Cache
     [void](Sync-FromGame)
@@ -388,10 +388,24 @@ function Invoke-Tune($target) {
     if ($f) { $f.Hide() }
     try {
         Set-Content -LiteralPath $tuneInput -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
-        foreach ($st in $TuneSteps) {
+        $trial = $hw.Gen -eq 'RDNA3' -and $s.FsrVersion -eq 'Auto' -and $s.Engine -ne 'RX 6000 build'
+        $steps = @($TuneSteps)
+        if ($trial) {
+            $steps = @($TuneSteps[0], @{ N = "the profile's detail with FSR 3.1"; FsrVersion = '3.1 (FSR 3)' }) +
+                @($TuneSteps | Select-Object -Skip 1)
+        }
+        foreach ($step in $steps) {
+            $st = $step.Clone()
+            # A missing baseline cannot establish a win. After the trial keep
+            # the faster version for lower-detail runs, preferring Auto on ties.
+            if ($trial -and $st.FsrVersion -and !$best) { continue }
+            if ($trial -and !$st.FsrVersion -and $best.FsrVersion) {
+                $st.FsrVersion = $best.FsrVersion
+                $st.N += ' with FSR 3.1'
+            }
             $run = [ordered]@{}
             foreach ($k in $s.Keys) { $run[$k] = if ($k -like 'D_*') { 'Profile' } else { $s[$k] } }
-            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.UpscaleQuality = 'Native'; $run.FsrVersion = 'Auto'
+            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.UpscaleQuality = 'Native'
             foreach ($k in $st.Keys) { if ($k -ne 'N') { $run[$k] = $st[$k] } }
             $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'
             $p = Start-Game $run $hw -TuneInput $tuneInput

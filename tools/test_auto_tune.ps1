@@ -8,7 +8,7 @@ $functions = 'Invoke-Tune','Start-Game','Sync-FromGame','Sync-FromGameNow','Read
     'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
-    'Set-UploadPolicy','Write-LauncherSettings'
+    'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -31,6 +31,10 @@ function Get-Agility { $true }
 function Initialize-Cache { $script:cacheRates += @($s.FrameRate) }
 function Install-BundledSave {}
 function Test-OldEngine { $false }
+function Test-Rx6000Package { $false }
+function Test-FlareEngine { $false }
+function Test-RadeonLightingFiles { $true }
+function Backup-LaunchSave {}
 function Test-WindowsHdr { $false }
 function Repair-OwnOptiScaler {}
 function Set-OptiScaler { $true }
@@ -58,6 +62,7 @@ $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 $Ini = Join-Path $Root 'jaxe.ini'
 $UwDir = Join-Path $Root 'ultrawide'
+$DataRoot = Join-Path $Root 'data'
 $TitleId = 'test'
 $GameExeName = 'game.exe'
 $dir = Join-Path $Root "data\$TitleId"
@@ -67,7 +72,7 @@ $s.GameDir = $Root
 $s.ModMenu = 'Off'
 $s.Extra = 'JAXE_DS_TRIGGERS=0'
 $xt = @{ Text=$s.Extra }
-$boxes = @{ FrameRate='30'; Resolution='1440p'; FrameGen='FSR 2x'; D_lod_scale='0.25' }
+$boxes = @{ FsrVersion='Auto'; FrameRate='30'; Resolution='1440p'; FrameGen='FSR 2x'; D_lod_scale='0.25' }
 $choices = @{ D_lod_scale=@('Profile','0.25','0.5','0.75') }
 $cacheRates = @()
 $runs = [Collections.Generic.List[object]]::new()
@@ -88,7 +93,28 @@ try {
         }
     }
     if ($cacheRates.Count -ne 1 -or $cacheRates[0] -ne '30') { throw 'Cache migration could save temporary settings' }
-    if ('game: lod_scale = default' -notin $runs[0] -or 'game: lod_scale = 0.75' -notin $runs[1]) { throw 'Wrong detail steps' }
+    if ('game: lod_scale = default' -notin $runs[0] -or 'game: lod_scale = default' -notin $runs[1] -or
+        'game: fsr_version = 4.1' -notin $runs[0] -or 'game: fsr_version = 3.1' -notin $runs[1]) { throw 'Wrong FSR trial' }
+    if ($s.FsrVersion -ne '3.1 (FSR 3)' -or $s.D_lod_scale -ne 'Profile') { throw 'Lost FSR winner' }
+
+    foreach ($case in @(
+        @{ Gen='RDNA3'; Pick='Auto'; Fps=@(45,40,65); Saved='Auto'; Last='4.1' },
+        @{ Gen='RDNA3'; Pick='Auto'; Fps=@(45,52,65); Saved='3.1 (FSR 3)'; Last='3.1' },
+        @{ Gen='RDNA3'; Pick='4.1 (FSR 4)'; Fps=@(45,65); Saved='4.1 (FSR 4)'; Last='4.1' },
+        @{ Gen='RDNA3'; Pick='3.1 (FSR 3)'; Fps=@(45,65); Saved='3.1 (FSR 3)'; Last='3.1' },
+        @{ Gen='RDNA2'; Pick='Auto'; Fps=@(45,65); Saved='Auto'; Last='4.1' }
+    )) {
+        $runs.Clear()
+        $hw.Gen = $case.Gen
+        $boxes.FsrVersion = $case.Pick
+        $readings = [Collections.Queue]::new($case.Fps)
+        Invoke-Tune 60 | Out-Null
+        if ($runs.Count -ne $case.Fps.Count -or $s.FsrVersion -ne $case.Saved -or
+            "game: fsr_version = $($case.Last)" -notin $runs[-1] -or 'game: lod_scale = 0.75' -notin $runs[-1]) {
+            throw "Wrong detail step for $($case.Gen) $($case.Pick)"
+        }
+    }
+    $hw.Gen = 'RDNA3'
     if ($s.FrameRate -ne '60' -or $s.FrameGen -ne 'FSR 2x' -or $s.D_lod_scale -ne '0.75') { throw 'Wrong result' }
     if ($env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath) -or (Select-String -LiteralPath $Ini -SimpleMatch JAXE_INPUT_SCRIPT)) { throw 'Leaked Tune script' }
 
@@ -105,7 +131,7 @@ try {
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null
     $Tune = 90
-    $readings = [Collections.Queue]::new(@(65))
+    $readings = [Collections.Queue]::new(@(65,55))
     $report = Invoke-Tune $Tune
     if ($report -notmatch '65 fps' -or $s.FrameRate -ne '90') { throw 'Missing command-line result' }
     'Auto Tune checks passed'
