@@ -1256,10 +1256,9 @@ function Set-GameSettings($game, [switch]$TuneStep) {
     foreach ($k in @($game.Keys)) {
         $pattern = "(?m)^[ \t]*$k[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$"
         $m = [regex]::Match($text, $pattern)
-        $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
+        $inFile = if (!$TuneStep -and $m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
-        if (-not $TuneStep -and $null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and
-            $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
+        if ($null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
@@ -2616,11 +2615,13 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
-    if (-not $TuneInput) { Initialize-Cache }
-    Install-BundledSave
-    # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
-    if (-not $TuneInput) { [void](Sync-FromGame) }
+    # Tune already synced the form before applying its per-run settings.
+    if (!$TuneInput) {
+        Initialize-Cache
+        [void](Sync-FromGame)
+    }
     $l = Get-Launch $hw $s
+    if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
     if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
