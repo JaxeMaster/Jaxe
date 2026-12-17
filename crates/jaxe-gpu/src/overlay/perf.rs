@@ -1358,6 +1358,9 @@ mod sampler {
                         over(g[0]),
                     ));
                 }
+                if on(VRAM) && let Some(status) = crate::cardmem::auto::status() {
+                    rows.push(line("Memory auto", status, Tone::Value));
+                }
                 if on(VRAM_BAR) || on(POOLS) {
                     memory(&mut rows, g[0][0], g[0][1], on(VRAM_BAR), on(POOLS));
                 }
@@ -1462,11 +1465,10 @@ mod sampler {
             if on(FRAME_GEN) {
                 let each = crate::dlssfg::generated_each();
                 let fg = match crate::dlssfg::running() {
-                    _ if crate::xefg::status().is_some() => {
-                        let (v, shown) = crate::xefg::status().unwrap_or_default();
-                        (format!("XESS FG {v} {shown}X"), Tone::Rgb(GENERATED))
-                    }
-                    _ if crate::xefg::on() => ("XESS FG WAITING".to_owned(), Tone::Dim),
+                    _ if crate::xefg::active() => match crate::xefg::status() {
+                        Some((v, shown)) => (format!("XESS FG {v} {shown}X"), Tone::Rgb(GENERATED)),
+                        None => ("XESS FG WAITING".to_owned(), Tone::Dim),
+                    },
                     // JAXE_FG_LABEL: the launcher names a DLSS-G stand-in (ANR through OptiScaler) so the panel does not say DLSS.
                     Some(crate::dlssfg::Generator::Dlss) if each > 0 => {
                         let name =
@@ -1494,13 +1496,16 @@ mod sampler {
                     _ => ("OFF".to_owned(), Tone::Dim),
                 };
                 rows.push(line("ANTI-LAG 2", al.0, al.1));
-                // Frame warp: camera turns reach the screen at present time (about one frame sooner); the rest of
-                // the input-to-screen time (clicks, movement) is unchanged, so no latency figure is claimed.
-                if let Some(deg) = crate::framewarp::status() {
-                    let text = if crate::framewarp::wanted() {
-                        format!("TURN {:.1} MS  ({deg:.2} DEG)", crate::framewarp::turn_ms())
-                    } else {
-                        "ON, PAUSED (FRAME GEN)".to_owned()
+                // TURN measures the input sample to the real frame's Present call only.
+                if let Some(status) = crate::framewarp::status() {
+                    use crate::framewarp::Status;
+                    let text = match status {
+                        Status::Paused => "ON, PAUSED (FRAME GEN)".to_owned(),
+                        Status::NoInput => "ON, NO INPUT SOURCE".to_owned(),
+                        Status::Idle => "ON, IDLE".to_owned(),
+                        Status::Turn { degrees, ms } => {
+                            format!("TURN {ms:.1} MS  ({degrees:.2} DEG)")
+                        }
                     };
                     rows.push(line("FRAME WARP", text, Tone::Rgb(GENERATED)));
                 }

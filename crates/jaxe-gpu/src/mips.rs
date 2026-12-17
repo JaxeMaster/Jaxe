@@ -2325,7 +2325,12 @@ impl Store {
         };
         // A ceiling on the kept side by the target, as a fork of this layer (GPL-3.0-or-later): kept up to the
         // card's target, a session's kept textures filled a 16 GB card where the fork's held near 6 GB.
-        self.limit = kept_limit(f.target(), kept_cap());
+        let cap = kept_cap();
+        self.limit = kept_limit(f.target(), cap);
+        if cap.is_none() {
+            // Evict only reusable entries. A zero limit means unlimited.
+            self.limit >>= crate::cardmem::auto::level().saturating_sub(1);
+        }
         if view_residency().enabled {
             self.evict_unseen(frame);
         }

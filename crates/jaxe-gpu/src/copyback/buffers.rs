@@ -569,7 +569,44 @@ pub(super) fn ran(k: &Kept, frame: u64) {
     let waited = crate::frame::current().saturating_sub(frame);
     add(RAN, 1);
     add(LATENCY_FRAMES, waited);
+    if let Some(now) = crate::lighting::trace_frame() {
+        trace_small_readback(k, now, "completed", Some(waited), None);
+    }
     EVER[LATENCY_MOST].fetch_max(waited, Relaxed);
+}
+
+/// A size and format match is only a candidate, never grounds to stall or
+/// change title memory. The same buffer ID links completion and read events.
+fn trace_small_readback(k: &Kept, frame: u64, event: &str, age: Option<u64>, pending: Option<u64>) {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    };
+    let f = k.footprint.Footprint;
+    if f.Depth == 1
+        && u64::from(f.Width) * u64::from(f.Height) <= 16
+        && matches!(
+            f.Format,
+            DXGI_FORMAT_R16_FLOAT
+                | DXGI_FORMAT_R16G16_FLOAT
+                | DXGI_FORMAT_R16G16B16A16_FLOAT
+                | DXGI_FORMAT_R32_FLOAT
+                | DXGI_FORMAT_R32G32_FLOAT
+                | DXGI_FORMAT_R32G32B32A32_FLOAT
+        )
+    {
+        tracing::info!(
+            frame,
+            event,
+            buffer = k.data,
+            width = f.Width,
+            height = f.Height,
+            format = f.Format.0,
+            ?age,
+            ?pending,
+            "optics small float readback"
+        );
+    }
 }
 
 // ----- An item's block -----
@@ -752,6 +789,11 @@ pub(super) fn judge_read(address: usize) {
         .unwrap_or_else(|e| e.into_inner())
         .front()
         .copied();
+    if crate::lighting::trace_frame().is_some() {
+        let age = k.ran_sent.load(Relaxed).checked_sub(1)
+            .map(|sent| frame.saturating_sub(sent));
+        trace_small_readback(&k, frame, "read", age, oldest.map(|sent| frame.saturating_sub(sent)));
+    }
     if oldest.is_some_and(|sent| frame >= sent + 2) {
         add(READ_LATE + case, 1);
     }

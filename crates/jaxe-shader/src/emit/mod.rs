@@ -105,6 +105,7 @@ mod counted;
 #[cfg(feature = "host")]
 pub mod host;
 mod lower;
+pub mod optics;
 mod made;
 mod own_bits;
 mod rect;
@@ -239,10 +240,13 @@ pub fn join_edges() -> bool {
     *ON.get_or_init(|| windows_switch("JAXE_JOIN_EDGES"))
 }
 
+/// MS_VS_OctaSLODWindFire has a fire-record loop before its group barrier.
+pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
+
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
-/// unset (or `lights`), only the light gather's programs ([`FOLDED_PROGRAMS`], where the second way out cost
-/// registers and time); `all`, every program; `0`, none. Part of the shader cache's key ([`crate::SWITCHES`]).
+/// Default to light gathers and the wind/fire mesh. `lights` selects only the light gathers,
+/// `all` selects every program, and `0` disables folding. Part of the cache key ([`crate::SWITCHES`]).
 pub fn loop_fold() -> bool {
     static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
@@ -253,12 +257,14 @@ pub fn loop_fold() -> bool {
         {
             Some("0") | Some("off") => 0,
             Some("all") | Some("1") => 2,
-            _ => 1,
+            Some("lights") => 1,
+            _ => 3,
         }
     });
     match asked {
         0 => false,
         2 => true,
+        3 if by_hash::current_hash() == WIND_FIRE_MESH => true,
         _ => FOLDED_PROGRAMS
             .binary_search(&by_hash::current_hash())
             .is_ok(),
@@ -502,6 +508,15 @@ pub(crate) fn f16_rne() -> bool {
 /// the sign bit, as the console's do.
 pub const OPT_F16_OPS: u32 = 65536;
 
+/// Native scalar and packed half multiply-add. Separate from the binary
+/// operations because the widened fallback can round the sum twice.
+pub const OPT_F16_MAD: u32 = 1 << 24;
+
+pub(crate) fn f16_mad() -> bool {
+    const REQUIRED: u32 = OPT_NATIVE_F16 | OPT_F16_OPS | OPT_F16_MAD;
+    shader_opt() & REQUIRED == REQUIRED
+}
+
 /// Whether f16 add, subtract and multiply are native `half` operations
 /// ([`OPT_F16_OPS`]).
 pub(crate) fn f16_ops() -> bool {
@@ -535,7 +550,8 @@ const OPT_EXTRA: u32 = OPT_NATIVE_F16
     | OPT_MINMAX_EQUAL
     | OPT_F16_WIDEN
     | OPT_F16_RNE
-    | OPT_F16_OPS;
+    | OPT_F16_OPS
+    | OPT_F16_MAD;
 
 /// Whether the host device runs native 16-bit operations: not told (the
 /// offline translator: taken as yes), yes, no.
@@ -687,6 +703,12 @@ pub struct UserData {
     pub root: RootType,
     /// Dword within the parameter.
     pub dword: u32,
+}
+
+/// Build an uncached diagnostic variant. The host must bind a raw UAV with four
+/// u32 counters at `slot` for the lifetime of every pipeline using this variant.
+pub fn translate_mesh_probe(container: &[u8], slot: u32) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_probe(slot, || translate(container))
 }
 
 /// Translates the vertex, pixel, compute or mesh program of a console
@@ -967,7 +989,7 @@ pub fn no_live_quads_key() -> Option<String> {
 /// The AMD default: 12.13.1 sent those programs straight to the second form (killed lanes
 /// leave at the kill), which loses the derivatives at the edge of alpha-tested foliage
 /// ("box lines" / blocky outlines above the trees against the sky). This form keeps them
-/// and still does neither of the two things the driver removed the device on.
+/// for most shaders. Six programs on AMD Windows drivers default to immediate discard.
 ///
 /// A third form beside the two of [`NoLiveQuads`]: as the first, a lane that goes on past
 /// a kill has its quad partners, so a sample past the kill has its derivatives; as the
@@ -984,10 +1006,39 @@ fn read_kills_go_on(value: Option<&str>) -> NoLiveQuads {
     read_no_live_quads(value).0
 }
 
-/// `JAXE_KILLS_GO_ON` as it comes out on this host, for the translation cache's key and
-/// the log: `all`, a list of hashes, or nothing.
+// VGLALALA/vodka-rdna #63, plus the fire variant observed in this branch
+// and skuza-oss/vodka #1462. Keep explicit overrides for comparison.
+const AMD_DISCARD: [u64; 6] = [
+    0x35df_f737_5942_8365,
+    0x43fc_2af1_f709_20f1,
+    0x59b1_ba49_4f18_c894,
+    0xb375_6505_5f2f_7d3b,
+    0xb8ca_32a6_899b_87fb, // PS_OctaSLODFireReZ
+    0xc10e_7d95_d826_6d2a,
+];
+
+fn discard_exception(mode: &NoLiveQuads, amd_windows: bool, hash: u64) -> bool {
+    amd_windows && matches!(mode, NoLiveQuads::ByHost) && AMD_DISCARD.contains(&hash)
+}
+
+/// Whether the default Radeon workaround selects immediate discard for this program.
+pub fn amd_immediate_discard(hash: u64) -> bool {
+    let host = live_quads_host();
+    discard_exception(kills_go_on(), host, hash) && no_live_quads().takes(host, hash)
+}
+
+fn continued_kill_key(mode: &NoLiveQuads, amd_windows: bool) -> Option<String> {
+    if amd_windows && matches!(mode, NoLiveQuads::ByHost) {
+        let hashes = AMD_DISCARD.map(|hash| format!("{hash:016x}")).join(",");
+        return Some(format!("all-except:{hashes}"));
+    }
+    mode.key(amd_windows)
+}
+
+/// Effective continuation policy for the cache and startup log. An explicit
+/// "all" must never reuse the AMD default translation of an excluded shader.
 pub fn kills_go_on_key() -> Option<String> {
-    kills_go_on().key(live_quads_host())
+    continued_kill_key(kills_go_on(), live_quads_host())
 }
 
 /// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only.
@@ -1007,7 +1058,13 @@ fn translate_built(
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    if kills_go_on().takes(live_quads_host(), by_hash::hash(c)) && !structure::live_quad_sources(p).is_empty() {
+    let hash = by_hash::hash(c);
+    let host = live_quads_host();
+    let mode = kills_go_on();
+    if mode.takes(host, hash)
+        && !discard_exception(mode, host, hash)
+        && !structure::live_quad_sources(p).is_empty()
+    {
         // Every lane goes on past the kills; a program that does not translate so leaves at
         // them, as one that does not translate in the first form does.
         return match lower::with_kills_going_on(|| translate_structured(c, native, p)) {
@@ -1018,9 +1075,7 @@ fn translate_built(
             r => r,
         };
     }
-    if no_live_quads().takes(live_quads_host(), by_hash::hash(c))
-        && !structure::live_quad_sources(p).is_empty()
-    {
+    if no_live_quads().takes(host, hash) && !structure::live_quad_sources(p).is_empty() {
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
     match translate_structured(c, native, p) {
@@ -1933,6 +1988,25 @@ mod opt_bits_tests {
         assert!(unset.takes(true, 1) && !unset.takes(false, 1));
         assert!(!read_kills_go_on(Some("0")).takes(true, 1));
         assert!(read_kills_go_on(Some("all")).takes(false, 1));
+    }
+
+    #[test]
+    fn radeon_discard_exceptions_are_default_only_and_cache_distinct() {
+        let auto = read_kills_go_on(None);
+        let all = read_kills_go_on(Some("all"));
+        let key = continued_kill_key(&auto, true).unwrap();
+        assert_ne!(Some(key.clone()), continued_kill_key(&all, true));
+        assert_eq!(continued_kill_key(&auto, false), None);
+        assert!(!discard_exception(&auto, true, 1));
+        for hash in AMD_DISCARD {
+            let text = format!("{hash:016x}");
+            assert!(key.contains(&text));
+            assert!(discard_exception(&auto, true, hash));
+            assert!(!discard_exception(&auto, false, hash));
+            for arg in ["0", "all", text.as_str()] {
+                assert!(!discard_exception(&read_kills_go_on(Some(arg)), true, hash));
+            }
+        }
     }
 
     #[test]

@@ -282,14 +282,14 @@ fn module_offset(address: usize) -> String {
     )
 }
 
-/// `create` under the compiler guard ([`compiler_guard`]); a caught fault is
-/// an error for the caller, as a refused pipeline is.
-fn guarded<F>(mode: &str, create: F) -> windows::core::Result<ID3D12PipelineState>
+/// Return None for a native fault so a cached load cannot trigger an
+/// immediate retry through the same driver. Ordinary cache misses can retry.
+fn guarded<F>(mode: &str, create: F) -> Option<windows::core::Result<ID3D12PipelineState>>
 where
     F: FnOnce() -> windows::core::Result<ID3D12PipelineState>,
 {
     if !compiler_guard() {
-        return create();
+        return Some(create());
     }
     struct Ctx<F> {
         func: Option<F>,
@@ -312,11 +312,7 @@ where
     // SAFETY: the trampoline runs inside the guard's frame, with `ctx` alive.
     let ok = unsafe { jaxe_seh_call(trampoline::<F>, (&raw mut ctx).cast(), &raw mut fault) };
     if ok != 0 {
-        return ctx.result.unwrap_or_else(|| {
-            Err(windows::core::Error::from(
-                windows::Win32::Foundation::E_FAIL,
-            ))
-        });
+        return ctx.result;
     }
     tracing::error!(
         mode,
@@ -326,9 +322,41 @@ where
         access = %format_args!("{:#x}", fault.access_address),
         "host pipeline: the driver's shader compiler faulted; the pipeline is skipped (JAXE_COMPILER_GUARD)"
     );
-    Err(windows::core::Error::from(
-        windows::Win32::Foundation::E_FAIL,
-    ))
+    None
+}
+
+// A driver exception is different from a rejected cache entry. Retrying
+// the same pipeline immediately after a fault defeats the guard.
+pub(super) static COMPILER_FAILURES: AtomicU64 = AtomicU64::new(0);
+
+fn compiler_fault() -> windows::core::Error {
+    COMPILER_FAILURES.fetch_add(1, Relaxed);
+    windows::core::Error::from(windows::Win32::Foundation::E_ABORT)
+}
+
+pub(super) fn fatal_error(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{E_ABORT, E_OUTOFMEMORY};
+    device_failure(code) || matches!(code, E_ABORT | E_OUTOFMEMORY)
+}
+
+#[test]
+fn normal_cache_rejection_can_retry_but_device_loss_cannot() {
+    use windows::Win32::{Foundation::*, Graphics::Dxgi::*};
+    assert!(!fatal_error(E_INVALIDARG));
+    assert!(fatal_error(E_ABORT));
+    assert!(fatal_error(E_OUTOFMEMORY));
+    assert!(fatal_error(DXGI_ERROR_DEVICE_REMOVED));
+    assert!(fatal_error(DXGI_ERROR_DEVICE_HUNG));
+    assert!(fatal_error(DXGI_ERROR_DEVICE_RESET));
+}
+
+fn device_failure(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Graphics::Dxgi::{
+        DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    };
+    matches!(code, DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DEVICE_REMOVED
+        | DXGI_ERROR_DEVICE_RESET | DXGI_ERROR_DRIVER_INTERNAL_ERROR)
 }
 
 /// Names the pipeline this thread makes next: its shaders.
@@ -659,11 +687,13 @@ pub(crate) fn pipeline(
     let began = Instant::now();
     let (found, replace) = match read(name) {
         Found::Blob(blob) => {
+            let permit = super::compile::driver();
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                guarded("load", || create(Some(&blob)))
+                guarded("load", || create(Some(&blob))).ok_or_else(compiler_fault)?
             };
+            drop(permit);
             match made {
                 Ok(pso) => {
                     let driver = created.elapsed();
@@ -679,6 +709,10 @@ pub(crate) fn pipeline(
                         )
                     });
                     return Ok(pso);
+                }
+                Err(e) if fatal_error(e.code()) => {
+                    COMPILER_FAILURES.fetch_add(1, Relaxed);
+                    return Err(e);
                 }
                 Err(e) => {
                     let first = {
@@ -708,11 +742,17 @@ pub(crate) fn pipeline(
             ("its blob damaged".to_owned(), true)
         }
     };
+    let permit = super::compile::driver();
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        guarded("make", || create(None))?
+        guarded("make", || create(None)).ok_or_else(compiler_fault)?.inspect_err(|e| {
+            if fatal_error(e.code()) {
+                COMPILER_FAILURES.fetch_add(1, Relaxed);
+            }
+        })?
     };
+    drop(permit);
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
     crate::host::trail(|| {
@@ -783,6 +823,9 @@ fn queue(name: &str, blob: Arc<[u8]>, replace: bool) {
         blob,
         replace,
     }) {
+        if !ENDING.load(Relaxed) {
+            COUNTS.write_failed.fetch_add(1, Relaxed);
+        }
         forget(name);
     }
 }
@@ -792,7 +835,7 @@ fn forget(name: &str) {
     if let Some(queued) = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         queued.remove(name);
     }
-    COUNTS.queue.fetch_sub(1, Relaxed);
+    COUNTS.queue.fetch_sub(1, std::sync::atomic::Ordering::Release);
 }
 
 /// Sends `job` to the writer, started on first use; whether it went.
@@ -924,29 +967,53 @@ pub(crate) fn save_soon() {
 /// Set at the end: the writer goes to normal priority.
 static ENDING: AtomicBool = AtomicBool::new(false);
 
-/// At the end (`end_title`): stops taking new entries (the workers still compiling would fill the queue for as long
-/// as they run) and waits until what is queued is written: at most 15 s, given up after 3 s without progress.
+/// Keep the existing 15 s shutdown limit and 3 s inactivity timeout in play.
 pub(crate) fn end() {
+    drain_writer(false);
+}
+
+/// Offline, allow a busy writer to finish. A large rebuild can still have
+/// thousands of pending writes when the last pipeline job completes.
+pub(super) fn finish_precompile() -> Result<(), String> {
+    let left = drain_writer(true);
+    let failed = COUNTS.write_failed.load(Relaxed);
+    if left != 0 || failed != 0 {
+        return Err(format!("pipeline cache incomplete ({left} pending, {failed} failed writes)"));
+    }
+    Ok(())
+}
+
+fn drain_writer(offline: bool) -> u64 {
+    use std::sync::atomic::Ordering::Acquire;
     ENDING.store(true, Relaxed);
     let began = Instant::now();
-    let at_start = COUNTS.queue.load(Relaxed);
-    let mut last = (at_start, Instant::now());
-    while COUNTS.queue.load(Relaxed) > 0 && began.elapsed() < Duration::from_secs(15) {
+    let at_start = COUNTS.queue.load(Acquire);
+    let mut left = at_start;
+    let mut last_move = began;
+    let mut report = began;
+    let stall = Duration::from_secs(if offline { 60 } else { 3 });
+    while left > 0 && (offline || began.elapsed() < Duration::from_secs(15)) {
+        if offline && Instant::now() >= report {
+            println!("precompile: saving pipeline cache ({left} entries remaining)");
+            report = Instant::now() + Duration::from_secs(1);
+        }
         std::thread::sleep(Duration::from_millis(20));
-        let now = COUNTS.queue.load(Relaxed);
-        if now < last.0 {
-            last = (now, Instant::now());
-        } else if last.1.elapsed() > Duration::from_secs(3) {
+        let previous = left;
+        left = COUNTS.queue.load(Acquire);
+        if left < previous {
+            last_move = Instant::now();
+        } else if last_move.elapsed() > stall {
             break;
         }
     }
     tracing::info!(
         queued_at_the_end = at_start,
-        left = COUNTS.queue.load(Relaxed),
+        left,
         ms = began.elapsed().as_millis() as u64,
-        "pipeline blobs: the writer's queue written before the end"
+        "pipeline blobs: finished waiting for the writer"
     );
     say("the end");
+    left
 }
 
 /// The counts' line, said `at` a save of the list, the end, or the

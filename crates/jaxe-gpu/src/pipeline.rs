@@ -57,6 +57,8 @@ pub(crate) struct ComputeHead {
 /// A shader container a title passed, shared by every pipeline with the
 /// same bytes.
 pub(crate) struct Shader {
+    /// Depth and culling results feed the next indirect dispatch.
+    pub(crate) cull: bool,
     pub(crate) reflection: Option<&'static str>,
     pub(crate) stage: &'static str,
     /// The first 8 bytes of its BLAKE3, as logged.
@@ -113,6 +115,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Arc::new(Shader {
                 stage,
+                cull: crate::cullfirst::of_container(stage, bytes),
                 reflection: if stage == "compute" && crate::lighting::watch_reflections() {
                     crate::lighting::reflection_role(&full.to_hex()[..16], bytes)
                 } else { None },
@@ -215,6 +218,18 @@ impl Shader {
                 Err(_) => crate::shader_replace::untranslated(&self.hash, self.stage),
             }
             if let Ok(t) = &done {
+                // Once per successfully resolved shader, including translation cache hits.
+                // A custom replacement has its own discard behavior.
+                if !t.replaced
+                    && self.stage == "pixel"
+                    && let Ok(hash) = u64::from_str_radix(&self.hash, 16)
+                    && jaxe_shader::emit::amd_immediate_discard(hash)
+                {
+                    tracing::info!(
+                        hash = %self.hash,
+                        "Radeon shader guard: immediate discard selected"
+                    );
+                }
                 crate::halves::translated(&self.hash, self.stage, &t.host);
                 #[cfg(feature = "diagnostics")]
                 if let [made, left] = t.host.lds_meetings
@@ -413,6 +428,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
         reflection: None,
+        cull: first.cull,
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
         ray_miss: false,
@@ -445,6 +461,10 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
     use jaxe_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
+    // Also cover translations requested by pipeline jobs during list discovery.
+    // OnceLock hits never take a permit, and quad translation has already
+    // resolved its dependency on the regular shader.
+    let _permit = compile::translation();
     let c = Container::parse(container).map_err(|e| e.to_string())?;
     let programs = match c.part(FourCC::DXIL) {
         Some(part) => jaxe_shader::native_programs(part.data).map_err(|e| e.to_string())?,
@@ -715,7 +735,7 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         let value = std::env::var("JAXE_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() {
+    if hashes.is_empty() || (crate::cullfirst::on() && shaders.iter().any(|s| s.cull)) {
         return None;
     }
     shaders
@@ -1037,7 +1057,9 @@ static FUNCTIONS: Table<24> = {
 };
 
 mod blobs;
+mod compile;
 mod created;
+mod estimate;
 pub(crate) mod host;
 mod make;
 mod opening;
@@ -1096,14 +1118,15 @@ pub(crate) fn prepare_host() {
     blobs::prepare_host();
 }
 
-/// At the end of a run: the pipelines' blobs still queued are written
-/// (`blobs::end`), and the title's creations the lists on disk lack
-/// (`created::save`).
+/// Offline preparation includes saving the queued pipeline cache entries.
 pub fn precompile() -> Result<u64, String> {
     crate::host::host().ok_or("no D3D12 device")?;
     let made = make::precompile();
-    save_pipeline_cache();
-    Ok(made)
+    let saved = blobs::finish_precompile();
+    blobs::save_created();
+    let count = made?;
+    saved?;
+    Ok(count)
 }
 
 /// At the end of a run: the queued blobs written and the creation lists saved.

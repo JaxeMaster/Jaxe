@@ -1,6 +1,7 @@
 ﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
-param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit)
+param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
+      [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -67,22 +68,28 @@ if ($IrradianceLimit) {
     }
 }
 $ExeMain = $Exe
-# RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
-# after 10-30 min, crashes in fights, fps falling to ~9 after a while; no RDNA2 card here to find the cause). Auto runs
-# it on RX 6000 only; the Engine choice (Graphics > Memory and stability) picks either on any card. It is a download of
-# its own (12 MB, fetched once, hash checked) so the release zip stays under the host's 100 MB limit for everyone:
-# bin\jaxe-rx6000.exe and its own replacement shaders in bin\shader-replace-rx6000 (JAXE_SHADER_REPLACE).
+# RDNA2 Auto runs the current engine with the RX 6000 shader package.
+# The separate executable is kept for explicit rollback and older cached packages.
 $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
-# Engine 2: 12.12.2 plus the F9 overlay position (JAXE_PERF_CORNER) and the built-in ultrawide (JAXE_ULTRAWIDE). An install with engine 1 fetches it once (the
-# stamp bin\jaxe-rx6000.ver); offline, engine 1 keeps running.
 $Rx6000Ver = '3'
 $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
 $Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine-3.zip',
     'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine.zip')
 $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
+# RX 6000 package wanted (Auto on RX 6000, or picked). Select-PlayEngine runs the NEWEST exe with that shader package
+# on RX 6000 Auto once engine 3 is installed (2026-12-17, user: newest engine by default); the old exe only when
+# picked or while the engine download is missing.
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
-function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Test-Rx6000Package($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+# The old executable runs only when picked, or on RX 6000 Auto while the current RX 6000 shader package is missing.
+function Test-OldEngine($hw, $s) {
+    if (!(Test-Rx6000Package $hw $s)) { return $false }
+    if ($hw.Gen -eq 'RDNA2' -and $s.Engine -eq 'Auto' -and
+        (Test-Path -LiteralPath $Rx6000Stamp -PathType Leaf) -and
+        [IO.File]::ReadAllText($Rx6000Stamp).Trim() -eq $Rx6000Ver) { return $false }
+    return $true
+}
 function Use-Engine($hw, $s) {
     $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
     if ((Test-WantOldEngine $hw $s) -and $stale) {
@@ -104,7 +111,35 @@ function Use-Engine($hw, $s) {
             Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
         }
     }
-    $script:Exe = if (Test-OldEngine $hw $s) { $ExeRx6000 } else { $ExeMain }
+    $script:Exe = Select-PlayEngine $hw $s
+}
+function Select-PlayEngine($hw, $s) {
+    if (Test-OldEngine $hw $s) { return $ExeRx6000 }
+    return $ExeMain
+}
+# Alternate builds can be replaced independently. Detect the actual setting key
+# in the selected binary, once per file revision, without executing the engine.
+$script:FlareEngines = @{}
+function Test-FlareEngine([string]$Path, [string]$key = 'lens_flare_intensity') {
+    try {
+        $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $id = "$key|$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+        if (!$script:FlareEngines.ContainsKey($id)) {
+            $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::ASCII, $false)
+            try {
+                $chars = New-Object char[] 65536
+                $tail = ''
+                $found = $false
+                while (($n = $reader.Read($chars, 0, $chars.Length)) -gt 0) {
+                    $block = $tail + [string]::new($chars, 0, $n)
+                    if ($block.Contains($key)) { $found = $true; break }
+                    $tail = $block.Substring([math]::Max(0, $block.Length - $key.Length + 1))
+                }
+                $script:FlareEngines[$id] = $found
+            } finally { $reader.Dispose() }
+        }
+        return $script:FlareEngines[$id]
+    } catch { return $false }
 }
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
@@ -122,10 +157,62 @@ function Read-TitleInfo($dir) {
     [pscustomobject]@{ Exe = $exe; TitleId = $id.ToUpper() }
 }
 $GameExeName = ''
+$DataRoot = Join-Path $env:LOCALAPPDATA 'jaxe\data'
+$BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
+
+# Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
+function Test-HasSaves($saves) {
+    (Test-Path -LiteralPath $saves -PathType Container) -and
+        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
+}
+
+# Publish a complete copy in one rename. Never overwrite another install's progress.
+function Initialize-TitleData($id) {
+    if (-not $id) { return }
+    $target = Join-Path $DataRoot $id
+    $legacy = Join-Path $Root "data\$id"
+    if ($target -eq $legacy -or (Test-HasSaves "$target\saves")) { return }
+    if (!(Test-Path -LiteralPath $legacy -PathType Container)) { return }
+    $existing = Test-Path -LiteralPath $target -PathType Container
+    if ($existing -and !(Test-HasSaves "$legacy\saves")) { return }
+    # A shared folder without save slots (left by a run outside the launcher) must not hide this install's
+    # progress: set it aside whole and copy this install's data fresh.
+    if ($existing -and (Test-Path -LiteralPath "$target\saves")) {
+        [IO.Directory]::Move($target, "$target-empty-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        $existing = $false
+    }
+    [void][IO.Directory]::CreateDirectory($DataRoot)
+    $stage = Join-Path $DataRoot ('.migration-' + [guid]::NewGuid())
+    try {
+        [void][IO.Directory]::CreateDirectory($stage)
+        if ($existing) {
+            # A settings-only launch can already have created this title folder.
+            # Publish saves last so an interrupted copy can be retried.
+            foreach ($part in 'storage','saves') {
+                if ((Test-Path -LiteralPath "$legacy\$part") -and !(Test-Path -LiteralPath "$target\$part")) {
+                    Copy-Item -LiteralPath "$legacy\$part" -Destination $stage -Recurse -Force -ErrorAction Stop
+                    [IO.Directory]::Move("$stage\$part", "$target\$part")
+                }
+            }
+        } else {
+            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force) {
+                if ($item.Name -ne 'temp') { Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force -ErrorAction Stop }
+            }
+            [IO.Directory]::Move($stage, $target)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+}
+
 $TitleId = ''
 function Set-Title($dir) {
     $t = Read-TitleInfo $dir
-    if ($t) { $script:GameExeName = $t.Exe; $script:TitleId = $t.TitleId }
+    if ($t) {
+        Initialize-TitleData $t.TitleId
+        $script:GameExeName = $t.Exe
+        $script:TitleId = $t.TitleId
+    }
     [bool]$t
 }
 $Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
@@ -165,11 +252,13 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
-    UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
+    LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
-    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
+    D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -347,8 +436,8 @@ function Get-AutoSettings($hw) {
     [pscustomobject]@{ Set = $set; Why = $why }
 }
 
-# Tune for a frame rate: the profile picked stays, and so does the picture (1080p, FSR 4 at native size: anti-aliasing
-# only, Anti-Lag 2); the game runs once per step with less world detail each time (draw distance, grass, small
+# Tune at 1080p with FSR at native size. RX 7000 Auto also tries FSR 3.1
+# before reducing world detail (draw distance, grass, small
 # objects: what the processor draws each frame; then shadows and reflections), each time loading into the world with
 # the camera turning (the busiest view), uncapped. Kept: the most detailed step that reaches the target, else the
 # step closest to it. The game restarts between steps: the settings it reads at start can't change while it runs.
@@ -379,22 +468,36 @@ function Measure-RunFps($err, $from) {
 function Invoke-Tune($target) {
     if (-not (Test-Ready $s)) { return }
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
-    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself up to $($TuneSteps.Count) times (about 3-4 minutes each, so up to 25 minutes). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps on this PC (your profile, 1080p and FSR 4 anti-aliasing stay).`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
-    $keep = @{}; foreach ($k in @($s.Keys)) { $keep[$k] = $s[$k] }
-    $script = Join-Path $env:TEMP 'jaxe-tune-input.txt'
-    # A presses through the start screens (as the test runs: press to start, Continue), then the camera turns.
-    Set-Content -LiteralPath $script -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
+    if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself once per step (about 3-4 minutes each, up to 7 steps). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps at 1080p with your profile. RX 7000 on Auto also tries FSR 3.1 before reducing detail.`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
+    # Cache migration can save settings. Do it and sync the form once, before applying test values.
+    Initialize-Cache
+    [void](Sync-FromGame)
+    $tuneInput = Join-Path $env:TEMP ("jaxe-tune-{0}.txt" -f [guid]::NewGuid())
     $results = @(); $chosen = $null; $best = $null; $bestFps = 0
     if ($f) { $f.Hide() }
     try {
-        foreach ($st in $TuneSteps) {
-            foreach ($k in $keep.Keys) { $s[$k] = $keep[$k] }
-            foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-            $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'; $s.FsrVersion = 'Auto'
-            foreach ($k in $st.Keys) { if ($k -ne 'N') { $s[$k] = $st[$k] } }
-            $s.FrameRate = 'Uncapped'; $s.FrameGen = 'Off'
-            $s.Extra = (@($keep.Extra, "JAXE_INPUT_SCRIPT=$script") | Where-Object { $_ }) -join ';'
-            $p = Start-Game $s $hw
+        Set-Content -LiteralPath $tuneInput -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
+        $trial = $hw.Gen -eq 'RDNA3' -and $s.FsrVersion -eq 'Auto' -and $s.Engine -ne 'RX 6000 build'
+        $steps = @($TuneSteps)
+        if ($trial) {
+            $steps = @($TuneSteps[0], @{ N = "the profile's detail with FSR 3.1"; FsrVersion = '3.1 (FSR 3)' }) +
+                @($TuneSteps | Select-Object -Skip 1)
+        }
+        foreach ($step in $steps) {
+            $st = $step.Clone()
+            # A missing baseline cannot establish a win. After the trial keep
+            # the faster version for lower-detail runs, preferring Auto on ties.
+            if ($trial -and $st.FsrVersion -and !$best) { continue }
+            if ($trial -and !$st.FsrVersion -and $best.FsrVersion) {
+                $st.FsrVersion = $best.FsrVersion
+                $st.N += ' with FSR 3.1'
+            }
+            $run = [ordered]@{}
+            foreach ($k in $s.Keys) { $run[$k] = if ($k -like 'D_*') { 'Profile' } else { $s[$k] } }
+            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.UpscaleQuality = 'Native'
+            foreach ($k in $st.Keys) { if ($k -ne 'N') { $run[$k] = $st[$k] } }
+            $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'
+            $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { break }
             Start-Sleep -Seconds 3
             $err = (Get-ChildItem "$Root\logs\run-*.log.err" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
@@ -412,22 +515,26 @@ function Invoke-Tune($target) {
             if ($fps -and $fps -ge $target) { $chosen = $st; break }
         }
     } finally {
-        foreach ($k in $keep.Keys) { $s[$k] = $keep[$k] }
-        Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
+        if ($env:JAXE_INPUT_SCRIPT -eq $tuneInput) { Remove-Item Env:JAXE_INPUT_SCRIPT }
+        Remove-Item -LiteralPath $tuneInput -Force -ErrorAction SilentlyContinue
         if ($f) { $f.Show() }
     }
-    $last = if ($chosen) { $chosen } elseif ($best) { $best } else { $TuneSteps[0] }
-    foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-    $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'
-    foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
-    $s.FrameRate = "$target"
-    if ($boxes) { foreach ($k in @($boxes.Keys)) { Set-Val $k } }
-    # The window's boxes show the tuned values too: Show-Tier (and closing the launcher) read the boxes back into
-    # the settings, and stale boxes put the old values back over the tuned ones (testers: "doesn't save").
-    if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
-    Save-Settings $s; Show-Tier
-    $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
+    if ($best) {
+        $last = if ($chosen) { $chosen } else { $best }
+        foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
+        $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'
+        foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
+        $s.FrameRate = "$target"
+        # Show-Tier reads the form, so update the controls first.
+        if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
+        Save-Settings $s
+        if ($boxes) { Show-Tier }
+        $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
+    } else {
+        $head = 'No FPS reading. Auto Tune left your launcher settings unchanged.'
+    }
     $report = "$head`n`n" + ($results -join "`n")
+    New-Item -ItemType Directory -Force "$Root\logs" | Out-Null
     Set-Content -LiteralPath "$Root\logs\tune-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt" -Value $report
     if ($script:Tune) { $report } else { Show-Msg $report | Out-Null }
 }
@@ -523,27 +630,44 @@ function Get-LinkedFrameGen($key, $v) {
 }
 # Shared with the standalone #109 capture. Even when log output is filtered,
 # the count-table copies and both surrounding GPU barriers must still run.
-function Set-RadeonLighting($e) {
+function Set-RadeonLighting($e, $extra) {
     $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
     $e.JAXE_SUBRENDER_WORKERS = '5'
-    # The RX 9000 preset gained these switches after the reference launcher.
-    $e.JAXE_ALIAS_SHARE = '0'
     foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
         $e.Remove("JAXE_$flag")
     }
     # The guard needs the ordered graphics queue. Broad probe captures would
     # disable the limit trace and change the synchronization under test.
-    foreach ($flag in 'ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
-            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
-            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+    $off = 'ASYNC_COMPUTE','PROBE_CHAIN','GUIDE_LEGACY','RT_FAST_TRACE','ALIAS_SHARE'
+    $on = 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+          'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+          'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+          'REFLECTION_SYNC','PROBE_CHAIN_SYNC','IRRADIANCE_GUARD'
+    foreach ($flag in $off) { $e["JAXE_$flag"] = '0' }
+    foreach ($flag in $on) { $e["JAXE_$flag"] = '1' }
+    foreach ($flag in 'ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES','LIGHTING_DEEP','LIGHTING_STATS',
+            'LIGHTING_EDGES','REFLECTION_PROBES','PROBE_WRITERS','FILTER_STATS') {
         $e["JAXE_$flag"] = '0'
     }
-    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
-            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
-            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
-            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
-            'IRRADIANCE_LIMIT_TRACE') {
-        $e["JAXE_$flag"] = '1'
+    $e.JAXE_LIGHTING_MONITOR = '1'
+    $e.JAXE_IRRADIANCE_LIMIT_TRACE = '1'
+
+    # Only filter this launch's copy of Advanced. Leave diagnostics and unrelated switches alone.
+    if (!$extra) { return }
+    foreach ($flag in $off + $on) {
+        $key = "JAXE_$flag"
+        if ($extra.Contains($key) -and $extra[$key] -ne $e[$key]) {
+            $extra.Remove($key)
+            $key
+        }
+    }
+    # fast-cs overlays run last. All-mode and these four hashes replace guarded
+    # FinalGather/history shaders. Allow unrelated hash lists and explicit Off.
+    $fast = $extra.JAXE_FAST_COMPUTE_SHADERS
+    if ($fast -in '1','on','true','yes','all' -or
+        $fast -match '(?:^|,)\s*(2dc364df5d3278b8|940c2635dc1312f4|34fb51b8a0312e82|f0c91b4d2578f5bf)\s*(?:,|$)') {
+        $extra.Remove('JAXE_FAST_COMPUTE_SHADERS')
+        'JAXE_FAST_COMPUTE_SHADERS'
     }
 }
 
@@ -564,7 +688,7 @@ function Test-RadeonLightingFiles($dir) {
 }
 
 function Test-MeshGuardGpu($hw) {
-    return $hw.Gpu -match '\bRX\s*7900\s*XTX?\b'
+    return $hw.Gpu -match '\bRX\s*(6700\s*(M|XT)|7900\s*XTX?)\b'
 }
 
 function Set-UploadPolicy($settings, $envMap) {
@@ -643,6 +767,81 @@ function Start-RebarProbe {
     }
 }
 
+function Set-StreamPolicy($hw, $s, $console, $e) {
+    # The runtime selects a profile using the active D3D12 device, including
+    # on hybrid systems where the launcher's adapter may differ.
+    if (!$e.Contains('JAXE_MEMORY_AUTO') -and !$env:JAXE_MEMORY_AUTO) {
+        $e.JAXE_MEMORY_AUTO = [int]($s.MemoryManagement -ne 'Off')
+    }
+    if ($s.StreamBudget -ne 'Auto') {
+        if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 0 }
+        return
+    }
+    # Preserve the explicit larger-card reclaim opt-in independently of
+    # automatic profile selection. Its pool settings remain overridable.
+    if ($hw.VramGB -gt 12 -and $e.JAXE_VRAM_RECLAIM -eq '1' -and
+        $s.MemoryManagement -ne 'Off' -and !$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) {
+        $e.JAXE_STREAM_AUTO = 1
+    }
+    # The runtime owns the 6 GB tier. The launcher's rounded VRAM value
+    # must not force a streaming or target override on that profile.
+    $legacySmall = $hw.VramGB -gt 0 -and $hw.VramGB -lt 8 -and $hw.VramGB -ne 6
+    # The runtime selects the default floor from the active console.
+    # Preserve explicit floors and the older standalone opt-in.
+    if (($e.JAXE_STREAM_AUTO -eq '1' -or $env:JAXE_STREAM_AUTO -eq '1' -or $legacySmall) -and
+        !$e.Contains('JAXE_STREAM_FLOOR_MB') -and !$env:JAXE_STREAM_FLOOR_MB) {
+        $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 })
+    }
+    # Preserve the older small-card policy below the supported profiles.
+    if ($legacySmall -and $s.MemoryManagement -ne 'Off') {
+        if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_VRAM_TARGET_PCT') -and !$env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
+    }
+}
+
+
+# The launcher, engine and final picture shaders may have been updated separately.
+# Report the missing component instead of offering controls that silently do nothing.
+function Get-LensEffectsIssue($hw, $s) {
+    $engine = Select-PlayEngine $hw $s
+    if ((Test-WantOldEngine $hw $s) -and $engine -eq $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
+        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+        return 'Update the launcher and game engine together to use lens effects.'
+    }
+    $folder = if ($script:IrradianceLimit -and $script:standaloneLighting) { 'shader-sort-Irradiance-Clear-Half' }
+        elseif ($engine -ne $ExeMain) { 'shader-replace-rx6000' } else { 'shader-replace' }
+    $base = Join-Path $Bin $folder
+    if ($s.Vignette -eq 'On') { $base = Join-Path $base 'vignette' }
+    if (!(Test-Path -LiteralPath (Join-Path $base 'soft-bloom\7c649c422f6208e4.pixel.dxil') -PathType Leaf)) {
+        return 'Install the matching lighting shaders to use lens effects.'
+    }
+}
+
+# Launch and precompile use the same settings. Native leaves all overrides absent.
+# Keep the independent F10 multiplier and last custom values when switching presets.
+function Set-LensEffects($hw, $s, $envMap) {
+    if ($s.Contains('_Bench') -or $s.LensEffects -notin 'Soft','Custom') { return }
+    if (Get-LensEffectsIssue $hw $s) { return }
+    if ($s.LensEffects -eq 'Soft') {
+        $envMap.JAXE_STARBURST = '65'
+        $envMap.JAXE_LENS_GHOSTS = '50'
+        $envMap.JAXE_SOFT_BLOOM = '1'
+        return
+    }
+    foreach ($pair in @(@('StarburstStrength','JAXE_STARBURST'), @('GhostStrength','JAXE_LENS_GHOSTS'))) {
+        $value = [string]$s[$pair[0]]
+        if ($value -match '^([0-9]|[1-9][0-9])%$' -and [int]$Matches[1] % 5 -eq 0) {
+            $envMap[$pair[1]] = $Matches[1]
+        }
+    }
+    if ($s.LensBloom -eq 'Soft') { $envMap.JAXE_SOFT_BLOOM = '1' }
+    if ($s.LensPrecision -in 'Glare','Both') { $envMap.JAXE_GLARE_PRECISION = '1' }
+    if ($s.LensPrecision -in 'Bloom','Both') { $envMap.JAXE_BLOOM_PRECISION = '1' }
+    if ($s.LensExposure -in 'Stabilize transitions','Both') { $envMap.JAXE_EXPOSURE_WAIT = '1' }
+    if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -656,6 +855,7 @@ function Get-Launch($hw, $s) {
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.
     # 2026-12-16: victory-bogdy V2.4's picks: motion blur off, FSR sharpening 1.0 (Ultra keeps 0.4).
+    $game['lens_flare_intensity'] = '1.0'
     $game['motion_blur'] = 'off'
     $game['upscaler_sharpening'] = if ($ultra) { '0.4' } else { '1' }
     # RX 6000 / RX 7000: sun shadows one step down (medium): players' fix for flickering shadows on these cards,
@@ -898,9 +1098,21 @@ function Get-Launch($hw, $s) {
     # RX 6000 / 7000: every barrier sent as the game asks (the merging of duplicate global barriers was
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
+    # The current executable can use the separate RX 6000 shader package.
+    # Gate engine features on the executable that Play actually selected.
+    $rxPackage = Test-Rx6000Package $hw $s
     $oldEngine = Test-OldEngine $hw $s
+    # ZonX 1.3.3 defaults for the current engine. Advanced switches override
+    # these individually. The separate RX 6000 package keeps its settings.
+    if (-not $oldEngine) {
+        $e.JAXE_SUBMIT_AHEAD = 1
+        $e.JAXE_SEND_AS_PREPARED = 1
+        $e.JAXE_FOLD_SENDS = 1
+        $e.JAXE_ASYNC_RESIDENT = 1
+    }
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
+    if (Test-Rx6000Package $hw $s) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
     if ($s.FwOn -eq 'On' -and -not $s.Contains('_Bench')) {
         $e.JAXE_FRAME_WARP = 1
@@ -913,14 +1125,10 @@ function Get-Launch($hw, $s) {
         $e.JAXE_FRAME_WARP_SMOOTH = ([string]$s.FwSmooth).TrimEnd('%')
         $e.JAXE_FRAME_WARP_PAD_DPS = $(if ($s.FwPad -eq 'Off') { '0' } else { [string]$s.FwPad })
     }
-    if ($oldEngine) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # 2026.12.14.1's submit / upload batching was measured on RX 9000 only: RX 6000 / 7000 keep 12.13.1's path until
     # it is measured there (per-series rule: an RX 9000 win must not change the other cards).
     # 2026-12-17: every RDNA card gets the batching (most RX 6000 / 7000 players never set the switches); Extra
     # JAXE_<name>=0 still takes any of them back.
-    # Every card with 16 GB: the alias pool's copies kept apart, as on 20/24 GB cards (sharing them left a coloured
-    # tint on water edges and grass at night, players found, RX 9000 too; it only saves memory). Under 16 GB it stays.
-    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
     # 2026-12-16: alias sharing + managed stream pool + capped trim measured +8% fps on RX 9000, but the user saw
     # textures stay blurry (streaming starved): the frames came from textures not loading. Not a default.
     # RX 9000 (2026-12-16, RX 9070 XT bench, texture budgets untouched): memory shared between render targets where
@@ -931,12 +1139,14 @@ function Get-Launch($hw, $s) {
     # The RX 6000 engine (12.12.2) lacks most of them; it keeps its own tested path.
     $rdna = $hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5', 'RDNA4' -and -not $oldEngine
     if ($rdna) {
-        foreach ($k in 'ALIAS_SHARE', 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
+        foreach ($k in 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
-    # RX 9000: one queue for the card's work, no async compute queue (+8% fps on an RX 9070 XT: 52.5 vs 48.5, 3 rounds each; JAXE_ASYNC_COMPUTE=1 in Extra brings it back).
+    # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
+    if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
+    elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
+    # One ordered queue improved the RX 9070 XT benchmark and is required by the irradiance guard.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 0 }
-    # RX 9000 (as community builds ship): mesh shaders declare wave32 (driver otherwise compiles them wave64, 75% -> 93%
-    # occupancy) and ray-tracing structures built for fast tracing. Bench-measured before keeping.
+    # Prefer wave32 for mesh programs and build acceleration structures for fast tracing.
     if ($rdna) { $e.JAXE_MESH_WAVE32 = 1; $e.JAXE_RT_FAST_TRACE = 1 }
     # RX 6000 / 7000 under 10 GB: the swap chain no bigger than the monitor. The console's interface plane is 4K, so
     # every PC presented 3840x2160 and Windows scaled it down; on 8 GB cards those buffers (and XeSS frame
@@ -949,11 +1159,11 @@ function Get-Launch($hw, $s) {
     # Every card (2026-12-16): a Win10 RX 6000/7000 player with more than 10 GB kept a 4K swap chain (small, scaled window)
     # until JAXE_PRESENT_CAP=1; the cap only makes the presented buffers the monitor's size. JAXE_PRESENT_CAP=0 in Extra turns it off.
     if (-not $e.Contains('JAXE_PRESENT_CAP')) { $e.JAXE_PRESENT_CAP = 1 }
-    # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
-    # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
-    # fewer threads keep them off (polling takes processor time those PCs do not have spare).
+    # Keep the existing wait policy at 12+ threads. Leave storage sizing to the runtime
+    # through 12 logical processors so a 6C/12T CPU has three unpack workers.
     $e.JAXE_MEMORY_ORPHANS = 1
-    if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1; $e.JAXE_DSTORAGE_WORKERS = 8 }
+    if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1 }
+    if ($hw.Threads -gt 12) { $e.JAXE_DSTORAGE_WORKERS = 8 }
     # 24 GB RAM or more: every compute pipeline is made while loading, none at its first use in play (players' 2-10 s
     # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
     if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
@@ -985,9 +1195,6 @@ function Get-Launch($hw, $s) {
     # FSR 2x pacing (Frame generation page): AMD's frame generation swap chain makes and paces the generated frame
     # (driver-assisted frame pacing on RX 9000 with a recent driver) instead of jaxe's own presenting.
     if (($s.FsrFgPacing -eq 'AMD driver' -or ($s.FsrFgPacing -eq 'Auto' -and $hw.Gen -eq 'RDNA4')) -and $e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_SWAPCHAIN = 1 }
-    # 8-10 GB cards: aim card memory at 88% of the budget, not 94% (victory-bogdy's 8 GB finding: fewer device hangs and
-    # mass texture drops). An env value set by hand wins.
-    if ($hw.VramGB -and $hw.VramGB -lt 12 -and -not $env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
     # Frame rate while another window has the focus (Graphics > Frame rate): the PC rests while you alt-tab.
     if ("$($s.BackgroundFps)" -match '^\d+$') { $e.JAXE_BACKGROUND_FPS = $s.BackgroundFps }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
@@ -1008,6 +1215,9 @@ function Get-Launch($hw, $s) {
     # 4 interleaved bench runs each, better 1% lows (12-15). 2026-12-17: the optimizer bits on every RDNA card; RX 6000
     # still without bit 4096 (16716031 - 4096).
     $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 16711935 } elseif ($rdna) { 16716031 } else { 200959 })
+    # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
+    # mask intact. The engine checks native 16-bit support before lowering.
+    if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
     Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -1048,16 +1258,44 @@ function Get-Launch($hw, $s) {
     # 1920 wide (the reference build's render size), unless a pick or an explicit resolution says
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
+    # One-run diagnostics. Preserve the user's explicit Extra overrides.
+    if (($script:MeshGuardTest -or $script:MeshLaneTest -or $script:Rx6700Test) -and $hw.IsAMD -and !$s.Contains('_Bench')) {
+        $e.JAXE_D3D12_DRED = 1
+        $e.JAXE_GUARD_MESH_INDIRECT = 1
+        $e.JAXE_MESH_COUNTS = 'exact'
+        $e.JAXE_HEAP_FIRST_LANE = 1
+        $e.JAXE_LOG = 'info'
+        if ($script:MeshLaneTest) { $e.JAXE_HEAP_NONUNIFORM = 'default,59b1ba494f18c894' }
+        if ($script:Rx6700Test) {
+            $e.JAXE_TEST_RX6700XT = 1
+            $e.JAXE_TEST_VRAM_GB = 12
+            $e.JAXE_PRELOAD_THREADS = 24
+            $e.JAXE_CARD_BUDGET_MB = 10240
+        }
+    }
+    if ($s.LensEffects -in 'Soft','Custom') { Set-LensEffects $hw $s $e }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    # The RX 6000 shader set owns its variants: the lighting fix must not replace them.
+    if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
     # Only RX 9000 on the current engine has gameplay evidence. A custom shader
     # directory owns its own variants. Never reinterpret the RX 6000 package.
-    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $false }  # opt-in: +1.3 GB VRAM on the RX 9070 XT bench (memory stack off)
+    # Allow for the extra 1.3 GB measured on the RX 9070 XT.
+    $lightingAvailable = $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')
+    $lightingDefault = $lightingAvailable -and $hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16
+    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $lightingDefault }
     $extra.Remove('JAXE_RADEON_LIGHTING')
-    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
-        Set-RadeonLighting $e
+    $lightingConflicts = @()
+    if ($wanted -and $lightingAvailable) {
+        $lightingConflicts = @(Set-RadeonLighting $e $extra)
         $e.JAXE_RADEON_LIGHTING = '1'
+        # Direct uploads and ordered copies do not select lighting shaders.
+        # Keep the smaller cards and RX 6000 on their existing lighting path.
+        if ($hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16) {
+            $e.JAXE_COPY_ON_GRAPHICS = 1
+            if ($s.DirectObjects -ne 'Off' -and $s.UploadMode -ne 'Off') { $e.JAXE_OBJECT_DIRECT = 1 }
+        }
         # Keep every copy. Suppress the four verbose records per frame unless
         # logging was explicitly requested. The capture still uses full info.
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
@@ -1067,35 +1305,21 @@ function Get-Launch($hw, $s) {
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
-    # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
-    # sized for a console that has all its memory to itself: on a 16 GB card it filled the card and spilled into
-    # system RAM (fps halving minutes in); 3.6 GB measured clean there. 07.2 sized it from the memory other programs
-    # held at launch, and Windows' counter read 5-6 GB on some idle PCs: 1.6 GB pools on 16 GB cards left the world a
-    # low-resolution mosaic (whole walls missing). A number in StreamBudget still sets it by hand.
-    # ponytail: fixed table by card size; per-card tuning from player logs if it falls short.
-    # Auto as in 06.13, the last build 8 GB players saw the world whole in: 2000 MB on Low end with 8 GB or less,
-    # the game's own pool on every other card (the per-card table of 07.2 on capped 10-16 GB cards too, and
-    # those reported walls and ground missing). The Streaming memory choice sets any of them by hand.
+    # Explicit sizes override automatic pool management.
     $budget = 0
-    # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
-    # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
-    # 10-12 GB cards too (12-15): an RX 6700 (12 GB) filled the card after ~30 min and fell to 8 fps with the game's
-    # full pool; the managed pool only shrinks while the card is short, so a card with room keeps the game's own.
-    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -le 12) { $e.JAXE_STREAM_AUTO = 1; $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
-    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
-    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
-        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
-        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
-    }
+    Set-StreamPolicy $hw $s $console $e
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
-    if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
+    if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
-    if ($e.JAXE_RADEON_LIGHTING -eq '1') { $sum += ', Radeon lighting' }
+    if ($e.JAXE_RADEON_LIGHTING -eq '1') {
+        $sum += ', Radeon lighting'
+        if ($lightingConflicts) { $sum += " (ignored $($lightingConflicts -join ', '))" }
+    } elseif ($wanted) { $sum += ', Radeon lighting unavailable' }
     if ($taa -eq 'On (TAA 1)') { $sum += ', TAA 1' }
     elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
     elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
@@ -1138,7 +1362,8 @@ function Get-Launch($hw, $s) {
         }
         $sum += ', BENCHMARK RUN'
     }
-    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr }
+    $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
+        LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
     Set-FrameGenKey $l
     $l
 }
@@ -1185,16 +1410,19 @@ function Sync-FromGame {
 }
 function Sync-FromGameNow {
     if (-not $TitleId) { return $false }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
-    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
+    foreach ($line in [IO.File]::ReadAllLines($file)) { if ($line -match '^[ \t]*(upscaler_mode|fsr_version|frame_gen|resolution|ultrawide|display_mode|frame_rate|anti_lag|lens_flare_intensity)[ \t]*=[ \t]*(.*?)[ \t]*$') { $inFile[$Matches[1]] = $Matches[2] } }
     foreach ($line in [IO.File]::ReadAllLines($wroteFile)) { if ($line -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } }
     # The launcher's picks as its window shows them (a pick changed there and not yet played counts as changed).
     if ($boxes) { try { Read-Form } catch { } }
     $now = (Get-Launch $hw $s).Game
+    $flareMap = @{}
+    foreach ($v in $FlareChoices) { if ($v -ne 'Profile') { $flareMap[$v] = $v } }
     $links = @(
+        @{ Key = 'lens_flare_intensity'; Pick = 'D_lens_flare_intensity'; Map = $flareMap },
         @{ Key = 'upscaler_mode'; Pick = 'UpscaleQuality'; Map = $LinkedQuality },
         @{ Key = 'fsr_version'; Pick = 'FsrVersion'; Map = $LinkedFsr },
         @{ Key = 'frame_gen'; Pick = 'FrameGen'; Map = $LinkedFrameGen },
@@ -1213,6 +1441,8 @@ function Sync-FromGameNow {
         # another size from run to run, which made an F10 resolution never stick: back to the monitor's 4K).
         $pk = "pick_$($ln.Pick)"
         $launcherSame = if ($wrote.ContainsKey($pk)) { "$($s[$ln.Pick])" -eq $wrote[$pk] } else { "$($now[$k])" -eq $wrote[$k] }
+        # Earlier builds wrote the old profile at 50% without a pick marker.
+        if ($k -eq 'lens_flare_intensity' -and !$wrote.ContainsKey($pk) -and $s[$ln.Pick] -eq 'Profile') { $launcherSame = $true }
         if ($f10 -eq $wrote[$k] -or -not $launcherSame) { continue }
         # The FSR line sets the upscaler too: off is the game's own (Game), a version is FSR at that version.
         if ($k -eq 'fsr_version') {
@@ -1238,9 +1468,12 @@ function Sync-FromGameNow {
 # a key missing is added under the right section). What it wrote is kept beside it (launcher-wrote.ini): a key whose
 # value in the file differs from that while the launcher's own pick did not change since was changed in the game's F10
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
-function Set-GameSettings($game) {
+# Shared with headless launches so a live F10 adjustment survives the next start.
+$FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
+function Set-GameSettings($game, [switch]$TuneStep) {
+    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
     if (-not $TitleId) { return }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -1254,7 +1487,14 @@ function Set-GameSettings($game) {
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
-        if ($null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
+        $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
+        if ($k -eq 'lens_flare_intensity') {
+            # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
+            $same = if ($wrote.ContainsKey("pick_$d")) { $s[$d] -eq $wrote["pick_$d"] }
+                else { $s[$d] -eq 'Profile' -or $game[$k] -eq $wrote[$k] }
+            $take = $same -and $inFile -ne $wrote[$k] -and $inFile -ne 'Profile'
+        }
+        if (-not $TuneStep -and $null -ne $inFile -and $take -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
@@ -1267,7 +1507,10 @@ function Set-GameSettings($game) {
     for ($try = 1; $try -le 5; $try++) {
         try {
             [IO.File]::WriteAllText($file, $text)
-            [IO.File]::WriteAllLines($wroteFile, [string[]](@($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
+            # Unsupported engines leave both the saved setting and its ownership alone.
+            $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
+                else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
+            [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
                 @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
@@ -2488,18 +2731,18 @@ function Get-Radio {
 $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
-    StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
+    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
-    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'
+    D_motion_blur = 'off'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'
     AmdNrEnabled = 'Off'; AmdNrFgMode = 'Off'; AmdNrRuntime = 'Off'; AmdNrRayRegen = 'Off'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrFsr4Fast = 'Off (Stock)'
 }
 # RX 6000 (or the RX 6000 engine picked): the benchmark runs the newest engine (the 12.12.2 one has no route script),
 # not the one RX 6000 cards play on, so its fps is not what they get in play. Asked every time, accepted by holding
 # the button down for 3 s so it is read, not clicked away.
 function Confirm-Rx6000Bench($hw, $s) {
-    if ($NoGui -or -not ($hw.Gen -eq 'RDNA2' -or $s.Engine -eq 'RX 6000 build')) { return $true }
+    if ($NoGui -or $s.Engine -ne 'RX 6000 build') { return $true }
     $dlg = New-UiDialog 'Benchmark on RX 6000' 560
     $sp = New-Stack
     $t1 = New-Tb 'The benchmark does not run on the RX 6000 engine.' 15 'TextBrush' 'SemiBold' -Wrap
@@ -2585,10 +2828,23 @@ function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
     $e.Remove('JAXE_LIGHTING_TAA')
 }
 
-function Start-Game($s, $hw) {
+function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
+    if ($script:Rx6700Test -and !$s.Contains('_Bench')) {
+        # These choices only affect this launch. Keep the saved settings intact.
+        $oneRun = @{}
+        foreach ($k in $s.Keys) { $oneRun[$k] = $s[$k] }
+        $s = $oneRun
+        $s.Engine = 'Auto'
+        $s.Profile = 'RX 6000'
+        $s.ModMenu = 'On'
+        $s.StreamBudget = 'Auto'
+    }
     Use-Engine $hw $s
+    if (($script:MeshGuardTest -or $script:MeshLaneTest -or $script:Rx6700Test) -and $Exe -ne $ExeMain) {
+        throw 'Mesh diagnostics need the current engine. The launcher selected the legacy executable.'
+    }
     if (-not (Test-Ready $s)) { return }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
@@ -2611,10 +2867,13 @@ function Start-Game($s, $hw) {
     if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
-    Initialize-Cache
-    Install-BundledSave
-    [void](Sync-FromGame)
+    if (-not $TuneInput) { Initialize-Cache }
+    # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
+    if (-not $TuneInput) { [void](Sync-FromGame) }
     $l = Get-Launch $hw $s
+    if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
+    # Keep the temporary script out of the player's saved Advanced switches.
+    if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
     if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
         Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
@@ -2711,24 +2970,31 @@ function Start-Game($s, $hw) {
         Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
-    Set-GameSettings $l.Game
+    $hasFlare = Test-FlareEngine $Exe
+    if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
+    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput)
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
-        Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $env:JAXE_GAME_DIR = $s.GameDir
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"
+    $env:JAXE_LAUNCHER_DIR = $Root
+    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
     $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
-    New-Item -ItemType Directory -Force "$Root\logs", "$Root\data" | Out-Null
+    New-Item -ItemType Directory -Force "$Root\logs", $DataRoot | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "$Root\logs\run-$stamp.log"
     if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
-    @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary, "command: $($l.Cmd -join ' ')") +
+    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
+    $shaderPath = if ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
+    $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
+    @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
+        "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
@@ -2742,16 +3008,9 @@ function Start-Game($s, $hw) {
     }
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
-    # Rolling save backup: a copy of data\<title id>\saves before every start; the 3 newest copies are kept.
-    try {
-        $saveDir = Join-Path $Root "data\$TitleId\saves"
-        if ($TitleId -and (Test-Path -LiteralPath $saveDir -PathType Container) -and @(Get-ChildItem -LiteralPath $saveDir -Force -ErrorAction SilentlyContinue).Count) {
-            $bkRoot = Join-Path $Root "data\$TitleId\auto-backups"
-            New-Item -ItemType Directory -Force $bkRoot | Out-Null
-            Copy-Item -LiteralPath $saveDir -Destination (Join-Path $bkRoot "save-$(Get-Date -Format 'yyyyMMdd-HHmmss')") -Recurse -Force -ErrorAction Stop
-            Get-ChildItem -LiteralPath $bkRoot -Directory -Filter 'save-*' | Sort-Object Name -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    } catch { }
+    if (!$l.Env.JAXE_DATA_DIR) {
+        try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
+    }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
     Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
 }
@@ -2769,7 +3028,7 @@ function Reset-Shaders {
 # A save shipped with the release (saves\*.zip): put in place at the first start of an install that has none.
 function Install-BundledSave {
     if (-not $TitleId) { return }
-    $saves = Join-Path $Root "data\$TitleId\saves"
+    $saves = Join-Path $DataRoot "$TitleId\saves"
     if (Test-Path -LiteralPath $saves) { if (@(Get-ChildItem -LiteralPath $saves -Recurse -Directory | Where-Object Name -match '^(SARC\d+|Player)~').Count) { return } }
     $zip = @(Get-ChildItem -LiteralPath (Join-Path $Root 'saves') -Filter '*.zip' -ErrorAction SilentlyContinue) | Select-Object -First 1
     if ($zip) { Import-SaveFrom $zip.FullName $true }
@@ -2792,99 +3051,533 @@ function Import-Save {
     Import-SaveFrom $d.FileName $false
 }
 
-function Import-SaveFrom($file, $quiet) {
-    $data = Join-Path $Root 'data'; $id = $TitleId
-    $d = [pscustomobject]@{ FileName = $file }
-    $here = Join-Path $data $id
-    $backup = Join-Path $data "save-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    $tmp = Join-Path $env:TEMP "jaxe-save-$(Get-Random)"
-    $replace = {
-        param($src, $part)
-        $to = Join-Path $here $part
-        if (Test-Path -LiteralPath $to) { New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item -LiteralPath $to (Join-Path $backup (Split-Path $part -Leaf)) }
-        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-        Copy-Item -LiteralPath $src $to -Recurse
-    }
+function Backup-LaunchSave {
+    if (!$TitleId) { return }
+    $here = Join-Path $DataRoot $TitleId
+    if (!(Test-Path -LiteralPath "$here\saves" -PathType Container)) { return }
+    if (!(Get-ChildItem -LiteralPath "$here\saves" -Force)) { return }
+    $base = Join-Path $BackupRoot "$TitleId\auto"
+    $stage = Join-Path $base ('.pending-' + [guid]::NewGuid())
     try {
-        if ($d.FileName -like '*.exe') {
-            $dir = Split-Path $d.FileName
-            $mine = [IO.Path]::GetFullPath($here).TrimEnd('\')
-            $from = @((Join-Path $dir "data\$id"), (Join-Path (Split-Path $dir) "data\$id"), (Join-Path $env:LOCALAPPDATA "jaxe\data\$id")) |
-                Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') -ne $mine -and (Test-Path -LiteralPath (Join-Path $_ 'saves')) } | Select-Object -First 1
-            if (-not $from) { Show-Msg 'No save for this game found for that install. Nothing was imported.' 'OK' 'Error' | Out-Null; return }
-            foreach ($part in 'saves', 'storage') { if (Test-Path -LiteralPath (Join-Path $from $part)) { & $replace (Join-Path $from $part) $part } }
-            $what = "the save from $from"
-        } else {
-            # A save folder as it is (not zipped) is copied the same way as a zip's contents.
-            if (Test-Path -LiteralPath $d.FileName -PathType Container) { New-Item -ItemType Directory -Force $tmp | Out-Null; Copy-Item -LiteralPath $d.FileName (Join-Path $tmp 'in') -Recurse }
-            else { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($d.FileName, $tmp) }
-            $dirs = @(Get-ChildItem -LiteralPath $tmp -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
-            if (-not $dirs.Count) { Show-Msg 'No save slots found in that zip (expected SARC...~ or Player~ folders). Nothing was imported.' 'OK' 'Error' | Out-Null; return }
-            $slot = Join-Path $tmp 'slot'
-            New-Item -ItemType Directory -Force $slot | Out-Null
-            foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName (Join-Path $slot $x.Name) -Recurse }
-            & $replace $slot "saves\0009000000000001\00000000-0000-0000-0000-0000$($id.ToLower())"
-            $storage = @(Get-ChildItem -LiteralPath $tmp -Directory -Recurse | Where-Object Name -eq 'storage') | Select-Object -First 1
-            if ($storage) { & $replace $storage.FullName 'storage' }
-            $what = "$($dirs.Count) save folder(s)$(if ($storage) { ' and storage' })"
+        [void][IO.Directory]::CreateDirectory($stage)
+        foreach ($part in 'saves','storage') {
+            if (Test-Path -LiteralPath "$here\$part") { Copy-Item -LiteralPath "$here\$part" -Destination $stage -Force -Recurse }
         }
-        $kept = if (Test-Path -LiteralPath $backup) { "`nThe previous save was moved to $backup." } else { '' }
-        if (-not $quiet) { Show-Msg "Imported $what.$kept" | Out-Null }
-    } catch { if (-not $quiet) { Show-Msg "Import failed: $($_.Exception.Message)" 'OK' 'Error' | Out-Null } }
-    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+        # Do not rotate out a good snapshot when the current save is incomplete.
+        $profile = Join-Path "$stage\saves" (Get-SaveAccount)
+        if (!(Test-Path -LiteralPath $profile) -or !(Get-SaveSlots $profile)) { return }
+        if (!(Test-Path -LiteralPath "$stage\storage")) { [IO.File]::WriteAllText("$stage\no-storage", '') }
+        [IO.Directory]::Move($stage, "$base\save-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+    Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' |
+        Where-Object { $_.Name -match '^save-\d{8}-\d{6}-\d{3}$' -and !$_.LinkType } |
+        Sort-Object Name -Descending | Select-Object -Skip 3 |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+}
+
+# The launcher only auto-detects the title and account used by this build.
+function Get-SaveAccount {
+    "0009000000000001\00000000-0000-0000-0000-0000$($TitleId.ToLowerInvariant())"
+}
+
+# XGameSave reads the highest committed v<N>, never a partial v<N>.new.
+# Its manifest contains length-prefixed UTF-8 strings followed by numbered blobs on disk.
+function Get-SaveSlots($profile) {
+    foreach ($slot in Get-ChildItem -LiteralPath $profile -Directory -Force) {
+        if ($slot.Name -notmatch '^(SARC\d+|Player)~') { continue }
+        $name = $Matches[1]
+        $version = Get-ChildItem -LiteralPath $slot.FullName -Directory |
+            Where-Object Name -match '^v\d+$' | Sort-Object { [uint64]$_.Name.Substring(1) } -Descending | Select-Object -First 1
+        if (!$version) { throw "No committed save in $name." }
+        $manifest = Get-Item -LiteralPath "$($version.FullName)\manifest"
+        $reader = [IO.BinaryReader]::new($manifest.OpenRead())
+        try {
+            $count = 0
+            while ($reader.BaseStream.Position -lt $reader.BaseStream.Length) {
+                $length = $reader.ReadUInt32()
+                if ($length -gt 65536 -or $length -gt ($reader.BaseStream.Length - $reader.BaseStream.Position)) {
+                    throw "Invalid manifest in $name."
+                }
+                $value = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($length))
+                if (!$count -and $value -cne $name) { throw "Wrong container name in $name." }
+                if ($count -ge 2) {
+                    $blob = [IO.FileInfo]::new("$($version.FullName)\$($count - 2)")
+                    if (!$blob.Exists -or ($value -eq 'Save Game Data' -and !$blob.Length)) {
+                        throw "Missing save data in $name."
+                    }
+                }
+                $count++
+            }
+            if ($count -lt 3) { throw "Empty save in $name." }
+        } finally { $reader.Dispose() }
+        [pscustomobject]@{ Name = $name; Date = $manifest.LastWriteTime }
+    }
+}
+
+# Look one level below each application for vendor/build subfolders. Only
+# inspect save files when a folder matches the active title and account.
+function Get-LauncherRoots {
+    foreach ($dir in @($Root, $s.GameDir, $env:LARP_DATA_DIR, $env:DARNER_HOME)) {
+        if ($dir -and [IO.Path]::IsPathRooted($dir)) { $dir }
+    }
+    $portable = Split-Path $Root
+    $low = Join-Path (Split-Path $env:LOCALAPPDATA) 'LocalLow'
+    foreach ($parent in @($portable, $env:LOCALAPPDATA, $env:APPDATA, $low)) {
+        if (!$parent) { continue }
+        foreach ($app in Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue) {
+            if ($app.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($app.Name -in 'Temp','Microsoft','Packages','Windows','CrashDumps' -or $app.Name -like '*blyatware*') { continue }
+            $app.FullName
+            if ($parent -eq $portable) { continue }
+            foreach ($build in Get-ChildItem -LiteralPath $app.FullName -Directory -Force -ErrorAction SilentlyContinue) {
+                if ($build.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($build.Name -in 'cache','logs','backups','temp','saves','webview','GPUCache','node_modules') { continue }
+                $build.FullName
+            }
+        }
+    }
+}
+
+function Get-SaveSources([switch]$Restore) {
+    $candidates = [ordered]@{}
+    if ($Restore) {
+        foreach ($base in @("$BackupRoot\$TitleId", "$BackupRoot\$TitleId\auto", "$DataRoot\$TitleId\auto-backups")) {
+            foreach ($dir in Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' -ErrorAction SilentlyContinue) {
+                $path = "$($dir.FullName)\saves"
+                if ($base -like '*\auto-backups') { $path = $dir.FullName }
+                $kind = if ($base -eq "$BackupRoot\$TitleId") { 'Before import or restore' } else { 'Before launch' }
+                $candidates[$path] = $kind
+            }
+        }
+    } else {
+        $account = Get-SaveAccount
+        foreach ($dir in Get-LauncherRoots) {
+            if ($dir -like '*blyatware*') { continue }
+            foreach ($path in @("$dir\data\$TitleId\saves", "$dir\$TitleId\saves", "$dir\saves")) {
+                if (![IO.Directory]::Exists("$path\$account")) { continue }
+                $path = [IO.Path]::GetFullPath($path)
+                if ($path -eq "$DataRoot\$TitleId\saves" -or $candidates.Contains($path)) { continue }
+                $label = Split-Path $dir -Leaf
+                if ($label -in 'data','saved',$TitleId) { $label = Split-Path (Split-Path $dir) -Leaf }
+                if ($label -eq 'app.skuza.vodka') { $label = 'VODKA' }
+                if ($label -eq 'larp') { $label = 'LarpCity' }
+                if ($label -eq 'revictory') { $label = 'ReVIctory' }
+                $candidates[$path] = $label
+            }
+        }
+    }
+    foreach ($path in $candidates.Keys) {
+        try {
+            $slots = @(Get-SaveSlots (Join-Path $path (Get-SaveAccount)))
+            $story = @($slots | Where-Object Name -like 'SARC*')
+            if (!$slots.Count -or (!$Restore -and !$story.Count)) { continue }
+            $date = if ($Restore) {
+                $folder = if ((Split-Path $path -Leaf) -eq 'saves') { Split-Path $path } else { $path }
+                (Get-Item -LiteralPath $folder).CreationTime
+            } else { ($story | Sort-Object Date -Descending)[0].Date }
+            [pscustomobject]@{
+                Name = $candidates[$path]; Path = $path; Date = $date
+                Slots = if ($story.Count) { $story.Name -join ', ' } else { 'Player' }
+            }
+        } catch { Write-Verbose "Skipping $path ($($_.Exception.Message))" }
+    }
+}
+
+# Stage before touching the live save. Both roots are on the same volume.
+function Install-SaveSet($stage, [switch]$ClearStorage) {
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid }) { throw 'Close the game first.' }
+    $here = Join-Path $DataRoot $TitleId
+    $backup = Join-Path $BackupRoot "$TitleId\save-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+    $parts = @('saves')
+    if ($ClearStorage -or (Test-Path -LiteralPath "$stage\storage")) { $parts += 'storage' }
+    [void][IO.Directory]::CreateDirectory($here)
+    $moved = @()
+    $installed = @()
+    # Serialize imports across Jaxe installations.
+    $lock = [IO.File]::Open("$here\.import.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        if ((Test-Path -LiteralPath "$here\saves") -or ($parts.Count -gt 1 -and (Test-Path -LiteralPath "$here\storage"))) {
+            if (Test-Path -LiteralPath $backup) { throw 'Backup already exists. Try again.' }
+            [void][IO.Directory]::CreateDirectory($backup)
+            # A save-only preset retains the live storage. Snapshot it for a later restore.
+            if (!(Test-Path -LiteralPath "$here\storage")) {
+                [IO.File]::WriteAllText("$backup\no-storage", '')
+            } elseif ($parts.Count -eq 1) {
+                Copy-Item -LiteralPath "$here\storage" -Destination $backup -Force -Recurse
+            }
+        }
+        foreach ($part in $parts) {
+            if (Test-Path -LiteralPath "$here\$part") {
+                [IO.Directory]::Move("$here\$part", "$backup\$part")
+                $moved += $part
+            }
+        }
+        foreach ($part in $parts) {
+            if (Test-Path -LiteralPath "$stage\$part") {
+                [IO.Directory]::Move("$stage\$part", "$here\$part")
+                $installed += $part
+            }
+        }
+    } catch {
+        foreach ($part in $installed) { [IO.Directory]::Move("$here\$part", "$stage\$part") }
+        foreach ($part in $moved) { [IO.Directory]::Move("$backup\$part", "$here\$part") }
+        throw
+    } finally { $lock.Dispose() }
+    if ($moved.Count) { return $backup }
+}
+
+function Import-SaveFrom($file, $quiet, [switch]$Restore) {
+    $stage = Join-Path $DataRoot ('.import-' + [guid]::NewGuid())
+    try {
+        if (!$TitleId) { throw 'Pick the game folder first.' }
+        $src = (Get-Item -LiteralPath $file).FullName
+        if (!$Restore -and $src -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
+        [void][IO.Directory]::CreateDirectory($stage)
+        if ($src -like '*.exe') {
+            $dir = Split-Path $src
+            $src = @("$dir\data\$TitleId", "$(Split-Path $dir)\data\$TitleId") |
+                Where-Object { Test-Path -LiteralPath "$_\saves" } | Select-Object -First 1
+            if (!$src) { throw 'No separate saves found beside this executable. New Jaxe builds already share saves.' }
+        } elseif ($src -like '*.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($src, "$stage\in")
+            $src = "$stage\in"
+        }
+        foreach ($candidate in @("$src\data\$TitleId", "$src\$TitleId", $src)) {
+            if (Test-Path -LiteralPath "$candidate\saves" -PathType Container) { $src = "$candidate\saves"; break }
+        }
+        $active = "$DataRoot\$TitleId\saves"
+        if ($src -eq $active -or $src.StartsWith("$active\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'That is the active Jaxe save. Pick another source.'
+        }
+        $account = Get-SaveAccount
+        $storage = if ((Split-Path $src -Leaf) -eq 'saves') { "$(Split-Path $src)\storage" }
+        if (Test-Path -LiteralPath "$src\$account" -PathType Container) {
+            if ($Restore) {
+                Copy-Item -LiteralPath $src -Destination "$stage\saves" -Recurse -Force
+            } else {
+                # Only import the account and title advertised in the picker.
+                $slot = "$stage\saves\$account"
+                [void][IO.Directory]::CreateDirectory((Split-Path $slot))
+                Copy-Item -LiteralPath "$src\$account" -Destination $slot -Recurse -Force
+            }
+        } else {
+            # Loose slots and presets can have arbitrary wrapper directories.
+            if ($stage.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Select a specific save folder.' }
+            $dirs = @(Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
+            if ($dirs.FullName -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
+            if (!$dirs.Count) { throw 'No save slots found. Select a folder containing SARC or Player folders.' }
+            if (@($dirs | ForEach-Object { $_.Parent.FullName } | Select-Object -Unique).Count -gt 1) { throw 'Multiple profiles found. Select a single save folder.' }
+            $slot = "$stage\saves\$account"
+            [void][IO.Directory]::CreateDirectory($slot)
+            foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName -Destination $slot -Recurse -Force }
+            if (!$storage) {
+                $storage = (Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
+            }
+        }
+        $slots = @(Get-SaveSlots "$stage\saves\$account")
+        if (!$slots.Count -or (!$Restore -and !($slots | Where-Object Name -like 'SARC*'))) {
+            throw 'No complete story save found.'
+        }
+        if ($storage -and (Test-Path -LiteralPath $storage -PathType Container)) {
+            Copy-Item -LiteralPath $storage -Destination "$stage\storage" -Recurse -Force
+        }
+        # Older rolling backups only contained saves. Preserve storage for those.
+        $clearStorage = $Restore -and (Test-Path -LiteralPath "$(Split-Path $src)\no-storage")
+        $backup = Install-SaveSet $stage -ClearStorage:$clearStorage
+        if (!$quiet) {
+            $message = if ($Restore) { 'Save restored.' } else { 'Save imported.' }
+            if ($backup) { $message += [Environment]::NewLine + "Previous save backed up in $backup" }
+            Show-Msg $message | Out-Null
+        }
+    } catch {
+        $action = if ($Restore) { 'Restore' } else { 'Import' }
+        if (!$quiet) { Show-Msg "$action failed. $($_.Exception.Message)" 'OK' 'Error' | Out-Null }
+        else { Write-Warning "$action failed. $($_.Exception.Message)" }
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Show-SavePicker([switch]$Restore) {
+    Read-Form
+    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
+    $verb = if ($Restore) { 'Restore' } else { 'Import' }
+    $dlg = New-UiDialog "$verb save" 680 460 -Resizable
+    $dlg.Win.MinWidth = 400
+    $dlg.Win.MinHeight = 260
+    $list = New-Object Windows.Controls.ScrollViewer
+    $list.VerticalScrollBarVisibility = 'Auto'
+    $stack = New-Stack
+    $list.Content = $stack
+    [void]$dlg.Body.Children.Add($list)
+    $items = @(Get-SaveSources -Restore:$Restore | Sort-Object Date -Descending)
+    if (!$items.Count) {
+        $hint = if ($Restore) { 'No compatible backups found yet.' } else { 'No compatible saves detected. Browse to a folder containing your saves.' }
+        [void]$stack.Children.Add((New-Tb $hint 14 'MutedBrush' -Wrap))
+    }
+    foreach ($item in $items) {
+        $button = New-Object Windows.Controls.Button
+        $button.Style = Sty 'TCard'
+        $button.Margin = '0,5,8,5'
+        $button.Tag = $item.Path
+        $lines = New-Stack
+        $heading = "$($item.Name)    $($item.Date.ToString('yyyy-MM-dd HH:mm:ss'))"
+        [void]$lines.Children.Add((New-Tb $heading 14 'TextBrush' 'SemiBold' -Wrap))
+        [void]$lines.Children.Add((New-Tb "Slots  $($item.Slots)" 13 'AccentBrush' -Wrap))
+        [void]$lines.Children.Add((New-Tb $item.Path 12 'MutedBrush' -Wrap))
+        $button.Content = $lines
+        $button.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
+        [void]$stack.Children.Add($button)
+    }
+    if (!$Restore) {
+        [void](Add-DialogButton $dlg 'Browse...' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
+    }
+    [void](Add-DialogButton $dlg 'Cancel' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void]$dlg.Win.ShowDialog()
+    $picked = $dlg.Win.Tag
+    if ($picked -eq 'browse') { $picked = Select-Folder 'Pick an installation, data or saves folder' }
+    if (!$picked) { return }
+    if ((Show-Msg "$verb from $picked? All current slots will be backed up and replaced. Close both games before continuing." 'YesNo' 'Question') -eq 'Yes') {
+        Import-SaveFrom $picked $false -Restore:$Restore
+    }
 }
 
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
-# The release zip of this build is jaxe-v<version>.zip; it is unpacked over this install, keeping what the
-# player made (settings, saves, shader cache, logs).
-function Install-Update($r) {
-    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
-    if (-not $asset) { Show-Msg 'The release has no zip for this build. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
-    $tmp = Join-Path $env:TEMP "jaxe-update-$(Get-Random)"
-    $keep = 'jaxe.ini', 'data', 'cache', 'logs', 'ultrawide'
+# GitHub also hosts engine-only downloads and diagnostic reports. Match the
+# full package to its tag, including the first "jaxe-v..." release.
+function Get-LauncherReleases($releases) {
+    $seen = @{}
+    foreach ($r in $releases) {
+        if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v(\d+(?:\.\d+){1,3})$') { continue }
+        $number = $Matches[1]
+        try { $build = [version]$number } catch { continue }
+        if ($seen.ContainsKey($number)) { continue }
+        $name = "jaxe-v$number.zip"
+        $url = "https://github.com/$MirrorRepo/releases/download/$($r.tag_name)/$name"
+        $asset = $r.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $url -and
+            $_.size -gt 0 -and $_.digest -match '^sha256:[a-f0-9]{64}$' } | Select-Object -First 1
+        if (!$asset) { continue }
+        $seen[$number] = $true
+        [pscustomobject]@{
+            Build = $build; Number = $number; tag_name = $r.tag_name; assets = @($asset)
+            Date = ([datetime]$r.published_at).ToString('yyyy-MM-dd')
+            html_url = "https://github.com/$MirrorRepo/releases/tag/$($r.tag_name)"
+        }
+    }
+}
+
+function Get-LauncherReleasePage([int]$page) {
+    # Invoke-Background returns the last output object. Keep the whole page together.
+    Invoke-Background {
+        param($repo, $page)
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $url = "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"
+            $rows = Invoke-RestMethod $url -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 20
+            [pscustomobject]@{ Rows = @($rows); More = @($rows).Count -eq 100 }
+        } catch { [pscustomobject]@{ Error = $_.Exception.Message } }
+    } @($MirrorRepo, $page) 25
+}
+
+function Show-ReleaseSelector {
+    if ($script:bgBusy) { return }
+    $installed = ConvertTo-Version $Version
+    $page = 1
+    do {
+        $result = Get-LauncherReleasePage $page
+        if ($script:closing) { return }
+        if (!$result -or $result.Error) {
+            $why = if ($result) { $result.Error } else { 'Request timed out.' }
+            Show-Msg "Could not load GitHub releases. $why" 'OK' 'Warning' | Out-Null
+            return
+        }
+        $items = @(Get-LauncherReleases $result.Rows | Sort-Object Build -Descending)
+        $dlg = New-UiDialog 'Switch Jaxe version' 620 560 -Resizable
+        $dlg.Win.MinWidth = 460; $dlg.Win.MinHeight = 340
+        $layout = New-Grid @('*') @('Auto', '*')
+        [void]$dlg.Body.Children.Add($layout)
+        $info = New-Tb "Installed   $Version     /     Stable releases from GitHub" 14 'MutedBrush' -Wrap
+        $info.Margin = '0,0,0,12'
+        [void]$layout.Children.Add($info)
+        $scroll = New-Object Windows.Controls.ScrollViewer
+        $scroll.VerticalScrollBarVisibility = 'Auto'
+        $rows = New-Stack
+        $scroll.Content = $rows
+        [void]$layout.Children.Add((Set-Cell $scroll 0 1))
+        if (!$items.Count) { [void]$rows.Children.Add((New-Tb 'No compatible releases on this page.' 14 'MutedBrush')) }
+        foreach ($item in $items) {
+            $card = New-Card '14,12'; $card.Margin = '0,0,8,8'
+            $row = New-Grid @('*','Auto','Auto')
+            $card.Child = $row
+            $lines = New-Stack
+            $lines.VerticalAlignment = 'Center'
+            $label = New-Tb "v$($item.Number)" 15 'TextBrush' 'SemiBold'
+            $details = New-Tb ("{0}   /   {1:N1} MiB" -f $item.Date, ($item.assets[0].size / 1MB)) 12 'MutedBrush'
+            [void](Add-Kids $lines @($label, $details))
+            [void]$row.Children.Add($lines)
+            $notes = New-Btn 'Notes' 'BtnGhost'; $notes.Tag = $item.html_url
+            $notes.Margin = '0,0,8,0'
+            $notes.Add_Click({ Start-Process -FilePath $this.Tag })
+            [void]$row.Children.Add((Set-Cell $notes 1))
+            $action = if ($item.Build -eq $installed) { 'Installed' } elseif ($installed -and $item.Build -lt $installed) { 'Roll back' } else { 'Install' }
+            $pick = New-Btn $action $(if ($action -eq 'Install') { 'BtnAccent' } else { 'Btn' })
+            $pick.MinWidth = 106; $pick.IsEnabled = $item.Build -ne $installed; $pick.Tag = $item
+            $pick.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
+            [void]$row.Children.Add((Set-Cell $pick 2))
+            [void]$rows.Children.Add($card)
+        }
+        if ($page -gt 1) { [void](Add-DialogButton $dlg 'Newer' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
+        if ($result.More) { [void](Add-DialogButton $dlg 'Older' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
+        [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+        [void]$dlg.Win.ShowDialog()
+        $choice = $dlg.Win.Tag
+        if (!$choice) { return }
+        if ($choice -is [string]) {
+            if ($choice -eq 'older') { $page++ } else { $page-- }
+            continue
+        }
+        $question = "Switch from $Version to $($choice.Number)? The launcher will restart. Your settings, saves and bindings stay in place."
+        if ($installed -and $choice.Build -lt $installed) {
+            $question += [Environment]::NewLine + 'Older launchers may lack this selector. Use Check Updates to return to the latest release.'
+        }
+        if ((Show-Msg $question 'YesNo' 'Question') -eq 'Yes') { Install-Update $choice }
+        return
+    } while ($true)
+}
+
+function Assert-LauncherIdle {
+    if (Test-Path -LiteralPath "$Root\bin\jaxe.exe.new") { throw 'Start the game once to finish the pending engine update first.' }
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid }) { throw 'Close the game first, then switch versions.' }
+}
+
+# Keep the old files on the same volume until the last copy succeeds.
+function Install-LauncherFiles($source, [string]$build) {
+    Assert-LauncherIdle
+    if ($build -notmatch '^\d+(?:\.\d+){1,3}$') { throw 'Invalid release version.' }
+    foreach ($required in 'jaxe.ps1','bin\jaxe.exe') {
+        if (![IO.File]::Exists("$source\$required")) { throw "The package is missing $required." }
+    }
+    if (![IO.File]::Exists("$source\jaxe Launcher.cmd") -and ![IO.File]::Exists("$source\jaxe Launcher.exe")) {
+        throw 'The package has no launcher shortcut.'
+    }
+    # Some older archives shipped the previous build's version.txt.
+    [IO.File]::WriteAllText("$source\version.txt", $build, [Text.Encoding]::ASCII)
+    $keep = 'jaxe.ini','profiles.json','winpos.json','data','backups','cache','logs','ultrawide','mods'
+    $files = foreach ($file in Get-ChildItem -LiteralPath $source -Force -File -Recurse) {
+        $rel = $file.FullName.Substring($source.Length + 1)
+        if (($rel -split '\\', 2)[0] -in $keep -or $rel -eq 'version.txt') { continue }
+        if ($rel -eq 'bin\bindings.ini' -and [IO.File]::Exists("$Root\$rel")) { continue }
+        $rel
+    }
+    $backup = Join-Path $Root ('.jaxe-update-' + [guid]::NewGuid())
+    $saved = [Collections.Generic.Stack[string]]::new()
+    $written = [Collections.Generic.Stack[string]]::new()
+    $lock = [IO.FileStream]::new("$Root\.jaxe-update.lock", [IO.FileMode]::OpenOrCreate,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    $clean = $false
     try {
-        New-Item -ItemType Directory -Force $tmp | Out-Null
+        # A newer shader left in the folder can still be loaded by an older
+        # engine. Switch the shipped pack as a unit, without replacing bin.
+        if ([IO.Directory]::Exists("$source\bin\shader-replace") -and [IO.Directory]::Exists("$Root\bin\shader-replace")) {
+            [void][IO.Directory]::CreateDirectory("$backup\bin")
+            [IO.Directory]::Move("$Root\bin\shader-replace", "$backup\bin\shader-replace")
+            $saved.Push('bin\shader-replace')
+        }
+        foreach ($rel in @($files) + 'version.txt') {
+            $to = Join-Path $Root $rel
+            if ([IO.Directory]::Exists($to)) { throw "A directory is in the way of $rel." }
+            if ([IO.File]::Exists($to)) {
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$backup\$rel"))
+                [IO.File]::Move($to, "$backup\$rel")
+                $saved.Push($rel)
+            }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            $written.Push($rel)
+            [IO.File]::Copy("$source\$rel", $to)
+        }
+        # Extra shaders might be custom additions. Keep the old pack outside
+        # the engine's search path if this release doesn't ship every file.
+        $pack = "$backup\bin\shader-replace"
+        if ([IO.Directory]::Exists($pack)) {
+            $extra = Get-ChildItem -LiteralPath $pack -File -Force -Recurse |
+                Where-Object { ![IO.File]::Exists("$Root\bin\shader-replace" + $_.FullName.Substring($pack.Length)) }
+            if ($extra) {
+                [void][IO.Directory]::CreateDirectory("$Root\backups")
+                [IO.Directory]::Move($pack, "$Root\backups\shaders-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
+            }
+        }
+        $clean = $true
+    } catch {
+        $failure = $_.Exception.Message
+        try {
+            foreach ($rel in $written) { [IO.File]::Delete("$Root\$rel") }
+            foreach ($rel in $saved) {
+                if ($rel -eq 'bin\shader-replace') {
+                    if ([IO.Directory]::Exists("$Root\$rel")) { [IO.Directory]::Move("$Root\$rel", "$backup\failed-shaders") }
+                    [IO.Directory]::Move("$backup\$rel", "$Root\$rel")
+                } else { [IO.File]::Move("$backup\$rel", "$Root\$rel") }
+            }
+            $clean = $true
+        } catch { throw "Restore incomplete. Previous files are in $backup. $failure" }
+        throw "The previous version was restored. $failure"
+    } finally {
+        $lock.Dispose()
+        if ($clean -and [IO.Directory]::Exists($backup)) {
+            Remove-Item -LiteralPath $backup -Force -Recurse -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Install-Update($r) {
+    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v\d+(?:\.\d+){1,3}\.zip$' } | Select-Object -First 1
+    if (!$asset) { Show-Msg 'This release has no compatible package.' 'OK' 'Warning' | Out-Null; return }
+    $tmp = Join-Path $env:TEMP ('jaxe-update-' + [guid]::NewGuid())
+    try {
+        Assert-LauncherIdle
+        $build = $asset.name -replace '^jaxe-v|\.zip$',''
+        [void][IO.Directory]::CreateDirectory($tmp)
         $zip = Join-Path $tmp $asset.name
         $out = Join-Path $tmp 'x'
-        # Downloaded and unpacked off the window's thread: done on it, the launcher froze ("not responding") for the
-        # whole ~95 MB download.
         $got = Invoke-Background {
-            param($Url, $Size, $Zip, $Out)
+            param($Url, $Size, $Digest, $Zip, $Out)
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
-                # A download that stopped short is not unpacked over the install.
                 $len = (Get-Item -LiteralPath $Zip).Length
-                if ($Size -gt 0 -and $len -ne $Size) { return "the download is incomplete ($len of $Size bytes)" }
-                Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
+                if ($Size -gt 0 -and $len -ne $Size) { return "Incomplete download ($len of $Size bytes)." }
+                if ($Digest -and "sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest) {
+                    return 'The download failed SHA-256 verification.'
+                }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
             } catch { "$($_.Exception.Message)" }
-        } @($asset.browser_download_url, [int64]$asset.size, $zip, $out) 900
-        if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'the download took too long or was stopped' }) }
-        $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'jaxe.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
-        if (-not $src) { throw 'the zip has no launcher' }
-        # The player's own key bindings (bin\bindings.ini, F10 Controls) stay: the zip's default copy went over them on
-        # every update (players: "keybinds reset on every update"). Keys the new version adds are filled in by the game.
-        $binds = Join-Path $Bin 'bindings.ini'
-        $bindsKept = if (Test-Path -LiteralPath $binds) { [IO.File]::ReadAllBytes($binds) } else { $null }
-        foreach ($item in Get-ChildItem -LiteralPath $src.DirectoryName -Force) {
-            if ($keep -contains $item.Name -and (Test-Path -LiteralPath (Join-Path $Root $item.Name))) { continue }
-            Copy-Item -LiteralPath $item.FullName -Destination $Root -Recurse -Force
-        }
-        if ($bindsKept) { [IO.File]::WriteAllBytes($binds, $bindsKept) }
-        # version.txt says the release just installed, whatever the zip held: jaxe-v2026.12.11.2.zip shipped the
-        # previous one's (2026.12.11.1), so the launcher showed the old version and offered the same update again.
-        if ($asset.name -match '^jaxe-v(.+)\.zip$') { Set-Content -LiteralPath (Join-Path $Root 'version.txt') $Matches[1] -Encoding ASCII }
-        Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
-        # Start again the way players start it: jaxe Launcher.exe (no console window), or the .cmd in an older folder.
-        $again = Join-Path $Root 'jaxe Launcher.exe'; if (-not (Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
-        Start-Process -FilePath $again -WorkingDirectory $Root
-        if ($f) { $f.Close() }
-    } catch { Show-Msg "Update failed: $($_.Exception.Message)`nYour settings and saves were not touched; the release page opens." 'OK' 'Error' | Out-Null; Start-Process $r.html_url }
-    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out) 900
+        if ($script:closing) { return }
+        if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
+        $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
+        if ($src.Count -ne 1) { throw 'Expected one launcher in the release ZIP.' }
+        Install-LauncherFiles $src[0].DirectoryName $build
+    } catch {
+        Show-Msg "Update failed. $($_.Exception.Message)" 'OK' 'Error' | Out-Null
+        return
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Show-Msg "Installed Jaxe $build. The launcher will restart." | Out-Null
+    $again = Join-Path $Root 'jaxe Launcher.exe'
+    if (!(Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+    try { Start-Process -FilePath $again -WorkingDirectory $Root }
+    catch { Show-Msg "Installed $build. Restart the launcher manually. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
+    if ($f) { $f.Close() }
 }
 function Check-Update {
     # Updates come from the GitHub releases (downloads from git.gtahub.st stalled just before their end, so the update
@@ -2931,7 +3624,7 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
 function Reset-GameSettings {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
-    $file = Join-Path $Root "data\$TitleId\settings.ini"
+    $file = Join-Path $DataRoot "$TitleId\settings.ini"
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
     Show-Msg "In-game settings reset (the old file is settings.ini.old). The launcher's profile applies at the next Play." | Out-Null
 }
@@ -3016,7 +3709,7 @@ function New-LogBundle([int]$TailChars = 0) {
         }
     }
     if ($TitleId) {
-        $data = Join-Path $Root "data\$TitleId"
+        $data = Join-Path $DataRoot "$TitleId"
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
     }
@@ -3081,7 +3774,7 @@ function Get-CrashHeadline {
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
-        $history = Join-Path $Root "data\$TitleId\crashes.log"
+        $history = Join-Path $DataRoot "$TitleId\crashes.log"
         if (Test-Path -LiteralPath $history) {
             $match = $pattern.Match((Read-ReportTail $history 400000))
             while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
@@ -3176,7 +3869,8 @@ function Start-Compile {
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
+    $env:JAXE_LAUNCHER_DIR = $Root
+    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot; $env:JAXE_GAME_DIR = $s.GameDir
     try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru }
     catch { Show-Msg "Windows did not let jaxe.exe start ($($_.Exception.Message)).`nIf a security prompt or your antivirus asked about jaxe.exe, allow it, then Compile Shaders again." 'OK' 'Warning' | Out-Null; return }
     # Waited for with the window still answering (as Invoke-Background does), not with Start-Process -Wait: a window
@@ -3209,6 +3903,11 @@ function Start-Compile {
 # ---------- window ----------
 try {
 $hw = Get-Hardware
+if ($Rx6700Test) {
+    if (!$hw.IsAMD -or $Benchmark -or $Tune -or $IrradianceLimit) { throw 'RX 6700 XT test mode requires normal play on an AMD GPU.' }
+    $hw.Gen = 'RDNA2'
+    $hw.VramGB = 12
+}
 $firstEver = -not (Test-Path -LiteralPath $Ini)
 $s = Load-Settings
 # The very first start only: the PC's own best settings (Detect best settings), with a fixed resolution from the card's
@@ -6520,7 +7219,7 @@ help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe
 help.CrowdDensity|Sokaklarda ne kadar yaya g\u00f6r\u00fcnece\u011fi (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek kalabal\u0131k b\u00f6lgelerde i\u015flemci ve ekran kart\u0131 y\u00fck\u00fcn\u00fc azalt\u0131r.
 help.DebugMode|Yeni bir sorun bildirmek i\u00e7in (\u00e7\u00f6kme olsun ya da olmas\u0131n): oyun g\u00fcnl\u00fc\u011fe yazabildi\u011fi her \u015feyi yazar (karenin her par\u00e7as\u0131n\u0131n GPU s\u00fcresi, pipeline'lar, bellek, atlanan \u00e7izimler, \u00e7\u00f6kme verileri, 2, 10 ve 30. dakikalarda t\u00fcm i\u015f par\u00e7ac\u0131klar\u0131). Daha yava\u015f ve b\u00fcy\u00fck g\u00fcnl\u00fckler \u00fcretir: a\u00e7, sorun g\u00f6r\u00fcnene kadar oyna, oyunu kapat ve g\u00fcnl\u00fckleri g\u00f6nder (Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet). Normal oyunda kapal\u0131 tut.
 help.DrawDistance|Binalar\u0131n, nesnelerin ve arazinin ne kadar uza\u011fa kadar g\u00f6r\u00fcn\u00fcr kalaca\u011f\u0131n\u0131 \u00f6l\u00e7ekler (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek GPU s\u00fcresi ve bellek tasarrufu sa\u011flar.
-help.Engine|Oyunu hangi jaxe motorunun \u00e7al\u0131\u015ft\u0131raca\u011f\u0131.\nOtomatik: RX 6000 kartlarda RX 6000 derlemesi (onlar i\u00e7in en kararl\u0131 2026.12.12.2 motoru), di\u011fer t\u00fcm kartlarda en yeni motor. En yeni: her kartta en g\u00fcncel motor. RX 6000 derlemesi: her kartta eski motor. RX 6000 derlemesinin kendi shader \u00f6nbelle\u011fi vard\u0131r; de\u011fi\u015ftirdikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden haz\u0131rlar. Ultra geni\u015f \u00e7\u0131k\u0131\u015f En yeni gerektirir ve K\u0131yaslama d\u00fc\u011fmesi her zaman En yeni motoru \u00e7al\u0131\u015ft\u0131r\u0131r.
+help.Engine|Oyunu hangi jaxe motorunun \u00e7al\u0131\u015ft\u0131raca\u011f\u0131.\nOtomatik: her kartta en yeni motor (RX 6000 dahil). RX 6000 kart\u0131n\u0131z \u00e7\u00f6kerse RX 6000 derlemesini se\u00e7in (2026.12.12.2 motoru). En yeni: her kartta en g\u00fcncel motor. RX 6000 derlemesi: her kartta eski motor. RX 6000 derlemesinin kendi shader \u00f6nbelle\u011fi vard\u0131r; de\u011fi\u015ftirdikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden haz\u0131rlar. Ultra geni\u015f \u00e7\u0131k\u0131\u015f En yeni gerektirir ve K\u0131yaslama d\u00fc\u011fmesi her zaman En yeni motoru \u00e7al\u0131\u015ft\u0131r\u0131r.
 help.FixOwnOpti|Gerekti\u011finde bin\\ i\u00e7indeki kendi OptiScaler (XeSS) dosyalar\u0131n\u0131 onar\u0131r. OptiScaler'\u0131 elle y\u00f6netmiyorsan A\u00e7\u0131k b\u0131rak.
 help.FsrFgPacing|FSR 2x kare \u00fcretiminin zamanlamas\u0131n\u0131 kimin yapaca\u011f\u0131. Otomatik: RX 9000'de AMD s\u00fcr\u00fcc\u00fcs\u00fc, di\u011fer kartlarda Jaxe. Jaxe: jaxe'nin kendi sunumu (eskisi gibi). AMD s\u00fcr\u00fcc\u00fcs\u00fc: \u00fcretilen kareyi ve zamanlamas\u0131n\u0131 AMD'nin kare \u00fcretimi swap chain'i y\u00f6netir (RX 9000 ve g\u00fcncel Adrenalin ile donan\u0131m zamanlamas\u0131). FSR 2x d\u00fczensiz hissettiriyorsa bunu dene.
 help.FwEdge|H\u0131zl\u0131 bir d\u00f6n\u00fc\u015fte ekran kenar\u0131nda a\u00e7\u0131lan \u015feridi neyin dolduraca\u011f\u0131 (oyun o alan\u0131 \u00e7izmemi\u015ftir). Doldur: en yak\u0131n g\u00f6r\u00fcnt\u00fcden bulan\u0131kla\u015ft\u0131rarak doldurur (en az g\u00f6ze batan). Uzat: kenar piksellerini tekrarlar. Ayna: g\u00f6r\u00fcnt\u00fcy\u00fc yans\u0131t\u0131r. Karart: karart\u0131r. Siyah: Reflex 2 gibi d\u00fcz siyah.
@@ -6985,8 +7684,8 @@ $help = @{
     FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
-    Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
-    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
+    Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
+    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU, at most 8 on AMD cards (their driver crashes under more; half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
@@ -7042,11 +7741,19 @@ $help = @{
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
-    DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
+    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off adds no request of its own (the Radeon profile may still use them).'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
-    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
+    MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 6, 8, 10 and 12 GB cards it releases idle resources and reduces texture detail under pressure. The 6 GB tier is experimental. Off disables this profile. Applies on next launch.'
+    StreamBudget   = "Auto follows memory management. An explicit size fixes the streaming pool. Game's own keeps the original pool size."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
+    LensEffects = "Choose Soft for gentler glare or Custom to tune it. Native restores the original streaks, ghosts and bloom. Lens flare intensity stays independent. Changes apply the next time you start the game."
+    StarburstStrength = "Controls the streaks around bright lights. Each glare pass uses this strength. 0% removes streaks, 100% keeps the original."
+    GhostStrength = "Controls the faint reflections across the lens. 0% removes ghosts and 100% keeps the original."
+    LensBloom = "Soft reduces the glow around very bright areas. Native keeps the original bloom."
+    LensPrecision = "Tests more precise glare or bloom calculations. Try Glare for shimmering streaks or Bloom for flickering highlights. Default keeps the usual calculations."
+    LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
+    D_lens_flare_intensity = "Scales lens flares in 5% steps (default 100%). 0% disables them, 100% keeps the game's intensity. Also adjustable in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -7135,7 +7842,8 @@ CUSTOM LAUNCHER EDITION (VS. STOCK JAXE)
 6. Play Tab Upgrades, Custom Profile Slots & Auto-Backups
    - Expanded {STAR} Ultra - Maxed PC, High End - Series X and Low End - Series S preset cards, live shader cache size (GB) & active mod counter on the hardware card, and quick-open buttons for Game Folder and Saves/Data.
    - Two persistent custom profile slots (Slot 1 & Slot 2 saved in profiles.json) for 1-click full-setup switching.
-   - Automatic rolling save backups (data\<title id>\auto-backups\, keeping the 3 newest copies) before every launch.
+   - Shared saves and in-game settings in %LOCALAPPDATA%\jaxe\data. Tools > Saves can import from another launcher or restore a backup.
+   - Backups in %LOCALAPPDATA%\jaxe\backups include the three most recent launches and separate copies made before imports and restores.
 
 7. Keyboard Shortcuts, ? Controls & Switches References
    - PLAY - F5 launch button; 1-6 (or NumPad 1-6) jump to tabs; Ctrl+Tab cycles tabs; F5 or Ctrl+Enter launches; Esc leaves text boxes or clears search.
@@ -8909,7 +9617,7 @@ function Show-SwitchesGuide {
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
-        JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'
+        JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'; JAXE_RADEON_LIGHTING = '0'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
@@ -8941,7 +9649,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
-        ,@('JAXE_RADEON_LIGHTING', '0', 'Lighting flicker fix (opt-in: uses about 1.3 GB more video memory, the memory savings are off with it). 1 turns it on. Requires the bundled shaders.')
+        ,@('JAXE_RADEON_LIGHTING', '0', 'Automatic on RX 7000 and RX 9000 with 16 GB or more. Set 0 to disable or 1 to enable. Requires bundled shaders. The RX 9070 XT test used about 1.3 GB more VRAM.')
         ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
         ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
         ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')
@@ -9002,7 +9710,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
         ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
-        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this only on RX 7900 XT and XTX. May reduce performance or hide geometry.')
+        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
@@ -9174,10 +9882,15 @@ $uiWinXaml = @'
         <Border DockPanel.Dock="Bottom" Padding="24,12,12,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
-              <TextBlock x:Name="VerText" FontSize="12.5" Margin="0,1,0,0" Foreground="{DynamicResource MutedBrush}" FontFamily="{StaticResource Mono}"/>
-            </StackPanel>
+            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="36">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
+                  <TextBlock Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="10" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{DynamicResource AccentBrush}"/>
+                </StackPanel>
+                <TextBlock x:Name="VerText" FontSize="12.5" Margin="0,1,0,0" Foreground="{DynamicResource MutedBrush}" FontFamily="{StaticResource Mono}"/>
+              </StackPanel>
+            </Button>
             <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
               <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
             </Button>
@@ -9289,7 +10002,7 @@ $uiWinXaml = @'
 </Window>
 '@
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
-foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
+foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
     'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
@@ -9298,6 +10011,8 @@ $f = $script:uiWin
 $script:uiWin.Title = "jaxe+ $Version".Trim()
 $uiVerText.Text = $(if ($Version) { $Version } else { 'unknown' })
 Reg-T $uiVerLabel 'ui.version' 'Version' '' 'Text' { param($v) $v.Substring(0, 1).ToUpper() + $v.Substring(1).ToLower() }
+Reg-T $uiVersionsBtn 'tool.Switch Version' 'Switch Version' '' 'ToolTip'
+$uiVersionsBtn.Add_Click({ Show-ReleaseSelector })
 Reg-T $uiUpdBtn 'tool.Check Updates' 'Check Updates' '' 'ToolTip'
 $uiUpdBtn.Add_Click({ Check-Update })
 $ico = Join-Path $Root 'jaxe.ico'
@@ -9679,6 +10394,7 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
     Set-Val $key
 }
 function Get-SliderText($key, $v) {
+    if ($v -eq 'Profile' -and $key -eq 'D_lens_flare_intensity') { return '100%' }
     if ($v -eq 'Profile') { return (TL 'opt.Profile' 'Profile') }
     if ($v -eq 'off') { return (TL 'ui.sliderOff' '0% (Off)') }
     $d = 0.0
@@ -9694,6 +10410,7 @@ function Add-Slider($sec, [string]$label, [string]$key, $items) {
     $rec.Last = if ($key -eq 'D_exposure') { [math]::Max(0, [array]::IndexOf($rec.Steps, '0.0')) } else { 0 }
     $g = New-Grid @('Auto', '*', '84'); $g.Width = $script:uiCtlW
     $pb = New-Btn 'Profile' 'Pill'; $pb.Tag = $key; $pb.Margin = '0,0,14,0'
+    if ($items -notcontains 'Profile') { $pb.Visibility = 'Collapsed' }
     Reg-T $pb.Label 'opt.Profile' 'Profile'
     $pb.Add_Click({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) } else { Set-SliderState $r 'Profile' }; Invoke-RowChanged $r.Key })
     $sl = New-Object Windows.Controls.Slider; $sl.Style = Sty 'Sld'
@@ -9713,6 +10430,7 @@ function Set-SliderState($rec, [string]$v) {
     $rec.State = $v
     $prev = $script:uiSetting; $script:uiSetting = $true
     try {
+        if ($v -eq 'Profile' -and $rec.Key -eq 'D_lens_flare_intensity') { $rec.Last = [array]::IndexOf($rec.Steps, '1.0') }
         if ($v -ne 'Profile') { $ix = [array]::IndexOf($rec.Steps, $v); if ($ix -ge 0) { $rec.Last = $ix } }
         $rec.Slider.Value = $rec.Last
     } finally { $script:uiSetting = $prev }
@@ -9812,6 +10530,10 @@ function Invoke-RowChanged([string]$key) {
         }
     }
     Show-Tier
+    if ($script:searchActive -and $key -in 'LensEffects','Engine','Vignette') {
+        Update-LensEffectsView
+        Update-GlobalSearch $uiSearchText.Text
+    }
     if ($key -eq 'AmdNrOtterRR' -and $s.AmdNrOtterRR -eq 'On') {
         if ($s.AmdNrEnabled -ne 'On') { $s.AmdNrEnabled = 'On'; Set-Val 'AmdNrEnabled' }
         if (-not (Test-OtterRR)) {
@@ -9982,7 +10704,7 @@ $openGame.Add_Click({
 $openSaves.Add_Click({
     Read-Form
     if (-not (Set-Title $s.GameDir) -or -not $TitleId) { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null; return }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Show-Msg "There is no save or data folder yet ($dir). The game makes it the first time it runs." | Out-Null; return }
     Start-Process -FilePath $dir
 })
@@ -10225,6 +10947,78 @@ $benchBtn.Add_Click({ Read-Form; Start-Benchmark $s $hw | Out-Null })
 $acBench.Slot.Content = $benchBtn
 [void](Add-Kids $qsGrid @($acDetect, $acTune, $acBench, $acPage))
 [void]$pPlBody.Children.Add($uiPlayLower)
+# ---- Last session: how the newest game ran, read from its log (the host writes its fps and frame spacing every 5 s) ----
+# Only time in the world counts (5 s windows of over 1000 draws; menus and loading screens draw far fewer). Busy areas
+# are the windows of 7000 draws or more. A freeze is a gap of half a second or more between two frames, counted from
+# 30 s into play so that loading the world is left out.
+function Get-LastSession {
+    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $err) { return $null }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $fpsRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+([\d.]+) fps, .*?, (\d+) draws/frame'
+    $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
+    $all = New-Object Collections.Generic.List[double]; $busy = New-Object Collections.Generic.List[double]
+    $gaps = New-Object Collections.Generic.List[object]; $start = $null; $end = $null; $fs = $null; $rd = $null
+    try {
+        # Read shared: the game may still be writing this log.
+        $fs = New-Object IO.FileStream($err.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        $rd = New-Object IO.StreamReader($fs)
+        while ($null -ne ($line = $rd.ReadLine())) {
+            if ($line.IndexOf('jaxe_gpu::host', [StringComparison]::Ordinal) -lt 0) { continue }
+            $line = $line -replace "\x1b\[[0-9;]*m", ''
+            $m = $fpsRx.Match($line)
+            if ($m.Success) {
+                $draws = [int]$m.Groups[3].Value
+                if ($draws -lt 1000) { continue }
+                $ts = [datetime]::Parse($m.Groups[1].Value, $inv); if (-not $start) { $start = $ts }; $end = $ts
+                $f = [double]::Parse($m.Groups[2].Value, $inv); $all.Add($f); if ($draws -ge 7000) { $busy.Add($f) }
+                continue
+            }
+            $m = $gapRx.Match($line)
+            if ($m.Success) { $gaps.Add(@([datetime]::Parse($m.Groups[1].Value, $inv), [double]::Parse($m.Groups[2].Value, $inv))) }
+        }
+    } catch { return $null } finally { if ($rd) { $rd.Dispose() } elseif ($fs) { $fs.Dispose() } }
+    if (-not $start) { return $null }
+    $freezes = 0; foreach ($g in $gaps) { if ($g[0] -ge $start.AddSeconds(30) -and $g[1] -ge 500) { $freezes++ } }
+    $b = @($busy | Sort-Object)
+    $when = if ($err.Name -match '^run-(\d{8}-\d{6})') { [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', $inv) } else { $err.LastWriteTime }
+    [pscustomobject]@{
+        When = $when; Minutes = [int]($end - $start).TotalMinutes; Avg = [int][Math]::Round(($all | Measure-Object -Average).Average)
+        Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes
+    }
+}
+$uiLsBox = New-Stack; $uiLsBox.Margin = '0,28,0,0'
+$lsHead = New-Eyebrow (TL 'sec.Last session' 'Last session')
+Reg-T $lsHead 'sec.Last session' 'Last session' '' 'Text' { param($v) $v.ToUpper() }
+[void]$uiLsBox.Children.Add($lsHead)
+$uiLsCard = New-Card '24,18'; [void]$uiLsBox.Children.Add($uiLsCard)
+[void]$pPlBody.Children.Add($uiLsBox)
+function New-LsStat([string]$label, [string]$value, [string]$sub, [int]$col, [bool]$warn = $false) {
+    $st = New-Stack; $st.Margin = '0,0,16,0'
+    $l = New-Tb $label 12 'MutedBrush'; $l.Margin = '0,0,0,4'
+    $v = New-Tb $value 22 $(if ($warn) { 'AccentBrush' } else { 'TextBrush' }) 'SemiBold'
+    $n = New-Tb $sub 11.5 'FaintBrush'; $n.Margin = '0,3,0,0'
+    [void](Add-Kids $st @($l, $v, $n)); Set-Cell $st $col
+}
+function Update-LastSession {
+    $ls = try { Get-LastSession } catch { $null }
+    if (-not $ls) { $uiLsCard.Child = New-Tb (TL 'ui.lsNone' 'Play once and this shows how the game ran: time played, frame rate and freezes.') 13 'MutedBrush' -Wrap; return }
+    $tip = if ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
+        elseif ($ls.Freezes -gt 2) { TL 'ui.lsTipFreeze' 'Several freezes: if they keep coming, run Tools > Compile Shaders before playing.' }
+        else { TL 'ui.lsTipOk' 'Ran smoothly. Nothing to change.' }
+    $tipT = New-Tb $tip 12.5 'MutedBrush' -Wrap; $tipT.VerticalAlignment = 'Center'; $tipT.LineHeight = 18
+    $g = New-Grid @('*', '*', '*', '*', '1.6*')
+    [void](Add-Kids $g @(
+        (New-LsStat (TL 'ui.lsPlayed' 'Played') ((TL 'ui.runMin' '{0} min') -f $ls.Minutes) $ls.When.ToString('d MMM HH:mm') 0),
+        (New-LsStat (TL 'ui.lsAvg' 'Average') "$($ls.Avg) fps" (TL 'ui.lsAvgSub' 'whole session') 1),
+        (New-LsStat (TL 'ui.lsBusy' 'Busy areas') $(if ($ls.Busy) { "$($ls.Busy) fps" } else { '-' }) (TL 'ui.lsBusySub' 'city, traffic') 2),
+        (New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)),
+        (Set-Cell $tipT 4)))
+    $uiLsCard.Child = $g
+}
+$uiLsCard.Child = New-Tb '' 13 'MutedBrush'
+# Filled once the window is up (a long session's log takes a moment to read), and again each time a game ends.
+[void]$uiLsCard.Dispatcher.BeginInvoke([Action]{ try { Update-LastSession } catch { } }, [Windows.Threading.DispatcherPriority]::ApplicationIdle)
 
 # ---- Profile slots: Slot 1 to Slot 5 keep all of the launcher's choices in profiles.json beside this file ----
 $ProfFile = Join-Path $Root 'profiles.json'
@@ -10337,9 +11131,10 @@ Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60'
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
-Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
+Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
 Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
+Add-Choice $sec 'Memory management' 'MemoryManagement' @('Auto', 'Off')
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
 Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Auto', 'On', 'Off')
@@ -10373,6 +11168,17 @@ Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
 Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
 Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
+
+# The preset is the only new row in the default view. Custom reveals its controls.
+$script:lensSection = New-UiSection $pDe 'Lighting & effects'
+Add-Choice $script:lensSection 'Lens effects' 'LensEffects' @('Native', 'Soft', 'Custom')
+Add-Slider $script:lensSection 'Lens flare intensity' 'D_lens_flare_intensity' $FlareChoices
+$gainSteps = @(0..20 | ForEach-Object { "$($_ * 5)%" })
+Add-Slider $script:lensSection 'Starburst strength' 'StarburstStrength' $gainSteps
+Add-Slider $script:lensSection 'Lens ghost strength' 'GhostStrength' $gainSteps
+Add-Choice $script:lensSection 'Bloom' 'LensBloom' @('Native', 'Soft')
+Add-Choice $script:lensSection 'Precision (experimental)' 'LensPrecision' @('Default', 'Glare', 'Bloom', 'Both')
+Add-Choice $script:lensSection 'Exposure (experimental)' 'LensExposure' @('Default', 'Stabilize transitions', 'Upscaler auto exposure', 'Both') -Combo
 
 # =============================== Neural Rendering (AMD-NR) ===============================
 $script:nrAutoPrompted = $false
@@ -10740,6 +11546,8 @@ Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are 
     Show-Msg "The shader cache is now in $new." | Out-Null
     Update-Status $true
 }
+Add-Tool 'Saves' 'E8B5' 'Import Saves from Other Launchers' "Search AppData and nearby installations automatically. Review save dates and slots, or browse to another folder." { Show-SavePicker }
+Add-Tool 'Saves' 'E777' 'Restore Save Backup' "Recover a previous save from before a launch or import. Your current save is backed up first." { Show-SavePicker -Restore }
 Add-Tool 'Saves' 'E8B5' 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." {
     Read-Form
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
@@ -10826,6 +11634,7 @@ if ($ReportUrl) {
     Add-Tool 'Diagnostics and support' 'ED15' 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog }
     Add-Tool 'Diagnostics and support' 'E8D7' 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
 }
+Add-Tool 'Diagnostics and support' 'E81C' 'Switch Version' "Choose a GitHub release to install or roll back to. View dates, download sizes and release notes." { Show-ReleaseSelector }
 Add-Tool 'Diagnostics and support' 'E895' 'Check Updates' "Look for a newer release. Your settings, saves, shader cache and logs stay." { Check-Update }
 
 # =============================== Changelog ===============================
@@ -10937,7 +11746,7 @@ function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; 
 $FixList = @(
     @{ K = 'reticle9000'; T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
     @{ K = 'reticleWin10'; T = 'Reticle still missing when aiming (Windows 10, RX 9060 XT and others)'; G = 'E81D'; D = "Draws the game's own reticle shader again, keeping the other two AMD crash workarounds. A player's reticle came back with it and an hour played without crashes. That shader once hung cards in one hospital scene: if that scene crashes, Reset." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
-    @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Runs the lighting flicker fix: ordered lighting work and guarded lighting shaders. A player's RX 9070 XT flicker went away with it. Uses about 1.3 GB more video memory (the memory savings are off with it), so skip it on 8-12 GB cards if textures load late." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
+    @{ K = 'radeonLighting'; T = 'Lighting or shadows flicker (Radeon)'; G = 'E81D'; D = "Automatic on RX 7000 and RX 9000 with at least 16 GB of video memory. The fix used about 1.3 GB extra on an RX 9070 XT. Turn it off if textures load late. Requires the current engine and bundled shaders." ; Sw = @{ JAXE_RADEON_LIGHTING = '1' } }
     @{ K = 'soundCrackle'; T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
     @{ K = 'damageCrash'; T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
     @{ K = 'tearing'; T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
@@ -10951,20 +11760,54 @@ $FixList = @(
     @{ K = 'noMods'; T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
     @{ K = 'crashData'; T = 'Report a crash: keep crash data'; G = 'EBE8'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
 )
-function Test-Fix($fxF) {
-    if ($fxF.Sw) { foreach ($fxK in $fxF.Sw.Keys) { if (-not (Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false } }; return $true }
+function Test-Fix($fxF, $fxEnv) {
+    if ($fxF.Sw) {
+        foreach ($fxK in $fxF.Sw.Keys) {
+            if ($null -eq $fxEnv) {
+                if (!(Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false }
+            } elseif ($FixListKeys -contains $fxK) {
+                if (([string]$fxEnv[$fxK] -split '\s*,\s*') -notcontains $fxF.Sw[$fxK]) { return $false }
+            } elseif ([string]$fxEnv[$fxK] -ne $fxF.Sw[$fxK]) { return $false }
+        }
+        return $true
+    }
     foreach ($fxK in $fxF.Set.Keys) { if ([string]$s[$fxK] -ne $fxF.Set[$fxK][0]) { return $false } }; $true
 }
 $script:fixRows = @()
 function Update-FixRows {
+    # Use the same resolved switches as Play. Only saved choices can be reset.
+    $fxLaunch = Get-Launch $hw $s
     foreach ($fxR in $script:fixRows) {
-        $fxOn = Test-Fix $fxR.Fix
-        $fxR.State.Label.Text = $(if ($fxOn) { TL 'ui.fixOn' 'Applied' } else { TL 'ui.fixOff' 'Not applied' })
+        $fxSaved = Test-Fix $fxR.Fix
+        $fxOn = Test-Fix $fxR.Fix $fxLaunch.Env
+        $fxLighting = $fxR.Fix.K -eq 'radeonLighting'
+        $fxUnavailable = $fxLighting -and !$fxLaunch.LightingAvailable
+        $fxCanDisable = $fxLighting -and $fxOn -and $fxLaunch.LightingDefault
+        $fxR.State.Label.Text = if ($fxUnavailable) { TL 'ui.fixUnavailable' 'Unavailable' }
+            elseif ($fxOn -and !$fxSaved) { TL 'ui.fixAuto' 'Auto (on)' }
+            elseif ($fxOn) { TL 'ui.fixOn' 'Applied' }
+            else { TL 'ui.fixOff' 'Not applied' }
+        if ($fxLighting) {
+            $fxR.Apply.Label.Text = if ($fxCanDisable) { TL 'ui.fixDisable' 'Turn off' } else { TL 'ui.apply' 'Apply' }
+            $fxR.Description.Text = TL 'fix.radeonLighting.desc' $fxR.Fix.D
+            if ($fxLaunch.LightingConflicts) {
+                $fxR.Description.Text += ' ' + ((TL 'ui.fixIgnored' 'The fix ignores {0}.') -f ($fxLaunch.LightingConflicts -join ', '))
+            }
+            $fxSaved = $s.Extra -match '(?:^|;)\s*JAXE_RADEON_LIGHTING='
+        }
         Res $fxR.State 'Background' $(if ($fxOn) { 'GoodSoftBrush' } else { 'Surface2Brush' })
         Res $fxR.State.Label 'Foreground' $(if ($fxOn) { 'GoodBrush' } else { 'MutedBrush' })
-        $fxR.Apply.Visibility = $(if ($fxOn) { 'Collapsed' } else { 'Visible' })
-        $fxR.Reset.Visibility = $(if ($fxOn) { 'Visible' } else { 'Collapsed' })
+        $fxR.Apply.Visibility = $(if ($fxUnavailable -or ($fxOn -and !$fxCanDisable)) { 'Collapsed' } else { 'Visible' })
+        $fxR.Reset.Visibility = $(if ($fxSaved) { 'Visible' } else { 'Collapsed' })
         Res $fxR.Card 'BorderBrush' $(if ($fxOn) { 'AccentBrush' } else { 'LineBrush' })
+    }
+    # The Fixes tab in the sidebar shows how many fixes are applied, as the settings tabs show their changed settings.
+    foreach ($fxPg in $script:uiPages) {
+        if ($fxPg.Key -ne 'Fixes' -or -not $fxPg.Badge) { continue }
+        $fxN = @($script:fixRows | Where-Object { Test-Fix $_.Fix }).Count
+        $fxPg.Badge.Visibility = $(if ($fxN -gt 0) { 'Visible' } else { 'Collapsed' })
+        $fxPg.BadgeText.Text = [string]$fxN
+        $fxPg.Badge.ToolTip = "$fxN " + $(if ($fxN -ne 1) { TL 'ui.fixCountMany' 'fixes applied' } else { TL 'ui.fixCountOne' 'fix applied' })
     }
 }
 foreach ($fxItem in $FixList) {
@@ -10986,21 +11829,29 @@ foreach ($fxItem in $FixList) {
     Reg-T $fxRb.Label 'ui.reset' 'Reset'
     $fxAb.Add_Click({
         $fxX = $this.Tag
+        if ($fxX.K -eq 'radeonLighting' -and (Get-Launch $hw $s).Env.JAXE_RADEON_LIGHTING -eq '1') {
+            Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
+            Update-FixRows; Show-Toast (TL 'ui.fixDisabled' 'Radeon lighting turned off.')
+            return
+        }
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Add-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][0] } }
         Update-FixRows; Show-Toast (TL 'ui.fixApplied' 'Fix applied.')
     })
     $fxRb.Add_Click({
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Remove-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][1] } }
-        Update-FixRows; Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777'
+        Update-FixRows
+        if ($fxX.K -eq 'radeonLighting') { Show-Toast (TL 'ui.resetSetting' 'Back to default') 'E777' }
+        else { Show-Toast (TL 'ui.fixReset' 'Fix taken back out.') 'E777' }
     })
     [void](Add-Kids $fxR @($fxSt, $fxAb, $fxRb))
     [void]$fxG.Children.Add($fxIc); [void]$fxG.Children.Add((Set-Cell $fxTx 1)); [void]$fxG.Children.Add((Set-Cell $fxR 2))
     $fxCard.Child = $fxG
     [void]$pFx.Body.Children.Add($fxCard)
-    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
+    $script:fixRows += [pscustomobject]@{ Fix = $fxItem; Description = $fxDl; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
 }
 $xt.Add_TextChanged({ if ($script:fixRows) { Update-FixRows } })
+Update-FixRows  # so the Fixes tab shows its count from the start, not only once the page is opened
 
 # =============================== search ===============================
 # Every setting of Graphics, Detail and System is matched by its name or help text (every typed word must be in it).
@@ -11018,14 +11869,40 @@ function Update-RowLines($sec) {
         $r.Border.BorderThickness = $(if ($firstRow) { '0' } else { '0,1,0,0' }); $firstRow = $false
     }
 }
+function Update-LensEffectsView {
+    $issue = Get-LensEffectsIssue $hw $s
+    $row = $script:uiRows['LensEffects']
+    $row.Ctl.IsEnabled = !$issue
+    $row.Hint.Text = if ($issue) { $issue }
+        elseif ($s.Extra -match '(?i)(^|;)\s*JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|MASKED_GLARE|UNMASKED_GLARE|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)=') {
+            'Advanced switches override some lens settings.'
+        } elseif ($s.LensEffects -eq 'Soft') { '65% starbursts, 50% lens ghosts and softer bloom.' }
+        elseif ($s.LensEffects -eq 'Custom') { 'Tune the effects below. Changes apply on the next launch.' }
+        else { Get-HelpHint 'LensEffects' }
+    foreach ($item in $script:lensSection.Items) {
+        $visible = switch ($item.Key) {
+            'LensEffects' { $true }
+            'D_lens_flare_intensity' { $script:flareVisible }
+            default { !$issue -and $s.LensEffects -eq 'Custom' }
+        }
+        $item.Border.Visibility = $(if ($visible) { 'Visible' } else { 'Collapsed' })
+    }
+    Update-RowLines $script:lensSection
+}
+
 function Stop-GlobalSearch($restore) {
     if (-not $script:searchActive) { return }
     $script:searchActive = $false
     $uiSearchHead.Visibility = 'Collapsed'
     foreach ($pg in $script:uiPages) {
         $pg.Head.Visibility = $(if ($pg.PSObject.Properties['NoHead']) { 'Collapsed' } else { 'Visible' }); $pg.SearchHead.Visibility = 'Collapsed'
-        foreach ($sec in $pg.Sections) { $sec.Wrap.Visibility = 'Visible'; foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }; Update-RowLines $sec }
+        foreach ($sec in $pg.Sections) {
+            $sec.Wrap.Visibility = 'Visible'
+            foreach ($r in $sec.Items) { $r.Border.Visibility = 'Visible' }
+            Update-RowLines $sec
+        }
     }
+    Update-LensEffectsView
     if ($restore) { Select-Page $script:searchPrev }
 }
 function Reset-GlobalSearchBox {
@@ -11052,7 +11929,10 @@ function Update-GlobalSearch($query) {
             $secHits = 0
             foreach ($r in $sec.Items) {
                 $hay = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
-                $hit = $true
+                if ($r.Key -eq 'LensEffects') { $hay += ' starburst streaks ghosts bloom flare glare precision exposure' }
+                $hit = if ($sec -ne $script:lensSection) { $true }
+                    elseif ($r.Key -eq 'D_lens_flare_intensity') { $script:flareVisible }
+                    else { $r.Key -eq 'LensEffects' -or ($s.LensEffects -eq 'Custom' -and $boxes['LensEffects'].IsEnabled) }
                 foreach ($wd in $words) { if (-not $hay.Contains($wd)) { $hit = $false; break } }
                 $r.Border.Visibility = $(if ($hit) { 'Visible' } else { 'Collapsed' })
                 if ($hit) { $secHits++ }
@@ -11311,7 +12191,7 @@ function Update-GameRunning {
     if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { Set-GameRunningLook $on }
-    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder } }
+    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder; try { Update-LastSession } catch { } } }
 }
 $script:gameTimer = New-Object Windows.Threading.DispatcherTimer
 $script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
@@ -11344,6 +12224,10 @@ function Show-Tier {
     $uiProfNoteText.Text = $(if ($low) { TL 'ui.profLowNote' 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     $boxes['UpscaleQuality'].IsEnabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
+    $selectedEngine = Select-PlayEngine $hw $s
+    $script:flareVisible = (Test-FlareEngine $selectedEngine) -and
+        !(($selectedEngine -eq $ExeMain) -and (Test-WantOldEngine $hw $s))
+    if (!$script:searchActive) { Update-LensEffectsView }
     $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
     Set-StatusLine
 
@@ -11351,6 +12235,9 @@ function Show-Tier {
     $modCount = @{}
     foreach ($key in @($keyPage.Keys)) {
         $rec = $script:uiRows[$key]; if (-not $rec) { continue }
+        if ($key -eq 'D_lens_flare_intensity' -and !$script:flareVisible) { continue }
+        if ($rec.Sec -eq $script:lensSection -and $key -ne 'D_lens_flare_intensity' -and
+            (!$boxes['LensEffects'].IsEnabled -or ($key -ne 'LensEffects' -and $s.LensEffects -ne 'Custom'))) { continue }
         if ($key -eq 'Theme' -or $key -eq 'Language') { $rec.Dot.Visibility = 'Collapsed'; continue }
         if ($key -eq 'Extra') { $cur = $xt.Text.Trim() }
         else { if (-not $boxes.ContainsKey($key)) { continue }; $cur = Get-Val $boxes[$key] }
@@ -11416,6 +12303,7 @@ function Apply-Language {
     Update-SlotButtons
     Update-AmdNrStatusCard
     if ($script:fixRows) { Update-FixRows }
+    if ($uiLsCard) { try { Update-LastSession } catch { } }
     if (-not $script:gameRunning) { Update-Folder }
     $xtBtn.ToolTip = (T 'btn.switches')
     if ($script:uiLogShown) { try { Set-LogView $script:logMode } catch { } }
@@ -11534,7 +12422,7 @@ $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 # launcher offers to send or save the logs at its next start: players rarely find a logs button.
 function Ask-CrashUpload {
     if (-not $TitleId) { return }
-    $data = Join-Path $Root "data\$TitleId"
+    $data = Join-Path $DataRoot "$TitleId"
     $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
         @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1

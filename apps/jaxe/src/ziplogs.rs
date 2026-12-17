@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -159,9 +159,7 @@ pub fn run() -> Result<()> {
     }
 
     // 3. data\*\crashes.log & settings.ini
-    let data_dir = std::env::var_os("JAXE_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("data"));
+    let data_dir = jaxe_core::Config::load()?.data_dir;
     if let Ok(rd) = fs::read_dir(&data_dir) {
         for ent in rd.flatten() {
             let sub = ent.path();

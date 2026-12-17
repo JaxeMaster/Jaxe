@@ -1,7 +1,5 @@
-//! Ported from a fork of this layer (GPL-3.0-or-later). jaxe drives only the vignette, from
-//! `JAXE_VIGNETTE` (off unless `on`/`1`) via [`from_env`]; grain and flares stay drawn.
-//! The title's screen effects that can be turned off, build 1.0.2.1 only:
-//! the settings' `vignette`, `film_grain` and `lens_flares` rows.
+//! Ported from a fork of this layer (GPL-3.0-or-later). Build 1.0.2.1 only.
+//! The launcher controls vignette. F10 scales lens flare intensity per frame.
 //!
 //! Once a frame the title builds its post-processing settings from the
 //! frame's time-of-day values (one `f32` a variable) and the vignettes asked
@@ -23,8 +21,8 @@
 //! How a variable's index is known: the title's table of them (0x1465d9a20,
 //! 24 bytes a variable: its index, its name's hash, its default) has the
 //! name's hash at that index, and the builder reads the value at that index
-//! itself (`VALUES + 4 * index`). The grain and the flares were not yet
-//! watched in game with their rows off, which their rows say.
+//! itself (`VALUES + 4 * index`). The flare multiplier preserves the title's
+//! own per-frame changes and never writes back into the next frame.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -89,6 +87,44 @@ static OFF: [AtomicBool; 3] = [
     AtomicBool::new(false),
     AtomicBool::new(false),
 ];
+pub(crate) const DEFAULT_FLARE: f64 = 1.0;
+static FLARE_PERCENT: AtomicUsize = AtomicUsize::new((DEFAULT_FLARE * 100.0) as usize);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_flare_strength(value: f64) {
+    FLARE_PERCENT.store(
+        (value.clamp(0.0, 1.0) * 100.0).round() as usize,
+        Ordering::Relaxed,
+    );
+}
+
+pub(crate) fn flare_status() -> String {
+    if INSTALLED.load(Ordering::Acquire) {
+        format!("{}%", FLARE_PERCENT.load(Ordering::Relaxed))
+    } else {
+        jaxe_core::i18n::text("status.flare_unavailable").to_owned()
+    }
+}
+
+/// # Safety
+/// The frame array must contain the flare slot for the verified title build.
+unsafe fn scale_flare(values: *mut f32, percent: usize, saved: &mut Vec<(usize, f32)>) {
+    if percent >= 100 {
+        return;
+    }
+    let index = LENS_FLARES[0].0;
+    unsafe {
+        let slot = values.add(index);
+        let original = slot.read();
+        saved.push((index, original));
+        slot.write(if percent == 0 {
+            0.0
+        } else {
+            original * (percent as f32 / 100.0)
+        });
+    }
+}
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
 
@@ -195,7 +231,8 @@ unsafe extern "C" fn building(regs: *mut Regs) {
     let base = BASE.load(Ordering::Acquire);
     let values = (base + VALUES) as *mut f32;
     let stub = RETURN_STUB.load(Ordering::Acquire);
-    if off == [false; 3] || stub == 0 {
+    let percent = FLARE_PERCENT.load(Ordering::Relaxed);
+    if (off == [false; 3] && percent == 100) || stub == 0 {
         return;
     }
     UNDER_WAY.with_borrow_mut(|under_way| {
@@ -203,6 +240,9 @@ unsafe extern "C" fn building(regs: *mut Regs) {
         // `regs` is `callhook`'s saved registers, whose `ret` may be replaced
         // with a stub of its own.
         unsafe {
+            if !off[Effect::LensFlares as usize] {
+                scale_flare(values, percent, &mut under_way.values);
+            }
             for effect in left_out(off) {
                 neutralise(values, effect.neutral(), &mut under_way.values);
             }
@@ -257,9 +297,10 @@ pub unsafe fn install(blake3_hex: &str, base: usize) {
     RETURN_STUB.store(stub, Ordering::Release);
     // SAFETY: the caller's promise; the bytes are checked to be that call first.
     match unsafe { callhook::redirect_call(base + BUILD_CALL_SITE, base + BUILDER, building) } {
-        Ok(()) => tracing::info!(
-            "screen effects: hook installed (F10: vignette, film grain, lens flares)"
-        ),
+        Ok(()) => {
+            INSTALLED.store(true, Ordering::Release);
+            tracing::info!("screen effects: hook installed (F10 lens flare intensity)");
+        }
         Err(e) => {
             tracing::warn!(error = %e, "screen effects: not hooked, the vignette, film grain and lens flares options do nothing")
         }
@@ -272,6 +313,26 @@ mod tests {
 
     fn values() -> Vec<f32> {
         (0..0x580).map(|i| i as f32 * 0.25 + 3.0).collect()
+    }
+
+    #[test]
+    fn flare_tracks_each_frame_without_accumulating() {
+        let mut frame = values();
+        let mut saved = Vec::new();
+        for (original, percent, expected) in [
+            (2.0, 35, 0.7),
+            (0.25, 50, 0.125),
+            (3.0, 0, 0.0),
+            (1.5, 100, 1.5),
+        ] {
+            frame[0x33c] = original;
+            let before = frame.clone();
+            unsafe { scale_flare(frame.as_mut_ptr(), percent, &mut saved) };
+            assert_eq!(frame[0x33c], expected);
+            assert_eq!(saved.len(), usize::from(percent != 100));
+            unsafe { put_back(frame.as_mut_ptr(), &mut saved) };
+            assert_eq!(frame, before);
+        }
     }
 
     #[test]

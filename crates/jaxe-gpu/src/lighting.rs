@@ -168,7 +168,46 @@ pub(crate) fn pass(hash: &str) -> Option<usize> {
     }
 }
 
+/// Restrict high-volume recording diagnostics to a chosen frame window.
+/// These are CPU recording events and cannot prove a GPU pass completed.
+pub(crate) fn trace_frame() -> Option<u64> {
+    static WINDOW: OnceLock<Option<std::ops::Range<u64>>> = OnceLock::new();
+    let window = WINDOW
+        .get_or_init(|| {
+            let value = std::env::var("JAXE_OPTICS_TRACE").ok()?;
+            if value == "1" {
+                return Some(0..u64::MAX);
+            }
+            let (start, end) = value.split_once("..")?;
+            Some(start.parse().ok()?..end.parse().ok()?)
+        })
+        .as_ref()?;
+    let frame = crate::frame::current();
+    window.contains(&frame).then_some(frame)
+}
+
+pub(crate) fn trace_pass(frame: u64, hash: &str, recorded: bool, queried: bool) {
+    if let Ok(id) = u64::from_str_radix(hash, 16)
+        && let Some(pass) = jaxe_shader::emit::optics::pass(id)
+    {
+        tracing::info!(frame, hash, pass, recorded, queried, "optics pass");
+    }
+}
+
+fn histogram_wait(hash: &str, bound: bool) -> bool {
+    static WAIT: OnceLock<bool> = OnceLock::new();
+    bound
+        && hash == "214cae4f6e1ef745"
+        && *WAIT.get_or_init(|| std::env::var("JAXE_EXPOSURE_WAIT").as_deref() == Ok("1"))
+}
+
 pub(crate) fn dispatch(list: &HostList, shader: &crate::pipeline::Shader, bound: bool) {
+    if let Some(frame) = trace_frame() {
+        trace_pass(frame, &shader.hash, bound, false);
+    }
+    if histogram_wait(&shader.hash, bound) {
+        crate::barriers::histogram_wait(list);
+    }
     if !jaxe_shader::emit::host_is_amd_vendor() {
         return;
     }

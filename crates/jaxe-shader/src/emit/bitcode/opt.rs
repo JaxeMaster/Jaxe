@@ -712,7 +712,13 @@ impl Module {
                     changed |= self.simplify_select_trees();
                     changed |= self.narrow_guarded_selects();
                     changed |= self.prune();
-                    changed |= self.branch_on_plain_conditions();
+                    // Jaxe already normalizes these branches on all hosts.
+                    // Preserve that behavior and expose ZonX's AMD opt-out.
+                    if !super::super::lower::host_is_amd_vendor()
+                        || super::super::lower::amd_plain_branches()
+                    {
+                        changed |= self.branch_on_plain_conditions();
+                    }
                     let reached = if passes & DEAD != 0 {
                         let effects = self.effects();
                         Some(self.drop_dead_insts(&effects))

@@ -123,7 +123,7 @@ impl Figures {
         let target = self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST));
         // `JAXE_VRAM_TARGET_PCT=<50..95>`: a lower target, as a share of the budget (8 GB cards: 88, from
         // victory-bogdy V1.8, where 94% ran close enough to the edge to hang the device and drop textures in bulk).
-        match target_pct() {
+        match target_pct().or_else(auto::percent) {
             Some(pct) => target.min(self.budget / 100 * pct),
             None => target,
         }
@@ -153,6 +153,7 @@ struct Look {
     frame: u64,
     at: Option<Instant>,
     figures: Option<Figures>,
+    shared: Option<(u64, u64)>,
     heaps: u64,
 }
 
@@ -160,6 +161,7 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     frame: 0,
     at: None,
     figures: None,
+    shared: None,
     heaps: 0,
 });
 /// The card's room under the target at the last look, with the count of
@@ -214,31 +216,42 @@ pub(crate) fn set_room(room: Option<u64>) {
     publish_room(&ROOM_LOOK, room);
 }
 
+struct Sample {
+    figures: Option<Figures>,
+    heaps: u64,
+    shared: Option<(u64, u64)>,
+    placed: u64,
+}
+
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look() -> Sample {
     let frame = crate::frame::current();
     let mut l = LOOK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Capture placements before releasing LOOK. A refresh resets the
+    // counter, so reading it afterwards could pair two different frames.
+    let sample = |figures, heaps, shared| Sample {
+        figures,
+        heaps,
+        shared,
+        placed: PLACED_SINCE.load(Relaxed),
+    };
     if l.at
         .is_some_and(|at| l.frame == frame && at.elapsed() < HELD)
     {
-        return (l.figures, l.heaps);
+        return sample(l.figures, l.heaps, l.shared);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host()
-        .and_then(|h| h.video_memory())
-        .map(|[system, used, ..]| Figures {
-            budget: if asked == 0 {
-                system
-            } else {
-                system.min(asked)
-            },
-            system,
-            used,
-        });
+    let groups = crate::host::host().and_then(|h| h.video_memory());
+    l.shared = groups.map(|[_, _, budget, used]| (used, budget));
+    l.figures = groups.map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(
         &ROOM_LOOK,
@@ -250,13 +263,13 @@ fn look() -> (Option<Figures>, u64) {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    (l.figures, l.heaps)
+    sample(l.figures, l.heaps, l.shared)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
 /// system reports no figures.
 pub(crate) fn figures() -> Option<Figures> {
-    look().0
+    look().figures
 }
 
 /// The texture detail the player asked for (`jaxe_game` `settings.rs`
@@ -295,6 +308,14 @@ pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
 }
 
+pub(crate) mod auto;
+pub(crate) mod rx6000;
+
+/// Additional distance-aware reduction for the band selected by the title.
+pub fn texture_drop_for_band(band: u32) -> u32 {
+    auto::drop_at(band, texture_drop())
+}
+
 /// The texture detail's line for the menu: empty when it takes effect.
 pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
@@ -304,15 +325,20 @@ pub fn texture_drop_status() -> String {
     }
 }
 
+fn growth_fits(used: u64, target: u64, grown: u64, placed: u64, bytes: u64) -> bool {
+    u128::from(used) + u128::from(grown) + u128::from(placed) + u128::from(bytes) <= u128::from(target)
+}
+
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// what those heaps grew by since the frame's look, stays at or under the
+/// heap growth and direct placements since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else {
+    let sample = look();
+    let Some(f) = sample.figures else {
         return true;
     };
-    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(sample.heaps));
+    auto::level() == 0 && growth_fits(f.used, f.target(), grown, sample.placed, bytes)
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -571,6 +597,14 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     #[test]
+    fn growth_accounts_for_placements_since_the_same_sample() {
+        assert!(growth_fits(7000, 7200, 64, 72, 64));
+        assert!(!growth_fits(7000, 7200, 64, 73, 64));
+        assert!(growth_fits(7073, 7201, 64, 0, 64));
+        assert!(!growth_fits(u64::MAX, u64::MAX, 0, 1, 0));
+    }
+
+    #[test]
     fn copies_are_packed_only_on_an_amd_card_under_the_share_line() {
         let gb = |n: u64| n << 30;
         assert!(packs_on(true, gb(6) + (512 << 20)));
@@ -649,10 +683,12 @@ mod tests {
     fn a_reader_never_pairs_one_looks_count_with_anothers_room() {
         static WORD: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
         static DONE: AtomicBool = AtomicBool::new(false);
+        static STARTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let readers: Vec<_> = (0..3)
             .map(|_| {
                 std::thread::spawn(|| {
                     let (mut reads, mut last) = (0u64, 0u64);
+                    STARTED.fetch_add(1, Relaxed);
                     while !DONE.load(Relaxed) {
                         let (count, room) = read_room(&WORD);
                         if count == 0 {
@@ -672,6 +708,10 @@ mod tests {
                 })
             })
             .collect();
+        // Under a loaded test run the writer could finish before a reader is scheduled.
+        while STARTED.load(Relaxed) == 0 {
+            std::thread::yield_now();
+        }
         for count in 1..=200_000 {
             publish_room(&WORD, Some(room_of(count)));
         }

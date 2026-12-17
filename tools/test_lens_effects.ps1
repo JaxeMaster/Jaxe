@@ -1,0 +1,136 @@
+# Run in a fresh Windows PowerShell or pwsh STA process. No game or visible window.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [string]$Build = "$PSScriptRoot\..\target")
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+$Root = Split-Path (Resolve-Path $Launcher).Path
+$Bin = (Resolve-Path $Build).Path
+$ExeMain = Join-Path $Bin 'release\jaxe.exe'
+if (!(Test-Path -LiteralPath $ExeMain)) {
+    $Bin = Join-Path $Bin 'bin'
+    $ExeMain = Join-Path $Bin 'jaxe.exe'
+}
+$ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
+$hw = @{Gen='RDNA4'; IsAMD=$true; VramGB=16}
+$script:FlareEngines = @{}
+$script:i18n = @{English=@{}}
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$errors)
+if ($errors) { throw $errors[0] }
+# Load the real helper functions, without running launcher startup, hardware probes or downloads.
+foreach ($node in $ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.FunctionDefinitionAst] -or
+        $n -is [Management.Automation.Language.AssignmentStatementAst]
+}, $false)) {
+    if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+            $node.Name -notin 'Test-WindowsHdr','Get-UltrawideSize','Show-Tier') -or
+        ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+            $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|FlareChoices|help)$')) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+function Test-WindowsHdr { $false }
+function Get-UltrawideSize { $null }
+function Show-Tier {
+    Read-Form
+    $script:flareVisible = Test-FlareEngine $ExeMain
+    Update-LensEffectsView
+}
+$s = [ordered]@{}
+foreach ($key in $Defaults.Keys) { $s[$key] = $Defaults[$key] }
+$s.Engine = 'Newest'
+$s.Resolution = '1080p'
+$source = $ast.Extent.Text
+$start = $source.IndexOf('# ---- the application and its look ----')
+$end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
+. ([scriptblock]::Create($source.Substring($start, $end - $start)))
+$script:uiRows = @{}
+$boxes = @{}; $choices = @{}; $labels = @{}; $keyPage = @{}
+$pDe = [pscustomobject]@{ Key='Detail'; Body=(New-Stack); Sections=(New-Object Collections.ArrayList) }
+$start = $source.IndexOf('$script:lensSection = New-UiSection')
+$end = $source.IndexOf('# =============================== Neural Rendering', $start)
+. ([scriptblock]::Create($source.Substring($start, $end - $start)))
+$script:ready = $true
+Show-Tier
+
+$performance = 'JAXE_SUBMIT_AHEAD','JAXE_SEND_AS_PREPARED','JAXE_FOLD_SENDS','JAXE_ASYNC_RESIDENT'
+$baseline = Get-Launch $hw $s
+foreach ($key in $performance) {
+    if ($baseline.Env[$key] -ne 1) { throw "Missing current engine default $key" }
+}
+$previousExtra = $s.Extra
+$s.Extra = (($performance + 'JAXE_AMD_SKIP_LENS_PREPASS','JAXE_GI_REFLECT_FIX','JAXE_CULL_FIRST','JAXE_AMD_PLAIN_BRANCHES') | ForEach-Object { "$_=0" }) -join ';'
+$comparison = Get-Launch $hw $s
+foreach ($entry in $s.Extra -split ';') {
+    $key = $entry.Split('=')[0]
+    if ("$($comparison.Env[$key])" -ne '0') { throw "Lost comparison setting $key" }
+}
+$s.Extra = $previousExtra
+
+function Assert-Settings($expected, $rows) {
+    $visible = @($script:lensSection.Items | Where-Object { $_.Border.Visibility -eq 'Visible' })
+    if ($visible.Count -ne $rows) { throw "Expected $rows visible rows. Got $($visible.Key -join ', ')" }
+    $launch = Get-Launch $hw $s
+    $keys = @($launch.Env.Keys | Where-Object { $_ -match '^JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)$' })
+    if ($keys.Count -ne $expected.Count) { throw "Unexpected controls for $($s.LensEffects) $keys" }
+    foreach ($k in $expected.Keys) {
+        if ($launch.Env[$k] -cne $expected[$k]) { throw "Incorrect $k for $($s.LensEffects)" }
+    }
+    if ($launch.Game.lens_flare_intensity -ne '1.0') { throw 'Master slider overwritten' }
+}
+
+if (!$boxes.LensEffects.IsEnabled) { throw $script:uiRows.LensEffects.Hint.Text }
+Assert-Settings @{} 2
+$boxes.LensEffects.SelectedIndex = 1
+Assert-Settings @{JAXE_STARBURST='65';JAXE_LENS_GHOSTS='50';JAXE_SOFT_BLOOM='1'} 2
+$boxes.LensEffects.SelectedIndex = 2
+Assert-Settings @{} 7
+if ($script:uiRows.StarburstStrength.ProfBtn.Visibility -ne 'Collapsed') { throw 'Unexpected profile button' }
+foreach ($index in 0..20) {
+    $boxes.StarburstStrength.Value = $index
+    $boxes.GhostStrength.Value = 20 - $index
+    $envMap = @{}
+    Set-LensEffects $hw $s $envMap
+    $stars = if ($envMap.ContainsKey('JAXE_STARBURST')) { [int]$envMap.JAXE_STARBURST } else { 100 }
+    $ghosts = if ($envMap.ContainsKey('JAXE_LENS_GHOSTS')) { [int]$envMap.JAXE_LENS_GHOSTS } else { 100 }
+    if ($stars -ne 5 * $index -or $ghosts -ne 100 - 5 * $index) { throw "Gain mismatch at $index" }
+}
+$boxes.StarburstStrength.Value = 5
+$boxes.GhostStrength.Value = 0
+$boxes.LensBloom.SelectedIndex = 1
+$boxes.LensPrecision.SelectedIndex = 3
+$boxes.LensExposure.SelectedIndex = 3
+$custom = @{JAXE_STARBURST='25';JAXE_LENS_GHOSTS='0';JAXE_SOFT_BLOOM='1';JAXE_GLARE_PRECISION='1'
+    JAXE_BLOOM_PRECISION='1';JAXE_EXPOSURE_WAIT='1';JAXE_UPSCALER_AUTO_EXPOSURE='1'}
+Assert-Settings $custom 7
+$Ini = [IO.Path]::GetTempFileName()
+try {
+    $s.GameDir = $Root
+    Save-Settings $s
+    $loaded = Load-Settings
+    foreach ($key in $script:lensSection.Items.Key) {
+        if ($loaded[$key] -ne $s[$key]) { throw "Saved value lost for $key" }
+    }
+} finally { Remove-Item -LiteralPath $Ini }
+$boxes.LensEffects.SelectedIndex = 0
+Assert-Settings @{} 2
+$boxes.LensEffects.SelectedIndex = 2
+Assert-Settings $custom 7
+$s.Extra = 'JAXE_LENS_GHOSTS=20'
+$custom.JAXE_LENS_GHOSTS='20'
+Assert-Settings $custom 7
+$s.Extra = ''
+$script:lensSection.Wrap.Measure([Windows.Size]::new(820, 1200))
+if ($script:lensSection.Wrap.DesiredSize.Height -le 0) { throw 'Empty section' }
+$s.Engine = 'RX 6000 build'
+# Pretend the alternate package is present. Get-Launch only needs its path.
+$alternate = $ExeRx6000
+try {
+    $ExeRx6000 = $ExeMain
+    $legacy = Get-Launch $hw $s
+    foreach ($key in $performance) {
+        if ($legacy.Env.Contains($key)) { throw "Legacy package received $key" }
+    }
+} finally { $ExeRx6000 = $alternate }
+Update-LensEffectsView
+if ($boxes.LensEffects.IsEnabled -or $script:uiRows.LensEffects.Hint.Text -notmatch 'Newest') { throw 'Missing engine guidance' }
+'WPF lens controls, presets, launch mapping, custom restore and engine guidance passed'

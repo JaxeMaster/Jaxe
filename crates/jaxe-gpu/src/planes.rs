@@ -82,7 +82,7 @@ cbuffer Params : register(b0) {
     float4 warp_r0;   // xyz row 0, w tan(half horizontal FOV)
     float4 warp_r1;   // xyz row 1, w tan(half vertical FOV)
     float4 warp_r2;   // xyz row 2, w 1.0 when on
-    float4 warp_ex;   // x zoom factor (overscan), y edge mode (0 stretch, 1 mirror, 2 black, 3 fade), z 1: hud_free bound, w 1: sharp lookup
+    float4 warp_ex;   // x zoom factor, y edge mode, z 1: hud_free bound, w 1: sharp lookup
 };
 // Where the screen point `uv` of the turned camera was in the scene plane (rotation only, no depth).
 float2 warped(float2 uv) {
@@ -523,8 +523,18 @@ pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     aspect_viewport_for(buf, win)
 }
 
-/// Records the one draw both entry points use. `constants` is the whole
-/// eight-dword root constant block the shader declares.
+/// Keep the same rotation and zoom in both draws. Only the displayed picture
+/// uses the third SRV to preserve an interface already blended into the scene.
+fn root_constants(base: [u32; 8], warp: Option<&[u32; 16]>, hud_free: bool) -> [u32; 24] {
+    let mut all = [0u32; 24];
+    all[..8].copy_from_slice(&base);
+    if let Some(w) = warp {
+        all[8..].copy_from_slice(w);
+        all[22] = if hud_free { 1.0f32.to_bits() } else { 0 };
+    }
+    all
+}
+
 fn draw(
     host: &crate::host::Host,
     list: &ID3D12GraphicsCommandList,
@@ -534,9 +544,9 @@ fn draw(
     base: (&ID3D12Resource, DXGI_FORMAT),
     overlay: Option<(&ID3D12Resource, DXGI_FORMAT)>,
     blend: bool,
-    fit_window: bool,
+    fitted: Option<D3D12_VIEWPORT>,
     constants: [u32; 8],
-    warp: bool,
+    warp: Option<crate::framewarp::Draw<'_>>,
 ) -> bool {
     let Some(pass) = pass(&host.device) else {
         return false;
@@ -544,9 +554,8 @@ fn draw(
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else {
         return false;
     };
-    // Two adjacent slots. One is left unused at the end so a descriptor
-    // table of two never runs past the heap.
-    let slot = pass.next.fetch_add(3, Ordering::Relaxed) % (VIEWS - 2);
+    // Wrap only between complete tables of three adjacent SRVs.
+    let slot = (pass.next.fetch_add(1, Ordering::Relaxed) % (VIEWS / 3)) * 3;
     let view = |format: DXGI_FORMAT| D3D12_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
         ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -571,7 +580,7 @@ fn draw(
         ptr: pass.gpu + u64::from(slot * pass.step),
     };
     let target = host.rtv(0, Some(back), None);
-    // SAFETY: an open list; two slots of our heap; live resources and objects
+    // SAFETY: an open list; three slots of our heap; live resources and objects
     // (the pass's own live as long as the process).
     unsafe {
         host.device
@@ -581,11 +590,11 @@ fn draw(
             .CreateShaderResourceView(second, Some(&view(second_view)), cpu_over);
         crate::shows::wrote(cpu_over, Some(second), "as a pass's view of a plane");
         // Third slot: frame warp's picture without the interface, else the base again (never read then).
-        let hud_free = if warp { crate::framewarp::hud_free() } else { None };
+        let hud_free = warp.and_then(|w| w.hud_free);
         let cpu_hud = D3D12_CPU_DESCRIPTOR_HANDLE {
             ptr: cpu_over.ptr + pass.step as usize,
         };
-        let third = hud_free.as_ref().unwrap_or(base.0);
+        let third = hud_free.unwrap_or(base.0);
         host.device
             .CreateShaderResourceView(third, Some(&view(base.1)), cpu_hud);
         crate::shows::wrote(cpu_hud, Some(third), "as a pass's view of a plane");
@@ -593,14 +602,7 @@ fn draw(
         list.SetGraphicsRootSignature(&pass.root);
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
-        let mut all = [0u32; 24];
-        all[..8].copy_from_slice(&constants);
-        if warp && let Some(w) = crate::framewarp::constants(size) {
-            all[8..].copy_from_slice(&w);
-            if hud_free.is_some() {
-                all[22] = 1.0f32.to_bits();
-            }
-        }
+        let all = root_constants(constants, warp.map(|w| w.constants), hud_free.is_some());
         list.SetGraphicsRoot32BitConstants(1, all.len() as u32, all.as_ptr().cast(), 0);
         let full = D3D12_VIEWPORT {
             TopLeftX: 0.0,
@@ -610,7 +612,6 @@ fn draw(
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
-        let fitted = fit_window.then(|| aspect_viewport(size)).flatten();
         let vp = fitted.unwrap_or(full);
         if !blend && fitted.is_some() {
             list.ClearRenderTargetView(target, &[0.0, 0.0, 0.0, 1.0], None);
@@ -642,19 +643,7 @@ pub(crate) fn record(
     plane: &ID3D12Resource,
     viewed: DXGI_FORMAT,
     blend: bool,
-    warp: bool,
 ) -> bool {
-    let exposure_mul = if blend { 1.0f32 } else { exposure_ev().exp2() };
-    let constants = [
-        exposure_mul.to_bits(),
-        crate::hdr::paper_white().to_bits(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-    ];
     draw(
         host,
         list,
@@ -664,26 +653,97 @@ pub(crate) fn record(
         (plane, viewed),
         None,
         blend,
-        true,
-        constants,
-        warp && !blend,
+        aspect_viewport(size),
+        sdr_constants(blend),
+        None,
     )
 }
 
-/// [`record`] of an opaque plane filling `back` whole (no letterbox, no exposure: applied when it is shown),
-/// turned by frame warp when `warp`: frame generation's copy of an SDR scene.
-pub(crate) fn record_whole(
-    host: &crate::host::Host,
-    list: &ID3D12GraphicsCommandList,
-    back: &ID3D12Resource,
-    size: [u32; 2],
-    format: DXGI_FORMAT,
-    plane: &ID3D12Resource,
-    viewed: DXGI_FORMAT,
-    warp: bool,
-) -> bool {
-    let constants = [1.0f32.to_bits(), crate::hdr::paper_white().to_bits(), 0, 0, 0, 0, 0, 0];
-    draw(host, list, back, size, format, (plane, viewed), None, false, false, constants, warp)
+fn sdr_constants(blend: bool) -> [u32; 8] {
+    let exposure = if blend { 1.0f32 } else { exposure_ev().exp2() };
+    [
+        exposure.to_bits(),
+        crate::hdr::paper_white().to_bits(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]
+}
+
+/// All parameters that must match between the real picture and the UI-free
+/// picture used by frame generation. Only the interface differs between them.
+#[derive(Clone, Copy)]
+pub(crate) struct Scene<'a> {
+    base: (&'a ID3D12Resource, DXGI_FORMAT),
+    overlay: Option<(&'a ID3D12Resource, DXGI_FORMAT)>,
+    fitted: Option<D3D12_VIEWPORT>,
+    constants: [u32; 8],
+    warp: Option<crate::framewarp::Draw<'a>>,
+}
+
+impl<'a> Scene<'a> {
+    pub(crate) fn new(
+        base: (&'a ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
+        overlay: Option<(&'a ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
+        out: Option<crate::hdr::Out>,
+        window: Option<[u32; 2]>,
+        warp: Option<crate::framewarp::Draw<'a>>,
+    ) -> Self {
+        let mut constants = match out {
+            Some(out) => hdr_constants(base.2, overlay.map(|o| o.2), out),
+            None => sdr_constants(false),
+        };
+        // Intermediate pictures get exposure and letterboxing when shown.
+        if window.is_none() {
+            constants[0] = 1.0f32.to_bits();
+        }
+        Self {
+            base: (base.0, base.1),
+            overlay: overlay.map(|o| (o.0, o.1)),
+            fitted: window.and_then(aspect_viewport),
+            constants,
+            warp,
+        }
+    }
+
+    /// None means the back buffer already contains just the scene.
+    pub(crate) fn without_interface(mut self) -> Option<Self> {
+        if let Some(h) = self.warp.as_mut().and_then(|w| w.hud_free.take()) {
+            self.base.0 = h;
+        } else if self.overlay.is_none() {
+            return None;
+        }
+        self.overlay = None;
+        self.constants[4] = 0; // over_space
+        self.constants[5] = 0; // over_on
+        Some(self)
+    }
+
+    pub(crate) fn record(
+        self,
+        host: &crate::host::Host,
+        list: &ID3D12GraphicsCommandList,
+        target: &ID3D12Resource,
+        size: [u32; 2],
+        format: DXGI_FORMAT,
+    ) -> bool {
+        draw(
+            host,
+            list,
+            target,
+            size,
+            format,
+            self.base,
+            self.overlay,
+            false,
+            self.fitted,
+            self.constants,
+            self.warp,
+        )
+    }
 }
 
 fn hdr_constants(
@@ -703,71 +763,176 @@ fn hdr_constants(
     ]
 }
 
-/// Records the HDR composer: `base` (the scene) and an optional `overlay`
-/// (the title's interface), each read in its own `Space`, blended in linear
-/// light and written as `out`. The base is always opaque, so this draws with
-/// no hardware blending.
-pub(crate) fn record_hdr(
-    host: &crate::host::Host,
-    list: &ID3D12GraphicsCommandList,
-    back: &ID3D12Resource,
-    size: [u32; 2],
-    format: DXGI_FORMAT,
-    base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
-    overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
-    out: crate::hdr::Out,
-    warp: bool,
-) -> bool {
-    let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
-    let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
-    draw(
-        host,
-        list,
-        back,
-        size,
-        format,
-        (base.0, base.1),
-        overlay,
-        false,
-        true,
-        constants,
-        warp,
-    )
-}
-
-/// [`record_hdr`] filling `back` whole, with no letterbox: a plane converted
-/// into an intermediate picture of the same size, not shown in the window.
-pub(crate) fn record_hdr_whole(
-    host: &crate::host::Host,
-    list: &ID3D12GraphicsCommandList,
-    back: &ID3D12Resource,
-    size: [u32; 2],
-    format: DXGI_FORMAT,
-    base: (&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space),
-    overlay: Option<(&ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
-    out: crate::hdr::Out,
-    warp: bool,
-) -> bool {
-    let constants = hdr_constants(base.2, overlay.map(|(_, _, space)| space), out);
-    let overlay = overlay.map(|(resource, viewed, _)| (resource, viewed));
-    draw(
-        host,
-        list,
-        back,
-        size,
-        format,
-        (base.0, base.1),
-        overlay,
-        false,
-        false,
-        constants,
-        warp,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framewarp_preserves_projection_in_both_root_constant_blocks() {
+        let warp = crate::framewarp::shader_constants(0.04, -0.02, 1.2, 0.7, 0.04);
+        let base = hdr_constants(crate::hdr::Space::Pq2020, None, crate::hdr::Out::Pq);
+        let mut displayed = root_constants(base, Some(&warp), true);
+        let bare = root_constants(base, Some(&warp), false);
+        assert_eq!(displayed[22], 1.0f32.to_bits());
+        displayed[22] = 0;
+        assert_eq!(displayed, bare);
+        assert_eq!(&bare[8..], &warp);
+        assert_eq!(bare[19], 1.0f32.to_bits());
+        assert_eq!(bare[20], (1.0f32 / 1.04).to_bits());
+        assert_eq!(&root_constants(base, None, false)[8..], &[0; 16]);
+    }
+
+    #[test]
+    fn framewarp_shader_compiles() {
+        use windows::core::s;
+        crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1")).unwrap();
+    }
+
+    /// A right turn moves a black/white boundary left, while a red HUD strip
+    /// stays put on the display and is absent from the generation input.
+    #[test]
+    #[ignore = "requires an isolated D3D12 host"]
+    fn framewarp_matches_scene_pixels_with_and_without_interface() {
+        use crate::hdr::{Out, Space};
+        use crate::host::transition;
+        let host = crate::host::host().expect("D3D12");
+        eprintln!("Testing frame warp on {}", host.adapter_name());
+        let size = [128, 64];
+        let constants = crate::framewarp::shader_constants(0.125f32.atan(), 0.0, 1.0, 0.5, 0.0);
+        for (format, space, out, separate) in [
+            (DXGI_FORMAT_R8G8B8A8_UNORM, Space::Gamma22, None, false),
+            (
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+                Space::Pq2020,
+                Some(Out::Pq),
+                false,
+            ),
+            (
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+                Space::Pq2020,
+                Some(Out::Pq),
+                true,
+            ),
+            (
+                DXGI_FORMAT_R10G10B10A2_UNORM,
+                Space::Linear709,
+                Some(Out::Pq),
+                true,
+            ),
+        ] {
+            let rt = D3D12_RESOURCE_STATE_RENDER_TARGET;
+            let source_format = if space == Space::Linear709 {
+                DXGI_FORMAT_R16G16B16A16_FLOAT
+            } else {
+                format
+            };
+            let make = |format| {
+                crate::dlssfg::texture(
+                    &D3D12_RESOURCE_DESC {
+                        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                        Width: size[0] as u64,
+                        Height: size[1],
+                        DepthOrArraySize: 1,
+                        MipLevels: 1,
+                        Format: format,
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                        ..Default::default()
+                    },
+                    rt,
+                )
+                .unwrap()
+            };
+            let [bare, ui, display, generation] = [source_format, format, format, format].map(make);
+            let commands = host.new_list().unwrap();
+            let list = &commands.list;
+            // SAFETY: the four targets live through synchronous execution. Only the two
+            // input textures are sampled. Each mapped read is inside the first row.
+            unsafe {
+                for (target, scene, hud) in [(&bare, true, false), (&ui, !separate, true)] {
+                    let view = host.rtv(0, Some(target), None);
+                    list.ClearRenderTargetView(view, &[0.0; 4], None);
+                    if scene {
+                        let right = RECT {
+                            left: 64,
+                            top: 0,
+                            right: 128,
+                            bottom: 64,
+                        };
+                        list.ClearRenderTargetView(view, &[1.0; 4], Some(&[right]));
+                    }
+                    if hud {
+                        let strip = RECT {
+                            left: 32,
+                            top: 0,
+                            right: 40,
+                            bottom: 64,
+                        };
+                        list.ClearRenderTargetView(view, &[1.0, 0.0, 0.0, 1.0], Some(&[strip]));
+                    }
+                    list.ResourceBarrier(&[transition(
+                        target,
+                        rt,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
+                let picture = Scene::new(
+                    (if separate { &bare } else { &ui }, source_format, space),
+                    separate.then_some((&ui, format, Space::Pq2020)),
+                    out,
+                    Some(size),
+                    Some(crate::framewarp::Draw {
+                        constants: &constants,
+                        hud_free: (!separate).then_some(&bare),
+                    }),
+                );
+                let scene = picture.without_interface().unwrap();
+                assert!(scene.without_interface().is_none());
+                let buffers = [(picture, &display), (scene, &generation)].map(|(draw, target)| {
+                    assert!(draw.record(host, list, target, size, format));
+                    list.ResourceBarrier(&[transition(
+                        target,
+                        rt,
+                        D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    )]);
+                    crate::capture::read_back(&host.device, list, target).unwrap()
+                });
+                commands.close();
+                host.execute(&[&commands]);
+                host.device.GetDeviceRemovedReason().unwrap();
+                let [shown, input] = buffers.map(|(buffer, footprint)| {
+                    let mut ptr = std::ptr::null_mut();
+                    buffer.Map(0, None, Some(&mut ptr)).unwrap();
+                    let row = ptr
+                        .cast::<u8>()
+                        .add(footprint.Offset as usize)
+                        .cast::<u32>();
+                    let pixels = *row.cast::<[u32; 128]>();
+                    buffer.Unmap(0, None);
+                    pixels
+                });
+                let mask = if out.is_some() { 1023 } else { 255 };
+                let red = |pixel: u32| pixel & mask;
+                let green = |pixel: u32| (pixel / (mask + 1)) & mask;
+                for x in 0..128 {
+                    if (32..40).contains(&x) {
+                        assert!(red(shown[x]) > mask / 2 && green(shown[x]) < mask / 8);
+                        assert!(red(input[x]) < mask / 8);
+                    } else {
+                        assert!(
+                            red(shown[x]).abs_diff(red(input[x])) <= 1,
+                            "{space:?} x={x}"
+                        );
+                    }
+                }
+                // The original edge is at x=64. The chosen yaw should move it to x=56.
+                assert!(green(input[54]) < mask / 8 && green(input[58]) > mask / 3);
+            }
+        }
+    }
 
     #[test]
     fn aspect_viewport_matches_16_9_and_letterboxes_16_10_and_21_9() {

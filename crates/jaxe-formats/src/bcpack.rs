@@ -12,14 +12,13 @@
 //! the BC7 control codes and the dictionaries are constants of the format,
 //! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]).
 //!
-//! Decoding does not stage one record vector for the whole request. A
-//! const-generic [`lanes_strip`] decodes one 256-block strip at a time
-//! straight into the caller's destination while the 256-entry history is
-//! kept across strips, and each block is rebuilt with SWAR helpers.
-
-// merge: upstream's thread-local `RECORDS` scratch (#1585) is not kept: the
-// fork's strip decoder (31446ea9) builds no records vector to reuse.
+//! Standard chunks use fast-bcpack's runtime CPU dispatch. The bounded-memory
+//! reference decoder uses [`lanes_strip`] to emit 256 blocks at a time,
+//! preserving history between strips.
 use std::fmt;
+use std::sync::OnceLock;
+
+use fast_bcpack::format::Mode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Error(pub &'static str);
@@ -54,7 +53,8 @@ mod avx2;
 /// What decides this decoder's output: its source and its tables. The
 /// storage module's store of decoded results is valid only for the decoder
 /// that filled it, and is emptied when either changes.
-pub const IDENTITY: [&[u8]; 3] = [
+pub const IDENTITY: [&[u8]; 4] = [
+    fast_bcpack::VERSION.as_bytes(),
     include_bytes!("bcpack.rs"),
     include_bytes!("bcpack/avx2.rs"),
     BUILTIN,
@@ -253,6 +253,7 @@ fn alloc_boxed_array<T: Default, const N: usize>() -> Box<[T; N]> {
 
 /// The format's constant tables.
 pub struct Tables {
+    fast: Option<Box<fast_bcpack::Tables>>,
     models: Box<[ModelTable; MODELS]>,
     /// Pre-positioned 2x2 quad masks (`bits 0..4` and `bits 8..12`) for BC1/BC3c.
     rank1_quad: [u16; 256],
@@ -567,6 +568,13 @@ impl Tables {
             .collect();
 
         Ok(Tables {
+            // The library assumes standard entropy models and the fixed BC7
+            // dictionary. Arbitrary caller-supplied tables stay on our reader.
+            fast: if !old_bc7 && bytes == BUILTIN {
+                fast_bcpack::Tables::parse(bytes).ok().map(Box::new)
+            } else {
+                None
+            },
             models,
             rank1_quad,
             rank3a_pair,
@@ -591,20 +599,66 @@ pub fn old_bc7_reading() -> bool {
     std::env::var_os("JAXE_BCPACK_OLD_BC7").is_some_and(|v| v == "1")
 }
 
+/// Explicit requests for either original implementation take precedence.
+pub fn fast_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var_os("JAXE_BCPACK_FAST").is_none_or(|v| v != "0")
+            && std::env::var_os("JAXE_BCPACK_SCALAR").is_none_or(|v| v != "1")
+            && std::env::var_os("JAXE_BCPACK_AVX2").is_none_or(|v| v != "1")
+    })
+}
+
 /// Unpacks `src` (BC number `bc`, 1 and 3-7; BC2 is not supported) into
 /// `dst`, whose length gives the block count. The stream carries no size:
 /// zero padding may follow the terminal lane states. Truncation, invalid
 /// states and nonzero tails are errors. On error, earlier strips may already
 /// have been written to `dst`.
 pub fn decode(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
-    let block = match bc {
-        1 | 4 => 8,
-        3 | 5 | 6 | 7 => 16,
+    let mode = match bc {
+        1 => Mode::Bc1,
+        3 => Mode::Bc3,
+        4 => Mode::Bc4,
+        5 => Mode::Bc5,
+        6 => Mode::Bc6h,
+        7 => Mode::Bc7,
         _ => return Err(Error("unsupported BC format")),
     };
-    if dst.is_empty() || !dst.len().is_multiple_of(block) {
+    if dst.is_empty() || !dst.len().is_multiple_of(mode.block_bytes()) {
         return Err(Error("destination is not a whole number of blocks"));
     }
+    if fast_enabled() && try_fast(mode, src, dst, tables) {
+        return Ok(());
+    }
+    decode_reference(bc, src, dst, tables)
+}
+
+fn try_fast(mode: Mode, src: &[u8], dst: &mut [u8], tables: &Tables) -> bool {
+    // Limit temporary output and record storage per worker. The strip
+    // implementation can decode larger requests with constant scratch space.
+    if dst.len() > 4 * 1024 * 1024 {
+        return false;
+    }
+    let Some(fast) = tables.fast.as_deref() else {
+        return false;
+    };
+    // decode() ignores trailing data. Use the consumed count and commit only
+    // after checking padding. Let the reference path diagnose rejected input.
+    let Ok(result) = fast_bcpack::decode_chunk(mode, src, dst.len() / mode.block_bytes(), fast)
+    else {
+        return false;
+    };
+    if !src
+        .get(result.consumed..)
+        .is_some_and(|tail| tail.iter().all(|&b| b == 0))
+    {
+        return false;
+    }
+    dst.copy_from_slice(&result.blocks);
+    true
+}
+
+fn decode_reference(bc: u8, src: &[u8], dst: &mut [u8], tables: &Tables) -> Result<(), Error> {
     match bc {
         1 => decode_bc1(src, dst, tables),
         3 => decode_bc3(src, dst, tables),
@@ -1916,6 +1970,44 @@ fn decode_bc6_with(
 mod tests {
     use super::*;
 
+    #[test]
+    fn fast_matches_strips_and_checks_trailing_bytes() {
+        let t = Tables::parse_with(BUILTIN, false).unwrap();
+        for (bc, mode) in [
+            (1, Mode::Bc1),
+            (3, Mode::Bc3),
+            (4, Mode::Bc4),
+            (5, Mode::Bc5),
+            (6, Mode::Bc6h),
+            (7, Mode::Bc7),
+        ] {
+            for blocks in [1, 257, 1024] {
+                let (mut src, _) = fast_bcpack::encode::synthetic(
+                    mode,
+                    1217,
+                    blocks,
+                    128,
+                    t.fast.as_ref().unwrap(),
+                );
+                let mut expected = vec![0; blocks * mode.block_bytes()];
+                decode_reference(bc, &src, &mut expected, &t).unwrap();
+                let mut out = vec![0xcc; expected.len()];
+                src.extend([0; 8]);
+                assert!(try_fast(mode, &src, &mut out, &t));
+                assert_eq!(out, expected);
+                src.push(1);
+                assert_eq!(
+                    decode(bc, &src, &mut out, &t),
+                    Err(Error("nonzero data after the stream"))
+                );
+                assert!(decode(bc, &src[..src.len() / 2], &mut out, &t).is_err());
+            }
+        }
+        assert!(decode(2, &[], &mut [0; 16], &t).is_err());
+        assert!(decode(1, &[], &mut [0; 7], &t).is_err());
+        assert!(decode(7, &[], &mut [], &t).is_err());
+    }
+
     /// The BC7 dictionary as the console's decoder reads it: the word after
     /// the widths is pixel 0's index (the widths again in all entries but the
     /// first), so set 1 holds only the spilled 32nd word. The old reading
@@ -1926,6 +2018,7 @@ mod tests {
             Tables::parse_with(BUILTIN, false).unwrap(),
             Tables::parse_with(BUILTIN, true).unwrap(),
         );
+        assert!(new.fast.is_some() && old.fast.is_none());
         for (k, ((_, ix), (_, was))) in new.bc7.iter().zip(&old.bc7).enumerate() {
             assert!(
                 ix.bits[1] != 0 || ix.ix[1][1..] == [0; 15],

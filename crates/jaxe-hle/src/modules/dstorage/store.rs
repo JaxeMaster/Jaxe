@@ -220,8 +220,11 @@ fn identity() -> [u8; 32] {
         hash.update(&(part.len() as u64).to_le_bytes());
         hash.update(part);
     }
-    // the A/B switch changes what the decoder writes for BC7
-    hash.update(&[u8::from(jaxe_formats::bcpack::old_bc7_reading())]);
+    // Keep comparisons between the reference and fast decoders independent.
+    hash.update(&[
+        u8::from(jaxe_formats::bcpack::old_bc7_reading()),
+        u8::from(jaxe_formats::bcpack::fast_enabled()),
+    ]);
     *hash.finalize().as_bytes()
 }
 

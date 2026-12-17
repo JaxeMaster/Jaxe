@@ -39,12 +39,6 @@ const KEPT: &[Kept] = &[
         upstream_fnv: 0x8bd579a654de384a,
     },
     Kept {
-        path: "emit/bitcode/opt.rs",
-        ours: 0x357ba3aebda74f2c,
-        upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/opt.rs.txt"),
-        upstream_fnv: 0x53672654e23d2536,
-    },
-    Kept {
         path: "emit/bitcode/pairs.rs",
         ours: 0x4ec22beaaec11e20,
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),

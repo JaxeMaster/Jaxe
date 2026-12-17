@@ -300,7 +300,7 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
                 .map(|c| c.value),
         },
         // A strength from 0 to 1, or off.
-        Target::Sharpening => match text.trim() {
+        Target::LensFlareIntensity | Target::Sharpening => match text.trim() {
             t if t.eq_ignore_ascii_case("off") => Some(0.0),
             t => t.parse::<f64>().ok().filter(|v| (0.0..=1.0).contains(v)),
         },
@@ -401,6 +401,9 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => jaxe_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => jaxe_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
+        Target::LensFlareIntensity => {
+            crate::screenfx::set_flare_strength(value.unwrap_or(crate::screenfx::DEFAULT_FLARE));
+        }
         Target::Sharpening => jaxe_gpu::sharpen::ask(value.unwrap_or(0.0)),
         Target::Exposure => jaxe_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::Borderless => jaxe_gpu::ask_borderless(value.map(|v| v >= 0.5)),
@@ -466,6 +469,11 @@ fn ours(target: Target, value: Option<f64>) {
 const FRAME_RATE_AT: usize = 0x660;
 
 fn display_choice(target: Target, text: &str) -> String {
+    if target == Target::LensFlareIntensity {
+        if let Ok(v) = text.parse::<f64>() {
+            return format!("{:.0}%", v * 100.0);
+        }
+    }
     if target == Target::Language {
         return jaxe_core::i18n::language_name(text)
             .unwrap_or(text)
@@ -537,6 +545,7 @@ fn ours_status(target: Target) -> String {
                 status
             }
         }
+        Target::LensFlareIntensity => crate::screenfx::flare_status(),
         Target::Sharpening => jaxe_gpu::sharpen::status(),
         Target::Exposure => jaxe_gpu::planes::exposure_status(),
         Target::Borderless => jaxe_gpu::borderless_status(),
@@ -946,6 +955,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
             | Target::Borderless
@@ -995,6 +1005,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
             | Target::Borderless

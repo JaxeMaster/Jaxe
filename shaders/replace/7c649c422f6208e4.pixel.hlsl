@@ -743,6 +743,12 @@ void frag_main()
         precise float _179 = _1392 * _2708;
         precise float _180 = _1392 * _2709;
         precise float _181 = _1392 * _2710;
+#ifdef JAXE_SOFT_BLOOM
+        // Compress the added bloom only. One gain for all channels retains the
+        // lamp hue and leaves local exposure and the underlying scene alone.
+        float bloomPeak = max(0.0f, max(_179, max(_180, _181))) * abs(_2605 * TEXCOORD.z);
+        _2605 *= 0.28f / (0.28f + bloomPeak);
+#endif
         float _2720 = mad(_2605, (_1394 || (_2708 == 0.0f)) ? 0.0f : _179, (_2637 || (_2636 == 0.0f)) ? 0.0f : _174);
         float _2721 = mad(_2605, (_1394 || (_2709 == 0.0f)) ? 0.0f : _180, (_2637 || (_2700 == 0.0f)) ? 0.0f : _178);
         float _2722 = mad(_2605, (_1394 || (_2710 == 0.0f)) ? 0.0f : _181, (_2637 || (_2641 == 0.0f)) ? 0.0f : _175);

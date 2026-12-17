@@ -956,13 +956,26 @@ fn overlay_mouse_mapping(
     // On-foot optics use D-pad zoom, including stick-controlled telescope views.
     let scoped = !wheel_active && !stick_camera && !b.uses_wheel()
         && crate::mousehook::is_first_person_aim_camera_active();
-    let zoom_key = if scoped {
-        lock(&SCOPE_SCROLL).direction(now() / 1000)
+    let first_person = crate::firstperson::on() && seat == VehicleSeat::None
+        && !cinematic && !wheel_active && !stick_camera && !b.uses_wheel();
+    let mut scroll = lock(&SCOPE_SCROLL);
+    if first_person && scroll.sight_click(lt_mouse, now() / 1000) {
+        buttons |= RIGHT_STICK;
+    }
+    let lt_mouse = lt_mouse || (first_person && scroll.aim);
+    let zoom_key = if first_person {
+        scroll.key = None;
+        None
+    } else if scoped {
+        scroll.aim = false;
+        scroll.sight_click(false, 0);
+        scroll.direction(now() / 1000)
     } else {
-        *lock(&SCOPE_SCROLL) = ScopeScroll::default();
+        *scroll = ScopeScroll::default();
         wheel_key.filter(|_| (lt_mouse || stick_camera) && seat == VehicleSeat::None
             && !cinematic && !b.uses_wheel())
     };
+    drop(scroll);
     if let Some(key) = zoom_key {
         buttons |= match key {
             mnk::WHEEL_UP => super::UP,
@@ -1220,11 +1233,38 @@ static RADIO_SCROLL: LazyLock<bool> = LazyLock::new(|| {
 static RADIO: Mutex<Option<RadioScroll>> = Mutex::new(None);
 #[derive(Default)]
 struct ScopeScroll {
+    aim: bool,
+    aiming_since: Option<u64>,
+    clicked: bool,
+    click_until: u64,
     key: Option<u8>,
     until_ms: u64,
 }
 
 impl ScopeScroll {
+    // Store the requested trigger state, never a count of wheel notches.
+    fn sights(&mut self, delta: i16) {
+        if delta != 0 {
+            self.aim = delta > 0;
+        }
+    }
+
+    // The title reads RS as look-behind until LT has engaged.
+    fn sight_click(&mut self, manual_aim: bool, ms: u64) -> bool {
+        if !self.aim && !manual_aim {
+            self.aiming_since = None;
+            self.clicked = false;
+            self.click_until = 0;
+            return false;
+        }
+        let start = *self.aiming_since.get_or_insert(ms);
+        if self.clicked != self.aim && ms >= start + 180 && ms >= self.click_until + 40 {
+            self.clicked = self.aim;
+            self.click_until = ms + 70;
+        }
+        ms < self.click_until
+    }
+
     fn scroll(&mut self, delta: i16, ms: u64) {
         if delta != 0 {
             self.key = Some(if delta > 0 { mnk::WHEEL_UP } else { mnk::WHEEL_DOWN });
@@ -1837,11 +1877,15 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     let buttons = unsafe { mouse.Anonymous.Anonymous };
     if buttons.usButtonFlags & 0x0400 != 0
         && !cached_radial_wheel_active()
-        && crate::mousehook::is_first_person_aim_camera_active()
         && !crate::mousehook::is_script_camera_active()
         && !mnk::current().uses_wheel()
     {
-        lock(&SCOPE_SCROLL).scroll(buttons.usButtonData as i16, now() / 1000);
+        let delta = buttons.usButtonData as i16;
+        if crate::firstperson::on() {
+            lock(&SCOPE_SCROLL).sights(delta);
+        } else if crate::mousehook::is_first_person_aim_camera_active() {
+            lock(&SCOPE_SCROLL).scroll(delta, now() / 1000);
+        }
     }
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
         super::prompts::motion(mouse.lLastX, mouse.lLastY);
@@ -2494,6 +2538,47 @@ mod tests {
         let (pad, ended) = ui.step(mode, ctx, PhysMouseButtons::default());
         assert!(ended);
         assert_eq!(pad.buttons & A, 0);
+    }
+
+    #[test]
+    fn sights_follow_the_last_nonzero_delta() {
+        let mut scroll = ScopeScroll::default();
+        for delta in [120, -120] {
+            for _ in 0..10_000 {
+                scroll.sights(delta);
+            }
+            scroll.sights(0);
+            assert_eq!(scroll.aim, delta > 0);
+            scroll.sights(-delta.signum());
+            assert_eq!(scroll.aim, delta < 0);
+        }
+    }
+
+    #[test]
+    fn sights_click_once_after_aim_and_cancel_on_reverse() {
+        let mut scroll = ScopeScroll::default();
+        for ms in 0..1000 {
+            scroll.sights(120);
+            assert_eq!(scroll.sight_click(false, ms), (180..250).contains(&ms));
+        }
+        scroll.sights(-1);
+        assert!(!scroll.sight_click(false, 1000));
+        scroll.sights(1);
+        assert!(!scroll.sight_click(false, 1001));
+        scroll.sights(-1);
+        assert!(!scroll.sight_click(false, 1200));
+    }
+
+    #[test]
+    fn sights_toggle_back_when_manual_aim_stays_held() {
+        let mut scroll = ScopeScroll::default();
+        assert!(!scroll.sight_click(true, 0));
+        scroll.sights(120);
+        assert!(scroll.sight_click(true, 300));
+        assert!(!scroll.sight_click(true, 400));
+        scroll.sights(-1);
+        assert!(scroll.sight_click(true, 410));
+        assert!(!scroll.sight_click(true, 500));
     }
 
     #[test]

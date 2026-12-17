@@ -38,7 +38,7 @@ use crate::pipeline::host::HostPipeline;
 pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
 
 /// Whether draws are looked at for the colour without the interface:
-/// frame generation is on (`crate::dlssfg`), and the capture has not been
+/// frame generation or frame warp is on, and the capture has not been
 /// switched off with `JAXE_FG_HUDLESS=0` (the escape hatch if the composite
 /// detection ever misbehaves on a machine: frame generation then works
 /// exactly as it did before this capture existed).
@@ -56,7 +56,9 @@ pub(crate) fn wanted() -> bool {
         }
     }
     !OFF.load(Ordering::Relaxed)
-        && (crate::dlssfg::generated_each() != 0 || crate::xefg::presents())
+        && (crate::dlssfg::generated_each() != 0
+            || crate::xefg::active()
+            || crate::framewarp::wanted())
 }
 
 /// The host textures of the last presents (their addresses): the textures

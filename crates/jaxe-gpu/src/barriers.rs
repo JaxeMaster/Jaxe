@@ -2080,6 +2080,17 @@ pub(crate) fn title_transition(
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
 }
 
+/// Order the histogram clear before its depth-weighted accumulation dispatch.
+/// This is a compute UAV dependency only. No fence or CPU wait.
+pub(crate) fn histogram_wait(list: &HostList) {
+    let order = Global {
+        sync: [SYNC_COMPUTE_SHADING; 2],
+        access: [ACCESS_UNORDERED_ACCESS; 2],
+    };
+    list.note_gpu_work();
+    record(&list.list7, &[order], &[]);
+}
+
 /// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
 /// global barrier ALL / COMMON to ALL / COMMON.
 pub(crate) fn sync_wait(list: &HostList) {

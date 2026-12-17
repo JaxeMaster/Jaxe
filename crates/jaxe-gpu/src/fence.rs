@@ -144,6 +144,32 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 extern "system" fn release(this: This) -> u32 {
     object::release_boxed::<Fence>(this)
 }
+/// An owned COM reference to a [`Fence`], keeping it alive while a queue holds
+/// a wait or signal (or a deferred late signal) against it even if the title
+/// releases its own reference first.
+pub(crate) struct FenceRef(usize);
+
+impl FenceRef {
+    /// Retains an additional COM reference to `this` (a live [`Fence`]).
+    pub(crate) fn retain(this: This) -> Self {
+        object::add_ref(this);
+        Self(this as usize)
+    }
+
+    pub(crate) fn as_this(&self) -> This {
+        self.0 as This
+    }
+
+    pub(crate) fn addr(&self) -> usize {
+        self.0
+    }
+}
+
+impl Drop for FenceRef {
+    fn drop(&mut self) {
+        release(self.as_this());
+    }
+}
 /// The title's call: the value.
 extern "system" fn completed(this: This) -> u64 {
     let _zone = jaxe_tracy::zone_fine!("fence: completed value");
@@ -181,6 +207,7 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
             // (`crate::host::late`) the signal may be behind them: settle
             // them without holding `fence.waiters` before blocking.
             if crate::host::late() {
+                crate::submitahead::drain(crate::submitahead::Drain::Fence);
                 crate::host::settle_for_fence();
             }
         });
@@ -276,6 +303,17 @@ mod tests {
         fn drop(&mut self) {
             release(self.0);
         }
+    }
+
+    #[test]
+    fn deferred_references_survive_the_title_releasing_its_fence() {
+        let title = TestFence::new(0);
+        let queued = FenceRef::retain(title.ptr());
+        drop(title);
+        let delayed = FenceRef::retain(queued.as_this());
+        drop(queued);
+        set(delayed.as_this(), 42);
+        assert_eq!(value(delayed.as_this()), 42);
     }
 
     fn wait_until_true(flag: &AtomicBool, timeout: Duration) -> bool {

@@ -239,6 +239,43 @@ pub mod conv {
         }
     }
 
+    fn accumulate_scalar(acc: &mut [f32], x: &[f32], h: &[f32]) {
+        for ((a, x), h) in acc
+            .chunks_exact_mut(2)
+            .zip(x.chunks_exact(2))
+            .zip(h.chunks_exact(2))
+        {
+            a[0] += x[0] * h[0] - x[1] * h[1];
+            a[1] += x[0] * h[1] + x[1] * h[0];
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn accumulate_fma(acc: &mut [f32], x: &[f32], h: &[f32]) {
+        use std::arch::x86_64::*;
+        // All three spectra have N floats, interleaved real/imaginary.
+        const { assert!(N.is_multiple_of(8)) }
+        for ((a, x), h) in acc
+            .chunks_exact_mut(8)
+            .zip(x.chunks_exact(8))
+            .zip(h.chunks_exact(8))
+        {
+            // SAFETY: Each chunk holds eight floats. No alignment is required.
+            unsafe {
+                let x = _mm256_loadu_ps(x.as_ptr());
+                let h = _mm256_loadu_ps(h.as_ptr());
+                let imag = _mm256_mul_ps(_mm256_movehdup_ps(x), _mm256_permute_ps::<0xb1>(h));
+                // Subtract in the real lanes and add in the imaginary lanes.
+                let product = _mm256_fmaddsub_ps(_mm256_moveldup_ps(x), h, imag);
+                _mm256_storeu_ps(
+                    a.as_mut_ptr(),
+                    _mm256_add_ps(_mm256_loadu_ps(a.as_ptr()), product),
+                );
+            }
+        }
+    }
+
     pub struct Convolver {
         /// The response's partitions, `N` floats each.
         ir: Vec<f32>,
@@ -248,7 +285,9 @@ pub mod conv {
         pos: usize,
         partitions: usize,
         work: Vec<C>,
-        acc: Vec<C>,
+        acc: Vec<f32>,
+        #[cfg(target_arch = "x86_64")]
+        use_fma: bool,
     }
 
     impl Convolver {
@@ -265,7 +304,11 @@ pub mod conv {
                 pos: 0,
                 partitions,
                 work: vec![(0.0, 0.0); N],
-                acc: vec![(0.0, 0.0); BLOCK],
+                acc: vec![0.0; N],
+                #[cfg(target_arch = "x86_64")]
+                use_fma: is_x86_feature_detected!("avx2")
+                    && is_x86_feature_detected!("fma")
+                    && std::env::var_os("JAXE_DSP_FMA").is_none_or(|v| v != "0"),
             })
         }
 
@@ -285,23 +328,26 @@ pub mod conv {
                 slot[2 * b + 1] = im;
             }
 
-            self.acc.fill((0.0, 0.0));
+            self.acc.fill(0.0);
             for k in 0..self.partitions {
                 let t = (self.pos + self.partitions - k) % self.partitions;
                 let x = &self.ring[t * N..][..N];
                 let h = &self.ir[k * N..][..N];
-                for (b, acc) in self.acc.iter_mut().enumerate() {
-                    let (xr, xi) = (x[2 * b], x[2 * b + 1]);
-                    let (hr, hi) = (h[2 * b], h[2 * b + 1]);
-                    acc.0 += xr * hr - xi * hi;
-                    acc.1 += xr * hi + xi * hr;
+                #[cfg(target_arch = "x86_64")]
+                if self.use_fma {
+                    // SAFETY: new checked both CPU features.
+                    unsafe { accumulate_fma(&mut self.acc, x, h) };
+                    continue;
                 }
+                accumulate_scalar(&mut self.acc, x, h);
             }
 
-            work[..BLOCK].copy_from_slice(&self.acc);
+            for (bin, pair) in work[..BLOCK].iter_mut().zip(self.acc.chunks_exact(2)) {
+                *bin = (pair[0], pair[1]);
+            }
             work[BLOCK] = (0.0, 0.0);
             for b in 1..BLOCK {
-                let (re, im) = self.acc[b];
+                let (re, im) = work[b];
                 work[N - b] = (re, -im);
             }
             fft.run(work, true);
@@ -313,6 +359,54 @@ pub mod conv {
                 *out = work[BLOCK + i].0 * scale * g;
             }
             self.pos = (self.pos + 1) % self.partitions;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn complex_product_accumulates_real_and_imaginary_parts() {
+            let x = [2.0, 3.0].repeat(BLOCK);
+            let h = [5.0, 7.0].repeat(BLOCK);
+            let mut acc = vec![1.0; N];
+            accumulate_scalar(&mut acc, &x, &h);
+            assert_eq!(acc, [-10.0, 30.0].repeat(BLOCK));
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                // SAFETY: Both features were detected above.
+                unsafe { accumulate_fma(&mut acc, &x, &h) };
+                assert_eq!(acc, [-21.0, 59.0].repeat(BLOCK));
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[test]
+        fn fma_matches_scalar_across_ring_wraps_and_gain_ramps() {
+            if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")) {
+                return;
+            }
+            let mut seed = 1234u32;
+            let mut sample = || {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                seed as i32 as f32 / i32::MAX as f32 * 0.25
+            };
+            let ir: Vec<_> = (0..7 * N).map(|_| sample()).collect();
+            let mut reference = Convolver::new(&ir).unwrap();
+            reference.use_fma = false;
+            let mut simd = Convolver::new(&ir).unwrap();
+            simd.use_fma = true;
+            for _ in 0..17 {
+                let input = std::array::from_fn(|_| sample());
+                let mut expected = [0.0; BLOCK];
+                let mut actual = [0.0; BLOCK];
+                reference.process(&input, [0.2, 1.0], &mut expected);
+                simd.process(&input, [0.2, 1.0], &mut actual);
+                for (a, b) in actual.into_iter().zip(expected) {
+                    assert!((a - b).abs() < 1e-6, "{a} vs {b}");
+                }
+            }
         }
     }
 }

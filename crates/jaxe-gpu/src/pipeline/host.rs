@@ -633,6 +633,7 @@ fn shadow_pipeline(
 }
 
 pub(crate) struct HostPipeline {
+    pub(crate) coarse_geometry: bool,
     pub(crate) depth_bias: Option<[f32; 3]>,
     _shared_shadow: Option<Arc<ShadowSlot>>,
     /// A compute pipeline (else graphics).
@@ -911,11 +912,30 @@ impl HostPipeline {
                 Ok(root) => root,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host root signature: refused");
-                    suspended(e.code());
+                    root_failure(e.code());
                     return None;
                 }
             };
+        // Each private UAV is accessed only for its exact shader pair. The PSO
+        // cache hashes the selected bytes, while the shader cache stays clean.
+        let probe = mesh.zip(find("pixel")).and_then(|(ms, ps)| {
+            if crate::indirect::mesh_guard_enabled()
+                && let Some(probe) = crate::mesh_report::probe(crate::mesh_report::watch(&ms.hash, &ps.hash))
+                && !ms.translated()?.replaced
+                && !translation(ps, quad)?.replaced
+            {
+                probe.variant(&ms.container)
+            } else {
+                None
+            }
+        });
         let code = |i: usize| {
+            if i == 0 && let Some(dxil) = probe {
+                return D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: dxil.as_ptr().cast(),
+                    BytecodeLength: dxil.len(),
+                };
+            }
             stages
                 .get(i)
                 .and_then(|&(s, _, quad)| translation(s, quad))
@@ -955,7 +975,6 @@ impl HostPipeline {
                 Err(_) if super::blobs::passed_over() => return None,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
-                    suspended(e.code());
                     host.log_messages();
                     return None;
                 }
@@ -975,6 +994,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                coarse_geometry: false,
                 samples: 1,
                 sample_mask: u32::MAX,
                 quad_stage: false,
@@ -1063,6 +1083,7 @@ impl HostPipeline {
                 inputs: Vec::new(),
                 rects: false,
                 state: String::new(),
+                coarse_geometry: false,
                 samples: g.samples.Count.max(1),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
@@ -1170,7 +1191,7 @@ impl HostPipeline {
             // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
             return None;
         }
-        if made.is_err() && rect_gs.is_some() {
+        if rect_gs.is_some() && made.as_ref().is_err_and(|e| !super::blobs::fatal_error(e.code())) {
             // The host refused the geometry stage: once more without it.
             tracing::warn!(
                 ?shaders,
@@ -1213,6 +1234,17 @@ impl HostPipeline {
             slots: g.slots(),
             inputs: g.elements(),
             rects: rect_gs.is_some(),
+            coarse_geometry: !quad
+                && rect_gs.is_none()
+                && g.samples.Count <= 1
+                && g.depth.DepthEnable.as_bool()
+                && g.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
+                && !g.blend.AlphaToCoverageEnable.as_bool()
+                && g.targets.NumRenderTargets >= 2
+                && g.blend.RenderTarget.iter().all(|rt| !rt.BlendEnable.as_bool() && !rt.LogicOpEnable.as_bool())
+                && find("pixel").is_some()
+                && shaders.iter().all(|shader| translation(shader, false).is_some_and(|t|
+                    !t.stores && !t.stores_images && !t.replaced)),
             samples: g.samples.Count.max(1),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
@@ -1535,19 +1567,13 @@ fn code_bytes(code: &D3D12_SHADER_BYTECODE) -> Vec<u8> {
         .to_vec()
 }
 
-/// Whether the driver suspended the device (DXGI_ERROR_DEVICE_SUSPENDED,
-/// 0x887A0005) or removed it (DXGI_ERROR_DEVICE_REMOVED, 0x887A0006): the
-/// card's driver stopped the device while the shaders were being built, so
-/// everything after it is refused and the shaders never finish. On AMD this
-/// comes from too many parallel driver shader compiles; the worker count is
-/// capped at 8 there (`pipeline::make`), and this line says so.
-fn suspended(code: windows::core::HRESULT) {
-    const DEVICE_SUSPENDED: windows::core::HRESULT = windows::core::HRESULT(0x887A_0005u32 as i32);
-    const DEVICE_REMOVED: windows::core::HRESULT = windows::core::HRESULT(0x887A_0006u32 as i32);
-    if code == DEVICE_SUSPENDED || code == DEVICE_REMOVED {
+/// A DXGI device error alone cannot identify its cause.
+fn root_failure(code: windows::core::HRESULT) {
+    if super::blobs::fatal_error(code) {
+        super::blobs::COMPILER_FAILURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         tracing::error!(
             error = ?code,
-            "the driver stopped the device while building the shaders (the card's own compiler is overloaded): every shader after this is refused until the device is back. Lower the shader workers (JAXE_PRELOAD_THREADS=4) or wait for the driver to recover"
+            "fatal driver or memory error building a root signature. Check the removal reason and DRED. For failures during shader builds try fewer workers (JAXE_PRELOAD_THREADS=4)"
         );
     }
 }
@@ -1598,6 +1624,7 @@ fn root_signature(
         let blob = blob.ok_or_else(windows::core::Error::empty)?;
         let bytes =
             std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        let _permit = super::compile::driver();
         Ok((device.CreateRootSignature(0, bytes)?, bytes.to_vec()))
     }
 }

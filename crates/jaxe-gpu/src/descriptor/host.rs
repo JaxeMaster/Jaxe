@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
-use super::{VIEW_TAG, View, view_at};
+use super::{VIEW_TAG, View, slots::Slots, view_at};
 use crate::host::host;
 
 pub(crate) struct HostHeap {
@@ -31,6 +31,8 @@ pub(crate) struct HostHeap {
     /// title's ([`HostHeap::title_null`]).
     dynamic_base: u32,
     sampler: bool,
+    /// Last completed buffer-view sweep for this heap. Published under HEAP_PICKS.
+    pub(crate) buffer_views_frame: std::sync::atomic::AtomicU64,
     /// View heaps: the title memory the raw view at the first dynamic slot
     /// shows, its first address and its end (both 0: no view), and under
     /// the lock whether its making was tried ([`HostHeap::heap_view`]).
@@ -52,7 +54,7 @@ pub(crate) struct HostHeap {
     kept_flag: Vec<std::sync::atomic::AtomicBool>,
     /// Where the search for free dynamic slots starts, and which are taken
     /// (by lists not yet reset).
-    next: Mutex<(u32, Vec<bool>)>,
+    next: Mutex<Slots>,
     /// How many dynamic slots are free (changed under `next`'s lock): with
     /// fewer than a taker needs, the search is not made.
     free: std::sync::atomic::AtomicU32,
@@ -60,8 +62,7 @@ pub(crate) struct HostHeap {
     /// given back (changed under `next`'s lock; `u32::MAX`: none). Until
     /// something is given back the free runs only shrink, so a run of that
     /// length or longer is refused without the search, which walks the
-    /// whole ring under the lock every taker needs. (A free run that lies
-    /// across the place the search starts from is seen by neither.)
+    /// whole ring under the lock every taker needs.
     too_long: std::sync::atomic::AtomicU32,
     /// View heaps: the bytes per element of the buffer view at each title
     /// slot, for shaders that pick a buffer by an index they compute
@@ -205,6 +206,31 @@ pub(crate) fn view_stride(view: &View) -> Option<u32> {
     } else {
         crate::resource::element(format.0 as u32).map_or(0, |(bytes, _)| bytes as u32)
     })
+}
+
+// A zero stride-table entry disables Radeon heap loads. Clear it before
+// replacing a buffer with a texture or acceleration structure. Enable loads
+// only after writing the new buffer descriptor and its shift.
+fn publish_stride_after_write(view: &View) -> bool {
+    matches!(view, View::Constant(..)) || view_stride(view).is_some()
+}
+
+#[test]
+fn heap_load_publication_order_follows_descriptor_kind() {
+    let mut desc = [0; 10];
+    desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
+    desc[6] = 1; // NumElements
+    desc[7] = 16; // StructureByteStride
+    assert_eq!(view_stride(&View::Shader(0, Some(desc))), Some(16));
+    assert!(publish_stride_after_write(&View::Shader(0, Some(desc))));
+    assert!(publish_stride_after_write(&View::Constant(0, 256)));
+    for kind in [
+        D3D12_SRV_DIMENSION_TEXTURE2D,
+        D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+    ] {
+        desc[1] = kind.0 as u32;
+        assert!(!publish_stride_after_write(&View::Shader(0, Some(desc))));
+    }
 }
 
 /// Host heaps' GPU ranges (start, bytes, bytes per slot, sampler), for
@@ -504,7 +530,10 @@ impl HostHeap {
             dynamic_base + SINGLES + STAGED
         };
         // The dynamic slots that are never handed out.
-        let fixed = if !sampler && crate::lighting_probe::stats::requested() {
+        let fixed = if !sampler && crate::indirect::mesh_guard_enabled() {
+            // The heap view, loop and lighting reports, then one slot per mesh probe.
+            3 + crate::mesh_report::PROBES.len() as u32
+        } else if !sampler && crate::lighting_probe::stats::requested() {
             // Reserve the heap view, loop report and private lighting counters.
             3
         } else if cfg!(feature = "diagnostics") && jaxe_shader::emit::loop_report() {
@@ -521,6 +550,7 @@ impl HostHeap {
             dynamic,
             dynamic_base,
             sampler,
+            buffer_views_frame: std::sync::atomic::AtomicU64::new(u64::MAX),
             heap_view: Default::default(),
             made: Mutex::new(vec![0; count as usize]),
             made_fast: (0..count as usize)
@@ -533,7 +563,7 @@ impl HostHeap {
             // (A view heap's first dynamic slot is the heap view's for good:
             // `HostHeap::heap_view`; with the loop report its second is
             // the report's, `crate::loopreport`.)
-            next: Mutex::new((0, (0..dynamic).map(|at| at < fixed).collect())),
+            next: Mutex::new(Slots::new(dynamic, fixed)),
             free: std::sync::atomic::AtomicU32::new(dynamic.saturating_sub(fixed)),
             too_long: std::sync::atomic::AtomicU32::new(u32::MAX),
             strides_held: if strides.is_some() && crate::perf_flags::opt_view_mirror() {
@@ -588,6 +618,7 @@ impl HostHeap {
             #[cfg(feature = "diagnostics")]
             crate::loopreport::show(&h, dynamic_base);
             crate::lighting_probe::stats::show(&h, dynamic_base);
+            crate::mesh_report::show(&h, dynamic_base);
         }
         Some(h)
     }
@@ -1030,31 +1061,13 @@ impl HostHeap {
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::DynamicAsked, 1);
         let mut guard = self.next.lock().unwrap_or_else(|e| e.into_inner());
-        let (next, taken) = &mut *guard;
         let enough = self.free.load(std::sync::atomic::Ordering::Relaxed) >= n
             && n < self.too_long.load(std::sync::atomic::Ordering::Relaxed);
-        let n = n as usize;
-        // Search from `next` on, then from the start.
-        let starts = (*next as usize..self.dynamic as usize).chain(0..*next as usize);
-        let mut run = 0;
-        let mut found = None;
-        let mut last = usize::MAX;
-        for at in starts.take(if enough { self.dynamic as usize } else { 0 }) {
-            // A run cannot wrap past the end.
-            if at != last.wrapping_add(1) {
-                run = 0;
-            }
-            last = at;
-            run = if taken[at] { 0 } else { run + 1 };
-            if run == n {
-                found = Some(at + 1 - n);
-                break;
-            }
-        }
+        let found = if enough { guard.take(n as usize) } else { None };
         let Some(first) = found else {
             if enough {
                 self.too_long
-                    .fetch_min(n as u32, std::sync::atomic::Ordering::Relaxed);
+                    .fetch_min(n, std::sync::atomic::Ordering::Relaxed);
             }
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| {
@@ -1076,12 +1089,9 @@ impl HostHeap {
             crate::copystat::C::DynamicNs,
             started.elapsed().as_nanos() as u64,
         );
-        taken[first..first + n].fill(true);
-        self.free
-            .fetch_sub(n as u32, std::sync::atomic::Ordering::Relaxed);
+        self.free.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         drawstat::free_left(self.free.load(std::sync::atomic::Ordering::Relaxed));
-        *next = ((first + n) % self.dynamic as usize) as u32;
         Some(self.dynamic_base + first as u32)
     }
 
@@ -1513,17 +1523,8 @@ impl HostHeap {
                 let Some(at) = first.checked_sub(self.dynamic_base) else {
                     continue;
                 };
-                let end = at.saturating_add(n).min(self.dynamic) as usize;
-                let Some(slots) = guard.1.get_mut(at as usize..end) else {
-                    continue;
-                };
-                for (i, taken) in slots.iter_mut().enumerate() {
-                    if !*taken {
-                        continue;
-                    }
-                    *taken = false;
-                    released_slots += 1;
-                    let idx = (self.dynamic_base + at) as usize + i;
+                released_slots += guard.release(at, n, |slot| {
+                    let idx = self.dynamic_base as usize + slot;
                     if idx < self.kept.len()
                         && self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed)
                     {
@@ -1536,7 +1537,7 @@ impl HostHeap {
                         }
                         self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
                     }
-                }
+                });
             }
             if released_slots > 0 {
                 self.free
@@ -2100,7 +2101,12 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
-            if !jaxe_shader::emit::host_is_amd_vendor() {
+            // Readers that miss the fast path wait for the made lock.
+            let fast = &self.made_fast[index as usize];
+            fast.store(0, std::sync::atomic::Ordering::Release);
+            let publish_after =
+                jaxe_shader::emit::host_is_amd_vendor() && publish_stride_after_write(&view);
+            if !publish_after {
                 self.note_buffer(index, Some(&view));
             }
             // A view of a texture object that has no host copy yet waits
@@ -2154,7 +2160,6 @@ impl HostHeap {
             let later = !for_draw && (view.is_buffer() || waiting.is_some());
             let next_made = if later { 0 } else { key };
             made[index as usize] = next_made;
-            self.made_fast[index as usize].store(next_made, std::sync::atomic::Ordering::Release);
             #[cfg(feature = "diagnostics")]
             let _making = for_draw.then(|| {
                 drawstat::add(drawstat::MADE_BUFFERS, u64::from(view.is_buffer()));
@@ -2193,8 +2198,6 @@ impl HostHeap {
                     // be shown.) It shows nothing of the registry.
                     (None, _) => {
                         made[index as usize] = 0;
-                        self.made_fast[index as usize]
-                            .store(0, std::sync::atomic::Ordering::Release);
                         crate::texevents::unshown(handle);
                     }
                     (Some(_), Some(m)) => crate::texevents::slot_made(m),
@@ -2221,7 +2224,7 @@ impl HostHeap {
                 }
             }
             self.set_shift(index, kept.as_ref().map_or(0, |k| k.1));
-            if jaxe_shader::emit::host_is_amd_vendor() {
+            if publish_after {
                 self.note_buffer(index, Some(&view));
             }
             let kept = kept.map(|k| k.0);
@@ -2235,6 +2238,8 @@ impl HostHeap {
                     .unwrap_or(0),
             );
             self.keep(index, kept.flatten());
+            // The event path can reset the key if its texture is unavailable.
+            fast.store(made[index as usize], std::sync::atomic::Ordering::Release);
         }
         Some(view)
     }
@@ -3671,6 +3676,7 @@ pub(super) fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<(Kept
                 {
                     return None;
                 }
+                crate::paging::settle(texture);
                 // SAFETY: a live texture and a slot of our heap.
                 unsafe {
                     device.CreateShaderResourceView(
@@ -3868,6 +3874,7 @@ fn make_event_found(
     } else {
         crate::nullviews::NOT_FILLED
     });
+    crate::paging::settle(texture);
     // SAFETY: a live texture and a slot of our heap.
     unsafe {
         host.device

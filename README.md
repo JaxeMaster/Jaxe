@@ -6,8 +6,36 @@ An Xbox Series compatibility layer for Windows, tuned for AMD Radeon cards (RX 6
 `jaxe Launcher.cmd`, pick your own copy's folder, choose your graphics card's profile (yours is marked) and press Play. The first start compiles
 shaders once (a progress bar shows it).
 
+**Switch versions** by clicking the version number in the sidebar or opening
+**Tools → Switch Version**. Pick a stable [GitHub release](https://github.com/JaxeMaster/Jaxe/releases)
+and confirm the install. Close the game first. The launcher checks the ZIP size and SHA-256,
+installs the selected build in place and restarts. Settings, saves and bindings stay in place.
+If an older launcher has no version picker, use **Check Updates** to return to the latest build.
+
 No game files are included. Licensed under the GNU General Public License v3.0 or later (see LICENSE); a modified
 version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, OptiScaler, the mod menu, VI-Ultrawide by PicaroDL in `crates/jaxe-ultrawide`, MIT).
+
+Texture streaming uses Sergey Aksenov's [fast-bcpack](https://github.com/SergeAx/fast-bcpack),
+based on Ahmet Dedeler's [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs).
+See the [decoder notices](release/fast-bcpack-notices.md) and [CPU settings](docs/cpu.md).
+
+## Saves and backups
+
+Updated Jaxe installations share saves, storage and in-game settings in
+`%LOCALAPPDATA%\jaxe\data`. Launcher preferences stay in each installation's
+`jaxe.ini`. On first use, Jaxe copies existing local progress from that installation
+and leaves the original files in place. If the shared folder already has saves,
+you can choose another installation manually.
+
+Close the game in both launchers before switching saves. In **Tools > Saves** choose
+**Import Saves from Other Launchers** to review compatible saves by source, date
+and slot. Jaxe searches Local, LocalLow and Roaming AppData, the game folder and
+neighboring installations. Use **Browse** for a custom location. Importing replaces all current
+slots with a copy. Later changes stay separate from the source launcher.
+
+**Restore Save Backup** lists snapshots made before imports and restores, plus
+the three most recent launch backups. New backups live in
+`%LOCALAPPDATA%\jaxe\backups`. Clearing the shader cache leaves them intact.
 
 ## AMDNR: disclaimer and credits
 
@@ -19,3 +47,9 @@ AMDNR (Adaptive Motion & Depth Neural Renderer) is a separate, independent commu
 - Questions, bugs and support for AMDNR go to its own project page, not to jaxe.
 
 Credit and thanks to 3z for AMDNR.
+
+## Texture streaming
+
+Texture streaming uses Sergey Aksenov's [fast-bcpack](https://github.com/SergeAx/fast-bcpack),
+based on Ahmet Dedeler's [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs).
+See the [decoder notices](release/fast-bcpack-notices.md) and [CPU settings](docs/cpu.md).

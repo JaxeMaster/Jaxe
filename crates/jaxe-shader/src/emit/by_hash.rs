@@ -64,6 +64,13 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     code_rules_for(code.len(), code_key(code))
 }
 
+const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
+
+fn fog_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_FOG_TILE_BOUNDS").as_deref() != Ok("0"))
+}
+
 const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
@@ -72,9 +79,29 @@ fn reflection_enabled() -> bool {
     *ON.get_or_init(|| std::env::var("JAXE_REFLECTION_RULES").map_or(cfg!(test), |s| s == "1"))
 }
 
+// ZonX 1.3.3 enables only the two temporal resolves. Jaxe's other
+// reflection rules stay tied to the existing Radeon lighting option.
+fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
+    if !LDS_BYTES.iter().any(|e| (e.0, e.1) == (len, fnv)) {
+        return reflection_enabled();
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("JAXE_GI_REFLECT_FIX")
+            .or_else(|_| std::env::var("JAXE_REFLECTION_RULES"));
+        !asked.is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "no" | "false"
+            )
+        })
+    })
+}
+
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
-        .chain(if reflection_enabled() {
+        .chain(if fog_enabled() { FOG_CODE } else { &[] })
+        .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
         } else {
             &[]
@@ -84,7 +111,7 @@ fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
 }
 
 fn lds_rule(len: usize, fnv: u64) -> Option<u32> {
-    if !reflection_enabled() {
+    if !reflection_rule_enabled(len, fnv) {
         return None;
     }
     LDS_BYTES
@@ -94,7 +121,7 @@ fn lds_rule(len: usize, fnv: u64) -> Option<u32> {
 }
 
 pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
-    if reflection_enabled() && LDS_BYTES.iter().any(|e| e.0 == code.len()) {
+    if LDS_BYTES.iter().any(|e| e.0 == code.len()) {
         if let Some(bytes) = lds_rule(code.len(), code_key(code)) {
             return bytes;
         }
@@ -401,6 +428,7 @@ const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs")
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
+    pub optics: super::optics::Rule,
     /// [`ALIKE`].
     pub alike: bool,
     /// [`HALF_WAVE_LDS`].
@@ -419,6 +447,7 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    pub shared_texture_sizes: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -430,6 +459,7 @@ pub(super) fn lowering(c: &Container) -> Lowering {
 
 fn lowering_of(h: u64) -> Lowering {
     Lowering {
+        optics: super::optics::rule(h),
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
         batch: BATCHED_LANE_READS.contains(&h),
@@ -439,6 +469,7 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        shared_texture_sizes: SHARED_TEXTURE_SIZES.contains(&h),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(
             h,
@@ -452,6 +483,7 @@ thread_local! {
     /// The lowering details of the program being emitted on this thread ([`enter_lowering`]).
     static LOWERING: std::cell::Cell<Lowering> =
         const { std::cell::Cell::new(Lowering {
+            optics: super::optics::Rule::NATIVE,
             alike: false,
             halves: false,
             batch: false,
@@ -461,6 +493,7 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            shared_texture_sizes: false,
             uint_buffer: None,
         }) };
 }
@@ -588,7 +621,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             ordered_views,
             exchanged_adds,
             bounded_scalar_reads,
+            shared_texture_sizes,
             uint_buffer,
+            optics,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -610,8 +645,17 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         // Only when on, so that the digest of every program the list does not name stays
         // as it was.
+        if shared_texture_sizes {
+            f.u64(19);
+        }
         if bounded_scalar_reads {
             f.u64(9);
+        }
+        if optics != super::optics::Rule::NATIVE {
+            f.u64(10);
+            f.u8(optics.gain.unwrap_or(100));
+            f.bool(optics.jitter);
+            f.bool(optics.bloom);
         }
         any = true;
     }
@@ -677,4 +721,24 @@ impl Feed {
             each(self, item);
         }
     }
+}
+
+/// Programs whose texture size queries keep the texture's own heap handle on an AMD host
+/// (`Lower::size_view_handle`), as on every other host. AMD's shader compiler crashes making
+/// their pipelines when the size query takes a handle of its own, which every other program
+/// gets there; with the shared handle their pipelines are made. The four ray-traced resolves
+/// of the characters' heads (ped_standard_head and ped_standard_lod_head), each in two builds.
+const SHARED_TEXTURE_SIZES: &[u64] = &[
+    0xa1266cc7391ae0d6, // ped_standard_head:CS_RaytracingResolve_b1139868
+    0xa73284b60aa303ed, // ped_standard_head:CS_RaytracingResolve_ae7b7f3c
+    0x203f78efece5bbdf, // ped_standard_lod_head:CS_RaytracingResolve_b1139868
+    0x4e69dc8770bf27fc, // ped_standard_lod_head:CS_RaytracingResolve_ae7b7f3c
+];
+
+#[test]
+fn head_resolve_handles() {
+    for &id in SHARED_TEXTURE_SIZES {
+        assert!(lowering_of(id).shared_texture_sizes);
+    }
+    assert!(!lowering_of(0x3f1c61d954b46f31).shared_texture_sizes);
 }

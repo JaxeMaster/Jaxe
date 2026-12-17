@@ -56,6 +56,7 @@ pub mod console;
 #[cfg(feature = "diagnostics")]
 mod constcheck;
 pub mod copyback;
+mod cullfirst;
 mod copyheaps;
 #[cfg(feature = "diagnostics")]
 mod copystat;
@@ -130,6 +131,7 @@ pub use lighting_probe::set_lighting_ui;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod mesh_report;
 mod memory;
 pub mod memory_saver;
 mod nodof;
@@ -139,6 +141,7 @@ pub mod object;
 pub mod overlay;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
+mod paging;
 pub mod pipeline;
 pub mod framewarp;
 pub mod planes;
@@ -146,6 +149,7 @@ mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
+mod submitahead;
 pub mod reflex;
 pub mod regions;
 mod residency;

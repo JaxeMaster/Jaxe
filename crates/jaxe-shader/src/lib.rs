@@ -80,6 +80,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/intersect.rs", include_str!("emit/intersect.rs")),
     ("emit/lower.rs", include_str!("emit/lower.rs")),
     ("emit/made.rs", include_str!("emit/made.rs")),
+    ("emit/optics.rs", include_str!("emit/optics.rs")),
     ("emit/mod.rs", include_str!("emit/mod.rs")),
     ("emit/own_bits.rs", include_str!("emit/own_bits.rs")),
     ("emit/rect.rs", include_str!("emit/rect.rs")),
@@ -106,6 +107,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
 /// The switches the translation of a shader reads (`JAXE_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "JAXE_AMD_PLAIN_BRANCHES",
     "JAXE_BVH_FENCES",
     "JAXE_HEAP_FIRST_LANE",
     "JAXE_RT_MIN_T",

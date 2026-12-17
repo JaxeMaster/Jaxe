@@ -1006,6 +1006,8 @@ struct OwnList {
 /// title lays over its picture, each with the format it is read in.
 struct Pictures {
     kept: ID3D12Resource,
+    // Allocated only for a captured interface with frame warp and UI exclusion.
+    warped_scene: OnceLock<Option<ID3D12Resource>>,
     generated: Vec<ID3D12Resource>,
     over: Vec<(ID3D12Resource, DXGI_FORMAT, crate::hdr::Space)>,
     made_for: (u32, u32, i32),
@@ -1077,6 +1079,44 @@ enum Shown {
     Kept,
 }
 
+// Based on RadeonVI's FSR scheduling and ReVIve's late-frame policy (GPL-3.0).
+fn pacing_origin(generator: Generator, start: Instant, first: Option<Instant>) -> Instant {
+    if generator == Generator::Fsr { first.unwrap_or(start) } else { start }
+}
+
+// A delayed wake may cover several deadlines. Discard only synthetic frames
+// already superseded by a due picture. Never cross a real frame or a future deadline.
+fn take_ready(queue: &mut VecDeque<(Instant, Shown)>, now: Instant) -> Option<(Shown, u64)> {
+    let mut skipped = 0;
+    while queue.front().is_some_and(|(at, _)| *at <= now) {
+        let (_, frame) = queue.pop_front()?;
+        if frame == Shown::Kept || queue.front().is_none_or(|(at, _)| *at > now) {
+            return Some((frame, skipped));
+        }
+        skipped += 1;
+    }
+    None
+}
+
+#[test]
+fn pacing_accounts_for_preparation_and_preserves_real_pictures() {
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(pacing_origin(Generator::Fsr, start, Some(at(23))) + Duration::from_millis(16), at(39));
+    assert_eq!(pacing_origin(Generator::Fsr, start, None), start);
+    assert_eq!(pacing_origin(Generator::Dlss, start, Some(at(23))), start);
+    let mut q = VecDeque::from([
+        (at(8), Shown::Generated(1)), (at(16), Shown::Generated(2)),
+        (at(24), Shown::Kept), (at(32), Shown::Generated(0)),
+    ]);
+    let mut stalled = q.clone();
+    assert!(take_ready(&mut q, at(7)).is_none());
+    assert!(take_ready(&mut q, at(20)) == Some((Shown::Generated(2), 1)));
+    assert!(take_ready(&mut q, at(24)) == Some((Shown::Kept, 0)));
+    assert!(take_ready(&mut stalled, at(40)) == Some((Shown::Kept, 2)));
+    assert_eq!(stalled.len(), 1);
+}
+
 /// Everything the presenting side has, under one lock: the thread that
 /// presents the title's frames and [`pacer`] take turns.
 struct Presenting {
@@ -1088,6 +1128,8 @@ struct Presenting {
     sent: u64,
     lists: Vec<OwnList>,
     pictures: Option<Arc<Pictures>>,
+    /// The pending real picture's input sample, never consumed by a generated present.
+    turn: Option<crate::framewarp::Turn>,
     feature: Option<Arc<Feature>>,
     /// What a feature that could not be made was asked for: not asked again.
     refused: Option<Made>,
@@ -1140,6 +1182,7 @@ impl Presenting {
             sent: 0,
             lists: Vec::new(),
             pictures: None,
+            turn: None,
             feature: None,
             refused: None,
             retiring: Vec::new(),
@@ -1228,9 +1271,9 @@ impl Presenting {
 
     /// Shows one of our pictures: put into the swap chain's buffer on a
     /// list of ours, with the planes over it, then presented.
-    fn show(&mut self, host: &Host, shown: Shown) {
+    fn show(&mut self, host: &Host, shown: Shown) -> Option<Instant> {
         let Some(pictures) = self.pictures.clone() else {
-            return;
+            return None;
         };
         // Anti-Lag 2 is told each picture's kind before its present (AMD's SDK for frame generation).
         crate::antilag::frame_type(matches!(shown, Shown::Generated(_)));
@@ -1243,7 +1286,7 @@ impl Presenting {
             let index = self.swap_chain.GetCurrentBackBufferIndex();
             self.swap_chain.GetBuffer::<ID3D12Resource>(index)
         };
-        let Ok(back) = back else { return };
+        let Ok(back) = back else { return None };
         let (size, format) = self.window;
         let hdr = pictures.out == Some(crate::hdr::Out::Pq);
         // Copied where it has the window's size, drawn stretched where not. An
@@ -1288,23 +1331,19 @@ impl Presenting {
                         // `kept` and the generated pictures are always PQ on
                         // an HDR10 chain: the title's scene was converted
                         // before generation where it was not.
-                        crate::planes::record_hdr(
-                            host,
-                            list,
-                            &back,
-                            size,
-                            format,
+                        crate::planes::Scene::new(
                             (source, DXGI_FORMAT(pictures.made_for.2), crate::hdr::Space::Pq2020),
                             overlay,
-                            crate::hdr::Out::Pq,
-                            false,
-                        );
+                            Some(crate::hdr::Out::Pq),
+                            Some(size),
+                            None,
+                        ).record(host, list, &back, size, format);
                     } else {
                         if !whole {
-                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false, false);
+                            crate::planes::record(host, list, &back, size, format, source, DXGI_FORMAT(pictures.made_for.2), false);
                         }
                         for (plane, viewed, _) in &pictures.over {
-                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true, false);
+                            crate::planes::record(host, list, &back, size, format, plane, *viewed, true);
                         }
                     }
                 }
@@ -1329,23 +1368,34 @@ impl Presenting {
         {
             shot.finish_after_fence(self.fence.clone(), self.sent);
         }
-        if ran {
-            self.present();
-        }
+        ran.then(|| {
+            let at = Instant::now();
+            self.present(shown);
+            at
+        })
     }
 
-    fn present(&self) {
+    fn present(&mut self, shown: Shown) {
         let _zone = jaxe_tracy::zone!("frame generation: swap chain Present");
+        let at = Instant::now();
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(crate::host::present_interval(), crate::host::present_flags()) });
+        let result = unsafe {
+            self.swap_chain.Present(
+                crate::host::present_interval(),
+                crate::host::present_flags(),
+            )
+        };
+        crate::host::presented(result);
+        if shown == Shown::Kept && result.0 == 0 {
+            crate::framewarp::presented(self.turn.take(), at);
+        }
         PRESENTED.fetch_add(1, Relaxed);
     }
 
     /// The title's next frame is here: of what still waits, the generated
     /// pictures are let go and the title's own picture is shown now.
     fn catch_up(&mut self, host: &Host) {
-        let waiting = std::mem::take(&mut self.waiting);
-        for (_, shown) in waiting {
+        while let Some((_, shown)) = self.waiting.pop_front() {
             match shown {
                 Shown::Generated(_) => {
                     DROPPED.fetch_add(1, Relaxed);
@@ -1432,6 +1482,7 @@ impl Presenting {
             .collect::<Option<Vec<_>>>()?;
         let made = Arc::new(Pictures {
             kept,
+            warped_scene: OnceLock::new(),
             generated,
             over,
             made_for: key,
@@ -1955,10 +2006,10 @@ pub(crate) fn present(
     let mut convert_failed = false;
     let swap_chain = p.swap_chain.as_raw();
     let frame_ms = p.step.as_secs_f32() * 1000.0;
-    // The colour without the interface is only wanted where the interface is no
-    // plane of the present ([`crate::hudless`]). Under HDR the kept picture is
-    // already the scene without the interface, in the chain's PQ space.
-    let hudless = if over.is_empty() && !hdr10 {
+    // With no separate interface plane, use the pre-UI capture. Under HDR
+    // it needs the same PQ conversion as the kept picture before generation.
+    let warp = crate::framewarp::wanted();
+    let hudless = if over.is_empty() && (!hdr10 || warp) {
         hudless
     } else {
         None
@@ -1968,10 +2019,12 @@ pub(crate) fn present(
     // space first.
     let native = unsafe { shown.texture.GetDesc().Format };
     let convert = hdr10 && !crate::hdr::passthrough(base_space, native);
-    // Frame warp with FSR frame generation (`JAXE_FRAME_WARP_WITH_FG=1`): the copy generation reads is drawn
+    // Frame warp with FSR/DLSS frame generation (`JAXE_FRAME_WARP_WITH_FG=1`): the copy generation reads is drawn
     // turned by the mouse movement not yet read, so the title's frame and the ones made from it follow the
-    // mouse. Interface planes are copied apart and stay still; an interface already in the scene turns with it.
-    let warp = crate::framewarp::wanted_for_generation();
+    // mouse. A captured UI-free scene must get the same warp as the kept picture.
+    let mut turn = None;
+    let proxy = crate::fsrfg::on_proxy(&p.swap_chain);
+
     if warp {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -2012,29 +2065,64 @@ pub(crate) fn present(
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
+            let mut warped_scene = None;
             if convert || warp {
                 list.ResourceBarrier(&[transition(
                     &pictures.kept,
                     PICTURE_REST,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
                 )]);
-                let drawn = if hdr10 {
-                    crate::planes::record_hdr_whole(
-                        host,
-                        list,
-                        &pictures.kept,
-                        size,
-                        format,
-                        (&shown.texture, base_viewed, base_space),
-                        None,
-                        crate::hdr::Out::Pq,
-                        warp,
-                    )
-                } else {
-                    crate::planes::record_whole(host, list, &pictures.kept, size, format, &shown.texture, base_viewed, warp)
-                };
+                let sample = crate::framewarp::sample(warp, size);
+                let captured = hudless.as_ref().filter(|_| sample.is_some());
+                if let Some(h) = captured {
+                    list.ResourceBarrier(&[transition(
+                        h,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                    )]);
+                }
+                let picture = crate::planes::Scene::new(
+                    (&shown.texture, base_viewed, base_space),
+                    None,
+                    out,
+                    None,
+                    sample.as_ref().map(|s| s.draw(captured)),
+                );
+                let drawn = picture.record(host, list, &pictures.kept, size, format);
+                turn = sample.as_ref().map(|s| s.turn);
+                if let Some(h) = captured {
+                    // AMD's proxy ignores the separate UI exclusion texture.
+                    if drawn
+                        && !proxy
+                        && let Some(bare) = picture.without_interface()
+                        && let Some(target) = pictures.warped_scene.get_or_init(|| {
+                            let mut desc = pictures.kept.GetDesc();
+                            desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+                            texture(&desc, INPUT_REST)
+                        })
+                    {
+                        list.ResourceBarrier(&[transition(
+                            target,
+                            INPUT_REST,
+                            D3D12_RESOURCE_STATE_RENDER_TARGET,
+                        )]);
+                        if bare.record(host, list, target, size, format) {
+                            warped_scene = Some(target);
+                        }
+                        list.ResourceBarrier(&[transition(
+                            target,
+                            D3D12_RESOURCE_STATE_RENDER_TARGET,
+                            INPUT_REST,
+                        )]);
+                    }
+                    list.ResourceBarrier(&[transition(
+                        h,
+                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                    )]);
+                }
                 if !drawn {
-                    failure = Some("the HDR scene could not be converted for generation".into());
+                    failure = Some("the scene could not be drawn for generation".into());
                     convert_failed = true;
                 }
                 list.ResourceBarrier(&[transition(
@@ -2080,13 +2168,14 @@ pub(crate) fn present(
                 list.ResourceBarrier(&to_write);
                 // The colour without the interface, read by the evaluation
                 // (ours, a copy's destination at rest).
-                if let Some(hudless) = &hudless {
+                if let Some(hudless) = hudless.as_ref().filter(|_| !warp) {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_COPY_DEST,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
                     )]);
                 }
+                let scene = if warp { warped_scene } else { hudless.as_ref() };
                 match &feature.of {
                     Of::Ngx(ngx) => {
                         let evaluation = Evaluation {
@@ -2098,7 +2187,7 @@ pub(crate) fn present(
                             earlier_to_clip: single(&earlier.clip_to_clip_of(&view)),
                             reset,
                             count: each,
-                            hudless: hudless.as_ref(),
+                            hudless: scene,
                         };
                         for index in 1..=each {
                             let result = evaluate(list, &evaluation, index);
@@ -2129,7 +2218,7 @@ pub(crate) fn present(
                             up,
                             right,
                             forward,
-                            hudless: hudless.as_ref(),
+                            hudless: scene,
                             hdr10,
                         };
                         failure = context.generate(list, &frame).err();
@@ -2141,7 +2230,7 @@ pub(crate) fn present(
                     .map(|g| transition(g, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, PICTURE_REST))
                     .collect();
                 list.ResourceBarrier(&to_show);
-                if let Some(hudless) = &hudless {
+                if let Some(hudless) = hudless.as_ref().filter(|_| !warp) {
                     list.ResourceBarrier(&[transition(
                         hudless,
                         D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
@@ -2180,6 +2269,7 @@ pub(crate) fn present(
     if convert_failed {
         return aside(p, failed);
     }
+    p.turn = turn;
     if feature.is_none() || failure.is_some() {
         failed.fetch_add(1, Relaxed);
         if let Some(why) = failure {
@@ -2213,13 +2303,16 @@ pub(crate) fn present(
     GENERATED[generator.index()].fetch_add(u64::from(each), Relaxed);
     // AMD's frame generation swap chain (`JAXE_FSR_FG_SWAPCHAIN=1`): the title's picture once; its Present makes the
     // generated frame and paces both.
-    if crate::fsrfg::on_proxy(&p.swap_chain) {
+    if proxy {
         p.show(host, Shown::Kept);
         return true;
     }
     // The first generated frame now; the others and the title's own at
     // even steps of its frame time.
-    p.show(host, Shown::Generated(0));
+    let first = p.show(host, Shown::Generated(0));
+    // Keep the frame interval measured at input arrival, but exclude work before Present
+    // from the time the generated image actually gets on screen.
+    let now = pacing_origin(generator, now, first);
     let step = p.interval / (each + 1);
     for k in 1..each {
         p.waiting
@@ -2265,9 +2358,12 @@ fn pacer() {
                         .0
                 } else {
                     if let Some(p) = presenting.as_mut()
-                        && let Some((_, shown)) = p.waiting.pop_front()
+                        && let Some((shown, dropped)) = take_ready(&mut p.waiting, now)
                     {
                         let _zone = jaxe_tracy::zone!("frame generation: show a waiting picture");
+                        if dropped != 0 {
+                            DROPPED.fetch_add(dropped, Relaxed);
+                        }
                         p.show(host, shown);
                     }
                     presenting

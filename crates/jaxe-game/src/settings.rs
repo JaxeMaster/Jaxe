@@ -39,6 +39,8 @@ pub enum Target {
     /// The upscaled picture's sharpening (`jaxe_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
+    /// Fraction of the game's per-frame lens flare intensity.
+    LensFlareIntensity,
     /// Live exposure brightness offset in EV (`jaxe_gpu::planes`): -2.0 to +2.0.
     Exposure,
     /// The window as a borderless one over its monitor (`jaxe_gpu::host::ask_borderless`):
@@ -98,6 +100,7 @@ impl Target {
             Target::Field { .. } | Target::OutputSize { .. } => None,
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
+            Target::LensFlareIntensity => Some("1.0"),
             Target::Sharpening => Some("off"),
             Target::Exposure => Some("0.0 EV"),
             Target::Borderless => Some("as the window is (Alt+Enter switches)"),
@@ -126,6 +129,7 @@ impl Target {
             Target::UpscalerScale
             | Target::Reflex
             | Target::Upscaler
+            | Target::LensFlareIntensity
             | Target::Sharpening
             | Target::Exposure
             | Target::Borderless
@@ -435,6 +439,38 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("JAXE_SHARPENING"),
+    },
+    Setting {
+        key: "lens_flare_intensity",
+        page: Page::Picture,
+        label: "Lens flare intensity",
+        about: "Scales the game's lens flares. 0% disables them, 100% keeps the original intensity. Build 1.0.2.1 only.",
+        target: Target::LensFlareIntensity,
+        choices: &[
+            c("0.0", 0.0),
+            c("0.05", 0.05),
+            c("0.1", 0.1),
+            c("0.15", 0.15),
+            c("0.2", 0.2),
+            c("0.25", 0.25),
+            c("0.3", 0.3),
+            c("0.35", 0.35),
+            c("0.4", 0.4),
+            c("0.45", 0.45),
+            c("0.5", 0.5),
+            c("0.55", 0.55),
+            c("0.6", 0.6),
+            c("0.65", 0.65),
+            c("0.7", 0.7),
+            c("0.75", 0.75),
+            c("0.8", 0.8),
+            c("0.85", 0.85),
+            c("0.9", 0.9),
+            c("0.95", 0.95),
+            c("1.0", 1.0),
+        ],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "exposure",

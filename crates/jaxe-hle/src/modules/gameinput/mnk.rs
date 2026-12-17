@@ -575,6 +575,12 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
     }
     // SAFETY: plain foreground window query.
     if enabled() && !crate::settings::menu_open() && unsafe { wm::GetForegroundWindow() } == hwnd {
+        // First-person sights consume raw deltas. Do not replay them as zoom later.
+        if crate::firstperson::on() && super::native_mouse::mouse_captured()
+            && !current().uses_wheel() && !crate::mousehook::is_script_camera_active()
+        {
+            return;
+        }
         wheel().scroll(delta);
     }
 }

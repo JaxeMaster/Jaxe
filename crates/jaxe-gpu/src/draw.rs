@@ -10,6 +10,7 @@
 
 pub(crate) mod cull_trace;
 mod ret_b;
+pub(crate) mod vrs;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -441,6 +442,10 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
         state.set_heaps(&[std::ptr::from_ref(heap.as_ref()).cast()]);
         let host = heap.host().unwrap();
         assert_eq!(state.heap_buffers(&list), host.strides_gpu());
+        assert_eq!(
+            host.buffer_views_frame.load(Ordering::Acquire),
+            crate::frame::current()
+        );
     }
     for heap in &heaps {
         assert!(list.kept_for_test(heap.host().unwrap().strides_buffer().unwrap()));
@@ -2212,6 +2217,31 @@ pub(crate) fn input_report(frames: f64) {
 /// Passes over the view heap's buffer views for shaders that pick them by
 /// index ([`State::heap_buffers`]), and the microseconds they took.
 pub(crate) static HEAP_BUFFER_PASSES: AtomicU64 = AtomicU64::new(0);
+
+// Distinct from a new heap (u64::MAX). Count only readers that observed
+// an unfinished sweep on their own heap, never generic lock contention.
+const HEAP_SWEEP_ACTIVE: u64 = u64::MAX - 1;
+static SWEEP_OVERLAPS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn guard_totals() -> (u64, u64) {
+    (
+        SWEEP_OVERLAPS.load(Ordering::Relaxed),
+        crate::byteviews::REFUSED_NULLS.load(Ordering::Relaxed),
+    )
+}
+
+fn record_sweep_overlap(observed: u64, frame: u64) {
+    if observed == HEAP_SWEEP_ACTIVE {
+        let total = SWEEP_OVERLAPS.fetch_add(1, Ordering::Relaxed) + 1;
+        if total.is_power_of_two() {
+            tracing::info!(
+                frame,
+                sweep_overlaps = total,
+                "descriptor guard: reader synchronized with an active heap refresh"
+            );
+        }
+    }
+}
 pub(crate) static HEAP_BUFFER_MICROS: AtomicU64 = AtomicU64::new(0);
 /// Buffer views the pass looked at, and the host copies it refreshed.
 pub(crate) static HEAP_PASS_VIEWS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
@@ -4830,24 +4860,20 @@ impl State {
         let host = heap.host()?;
         let gpu = host.strides_gpu()?;
         self.heap_tables[0] = (lid, self.heaps, gpu);
-        // The sweep is once per list, but every bound table must live until
-        // execution, including a second heap bound after the first sweep.
+        // Every bound table must live until execution, including a second
+        // heap bound after the first sweep.
         if let Some(buffer) = host.strides_buffer() {
             list.keep(buffer);
         }
-        // One key per list, as textures have: no title resource is there.
-        const ONCE: usize = usize::MAX - 0x5e;
-        if !list.first_use(ONCE) {
-            return Some(gpu);
-        }
-        // The pass itself once per frame: per list it ran up to 51 times a
+        // One pass per heap per frame: per list it ran up to 51 times a
         // frame over 81,000 views and 4,100 host copies, 18 s of every
         // frame.
         // shortcut: what the title writes into such buffers between lists
         // of one frame is seen a frame late.
-        static FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
-        let frame = crate::frame::current();
-        if FRAME.swap(frame, Ordering::Relaxed) == frame {
+        // As in Revive #87, readers must observe completion, not the start
+        // of a sweep. A different heap on the same list needs its own pass.
+        let observed = host.buffer_views_frame.load(Ordering::Acquire);
+        if observed == crate::frame::current() {
             return Some(gpu);
         }
         let started = std::time::Instant::now();
@@ -4862,6 +4888,14 @@ impl State {
         // At a heap's first pass, and after more releases or changes than
         // their logs keep, it looks at all of them.
         let mut kept = HEAP_PICKS.lock().unwrap_or_else(|e| e.into_inner());
+        let frame = crate::frame::current();
+        if host.buffer_views_frame.load(Ordering::Acquire) == frame {
+            drop(kept);
+            record_sweep_overlap(observed, frame);
+            return Some(gpu);
+        }
+        host.buffer_views_frame
+            .store(HEAP_SWEEP_ACTIVE, Ordering::Release);
         let picks = kept
             .get_or_insert_with(Default::default)
             .entry(std::ptr::from_ref(host) as usize)
@@ -5106,8 +5140,8 @@ impl State {
         // costs some 30 ms a frame this way.
         static WHOLE: std::sync::Mutex<Option<crate::host::FastMap<usize, (u64, u64, u64)>>> =
             std::sync::Mutex::new(None);
-        let mut whole = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
-        let whole = whole.get_or_insert_with(Default::default);
+        let mut whole_guard = WHOLE.lock().unwrap_or_else(|e| e.into_inner());
+        let whole = whole_guard.get_or_insert_with(Default::default);
         for (shadow, from, to) in spans {
             bytes += to - from;
             span_count += 1;
@@ -5137,7 +5171,11 @@ impl State {
             }
             shadow.refresh(list, from, to - from, Ask::sized(Who::HeapViews, to - from));
         }
+        drop(whole_guard);
+        // Publish only after mirroring descriptors and recording all refreshes.
+        host.buffer_views_frame.store(frame, Ordering::Release);
         drop(kept);
+        record_sweep_overlap(observed, frame);
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(span_count as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -8660,7 +8698,16 @@ impl State {
     /// the host pipeline's depth, stencil and blend state and the targets
     /// it drew into (diagnostics).
     pub(crate) fn queried(&self, list: &HostList, ran: bool) {
-        if !list.queries().open() {
+        let queried = list.queries().open();
+        if let Some(frame) = crate::lighting::trace_frame()
+            && let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
+            && !p.compute
+        {
+            for stage in &p.stages {
+                crate::lighting::trace_pass(frame, &stage.shader.hash, ran, queried);
+            }
+        }
+        if !queried {
             return;
         }
         crate::query::drawn(list, ran, || {
@@ -8824,10 +8871,14 @@ impl State {
             });
             // SAFETY: an open list with everything set.
             list.note_gpu_work();
+            let coarse = vrs::begin(self, list, indices);
+            // SAFETY: the indexed draw and both shading-rate commands share this open list.
             unsafe {
-                list.list
-                    .DrawIndexedInstanced(indices, instances, first, base, first_instance)
-            };
+                list.list.DrawIndexedInstanced(indices, instances, first, base, first_instance);
+                if coarse {
+                    list.list7.RSSetShadingRate(D3D12_SHADING_RATE_1X1, None);
+                }
+            }
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -8980,14 +9031,18 @@ impl State {
             } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
-                // This pair recurred at the first unfinished ExecuteIndirect.
-                // Tag its counters only. All mesh draws use the same bounds.
-                let watched = matches!(p.stages.as_slice(), [mesh, pixel, ..]
-                    if mesh.shader.hash == "4e12d1e7c112dfc2" && pixel.shader.hash == "a5650efaef2741c6");
-                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watched) {
+                use crate::indirect::MeshWatch;
+                let watch = match p.stages.as_slice() {
+                    [mesh, pixel, ..] => crate::mesh_report::watch(&mesh.shader.hash, &pixel.shader.hash),
+                    _ => MeshWatch::Other,
+                };
+                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watch) {
                     Some(scratch) => {
                         mesh_guarded = true;
-                        if watched {
+                        if let Some(probe) = crate::mesh_report::probe(watch) {
+                            probe.recorded();
+                        }
+                        if watch == MeshWatch::Original {
                             static PAIR: std::sync::Once = std::sync::Once::new();
                             PAIR.call_once(|| {
                                 tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching pair")
@@ -9002,6 +9057,9 @@ impl State {
                         Some(scratch)
                     }
                     None => {
+                        if let Some(probe) = crate::mesh_report::probe(watch) {
+                            probe.skipped();
+                        }
                         static FAILED: std::sync::Once = std::sync::Once::new();
                         FAILED.call_once(|| tracing::warn!(
                             stride, max, offset,
