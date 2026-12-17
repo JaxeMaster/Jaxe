@@ -21,6 +21,13 @@ shader compilation, with a possible cost to streaming throughput. Above 12 logic
 the launcher continues to request eight workers. Direct launches above 12 keep the previous
 RAM-based limit. Explicit worker counts take precedence.
 
+## Descriptor reads
+
+Readers check one of 4,096 writer counters selected from the 32-byte slot
+address. Mixing in higher address bits separates common offsets in different
+heaps. This reduces retries when unrelated descriptors are updated at the
+same time. The counters use 512 KiB of system memory, up from 8 KiB.
+
 ## Texture cache
 
 Changing between the fast and original decoders invalidates the decoded texture store.
