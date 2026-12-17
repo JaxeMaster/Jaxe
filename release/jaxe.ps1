@@ -2835,56 +2835,237 @@ function Import-SaveFrom($file, $quiet) {
 }
 
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
-# The release zip of this build is jaxe-v<version>.zip; it is unpacked over this install, keeping what the
-# player made (settings, saves, shader cache, logs).
-function Install-Update($r) {
-    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update.' 'OK' 'Warning' | Out-Null; return }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
-    if (-not $asset) { Show-Msg 'The release has no zip for this build. Opening its page instead.' | Out-Null; Start-Process $r.html_url; return }
-    $tmp = Join-Path $env:TEMP "jaxe-update-$(Get-Random)"
-    $keep = 'jaxe.ini', 'data', 'cache', 'logs', 'ultrawide'
+# GitHub also hosts engine-only downloads and diagnostic reports. Match the
+# full package to its tag, including the first "jaxe-v..." release.
+function Get-LauncherReleases($releases) {
+    $seen = @{}
+    foreach ($r in $releases) {
+        if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v(\d+(?:\.\d+){1,3})$') { continue }
+        $number = $Matches[1]
+        try { $build = [version]$number } catch { continue }
+        if ($seen.ContainsKey($number)) { continue }
+        $name = "jaxe-v$number.zip"
+        $url = "https://github.com/$MirrorRepo/releases/download/$($r.tag_name)/$name"
+        $asset = $r.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $url -and
+            $_.size -gt 0 -and $_.digest -match '^sha256:[a-f0-9]{64}$' } | Select-Object -First 1
+        if (!$asset) { continue }
+        $seen[$number] = $true
+        [pscustomobject]@{
+            Build = $build; Number = $number; tag_name = $r.tag_name; assets = @($asset)
+            Date = ([datetime]$r.published_at).ToString('yyyy-MM-dd')
+            html_url = "https://github.com/$MirrorRepo/releases/tag/$($r.tag_name)"
+        }
+    }
+}
+
+function Get-LauncherReleasePage([int]$page) {
+    # Invoke-Background returns the last output object. Keep the whole page together.
+    Invoke-Background {
+        param($repo, $page)
+        $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
+        try {
+            $url = "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"
+            $rows = Invoke-RestMethod $url -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 20
+            [pscustomobject]@{ Rows = @($rows); More = @($rows).Count -eq 100 }
+        } catch { [pscustomobject]@{ Error = $_.Exception.Message } }
+    } @($MirrorRepo, $page) 25
+}
+
+function Show-ReleaseSelector {
+    if ($script:bgBusy) { return }
+    $installed = ConvertTo-Version $Version
+    $page = 1
+    do {
+        $result = Get-LauncherReleasePage $page
+        if ($script:closing) { return }
+        if (!$result -or $result.Error) {
+            $why = if ($result) { $result.Error } else { 'Request timed out.' }
+            Show-Msg "Could not load GitHub releases. $why" 'OK' 'Warning' | Out-Null
+            return
+        }
+        $items = @(Get-LauncherReleases $result.Rows | Sort-Object Build -Descending)
+        $dlg = New-UiDialog 'Switch Jaxe version' 620 560 -Resizable
+        $dlg.Win.MinWidth = 460; $dlg.Win.MinHeight = 340
+        $layout = New-Grid @('*') @('Auto', '*')
+        [void]$dlg.Body.Children.Add($layout)
+        $info = New-Tb "Installed   $Version     /     Stable releases from GitHub" 14 'MutedBrush' -Wrap
+        $info.Margin = '0,0,0,12'
+        [void]$layout.Children.Add($info)
+        $scroll = New-Object Windows.Controls.ScrollViewer
+        $scroll.VerticalScrollBarVisibility = 'Auto'
+        $rows = New-Stack
+        $scroll.Content = $rows
+        [void]$layout.Children.Add((Set-Cell $scroll 0 1))
+        if (!$items.Count) { [void]$rows.Children.Add((New-Tb 'No compatible releases on this page.' 14 'MutedBrush')) }
+        foreach ($item in $items) {
+            $card = New-Card '14,12'; $card.Margin = '0,0,8,8'
+            $row = New-Grid @('*','Auto','Auto')
+            $card.Child = $row
+            $lines = New-Stack
+            $lines.VerticalAlignment = 'Center'
+            $label = New-Tb "v$($item.Number)" 15 'TextBrush' 'SemiBold'
+            $details = New-Tb ("{0}   /   {1:N1} MiB" -f $item.Date, ($item.assets[0].size / 1MB)) 12 'MutedBrush'
+            [void](Add-Kids $lines @($label, $details))
+            [void]$row.Children.Add($lines)
+            $notes = New-Btn 'Notes' 'BtnGhost'; $notes.Tag = $item.html_url
+            $notes.Margin = '0,0,8,0'
+            $notes.Add_Click({ Start-Process -FilePath $this.Tag })
+            [void]$row.Children.Add((Set-Cell $notes 1))
+            $action = if ($item.Build -eq $installed) { 'Installed' } elseif ($installed -and $item.Build -lt $installed) { 'Roll back' } else { 'Install' }
+            $pick = New-Btn $action $(if ($action -eq 'Install') { 'BtnAccent' } else { 'Btn' })
+            $pick.MinWidth = 106; $pick.IsEnabled = $item.Build -ne $installed; $pick.Tag = $item
+            $pick.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
+            [void]$row.Children.Add((Set-Cell $pick 2))
+            [void]$rows.Children.Add($card)
+        }
+        if ($page -gt 1) { [void](Add-DialogButton $dlg 'Newer' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
+        if ($result.More) { [void](Add-DialogButton $dlg 'Older' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
+        [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+        [void]$dlg.Win.ShowDialog()
+        $choice = $dlg.Win.Tag
+        if (!$choice) { return }
+        if ($choice -is [string]) {
+            if ($choice -eq 'older') { $page++ } else { $page-- }
+            continue
+        }
+        $question = "Switch from $Version to $($choice.Number)? The launcher will restart. Your settings, saves and bindings stay in place."
+        if ($installed -and $choice.Build -lt $installed) {
+            $question += [Environment]::NewLine + 'Older launchers may lack this selector. Use Check Updates to return to the latest release.'
+        }
+        if ((Show-Msg $question 'YesNo' 'Question') -eq 'Yes') { Install-Update $choice }
+        return
+    } while ($true)
+}
+
+function Assert-LauncherIdle {
+    if (Test-Path -LiteralPath "$Root\bin\jaxe.exe.new") { throw 'Start the game once to finish the pending engine update first.' }
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid }) { throw 'Close the game first, then switch versions.' }
+}
+
+# Keep the old files on the same volume until the last copy succeeds.
+function Install-LauncherFiles($source, [string]$build) {
+    Assert-LauncherIdle
+    if ($build -notmatch '^\d+(?:\.\d+){1,3}$') { throw 'Invalid release version.' }
+    foreach ($required in 'jaxe.ps1','bin\jaxe.exe') {
+        if (![IO.File]::Exists("$source\$required")) { throw "The package is missing $required." }
+    }
+    if (![IO.File]::Exists("$source\jaxe Launcher.cmd") -and ![IO.File]::Exists("$source\jaxe Launcher.exe")) {
+        throw 'The package has no launcher shortcut.'
+    }
+    # Some older archives shipped the previous build's version.txt.
+    [IO.File]::WriteAllText("$source\version.txt", $build, [Text.Encoding]::ASCII)
+    $keep = 'jaxe.ini','profiles.json','winpos.json','data','backups','cache','logs','ultrawide','mods'
+    $files = foreach ($file in Get-ChildItem -LiteralPath $source -Force -File -Recurse) {
+        $rel = $file.FullName.Substring($source.Length + 1)
+        if (($rel -split '\\', 2)[0] -in $keep -or $rel -eq 'version.txt') { continue }
+        if ($rel -eq 'bin\bindings.ini' -and [IO.File]::Exists("$Root\$rel")) { continue }
+        $rel
+    }
+    $backup = Join-Path $Root ('.jaxe-update-' + [guid]::NewGuid())
+    $saved = [Collections.Generic.Stack[string]]::new()
+    $written = [Collections.Generic.Stack[string]]::new()
+    $lock = [IO.FileStream]::new("$Root\.jaxe-update.lock", [IO.FileMode]::OpenOrCreate,
+        [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    $clean = $false
     try {
-        New-Item -ItemType Directory -Force $tmp | Out-Null
+        # A newer shader left in the folder can still be loaded by an older
+        # engine. Switch the shipped pack as a unit, without replacing bin.
+        if ([IO.Directory]::Exists("$source\bin\shader-replace") -and [IO.Directory]::Exists("$Root\bin\shader-replace")) {
+            [void][IO.Directory]::CreateDirectory("$backup\bin")
+            [IO.Directory]::Move("$Root\bin\shader-replace", "$backup\bin\shader-replace")
+            $saved.Push('bin\shader-replace')
+        }
+        foreach ($rel in @($files) + 'version.txt') {
+            $to = Join-Path $Root $rel
+            if ([IO.Directory]::Exists($to)) { throw "A directory is in the way of $rel." }
+            if ([IO.File]::Exists($to)) {
+                [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$backup\$rel"))
+                [IO.File]::Move($to, "$backup\$rel")
+                $saved.Push($rel)
+            }
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
+            $written.Push($rel)
+            [IO.File]::Copy("$source\$rel", $to)
+        }
+        # Extra shaders might be custom additions. Keep the old pack outside
+        # the engine's search path if this release doesn't ship every file.
+        $pack = "$backup\bin\shader-replace"
+        if ([IO.Directory]::Exists($pack)) {
+            $extra = Get-ChildItem -LiteralPath $pack -File -Force -Recurse |
+                Where-Object { ![IO.File]::Exists("$Root\bin\shader-replace" + $_.FullName.Substring($pack.Length)) }
+            if ($extra) {
+                [void][IO.Directory]::CreateDirectory("$Root\backups")
+                [IO.Directory]::Move($pack, "$Root\backups\shaders-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
+            }
+        }
+        $clean = $true
+    } catch {
+        $failure = $_.Exception.Message
+        try {
+            foreach ($rel in $written) { [IO.File]::Delete("$Root\$rel") }
+            foreach ($rel in $saved) {
+                if ($rel -eq 'bin\shader-replace') {
+                    if ([IO.Directory]::Exists("$Root\$rel")) { [IO.Directory]::Move("$Root\$rel", "$backup\failed-shaders") }
+                    [IO.Directory]::Move("$backup\$rel", "$Root\$rel")
+                } else { [IO.File]::Move("$backup\$rel", "$Root\$rel") }
+            }
+            $clean = $true
+        } catch { throw "Restore incomplete. Previous files are in $backup. $failure" }
+        throw "The previous version was restored. $failure"
+    } finally {
+        $lock.Dispose()
+        if ($clean -and [IO.Directory]::Exists($backup)) {
+            Remove-Item -LiteralPath $backup -Force -Recurse -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Install-Update($r) {
+    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v\d+(?:\.\d+){1,3}\.zip$' } | Select-Object -First 1
+    if (!$asset) { Show-Msg 'This release has no compatible package.' 'OK' 'Warning' | Out-Null; return }
+    $tmp = Join-Path $env:TEMP ('jaxe-update-' + [guid]::NewGuid())
+    try {
+        Assert-LauncherIdle
+        $build = $asset.name -replace '^jaxe-v|\.zip$',''
+        [void][IO.Directory]::CreateDirectory($tmp)
         $zip = Join-Path $tmp $asset.name
         $out = Join-Path $tmp 'x'
-        # Downloaded and unpacked off the window's thread: done on it, the launcher froze ("not responding") for the
-        # whole ~95 MB download.
         $got = Invoke-Background {
-            param($Url, $Size, $Zip, $Out)
+            param($Url, $Size, $Digest, $Zip, $Out)
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
-                # A download that stopped short is not unpacked over the install.
                 $len = (Get-Item -LiteralPath $Zip).Length
-                if ($Size -gt 0 -and $len -ne $Size) { return "the download is incomplete ($len of $Size bytes)" }
-                Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
+                if ($Size -gt 0 -and $len -ne $Size) { return "Incomplete download ($len of $Size bytes)." }
+                if ($Digest -and "sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest) {
+                    return 'The download failed SHA-256 verification.'
+                }
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
             } catch { "$($_.Exception.Message)" }
-        } @($asset.browser_download_url, [int64]$asset.size, $zip, $out) 900
-        if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'the download took too long or was stopped' }) }
-        $src = @(Get-ChildItem -LiteralPath $out -Recurse -Filter 'jaxe.ps1' | Sort-Object { $_.FullName.Length }) | Select-Object -First 1
-        if (-not $src) { throw 'the zip has no launcher' }
-        # The player's own key bindings (bin\bindings.ini, F10 Controls) stay: the zip's default copy went over them on
-        # every update (players: "keybinds reset on every update"). Keys the new version adds are filled in by the game.
-        $binds = Join-Path $Bin 'bindings.ini'
-        $bindsKept = if (Test-Path -LiteralPath $binds) { [IO.File]::ReadAllBytes($binds) } else { $null }
-        foreach ($item in Get-ChildItem -LiteralPath $src.DirectoryName -Force) {
-            if ($keep -contains $item.Name -and (Test-Path -LiteralPath (Join-Path $Root $item.Name))) { continue }
-            Copy-Item -LiteralPath $item.FullName -Destination $Root -Recurse -Force
-        }
-        if ($bindsKept) { [IO.File]::WriteAllBytes($binds, $bindsKept) }
-        # version.txt says the release just installed, whatever the zip held: jaxe-v2026.12.11.2.zip shipped the
-        # previous one's (2026.12.11.1), so the launcher showed the old version and offered the same update again.
-        if ($asset.name -match '^jaxe-v(.+)\.zip$') { Set-Content -LiteralPath (Join-Path $Root 'version.txt') $Matches[1] -Encoding ASCII }
-        Show-Msg "Updated to $($r.tag_name). The launcher starts again." | Out-Null
-        # Start again the way players start it: jaxe Launcher.exe (no console window), or the .cmd in an older folder.
-        $again = Join-Path $Root 'jaxe Launcher.exe'; if (-not (Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
-        Start-Process -FilePath $again -WorkingDirectory $Root
-        if ($f) { $f.Close() }
-    } catch { Show-Msg "Update failed: $($_.Exception.Message)`nYour settings and saves were not touched; the release page opens." 'OK' 'Error' | Out-Null; Start-Process $r.html_url }
-    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out) 900
+        if ($script:closing) { return }
+        if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
+        $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
+        if ($src.Count -ne 1) { throw 'Expected one launcher in the release ZIP.' }
+        Install-LauncherFiles $src[0].DirectoryName $build
+    } catch {
+        Show-Msg "Update failed. $($_.Exception.Message)" 'OK' 'Error' | Out-Null
+        return
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Show-Msg "Installed Jaxe $build. The launcher will restart." | Out-Null
+    $again = Join-Path $Root 'jaxe Launcher.exe'
+    if (!(Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+    try { Start-Process -FilePath $again -WorkingDirectory $Root }
+    catch { Show-Msg "Installed $build. Restart the launcher manually. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
+    if ($f) { $f.Close() }
 }
 function Check-Update {
     # Updates come from the GitHub releases (downloads from git.gtahub.st stalled just before their end, so the update
@@ -9174,10 +9355,15 @@ $uiWinXaml = @'
         <Border DockPanel.Dock="Bottom" Padding="24,12,12,14" BorderBrush="{DynamicResource LineBrush}" BorderThickness="0,1,0,0">
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-              <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
-              <TextBlock x:Name="VerText" FontSize="12.5" Margin="0,1,0,0" Foreground="{DynamicResource MutedBrush}" FontFamily="{StaticResource Mono}"/>
-            </StackPanel>
+            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="36">
+              <StackPanel>
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
+                  <TextBlock Text="&#xE70D;" FontFamily="{StaticResource Icons}" FontSize="10" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="{DynamicResource AccentBrush}"/>
+                </StackPanel>
+                <TextBlock x:Name="VerText" FontSize="12.5" Margin="0,1,0,0" Foreground="{DynamicResource MutedBrush}" FontFamily="{StaticResource Mono}"/>
+              </StackPanel>
+            </Button>
             <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
               <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
             </Button>
@@ -9289,7 +9475,7 @@ $uiWinXaml = @'
 </Window>
 '@
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
-foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
+foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
     'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
@@ -9298,6 +9484,8 @@ $f = $script:uiWin
 $script:uiWin.Title = "jaxe+ $Version".Trim()
 $uiVerText.Text = $(if ($Version) { $Version } else { 'unknown' })
 Reg-T $uiVerLabel 'ui.version' 'Version' '' 'Text' { param($v) $v.Substring(0, 1).ToUpper() + $v.Substring(1).ToLower() }
+Reg-T $uiVersionsBtn 'tool.Switch Version' 'Switch Version' '' 'ToolTip'
+$uiVersionsBtn.Add_Click({ Show-ReleaseSelector })
 Reg-T $uiUpdBtn 'tool.Check Updates' 'Check Updates' '' 'ToolTip'
 $uiUpdBtn.Add_Click({ Check-Update })
 $ico = Join-Path $Root 'jaxe.ico'
@@ -10826,6 +11014,7 @@ if ($ReportUrl) {
     Add-Tool 'Diagnostics and support' 'ED15' 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog }
     Add-Tool 'Diagnostics and support' 'E8D7' 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
 }
+Add-Tool 'Diagnostics and support' 'E81C' 'Switch Version' "Choose a GitHub release to install or roll back to. View dates, download sizes and release notes." { Show-ReleaseSelector }
 Add-Tool 'Diagnostics and support' 'E895' 'Check Updates' "Look for a newer release. Your settings, saves, shader cache and logs stay." { Check-Update }
 
 # =============================== Changelog ===============================
