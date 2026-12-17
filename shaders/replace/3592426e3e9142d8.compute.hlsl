@@ -232,6 +232,9 @@ struct SPIRV_Cross_Input
 };
 
 groupshared uint _67[512];
+#define GATHER_COUNTER_BYTE 34072u
+#include "gather_triangle.hlsli"
+
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1133;
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1274;
 static RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> _1919;
@@ -1112,24 +1115,16 @@ void comp_main()
                             uint _2430;
                             if (_2381)
                             {
-                                uint _2409 = _2350.CommittedStatus();
-                                float _2411 = _2350.CommittedRayT();
-                                bool _2412 = _2350.CommittedTriangleFrontFace();
-                                float2 _2413 = _2350.CommittedTriangleBarycentrics();
-                                float2 _2415 = _2350.CommittedTriangleBarycentrics();
-                                uint _2417 = _2350.CommittedInstanceContributionToHitGroupIndex();
-                                uint _2418 = _2350.CommittedInstanceIndex();
-                                uint _2419 = _2350.CommittedGeometryIndex();
-                                uint _2421 = _2350.CommittedPrimitiveIndex();
-                                _2422 = _2409 == 1u;
-                                _2423 = _2411;
-                                _2424 = _2412;
-                                _2425 = _2413.x;
-                                _2426 = _2415.y;
-                                _2427 = _2417;
-                                _2428 = _2418;
-                                _2429 = _2419 << 8u;
-                                _2430 = _2421;
+                                GatherTriangle record = ReadGatherTriangle(_2350);
+                                _2422 = record.hit;
+                                _2423 = record.rayT;
+                                _2424 = record.frontFace;
+                                _2425 = record.barycentrics.x;
+                                _2426 = record.barycentrics.y;
+                                _2427 = record.instanceContribution;
+                                _2428 = record.instanceIndex;
+                                _2429 = record.geometryIndex << 8u;
+                                _2430 = record.primitiveIndex;
                             }
                             else
                             {
@@ -2162,24 +2157,16 @@ void comp_main()
                                 uint _1989;
                                 if (_1950)
                                 {
-                                    uint _1968 = _1919.CommittedStatus();
-                                    float _1970 = _1919.CommittedRayT();
-                                    bool _1971 = _1919.CommittedTriangleFrontFace();
-                                    float2 _1972 = _1919.CommittedTriangleBarycentrics();
-                                    float2 _1974 = _1919.CommittedTriangleBarycentrics();
-                                    uint _1976 = _1919.CommittedInstanceContributionToHitGroupIndex();
-                                    uint _1977 = _1919.CommittedInstanceIndex();
-                                    uint _1978 = _1919.CommittedGeometryIndex();
-                                    uint _1980 = _1919.CommittedPrimitiveIndex();
-                                    _1981 = _1968 == 1u;
-                                    _1982 = _1970;
-                                    _1983 = _1971;
-                                    _1984 = _1972.x;
-                                    _1985 = _1974.y;
-                                    _1986 = _1976;
-                                    _1987 = _1977;
-                                    _1988 = _1978 << 8u;
-                                    _1989 = _1980;
+                                    GatherTriangle record = ReadGatherTriangle(_1919);
+                                    _1981 = record.hit;
+                                    _1982 = record.rayT;
+                                    _1983 = record.frontFace;
+                                    _1984 = record.barycentrics.x;
+                                    _1985 = record.barycentrics.y;
+                                    _1986 = record.instanceContribution;
+                                    _1987 = record.instanceIndex;
+                                    _1988 = record.geometryIndex << 8u;
+                                    _1989 = record.primitiveIndex;
                                 }
                                 else
                                 {
@@ -3269,24 +3256,16 @@ void comp_main()
                                 uint _1215;
                                 if (_1164)
                                 {
-                                    uint _1193 = _1133.CommittedStatus();
-                                    float _1195 = _1133.CommittedRayT();
-                                    bool _1196 = _1133.CommittedTriangleFrontFace();
-                                    float2 _1198 = _1133.CommittedTriangleBarycentrics();
-                                    float2 _1200 = _1133.CommittedTriangleBarycentrics();
-                                    uint _1202 = _1133.CommittedInstanceContributionToHitGroupIndex();
-                                    uint _1203 = _1133.CommittedInstanceIndex();
-                                    uint _1204 = _1133.CommittedGeometryIndex();
-                                    uint _1206 = _1133.CommittedPrimitiveIndex();
-                                    _1207 = _1193 == 1u;
-                                    _1208 = _1195;
-                                    _1209 = _1196;
-                                    _1210 = _1198.x;
-                                    _1211 = _1200.y;
-                                    _1212 = _1202;
-                                    _1213 = _1203;
-                                    _1214 = _1204 << 8u;
-                                    _1215 = _1206;
+                                    GatherTriangle record = ReadGatherTriangle(_1133);
+                                    _1207 = record.hit;
+                                    _1208 = record.rayT;
+                                    _1209 = record.frontFace;
+                                    _1210 = record.barycentrics.x;
+                                    _1211 = record.barycentrics.y;
+                                    _1212 = record.instanceContribution;
+                                    _1213 = record.instanceIndex;
+                                    _1214 = record.geometryIndex << 8u;
+                                    _1215 = record.primitiveIndex;
                                 }
                                 else
                                 {
@@ -3580,24 +3559,16 @@ void comp_main()
                                             uint _1333;
                                             if (_1293)
                                             {
-                                                uint _1312 = _1274.CommittedStatus();
-                                                float _1314 = _1274.CommittedRayT();
-                                                bool _1315 = _1274.CommittedTriangleFrontFace();
-                                                float2 _1316 = _1274.CommittedTriangleBarycentrics();
-                                                float2 _1318 = _1274.CommittedTriangleBarycentrics();
-                                                uint _1320 = _1274.CommittedInstanceContributionToHitGroupIndex();
-                                                uint _1321 = _1274.CommittedInstanceIndex();
-                                                uint _1322 = _1274.CommittedGeometryIndex();
-                                                uint _1324 = _1274.CommittedPrimitiveIndex();
-                                                _1325 = _1312 == 1u;
-                                                _1326 = _1314;
-                                                _1327 = _1315;
-                                                _1328 = _1316.x;
-                                                _1329 = _1318.y;
-                                                _1330 = _1320;
-                                                _1331 = _1321;
-                                                _1332 = _1322 << 8u;
-                                                _1333 = _1324;
+                                                GatherTriangle record = ReadGatherTriangle(_1274);
+                                                _1325 = record.hit;
+                                                _1326 = record.rayT;
+                                                _1327 = record.frontFace;
+                                                _1328 = record.barycentrics.x;
+                                                _1329 = record.barycentrics.y;
+                                                _1330 = record.instanceContribution;
+                                                _1331 = record.instanceIndex;
+                                                _1332 = record.geometryIndex << 8u;
+                                                _1333 = record.primitiveIndex;
                                             }
                                             else
                                             {
@@ -4863,24 +4834,16 @@ void comp_main()
                                     uint _3056;
                                     if (_3017)
                                     {
-                                        uint _3035 = _2986.CommittedStatus();
-                                        float _3037 = _2986.CommittedRayT();
-                                        bool _3038 = _2986.CommittedTriangleFrontFace();
-                                        float2 _3039 = _2986.CommittedTriangleBarycentrics();
-                                        float2 _3041 = _2986.CommittedTriangleBarycentrics();
-                                        uint _3043 = _2986.CommittedInstanceContributionToHitGroupIndex();
-                                        uint _3044 = _2986.CommittedInstanceIndex();
-                                        uint _3045 = _2986.CommittedGeometryIndex();
-                                        uint _3047 = _2986.CommittedPrimitiveIndex();
-                                        _3048 = _3035 == 1u;
-                                        _3049 = _3037;
-                                        _3050 = _3038;
-                                        _3051 = _3039.x;
-                                        _3052 = _3041.y;
-                                        _3053 = _3043;
-                                        _3054 = _3044;
-                                        _3055 = _3045 << 8u;
-                                        _3056 = _3047;
+                                        GatherTriangle record = ReadGatherTriangle(_2986);
+                                        _3048 = record.hit;
+                                        _3049 = record.rayT;
+                                        _3050 = record.frontFace;
+                                        _3051 = record.barycentrics.x;
+                                        _3052 = record.barycentrics.y;
+                                        _3053 = record.instanceContribution;
+                                        _3054 = record.instanceIndex;
+                                        _3055 = record.geometryIndex << 8u;
+                                        _3056 = record.primitiveIndex;
                                     }
                                     else
                                     {
@@ -5851,24 +5814,16 @@ void comp_main()
                                         uint _3589;
                                         if (_3541)
                                         {
-                                            uint _3568 = _3510.CommittedStatus();
-                                            float _3570 = _3510.CommittedRayT();
-                                            bool _3571 = _3510.CommittedTriangleFrontFace();
-                                            float2 _3572 = _3510.CommittedTriangleBarycentrics();
-                                            float2 _3574 = _3510.CommittedTriangleBarycentrics();
-                                            uint _3576 = _3510.CommittedInstanceContributionToHitGroupIndex();
-                                            uint _3577 = _3510.CommittedInstanceIndex();
-                                            uint _3578 = _3510.CommittedGeometryIndex();
-                                            uint _3580 = _3510.CommittedPrimitiveIndex();
-                                            _3581 = _3568 == 1u;
-                                            _3582 = _3570;
-                                            _3583 = _3571;
-                                            _3584 = _3572.x;
-                                            _3585 = _3574.y;
-                                            _3586 = _3576;
-                                            _3587 = _3577;
-                                            _3588 = _3578 << 8u;
-                                            _3589 = _3580;
+                                            GatherTriangle record = ReadGatherTriangle(_3510);
+                                            _3581 = record.hit;
+                                            _3582 = record.rayT;
+                                            _3583 = record.frontFace;
+                                            _3584 = record.barycentrics.x;
+                                            _3585 = record.barycentrics.y;
+                                            _3586 = record.instanceContribution;
+                                            _3587 = record.instanceIndex;
+                                            _3588 = record.geometryIndex << 8u;
+                                            _3589 = record.primitiveIndex;
                                         }
                                         else
                                         {
@@ -6140,24 +6095,16 @@ void comp_main()
                                                     uint _3704;
                                                     if (_3666)
                                                     {
-                                                        uint _3683 = _3647.CommittedStatus();
-                                                        float _3685 = _3647.CommittedRayT();
-                                                        bool _3686 = _3647.CommittedTriangleFrontFace();
-                                                        float2 _3687 = _3647.CommittedTriangleBarycentrics();
-                                                        float2 _3689 = _3647.CommittedTriangleBarycentrics();
-                                                        uint _3691 = _3647.CommittedInstanceContributionToHitGroupIndex();
-                                                        uint _3692 = _3647.CommittedInstanceIndex();
-                                                        uint _3693 = _3647.CommittedGeometryIndex();
-                                                        uint _3695 = _3647.CommittedPrimitiveIndex();
-                                                        _3696 = _3683 == 1u;
-                                                        _3697 = _3685;
-                                                        _3698 = _3686;
-                                                        _3699 = _3687.x;
-                                                        _3700 = _3689.y;
-                                                        _3701 = _3691;
-                                                        _3702 = _3692;
-                                                        _3703 = _3693 << 8u;
-                                                        _3704 = _3695;
+                                                        GatherTriangle record = ReadGatherTriangle(_3647);
+                                                        _3696 = record.hit;
+                                                        _3697 = record.rayT;
+                                                        _3698 = record.frontFace;
+                                                        _3699 = record.barycentrics.x;
+                                                        _3700 = record.barycentrics.y;
+                                                        _3701 = record.instanceContribution;
+                                                        _3702 = record.instanceIndex;
+                                                        _3703 = record.geometryIndex << 8u;
+                                                        _3704 = record.primitiveIndex;
                                                     }
                                                     else
                                                     {

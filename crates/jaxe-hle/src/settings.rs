@@ -23,7 +23,7 @@ mod menu;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use jaxe_game::hooks::SettingsManager;
 use jaxe_game::settings::{BLOCK_SIZE, Kind, SETTINGS, Setting, Target, When, size, size_of};
@@ -110,7 +110,8 @@ impl Opt {
                     | Target::Ultrawide
                     | Target::Borderless
                     | Target::AntiLag
-                    | Target::FsrVersion => {
+                    | Target::FsrVersion
+                    | Target::RainFix => {
                         jaxe_core::i18n::text("menu.default.as_launched").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
@@ -168,6 +169,25 @@ pub fn menu_open() -> bool {
 
 pub(super) fn set_menu_open(open: bool) {
     MENU_OPEN.store(open, Ordering::Relaxed);
+}
+
+// Live F10 override for the free-roam rain fix (ported from skuza-oss/vodka, GPL-3.0-or-later).
+// The menu writes only the choice; the title's weather thread owns all game memory writes.
+static RAIN_FIX: AtomicU8 = AtomicU8::new(0);
+static RAIN_HOOK: AtomicBool = AtomicBool::new(false);
+
+/// `None` follows the launcher's `JAXE_RAIN_FIX`, so the launcher never locks F10.
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Called once during startup, after the weather update hook for Rain Fix is ready.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
 }
 
 fn state() -> std::sync::MutexGuard<'static, Option<State>> {
@@ -332,7 +352,7 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
             .map(|c| c.value),
         // The levels down, 0 to 2 (0 or 1 for a switch), or one of the
         // option's own values.
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::FullSizeReflections => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -342,6 +362,7 @@ fn env(s: &Setting) -> Option<(String, f64, bool)> {
                 .find(|c| c.text.eq_ignore_ascii_case(t))
                 .map(|c| c.value),
         },
+        Target::RainFix => None,
         Target::Language => {
             let trimmed = text.trim();
             if trimmed.eq_ignore_ascii_case("auto") || trimmed.eq_ignore_ascii_case("system") {
@@ -418,6 +439,10 @@ fn ours(target: Target, value: Option<f64>) {
         } => jaxe_gpu::frame::ask_cap(value.map(|v| v.round() as u32)),
         Target::TextureDetail => jaxe_gpu::cardmem::ask_texture_drop(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::FullSizeReflections => crate::reflections::set(value.map(|v| v >= 0.5)),
+        Target::RainFix => {
+            RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed)
+        }
         Target::DualSense => {
             crate::modules::gameinput::set_dualsense_effects(value.is_none_or(|v| v >= 0.5))
         }
@@ -516,6 +541,11 @@ fn ours_status(target: Target) -> String {
             _ => String::new(),
         },
         Target::TextureDetail => jaxe_gpu::cardmem::texture_drop_status(),
+        Target::FullSizeReflections => crate::reflections::status(),
+        Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
+            jaxe_core::i18n::text("status.rain_fix_unavailable").to_owned()
+        }
+        Target::RainFix => String::new(),
         Target::DualSense => crate::modules::gameinput::dualsense_status(),
         Target::Language
         | Target::FirstPerson
@@ -910,6 +940,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
+            | Target::FullSizeReflections
+            | Target::RainFix
             | Target::Language => None,
         }
     }
@@ -956,6 +988,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
+            | Target::FullSizeReflections
+            | Target::RainFix
             | Target::Language => {}
         }
     }

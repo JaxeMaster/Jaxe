@@ -57,6 +57,20 @@ struct MemoryStatusEx {
     ull_avail_extended_virtual: u64,
 }
 
+fn system_total_ram() -> u64 {
+    unsafe extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+    let mut mem: MemoryStatusEx = unsafe { std::mem::zeroed() };
+    mem.dw_length = size_of::<MemoryStatusEx>() as u32;
+    // SAFETY: initialized MEMORYSTATUSEX with its required structure size.
+    if unsafe { GlobalMemoryStatusEx(&mut mem) } != 0 {
+        mem.ull_total_phys
+    } else {
+        0
+    }
+}
+
 fn system_commit() -> Option<(u64, u64)> {
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
@@ -180,6 +194,76 @@ fn warms_driver(compute: bool, key: &str) -> bool {
         mode != ColdDriver::Off && super::blobs::driver_cache_maybe_cold(),
         || drawn_ever(key),
     )
+}
+
+/// Default VRAM/RAM floors for `JAXE_WARM_COMPUTE` (15 GiB catches 16 GB cards
+/// after firmware/driver reservations, e.g. 15,724 MiB on RX 9070 XT; 23 GiB
+/// catches 24 GB+ RAM PCs after BIOS reservations).
+const WARM_COMPUTE_MIN_VRAM_BYTES: u64 = 15 * 1024 * 1024 * 1024;
+const WARM_COMPUTE_MIN_RAM_BYTES: u64 = 23 * 1024 * 1024 * 1024;
+
+/// Whether deferred (`!was_used`) compute pipelines are warmed into the host
+/// driver's own shader cache at startup and immediately released (`drop`).
+///
+/// On native AMD Windows (`amdxc64`), `GetCachedBlob()` stores only a ~954-byte
+/// key into `DxcCache`, so a cached blob on disk does not guarantee compiled
+/// machine code is present. Leaving unused compute variants (such as the 448+
+/// `CS_RaytracingResolve` permutations triggered by Reflections Ultra / new
+/// scenes) unwarmed causes 2-5 s synchronous freezes on title threads when first
+/// dispatched. Warming and immediately releasing them fills `DxcCache` once
+/// without holding extra live PSOs in RAM or VRAM. Default-on only on 16 GB+
+/// VRAM AMD cards with 24 GB+ RAM (eager compute mode).
+fn warm_compute_enabled_for(
+    raw: Option<&str>,
+    is_amd: bool,
+    on_wine: bool,
+    lazy_compute: bool,
+    vram_bytes: u64,
+    ram_bytes: u64,
+) -> bool {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => true,
+        Some("0" | "off" | "false" | "no") => false,
+        _ => {
+            is_amd
+                && !on_wine
+                && !lazy_compute
+                && vram_bytes >= WARM_COMPUTE_MIN_VRAM_BYTES
+                && ram_bytes >= WARM_COMPUTE_MIN_RAM_BYTES
+        }
+    }
+}
+
+fn warm_compute_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let vram_bytes = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let ram_bytes = system_total_ram();
+        let on = warm_compute_enabled_for(
+            std::env::var("JAXE_WARM_COMPUTE").ok().as_deref(),
+            amd_host(),
+            crate::host::on_wine(),
+            super::opening::enabled(),
+            vram_bytes,
+            ram_bytes,
+        );
+        if on {
+            tracing::info!(
+                vram_mib = vram_bytes >> 20,
+                ram_mib = ram_bytes >> 20,
+                "pipelines: deferred compute pipelines warmed into the driver cache at startup and released (default on 16 GB+ VRAM & 24 GB+ RAM AMD PCs; JAXE_WARM_COMPUTE=0 to disable)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether a freshly made pipeline should stay resident in `Pending::made`
+/// without waiting for a draw/dispatch ask: failed creations are cached so they
+/// are not retried, and resident-marked pipelines stay live; deferred compute
+/// and prewarming pipelines are released (`drop`) unless a title thread asked.
+fn should_keep_made(failed: bool, keep_resident: bool) -> bool {
+    failed || keep_resident
 }
 
 const DEFAULT_HOT_MAX: usize = 4096;
@@ -390,7 +474,10 @@ impl Pending {
             && !DRAWN_COMMIT_LOW.load(Ordering::Relaxed);
         let keep_resident =
             !prewarming && ((computes && !defer_compute) || keep_drawn || keep_quad || hot);
-        let for_driver = !prewarming && !keep_resident && warms_driver(computes, &self.key);
+        let for_driver = !prewarming
+            && !keep_resident
+            && (warms_driver(computes, &self.key)
+                || (computes && defer_compute && warm_compute_enabled()));
         let warming = (!keep_resident && (defer_compute || !computes))
             && self.asked.load(Ordering::Relaxed) == u64::MAX
             && !for_driver;
@@ -414,7 +501,7 @@ impl Pending {
             made = host();
         }
         let compute = made.is_some() && computes;
-        let keep = made.is_none() || compute || keep_resident || {
+        let keep = should_keep_made(made.is_none(), keep_resident) || {
             let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
             let asked = self.asked.load(Ordering::Relaxed) != u64::MAX;
             if !asked {
@@ -1882,6 +1969,10 @@ struct Queue {
     /// simulation's) are ready before the first frame that needs them.
     compute_queued: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
+    /// Deferred (`!was_used`) compute pipelines warmed for the driver's cache
+    /// and released: popped after used compute and graphics so `note_driver_load`
+    /// samples only used compute pipelines and all resident PSOs finish first.
+    compute_warm: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
     /// The shaders of the listed pipelines, to be translated ahead of the
     /// pipelines that use them ([`listed`], [`Queue::pop`]): the driver
@@ -1920,6 +2011,7 @@ impl Queue {
         Self {
             compute_queued: VecDeque::new(),
             queued: VecDeque::new(),
+            compute_warm: VecDeque::new(),
             requested: VecDeque::new(),
             pretranslate: VecDeque::new(),
             started: std::collections::HashSet::new(),
@@ -1955,7 +2047,11 @@ impl Queue {
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
         } else if p.computes() {
-            self.compute_queued.push_back(p.clone());
+            if p.lazy.load(Ordering::Relaxed) {
+                self.compute_warm.push_back(p.clone());
+            } else {
+                self.compute_queued.push_back(p.clone());
+            }
         } else {
             self.queued.push_back(p.clone());
         }
@@ -1990,7 +2086,12 @@ impl Queue {
         // the frame.
         let compute = std::iter::from_fn(|| self.compute_queued.pop_front())
             .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED);
-        let p = compute.or_else(|| self.pop_graphics())?;
+        let p = compute
+            .or_else(|| self.pop_graphics())
+            .or_else(|| {
+                std::iter::from_fn(|| self.compute_warm.pop_front())
+                    .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
+            })?;
         self.starts(worker, &p);
         p.queue_state.store(MAKING, Ordering::Relaxed);
         Some(Work::Pipeline(p))
@@ -2595,5 +2696,65 @@ mod tests {
             DRAWN_LOW_COMMIT_HEADROOM_BYTES - 1
         ));
         assert!(size_of::<MemoryStatusEx>() == 64);
+    }
+
+    #[test]
+    fn warm_compute_policy_defaults_to_16gb_vram_24gb_ram_amd_eager_mode() {
+        let gib = 1024 * 1024 * 1024u64;
+        let vram_16 = 15_724 * 1024 * 1024u64; // RX 9070 XT reported DedicatedVideoMemory
+        let vram_12 = 12 * gib;
+        let ram_24 = 24 * gib;
+        let ram_16 = 16 * gib;
+
+        assert!(warm_compute_enabled_for(None, true, false, false, vram_16, ram_24));
+        assert!(!warm_compute_enabled_for(None, true, false, false, vram_12, ram_24));
+        assert!(!warm_compute_enabled_for(None, true, false, false, vram_16, ram_16));
+        assert!(!warm_compute_enabled_for(None, true, false, true, vram_16, ram_24));
+        assert!(!warm_compute_enabled_for(None, true, true, false, vram_16, ram_24));
+        assert!(!warm_compute_enabled_for(None, false, false, false, vram_16, ram_24));
+        for raw in ["0", "off", "false", "no", " OFF "] {
+            assert!(!warm_compute_enabled_for(Some(raw), true, false, false, vram_16, ram_24));
+        }
+        for raw in ["1", "on", "true", "yes", " ON "] {
+            assert!(warm_compute_enabled_for(Some(raw), false, true, true, vram_12, ram_16));
+        }
+    }
+
+    #[test]
+    fn should_keep_made_releases_deferred_compute_and_prewarm() {
+        assert!(should_keep_made(true, false));
+        assert!(should_keep_made(false, true));
+        assert!(!should_keep_made(false, false));
+    }
+
+    #[test]
+    fn queue_pops_deferred_compute_after_used_compute_and_graphics() {
+        let used_cs = Arc::new(Pending::new(
+            vec![super::super::shader("compute", b"used-cs")],
+            None,
+        ));
+        let lazy_cs = Arc::new(Pending::new(
+            vec![super::super::shader("compute", b"lazy-cs")],
+            None,
+        ));
+        lazy_cs.lazy.store(true, Ordering::Relaxed);
+        let gfx = Arc::new(Pending::new(
+            vec![super::super::shader("pixel", b"gfx-ps")],
+            None,
+        ));
+
+        let mut q = Queue::new();
+        assert_eq!(q.push(&lazy_cs, QUEUED), Some(true));
+        assert_eq!(q.push(&gfx, QUEUED), Some(true));
+        assert_eq!(q.push(&used_cs, QUEUED), Some(true));
+
+        let pop_key = |q: &mut Queue| match q.pop(0) {
+            Some(Work::Pipeline(p)) => p.key.clone(),
+            _ => panic!("expected pipeline work"),
+        };
+        assert_eq!(pop_key(&mut q), used_cs.key);
+        assert_eq!(pop_key(&mut q), gfx.key);
+        assert_eq!(pop_key(&mut q), lazy_cs.key);
+        assert!(q.pop(0).is_none());
     }
 }

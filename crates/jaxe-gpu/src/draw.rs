@@ -513,6 +513,7 @@ impl RootCache {
 pub(crate) struct State {
     // Live RET-B scratch bytes in this recording. Nonzero retains dynamic leases until reset.
     ret_b_bytes: u64,
+    reflection: Option<Box<(u64, crate::reflection::Pair)>>,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -604,7 +605,7 @@ pub(crate) struct State {
     /// ([`Seen`]).
     seen: Seen,
     /// Root UAVs bound as one-view tables in this list: (title heap, title
-    /// address; 0 for none, 0) → dynamic slot, and the host copy the slot
+    /// address; 0 for none, 0) â†’ dynamic slot, and the host copy the slot
     /// shows: later draws of the list bring that one up to date, whatever
     /// copy the address would find by then (`shadow.rs` `tails`).
     root_uav_slots: crate::host::FastMap<(usize, u64, u64), RootSlot>,
@@ -1912,9 +1913,9 @@ const LIST_MOST: u32 = 1 << 14;
 
 /// How many of the entries of `table`, a handle that lies in `heap`
 /// ([`crate::descriptor::Heap::index`]), lie in the heap: the first so
-/// many. Entry k, at `table` + 32·k, is at or past the heap's start as
+/// many. Entry k, at `table` + 32Â·k, is at or past the heap's start as
 /// `table` is, so it lies in the heap exactly when it is below the heap's
-/// end ([`crate::descriptor::Heap::end`]): when k < ceil((end − table) / 32).
+/// end ([`crate::descriptor::Heap::end`]): when k < ceil((end âˆ’ table) / 32).
 /// Found once for a table, so that no entry's test divides; past these, an
 /// entry has no record (`State::list_entry` names the null slot).
 fn entries_in(heap: &crate::descriptor::Heap, table: u64) -> u32 {
@@ -3021,7 +3022,9 @@ impl State {
         live_out: Option<&mut Vec<u64>>,
     ) {
         use crate::host::Reuse;
+        self.reflection = None;
         let State {
+            reflection: _,
             ret_b_bytes,
             pipeline,
             heaps,
@@ -3729,6 +3732,7 @@ impl State {
     /// the next draw or dispatch sets the heaps, root signatures and
     /// pipeline, and the fixed-function state the title set is set again.
     pub(crate) fn after_foreign(&mut self, list: &HostList) {
+        self.reflection = None;
         self.set_again(list);
     }
 
@@ -3934,6 +3938,7 @@ impl State {
 
     /// As [`State::prepare`], for draws (`mesh` false) or mesh dispatches.
     fn prepare_for(&mut self, list: &HostList, indexed: bool, mesh: bool) -> bool {
+        self.reflection = None;
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return false;
         }
@@ -3964,6 +3969,9 @@ impl State {
             return false;
         }
         self.targets_used(list);
+        if self.depth != 0 && self.depth_state != DEPTH_READ && self.targets.is_empty() {
+            list.local_shadow.drawn(list, self.depth, p);
+        }
         REC_PARTS[2].fetch_add(rec_tsc().wrapping_sub(ti), Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
         {
@@ -5323,11 +5331,121 @@ impl State {
         stores
     }
 
+    // Adapted for Jaxe from xmorvay/Morfin 596682cc (GPL-3.0), 2026-12-16.
+    fn reflection_dispatch(
+        &mut self,
+        list: &HostList,
+        p: &HostPipeline,
+        work: crate::reflection::Work<'_>,
+        prior: Option<Box<(u64, crate::reflection::Pair)>>,
+    ) -> bool {
+        if !crate::reflection::enabled() || list.kind != crate::allocators::DIRECT {
+            return true;
+        }
+        let Some(stage) = p.stages.first() else {
+            return true;
+        };
+        if stage.shader.hash == "71883e40620a567a" && prior.as_ref().is_none_or(|pair|pair.0!=list.id()) {
+            static UNPAIRED: std::sync::Once = std::sync::Once::new();
+            UNPAIRED.call_once(|| tracing::info!("AMD reflection filter skipped: no eligible spatial resources on this list"));
+        }
+        // A non-writing dispatch or a pass with verified unrelated UAVs
+        // does not invalidate the producer. Unknown writes fail closed.
+        if prior.as_ref().is_some_and(|pair|pair.0==list.id())
+            && crate::reflection::track_resources()
+            && !matches!(stage.shader.hash.as_str(),"63381c3250b287fa"|"ff6fdf23ce0b9048"|"71883e40620a567a")
+        {
+            let pair=&prior.as_ref().unwrap().1;
+            let t=stage.translated();
+            let mut found=false;
+            let disjoint=t.used.iter().filter(|u|u.kind==jaxe_shader::ResourceType::Uav).all(|u|{
+                found=true;
+                if u.root!=RootType::Table {return false;}
+                let Some(&Root::Table(table))=self.roots_ref(true).get(usize::from(u.slot)) else{return false;};
+                if table==0 {return false;}
+                let Some(address)=table.checked_add(u64::from(u.table_offset_dwords)*4) else{return false;};
+                let Some(view)=crate::descriptor::view(address) else{return false;};
+                if crate::descriptor::host::buffer_copy(&view).is_some(){return true;}
+                crate::reflection::table_texture(table,u.table_offset_dwords,true)
+                    .is_some_and(|tex|!pair.overlaps(&tex))
+            });
+            let safe=disjoint && (!t.stores || found) && !t.replaced
+                && stage.plan.tables.iter().all(|t|t.indexed.is_empty());
+            if safe {self.reflection=prior;}
+            else {
+                static SKIP:std::sync::Once=std::sync::Once::new();
+                SKIP.call_once(||tracing::info!(hash=%stage.shader.hash,"AMD reflection pair dropped: intervening writer or uncertain binding"));
+            }
+            return true;
+        }
+        let Some(role) = work.role(
+            stage.shader.hash.as_str(),
+            prior.as_ref().is_some_and(|pair| pair.0 == list.id()),
+        ) else {
+            return true;
+        };
+        let args = work.args();
+        let producer = matches!(role, crate::reflection::Role::Spatial);
+        let kind = if producer {
+            jaxe_shader::ResourceType::Uav
+        } else {
+            jaxe_shader::ResourceType::Srv
+        };
+        let translated = stage.translated();
+        if translated.replaced {
+            return true;
+        }
+        let resources = translated.used.iter().filter_map(|u| {
+            if u.root != RootType::Table || u.kind != kind {
+                return None;
+            }
+            let &Root::Table(table) = self.roots_ref(true).get(usize::from(u.slot))? else {
+                return None;
+            };
+            let copy =
+                crate::reflection::table_texture(table, u.table_offset_dwords, producer)?;
+            Some((u.slot, u.table_offset_dwords, copy))
+        });
+        if producer {
+            let radiance = translated.used.iter().find_map(|u| {
+                if u.root != RootType::Table || u.kind != jaxe_shader::ResourceType::Srv
+                    || (u.slot, u.table_offset_dwords) != (1, 64) { return None; }
+                let &Root::Table(table) = self.roots_ref(true).get(1)? else {return None;};
+                let src = crate::reflection::table_texture(table, 64, false)?;
+                // SAFETY: the retained SRV owns the live texture.
+                let d = unsafe { src.texture.GetDesc() };
+                if d.Format.0 != 26 || d.DepthOrArraySize != 1 || d.SampleDesc.Count != 1 {
+                    return None;
+                }
+                Some([u32::try_from(d.Width).ok()?, d.Height])
+            });
+            self.reflection = crate::reflection::Pair::from_outputs(resources, radiance)
+                .and_then(|pair| pair.snapshot(list, args, false))
+                .map(|pair| Box::new((list.id(), pair)));
+            if self.reflection.is_none() {
+                static SKIP: std::sync::Once = std::sync::Once::new();
+                SKIP.call_once(|| tracing::info!("AMD reflection filter skipped: missing compatible outputs or indirect snapshot"));
+            }
+        } else if let Some((_, pair)) = prior.map(|b| *b)
+            && let Some(pair) = pair.snapshot(list, args, true)
+            && pair.resolve(list, resources)
+        {
+            self.after_foreign(list);
+            return self.bind(list, p, true);
+        } else {
+            static SKIP: std::sync::Once = std::sync::Once::new();
+            SKIP.call_once(|| tracing::info!("AMD reflection filter skipped: incompatible resolve inputs, layout, or snapshot"));
+        }
+        true
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        let prior = self.reflection.take();
         if crate::pipeline::is_skipped(self.pipeline as This) {
+            crate::pipeline::chain_drop(self.pipeline as This, "skipped");
             DROPPED.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
@@ -5349,6 +5467,7 @@ impl State {
             return;
         }
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            crate::pipeline::chain_drop(self.pipeline as This, "no_pipeline");
             once!(
                 pipeline = format_args!("{:#x}", self.pipeline),
                 "dispatch: dropped, no host pipeline"
@@ -5365,12 +5484,20 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
-        if !self.bind(list, p, true) {
+        let bound = self.bind(list, p, true);
+        if let Some(stage) = p.stages.first() {
+            crate::lighting::dispatch(list, &stage.shader, bound);
+        }
+        if !bound {
             DROPPED.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let asked = [x, y, z];
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
+        if !self.reflection_dispatch(list, p, crate::reflection::Work::Direct([x, y, z]), prior) {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -5382,6 +5509,7 @@ impl State {
         list.note_program(|| self.program_text("dispatch"));
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, true, || format!("dispatch {x}x{y}x{z}"));
+        let probe = crate::lighting_probe::before(list, p, crate::lighting_probe::trace::Work::Direct([x,y,z]), || self.record_views(p, true));
         match group_base(p) {
             Some((param, dword)) if x > crate::indirect::PART => {
                 // More than the host runs in one dimension: in parts.
@@ -5407,6 +5535,14 @@ impl State {
             }
         }
         note_rt_source(p, "direct");
+        crate::lighting::after_dispatch(list, p);
+        crate::lighting_probe::after(list, probe);
+        if crate::lighting_probe::guard::enabled()
+            && p.stages.first().is_some_and(|s| s.shader.hash == crate::lighting_probe::guard::TEMPORAL)
+            && crate::lighting_probe::stats::ready()
+        {
+            crate::lighting_probe::guard::clear(list);
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -5452,8 +5588,7 @@ impl State {
     /// picks by a root constant (a range of several views is named by its
     /// first; a view the program reaches by a heap index it computes is not
     /// here).
-    #[cfg(feature = "diagnostics")]
-    fn record_views(&self, p: &HostPipeline, compute: bool) -> Vec<crate::passrec::Named> {
+    fn record_views(&self, p: &HostPipeline, compute: bool) -> Vec<crate::lighting_probe::Named> {
         let roots = self.roots_ref(compute);
         let mut out = Vec::new();
         for stage in &p.stages {
@@ -5477,11 +5612,42 @@ impl State {
                     );
                     entries.push(index.byte_offset.wrapping_add(constant << index.shift) / 32);
                 }
+                if table_plan.slot == 0 && crate::lighting::gather(&stage.shader.hash)
+                    && crate::lighting_probe::enabled() {
+                    // The atlas is indexed through a table word even when not statically named.
+                    entries.push(79);
+                }
+                if table_plan.slot == 1 && crate::lighting_probe::budget::enabled() {
+                    entries.extend(crate::lighting_probe::budget::entries(&stage.shader.hash));
+                }
+                if crate::lighting_probe::chain_enabled() && table_plan.slot == 1 {
+                    match stage.shader.hash.as_str() {
+                        "8cb27ccf2d50c606" => entries.extend(6..=14),
+                        "6bb493a39685ddcc" => entries.extend(10..=14),
+                        "51b2cf55e244b3f5" => entries.extend([1,2]),
+                        "34fb51b8a0312e82" => entries.extend([1,3,4,5,9,10,11,12,15,16,17,19,20,22,24,26,28]),
+                        "940c2635dc1312f4" | "2dc364df5d3278b8" => entries.extend([11,12,13,14,15,16,18]),
+                        "17e736204a05a105" => entries.extend([3,4,6]),
+                        "f22a76fcb967ee59" => entries.extend([11,12]),
+                        "f607780aa8e502d0" if crate::lighting_probe::trace::enabled() => {
+                            entries.extend([0,2,5,6]);
+                        }
+                        _ => {}
+                    }
+                }
+                if crate::lighting_probe::chain_enabled() && table_plan.slot == 0
+                    && stage.shader.hash == "34fb51b8a0312e82" { entries.extend([23,38]); }
+                if crate::lighting_probe::chain_enabled() && (crate::lighting_probe::trace::enabled() ||
+                    matches!(stage.shader.hash.as_str(),"51b2cf55e244b3f5"|"11eeb27c2d15980d"|"17e736204a05a105"|"8cb27ccf2d50c606")) {
+                    entries.extend(stage.translated().used.iter()
+                        .filter(|u|u.root==RootType::Table && u.slot==table_plan.slot && u.table_offset_dwords%8==0 && u.kind==jaxe_shader::ResourceType::Uav)
+                        .map(|u|u.table_offset_dwords/8));
+                }
                 entries.sort_unstable();
                 entries.dedup();
                 for k in entries.into_iter().filter(|&k| k < LIST_MOST) {
                     if let Some(view) = crate::descriptor::view(table + u64::from(k) * 32) {
-                        out.push(crate::passrec::Named {
+                        out.push(crate::lighting_probe::Named {
                             stage: stage.shader.stage,
                             slot: table_plan.slot,
                             entry: k,
@@ -8693,6 +8859,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> bool {
+        let prior = self.reflection.take();
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
@@ -8705,7 +8872,7 @@ impl State {
         const DRAW: u32 = 0;
         const INDEXED: u32 = 1;
         const DISPATCH: u32 = 2;
-        const MESH: u32 = 10;
+        use crate::indirect::MESH;
         // (done: nothing of it exists)
         if kind != DISPATCH && self.masked_out() {
             return true;
@@ -8715,6 +8882,7 @@ impl State {
         #[cfg(not(feature = "diagnostics"))]
         let why = |_: &str| {};
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+            if kind == DISPATCH { crate::pipeline::chain_drop(self.pipeline as This, "no_indirect_pipeline"); }
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
@@ -8793,7 +8961,7 @@ impl State {
         let parts = based
             .filter(|_| exempt.is_none())
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
-        let (bounded, at) = {
+        let (bounded, at, mesh_guarded) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));
@@ -8804,15 +8972,44 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`), and the title bounds nothing itself;
-            // a clamp pass per such
-            // record changed the counts of none. The list's budget does not
-            // apply to it. Records executed in parts are clamped: a clamp
-            // binds a compute pipeline of its own and copies clamped active
-            // records into a place of a scratch buffer.
-            let unclamped = parts.is_none();
+            // `cut`). Only split dispatches and explicitly guarded mesh
+            // draws use the clamp's scratch buffer and the list's budget.
+            let mut mesh_guarded = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
+            } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
+                let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                let src = (&args.buffer, offset);
+                // This pair recurred at the first unfinished ExecuteIndirect.
+                // Tag its counters only. All mesh draws use the same bounds.
+                let watched = matches!(p.stages.as_slice(), [mesh, pixel, ..]
+                    if mesh.shader.hash == "4e12d1e7c112dfc2" && pixel.shader.hash == "a5650efaef2741c6");
+                match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watched) {
+                    Some(scratch) => {
+                        mesh_guarded = true;
+                        if watched {
+                            static PAIR: std::sync::Once = std::sync::Once::new();
+                            PAIR.call_once(|| {
+                                tracing::info!(frame = crate::frame::current(), pair = %p.name, "indirect mesh guard watching pair")
+                            });
+                        }
+                        static FIRST: std::sync::Once = std::sync::Once::new();
+                        FIRST.call_once(|| {
+                            tracing::info!(
+                                "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT=1)"
+                            )
+                        });
+                        Some(scratch)
+                    }
+                    None => {
+                        static FAILED: std::sync::Once = std::sync::Once::new();
+                        FAILED.call_once(|| tracing::warn!(
+                            stride, max, offset,
+                            "indirect mesh guard unavailable for this draw, using original arguments (reported once)"
+                        ));
+                        Some((args.buffer.clone(), offset))
+                    }
+                }
             } else {
                 Some((args.buffer.clone(), offset))
             };
@@ -8835,14 +9032,14 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if !unclamped || checked {
+            if parts.is_some() || mesh_guarded || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;
             }
             // Where the record is in what the execution reads: in the
             // scratch buffer, or in the host copy itself.
-            (bounded, at)
+            (bounded, at, mesh_guarded)
         };
         let ran = match kind {
             DRAW | INDEXED => self.prepare(list, kind == INDEXED),
@@ -8850,8 +9047,18 @@ impl State {
             DISPATCH => self.bind(list, p, true),
             _ => false,
         };
+        if kind == DISPATCH && let Some(stage) = p.stages.first() {
+            crate::lighting::dispatch(list, &stage.shader, ran);
+        }
         if !ran {
             why("prepare failed");
+            return false;
+        }
+        if kind == DISPATCH
+            && let Some(work) = crate::reflection::Work::indirect(&bounded, at, max, count, stride)
+            && !self.reflection_dispatch(list, p, work, prior)
+        {
+            why("rebind after reflection filter failed");
             return false;
         }
         let batch_cull = cull_trace::enabled()
@@ -9040,6 +9247,9 @@ impl State {
                     args.writes_pending(),
                     base + actual_offset
                 );
+                if mesh_guarded {
+                    let _ = write!(text, " mesh_guard=1 src_offset={offset:#x}");
+                }
                 if let Some((s, addr)) = &counter {
                     let _ = write!(
                         text,
@@ -9074,6 +9284,27 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             list.note_program(label);
         };
+        let probe = if kind == DISPATCH {
+            let irradiance = if (crate::lighting_probe::trace::enabled()
+                || crate::lighting_probe::guard::enabled()) && len >= 12
+                && p.stages.first().is_some_and(|s| s.shader.hash == "f607780aa8e502d0")
+            {
+                // Track the title record, even when execution uses a bounded copy.
+                crate::lighting_probe::trace::watch(arguments, args.id(), args.gpu(arguments), 12);
+                let selector = match self.roots_ref(true).get(2) {
+                    Some(Root::Constants(c)) => c.first().copied(),
+                    _ => None,
+                };
+                let single = max == 1 && counter.is_none() && parts.is_none();
+                crate::lighting_probe::guard::observe(
+                    list, selector.filter(|_| single), args.id(), offset, &bounded, at,
+                );
+                Some((args.id(), offset, selector))
+            } else { None };
+            crate::lighting_probe::before(list, p, crate::lighting_probe::trace::Work::Indirect {
+                source: &bounded, at, max, counted: counter.is_some(), split: parts.is_some(), irradiance,
+            }, || self.record_views(p, true))
+        } else { None };
         list.note_gpu_work();
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
@@ -9106,6 +9337,14 @@ impl State {
         };
         if kind == DISPATCH {
             note_rt_source(p, "indirect");
+            crate::lighting::after_dispatch(list, p);
+        }
+        crate::lighting_probe::after(list, probe);
+        if crate::lighting_probe::guard::enabled()
+            && p.stages.first().is_some_and(|s| s.shader.hash == crate::lighting_probe::guard::TEMPORAL)
+            && crate::lighting_probe::stats::ready()
+        {
+            crate::lighting_probe::guard::clear(list);
         }
         if let Some(id) = trace_id {
             cull_trace::after(list, id);

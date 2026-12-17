@@ -204,6 +204,14 @@ fn release_drag_capture(hwnd: HWND) {
     }
 }
 
+pub(super) fn foreground_receives_key_messages() -> bool {
+    // SAFETY: query only the property installed by hook on our title window.
+    unsafe {
+        let hwnd = wm::GetForegroundWindow();
+        !hwnd.is_null() && !wm::GetPropW(hwnd, TITLE_PROC).is_null()
+    }
+}
+
 /// Puts our procedure in front of the title's.
 fn hook(hwnd: HWND) {
     if hwnd.is_null() {
@@ -293,6 +301,9 @@ extern "system" fn window_proc(
         return 0;
     }
     let menu_open = crate::settings::menu_open();
+    if matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN) && !menu_open {
+        super::gameinput::camera_key_down(wparam as u8, lparam);
+    }
     match message {
         wm::WM_SETCURSOR => {
             if (lparam & 0xffff) == wm::HTCLIENT as isize {

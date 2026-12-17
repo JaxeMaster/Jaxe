@@ -2218,8 +2218,7 @@ fn say_answered(what: &str, ms: u64) {
 fn hang_text(what: &str, done: [u64; 2], sent: [u64; 2], submitting: &str) -> String {
     format!(
         "not responding: {what} has waited 10 s for the card: graphics queue at fence {} of {}, compute queue at {} of \
-         {}; {submitting}. The run goes on. If the title crashes within about 20 s of its frames stopping here, with no \
-         host GPU failure line, it ended at this wait; if the card answers, a line after this one says so",
+         {}; {submitting}. The run continues. A later message reports when this wait ends.",
         done[0], sent[0], done[1], sent[1]
     )
 }
@@ -2227,8 +2226,7 @@ fn hang_text(what: &str, done: [u64; 2], sent: [u64; 2], submitting: &str) -> St
 /// [`say_answered`]'s line.
 fn answered_text(what: &str, ms: u64) -> String {
     format!(
-        "responding again: {what}'s wait for the card ended after {ms} ms and the host device is still there. A crash \
-         long after this line is not this wait's"
+        "responding again: {what}'s wait for the card ended after {ms} ms. Frame progress is unconfirmed."
     )
 }
 
@@ -2815,6 +2813,7 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         if is_amd {
+            crate::lighting::startup(rdna2);
             tracing::info!(
                 bvh_fences = jaxe_shader::emit::bvh_fences_enabled(),
                 rdna2,
@@ -3014,6 +3013,7 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// Its allocator kind (`crate::allocators`): a compute list where host
     /// queue COMPUTE is a compute queue and the list is for it; its
@@ -3872,6 +3872,22 @@ pub(crate) fn dred_on() -> bool {
 /// budget buffers, a run late).
 static MESH_GROUPS: [std::sync::atomic::AtomicU64; 2] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+
+/// Active mesh records, invalid dimensions and budget drops, first for
+/// all guarded records, then for the shader pair tracked in execute_indirect.
+/// Read with the other budget words one list use late, without a GPU wait.
+static MESH_GUARD: [std::sync::atomic::AtomicU64; MESH_GUARD_WORDS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; MESH_GUARD_WORDS];
+const BASE_BUDGET_WORDS: usize = 10;
+const MESH_GUARD_WORDS: usize = 6;
+
+fn budget_words() -> usize {
+    if crate::indirect::mesh_guard_enabled() {
+        BASE_BUDGET_WORDS + MESH_GUARD_WORDS
+    } else {
+        BASE_BUDGET_WORDS
+    }
+}
 
 /// The indirect budget the lists spent since the last frame line (a run
 /// late, as [`MESH_GROUPS`]): the most one list's run spent, and the runs
@@ -4787,6 +4803,9 @@ struct Deferred {
     /// What else the list's commands need alive until it has run: a DLSS
     /// feature it evaluated (`crate::dlss`).
     held: Vec<Box<dyn std::any::Any + Send>>,
+    probes: Vec<crate::lighting_probe::Probe>,
+    lighting_ops: Vec<String>,
+    irradiance_pair: crate::lighting_probe::guard::Pair,
     /// Buffer ranges refreshed since the last title copy (host copy,
     /// address, bytes): refreshing them again would find the same bytes.
     refreshed: FastSet<(usize, usize, usize)>,
@@ -4865,6 +4884,9 @@ impl Deferred {
             copies_held,
             held_batches,
             held,
+            probes,
+            lighting_ops,
+            irradiance_pair,
             refreshed,
             textures,
             writes,
@@ -4894,6 +4916,9 @@ impl Deferred {
         copies_held.reuse();
         held_batches.reuse();
         held.reuse();
+        probes.reuse();
+        lighting_ops.reuse();
+        *irradiance_pair = Default::default();
         refreshed.reuse();
         textures.reuse();
         writes.reuse();
@@ -7410,6 +7435,7 @@ fn relay_worker() {
             Ok(items) => host.relay_land(items, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
+                let _noted = crate::stall::doing(crate::stall::Doing::CardWait, target);
                 // SAFETY: the flight's queue's fence and this thread's event.
                 let waited = unsafe {
                     host.fences[queue]
@@ -8214,6 +8240,7 @@ impl Host {
                 .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
                 .flatten();
             Ok(HostList {
+                local_shadow: Default::default(),
                 list,
                 kind,
                 list7,
@@ -11021,6 +11048,7 @@ impl Host {
         // event are this thread's.
         let ran = unsafe {
             (|| -> windows::core::Result<u64> {
+                let recording = crate::stall::doing(crate::stall::Doing::RelayReadback, sent);
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in &pieces {
@@ -11064,7 +11092,9 @@ impl Host {
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
                 let waiting = jaxe_tracy::zone!("wait: the card (card copies fetched)");
-                WaitForSingleObject(event, INFINITE);
+                drop(recording);
+                let _noted = crate::stall::doing(crate::stall::Doing::ReadbackWait, sent);
+                wait_card(event, "the relay readback");
                 drop(waiting);
                 Ok(after)
             })()
@@ -11548,6 +11578,7 @@ impl Host {
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
                     let was_working = working(false);
+                    let _noted = crate::stall::doing(crate::stall::Doing::CardWait, value);
                     wait_card(self.event, "a submission waited for at once");
                     stood(waiting);
                     working(was_working);
@@ -11715,7 +11746,7 @@ impl Host {
         ends: &[usize],
     ) -> windows::core::Result<(Vec<u64>, u64)> {
         // JAXE_BATCH_SIGNALS: one ECL over all lists, one signal at the end.
-        // Every mark names that final value — conservative for `late_met`
+        // Every mark names that final value â€” conservative for `late_met`
         // (the fence value is monotonically increasing, so the final signal
         // covers at least as much work as each group's original signal).
         // The signal is on the queue before this returns, so any later
@@ -12637,7 +12668,7 @@ impl Host {
                     settled += waited;
                 }
             }
-            PLANNED.with(|p| list.run_deferred(&mut batch, &p.borrow()));
+            PLANNED.with(|p| list.run_deferred(&mut batch, &p.borrow(), queue, this_submission, i));
             sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             firsts.push(lists.len());
@@ -13883,6 +13914,7 @@ impl HostList {
 
     fn clear_inner(&self, chunks_out: Option<&mut Vec<(Chunk, u64)>>) -> u64 {
         self._alive.used();
+        self.local_shadow.reset();
         self.id.store(fresh_id(), Ordering::Relaxed);
         self.gpu_work.store(GPU_EMPTY, Ordering::Relaxed);
         {
@@ -14057,7 +14089,6 @@ impl HostList {
 
     /// The list's last use of `copy` ([`HostList::uses`]), if it has one:
     /// for the diagnostics that read a texture inside the list.
-    #[cfg(feature = "diagnostics")]
     pub(crate) fn last_use(
         &self,
         copy: &std::sync::Arc<crate::resource::HostTexture>,
@@ -14524,6 +14555,7 @@ impl HostList {
                 && deferred.copies_held.is_empty()
                 && deferred.held_batches.is_empty()
                 && deferred.held.is_empty()
+                && deferred.probes.is_empty()
                 && deferred.textures.is_empty()
                 && deferred.writes.is_empty()
                 && deferred.backs.is_empty()
@@ -14559,6 +14591,7 @@ impl HostList {
     /// far: a call into the kernel for some 480 bytes, 14,042 times a frame
     /// in one run (6.8 MB; "moves 19 ms" with the refreshes' own reads).
     pub(crate) fn defer_copy(&self, dst: *mut u8, src: *const u8, len: usize, from: StepFrom) {
+        crate::lighting_probe::trace::write(self, "deferred_copy", dst as u64, len as u64, None);
         let mut deferred = self.deferred();
         deferred
             .copies
@@ -14768,6 +14801,7 @@ impl HostList {
         len: usize,
         ask: Ask,
     ) {
+        crate::lighting_probe::trace::write(self, "refresh_requested", address as u64, len as u64, Some(shadow));
         let mut deferred = self.deferred();
         let key = (std::sync::Arc::as_ptr(shadow) as usize, address, len);
         if deferred.refreshed.insert(key) {
@@ -15084,6 +15118,16 @@ impl HostList {
                 let (largest, all) = (words.add(1).read_volatile(), words.add(2).read_volatile());
                 MESH_GROUPS[0].fetch_max(u64::from(largest), Ordering::Relaxed);
                 MESH_GROUPS[1].fetch_add(u64::from(all), Ordering::Relaxed);
+                // Words 10..15 belong only to the mesh guard. The general
+                // clamp totals below include split compute and budget cuts.
+                if crate::indirect::mesh_guard_enabled() {
+                    for (k, note) in MESH_GUARD.iter().enumerate() {
+                        let n = words.add(BASE_BUDGET_WORDS + k).read_volatile();
+                        if n != 0 {
+                            note.fetch_add(u64::from(n), Ordering::Relaxed);
+                        }
+                    }
+                }
                 // Word 0: the budget the last run spent (with the card's
                 // copy, as the list's end copied it here).
                 let spent = u64::from(words.read_volatile());
@@ -15106,7 +15150,7 @@ impl HostList {
                     asked[1].fetch_max(u64::from(words.add(8).read_volatile()), Ordering::Relaxed);
                     asked[2].fetch_max(u64::from(words.add(9).read_volatile()), Ordering::Relaxed);
                 }
-                for k in 0..10 {
+                for k in 0..budget_words() {
                     words.add(k).write_volatile(0);
                 }
             })));
@@ -15138,12 +15182,13 @@ impl HostList {
     fn zero_card_budget(&self, card: &ID3D12Resource) {
         // SAFETY: a live buffer.
         let at = unsafe { card.GetGPUVirtualAddress() };
-        let zeros = [0u64, 4, 8, 12, 16, 20, 24, 28, 32, 36].map(|offset| {
+        let zeros = std::array::from_fn::<_, { BASE_BUDGET_WORDS + MESH_GUARD_WORDS }, _>(|i| {
             D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
-                Dest: at + offset,
+                Dest: at + 4 * i as u64,
                 Value: 0,
             }
         });
+        let zeros = &zeros[..budget_words()];
         if draw_fast() {
             self.note_gpu_work();
             // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List2);
@@ -15207,7 +15252,8 @@ impl HostList {
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
             // The budget spent too, for the frame line (`BUDGET_SPENT`).
-            self.list.CopyBufferRegion(mapped, 0, card, 0, 40);
+            self.list
+                .CopyBufferRegion(mapped, 0, card, 0, 4 * budget_words() as u64);
             self.list.ResourceBarrier(&[transition(
                 card,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
@@ -15465,6 +15511,23 @@ impl HostList {
         self.deferred().kept_ids.insert(id)
     }
 
+    pub(crate) fn irradiance_call(&self, selector: Option<u32>, id: u64, offset: u64) -> bool {
+        self.deferred().irradiance_pair.observe(selector, id, offset)
+    }
+
+    pub(crate) fn lighting_op(&self, label: String) {
+        let mut d = self.deferred();
+        if d.lighting_ops.len() < 256 {
+            d.lighting_ops.push(label);
+        } else if d.lighting_ops.len() == 256 {
+            d.lighting_ops.push("overflow".to_owned());
+        }
+    }
+
+    pub(crate) fn lighting_probe(&self, sample: crate::lighting_probe::Probe) {
+        self.deferred().probes.push(sample);
+    }
+
     /// Keeps `thing` until the list is reset (after it has run, or without
     /// running).
     pub(crate) fn hold(&self, thing: Box<dyn std::any::Any + Send>) {
@@ -15524,7 +15587,8 @@ impl HostList {
     /// Runs the list's submission-time steps; refreshes go into `batch`
     /// (the title's big buffers, a 174 MB one among them, are read by most
     /// lists of a submission, through many ranges).
-    fn run_deferred(&self, batch: &mut Batch, planned: &FastMap<usize, Planned>) {
+    fn run_deferred(&self, batch: &mut Batch, planned: &FastMap<usize, Planned>,
+                    queue: usize, submission: u64, index: usize) {
         #[cfg(feature = "diagnostics")]
         use crate::copystat::{C, add};
         let _zone = jaxe_tracy::zone!("steps of a list");
@@ -15532,6 +15596,13 @@ impl HostList {
         crate::texlevels::submitted(std::ptr::from_ref(self) as usize, started());
         {
             let mut deferred = self.deferred();
+            if !deferred.probes.is_empty() || !deferred.lighting_ops.is_empty() {
+                let frame = crate::queue::presented() + 1;
+                for probe in &mut deferred.probes { probe.submitted(frame); }
+                crate::lighting_probe::trace::submitted(
+                    frame, queue, submission, index, self.id(), &deferred.lighting_ops,
+                );
+            }
             // Fills held for a close that did not come; with the check,
             // those done at the close against their sources now.
             deferred.at_close.run(false);
@@ -15547,6 +15618,7 @@ impl HostList {
             #[cfg(feature = "diagnostics")]
             deferred.fed_reads.check();
         }
+        self.local_shadow.submitted();
         // Diagnostics: the pass recorder's executions on the list get their
         // submission (`crate::passrec`).
         #[cfg(feature = "diagnostics")]
@@ -16265,6 +16337,45 @@ fn read_pieces(src: *const u8, dst: *mut u8, len: usize, in_place: bool) {
     });
 }
 
+/// The stall watcher must be able to dump stacks even if a driver call
+/// holds the line lock. Never call into D3D12 from this path.
+pub(crate) fn relay_report() -> String {
+    let Ok(line) = LINE.try_lock() else {
+        return "relay: submission line unavailable".into();
+    };
+    let lists = line.lists;
+    let settling = line.settling;
+    let mut pending = 0;
+    let mut first = [None; 2];
+    for item in &line.line {
+        if let Late::Run(flight) = item {
+            pending += 1;
+            first[flight.queue].get_or_insert(flight.fence);
+        }
+    }
+    drop(line);
+    format!(
+        "relay: {lists} lists (limit {LATE_MOST}), landing in progress {settling}, {pending} queued flights, first queued fences graphics {:?}, compute {:?}",
+        first[crate::queues::GRAPHICS],
+        first[crate::queues::COMPUTE]
+    )
+}
+
+#[test]
+fn card_event_distinguishes_timeout_from_completion() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::SetEvent;
+    // SAFETY: this test owns the auto-reset event until close.
+    unsafe {
+        let event = CreateEventW(None, false, false, None).unwrap();
+        assert!(!card_event_ready(event, 0, "test"));
+        SetEvent(event).unwrap();
+        assert!(card_event_ready(event, 0, "test"));
+        assert!(!card_event_ready(event, 0, "test"));
+        CloseHandle(event).unwrap();
+    }
+}
+
 /// The flights in `line`, oldest first.
 fn flights_of(line: &Line) -> Vec<&Flight> {
     line.line
@@ -16342,13 +16453,32 @@ fn say_flights(flights: &[&Flight], what: &str, noted: usize, error: bool) {
 /// when a wait for the card does not end ([`wait_card`]).
 #[cfg(feature = "diagnostics")]
 fn unfinished_flights() {
-    let line = line();
+    let Ok(line) = LINE.try_lock() else {
+        tracing::warn!("unfinished: submission line unavailable");
+        return;
+    };
     let flights = flights_of(&line);
     if flights.is_empty() {
         tracing::warn!("unfinished: no flight in the line");
         return;
     }
     say_flights(&flights, "unfinished", 1, false);
+}
+
+/// A failed OS wait must never authorize reading GPU-owned memory.
+fn card_event_ready(event: HANDLE, timeout_ms: u32, what: &str) -> bool {
+    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    // SAFETY: the caller keeps the event alive for the entire wait.
+    match unsafe { WaitForSingleObject(event, timeout_ms) } {
+        WAIT_OBJECT_0 => true,
+        WAIT_TIMEOUT => false,
+        status => {
+            let error = std::io::Error::last_os_error();
+            fail(format_args!(
+                "GPU event wait failed for {what} ({status:?}, {error})"
+            ))
+        }
+    }
 }
 
 /// Diagnostics: the rest of a wait for the card that already took long, in
@@ -16359,8 +16489,7 @@ fn unfinished_flights() {
 #[cfg(feature = "diagnostics")]
 fn wait_long(event: HANDLE, what: &str) {
     loop {
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 1000) } != windows::Win32::Foundation::WAIT_TIMEOUT {
+        if card_event_ready(event, 1000, what) {
             return;
         }
         // SAFETY: a plain query.
@@ -16381,13 +16510,10 @@ fn wait_long(event: HANDLE, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
-    let _noted = crate::stall::doing(crate::stall::Doing::CardWait, 0);
     #[cfg(feature = "diagnostics")]
     {
         let started = std::time::Instant::now();
-        // SAFETY: an event of ours.
-        if unsafe { WaitForSingleObject(event, 10_000) } != windows::Win32::Foundation::WAIT_TIMEOUT
-        {
+        if card_event_ready(event, 10_000, what) {
             return;
         }
         tracing::warn!(what, "card wait: not ended after 10 s");
@@ -16408,10 +16534,7 @@ fn wait_card(event: HANDLE, what: &'static str) {
         let mut said = false;
         let mut hang_said = false;
         loop {
-            // SAFETY: an event of ours.
-            if unsafe { WaitForSingleObject(event, 1000) }
-                != windows::Win32::Foundation::WAIT_TIMEOUT
-            {
+            if card_event_ready(event, 1000, what) {
                 if said {
                     let ms = started.elapsed().as_millis() as u64;
                     tracing::warn!(what, ms, "card wait: ended after all");
@@ -17041,11 +17164,27 @@ impl Meter {
         });
         let [back_ms, back_mb] =
             [0, 1].map(|i| COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames);
+        crate::lighting::report();
+        crate::flash::report();
         let dropped = crate::draw::take_dropped() as f64 / frames;
         self.plots.taken(&TAKEN_EACH_SECOND);
         let indirect = crate::list::take_indirect() as f64 / frames;
         let mesh_largest = MESH_GROUPS[0].swap(0, Ordering::Relaxed);
         let mesh_groups = MESH_GROUPS[1].swap(0, Ordering::Relaxed) as f64 / frames;
+        if crate::shader_replace::verify_gather() {
+            crate::rt::report_gather_counts(crate::frame::current());
+        }
+        if crate::indirect::mesh_guard_enabled() {
+            let [checked, invalid, dropped, pair_checked, pair_invalid, pair_dropped] =
+                MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
+            if checked != 0 {
+                tracing::info!(
+                    frame = crate::frame::current(),
+                    "indirect mesh guard totals: checked={checked} invalid_dimensions={invalid} budget_drops={dropped} \
+                     pair_checked={pair_checked} pair_invalid={pair_invalid} pair_budget_drops={pair_dropped}"
+                );
+            }
+        }
         let [spent, full] = [0, 1].map(|i| BUDGET_SPENT[i].swap(0, Ordering::Relaxed));
         tracing::debug!(
             "indirect mesh dispatches: the largest group count asked for {mesh_largest} (run: at most 65535), {mesh_groups:.0} groups asked per frame \
@@ -18127,6 +18266,20 @@ impl Host {
                     }
                 })
                 .flatten();
+            // Sample the rendered frame before the performance overlay. The
+            // composited path reads the base as an SRV, so copy the back buffer.
+            let rows = if crate::flash::enabled() {
+                if drawn {
+                    if state != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                        to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    }
+                    crate::flash::rows(list, &back, frame)
+                } else {
+                    crate::flash::rows(list, &base.0.texture, frame)
+                }
+            } else {
+                false
+            };
             let show_overlay = crate::overlay::shown();
             if show_overlay && state != D3D12_RESOURCE_STATE_COPY_DEST {
                 to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -18153,9 +18306,6 @@ impl Host {
             } else {
                 crate::capture::probe(&self.device, list, &base.0.texture)
             };
-            // Diagnostics: rows for the pass recorder's flash detector.
-            #[cfg(feature = "diagnostics")]
-            let rows = crate::passrec::rows(list, &base.0.texture, frame);
             crate::barriers::record_textures(list, &unread);
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
@@ -18173,8 +18323,7 @@ impl Host {
                     0
                 }
             };
-            #[cfg(feature = "diagnostics")]
-            crate::passrec::rows_sent(rows, flown);
+            crate::flash::rows_sent(rows, flown);
             if let Some(panel) = overlay {
                 // Until the list that copies from it has run.
                 retire(panel);

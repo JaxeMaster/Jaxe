@@ -1,7 +1,10 @@
 {
   "tag": "en",
   "name": "English",
-  "aliases": ["en-US", "en-GB"],
+  "aliases": [
+    "en-US",
+    "en-GB"
+  ],
   "messages": {
     "advisor.nv_heap_fix": "[advisor] Fix once from an Administrator PowerShell: jaxe.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA shader heap is at default 512 MiB (can cause 0x887A0005 Device Lost crashes).",
@@ -203,6 +206,8 @@
     "setting.frame_rate.label": "Frame-rate cap",
     "setting.fsr_version.about": "Upscaler: FSR 3.1 (any card), FSR 4.1 (machine learning) or off (the game's own). Default: as launched. Shared with the launcher.",
     "setting.fsr_version.label": "FSR technology",
+    "setting.full_size_reflections.about": "At global illumination quality High: car paint's reflections traced at the full render size instead of half, without the title's upscale; glass and water stay as they are. Costs some frame rate. Game build 1.0.2.1 only.",
+    "setting.full_size_reflections.label": "Full-size reflections",
     "setting.fur_display_quality.about": "Quality of fur.",
     "setting.fur_display_quality.label": "Fur display quality",
     "setting.gamma.about": "The picture's gamma, 2.4 at the title's default of 15 (gamma x 0.0533 + 1.6).",
@@ -251,6 +256,8 @@
     "setting.ped_prop_max_texture_quality.label": "People props texture limit",
     "setting.pom_quality.about": "Quality of parallax occlusion mapping.",
     "setting.pom_quality.label": "Parallax occlusion quality",
+    "setting.rain_fix.about": "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+    "setting.rain_fix.label": "Rain Fix override (F10)",
     "setting.reflection_quality.about": "Quality of reflections.",
     "setting.reflection_quality.label": "Reflection quality",
     "setting.reflex.about": "The driver starts each frame's game tick as late as the card can take the frame, so what the pad does shows sooner. Boost also holds the card at its highest clock. NVIDIA cards.",
@@ -396,6 +403,7 @@
     "status.fsr_version_answers": "FSR {0} answers.",
     "status.not_readied": "not readied",
     "status.not_there": "Not there: {0}.",
+    "status.rain_fix_unavailable": "Rain Fix unavailable: requires the weather hook for build 1.0.2.1.",
     "status.reflex_next_frame": "Given to the driver at the title's next frame.",
     "status.reflex_refused": "The driver refused the mode.",
     "status.render_size": "Render {0}x{1} -> output {2}x{3}.",

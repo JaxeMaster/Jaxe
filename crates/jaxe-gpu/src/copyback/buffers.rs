@@ -466,6 +466,14 @@ pub(crate) fn forget(resource: usize) {
     });
 }
 
+/// Preview written() without consuming first copies or changing accounting.
+pub(crate) fn will_copy(runs: &[Vec<&HostList>]) -> bool {
+    let kepts = kept();
+    !kepts.by_resource.is_empty() && (!kepts.first.is_empty()
+        || runs.iter().flatten().any(|run| run.wrote().iter()
+            .any(|(resource, _)| kepts.by_resource.contains_key(resource))))
+}
+
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.

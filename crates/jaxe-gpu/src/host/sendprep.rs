@@ -438,6 +438,14 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize, title_qu
     let plan = plan(lists);
     add(PLAN_US, planning.elapsed().as_micros() as u64);
     let groups = plan.bounds.len() - 1;
+    if m == LIVE && groups > 1 && crate::lighting::protect_readback() {
+        let runs: Vec<_> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
+        if crate::copyback::buffers::will_copy(&runs) {
+            // Let submit_cut flush any pending work and use its unsplit path.
+            crate::lighting::kept_whole();
+            return false;
+        }
+    }
     let _clear = Clear;
     if m == REPORT {
         let (taken, order) = crate::list::detach(lists);

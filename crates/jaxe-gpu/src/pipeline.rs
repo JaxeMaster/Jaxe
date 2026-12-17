@@ -57,6 +57,7 @@ pub(crate) struct ComputeHead {
 /// A shader container a title passed, shared by every pipeline with the
 /// same bytes.
 pub(crate) struct Shader {
+    pub(crate) reflection: Option<&'static str>,
     pub(crate) stage: &'static str,
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
@@ -112,6 +113,9 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
             KEPT[1].fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
             Arc::new(Shader {
                 stage,
+                reflection: if stage == "compute" && crate::lighting::watch_reflections() {
+                    crate::lighting::reflection_role(&full.to_hex()[..16], bytes)
+                } else { None },
                 hash: full.to_hex()[..16].to_owned(),
                 // (Depth of field off changes a few programs' bytes: `crate::nodof`.)
                 container: crate::nodof::container(bytes, &full.to_hex()[..16]),
@@ -408,6 +412,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
     Some(Arc::new(Shader {
         stage: "pixel",
         // (not a program's hash: nothing is found by it)
+        reflection: None,
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
         ray_miss: false,
@@ -717,6 +722,17 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         .iter()
         .find(|shader| hashes.contains(&shader.hash))
         .map(|shader| shader.hash.as_str())
+}
+
+pub(crate) fn chain_drop(this: This, reason: &'static str) {
+    if !this.is_null() && crate::lighting_probe::chain_enabled() {
+        for shader in &pipeline(this).shaders {
+            if crate::lighting::chain_role(&shader.hash).is_some() {
+                crate::lighting_probe::dispatch_status(&shader.hash, reason, false);
+                crate::lighting_probe::failed(&shader.hash);
+            }
+        }
+    }
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {

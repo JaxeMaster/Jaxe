@@ -289,12 +289,22 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    // Full-size car-paint reflections (`full_size_reflections`, ported from larp PR #46, GPL-3.0-or-later).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { jaxe_hle::reflections::install(&hash, image.base()) };
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::population(&hash, image.base());
     crate::hooks::camera_turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // Weather and season cycle fixes (JAXE_WEATHER_FIX=0 turns them off).
     crate::weather::install(&hash, image.base());
+    // Free-roam rain fix (JAXE_RAIN_FIX=1 or F10 live override; ported from skuza-oss/vodka, GPL-3.0-or-later).
+    crate::rain::install(
+        &hash,
+        image.base(),
+        image.info().size_of_image as usize,
+        crate::weather::installed(),
+    );
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());

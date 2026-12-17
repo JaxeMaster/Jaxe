@@ -97,6 +97,8 @@
 //! reads them (a build, a structure copy, the passes that write a copy of positions or an
 //! instance array).
 
+pub(crate) mod current;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -167,7 +169,6 @@ struct Ready {
     /// The sites' counters (`jaxe_shader::emit::sites::RT_COUNTS` dwords), then the
     /// instance misses: written by shaders, read here.
     counts: ID3D12Resource,
-    #[cfg(feature = "diagnostics")]
     counts_data: usize,
     copies: Copies,
 }
@@ -285,7 +286,6 @@ fn make_ready() -> Option<Ready> {
         positions,
         empty,
         counts,
-        #[cfg(feature = "diagnostics")]
         counts_data: data as usize,
         copies,
     })
@@ -351,7 +351,45 @@ const POSITION_COUNTS: u32 = 16;
 const _: () = assert!(COUNT_DWORDS <= POSITION_COUNTS_AT);
 
 /// Dwords of the counts buffer.
-const COUNTS_DWORDS: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const GATHER_COUNTS_AT: u32 = POSITION_COUNTS_AT + POSITION_COUNTS;
+const _: () = assert!(GATHER_COUNTS_AT * 4 == 34064);
+const COUNTS_DWORDS: u32 = GATHER_COUNTS_AT + 4;
+
+/// Sample the two hit/miss pairs in the same CPU-visible UAV as the RT diagnostics.
+/// Each GPU word is an independent atomic counter. Extend its wrapping value
+/// across the one-second samples. The log describes GPU work observed so far.
+pub(crate) fn report_gather_counts(frame: u64) {
+    let Some(ready) = made() else { return };
+    static TOTALS: Mutex<[u64; 4]> = Mutex::new([0; 4]);
+    let mut totals = TOTALS.lock().unwrap_or_else(|e| e.into_inner());
+    for (shader, (hash, counts)) in ["b58eb3ca6ee46427", "3592426e3e9142d8"]
+        .into_iter()
+        .zip(totals.chunks_exact_mut(2))
+        .enumerate()
+    {
+        let mut delta = [0; 2];
+        for (i, total) in counts.iter_mut().enumerate() {
+            let at = GATHER_COUNTS_AT as usize + 2 * shader + i;
+            // SAFETY: the aligned mapped resource lives with Ready. The GPU only
+            // increments these slots, and the host never clears them during play.
+            let now = unsafe { (ready.counts_data as *const u32).add(at).read_volatile() };
+            delta[i] = now.wrapping_sub(*total as u32);
+            *total += u64::from(delta[i]);
+        }
+        if delta != [0, 0] {
+            tracing::info!(
+                hash,
+                frame,
+                tested = counts[0] + counts[1],
+                triangle_hits = counts[0],
+                misses_skipping_triangle_reads = counts[1],
+                hits_delta = delta[0],
+                skipped_delta = delta[1],
+                "gather triangle guard GPU counters"
+            );
+        }
+    }
+}
 
 // ---- the pool ----
 
@@ -375,6 +413,7 @@ pub(crate) struct Range {
     /// A copy's triangles; 0 for an array.
     triangles: u64,
     array: bool,
+    submitted: Option<Arc<current::Slot>>,
     /// Its bytes' memory in a reserved pool ([`allocate`]); `None` in a whole one.
     span: Option<Span>,
 }
@@ -474,6 +513,7 @@ impl Pool {
             len,
             triangles,
             array,
+            submitted: None,
             span: None,
         })
     }
@@ -1318,6 +1358,7 @@ fn in_structure_memory(at: u64) -> bool {
 }
 
 fn dropped_unbuilt(hash: &str, address: u64, view: Option<u32>, reason: &'static str) {
+    crate::lighting_probe::ray_status(hash, view, "skipped_unbuilt");
     count(hash, P_DROPPED);
     static HITS: Mutex<Vec<(String, Option<u32>, u64)>> = Mutex::new(Vec::new());
     let mut hits = HITS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1388,6 +1429,7 @@ pub(crate) fn structure(
     let _ = view;
     let ready = made();
     let Some(ready) = ready else {
+        crate::lighting_probe::ray_status(hash, Some(view), "skipped_not_ready");
         count(hash, P_DROPPED);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -1417,6 +1459,8 @@ pub(crate) fn structure(
             }
             None => pool,
         };
+        current::bind(list, s, hash, view);
+        crate::lighting_probe::ray_status(hash, Some(view), "built");
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
     }
@@ -1427,6 +1471,7 @@ pub(crate) fn structure(
         return None;
     }
     list.keep(&ready.empty);
+    crate::lighting_probe::ray_status(hash, Some(view), "empty_fallback");
     count(hash, P_BOUND_EMPTY);
     // SAFETY: a live buffer.
     Some((unsafe { ready.empty.GetGPUVirtualAddress() }, pool))
@@ -2611,9 +2656,10 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 n
             })
             .flatten();
-        (compact, compact.unwrap_or(from.size))
+        let array_len = from.range.as_ref().filter(|_| from.top && current::enabled()).map(|r| r.len);
+        (compact, compact.unwrap_or(from.size), array_len)
     });
-    let Some((compact, size)) = sized else {
+    let Some((compact, size, array_len)) = sized else {
         C[C_COPY_WITHOUT].fetch_add(1, Ordering::Relaxed);
         map().as_mut().and_then(|m| gone(m, dest));
         return;
@@ -2630,6 +2676,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
     ) else {
         return;
     };
+    // A TLAS copy and a rebuild at its destination must write the same
+    // instance array. Resolve capacity outside MAP, as for a normal build.
+    let copy_array = array_len.and_then(|len| array_at(dest, len));
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
         let mut m = map();
         let m = m.get_or_insert_with(BTreeMap::new);
@@ -2673,6 +2722,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
                 .is_some_and(|(d, f)| d.len >= f.len)
         };
         let range = from_range.as_ref().and_then(|f| {
+            if top && current::enabled() {
+                return copy_array.filter(|r| r.len >= f.len);
+            }
             let own = m
                 .get(&dest)
                 .filter(|s| s.top == top && fits(s))
@@ -2719,6 +2771,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         l.keep(&resource);
         keep_span(l, &from_span);
         keep_span(l, &span);
+        if top {
+            current::build(l, gpu, range.as_ref(), &holds, &ranges, from_range.as_ref().map(|r| (from_gpu, r)));
+        }
         put(
             m,
             dest,
@@ -3782,6 +3837,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         u64,
         Option<Arc<Span>>,
         Option<Arc<Holds>>,
+        usize,
+        Option<Arc<Vec<Arc<Range>>>>,
     )> = Vec::new();
     {
         let mut table_cursor = 0;
@@ -3924,7 +3981,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 let (len, triangles) = copy_len(&job.geometries);
                 let own = m
                     .get(&job.dest)
-                    .filter(|s| s.gpu == gpu)
+                    .filter(|s| !s.top && s.gpu == gpu)
                     .and_then(|s| s.range.clone())
                     .filter(|r| r.len >= len);
                 let range = if triangles == 0 {
@@ -3948,7 +4005,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             let at = slot.as_ref().map(|s| s.1);
             if job.top {
                 TOP_BUILT.store(true, Ordering::Relaxed);
-                tops.push((job.dest, resource.clone(), gpu, span.clone(), holds.clone()));
+                tops.push((job.dest, resource.clone(), gpu, span.clone(), holds.clone(), k, ranges.clone()));
             }
             // (an update keeps the full build's qword of the structure it updates, and its own
             // is its newest update's, [`Structure::compacted_size`])
@@ -4137,7 +4194,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
-    for (dest, resource, gpu, span, holds) in &tops {
+    for (dest, resource, gpu, span, holds, index, ranges) in &tops {
+        current::build(l, *gpu, jobs[*index].array.as_ref(), holds, ranges, None);
         shown_built(l, *dest, resource, *gpu, span, holds);
     }
     give_sizes(l, post.as_ref(), &jobs, &descs);
@@ -4501,26 +4559,46 @@ fn arrays_end(at: u64, len: u64) {
 /// which is short of the new structure's instances). `None` when the pool has no room
 /// (counted): the top level gets no host structure.
 fn instance_array(job: &Job) -> Option<Arc<Range>> {
-    let len = u64::from(job.count) * 4;
-    if let Some(r) = arrays().get(&job.dest).filter(|r| r.len >= len) {
+    array_at(job.dest, u64::from(job.count) * 4)
+}
+
+fn array_at(dest: u64, len: u64) -> Option<Arc<Range>> {
+    if let Some(r) = arrays().get(&dest).filter(|r| r.len >= len) {
         return Some(r.clone());
     }
     // (the title's arena entries take a lock of its own: with none of ours held)
-    let given = range_at(job.dest).map_or(0, |r| r.1);
+    let given = range_at(dest).map_or(0, |r| r.1);
     let most = top_asks()
         .range(..=given)
         .map(|(_, &count)| count)
         .max()
         .unwrap_or(0);
-    let made = allocate(u64::from(most.max(job.count)) * 4, 0, true);
+    let capacity = (u64::from(most) * 4).max(len);
+    if current::enabled() {
+        // The size query above must run without our locks. Recheck under
+        // the publication lock so parallel first builds share one array.
+        let mut a = arrays();
+        if let Some(r) = a.get(&dest).filter(|r| r.len >= len) {
+            current::RACES.fetch_add(1, Ordering::Relaxed);
+            return Some(r.clone());
+        }
+        let mut made = allocate(capacity, 0, true)?;
+        let slot = a.get(&dest).and_then(|r| r.submitted.clone()).unwrap_or_default();
+        Arc::get_mut(&mut made)?.submitted = Some(slot);
+        if a.insert(dest, made.clone()).is_some() {
+            POS[X_ARRAYS_MOVED].fetch_add(1, Ordering::Relaxed);
+        }
+        return Some(made);
+    }
+    let made = allocate(capacity, 0, true);
     match &made {
         Some(r) => {
-            if arrays().insert(job.dest, r.clone()).is_some() {
+            if arrays().insert(dest, r.clone()).is_some() {
                 POS[X_ARRAYS_MOVED].fetch_add(1, Ordering::Relaxed);
             }
         }
         None => {
-            map().as_mut().and_then(|m| gone(m, job.dest));
+            map().as_mut().and_then(|m| gone(m, dest));
         }
     }
     made

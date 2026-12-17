@@ -40,6 +40,7 @@ pub mod mapmouse;
 pub mod modules;
 pub mod mousehook;
 pub mod rainrange;
+pub mod reflections;
 mod registry;
 pub mod runtime;
 pub mod screenfx;

@@ -1,6 +1,6 @@
 ﻿# jaxe launcher: picks a profile (High end or Low end), writes the game's settings, runs the game.
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
-param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark)
+param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -56,6 +56,11 @@ public class FlatCombo : ComboBox {
 $Root = $PSScriptRoot
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
+if ($IrradianceLimit) {
+    if (!$NoGui -or $Benchmark -or $Tune) { throw 'Use Jaxe-Irradiance-Limit.cmd to launch this profile.' }
+    $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
+    if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+}
 $ExeMain = $Exe
 # RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
 # after 10-30 min, crashes in fights, fps falling to ~9 after a while; no RDNA2 card here to find the cause). Auto runs
@@ -155,9 +160,9 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
-    GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'
+    GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
@@ -166,7 +171,7 @@ $Defaults = [ordered]@{
     AmdNrSkinProtect = 'On'; AmdNrSkinIndep = 'On'; AmdNrHaloGuard = 'Auto'; AmdNrInterleave = 'Off'; AmdNrChainedHist = 'Auto'; AmdNrFastMode = 'Auto'; AmdNrDynamicRes = 'Off'
     AmdNrFsr4Fast = 'Off (Stock)'; AmdNrRtgi = 'Off'; AmdNrGi = 'Off'; AmdNrLook = 'Off'; AmdNrNeuralLight = 'Auto'
     AmdNrOtterRR = 'Off'
-    FwOn = 'Off'; FwWithFg = 'Off'; FwStrength = '100%'; FwMaxDeg = '6'; FwFov = '70'; FwEdge = 'Inpaint'; FwOverscan = '2%'; FwSmooth = '35%'; FwPad = '200'
+    FwOn = 'Off'; FwWithFg = 'Off'; FwStrength = '100%'; FwMaxDeg = '6'; FwFov = '70'; FwEdge = 'Inpaint'; FwOverscan = '4%'; FwSmooth = '35%'; FwPad = '200'
     AmdNrQuickNr = 'Off'; AmdNrQuickRr = 'Off'; AmdNrQuickPt = 'Off'; AmdNrQuickPreset = 'Balanced'
 }
 
@@ -279,7 +284,7 @@ function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Conta
 # Low end: what lowered memory and GPU time on 8 GB cards / 16 GB RAM (world detail 0.5 was +2.4 fps with clean
 # ground; small objects culled sooner; lower-cost shadows, volumetrics, reflections, particles and hair).
 $GameKeys = 'texture_detail', 'lod_scale', 'grass_lod', 'small_cull_threshold', 'volumetrics_quality', 'directional_shadow_quality',
-    'reflection_quality', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
+    'reflection_quality', 'full_size_reflections', 'particle_quality', 'hair_gpu_memory_budget', 'texture_streaming_quality',
     'rt_directional_shadows', 'rt_local_shadows', 'rt_lod_light_shadows', 'rt_dynamic_shadows', 'bvh_quality', 'global_illumination_quality',
     'motion_blur', 'upscaler_sharpening', 'taa', 'local_shadow_quality', 'tex_lod_scale_global'
 # High end: the console's detail, draw distance included (0.5 in 07.2 measured within noise, 48.0 vs 47.2 fps, and
@@ -497,6 +502,19 @@ function Resolve-AmdNrQuick($s, $hw) {
     }
     $o
 }
+function Get-LinkedFrameGen($key, $v) {
+    if ($key -eq 'FrameGen') {
+        if ($v -match '^XeSS ([34])x \(OptiScaler\)$' -or $v -match '^XeSS ([56])x \(AMD-NR\)$') {
+            return "XeFG $($Matches[1])x"
+        }
+        return 'Off'
+    }
+    if ($v -match '^XeFG ([56])x$') { return "XeSS $($Matches[1])x (AMD-NR)" }
+    if ($v -match '^XeFG ([34])x$') { return "XeSS $($Matches[1])x (OptiScaler)" }
+    if ($v -eq 'XeFG 2x') { return 'XeSS 2x' }
+    if ($v -eq 'FSR-FG 2x') { return 'FSR 2x' }
+    return 'Off'
+}
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -516,6 +534,17 @@ function Get-Launch($hw, $s) {
     # and less GPU time. The Detail page still sets them.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
+    # Ultra reflections: also turns on full-size car-paint reflections at GI High (ported from larp PR #46,
+    # GPL-3.0-or-later; glass and water stay half-size). If the profile lowered GI below High (Low end) and the
+    # player left GI on Profile, raise GI to high so Ultra reflections take effect.
+    if ($game['reflection_quality'] -eq 'ultra') {
+        $game['full_size_reflections'] = 'on'
+        if ($s.D_global_illumination_quality -eq 'Profile' -and $game['global_illumination_quality'] -in 'low', 'medium') {
+            $game['global_illumination_quality'] = 'high'
+        }
+    } else {
+        $game['full_size_reflections'] = 'off'
+    }
     # Draw distance / crowd / traffic (Detail page, as vodka-amd offers them; 100% = unchanged). Draw distance scales the
     # world detail distance picked above (the title's own 1 where none is); crowd and traffic thin the title's ambient
     # pedestrians and vehicles live (engine hooks, ported from larp-amd). Lower = more fps in busy streets.
@@ -568,6 +597,11 @@ function Get-Launch($hw, $s) {
     $game['frame_rate'] = if ($rate -eq 'Uncapped') { '0' } elseif ($fg30) { '30' } else { "$rate" }
     # XeSS frame generation for it (testers: FSR's generated frames came out uneven, looking like 30; XeSS's do not).
     $fgPick = if ($fg30 -and $s.FrameGen -eq 'Off') { 'XeSS 2x' } else { $s.FrameGen }
+    # Older Neural selections saved a matching plain Display value. Native picks saved Off on Neural.
+    if ($s.AmdNrEnabled -eq 'On' -and -not $s.Contains('_Bench') -and
+        $fgPick -match '^XeSS ([34])x$' -and $s.AmdNrFgMode -eq "XeFG $($Matches[1])x") {
+        $fgPick = Get-LinkedFrameGen AmdNrFgMode $s.AmdNrFgMode
+    }
     $uw = Get-UltrawideSize $s.Ultrawide
     # The output size and the ultrawide size go to the game's settings file (resolution, ultrawide), shared with F10
     # like the upscaler's lines; under the ultrawide output the file's resolution is left as it is. jaxe.exe patches
@@ -576,6 +610,10 @@ function Get-Launch($hw, $s) {
     # Off (or Auto on a 16:9 monitor) says so, over the file's line.
     if ($uw) { $e.JAXE_ULTRAWIDE = $uw; $e.JAXE_ULTRAWIDE_OPTIONS = $UwIni; $res = "$uw ultrawide" }
     else { $e.JAXE_ULTRAWIDE = 'off'; $game['resolution'] = Get-GameResolution $res }
+    $taa = if ($s.Contains('Taa') -and $s.Taa) { [string]$s.Taa } else { 'Default' }
+    # Native TAA (no upscaler) and Off run at native 1/1 without FSR/XeSS (unless frame generation needs FSR inputs).
+    # Keeping FSR/XeSS on with taa = 0 left the picture black, blurry and pixelated (06.14: upscalers need jittered frames).
+    if ($taa -in 'Native TAA (no upscaler)', 'Off' -and $fgPick -eq 'Off') { $up = 'Off' }
     if ($up -in 'FSR', 'XeSS') { $e.JAXE_UPSCALER = $up.ToLower() }
     else { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
     # The render size (upscaler_mode), the FSR version (fsr_version) and the frame generation line (frame_gen) go to
@@ -584,9 +622,13 @@ function Get-Launch($hw, $s) {
     # Off: no upscaling at all, the game renders at the full output size (its own render scale 1/1; Game keeps its 2/3).
     # (Anything else puts the game's own back: a 1/1 left from an Off pick kept rendering at full size.)
     $game['scaling_mode'] = if ($up -eq 'Off') { '1/1' } else { 'default' }
-    # The game's TAA stays its own (0 under FSR in 06.14 left the picture black, blurry and pixelated: the upscaler
-    # takes the game's jittered frames). A '0' an earlier version wrote goes back to the default.
-    $game['taa'] = 'default'
+    $game['taa'] = switch ($taa) {
+        'Native TAA (no upscaler)' { '1' }
+        'On (TAA 1)'               { '1' }
+        'On (TAA 2)'               { '2' }
+        'Off'                      { if ($fgPick -eq 'Off') { '0' } else { 'default' } }
+        default                    { 'default' }
+    }
     # Frame generation needs an upscaler of ours (its inputs come from the upscale): FSR unless one is picked.
     if ($fgPick -ne 'Off' -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
         # Frame generation takes its inputs from our upscaler. With the upscaler off it runs FSR at native size
@@ -628,8 +670,10 @@ function Get-Launch($hw, $s) {
     elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
     # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf /
     # Daniel NeuralHub, FSR 4 Fast, RTGI, GI and AMD Look. Disabled automatically during benchmarks.
-    if (-not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
+    if ($opti.Mode -ne 'anr' -and -not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
         $nrFg = if ($amdnr -and $amdnr.FgMode) { $amdnr.FgMode } else { [string]$s.AmdNrFgMode }
+        # The suite replaces standalone OptiScaler. Pass its XeFG request to the suite before clearing $opti.
+        if ($opti -and $opti.Mode -eq 'xefg') { $nrFg = "XeFG $($opti.Count)x" }
         # A plain pick on the Frame generation page (XeSS 2x-4x, FSR 2x) runs jaxe's own generator, never AMD-NR's.
         if ($fgPick -match '^(XeSS [2-4]x|FSR 2x)$') { $nrFg = 'Off' }
         $nrCount = 0
@@ -845,6 +889,10 @@ function Get-Launch($hw, $s) {
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
     if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
+    # Dynamic weather & season fix (VODKA / sov87/larp-weather-fix, GPL-3.0-or-later): on by default; Off sets 0.
+    $e.JAXE_WEATHER_FIX = $(if ($s.WeatherFix -eq 'Off') { '0' } else { '1' })
+    # Free-roam rain fix (ported from skuza-oss/vodka, GPL-3.0-or-later): on by default; Off sets 0.
+    $e.JAXE_RAIN_FIX = $(if ($s.RainFix -eq 'Off') { '0' } else { '1' })
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
     if ($s.Hdr -eq 'On' -or ($s.Hdr -eq 'Auto' -and (Test-WindowsHdr))) { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = $(if ("$($s.HdrPaperWhite)" -match '^\d+$') { [int]$s.HdrPaperWhite } else { 200 }) }
     # Auto compile threads: 3/4 of the CPU on every PC (the Low-end cut to 'medium' made first starts much slower; 15.2 reports).
@@ -863,6 +911,8 @@ function Get-Launch($hw, $s) {
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $e[$k] = $v } }
+    # Force the game's documented on value for a temporal lighting comparison.
+    if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
@@ -891,7 +941,11 @@ function Get-Launch($hw, $s) {
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
-    $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $(if ($up -eq 'Game') { "game's FSR" } else { "$up $uq" }), $rate fps"
+    $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
+    $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    if ($taa -eq 'On (TAA 1)') { $sum += ', TAA 1' }
+    elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
+    elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
     if ($amdnr) {
         $nrTags = @()
@@ -1112,6 +1166,11 @@ $ViseUrl = 'https://github.com/letilav0/VISE/releases/download/v0.3.1/VISE-Runne
 $ViseSha = '22FF9FFBA72709A61097597B82C5112A81E2294E123D322492BD9913B0493031'
 $ViseDir = Join-Path $Root 'vise'
 $ViseRepo = 'letilav0/VISE'
+# VISE releases held back, and the release used in their place: 0.7.0 drops the pause map to 1-4 fps (letilav0/VISE#304,
+# players' reports 12-17; turning the menu off fixed it). Take a release off this list once a fixed one is out.
+$ViseHeldBack = @('v0.7.0')
+$ViseHoldUrl = 'https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip'
+$ViseHoldSha = '55B56D9967B983A8C5E0F09A433E051B9914887EB33E6E427603B5F421FC5CB2'
 # What a copy of VISE needs to be one (the proxy, its core and its menu), and the hours between two looks for a newer one.
 $ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
 $ViseCheckHours = 6
@@ -1261,14 +1320,25 @@ function Update-Vise {
     $stamp = Join-Path $ViseDir 'checked.txt'
     $have = if (Test-ViseTree $ViseDir) { "$(Get-Content -LiteralPath (Join-Path $ViseDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() } else { $null }
     $script:viseNote = "VISE $(if ($null -ne $have) { if ($have) { $have } else { 'of an unknown release' } } else { 'not installed' })"
-    if ($null -ne $have -and (Test-Path -LiteralPath $stamp) -and (((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $stamp).LastWriteTimeUtc).TotalHours -lt $ViseCheckHours)) {
+    if ($null -ne $have -and $have -notin $ViseHeldBack -and (Test-Path -LiteralPath $stamp) -and (((Get-Date).ToUniversalTime() - (Get-Item -LiteralPath $stamp).LastWriteTimeUtc).TotalHours -lt $ViseCheckHours)) {
         $script:viseNote += '; newer release looked for less than ' + $ViseCheckHours + ' h ago'
         return
     }
     $tmp = Join-Path $env:TEMP "jaxe-vise-$(Get-Random)"
     try {
         # A newer VISE is not worth a long wait (the installed one is used): 45 s at most, the window answering meanwhile.
-        $r = Invoke-Background $ViseFetch @($ViseRepo, $have, $tmp, $null, $null) 45
+        # A held-back release installed or newest: the pinned good one instead (into its own folder under $tmp).
+        $hold = Join-Path $tmp 'hold'
+        $r = if ($have -in $ViseHeldBack) {
+            Invoke-Background $ViseFetch @($null, $null, $hold, $ViseHoldUrl, $ViseHoldSha) 45
+        } else {
+            Invoke-Background $ViseFetch @($ViseRepo, $have, $tmp, $null, $null) 45
+        }
+        if ($r -and $r.State -eq 'new' -and $r.Tag -in $ViseHeldBack) {
+            $r = if ($have -and $have -notin $ViseHeldBack) { [pscustomobject]@{ State = 'current'; Tag = $have } }
+                 else { Invoke-Background $ViseFetch @($null, $null, $hold, $ViseHoldUrl, $ViseHoldSha) 45 }
+            $script:viseNote += '; newest release held back (pause map slowdown)'
+        }
         if (-not $r) { $script:viseNote += '; update check: no answer in time, installed copy used' }
         elseif ($r.State -eq 'current') { $script:viseNote += '; update check: up to date' }
         elseif ($r.State -eq 'new') {
@@ -1294,6 +1364,15 @@ function Get-Vise {
     } catch { $script:viseNote += "; download failed: $($_.Exception.Message)"; $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
+# Tools > Update VISE: looks for a newer VISE now (not after the 6 h wait), held-back releases stay out.
+function Update-ViseNow {
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update VISE.' 'OK' 'Warning' | Out-Null; return }
+    Remove-Item -LiteralPath (Join-Path $ViseDir 'checked.txt') -Force -ErrorAction SilentlyContinue
+    $script:viseChecked = $false
+    if (-not (Get-Vise)) { Show-Msg "VISE could not be updated: $($script:viseWhy)" 'OK' 'Warning' | Out-Null; return }
+    if ($s.ModMenu -eq 'On') { [void](Set-Vise $true) }
+    Show-Msg "$($script:viseNote)." | Out-Null
+}
 function Set-Vise($on) {
     $proxy = Join-Path $Bin 'xinput1_4.dll'
     $core = Join-Path $Bin 'vise_core.dll'
@@ -1305,7 +1384,7 @@ function Set-Vise($on) {
         $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json -ErrorAction Stop).version } catch { '' }
         # A previous update may have left an older, unversioned menu in vise-patched.
         $patchedMenu = Join-Path $Root 'vise-patched\vise-menu-0.6.0.asi'
-        $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
+        $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('ViceHook.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
         foreach ($c in $copies) {
             $sub = $c[1]
             $from = if ($sub) { Join-Path (Join-Path $ViseDir $sub) $c[0] } else { Join-Path $ViseDir $c[0] }
@@ -1336,6 +1415,8 @@ function Set-Vise($on) {
         }
         if (-not (Test-Path -LiteralPath (Join-Path $Bin 'vise.ini'))) { Copy-Item -LiteralPath (Join-Path $ViseDir 'vise.ini') $Bin -ErrorAction SilentlyContinue }
         foreach ($d in 'profiles', 'licenses') { & robocopy (Join-Path $ViseDir $d) (Join-Path $Bin $d) /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null }
+        # The menu's language packs (VISE 0.7+); the player's own edits there are kept.
+        if (Test-Path -LiteralPath (Join-Path $ViseDir 'plugins\locales')) { & robocopy (Join-Path $ViseDir 'plugins\locales') (Join-Path $Bin 'plugins\locales') /E /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null }
         # Its scripts (not the examples): the player's own in bin\scripts are never overwritten.
         # Not its sample trainer (F4-F11 and Page Up/Down quick actions: F10 teleported to the waypoint) or the reminder (a log line a second).
         & robocopy (Join-Path $ViseDir 'scripts') (Join-Path $Bin 'scripts') /E /XD examples /XF vise_trainer.luau reminder.luau /XC /XN /XO /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
@@ -1817,6 +1898,19 @@ function Test-AmdNr {
 function Test-AmdNrMochi {
     Test-Path -LiteralPath (Join-Path $AmdNrDir 'MochizukiNrRuntime.dll')
 }
+# Any neural network files made on this PC (lmxxf pak, Daniel weights/host, extracted dlssnr-amd .bin), in the suite or bin\.
+function Test-AmdNrWeights {
+    foreach ($dir in $AmdNrDir, $Bin) {
+        foreach ($f in 'LmxxfNrRuntime.pak', 'dlssnr_on_amd_weights.bin') { if (Test-Path -LiteralPath (Join-Path $dir $f)) { return $true } }
+        if (Get-ChildItem -LiteralPath $dir -Filter 'neuralhub_host.dll' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1) { return $true }
+        $d = Join-Path $dir 'dlssnr-amd'
+        # The suite ships X.bin.sha256 for each network; the made weights land beside it as X.bin.
+        if ((Test-Path -LiteralPath $d) -and (Get-ChildItem -LiteralPath $d -Filter '*.bin.sha256' -Recurse -Depth 1 -ErrorAction SilentlyContinue |
+                Where-Object { Test-Path -LiteralPath ($_.FullName -replace '\.sha256$', '') } | Select-Object -First 1)) { return $true }
+        foreach ($f in 'CC_SMALL_FP8.bin', 'CC_SILVER_AARDWOLD.bin', 'dlssnr-small.bin', 'dlssnr.bin') { if (Test-Path -LiteralPath (Join-Path $d $f)) { return $true } }
+    }
+    $false
+}
 function Test-AmdNrLauncher {
     Test-Path -LiteralPath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
 }
@@ -1952,8 +2046,16 @@ function Set-AmdNr($nr) {
     foreach ($dirName in 'dlssnr-amd', 'FSR4Fast') {
         $sd = Join-Path $AmdNrDir $dirName
         $dd = Join-Path $Bin $dirName
-        if ((Test-Path -LiteralPath $sd) -and -not (Test-Path -LiteralPath $dd)) {
-            Copy-Item -LiteralPath $sd $dd -Recurse -Force
+        if (-not (Test-Path -LiteralPath $sd -PathType Container)) { continue }
+        [void][IO.Directory]::CreateDirectory($dd)
+        foreach ($entry in Get-ChildItem -LiteralPath $sd -Recurse -Force -ErrorAction Stop) {
+            $relative = $entry.FullName.Substring($sd.Length + 1)
+            $dest = Join-Path $dd $relative
+            if ($entry.PSIsContainer) {
+                [void][IO.Directory]::CreateDirectory($dest)
+            } else {
+                Update-OptiFile $dest $entry.FullName
+            }
         }
     }
     foreach ($xf in 'libxess.dll', 'libxess_fg.dll', 'libxell.dll') {
@@ -1970,6 +2072,8 @@ function Set-AmdNr($nr) {
         FfxDx12RRPath = 'OptiScaler\amd_fidelityfx_denoiser_dx12.dll'
         FfxDx12RCPath = 'OptiScaler\amd_fidelityfx_radiancecache_dx12.dll'
     }
+    # FSR4Fast (Exact) ships its own upscaler: a fixed path would load the stock one instead (Fluxer report, RX 6800 XT).
+    if ($nr.Fsr4Fast -and $nr.Fsr4Fast -ne 'Off (Stock)') { $libs['FfxDx12SRPath'] = 'auto' }
     if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxess.dll')) { $libs['XeSSPath'] = 'xess\libxess.dll' }
     if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxess_fg.dll')) { $libs['XeFGPath'] = 'xess\libxess_fg.dll' }
     if (Test-Path -LiteralPath (Join-Path $Bin 'xess\libxell.dll')) { $libs['XeLLPath'] = 'xess\libxell.dll' }
@@ -2227,7 +2331,7 @@ function Get-Radio {
 # no mod menus or multiplayer. Every Detail pick stays the profile's.
 # It only overrides this launch: jaxe.ini keeps the player's own settings.
 $BenchPreset = [ordered]@{
-    Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'
+    Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
     StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
@@ -2287,6 +2391,58 @@ function Start-Benchmark($s, $hw) {
     }
     $r
 }
+# Reproduce the Radeon lighting run with its GPU copies, barriers and counters.
+# Keep the rest of the user's graphics and hardware profile.
+function Set-IrradianceLimitProfile($launch) {
+    $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
+    foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
+            'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
+            'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
+            'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
+        if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
+            throw "Incomplete irradiance profile. Missing $required"
+        }
+    }
+    $launch.Game['frame_rate'] = '0'
+    # The observed run used the pre-12.16 High profile. Keep the two
+    # later launcher-only quality keys out of its settings writes.
+    $launch.Game['taa'] = 'default'
+    $launch.Game['reflection_quality'] = 'default'
+    $launch.Game['full_size_reflections'] = 'off'
+    $launch.Game['directional_shadow_quality'] = 'default'
+    $launch.Game.Remove('local_shadow_quality')
+    $launch.Game.Remove('tex_lod_scale_global')
+    $launch.Game['motion_blur'] = 'default'
+    $launch.Game['upscaler_sharpening'] = '0.4'
+    $launch.Summary = ($launch.Summary -replace '\b\d+ fps\b', 'uncapped') + ', irradiance limit trace'
+    $e = $launch.Env
+    $e.JAXE_SHADER_REPLACE = $profile
+    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    $e.JAXE_PRELOAD_THREADS = '24'
+    $e.JAXE_SUBRENDER_WORKERS = '5'
+    $e.JAXE_LOG = 'info'
+    $e.Remove('JAXE_LIGHTING_TAA')
+    # The RX 9000 preset gained these switches after the reference launcher.
+    $e.JAXE_ALIAS_SHARE = '0'
+    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+        $e.Remove("JAXE_$flag")
+    }
+    # The guard needs the ordered graphics queue. Broad probe captures would
+    # disable the limit trace and change the synchronization under test.
+    foreach ($flag in 'FRAME_RATE','ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
+            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
+            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+        $e["JAXE_$flag"] = '0'
+    }
+    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
+            'IRRADIANCE_LIMIT_TRACE') {
+        $e["JAXE_$flag"] = '1'
+    }
+}
+
 function Start-Game($s, $hw) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
@@ -2355,6 +2511,11 @@ function Start-Game($s, $hw) {
                 if (-not (Get-AmdNrMochi)) { Show-Msg 'Mochi runtime could not be downloaded. Using Auto NR runtime this time.' 'OK' 'Warning' | Out-Null; $l.AmdNr.Runtime = 'Auto' }
             } else { $l.AmdNr.Runtime = 'Auto' }
         }
+        # The suite ships no network weights (only deltas): AMDNR-Launcher.exe makes them once per PC. Without them the
+        # overlay says "No neural runtime found" and NR does nothing (Fluxer reports 12-16), so say it here.
+        if ($l.AmdNr -and $l.AmdNr.Runtime -ne 'Off' -and -not (Test-AmdNrWeights)) {
+            Show-Msg "Neural rendering is on, but its network files are not made on this PC yet, so NR does nothing this time (frame generation and upscaling still work).`n`nOne time: open amdnr\AMDNR-Launcher.exe in the jaxe folder and let it prepare the runtime / import the models, then start again." 'OK' 'Information' | Out-Null
+        }
         if (-not $l.AmdNr -and $l.Env.Contains('JAXE_XESS_FG') -and [int]$l.Env.JAXE_XESS_FG -gt 4) {
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED')
         }
@@ -2399,6 +2560,10 @@ function Start-Game($s, $hw) {
         }
     }
     Set-FrameGenKey $l
+    if ($script:IrradianceLimit) {
+        Set-IrradianceLimitProfile $l
+        $env:RUST_LOG = 'info'
+    }
     Set-GameSettings $l.Game
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
@@ -2859,6 +3024,7 @@ if ($s.CacheDir) { $Cache = $s.CacheDir }
 if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) { Remove-OldMods }
 # -Tune <fps>: the tuner without the window (and without its question).
 if ($Tune) { Invoke-Tune $Tune; exit }
+if ($IrradianceLimit) { $s.Engine = 'Newest' }
 if ($NoGui) { if ($Benchmark) { Start-Benchmark $s $hw | Out-Null } else { Start-Game $s $hw | Out-Null }; exit }
 
 Add-Type -Namespace jaxeLauncher -Name Dwm -MemberDefinition '[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(System.IntPtr h, int a, ref int v, int s);'
@@ -5758,8 +5924,7 @@ tooldesc.Copy Launch Info|Kopiert erkannte GPU/VRAM, aktives Profil, Aufl\u00f6s
 msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
 '@
 foreach ($DeP2Ln in ($DeP2Data -split "`r?`n")) { if ($DeP2Ln -match '^([^|]+)\|(.*)$') { $i18n[$LangDe][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
-# T\u00fcrk\u00e7e (Turkish) - Part 1: tabs, search, pages, setting row labels, Play tab, footer and buttons. Part 2 (help texts, Tools,
-# Controls, Switches, Changelog, Official Release) is not translated yet: T / TL fall back to English for every missing key.
+# T\u00fcrk\u00e7e (Turkish) - Complete launcher panel translation (all tabs, sections, labels, options, help texts, Play, Neural, Tools, Fixes, Controls, Switches and dialogs).
 $trData = @'
 nav.Play|Oyna
 nav.Graphics|Grafik
@@ -5804,7 +5969,7 @@ page.Graphics.sub|Profilin \u00fczerine yazar ('Profile' profilin se\u00e7imini 
 page.Detail.title|Ayr\u0131nt\u0131
 page.Detail.sub|Oyunun kendi grafik ayarlar\u0131, profilin \u00fczerine ('Profile' profilinkini korur).
 page.System.title|Sistem
-page.System.sub|Pencere, kontroller ve geli\u015fmi\u015f anahtarlar.
+page.System.sub|Pencere, katman, shader'lar ve geli\u015fmi\u015f anahtarlar.
 page.Tools.title|Ara\u00e7lar
 page.Tools.sub|Shader'lar, kay\u0131tlar, g\u00fcnl\u00fckler ve g\u00fcncellemeler.
 page.Changelog.title|De\u011fi\u015fiklikler
@@ -5869,28 +6034,28 @@ help.Upscaler|\u00c7izilen g\u00f6r\u00fcnt\u00fcy\u00fc \u00e7\u0131k\u0131\u01
 help.UpscaleQuality|FSR veya XeSS \u00f6l\u00e7eklemesinden \u00f6nceki i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi:\n- Native (1.0x): Tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc (yaln\u0131zca anti-aliasing \u2014 en keskin g\u00f6r\u00fcnt\u00fc, en y\u00fcksek GPU maliyeti)\n- Ultra Quality (0.77x / 1.3x \u00f6l\u00e7ek): Yerele yak\u0131n netlik, hafif FPS art\u0131\u015f\u0131\n- Quality (0.67x / 1.5x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na 2/3 (1440p -> 960p, 4K -> 1440p) \u2014 en iyi denge\n- Balanced (0.58x / 1.72x \u00f6l\u00e7ek): Zorlu sahneler i\u00e7in iyi bir orta yol\n- Performance (0.50x / 2.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na yar\u0131 \u00e7\u00f6z\u00fcn\u00fcrl\u00fck (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / 3.0x \u00f6l\u00e7ek): Eksen ba\u015f\u0131na \u00fc\u00e7te bir \u2014 maksimum FPS, en yumu\u015fak g\u00f6r\u00fcnt\u00fc\nYaln\u0131zca Upscaler FSR veya XeSS iken etkindir. Profil varsay\u0131lan\u0131: High end'de 1080p'de Native, 1080p \u00fczerinde Quality; Low end'de Performance.
 help.FsrVersion|FSR \u00f6l\u00e7eklemesi ve FSR 2x kare \u00fcretiminin kulland\u0131\u011f\u0131 AMD FidelityFX Super Resolution s\u00fcr\u00fcm\u00fcn\u00fc se\u00e7er.\nAuto: RX 9000 GPU'larda FSR 4, di\u011fer t\u00fcm GPU'larda FSR 3.1 kullan\u0131r. RX 9000'de 3.1 se\u00e7mek, ML yeniden yap\u0131land\u0131rma yerine daha y\u00fcksek FPS istiyorsan daha hafif analitik shader yolunu zorlar.
 help.FrameRate|Kare h\u0131z\u0131 s\u0131n\u0131r\u0131. Oyun her kare h\u0131z\u0131nda normal h\u0131zda \u00e7al\u0131\u015f\u0131r (zamanlay\u0131c\u0131lar\u0131 ger\u00e7ek zaman\u0131 izler).\n60: varsay\u0131lan. Uncapped: bilgisayar\u0131n yapabildi\u011fi kadar h\u0131zl\u0131. 30 game, 60 shown: oyun 30'da \u00e7al\u0131\u015f\u0131r, FSR kare \u00fcretimi 60'a \u00e7\u0131kar\u0131r (zay\u0131f bilgisayarlarda daha ak\u0131c\u0131).\nProfile: 60.
-help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha ak\u0131c\u0131 hareket sa\u011flar, oyun h\u0131z\u0131n\u0131 veya girdiyi h\u0131zland\u0131rmaz. Yaln\u0131zca yakla\u015f\u0131k 40 ger\u00e7ek fps'ten itibaren kullan; alt\u0131nda g\u00f6r\u00fcnt\u00fc bulan\u0131kla\u015f\u0131r.\nFSR 2x / XeSS 2x: her kart. XeSS 3x / 4x: yaln\u0131zca Intel Arc (di\u011fer kartlar 2x al\u0131r). XeSS 3x / 4x (OptiScaler): XeLL d\u00fc\u015f\u00fck gecikmesiyle OptiFG -> XeFG \u00fczerinden her kart (Insert men\u00fcy\u00fc a\u00e7ar). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, istenince indirilir, her kart.\nUpscaler Game ise FSR'yi a\u00e7ar. Anti-Lag 2'yi kapat\u0131r.
+help.FrameGen|Oyunun kendi kareleri aras\u0131na \u00fcretilen ek kareler: daha ak\u0131c\u0131 hareket sa\u011flar, oyun h\u0131z\u0131n\u0131 veya girdiyi h\u0131zland\u0131rmaz. Yaln\u0131zca ~40 ger\u00e7ek fps'ten itibaren kullan; alt\u0131nda g\u00f6r\u00fcnt\u00fc bulan\u0131kla\u015f\u0131r.\nFSR 2x / XeSS 2x: her kart. XeSS 3x / 4x: yaln\u0131zca Intel Arc (di\u011fer kartlar 2x al\u0131r). XeSS 3x / 4x (OptiScaler): XeLL d\u00fc\u015f\u00fck gecikmesiyle OptiFG -> XeFG \u00fczerinden her kart (Home men\u00fcy\u00fc a\u00e7ar). XeSS 5x / 6x (AMD-NR): AMD-NR ile 6x'e kadar \u00c7oklu Kare \u00dcretimi (gerekti\u011finde indirilir). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, her kart.\n\u00d6l\u00e7ekleyici Oyun ise FSR'yi a\u00e7ar. Anti-Lag 2'yi kapat\u0131r.
 help.AntiLag|AMD Radeon Anti-Lag 2: girdin ile g\u00f6r\u00fcnt\u00fc aras\u0131ndaki gecikmeyi azalt\u0131r.\nYaln\u0131zca 2024 veya daha yeni s\u00fcr\u00fcc\u00fcl\u00fc AMD kartlar (RX 6000 ve \u00fczeri). Kare \u00fcretimi Off veya FSR 2x ile \u00e7al\u0131\u015f\u0131r (sabit 60 g\u00f6rmek i\u00e7in: kare h\u0131z\u0131 '30 game, 60 shown' ve kare \u00fcretimi FSR 2x); XeSS, ANR veya OptiScaler kare \u00fcretimiyle \u00e7al\u0131\u015fmaz.
 help.CrashFix|D\u00fcnyaya girdikten birka\u00e7 saniye sonra 'device removed' ile \u00e7\u00f6ken AMD kartlar i\u00e7in d\u00fczeltme (\u00e7o\u011funlukla RX 6000; silah d\u00fckk\u00e2n\u0131nda bir RX 9000'e de yard\u0131mc\u0131 oldu).\nAuto: RX 6000'de a\u00e7\u0131k. On: her AMD kart: oyun silah d\u00fckk\u00e2n\u0131nda, dal\u0131\u015fta veya at\u0131\u015f poligonunda \u00e7\u00f6k\u00fcyorsa bunu se\u00e7 (RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir). De\u011fi\u015fiklikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler. Off: yaln\u0131zca sorun \u00e7\u0131kar\u0131rsa. NVIDIA veya Intel'de etkisi yoktur.
-help.CompileThreads|Shader'lar\u0131 ka\u00e7 CPU i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n derledi\u011fi (ilk a\u00e7\u0131l\u0131\u015fta ve oynarken). Auto: CPU'nun 3/4'\u00fc (Low end'de k\u00fc\u00e7\u00fck CPU'larda yar\u0131s\u0131). Max: tamam\u0131 (en h\u0131zl\u0131 ilk a\u00e7\u0131l\u0131\u015f). Fewer: yar\u0131s\u0131. Few: d\u00f6rtte biri.\nShader'lar derlenirken \u00e7\u00f6kme olursa (g\u00fcnl\u00fckte amdxc64): Fewer'\u0131 dene.
+help.CompileThreads|Shader'lar\u0131 ka\u00e7 CPU i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n derledi\u011fi (ilk a\u00e7\u0131l\u0131\u015fta ve oynarken). Otomatik: CPU'nun 3/4'\u00fc, AMD kartlarda en fazla 8 (s\u00fcr\u00fcc\u00fc daha fazlas\u0131nda \u00e7\u00f6kebilir). Maks: tamam\u0131 (en h\u0131zl\u0131 ilk a\u00e7\u0131l\u0131\u015f). Daha az: yar\u0131s\u0131. Az: d\u00f6rtte biri.\nShader'lar derlenirken \u00e7\u00f6kme olursa (g\u00fcnl\u00fckte amdxc64): Daha az'\u0131 dene.
 help.Coop|\u0130ki oyunculu co-op, deneysel. On: oyunda co-op men\u00fcs\u00fc i\u00e7in F6'ya bas: bir oyuncu sunucu olur, di\u011feri sunucunun adresiyle kat\u0131l\u0131r (ayn\u0131 a\u011f veya Hamachi ya da ZeroTier gibi bir VPN; sunucuda UDP 7790 portu a\u00e7\u0131k olmal\u0131).\n\u0130ki oyuncunun da ayn\u0131 s\u00fcr\u00fcme ihtiyac\u0131 var. Panelleri Borderless veya Windowed modunda oyunun \u00fczerinde g\u00f6r\u00fcn\u00fcr, Fullscreen'de g\u00f6r\u00fcnmez. G\u00f6revler hen\u00fcz e\u015fitlenmiyor.
 help.DepthOfField|Oyunun alan derinli\u011fi (odaktaki \u015feyin \u00e7evresinde bulan\u0131kla\u015fan arka veya \u00f6n plan; ni\u015fan al\u0131rken, ara sahnelerde ve telefon kameras\u0131nda). Varsay\u0131lan olarak kapal\u0131: her \u015fey net. De\u011fi\u015ftirmek birka\u00e7 shader'\u0131 bir kez yeniden derler (saniyeler).
 help.Window|Borderless: g\u00f6r\u00fcnt\u00fc modunu de\u011fi\u015ftirmeden ekran\u0131 doldurur (Alt+Tab i\u00e7in en iyisi). Fullscreen: ekran\u0131 devral\u0131r. Windowed: normal pencere.\nBorderless (No Signal fix): yaln\u0131zca oyunda kararan ('No Signal') 240Hz+ monit\u00f6rler i\u00e7in: Windows'un g\u00f6r\u00fcnt\u00fcy\u00fc birle\u015ftirmesini s\u00fcrd\u00fcr\u00fcr (biraz daha az ak\u0131c\u0131).
-help.Controls|Auto: bir kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Mouse and keyboard: her zaman. Controller only: fare ve klavye kapal\u0131.\nF10 > Controls oyunda tu\u015flar\u0131 yeniden atar.
+help.Controls|Otomatik: kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Fare ve klavye: her zaman. Yaln\u0131zca kumanda: fare ve klavye kapal\u0131. Steam Kumanda Deste\u011fi: kumanday\u0131 Steam Input \u00fczerinden okur (Steam Controller, Steam Deck ve Steam'in tan\u0131d\u0131\u011f\u0131 t\u00fcm kumandalar; Steam \u00e7al\u0131\u015f\u0131yor olmal\u0131). Steam Input yoksa normal kumanda deste\u011fine d\u00f6ner; RX 6000 motorunda \u00e7al\u0131\u015fmaz.\nF10 > Kontroller oyunda tu\u015flar\u0131 yeniden atar.
 help.Overlay|F9 performans katman\u0131n\u0131 ba\u015ftan g\u00f6sterir (kare h\u0131z\u0131, upscaler, kare \u00fcretimi, RT, Anti-Lag, bellek). F9 oyunda her durumda a\u00e7\u0131p kapat\u0131r.
 help.Compile|Oynarken ilk kez kar\u015f\u0131la\u015f\u0131lan bir shader.\nSmooth (varsay\u0131lan): bekleme yok; nesneler ge\u00e7 belirebilir, nadir tek seferlik bir etki (y\u00fcz, sa\u00e7) yeniden yap\u0131lana kadar yanl\u0131\u015f g\u00f6r\u00fcnebilir.\nComplete: oyun onu bekler: hi\u00e7bir \u015fey eksik kalmaz ama t\u00fcm shader'lar derlenene kadar tak\u0131l\u0131r (\u00f6nce Ara\u00e7lar > Shader'lar\u0131 Derle).
 help.Theme|Bu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F9 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
 help.AutoHideHelp|Off (varsay\u0131lan): alttaki yard\u0131m \u00e7ubu\u011funu ayar sekmelerinde g\u00f6r\u00fcn\u00fcr tutar. On: fare do\u011frudan bir ayar se\u00e7ene\u011finin \u00fczerine gelene kadar alttaki yard\u0131m \u00e7ubu\u011funu gizler.
 help.Language|Ba\u015flat\u0131c\u0131n\u0131n kendi metinlerinin dili: sekmeler, ba\u015fl\u0131klar, etiketler, yard\u0131m ve d\u00fc\u011fmeler. Yeniden ba\u015flatmadan an\u0131nda de\u011fi\u015fir. Hen\u00fcz \u00e7evirisi olmayan metinler \u0130ngilizce kal\u0131r.
 help.ModMenu|VISE mod men\u00fcs\u00fc ve betik geni\u015fleticisi (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). F5 a\u00e7ar. bin\\scripts i\u00e7inde 3 haz\u0131r Luau modu i\u00e7erir (5 dakikada bir Autosave, EarnedIt ba\u015far\u0131mlar\u0131, bank/sandalyelerde Nap Mod; Ara\u00e7lar > VISE Betik Klas\u00f6r\u00fc). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.\nOff: hi\u00e7 y\u00fcklenmez.
-help.Ultrawide|Do\u011fru g\u00f6r\u00fc\u015f alan\u0131 ve HUD ile ultra geni\u015f boyutta \u00e7izer (yazar\u0131ndan bir kez indirilen \u00fccretsiz topluluk modu).\nAuto: bu monit\u00f6r\u00fcn kendi boyutu (yaln\u0131zca 16:9'dan geni\u015fse). Off: yanlarda siyah bantl\u0131 16:9. 16:9'dan daha a\u011f\u0131rd\u0131r: FSR veya XeSS ile birlikte kullan.\nDuraklatma haritas\u0131n\u0131 bozabilir; bir \u015fey yanl\u0131\u015f g\u00f6r\u00fcn\u00fcrse Off yap.
+help.Ultrawide|Do\u011fru g\u00f6r\u00fc\u015f alan\u0131 ve HUD ile ultra geni\u015f boyutta \u00e7izer (VI-Ultrawide yamalar\u0131 jaxe i\u00e7inde yerle\u015fiktir, indirme gerekmez).\nOtomatik: bu monit\u00f6r\u00fcn kendi boyutu (yaln\u0131zca 16:9'dan geni\u015fse). Kapal\u0131: yanlarda siyah bantl\u0131 16:9. 16:9'dan daha a\u011f\u0131rd\u0131r: FSR veya XeSS ile kullan.\nDuraklatma haritas\u0131n\u0131 bozabilir; bir \u015fey yanl\u0131\u015f g\u00f6r\u00fcn\u00fcrse Kapal\u0131 yap.
 help.D_texture_detail|Doku keskinli\u011fi. D\u00fc\u015f\u00fcrmek video belle\u011finden tasarruf sa\u011flar (8 GB kartlar: 1 kademe a\u015fa\u011f\u0131).
 help.D_texture_streaming_quality|Oyunun dokular\u0131 ne kadar h\u0131zl\u0131 ve ne kadar ak\u0131tt\u0131\u011f\u0131. Y\u00fckse\u011fi daha fazla video belle\u011fi ve disk h\u0131z\u0131 ister.
 help.D_lod_scale|Binalar\u0131n ve nesnelerin ne kadar uza\u011fa kadar tam ayr\u0131nt\u0131y\u0131 korudu\u011fu. D\u00fc\u015f\u00fcrmek daha h\u0131zl\u0131d\u0131r (0.5 = +2 ila 3 fps).
 help.D_grass_lod|\u00c7imen ve bitkilerin ne kadar uza\u011fa \u00e7izildi\u011fi. D\u00fc\u015f\u00fcrmek daha h\u0131zl\u0131d\u0131r.
 help.D_small_cull_threshold|Y\u00fcksek de\u011ferlerde k\u00fc\u00e7\u00fck uzak nesneler daha erken atlan\u0131r (daha h\u0131zl\u0131, daha \u00e7ok ani belirme). 0: hepsi \u00e7izilir.
 help.D_directional_shadow_quality|G\u00fcne\u015f g\u00f6lgesi ayr\u0131nt\u0131s\u0131. Ultra'da b\u00fcy\u00fck GPU maliyeti.
-help.D_reflection_quality|Yans\u0131ma ayr\u0131nt\u0131s\u0131 (su, cam, arabalar).
+help.D_reflection_quality|Yans\u0131ma ayr\u0131nt\u0131s\u0131 (su, cam, arabalar). Ultra ayr\u0131ca GI Y\u00fcksek iken araba boyas\u0131 yans\u0131malar\u0131n\u0131 tam \u00e7izim boyutunda izler (cam ve su, bloklu cam\u0131 \u00f6nlemek i\u00e7in yar\u0131 boyutta kal\u0131r). Bir miktar kare h\u0131z\u0131na mal olur; yaln\u0131zca 1.0.2.1 s\u00fcr\u00fcm\u00fc.
 help.D_global_illumination_quality|Sekmeli \u0131\u015f\u0131k kalitesi. Low daha h\u0131zl\u0131d\u0131r ama titrer; medium (Low end'in kendi ayar\u0131) titremez. Ultra sunulmuyor: yans\u0131malarda renkli noktalar olu\u015fturuyor.
 help.D_volumetrics_quality|Sis, bulutlar ve \u0131\u015f\u0131k h\u00fczmeleri. High ve ultra'da b\u00fcy\u00fck GPU maliyeti.
 help.D_particle_quality|Duman, k\u0131v\u0131lc\u0131m ve patlamalar.
@@ -5907,7 +6072,7 @@ help.FirstPerson|Birinci \u015fah\u0131s g\u00f6r\u00fcn\u00fcm\u00fcnde ba\u015
 help.Prompts|\u0130ki ayar da Auto oldu\u011funda simgeler kullan\u0131lan oyun kumandas\u0131na, klavyeye veya fareye g\u00f6re de\u011fi\u015fir. Ayarlar\u0131 de\u011fi\u015ftirdikten sonra oyunu yeniden ba\u015flat\u0131n.
 help.Intro|Skip: a\u00e7\u0131l\u0131\u015f videolar\u0131n\u0131 atlay\u0131p do\u011frudan oyuna. Play: videolar\u0131 g\u00f6sterir.
 help.Ultimate|On: oyun Ultimate s\u00fcr\u00fcm\u00fcn i\u00e7eri\u011fini al\u0131r (Ultimate y\u00fckseltmesi ve eklenti paketi; bunlarla yap\u0131lan kay\u0131tlar onlara ihtiya\u00e7 duyar). Off: yaln\u0131zca standart s\u00fcr\u00fcm.
-help.StreamBudget|Oyunun dokular\u0131 ve binalar\u0131 kart\u0131n belle\u011finin ne kadar\u0131na ak\u0131tt\u0131\u011f\u0131. Auto: 10 GB+ kartlarda h\u0131zl\u0131 boyuttan (Series X'te 3600 MB, Series S'te 2000 MB) 2 GB bo\u015fluk b\u0131rakarak oynarken y\u00f6netilir; 10 GB alt\u0131 kartlarda (\u00f6r. 8 GB) sabit bir havuz tutar (Series S / Low end'de 2000 MB, Series X'te kart\u0131n \u00fc\u00e7te birine kadar). Elle ayarlamak i\u00e7in 100 MB'l\u0131k bir ad\u0131m se\u00e7 (1600-6000 MB). Bulan\u0131k veya ge\u00e7 gelen zemin/duvar: daha b\u00fcy\u00fc\u011f\u00fcn\u00fc se\u00e7. Dakikalar sonra kare h\u0131z\u0131 yar\u0131ya d\u00fc\u015f\u00fcyorsa: daha k\u00fc\u00e7\u00fc\u011f\u00fcn\u00fc se\u00e7.
+help.StreamBudget|Oyunun dokular\u0131 ve binalar\u0131 kart\u0131n belle\u011finin ne kadar\u0131na ak\u0131tt\u0131\u011f\u0131. Otomatik: 10 GB+ kartlarda oyunun kendi havuzu (Series X 6236 MB, Series S 3977 MB); 10 GB alt\u0131 kartlarda (\u00f6r. 8 GB) sabit havuz tutar (Series S / Alt Seviye 2000 MB veya Series X'te kart\u0131n \u00fc\u00e7te birine kadar). Elle ayarlamak i\u00e7in 100 MB'l\u0131k bir ad\u0131m se\u00e7 (1600-6000 MB). Bulan\u0131k veya ge\u00e7 gelen zemin/duvar: daha b\u00fcy\u00fc\u011f\u00fcn\u00fc se\u00e7. Dakikalar sonra kare h\u0131z\u0131 yar\u0131ya d\u00fc\u015f\u00fcyorsa: daha k\u00fc\u00e7\u00fc\u011f\u00fcn\u00fc se\u00e7.
 help.Mods|On: mods klas\u00f6r\u00fcndeki (Ara\u00e7lar > Mod Klas\u00f6r\u00fcn\u00fc A\u00e7) her .dll ve .asi modu oyun a\u00e7\u0131l\u0131rken y\u00fcklenir; b\u00f6ylece modlar kendi derlemeleri olmadan payla\u015f\u0131labilir. Off: hi\u00e7biri y\u00fcklenmez (bir modun sorun \u00e7\u0131kar\u0131p \u00e7\u0131karmad\u0131\u011f\u0131n\u0131 denemek i\u00e7in).
 help.D_exposure|Bitmi\u015f g\u00f6r\u00fcnt\u00fcn\u00fcn parlakl\u0131\u011f\u0131, ad\u0131mlarla (EV): 0'\u0131n alt\u0131 daha koyu, \u00fcst\u00fc daha parlak. Kayd\u0131r\u0131c\u0131y\u0131 0.25 EV'lik ad\u0131mlarla s\u00fcr\u00fckle (-1.00 ile +1.00 aras\u0131). Profile: profilin kendi de\u011feri. Oyunda da canl\u0131d\u0131r (F10 > Picture).
 help.Extra|Test i\u00e7in: ';' ile ayr\u0131lm\u0131\u015f ANAHTAR=de\u011fer \u00e7iftleri (yaln\u0131zca JAXE_ adlar\u0131), yukar\u0131daki her \u015feyin \u00fczerine en son uygulan\u0131r. Ne yazaca\u011f\u0131n s\u00f6ylenmediyse bo\u015f b\u0131rak. Bir JAXE_ ad\u0131 yazmak anahtar \u00f6nerir; Anahtarlar d\u00fc\u011fmesi hepsini listeler.
@@ -5946,7 +6111,7 @@ tooldesc.Export Settings|T\u00fcm ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131 
 tool.Import Settings|Ayarlar\u0131 \u0130\u00e7e Aktar
 tooldesc.Import Settings|Ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131 d\u0131\u015fa aktar\u0131lm\u0131\u015f bir dosyadan y\u00fckler. Oyun klas\u00f6r\u00fcn, shader \u00f6nbelle\u011fi klas\u00f6r\u00fcn ve Geli\u015fmi\u015f anahtarlar\u0131n oldu\u011fu gibi kal\u0131r.
 tool.Check Updates|G\u00fcncelleme Denetle
-tooldesc.Check Updates|Daha yeni bir s\u00fcr\u00fcm arar. Ayarlar\u0131n, kay\u0131tlar\u0131n, shader \u00f6nbelle\u011fin ve g\u00fcnl\u00fcklerin korunur. Not: g\u00fcncelleme jaxe.ps1 dosyas\u0131n\u0131 standart ba\u015flat\u0131c\u0131yla de\u011fi\u015ftirir, bu y\u00fczden yedekle ya da sonras\u0131nda jaxe+'\u0131 yeniden kur.
+tooldesc.Check Updates|Daha yeni bir s\u00fcr\u00fcm arar. Ayarlar\u0131n, kay\u0131tlar\u0131n, shader \u00f6nbelle\u011fin ve g\u00fcnl\u00fcklerin korunur.
 tool.Copy Launch Info|Bilgiyi Kopyala
 tooldesc.Copy Launch Info|Alg\u0131lanan GPU/VRAM, etkin profil, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, \u00f6l\u00e7ekleyici ve JAXE_* anahtarlar\u0131n\u0131 sorun giderme i\u00e7in panoya kopyalar.
 msg.launchInfoCopied|Ba\u015flatma bilgisi panoya kopyaland\u0131!
@@ -6070,6 +6235,513 @@ sw.JAXE_VIGNETTE|Oyunun kararan ekran kenarlar\u0131n\u0131 geri getirir (varsay
 sw.JAXE_DOF|Oyunun alan derinli\u011fini korur (varsay\u0131lan olarak kapal\u0131); birka\u00e7 program bir kez yeniden \u00e7evrilir.
 sw.JAXE_THEME|Oyunun F9 / F10 katmanlar\u0131 i\u00e7in koyu g\u00f6r\u00fcn\u00fcm (Red, Santos ve Gold temalar\u0131nca ayarlan\u0131r).
 log.mods|\u00d6ZELLE\u015eT\u0130R\u0130LM\u0130\u015e BA\u015eLATICI S\u00dcR\u00dcM\u00dc (OR\u0130J\u0130NAL JAXE'YE G\u00d6RE)\n------------------------------------------------------------\n\n1. Temalar, Renkler ve Diller\n   - Sistem > Tema alt\u0131nda yedi tema: Purple (sa\u011f altta palmiye sil\u00fcetli g\u00fcn bat\u0131m\u0131 alt\u0131n-turuncu vurgu), Red (hafif karbon dokulu k\u0131z\u0131l), Midnight (mikro nokta \u0131zgaral\u0131 arduvaz lacivert ve elektrik camg\u00f6be\u011fi), Santos (yanlarda Los Santos siluet manzaral\u0131 grafit ve z\u00fcmr\u00fct ye\u015fili), Gold (d\u00f6\u015femeli filigran desenli obsidyen ve l\u00fcks alt\u0131n), Synth (retro \u0131zgara \u00e7izgili outrun erik ve neon g\u00fcl-macenta) ve Slate (so\u011fuk g\u00fcm\u00fc\u015f vurgulu temiz, n\u00f6tr st\u00fcdyo grisi).\n   - Anl\u0131k ge\u00e7i\u015f t\u00fcm pencereyi, kayd\u0131r\u0131c\u0131lar\u0131, kartlar\u0131, arka planlar\u0131, \u00fcst vurgu \u00e7ubu\u011funu ve Windows 11 ba\u015fl\u0131k \u00e7ubu\u011funu tek karede, yeniden ba\u015flatmadan yeniden boyar.\n   - Red, Santos ve Gold oyun i\u00e7i F9/F10 katmanlar\u0131n\u0131 koyu moda e\u015fler (JAXE_THEME=red) ve her tema JAXE_THEME_ACCENT / JAXE_THEME_BG (#RRGGBB) d\u0131\u015fa aktar\u0131r.\n   - Sistemdeki aray\u00fcz \u00f6l\u00e7e\u011fi: Auto veya 75%-150%, 1080p, 1440p ya da 4K ekranlar i\u00e7in yaz\u0131 tiplerini, sat\u0131r y\u00fcksekliklerini, kenar \u00e7ubu\u011funu, kartlar\u0131 ve d\u00fc\u011fmeleri \u00f6l\u00e7ekler. \u0130ste\u011fe ba\u011fl\u0131 Yard\u0131m \u00e7ubu\u011funu gizle (varsay\u0131lan Off), alttaki yard\u0131m \u00e7ubu\u011funu yaln\u0131zca imle\u00e7 bir ayar\u0131n \u00fczerindeyken g\u00f6sterir.\n   - En y\u00fcksek kalite g\u00f6stergeleri: Oyna sayfas\u0131ndaki \u2605 Ultra - Maxed PC profil kart\u0131 ve Grafik ile Ayr\u0131nt\u0131'daki en y\u00fcksek kalite se\u00e7eneklerinde \u2605 i\u015faretleri.\n   - Tema vurgu renginde jaxe+ ba\u015fl\u0131\u011f\u0131 ve kenar \u00e7ubu\u011fu logosu ile her sayfada temay\u0131 izleyen \u00f6zel koyu kayd\u0131rma \u00e7ubuklar\u0131.\n   - GPU'ya duyarl\u0131 Anahtarlar: Anahtarlar k\u0131lavuzu, alg\u0131lanan GPU'n i\u00e7in \u00f6nemli olan JAXE_ anahtarlar\u0131n\u0131 vurgular.\n   - Ara\u00e7lar'daki Bilgiyi Kopyala, alg\u0131lanan GPU/VRAM, etkin profil, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, \u00f6l\u00e7ekleyici ve JAXE_ anahtarlar\u0131n\u0131 sorun giderme i\u00e7in panoya kopyalar.\n   - Sistem > Dil alt\u0131nda on bir dil, Espa\u00f1ol (Spanish) gibi iki dilli adlarla: English, Espa\u00f1ol, Portugu\u00eas, Fran\u00e7ais, \u0420\u0443\u0441\u0441\u043a\u0438\u0439, Deutsch, T\u00fcrk\u00e7e, \u7b80\u4f53\u4e2d\u6587, \u7e41\u9ad4\u4e2d\u6587, \ud55c\uad6d\uc5b4, \u65e5\u672c\u8a9e. Se\u00e7im t\u00fcm ba\u015flat\u0131c\u0131y\u0131 an\u0131nda \u00e7evirir, yeniden ba\u015flatma gerekmez.\n\n2. Duyarl\u0131 D\u00fczen, \u00d6l\u00e7ekleme ve Pencere Belle\u011fi\n   - Sayfalar en fazla 1000 px geni\u015fli\u011fe kadar yatayda ortalan\u0131r; pencere b\u00fcy\u00fcd\u00fck\u00e7e yaz\u0131 tipleri 1.20x'e kadar \u00f6l\u00e7eklenir ve denetimler 420'den 540 px'e geni\u015fler.\n   - Alt \u00e7ubuk (92 -> 62 px) ve OYNA - F5 d\u00fc\u011fmesi (56 -> 40 px) ek dikey alan i\u00e7in b\u00fcy\u00fct\u00fcld\u00fc\u011f\u00fcnde kademeli olarak inceltilir; yard\u0131m paneli ise uzun a\u00e7\u0131klamalar asla kesilmesin diye dinamik olarak (260 px'e kadar) b\u00fcy\u00fcr.\n   - Ak\u0131c\u0131 s\u00fcr\u00fckleme i\u00e7in \u00e7ift tamponlu pencere ve ResizeEnd d\u00fczen g\u00fcncellemeleri; ayr\u0131ca pencere boyutu, konumu ve ekran\u0131 kaplama durumu i\u00e7in winpos.json kal\u0131c\u0131l\u0131\u011f\u0131.\n\n3. Sekmeler Aras\u0131 Genel Arama\n   - Ctrl+F ile a\u00e7\u0131lan kenar \u00e7ubu\u011fu arama kutusu ayar adlar\u0131n\u0131 \u00f6nerir ve Grafik, Ayr\u0131nt\u0131 ve Sistem'i [Graphics], [Detail] ve [System] etiketleri ile canl\u0131 denetimler i\u00e7eren tek bir Arama sonu\u00e7lar\u0131 g\u00f6r\u00fcn\u00fcm\u00fcnde birlikte s\u00fczer.\n   - Kutuyu temizlemek, x'e t\u0131klamak veya Esc'ye basmak aramadan \u00e7\u0131kar ve \u00f6nceki sekmene d\u00f6ner.\n\n4. \u00d6zel Kayd\u0131r\u0131c\u0131lar ve Geri Gelen \u00d6l\u00e7ekleyici Oranlar\u0131\n   - Ayr\u0131nt\u0131 sayfas\u0131nda Keskinlik (%0 Off'tan %100'e %10'luk ad\u0131mlarla) ve Pozlama (-1.00 ile +1.00 EV aras\u0131 0.25 ad\u0131mlarla) i\u00e7in temaya uyumlu \u00f6zel kayd\u0131r\u0131c\u0131lar; her birinde bir Profile ge\u00e7i\u015f d\u00fc\u011fmesi var.\n   - \u00d6l\u00e7ekleme kalitesine ve ba\u015flatma \u00f6l\u00e7eklemesine Ultra Quality (0.77x) ve Ultra Performance (0.33x) geri getirildi; ayr\u0131ca geni\u015fletilmi\u015f FSR/\u00f6l\u00e7ekleyici oran ipu\u00e7lar\u0131.\n\n5. De\u011fi\u015ftirilmi\u015f Ayar Takibi ve Sekme Ba\u015f\u0131na S\u0131f\u0131rlama\n   - De\u011fi\u015ftirilen ayarlar vurgu noktas\u0131 ve renkli etiketle g\u00f6r\u00fcn\u00fcr; Grafik, Ayr\u0131nt\u0131 ve Sistem sekmelerinde canl\u0131 de\u011fi\u015fiklik say\u0131lar\u0131 ve ba\u015flatma \u00e7ubu\u011funda [n \u00f6zel ayar] rozeti bulunur.\n   - Sa\u011f \u00fcstteki S\u0131f\u0131rla d\u00fc\u011fmeleri, onaydan sonra yaln\u0131zca o sekmenin ayarlar\u0131n\u0131 varsay\u0131lana d\u00f6nd\u00fcr\u00fcr.\n\n6. Oyna Sekmesi Yenilikleri, \u00d6zel Profil Yuvalar\u0131 ve Otomatik Yedekler\n   - Geni\u015fletilmi\u015f \u2605 Ultra - Maxed PC, High End - Series X ve Low End - Series S haz\u0131r ayar kartlar\u0131, donan\u0131m kart\u0131nda canl\u0131 shader \u00f6nbellek boyutu (GB) ve etkin mod sayac\u0131, ayr\u0131ca Oyun Klas\u00f6r\u00fc ile Kay\u0131tlar/Veriler i\u00e7in h\u0131zl\u0131 a\u00e7ma d\u00fc\u011fmeleri.\n   - Tek t\u0131kla tam kurulum ge\u00e7i\u015fi i\u00e7in kal\u0131c\u0131 iki \u00f6zel profil yuvas\u0131 (Yuva 1 ve Yuva 2, profiles.json i\u00e7inde).\n   - Her a\u00e7\u0131l\u0131\u015ftan \u00f6nce otomatik d\u00f6nen kay\u0131t yedekleri (data\\<title id>\\auto-backups\\, en yeni 3 kopya tutulur).\n\n7. Klavye K\u0131sayollar\u0131, ? Kontroller ve Anahtar Ba\u015fvurular\u0131\n   - OYNA - F5 ba\u015flatma d\u00fc\u011fmesi; 1-6 (veya NumPad 1-6) sekmelere atlar; Ctrl+Tab sekmeler aras\u0131nda dola\u015f\u0131r; F5 veya Ctrl+Enter ba\u015flat\u0131r; Esc metin kutular\u0131ndan \u00e7\u0131kar veya aramay\u0131 temizler.\n   - Sistem'deki ? Kontroller d\u00fc\u011fmesi, temaya uyumlu v2026.12.09.2 klavye, fare, jaxe tu\u015fu ve ba\u015flat\u0131c\u0131 k\u0131sayol k\u0131lavuzunu tek t\u0131kla bindings.ini a\u00e7 d\u00fc\u011fmesiyle a\u00e7ar.\n   - Sistem'deki di\u015fli Anahtarlar d\u00fc\u011fmesi, ba\u015flat\u0131c\u0131n\u0131n bildi\u011fi her JAXE_ anahtar\u0131n\u0131 stok varsay\u0131lan\u0131, bir sonraki a\u00e7\u0131l\u0131\u015f de\u011feri ve ne yapt\u0131\u011f\u0131yla listeler; Anahtar Ekle onu Geli\u015fmi\u015f anahtarlara ekler. Geli\u015fmi\u015f anahtarlar kutusu ilk giri\u015f i\u00e7in anahtar adlar\u0131 da \u00f6nerir.\n\n8. \u00c7ift G\u00f6r\u00fcn\u00fcml\u00fc De\u011fi\u015fiklik G\u00fcnl\u00fc\u011f\u00fc ve Ara\u00e7lar \u0130yile\u015ftirmesi\n   - Ba\u015flat\u0131c\u0131 Modlar\u0131 ile Resmi S\u00fcr\u00fcm notlar\u0131 aras\u0131nda ge\u00e7i\u015f yap (yerel ya da \u00e7evrimd\u0131\u015f\u0131 yedekli olarak proje deposundan al\u0131n\u0131r).\n   - Uzun etiketler kesilmesin diye daha geni\u015f 176 x 42 Ara\u00e7lar d\u00fc\u011fmeleri ve ba\u015flatma \u00e7ubu\u011funun alt\u0131nda tam alt kayd\u0131rma bo\u015flu\u011fu.
+fb.cancel|\u0130ptal
+fb.logs|En yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 ekle (kullan\u0131c\u0131 ad\u0131, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r)
+fb.note|Ne oldu veya ne istersin? M\u00fcmk\u00fcnse \u0130ngilizce yaz. Bu jaxe derlemesinin geli\u015ftiricilerine jaxe s\u00fcr\u00fcm\u00fc ile bu PC'nin ekran kart\u0131, i\u015flemci ve bellek bilgisiyle g\u00f6nderilir. \u00d6zel bir bilgi yazma: yan\u0131t verilmez.
+fb.send|G\u00f6nder
+fb.short|\u00d6nce birka\u00e7 kelime yaz.
+fb.title|Geri bildirim g\u00f6nder
+fix.amdCrashAll.desc|Ana AMD \u00e7\u00f6kme d\u00fczeltmesini her AMD kartta a\u00e7ar (Otomatik yaln\u0131zca RX 6000'de kullan\u0131r). Silah d\u00fckk\u00e2n\u0131nda bir RX 9070 XT'ye de yard\u0131mc\u0131 oldu. Sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden derler; RX 9000'de g\u00f6lgelerin titremesine yol a\u00e7abilir.
+fix.amdCrashAll.title|\u00c7\u00f6kmeler: her AMD kart i\u00e7in AMD \u00e7\u00f6kme d\u00fczeltmesi
+fix.crashData.desc|S\u00fcr\u00fcc\u00fc kart\u0131n ne yapt\u0131\u011f\u0131n\u0131 kaydeder, b\u00f6ylece g\u00fcnl\u00fck \u00e7\u00f6ken shader'\u0131 adland\u0131r\u0131r. Daha yava\u015ft\u0131r: a\u00e7, \u00e7\u00f6kene kadar oyna, sonra Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet ve S\u0131f\u0131rla.
+fix.crashData.title|\u00c7\u00f6kme bildir: \u00e7\u00f6kme verilerini sakla
+fix.damageCrash.desc|\u00c7\u00f6ken hasar efekti shader'\u0131n\u0131, RX 6000'in zaten kendili\u011finden ald\u0131\u011f\u0131 gibi \u015ferit ba\u015f\u0131na indeksli \u00e7evirir. Shader'\u0131 kapatman\u0131n aksine efekti korur. Sonraki ilk a\u00e7\u0131l\u0131\u015f yaln\u0131zca o shader'\u0131 yeniden derler.
+fix.damageCrash.title|\u00c7at\u0131\u015fmalarda, soygunlarda veya birine vururken \u00e7\u00f6kme (hasar efekti)
+fix.deviceRemoved.desc|Her GPU bariyerini birle\u015ftirmek yerine oyunun istedi\u011fi gibi g\u00f6nderir. Di\u011fer portlarda device-removed \u00e7\u00f6kmelerini giderdi; maliyeti neredeyse yok. RX 6000/7000 bunu bu g\u00fcncellemeden beri kendili\u011finden al\u0131r: bu di\u011fer kartlar i\u00e7indir.
+fix.deviceRemoved.title|\u00c7\u00f6kmeler: "device removed" (\u00e7o\u011funlukla RX 6000 / RX 7000)
+fix.freeze16gb.desc|T\u00fcm compute pipeline'lar\u0131n\u0131 oyunda ilk kullan\u0131ld\u0131\u011f\u0131nda de\u011fil y\u00fckleme s\u0131ras\u0131nda olu\u015fturur. Oyuncular donmalar\u0131 durdurdu\u011funu g\u00f6rd\u00fc. Y\u00fckleme daha uzun s\u00fcrer ve daha \u00e7ok RAM kullan\u0131r; 24 GB ve \u00fczeri PC'ler bunu zaten al\u0131r.
+fix.freeze16gb.title|Oyunda 2-10 saniyelik donmalar (16 GB RAM)
+fix.lowTextures8gb.desc|Ak\u0131t\u0131lan dokular ve zemin i\u00e7in en az 3600 MB ay\u0131r\u0131r. D\u00fcnya bo\u015fluklarla y\u00fckleniyorsa kullan; belle\u011fi dolan bir kartta S\u0131f\u0131rla.
+fix.lowTextures8gb.title|8 GB kartlarda eksik zemin/a\u011fa\u00e7 veya d\u00fc\u015f\u00fck dokular
+fix.noMods.desc|Sorunun bir moddan kaynaklan\u0131p kaynaklanmad\u0131\u011f\u0131n\u0131 s\u0131namak i\u00e7in mods klas\u00f6r\u00fcnden hi\u00e7bir \u015fey y\u00fcklemez. Modlar\u0131n\u0131 geri almak i\u00e7in S\u0131f\u0131rla.
+fix.noMods.title|Bir mod soruna yol a\u00e7\u0131yor olabilir
+fix.reticle9000.desc|Alternatif Ni\u015fang\u00e2h \u00c7izimi (RET-B, te\u015fekk\u00fcrler: Guru#3934): iki ni\u015fang\u00e2h mesh shader'\u0131n\u0131 compute + vertex aktar\u0131m\u0131yla \u00e7izer. AMD RX 9000 (RDNA4) \u00fczerinde varsay\u0131lan olarak zaten a\u00e7\u0131kt\u0131r; Uygula, JAXE_ASTRA_RETICLE_RELAY=1 ile zorla a\u00e7ar.
+fix.reticle9000.title|AMD RX 9000 (RDNA4) \u00fczerinde eksik silah ni\u015fang\u00e2h\u0131
+fix.reticleWin10.desc|Di\u011fer iki AMD \u00e7\u00f6kme \u00e7\u00f6z\u00fcm\u00fcn\u00fc koruyarak oyunun kendi ni\u015fang\u00e2h shader'\u0131n\u0131 yeniden \u00e7izer. Bir oyuncunun ni\u015fang\u00e2h\u0131 geri geldi ve bir saat \u00e7\u00f6kmeden oynad\u0131. Bu shader bir hastane sahnesinde kartlar\u0131 kilitlemi\u015fti: o sahnede \u00e7\u00f6kerse S\u0131f\u0131rla.
+fix.reticleWin10.title|Ni\u015fan al\u0131rken ni\u015fang\u00e2h h\u00e2l\u00e2 eksik (Windows 10, RX 9060 XT ve di\u011ferleri)
+fix.shaderCrash.desc|Shader'lar\u0131 daha az i\u015f par\u00e7ac\u0131\u011f\u0131nda derler: ilk a\u00e7\u0131l\u0131\u015f daha yava\u015ft\u0131r ama CPU veya RAM darald\u0131\u011f\u0131nda daha kararl\u0131d\u0131r.
+fix.shaderCrash.title|Shader'lar derlenirken \u00e7\u00f6kme (\u00e7\u00f6kmede amdxc64)
+fix.soundCrackle.desc|Ses \u00e7\u00f6zme ve yank\u0131 i\u015flemini oyunun yo\u011fun i\u015f par\u00e7ac\u0131klar\u0131ndan al\u0131p zaman-kritik ses i\u015f par\u00e7ac\u0131klar\u0131na ta\u015f\u0131r ve Windows Pro Audio s\u0131n\u0131f\u0131nda daha fazla ses zamanlay\u0131c\u0131s\u0131na izin verir (te\u015fekk\u00fcrler: Nitro112). Testlerde kare h\u0131z\u0131n\u0131 de\u011fi\u015ftirmedi.
+fix.soundCrackle.title|Kare h\u0131z\u0131 d\u00fc\u015ft\u00fc\u011f\u00fcnde seste c\u0131z\u0131rt\u0131 (yakla\u015f\u0131k 30 fps alt\u0131)
+fix.tearing.desc|Y\u0131rt\u0131lma olmamas\u0131 i\u00e7in her karenin ekran yenilemesini beklemesini sa\u011flar. Az miktar girdi gecikmesi ekler; de\u011fi\u015fken yenilemeli ekranda kapal\u0131 b\u0131rak.
+fix.tearing.title|FreeSync / G-SYNC olmayan ekranda yatay \u00e7izgiler (y\u0131rt\u0131lma)
+fix.waterBlocks.desc|Suyun ekran alan\u0131 yans\u0131ma ge\u00e7i\u015fini atlar: bloklar gider, su daha az yans\u0131t\u0131r. Bu g\u00fcncelleme bunu d\u00fczeltilmi\u015f shader ile \u00e7\u00f6zer; yaln\u0131zca bloklar h\u00e2l\u00e2 g\u00f6r\u00fcn\u00fcyorsa kullan.
+fix.waterBlocks.title|Su \u00fczerinde koyu hareketli bloklar
+fix.waterTint.desc|Oyunun bellek kopyalar\u0131n\u0131 payla\u015fmak yerine ayr\u0131 tutar (oyuncular mavi/mor/ye\u015fil/k\u0131rm\u0131z\u0131 renk tonunu kald\u0131rd\u0131\u011f\u0131n\u0131 g\u00f6rd\u00fc). Ekran kart\u0131 belle\u011fine mal olur: 12 GB ve \u00fczeri kartlar i\u00e7in.
+fix.waterTint.title|Gece su kenarlar\u0131nda veya \u00e7imlerde renkli ton
+help.AmdNrChainedHist|Zincirli Ge\u00e7mi\u015f, \u00e7ok ge\u00e7i\u015fli n\u00f6ral i\u015flemede kareler aras\u0131 zamansal s\u00fcreklili\u011fi korur.
+help.AmdNrDynamicMfg|Dinamik \u00c7oklu Kare \u00dcretimi (XeFG): GPU bo\u015flu\u011funu harcamadan hedef FPS'ye ula\u015fmak i\u00e7in \u00fcretilen kare \u00e7arpan\u0131n\u0131 otomatik ayarlar.
+help.AmdNrDynamicRes|A\u011f\u0131r sahnelerde kare h\u0131z\u0131n\u0131 korumak i\u00e7in i\u00e7 N\u00f6ral \u0130\u015fleme \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc dinamik olarak \u00f6l\u00e7ekler.
+help.AmdNrEnabled|2x'ten 6x'e kadar XeSS kare \u00fcretimi, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub n\u00f6ral i\u015fleme, FSR 4 Fast, RTGI, GI ve AMD Look i\u00e7in oyunla birlikte AMD-NR'yi (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) y\u00fckler.\nYaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu. K\u0131yaslamalarda otomatik kapan\u0131r. AMD-NR Paketinin bir kez indirilmesi gerekir.
+help.AmdNrFastMode|Daha y\u00fcksek kare h\u0131zlar\u0131 i\u00e7in lmxxf / Daniel NeuralHub i\u00e7inde h\u0131zl\u0131 \u00e7al\u0131\u015fma zaman\u0131 shader modlar\u0131n\u0131 a\u00e7ar.
+help.AmdNrFgMode|AMD-NR \u00c7oklu Kare \u00dcretimi: herhangi bir kartta XeFG 2x - 6x (Intel XeFG + UnlockMFG) veya FSR-FG 2x.\nY\u00fcksek \u00e7arpanlar (5x / 6x) bulan\u0131kl\u0131\u011f\u0131 \u00f6nlemek i\u00e7in sa\u011flam temel kare h\u0131z\u0131 (~40+ ger\u00e7ek fps) gerektirir.
+help.AmdNrFgPacing|XeFG \u00c7oklu Kare \u00dcretimi i\u00e7in kare zamanlama modu. D\u00fc\u015f\u00fck gecikme ek swapchain zamanlamas\u0131n\u0131 kapat\u0131r; Ak\u0131c\u0131 ise ExtraPacing + PaceOnSwapchain a\u00e7ar.
+help.AmdNrFinalImage|Son G\u00f6r\u00fcnt\u00fc Modu, NR'yi son swapchain \u00e7\u0131k\u0131\u015f\u0131 \u00fczerinde \u00e7al\u0131\u015ft\u0131r\u0131r. Siyah ekran veya \u00e7ift i\u015fleme olmamas\u0131 i\u00e7in yerel FSR/XeSS \u00f6l\u00e7ekleme kullan\u0131rken Kapal\u0131 (\u00d6nerilen) b\u0131rak.
+help.AmdNrFsr4Fast|RX 6000 (RDNA 2), RX 7000 (RDNA 3) ve Radeon iGPU'lar i\u00e7in de\u011fi\u015ftirilmi\u015f INT8 FSR 4 Fast shader'lar\u0131 (cyboman). Tam (Exact) AMD referans \u00e7\u0131kt\u0131s\u0131n\u0131 daha h\u0131zl\u0131 verir; Kay\u0131pl\u0131 (Lossy) ufak farklarla daha da h\u0131zl\u0131d\u0131r. RX 9000 (RDNA 4) yerel FP8 stok FSR 4'te kal\u0131r.
+help.AmdNrGi|AMD-NR Global Ayd\u0131nlatma geli\u015ftirme ge\u00e7i\u015fi (varsay\u0131lan Kapal\u0131; GPU s\u00fcresine mal olur).
+help.AmdNrHaloGuard|Sil\u00fcet Hale Korumas\u0131: g\u00f6ky\u00fcz\u00fcne kar\u015f\u0131 karakter ve ara\u00e7lar\u0131n etraf\u0131ndaki parlak/koyu kenar halelerini azalt\u0131r (hale g\u00f6r\u00fcyorsan 0.50-0.75 \u00f6nerilir).
+help.AmdNrIntensity|N\u00f6ral \u0130\u015fleme etkisinin genel g\u00fcc\u00fc. Otomatik, se\u00e7ilen stilin varsay\u0131lan\u0131n\u0131 kullan\u0131r.
+help.AmdNrInterleave|Model Aral\u0131klama, daha y\u00fcksek FPS i\u00e7in n\u00f6ral i\u015fi karelere b\u00f6ler (Kapal\u0131 en az hareket izi verir; Uyarlanabilir h\u0131z ile hareketi dengeler).
+help.AmdNrLook|AMD Look malzeme ayr\u0131nt\u0131s\u0131, yerel ayd\u0131nlatma ve ton geli\u015ftirme ge\u00e7i\u015fi (varsay\u0131lan Kapal\u0131).
+help.AmdNrMenuKey|Oyun i\u00e7inde AMD-NR / OptiScaler katman men\u00fcs\u00fcn\u00fc a\u00e7an tu\u015f. VISE (Insert/F5) ile \u00e7ak\u0131\u015fmamas\u0131 i\u00e7in varsay\u0131lan Home'dur.
+help.AmdNrMfgTargetFps|Dinamik \u00c7oklu Kare \u00dcretimi i\u00e7in hedef ekran kare h\u0131z\u0131 (\u00f6r. 120, 144, 165 veya 240 Hz).
+help.AmdNrNeuralLight|Etkin N\u00f6ral \u0130\u015fleme \u00e7al\u0131\u015fma zaman\u0131 i\u00e7inde n\u00f6ral ayd\u0131nlatma geli\u015ftirmesini a\u00e7ar.
+help.AmdNrOtterRR|TheAutomatic'ten OtterRR: AMD i\u00e7in en h\u0131zl\u0131 \u0131\u015f\u0131n yeniden olu\u015fturma (RX 9000; RX 7000 deneysel), bir OptiScaler eklentisi. A\u00e7\u0131ld\u0131\u011f\u0131nda bir kez indirilir (30 MB) ve AMD-NR'yi de a\u00e7ar. Oyunda: Home > PLUGINS > OtterRR. DLSS \u0131\u015f\u0131n yeniden olu\u015fturman\u0131n yerini al\u0131r; bu oyun onu istemedi\u011fi i\u00e7in panelde bo\u015fta g\u00f6r\u00fcn\u00fcyorsa \u00fczerinde \u00e7al\u0131\u015faca\u011f\u0131 bir \u015fey yoktur. Ticari olmayan kullan\u0131m i\u00e7in \u00fccretsizdir.
+help.AmdNrPasses|Kare ba\u015f\u0131na n\u00f6ral i\u015fleme ge\u00e7i\u015f say\u0131s\u0131. 1 ge\u00e7i\u015f en h\u0131zl\u0131s\u0131d\u0131r ve 1440p/4K veya 12-16 GB VRAM i\u00e7in \u00f6nerilir.
+help.AmdNrPlacement|N\u00f6ral \u0130\u015flemenin kare i\u00e7inde nerede \u00e7al\u0131\u015faca\u011f\u0131.\n\u00d6l\u00e7eklemeden \u00f6nce (Daha h\u0131zl\u0131, \u00f6nerilen) i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde i\u015fler; \u00d6l\u00e7eklemeden sonra tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde \u00e7al\u0131\u015f\u0131r (daha a\u011f\u0131r).
+help.AmdNrProxy|AMD-NR'nin bin\\ i\u00e7inde kulland\u0131\u011f\u0131 proxy DLL ad\u0131. winmm.dll en g\u00fcvenli varsay\u0131land\u0131r (ReShade dxgi.dll ve VISE xinput1_4.dll \u00e7ak\u0131\u015fmalar\u0131n\u0131 \u00f6nler). Yaln\u0131zca ba\u015fka bir mod o yuvay\u0131 kullan\u0131yorsa de\u011fi\u015ftir.
+help.AmdNrQuickNr|N\u00f6ral i\u015fleme: oyunun g\u00f6r\u00fcnt\u00fcs\u00fc \u00fczerine AMD-NR n\u00f6ral g\u00f6r\u00fcnt\u00fc modelini uygular (daha fazla ayr\u0131nt\u0131, daha do\u011fal \u0131\u015f\u0131k). GPU s\u00fcresine mal olur: D\u00fc\u015f\u00fck gecikme en az maliyetlidir. AMD-NR Paketi indirmesi gerekir (a\u00e7t\u0131\u011f\u0131nda sorulur).
+help.AmdNrQuickPreset|Kalite: en keskin ve dengeli g\u00f6r\u00fcnt\u00fc (3 n\u00f6ral ge\u00e7i\u015f, tam boyut, ak\u0131c\u0131 zamanlama). Dengeli: orta yol. D\u00fc\u015f\u00fck gecikme: %67 boyutta 1 ge\u00e7i\u015f ve en h\u0131zl\u0131 kare zamanlamas\u0131. \u00d6zel: anahtar yaln\u0131zca n\u00f6ral i\u015flemeyi a\u00e7ar; gerisine a\u015fa\u011f\u0131daki geli\u015fmi\u015f ayarlar karar verir.
+help.AmdNrRayRegen|Not: bu oyun DLSS \u0131\u015f\u0131n yeniden olu\u015fturma istemedi\u011fi i\u00e7in Ray Regeneration'\u0131n burada etkisi yoktur (GPU taklidi bunu de\u011fi\u015ftirmez). I\u015f\u0131n izlemeli ayd\u0131nlatma ve yans\u0131malar i\u00e7in g\u00fcr\u00fclt\u00fc giderici.\nOtomatik se\u00e7imi AMD-NR'ye b\u0131rak\u0131r, FSR-RR (4.1.2) AMD FidelityFX Denoiser 4.1.2 kullan\u0131r, WrongGPU-RR ise WrongGPU k\u00f6pr\u00fcs\u00fcn\u00fc kullan\u0131r.
+help.AmdNrRrPathTraced|Daha temiz \u0131\u015f\u0131n izlemeli yans\u0131malar ve g\u00f6lgeler i\u00e7in AMD-NR Path Traced g\u00fcr\u00fclt\u00fc giderici profilini ve zamansal filtreyi a\u00e7ar.
+help.AmdNrRrPreRdna4|AMD FSR Ray Regeneration'\u0131n yaln\u0131zca RDNA 4 yerine RX 6000 (RDNA 2), RX 7000 (RDNA 3) ve RDNA 3/3.5 APU'larda da \u00e7al\u0131\u015fmas\u0131na izin verir.
+help.AmdNrRrSkinSmooth|Karakter y\u00fczlerindeki ve cildindeki \u0131\u015f\u0131n izleme beneklerini ve g\u00fcr\u00fclt\u00fcs\u00fcn\u00fc azaltmak i\u00e7in FSR-RR cilt yumu\u015fatmay\u0131 a\u00e7ar.
+help.AmdNrRrStability|Ray Regeneration i\u00e7in zamansal kararl\u0131l\u0131k e\u011filimini denetler (Kararl\u0131 titremeyi azalt\u0131r; Tepkisel h\u0131zl\u0131 harekette hayaletlenmeyi azalt\u0131r).
+help.AmdNrRtgi|AMD-NR ekran alan\u0131 / \u0131\u015f\u0131n izlemeli Global Ayd\u0131nlatma son ge\u00e7i\u015fi (varsay\u0131lan Kapal\u0131; GPU s\u00fcresine mal olur).
+help.AmdNrRuntime|N\u00f6ral \u0130\u015fleme \u00e7al\u0131\u015fma zaman\u0131 motoru.\nMochi (Direct D3D12 ACO), RDNA 2/3/4 i\u00e7in en h\u0131zl\u0131 i\u015flem i\u00e7i motordur (Mochi bile\u015feninin indirilmesini gerektirir). lmxxf ve Daniel NeuralHub alternatif motorlard\u0131r. Not: n\u00f6ral model a\u011f\u0131rl\u0131klar\u0131 AMD-NR Launcher ile yerel olarak kendi PC'nden \u00e7\u0131kar\u0131l\u0131r.
+help.AmdNrSkinIndep|Mochi Ba\u011f\u0131ms\u0131z Cilt Ayr\u0131nt\u0131s\u0131: cilt mikro ayr\u0131nt\u0131s\u0131n\u0131 ortam geli\u015ftirmesinden ayr\u0131 tutar.
+help.AmdNrSkinProtect|4 a\u015famal\u0131 Ki\u015fi ve Y\u00fcz Korumas\u0131: n\u00f6ral ge\u00e7i\u015flerin karakterleri mumsu g\u00f6stermemesi i\u00e7in do\u011fal y\u00fcz ve cilt ayr\u0131nt\u0131s\u0131n\u0131 korur.
+help.AmdNrSpoofing|AMD-NR i\u00e7inde DXGI ve Streamline GPU taklidi.\njaxe'nin AMD Radeon kart\u0131n\u0131 alg\u0131lamaya devam etmesi ve t\u00fcm AMD \u00e7\u00f6kme d\u00fczeltmeleri ile RDNA4 iyile\u015ftirmelerini korumas\u0131 i\u00e7in Kapal\u0131 (\u00d6nerilen) b\u0131rak.
+help.AmdNrStyle|Haz\u0131r n\u00f6ral i\u015fleme g\u00f6r\u00fcn\u00fcm \u00f6n ayar\u0131: Standart, Do\u011fal, Sinematik, Dengeli Sinema veya Tam G\u00f6r\u00fcn\u00fcm.
+help.AmdNrTemporal|N\u00f6ral \u0130\u015fleme i\u00e7in zamansal kararl\u0131l\u0131k harman\u0131 (varsay\u0131lan 0.65; y\u00fcksek = daha az titreme, d\u00fc\u015f\u00fck = daha az hareket izi).
+help.AmdNrWorkingScale|N\u00f6ral \u0130\u015fleme i\u00e7in i\u00e7 \u00e7al\u0131\u015fma \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi (\u00f6r. %75 veya %67 merkez netli\u011fini koruyarak ciddi FPS art\u0131\u015f\u0131 sa\u011flar).
+help.Anisotropy|Anizotropik filtreleme: e\u011fik a\u00e7\u0131dan bak\u0131ld\u0131\u011f\u0131nda zemini, yollar\u0131 ve duvarlar\u0131 keskin tutar. Oyun: oyunun kendi ayar\u0131 (2x-8x). 16x (t\u00fcm dokular): oyunun yaln\u0131zca \u00fc\u00e7 do\u011frusal filtreledi\u011fi dokular\u0131 da s\u00fcr\u00fcc\u00fc zorlamas\u0131 gibi 16x yapar. Herhangi bir RX kartta neredeyse hi\u00e7 maliyeti yoktur.
+help.BackgroundFps|Ba\u015fka bir program odaktayken kare h\u0131z\u0131 (Alt+Tab veya di\u011fer ekrandaki taray\u0131c\u0131): ekran kart\u0131 ve i\u015flemci dinlenir. Oyun \u00e7al\u0131\u015fmaya devam eder, yaln\u0131zca daha yava\u015f. Kapal\u0131: her zaman tam h\u0131z.
+help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderebilir: en yeni g\u00fcnl\u00fckler ve ayarlar (ne yapt\u0131\u011f\u0131n, neden \u00e7\u00f6kt\u00fc\u011f\u00fc, bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi); kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\nSor: \u00e7\u00f6kmeden sonraki a\u00e7\u0131l\u0131\u015fta sorar. Her zaman: sormadan g\u00f6nderir. Asla: g\u00f6ndermez; ba\u015flat\u0131c\u0131 yaln\u0131zca g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmeyi \u00f6nerir.
+help.CrowdDensity|Sokaklarda ne kadar yaya g\u00f6r\u00fcnece\u011fi (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek kalabal\u0131k b\u00f6lgelerde i\u015flemci ve ekran kart\u0131 y\u00fck\u00fcn\u00fc azalt\u0131r.
+help.DebugMode|Yeni bir sorun bildirmek i\u00e7in (\u00e7\u00f6kme olsun ya da olmas\u0131n): oyun g\u00fcnl\u00fc\u011fe yazabildi\u011fi her \u015feyi yazar (karenin her par\u00e7as\u0131n\u0131n GPU s\u00fcresi, pipeline'lar, bellek, atlanan \u00e7izimler, \u00e7\u00f6kme verileri, 2, 10 ve 30. dakikalarda t\u00fcm i\u015f par\u00e7ac\u0131klar\u0131). Daha yava\u015f ve b\u00fcy\u00fck g\u00fcnl\u00fckler \u00fcretir: a\u00e7, sorun g\u00f6r\u00fcnene kadar oyna, oyunu kapat ve g\u00fcnl\u00fckleri g\u00f6nder (Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet). Normal oyunda kapal\u0131 tut.
+help.DrawDistance|Binalar\u0131n, nesnelerin ve arazinin ne kadar uza\u011fa kadar g\u00f6r\u00fcn\u00fcr kalaca\u011f\u0131n\u0131 \u00f6l\u00e7ekler (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek GPU s\u00fcresi ve bellek tasarrufu sa\u011flar.
+help.Engine|Oyunu hangi jaxe motorunun \u00e7al\u0131\u015ft\u0131raca\u011f\u0131.\nOtomatik: RX 6000 kartlarda RX 6000 derlemesi (onlar i\u00e7in en kararl\u0131 2026.12.12.2 motoru), di\u011fer t\u00fcm kartlarda en yeni motor. En yeni: her kartta en g\u00fcncel motor. RX 6000 derlemesi: her kartta eski motor. RX 6000 derlemesinin kendi shader \u00f6nbelle\u011fi vard\u0131r; de\u011fi\u015ftirdikten sonraki ilk a\u00e7\u0131l\u0131\u015f shader'lar\u0131 yeniden haz\u0131rlar. Ultra geni\u015f \u00e7\u0131k\u0131\u015f En yeni gerektirir ve K\u0131yaslama d\u00fc\u011fmesi her zaman En yeni motoru \u00e7al\u0131\u015ft\u0131r\u0131r.
+help.FixOwnOpti|Gerekti\u011finde bin\\ i\u00e7indeki kendi OptiScaler (XeSS) dosyalar\u0131n\u0131 onar\u0131r. OptiScaler'\u0131 elle y\u00f6netmiyorsan A\u00e7\u0131k b\u0131rak.
+help.FsrFgPacing|FSR 2x kare \u00fcretiminin zamanlamas\u0131n\u0131 kimin yapaca\u011f\u0131. Otomatik: RX 9000'de AMD s\u00fcr\u00fcc\u00fcs\u00fc, di\u011fer kartlarda Jaxe. Jaxe: jaxe'nin kendi sunumu (eskisi gibi). AMD s\u00fcr\u00fcc\u00fcs\u00fc: \u00fcretilen kareyi ve zamanlamas\u0131n\u0131 AMD'nin kare \u00fcretimi swap chain'i y\u00f6netir (RX 9000 ve g\u00fcncel Adrenalin ile donan\u0131m zamanlamas\u0131). FSR 2x d\u00fczensiz hissettiriyorsa bunu dene.
+help.FwEdge|H\u0131zl\u0131 bir d\u00f6n\u00fc\u015fte ekran kenar\u0131nda a\u00e7\u0131lan \u015feridi neyin dolduraca\u011f\u0131 (oyun o alan\u0131 \u00e7izmemi\u015ftir). Doldur: en yak\u0131n g\u00f6r\u00fcnt\u00fcden bulan\u0131kla\u015ft\u0131rarak doldurur (en az g\u00f6ze batan). Uzat: kenar piksellerini tekrarlar. Ayna: g\u00f6r\u00fcnt\u00fcy\u00fc yans\u0131t\u0131r. Karart: karart\u0131r. Siyah: Reflex 2 gibi d\u00fcz siyah.
+help.FwFov|Frame warp'\u0131n varsayd\u0131\u011f\u0131 oyun g\u00f6r\u00fc\u015f alan\u0131. D\u00f6n\u00fc\u015fler fazladan savruluyor gibi g\u00f6r\u00fcn\u00fcyorsa d\u00fc\u015f\u00fcr; farenin gerisinde kal\u0131yorsa art\u0131r. 70 y\u00fcr\u00fcy\u00fc\u015f kameras\u0131na uyar; ni\u015fan al\u0131rken kamera yak\u0131nla\u015f\u0131r (warp bu durumda az d\u00f6ner, asla fazla d\u00f6nmez).
+help.FwMaxDeg|Tek bir karenin b\u00fck\u00fclebilece\u011fi en b\u00fcy\u00fck d\u00f6n\u00fc\u015f a\u00e7\u0131s\u0131. Daha b\u00fcy\u00fck ani hareketler s\u0131n\u0131rlan\u0131r ki g\u00f6r\u00fcnt\u00fc s\u0131\u00e7ramas\u0131n. H\u0131zl\u0131 d\u00f6n\u00fc\u015flerde geni\u015f uzam\u0131\u015f kenarlar g\u00f6r\u00fcn\u00fcyorsa d\u00fc\u015f\u00fcr.
+help.FwOn|Frame warp: bir kare g\u00f6sterilirken 3B g\u00f6r\u00fcnt\u00fc oyunun hen\u00fcz okumad\u0131\u011f\u0131 fare hareketine g\u00f6re d\u00f6nd\u00fcr\u00fcl\u00fcr; b\u00f6ylece kamera d\u00f6n\u00fc\u015fleri ekrana yakla\u015f\u0131k bir kare daha erken ula\u015f\u0131r (F9 panelindeki FRAME WARP sat\u0131r\u0131 bu d\u00f6n\u00fc\u015f\u00fcn gecikmesini g\u00f6sterir). HUD sabit kal\u0131r. T\u0131klamalar ve hareket h\u0131zlanmaz. K\u0131yaslamada kullan\u0131lmaz.
+help.FwOverscan|D\u00f6n\u00fc\u015fte a\u00e7\u0131lan kenar \u015feridinin ekran d\u0131\u015f\u0131nda kalmas\u0131 i\u00e7in g\u00f6r\u00fcnt\u00fcy\u00fc s\u00fcrekli biraz yak\u0131nla\u015ft\u0131r\u0131r. %2-4 \u00e7o\u011funu gizler; daha y\u00fcksek de\u011ferler g\u00f6r\u00fcnt\u00fcy\u00fc daha fazla k\u0131rpar.
+help.FwPad|Kumandan\u0131n sa\u011f \u00e7ubu\u011fu i\u00e7in frame warp: warp d\u00f6n\u00fc\u015f\u00fc bir kare erken g\u00f6sterebilsin diye tam \u00e7ubukta kameran\u0131n ne kadar h\u0131zl\u0131 d\u00f6nd\u00fc\u011f\u00fc (derece/saniye). Oyun i\u00e7i bak\u0131\u015f h\u0131z\u0131nla e\u015fle\u015ftir; \u00e7ok y\u00fcksek olursa fazla d\u00f6ner, Kapal\u0131 yaln\u0131zca fareyi b\u00fcker.
+help.FwSmooth|B\u00fck\u00fclen g\u00f6r\u00fcnt\u00fcn\u00fcn titremesini sakinle\u015ftirir: son karenin d\u00f6n\u00fc\u015f\u00fcn\u00fcn bir k\u0131sm\u0131n\u0131 korur. Y\u00fcksek de\u011fer daha dengelidir, d\u00fc\u015f\u00fck de\u011fer h\u0131zl\u0131 hareketleri daha yak\u0131ndan izler.
+help.FwStrength|Bekleyen d\u00f6n\u00fc\u015f\u00fcn ne kadar\u0131n\u0131n g\u00f6sterilece\u011fi. %100: tamam\u0131. Daha d\u00fc\u015f\u00fck: daha sakin kenarlar, daha az h\u0131zlanma. %100 \u00fczeri: biraz ilerisini \u00e7izer (durdu\u011funda fazla savrulabilir).
+help.FwWithFg|Kare \u00fcretimiyle (XeSS 2x-6x veya FSR 2x) frame warp'\u0131 a\u00e7\u0131k tutar. \u00dcretilen kareler b\u00fck\u00fclm\u00fc\u015f g\u00f6r\u00fcnt\u00fclerden olu\u015fturulur: Kapal\u0131 haliyle kar\u015f\u0131la\u015ft\u0131r.
+help.HdrPaperWhite|HDR a\u00e7\u0131kken men\u00fclerin, HUD'un ve beyaz ka\u011f\u0131t benzeri y\u00fczeylerin nit cinsinden parlakl\u0131\u011f\u0131. G\u00f6r\u00fcnt\u00fc Windows'a g\u00f6re s\u00f6n\u00fck g\u00f6r\u00fcn\u00fcyorsa art\u0131r; karanl\u0131k odada d\u00fc\u015f\u00fcr.
+help.Kerosene|Kerosene mod men\u00fcs\u00fc (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). F12 a\u00e7ar; kumandada a\u00e7\u0131ld\u0131ktan sonra gezinilir (kumanda k\u0131sayolu yoktur). Kendi ayarlar\u0131ndan tu\u015f se\u00e7medik\u00e7e h\u0131zl\u0131 eylemlerde tu\u015f atanmaz. Modlar > Modlar A\u00e7\u0131k gerektirir; \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131 kal\u0131r.
+help.Multiplayer|sixm \u00e7evrimi\u00e7i \u00e7ok oyunculu (\u00fc\u00e7\u00fcnc\u00fc taraf, GPL-3.0; bir kez indirilir). A\u00e7\u0131k: serbest dola\u015f\u0131mda sunucu taray\u0131c\u0131s\u0131 kendili\u011finden a\u00e7\u0131l\u0131r veya F7'ye bas (kumanda: RB + y\u00f6n yukar\u0131). Yukar\u0131/A\u015fa\u011f\u0131 se\u00e7er, Enter kat\u0131l\u0131r, R yeniler. F8 konsolunu a\u00e7ar (ara\u00e7 kameras\u0131 otomatik ortalamay\u0131 da a\u00e7\u0131p kapat\u0131r). A\u00e7\u0131kken hikaye g\u00f6revleri kapal\u0131d\u0131r (konsol: story on). Mod men\u00fcs\u00fc (VISE) bununla birlikte y\u00fcklenmez (ikisi birden a\u00e7\u0131l\u0131\u015fta \u00e7\u00f6ker).\nAra\u00e7lar > \u00c7ok Oyunculuyu G\u00fcncelle en yeni s\u00fcr\u00fcm\u00fc al\u0131r. Modlar > Modlar A\u00e7\u0131k gerektirir. Kapal\u0131: y\u00fcklenmez.
+help.OverlayCorner|F9 performans katman\u0131n\u0131n ekran\u0131n hangi k\u00f6\u015fesinde duraca\u011f\u0131.
+help.RainFix|1.0.2.1 s\u00fcr\u00fcm\u00fcnde serbest dola\u015f\u0131mda eksik olan ya\u011fmuru geri getirir. G\u00f6revler ve ara sahneler kendi hava durumunu korur (VODKA'dan uyarland\u0131). Varsay\u0131lan olarak a\u00e7\u0131k; oyunda F10 > G\u00f6r\u00fcnt\u00fc alt\u0131ndan canl\u0131 de\u011fi\u015ftirilebilir.
+help.Taa|Oyunun yerle\u015fik zamansal kenar yumu\u015fatmas\u0131 (TAA).\nVarsay\u0131lan: oyunun kendi ayar\u0131 (FSR veya XeSS ile \u00f6nerilir).\nYerel TAA (\u00f6l\u00e7ekleyici yok): FSR ve XeSS kapal\u0131yken (kare \u00fcretimi a\u00e7\u0131k de\u011filse) oyunun TAA's\u0131yla tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde \u00e7izer.\nA\u00e7\u0131k (TAA 1) / A\u00e7\u0131k (TAA 2): se\u00e7ili \u00f6l\u00e7ekleyicini koruyarak TAA 1 veya 2 modunu zorlar.\nKapal\u0131: yerel \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte TAA'y\u0131 kapat\u0131r (kare \u00fcretimi kapal\u0131yken FSR/XeSS'yi de kapat\u0131r; \u00e7\u00fcnk\u00fc FSR/XeSS titretilmi\u015f kareler ister).
+help.TrafficDensity|Yollarda ne kadar ara\u00e7 g\u00f6r\u00fcnece\u011fi (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek s\u00fcr\u00fc\u015f s\u0131ras\u0131nda i\u015flemci ve ekran kart\u0131 y\u00fck\u00fcn\u00fc azalt\u0131r.
+help.VSync|Her kare ekran\u0131n yenilemesini bekler: FreeSync / G-SYNC olmayan ekranda y\u0131rt\u0131lma olmaz, az miktar girdi gecikmesi ekler. FreeSync ekranlarda Kapal\u0131 tut.
+help.WaveWidth|Geli\u015fmi\u015f. Kart\u0131nda her shader dalgas\u0131n\u0131n ka\u00e7 \u015ferit kullanaca\u011f\u0131 (Radeon 32 veya 64, NVIDIA ve Intel yaln\u0131zca 32 \u00e7al\u0131\u015ft\u0131r\u0131r).\nOtomatik: kart\u0131n\u0131n \u00e7al\u0131\u015ft\u0131rd\u0131\u011f\u0131 en geni\u015f boyut (Radeon'da 64), \u015fimdiye dek t\u00fcm derlemelerin kulland\u0131\u011f\u0131 ayar. 32: 32 \u015feritli dalgalar i\u00e7in \u00e7evrilen shader'lar; baz\u0131 Radeon kart ve s\u00fcr\u00fcc\u00fclerde h\u0131z\u0131 de\u011fi\u015ftirir veya shader hatalar\u0131n\u0131 (titreme, bloklu yans\u0131malar) d\u00fczeltir, baz\u0131lar\u0131nda yava\u015ft\u0131r.\nUYARI: bunu de\u011fi\u015ftirmek t\u00fcm shader'lar\u0131 bir kez yeniden derler (sonraki ilk a\u00e7\u0131l\u0131\u015f temiz kurulum kadar s\u00fcrer) ve geri al\u0131rken tekrar derler. Bir shader sorunu test etmiyorsan Otomatik b\u0131rak.
+help.WeatherFix|Hava durumu de\u011fi\u015fmeyi durdurursa bunu dene. Atomik dinamik hava ve mevsim d\u00f6ng\u00fcs\u00fc kancalar\u0131n\u0131 kurar (VODKA / sov87/larp-weather-fix'ten uyarland\u0131). Varsay\u0131lan olarak a\u00e7\u0131k; yamas\u0131z hava d\u00f6ng\u00fcs\u00fc i\u00e7in Kapal\u0131 yap.
+lbl.AmdNrChainedHist|\u00c7ok ge\u00e7i\u015fli Zincirli Ge\u00e7mi\u015f
+lbl.AmdNrDynamicMfg|Dinamik MFG (XeFG)
+lbl.AmdNrDynamicRes|Dinamik NR \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc
+lbl.AmdNrEnabled|AMD-NR Paketini Etkinle\u015ftir
+lbl.AmdNrFastMode|\u00c7al\u0131\u015fma Zaman\u0131 H\u0131zl\u0131 Modu
+lbl.AmdNrFgMode|AMD-NR Kare \u00dcretimi
+lbl.AmdNrFgPacing|XeFG kare zamanlamas\u0131
+lbl.AmdNrFinalImage|Son G\u00f6r\u00fcnt\u00fc Modu
+lbl.AmdNrFsr4Fast|FSR 4 Fast shader'lar\u0131 (RX 6000/7000)
+lbl.AmdNrGi|AMD-NR GI
+lbl.AmdNrHaloGuard|Sil\u00fcet Hale Korumas\u0131
+lbl.AmdNrIntensity|NR Yo\u011funlu\u011fu
+lbl.AmdNrInterleave|Model Aral\u0131klama
+lbl.AmdNrLook|AMD Look iyile\u015ftirmesi
+lbl.AmdNrMenuKey|Oyun i\u00e7i men\u00fc tu\u015fu
+lbl.AmdNrMfgTargetFps|Dinamik MFG hedef FPS
+lbl.AmdNrNeuralLight|N\u00f6ral ayd\u0131nlatma
+lbl.AmdNrOtterRR|OtterRR \u0131\u015f\u0131n yeniden olu\u015fturma (AMD'de en h\u0131zl\u0131)
+lbl.AmdNrPasses|N\u00f6ral ge\u00e7i\u015f say\u0131s\u0131
+lbl.AmdNrPlacement|N\u00f6ral yerle\u015ftirme
+lbl.AmdNrProxy|Proxy DLL yuvas\u0131
+lbl.AmdNrQuickNr|N\u00f6ral i\u015fleme
+lbl.AmdNrQuickPreset|\u00d6n ayar
+lbl.AmdNrRayRegen|Ray Regeneration motoru
+lbl.AmdNrRrPathTraced|Path Traced profili
+lbl.AmdNrRrPreRdna4|RDNA4 \u00f6ncesine izin ver (RX 6000/7000)
+lbl.AmdNrRrSkinSmooth|Ray Regen cilt yumu\u015fatma
+lbl.AmdNrRrStability|Ray Regen kararl\u0131l\u0131k e\u011filimi
+lbl.AmdNrRtgi|AMD-NR RTGI
+lbl.AmdNrRuntime|N\u00f6ral \u00e7al\u0131\u015fma zaman\u0131
+lbl.AmdNrSkinIndep|Ba\u011f\u0131ms\u0131z Cilt Ayr\u0131nt\u0131s\u0131 (Mochi)
+lbl.AmdNrSkinProtect|Ki\u015fi ve Y\u00fcz Korumas\u0131
+lbl.AmdNrSpoofing|GPU taklidi (spoofing)
+lbl.AmdNrStyle|NR Stil \u00f6n ayar\u0131
+lbl.AmdNrTemporal|Zamansal kararl\u0131l\u0131k
+lbl.AmdNrWorkingScale|NR \u00e7al\u0131\u015fma \u00f6l\u00e7e\u011fi (Foveated/Scale)
+lbl.Anisotropy|Doku filtreleme
+lbl.BackgroundFps|Arka planda kare h\u0131z\u0131
+lbl.CrashReports|\u00c7\u00f6kme raporlar\u0131
+lbl.CrowdDensity|Kalabal\u0131k yo\u011funlu\u011fu
+lbl.DebugMode|Hata ay\u0131klama modu
+lbl.DrawDistance|\u00c7izim mesafesi
+lbl.Engine|Motor
+lbl.FixOwnOpti|Kendi OptiScaler'\u0131n\u0131 onar (XeSS)
+lbl.FsrFgPacing|FSR 2x kare zamanlamas\u0131
+lbl.FwEdge|Kenar doldurma
+lbl.FwFov|G\u00f6r\u00fc\u015f alan\u0131 (derece)
+lbl.FwMaxDeg|En b\u00fcy\u00fck d\u00f6n\u00fc\u015f (derece)
+lbl.FwOn|Frame warp
+lbl.FwOverscan|A\u015f\u0131r\u0131 tarama (yak\u0131nla\u015ft\u0131rma)
+lbl.FwPad|Kumanda d\u00f6n\u00fc\u015f h\u0131z\u0131
+lbl.FwSmooth|Yumu\u015fatma
+lbl.FwStrength|G\u00fc\u00e7
+lbl.FwWithFg|Kare \u00fcretimi ile
+lbl.HdrPaperWhite|HDR ka\u011f\u0131t beyaz\u0131 (nit)
+lbl.Kerosene|Kerosene men\u00fcs\u00fc (F12)
+lbl.Multiplayer|\u00c7ok oyunculu (sixm, F7)
+lbl.OverlayCorner|F9 katman konumu
+lbl.RainFix|Ya\u011fmur D\u00fczeltmesi (Deneysel)
+lbl.Taa|TAA kenar yumu\u015fatma
+lbl.TrafficDensity|Trafik yo\u011funlu\u011fu
+lbl.VSync|V-Sync
+lbl.WaveWidth|Shader dalga geni\u015fli\u011fi
+lbl.WeatherFix|Dinamik Hava D\u00fczeltmesi (Deneysel)
+msg.crashSend|Oyun son seferinde \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
+msg.reportBadKey|G\u00f6nderilmedi: test anahtar\u0131 (Ara\u00e7lar > Test Anahtar\u0131) ge\u00e7erli de\u011fil. Kontrol et ya da herkes gibi g\u00f6ndermek i\u00e7in temizle.
+msg.reportBusy|G\u00f6nderilmedi: geli\u015ftiriciler bug\u00fcn \u00e7ok fazla rapor ald\u0131. Yar\u0131n tekrar dene.
+msg.reportFail|G\u00f6nderilmedi: rapor hizmetine ula\u015f\u0131lamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
+msg.reportRate|G\u00f6nderilmedi: bu ba\u011flant\u0131dan \u00e7ok fazla rapor g\u00f6nderildi. Bir saat sonra tekrar dene.
+msg.reportSent|G\u00f6nderildi. Te\u015fekk\u00fcrler!
+nav.Controls|Kontroller
+nav.Fixes|D\u00fczeltmeler
+nav.Frame generation|Kare \u00fcretimi
+nav.Frame warp|Frame warp
+nav.Mods|Modlar
+nav.Neural|N\u00f6ral
+nav.grpMore|Di\u011fer
+nav.grpSettings|Ayarlar
+nr.btn.lchOff|AMD-NR Launcher \u0130ndir (76 MB)
+nr.btn.lchOn|AMD-NR Launcher'\u0131 A\u00e7
+nr.btn.mochiOff|Mochi Motorunu \u0130ndir (121 MB)
+nr.btn.mochiOn|Mochi Motorunu Yeniden Kur
+nr.btn.suiteOff|AMD-NR Paketini \u0130ndir (430 MB)
+nr.btn.suiteOn|AMD-NR Paketini Yeniden Kur
+nr.btn.xessOff|Intel XeSS \u0130ndir (60 MB)
+nr.btn.xessOn|XeSS Kurulu
+nr.cardSub|\u0130htiya\u00e7 halinde amdnr\\ klas\u00f6r\u00fcne indirilir (jaxe zip'ine dahil de\u011fildir). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.
+nr.cardTitle|AMD-NR Paketleri ve \u00c7al\u0131\u015fma Zamanlar\u0131
+nr.chip.lchOff|AMD-NR Launcher: \u0130ste\u011fe ba\u011fl\u0131 (76 MB)
+nr.chip.lchOn|AMD-NR Launcher: Kurulu
+nr.chip.mochiOff|Mochi ACO: Kurulu de\u011fil (121 MB)
+nr.chip.mochiOn|Mochi {0} ACO: Kurulu
+nr.chip.suiteOff|AMD-NR Paketi: Kurulu de\u011fil (430 MB)
+nr.chip.suiteOn|AMD-NR Paketi {0}: Kurulu
+nr.chip.xessOff|Intel XeSS SDK: Kurulu de\u011fil (60 MB)
+nr.chip.xessOn|Intel XeSS SDK: Kurulu
+nr.dlAll|Gereken T\u00fcm\u00fcn\u00fc \u0130ndir
+nr.dlAllReady|Gerekli t\u00fcm AMD-NR paketleri haz\u0131r.
+nr.dlDone|{0} kuruldu.
+nr.dlFail|{0} indirmesi tamamlanamad\u0131.
+nr.dlMissing|Eksikleri indir...
+nr.dlRunning|{0} indiriliyor... bitene kadar bu pencereyi a\u00e7\u0131k tut.
+nr.dlWait|{0} indiriliyor... l\u00fctfen bekle.
+nr.dlgNote|Gerekli AMD-NR paketlerini indir. Her ar\u015fiv 3zwr1/AMD-NR---OptiScaler ve Intel XeSS GitHub s\u00fcr\u00fcmlerinden SHA-256 ile do\u011frulan\u0131r.
+nr.dlgSub|AMD-NR Paketini, Mochi Direct D3D12 ACO \u00e7al\u0131\u015fma zaman\u0131n\u0131, Intel XeSS SDK'y\u0131 (2x-6x XeSS kare \u00fcretimi i\u00e7in) veya iste\u011fe ba\u011fl\u0131 AMD-NR Launcher'\u0131 indir ya da yeniden kur.
+nr.dlgTitle|AMD-NR \u0130ndirmeleri
+nr.download|\u0130ndir
+nr.installed|Kurulu
+nr.missing|Eksik
+nr.open|A\u00e7
+nr.openDir|amdnr\\ a\u00e7
+nr.pkg.launcher|Yerel NR model \u00e7\u0131karma, Play Anywhere ve Masa\u00fcst\u00fc NR i\u00e7in iste\u011fe ba\u011fl\u0131 resmi AMDNR arac\u0131.
+nr.pkg.mochi|RDNA 2 / 3 / 4 i\u00e7in h\u0131zl\u0131 i\u015flem i\u00e7i Mochi n\u00f6ral i\u015fleme \u00e7al\u0131\u015fma zaman\u0131 (MochizukiNrRuntime.dll).
+nr.pkg.suite|Temel OptiScaler AMD-NR DLL, 2x-6x XeSS kare \u00fcretimi, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy ve dlssnr-amd (Gerekli).
+nr.pkg.xess|2x-6x XeFG \u00c7oklu Kare \u00dcretimi i\u00e7in gerekli Intel XeSS \u00f6l\u00e7ekleyici + XeFG + XeLL DLL'leri.
+nr.reinstall|Yeniden kur
+opt.1 level down|1 kademe a\u015fa\u011f\u0131
+opt.16x (all textures)|16x (t\u00fcm dokular)
+opt.2 levels down|2 kademe a\u015fa\u011f\u0131
+opt.30 game, 60 shown|30 oyun, 60 ekran
+opt.AMD driver|AMD s\u00fcr\u00fcc\u00fc
+opt.Adaptive|Uyarlanabilir
+opt.After upscaling (Sharper)|\u00d6l\u00e7eklemeden sonra (Daha keskin)
+opt.Always|Her zaman
+opt.Ask|Sor
+opt.Auto|Otomatik
+opt.Auto (this monitor)|Otomatik (bu monit\u00f6r)
+opt.Balanced|Dengeli
+opt.Balanced Cinema|Dengeli Sinema
+opt.Before upscaling (Faster)|\u00d6l\u00e7eklemeden \u00f6nce (Daha h\u0131zl\u0131)
+opt.Black|Siyah
+opt.Borderless|\u00c7er\u00e7evesiz
+opt.Borderless (No Signal fix)|\u00c7er\u00e7evesiz (No Signal d\u00fczeltmesi)
+opt.Bottom left|Sol alt
+opt.Bottom right|Sa\u011f alt
+opt.Cinematic|Sinematik
+opt.Complete|Tam
+opt.Controller only|Yaln\u0131zca kumanda
+opt.Custom|\u00d6zel
+opt.Default|Varsay\u0131lan
+opt.Exact|Tam (Exact)
+opt.Exact Experimental|Tam Deneysel
+opt.Fade|Karart
+opt.Few|Az
+opt.Fewer|Daha az
+opt.Full Look|Tam G\u00f6r\u00fcn\u00fcm
+opt.Fullscreen|Tam ekran
+opt.Game|Oyun
+opt.Game's own (6236 MB)|Oyunun kendi (6236 MB)
+opt.High|Y\u00fcksek
+opt.Home (default)|Home (varsay\u0131lan)
+opt.Inpaint|Doldur
+opt.Keyboard|Klavye
+opt.Lossy|Kay\u0131pl\u0131 (Lossy)
+opt.Lossy Experimental|Kay\u0131pl\u0131 Deneysel
+opt.Low|D\u00fc\u015f\u00fck
+opt.Low latency|D\u00fc\u015f\u00fck gec.
+opt.Max|Maks
+opt.Medium|Orta
+opt.Mirror|Ayna
+opt.Monitor|Monit\u00f6r
+opt.Mouse and keyboard|Fare ve klavye
+opt.Native|Yerel (Native)
+opt.Native TAA (no upscaler)|Yerel TAA (\u00f6l\u00e7ekleyici yok)
+opt.Natural|Do\u011fal
+opt.Never|Asla
+opt.Newest|En yeni
+opt.Off|Kapal\u0131
+opt.Off (Recommended)|Kapal\u0131 (\u00d6nerilen)
+opt.Off (Stock)|Kapal\u0131 (Stok)
+opt.On|A\u00e7\u0131k
+opt.On (Faster)|A\u00e7\u0131k (Daha h\u0131zl\u0131)
+opt.On (TAA 1)|A\u00e7\u0131k (TAA 1)
+opt.On (TAA 2)|A\u00e7\u0131k (TAA 2)
+opt.On (all AMD cards)|A\u00e7\u0131k (t\u00fcm AMD kartlar)
+opt.Performance|Performans
+opt.Play|Oynat
+opt.Profile|Profil
+opt.Quality|Kalite
+opt.RX 6000 build|RX 6000 derlemesi
+opt.Skip|Atla
+opt.Smooth|Ak\u0131c\u0131
+opt.Smooth (Extra pacing)|Ak\u0131c\u0131 (Ek zamanlama)
+opt.Standard|Standart
+opt.Steam Controller Support|Steam Kumanda Deste\u011fi
+opt.Stretch|Uzat
+opt.Subtle|Hafif
+opt.Top left|Sol \u00fcst
+opt.Top right|Sa\u011f \u00fcst
+opt.Ultra Performance|Ultra Performans
+opt.Ultra Quality|Ultra Kalite
+opt.Uncapped|S\u0131n\u0131rs\u0131z
+opt.Vivid|Canl\u0131
+opt.Windowed|Pencere
+opt.full|Tam
+opt.high|Y\u00fcksek
+opt.low|D\u00fc\u015f\u00fck
+opt.medium|Orta
+opt.off|Kapal\u0131
+opt.on|A\u00e7\u0131k
+opt.ultra|Ultra
+page.Controls.sub|Oyun kumandas\u0131, fare ve klavye.
+page.Controls.title|Kontroller
+page.Fixes.sub|Yayg\u0131n sorunlar ve \u00e7\u00f6z\u00fcmleri. Teker teker uygula; S\u0131f\u0131rla geri al\u0131r.
+page.Fixes.title|D\u00fczeltmeler
+page.Frame generation.sub|T\u00fcm kare \u00fcretimi ayarlar\u0131 tek yerde. A\u015fa\u011f\u0131daki iki se\u00e7im her zaman e\u015fle\u015fir.
+page.Frame generation.title|Kare \u00fcretimi
+page.Frame warp.sub|Kamera d\u00f6n\u00fc\u015fleri kare ekrana bas\u0131ld\u0131\u011f\u0131 anda g\u00f6sterilir (her AMD kartta NVIDIA Reflex 2 Frame Warp gibi).
+page.Frame warp.title|Frame warp
+page.Mods.sub|Mod men\u00fcleri, \u00e7ok oyunculu ve mods klas\u00f6r\u00fc.
+page.Mods.title|Modlar
+page.Neural.sub|H\u0131zl\u0131 kurulum: n\u00f6ral i\u015flemeyi a\u00e7 ve bir \u00f6n ayar se\u00e7. Geli\u015fmi\u015f ayarlar a\u015fa\u011f\u0131da (3zwr1 taraf\u0131ndan AMD-NR).
+page.Neural.title|N\u00f6ral
+page.cancel|\u0130ptal
+page.free|{0}  -  {1:N0} GB bo\u015f
+page.note|40 GB bo\u015f alan, y\u00f6netici izni ve yeniden ba\u015flatma gerekir. Bu i\u015flem t\u00fcm s\u00fcr\u00fcc\u00fclerde otomatik disk belle\u011fi y\u00f6netimini kapat\u0131r ve mevcut dosyalar\u0131 ta\u015f\u0131maz.
+page.title|32 GB disk belle\u011fi dosyas\u0131 ayarla
+play.prof.Other|Di\u011fer ekran kart\u0131\nNVIDIA, Intel ve di\u011fer kartlar: FSR Quality, 60 fps. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
+play.prof.RX 6000|RX 6000\nFSR 4 \u00f6l\u00e7ekleme (kare \u00fcretimi 3.1), Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, RX 6000 \u00e7\u00f6kme, g\u00f6lge ve su rengi d\u00fczeltmeleri. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
+play.prof.RX 7000|RX 7000\nFSR 4 \u00f6l\u00e7ekleme (kare \u00fcretimi 3.1), Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, Anti-Lag 2, RX 7000 \u00e7\u00f6kme ve su rengi d\u00fczeltmeleri. K\u00fc\u00e7\u00fck kartlarda kendili\u011finden daha hafif ayarlar.
+play.prof.RX 9000|RX 9000\nFSR 4, Series X ayr\u0131nt\u0131, FSR Quality, 60 fps, Anti-Lag 2. 12 GB alt\u0131 kartlarda veya 24 GB alt\u0131 RAM'li PC'lerde kendili\u011finden daha hafif ayarlar.
+sec.AMD-NR multi-frame generation (XeSS 2x-6x / FSR 2x)|AMD-NR \u00e7oklu kare \u00fcretimi (XeSS 2x-6x / FSR 2x)
+sec.Camera and picture|Kamera ve g\u00f6r\u00fcnt\u00fc
+sec.Diagnostics|Tan\u0131lama
+sec.Diagnostics and support|Tan\u0131lama ve destek
+sec.Effects|Efektler
+sec.Extras: FSR 4 Fast, lighting and look|Ekstralar: FSR 4 Fast, ayd\u0131nlatma ve g\u00f6r\u00fcn\u00fcm
+sec.Frame generation|Kare \u00fcretimi
+sec.Frame rate|Kare h\u0131z\u0131
+sec.Frame warp|Frame warp
+sec.Game window and overlay|Oyun penceresi ve katman
+sec.Input|Girdi
+sec.Launcher|Ba\u015flat\u0131c\u0131
+sec.Lighting and shadows|Ayd\u0131nlatma ve g\u00f6lgeler
+sec.Memory and stability|Bellek ve kararl\u0131l\u0131k
+sec.Mods and add-ons|Modlar ve eklentiler
+sec.Mods and content|Modlar ve i\u00e7erik
+sec.Neural rendering: picture|N\u00f6ral i\u015fleme: g\u00f6r\u00fcnt\u00fc
+sec.Neural rendering: protection and speed|N\u00f6ral i\u015fleme: koruma ve h\u0131z
+sec.Picture|G\u00f6r\u00fcnt\u00fc
+sec.Quick setup|H\u0131zl\u0131 kurulum
+sec.Ray reconstruction (no effect in this game yet)|I\u015f\u0131n yeniden olu\u015fturma (bu oyunda hen\u00fcz etkisi yok)
+sec.Saved setups|Kay\u0131tl\u0131 kurulumlar
+sec.Saves|Kay\u0131tlar
+sec.Screen edges and strength|Ekran kenarlar\u0131 ve g\u00fc\u00e7
+sec.Settings|Ayarlar
+sec.Setup: AMD-NR suite, menu key and proxy|Kurulum: AMD-NR paketi, men\u00fc tu\u015fu ve proxy
+sec.Shaders|Shader'lar
+sec.Textures and world|Dokular ve d\u00fcnya
+sec.Upscaling|\u00d6l\u00e7ekleme
+sw.JAXE_APU_WORKERS|Ses: Opus \u00e7\u00f6zme i\u015flemi oyunun i\u015f par\u00e7ac\u0131\u011f\u0131 yerine kendi zaman-kritik i\u015f par\u00e7ac\u0131\u011f\u0131m\u0131zda \u00e7al\u0131\u015f\u0131r (0-4 i\u015f par\u00e7ac\u0131\u011f\u0131, 0 = kapal\u0131). Ses c\u0131z\u0131rt\u0131s\u0131 i\u00e7in.
+sw.JAXE_ASTRA_RETICLE_RELAY|RX 9000 silah ni\u015fang\u00e2h\u0131 d\u00fczeltmesini kapat\u0131r (alternatif ni\u015fang\u00e2h \u00e7izimi, te\u015fekk\u00fcrler Guru#3934). RX 9000'de varsay\u0131lan olarak a\u00e7\u0131kt\u0131r.
+sw.JAXE_BARRIER_RANGE_DEDUP|Ayn\u0131 doku par\u00e7alar\u0131 i\u00e7in tekrarlanan GPU bariyerlerinin atlanmas\u0131n\u0131 kapat\u0131r (varsay\u0131lan olarak a\u00e7\u0131k; JAXE_BARRIER_DEDUP=0 ile de kapan\u0131r).
+sw.JAXE_BATCH_SIGNALS|Test: GPU i\u015fi karta daha az, daha b\u00fcy\u00fck y\u0131\u011f\u0131nlar halinde g\u00f6nderilir (daha az e\u015fitleme noktas\u0131). \u00d6l\u00e7\u00fcm s\u00fcresince varsay\u0131lan kapal\u0131.
+sw.JAXE_COHERENT_VIEWS|Shader \u00e7evirisi: AMD'de grup bariyerleri boyunca i\u015f par\u00e7ac\u0131klar\u0131 aras\u0131nda veri aktaran compute programlar\u0131n\u0131n UAV'leri k\u00fcresel olarak tutarl\u0131 yap\u0131l\u0131r (y\u0131rt\u0131k okumalar\u0131, \u00f6r. bozuk NPC a\u011f\u0131zlar\u0131n\u0131 d\u00fczeltir). 0 kapat\u0131r.
+sw.JAXE_COLD_SKIP|De\u011fi\u015fmemi\u015f veriler i\u00e7in bellek denetimlerini atlamay\u0131 kapat\u0131r (varsay\u0131lan a\u00e7\u0131k; kapal\u0131 daha yava\u015ft\u0131r). Yaln\u0131zca sorun test etmek i\u00e7in.
+sw.JAXE_D3D12_BACKGROUND|Test: oyun s\u0131ras\u0131nda s\u00fcr\u00fcc\u00fcn\u00fcn shader'lar\u0131 arka planda yeniden iyile\u015ftirmesini durdurur. Daha az tak\u0131lma hedefler; shader'lar biraz daha az iyile\u015ftirilmi\u015f \u00e7al\u0131\u015fabilir.
+sw.JAXE_DSP_THREAD|Ses: yank\u0131 i\u015flemi oyunun mikser i\u015f par\u00e7ac\u0131\u011f\u0131 yerine kendi ses i\u015f par\u00e7ac\u0131\u011f\u0131m\u0131zda hesaplan\u0131r. Ses c\u0131z\u0131rt\u0131s\u0131 i\u00e7in.
+sw.JAXE_DSTORAGE_PRIORITY|DirectStorage i\u015f par\u00e7ac\u0131klar\u0131n\u0131n \u00f6nceli\u011fi: -2 ile 2 aras\u0131. Verilmezse normalin alt\u0131; b\u00f6ylece bir a\u00e7ma patlamas\u0131 oyunun \u00e7izim i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6n\u00fcne ge\u00e7mez.
+sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
+sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
+sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
+sw.JAXE_FIXED_PARITY|Se\u00e7ili FinalGather yedeklerinde sabit dama tahtas\u0131 e\u015fli\u011fini test eder. Kareye g\u00f6re de\u011fi\u015fen g\u00fcr\u00fclt\u00fcy\u00fc korur.
+sw.JAXE_GUARD_MESH_INDIRECT|Deneysel. RX 7900 XT kilitlenmeleri i\u00e7in dolayl\u0131 mesh \u00e7izim arg\u00fcmanlar\u0131n\u0131 GPU'da denetler. Varsay\u0131lan kapal\u0131. Performans\u0131 d\u00fc\u015f\u00fcrebilir veya geometriyi gizleyebilir.
+sw.JAXE_KEEP_READBACK|AMD testi: haz\u0131rland\u0131k\u00e7a g\u00f6nderim a\u00e7\u0131kken bekleyen doku geri okumalar\u0131 i\u00e7eren g\u00f6nderimlerin b\u00f6l\u00fcnmesine izin verir.
+sw.JAXE_KILLS_GO_ON|Shader \u00e7evirisi: \u00f6ld\u00fcr\u00fclen \u015feritlerin d\u0131\u015fa aktar\u0131ma kadar devam etti\u011fi piksel programlar\u0131. Ayars\u0131z: Windows'ta AMD kartta konsol bi\u00e7imi cihaz\u0131 kald\u0131rd\u0131\u011f\u0131nda (0x887A0006) ye\u015fillik kenarlar\u0131n\u0131 temiz tutar. 0: hi\u00e7biri. all: t\u00fcm programlar. Veya hash listesi.
+sw.JAXE_LIGHTING_DEEP|Aday atlas yazarlar\u0131n\u0131 belirler ve biti\u015fik g\u00f6lge g\u00fcncellemelerini \u00f6l\u00e7er. Ayd\u0131nlatma yoklamalar\u0131 gerektirir.
+sw.JAXE_LIGHTING_MONITOR|AMD testi: oyun g\u00fcnl\u00fc\u011f\u00fcnde otomatik parlak ve koyu titreme \u00f6rneklemeyi kapat\u0131r.
+sw.JAXE_LIGHTING_PROBES|AMD tan\u0131lamas\u0131: titreme olaylar\u0131 civar\u0131nda ayd\u0131nlatma ve FSR dokular\u0131n\u0131 \u00f6l\u00e7er. Varsay\u0131lan kapal\u0131. Performans\u0131 etkileyebilir.
+sw.JAXE_LIGHTING_SYNC|AMD testi: ayd\u0131nlatma ge\u00e7i\u015flerinden \u00f6nce ek e\u015fitleme a\u00e7ar. Varsay\u0131lan kapal\u0131.
+sw.JAXE_LIGHTING_TAA|Oyun varsay\u0131lan\u0131 yerine yerel zamansal kenar yumu\u015fatma modu 1'i ister. Se\u00e7ili \u00f6l\u00e7ekleyiciyi korur.
+sw.JAXE_LOCAL_SHADOW_ISOLATION|AMD testi: e\u015fle\u015fen yard\u0131mc\u0131 yerel g\u00f6lge derinlik yaz\u0131mlar\u0131n\u0131 yal\u0131t\u0131r. Yaln\u0131zca e\u015fle\u015fmeleri g\u00fcnl\u00fc\u011fe yazmak i\u00e7in observe kullan.
+sw.JAXE_NO_LIVE_QUADS|Shader \u00e7evirisi: \u00f6ld\u00fcr\u00fclen \u015feritlerin d\u00f6rtl\u00fcyle devam etmek yerine hemen \u00e7\u0131kt\u0131\u011f\u0131 piksel programlar\u0131 (ye\u015fillik kenarlar\u0131n\u0131 bozar). 0 her yerde konsol bi\u00e7imini korur.
+sw.JAXE_OPT_FENCE_WAIT|Oyunun \u00e7it beklemesi, \u00e7itin de\u011ferini do\u011frudan kart\u0131n g\u00f6rd\u00fc\u011f\u00fc bellekten okur: zaten ula\u015f\u0131lm\u0131\u015f bir \u00e7it \u00e7ekirdek beklemesi yerine tek okumaya mal olur. 0 kapat\u0131r.
+sw.JAXE_OPT_VIEW_MIRROR|G\u00f6r\u00fcn\u00fcm y\u0131\u011f\u0131n\u0131n\u0131n h\u0131zl\u0131 yollar\u0131: de\u011fi\u015fmemi\u015f ad\u0131m kart belle\u011fine tekrar yaz\u0131lmaz ve tampon g\u00f6r\u00fcn\u00fcm\u00fc olmayan bir yuva kilit almaz. 0 kapat\u0131r.
+sw.JAXE_PIECES_DIRECT|Test: y\u00fcklemeler ara kopya yerine Resizable BAR / Smart Access Memory ile do\u011frudan kart belle\u011fine yaz\u0131l\u0131r. \u00d6l\u00e7\u00fcm s\u00fcresince varsay\u0131lan kapal\u0131.
+sw.JAXE_PRESENT_CAP|Swap chain'i monit\u00f6rden b\u00fcy\u00fck tutmaz. Onsuz konsolun 4K aray\u00fcz d\u00fczlemi her PC'de sunulur ve Windows her karede k\u00fc\u00e7\u00fclt\u00fcr. RX 9000 ve 10 GB alt\u0131 RX 6000/7000'de 2026.12.14.1'den beri a\u00e7\u0131k; 0 konsol boyutunu (4K) korur.
+sw.JAXE_PRIORITY_BOOST|Test: Windows'un i\u015f par\u00e7ac\u0131\u011f\u0131 \u00f6ncelik y\u00fckseltmesini a\u00e7\u0131k tutar (oyun a\u00e7\u0131l\u0131\u015fta kapat\u0131r). Daha az k\u0131sa tak\u0131lma hedefler.
+sw.JAXE_PROBE_CHAIN|I\u015f\u0131n kay\u0131tlar\u0131n\u0131, atlas enjeksiyonunu, filtre mip'lerini ve zamansal GI'yi \u00f6rnekler. Ayd\u0131nlatma izleyicisini ve yoklamalar\u0131n\u0131 da a\u00e7. Geri okumalar zamanlamay\u0131 etkileyebilir.
+sw.JAXE_PROBE_CHAIN_SYNC|Yoklama ayd\u0131nlatma ge\u00e7i\u015fleri etraf\u0131nda GPU bariyerleri i\u00e7eren AMD testi. Kare h\u0131z\u0131n\u0131 d\u00fc\u015f\u00fcrebilir.
+sw.JAXE_RADIO_SCROLL|Varsay\u0131lan olarak a\u00e7\u0131k: ara\u00e7 s\u00fcrerken fare tekerle\u011fi radyo istasyonunu de\u011fi\u015ftirir (yukar\u0131: sonraki, a\u015fa\u011f\u0131: \u00f6nceki). Mevcut tekerlek atamalar\u0131 \u00f6nceliklidir; y\u00fcr\u00fcrken de\u011fi\u015fmez. 0 kapat\u0131r.
+sw.JAXE_RAIN_FIX|1.0.2.1 s\u00fcr\u00fcm\u00fcnde g\u00f6rev ve ara sahne havas\u0131n\u0131 koruyarak serbest dola\u015f\u0131mda eksik ya\u011fmuru geri getirir (varsay\u0131lan a\u00e7\u0131k; F10 > G\u00f6r\u00fcnt\u00fc i\u00e7inde de canl\u0131). 0 kapat\u0131r.
+sw.JAXE_RDNA_FLOAT|Shader \u00e7evirisi: AMD RDNA \u00fczerinde yerel kayan nokta bi\u00e7imleri (1 = tam minimum ve maksimum, 13 = t\u00fcm tam bi\u00e7imler, varsay\u0131lan). 0 kapat\u0131r.
+sw.JAXE_REFLECTION_PROBES|Yans\u0131ma ge\u00e7i\u015flerini \u00f6rnekler ve ayd\u0131nlatma yoklamalar\u0131yla g\u00f6nderim ge\u00e7mi\u015fini g\u00fcnl\u00fc\u011fe yazar.
+sw.JAXE_REFLECTION_RULES|Ba\u011flant\u0131l\u0131 zamansal \u00f6nbellek ve uzamsal filtre d\u00fczeltmelerini uygular. Etkilenen d\u00f6rt shader anahtar\u0131n\u0131 de\u011fi\u015ftirir.
+sw.JAXE_REFLECTION_SYNC|AMD testi: tan\u0131nan yans\u0131ma ge\u00e7i\u015flerinden \u00f6nce ve sonra GPU bariyerleri ekler.
+sw.JAXE_RT_FAST_BUILD|Test: \u0131\u015f\u0131n izleme yap\u0131lar\u0131 daha h\u0131zl\u0131 olu\u015fturulur ama daha yava\u015f izlenir.
+sw.JAXE_RT_FAST_TRACE|I\u015f\u0131n izleme yap\u0131lar\u0131: 1 = h\u0131zl\u0131 izleme (RX 9000 varsay\u0131lan\u0131); blas / tlas_fast = daha h\u0131zl\u0131 olu\u015fturma. Testlerde blas ve tlas_fast RX 9000'de daha yava\u015ft\u0131.
+sw.JAXE_RT_MIN_T|AMD testi: negatif olmayan \u0131\u015f\u0131n ba\u015flang\u0131\u00e7 korumas\u0131n\u0131 kapat\u0131r. Shader \u00f6nbellek anahtar\u0131n\u0131 de\u011fi\u015ftirir.
+sw.JAXE_RT_NO_UPDATE|Test: \u0131\u015f\u0131n izleme yap\u0131lar\u0131 g\u00fcncellenmek yerine s\u0131f\u0131rdan yeniden olu\u015fturulur.
+sw.JAXE_SOUND_PACERS|Ses: Windows Pro Audio s\u0131n\u0131f\u0131nda ayn\u0131 anda ka\u00e7 ses zamanlay\u0131c\u0131s\u0131n\u0131n \u00e7al\u0131\u015fabilece\u011fi (varsay\u0131lan 3). Yukar\u0131daki ikisiyle birlikte 16 c\u0131z\u0131rt\u0131y\u0131 durdurdu.
+sw.JAXE_SOUND_THREADS|Oyunun ses i\u015f par\u00e7ac\u0131klar\u0131n\u0131 Windows'un Pro Audio s\u0131n\u0131f\u0131nda \u00e7al\u0131\u015ft\u0131r\u0131r: mikser, zamanlay\u0131c\u0131 ve XMA \u00e7\u00f6z\u00fcc\u00fc. Normal \u00f6ncelikte ses kesilir. 0 kapat\u0131r.
+sw.JAXE_TITLE_PRIO_CLAMP|Oyunun i\u015f par\u00e7ac\u0131\u011f\u0131 \u00f6nceliklerini en fazla normalin \u00fcst\u00fcnde tutar: en \u00fcste \u00e7\u0131kar\u0131lan i\u015f par\u00e7ac\u0131klar\u0131 beklenenlerin \u00f6n\u00fcn\u00fc kesmez (\u00f6ncelik terslenmesi). 0 kapat\u0131r.
+sw.JAXE_UNIFORM_LOADS|Shader \u00e7evirisi: compute program\u0131n\u0131n dalga-tekd\u00fcze konumdan okumas\u0131 ilk \u015feritten ge\u00e7er, b\u00f6ylece AMD derleyicisi bunu skaler yazma\u00e7larda tutar. 0 kapat\u0131r.
+sw.JAXE_VSYNC|V-Sync: her kare ekran yenilemesini bekler, b\u00f6ylece FreeSync / G-SYNC olmayan ekranda y\u0131rt\u0131lma olmaz. Az miktar girdi gecikmesi ekler; 0 veya ayars\u0131z: kapal\u0131.
+sw.JAXE_WARM_COMPUTE|16 GB+ VRAM ve 24 GB+ RAM'li AMD PC'lerde ertelenmi\u015f compute pipeline'lar\u0131n\u0131 arka planda \u0131s\u0131t\u0131p hemen serbest b\u0131rak\u0131r; b\u00f6ylece kullan\u0131lmam\u0131\u015f RT \u00e7\u00f6z\u00fcmleme shader'lar\u0131 oyunu dondurmaz. 0 kapat\u0131r, 1 zorla a\u00e7ar.
+sw.JAXE_WEATHER_FIX|Dinamik hava ve mevsim d\u00f6ng\u00fcs\u00fc d\u00fczeltmesi (varsay\u0131lan a\u00e7\u0131k). 0 kapat\u0131r.
+sw.JAXE_XMA_PRIORITY|XMA \u00e7\u00f6z\u00fcc\u00fc i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6nceli\u011fi: -2 ile 2 aras\u0131. Verilmezse ses s\u0131n\u0131f\u0131 ve zaman-kritik \u00f6ncelik.
+sw.JAXE_XMA_THREADS|Ses: XMA \u00e7\u00f6zme i\u015flemini 1-8 i\u015f par\u00e7ac\u0131\u011f\u0131na b\u00f6ler (varsay\u0131lan 1).
+tk.bad|Bu ge\u00e7erli bir test anahtar\u0131 de\u011fil: jxt_ ile ba\u015flar.
+tk.cancel|\u0130ptal
+tk.none|Bu PC'de ayarl\u0131 bir test anahtar\u0131 yok.
+tk.note|Yaln\u0131zca geli\u015ftiriciler sana verdiyse: test anahtar\u0131n\u0131 yap\u0131\u015ft\u0131r (jxt_ ile ba\u015flar). Bu PC'den g\u00f6nderilen raporlar bu anahtarla gider.
+tk.remove|Kald\u0131r
+tk.removed|Test anahtar\u0131 kald\u0131r\u0131ld\u0131.
+tk.save|Kaydet
+tk.saved|Test anahtar\u0131 kaydedildi. Bu PC'den raporlar art\u0131k bununla gider.
+tk.set|Bu PC'de bir test anahtar\u0131 ayarl\u0131.
+tk.title|Test anahtar\u0131
+tool.Create Desktop Shortcut|Masa\u00fcst\u00fc K\u0131sayolu Olu\u015ftur
+tool.Get AMD-NR Launcher|AMD-NR Launcher \u0130ndir
+tool.Get AMD-NR Mochi|AMD-NR Mochi \u0130ndir
+tool.Get AMD-NR Suite|AMD-NR Paketini \u0130ndir
+tool.Get Custom Radio|\u00d6zel Radyo \u0130ndir
+tool.Open AMD-NR Folder|AMD-NR Klas\u00f6r\u00fcn\u00fc A\u00e7
+tool.Send Feedback|Geri Bildirim G\u00f6nder
+tool.Start Benchmark Preset|K\u0131yaslama \u00d6n Ayar\u0131n\u0131 Ba\u015flat
+tool.Tester Key|Test Anahtar\u0131
+tool.Update DirectX|DirectX'i G\u00fcncelle
+tool.Update Kerosene|Kerosene'i G\u00fcncelle
+tool.Update Multiplayer|\u00c7ok Oyunculuyu G\u00fcncelle
+tool.Update VISE|VISE'\u0131 G\u00fcncelle
+tooldesc.Create Desktop Shortcut|Simgesiyle birlikte masa\u00fcst\u00fcnde jaxe ba\u015flat\u0131c\u0131 k\u0131sayolunu (jaxe.lnk) olu\u015fturur veya onar\u0131r.
+tooldesc.Get AMD-NR Launcher|Yerel NR model \u00e7\u0131karma, Play Anywhere ve Masa\u00fcst\u00fc NR i\u00e7in iste\u011fe ba\u011fl\u0131 resmi AMD-NR Launcher'\u0131 (76 MB) amdnr\\ klas\u00f6r\u00fcne indirir.
+tooldesc.Get AMD-NR Mochi|RDNA 2, 3 ve 4 i\u00e7in Mochi Direct D3D12 ACO n\u00f6ral i\u015fleme \u00e7al\u0131\u015fma zaman\u0131n\u0131 (121 MB) amdnr\\ klas\u00f6r\u00fcne indirir ve kurar.
+tooldesc.Get AMD-NR Suite|6x XeFG Kare \u00dcretimi, Ray Regeneration, N\u00f6ral \u0130\u015fleme ve FSR 4 Fast i\u00e7in AMD-NR Paketini (430 MB, 3zwr1/AMD-NR---OptiScaler) amdnr\\ klas\u00f6r\u00fcne indirir ve kurar.
+tooldesc.Get Custom Radio|Custom Radio Station topluluk modunu (kunaiss) GitHub s\u00fcr\u00fcm\u00fcnden indirir: kendi m\u00fcziklerin bir radyo istasyonunda \u00e7alar (oynat, duraklat, sonraki, ses, istasyon ad\u0131). Mod men\u00fcs\u00fc a\u00e7\u0131k olmal\u0131d\u0131r (Modlar > Mod men\u00fcs\u00fc). M\u00fczikler a\u00e7\u0131lan music klas\u00f6r\u00fcne konur; g\u00fcncellemek i\u00e7in tekrar \u00e7al\u0131\u015ft\u0131r (m\u00fcziklerin ve ayarlar\u0131n kal\u0131r).
+tooldesc.Open AMD-NR Folder|\u0130ndirilen AMD-NR Paketi, Mochi \u00e7al\u0131\u015fma zaman\u0131 ve model ara\u00e7lar\u0131n\u0131 i\u00e7eren amdnr\\ klas\u00f6r\u00fcn\u00fc a\u00e7ar.
+tooldesc.Send Feedback|Bu jaxe derlemesinin geli\u015ftiricilerine yaz: bir sorun, bir istek veya iyi \u00e7al\u0131\u015fan bir \u015fey. En yeni g\u00fcnl\u00fckler ve ayarlar eklenebilir (kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r).
+tooldesc.Start Benchmark Preset|Derlemeleri ve PC'leri kar\u015f\u0131la\u015ft\u0131rmak i\u00e7in oyunu sabit k\u0131yaslama ayarlar\u0131yla (Series X, 1080p, yerel FSR, 60 fps, kare \u00fcretimi yok, mod men\u00fcs\u00fc yok) bir kez ba\u015flat\u0131r. Kendi ayarlar\u0131n de\u011fi\u015fmez. K\u0131sayol: jaxe.ps1 -NoGui -Benchmark.
+tooldesc.Tester Key|Yaln\u0131zca geli\u015ftiricilerden test anahtar\u0131 alan test\u00e7iler, y\u00f6neticiler ve moderat\u00f6rler i\u00e7indir: bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve test\u00e7i ad\u0131yla g\u00f6nderebilir. Aksi halde bo\u015f b\u0131rak.
+tooldesc.Update DirectX|bin\\D3D12 i\u00e7indeki DirectX 12 Agility SDK'y\u0131 denetler ve onar\u0131r (her a\u00e7\u0131l\u0131\u015fta da denetlenir).
+tooldesc.Update Kerosene|Kerosene'i (Modlar > Kerosene men\u00fcs\u00fc) denetler ve onar\u0131r; yeni s\u00fcr\u00fcm \u00e7\u0131kt\u0131\u011f\u0131nda haber verir.
+tooldesc.Update Multiplayer|En yeni sixm s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
+tooldesc.Update VISE|En yeni VISE mod men\u00fcs\u00fcn\u00fc \u015fimdi denetler (Modlar > Mod men\u00fcs\u00fc) ve onar\u0131r. Ayr\u0131ca 6 saatte bir kendili\u011finden denetler; sorunlu oldu\u011fu bilinen s\u00fcr\u00fcmler atlan\u0131r.
+ui.apply|Uygula
+ui.benchBtn|K\u0131yaslamay\u0131 \u00e7al\u0131\u015ft\u0131r
+ui.benchDesc|FPS \u00f6l\u00e7mek i\u00e7in oyunu sabit k\u0131yaslama ayarlar\u0131yla bir kez ba\u015flat\u0131r. Kendi ayarlar\u0131n oldu\u011fu gibi kal\u0131r.
+ui.benchTitle|FPS testi (k\u0131yaslama)
+ui.btn.Abort|Durdur
+ui.btn.Cancel|\u0130ptal
+ui.btn.Ignore|Yoksay
+ui.btn.No|Hay\u0131r
+ui.btn.OK|Tamam
+ui.btn.Retry|Tekrar dene
+ui.btn.Yes|Evet
+ui.busy|\u00c7al\u0131\u015f\u0131yor...
+ui.busySub|Dosyalar haz\u0131rlan\u0131yor. Bu biraz s\u00fcrebilir.
+ui.cacheMeasuring|\u00f6l\u00e7\u00fcl\u00fcyor...
+ui.changed|Varsay\u0131landan de\u011fi\u015ftirildi
+ui.choose|Oyun klas\u00f6r\u00fcn\u00fc se\u00e7
+ui.default|VARSAYILAN
+ui.detectBtn|\u015eimdi alg\u0131la
+ui.detectDesc|Bu PC'nin ekran kart\u0131n\u0131, belle\u011fini ve i\u015flemcisini okuyup uygun profil, \u00e7\u00f6z\u00fcn\u00fcrl\u00fck, \u00f6l\u00e7ekleyici ve kare h\u0131z\u0131 s\u0131n\u0131r\u0131n\u0131 se\u00e7er.
+ui.empty|(bo\u015f)
+ui.fixApplied|D\u00fczeltme uyguland\u0131.
+ui.fixOff|Uygulanmad\u0131
+ui.fixOn|Uyguland\u0131
+ui.fixReset|D\u00fczeltme geri al\u0131nd\u0131.
+ui.folderFound|Bulundu: {0}   (ba\u015fl\u0131k kimli\u011fi {1})
+ui.folderMissing|Bu klas\u00f6rde MicrosoftGame.Config yok. Onu ve oyunun .exe dosyas\u0131n\u0131 i\u00e7eren klas\u00f6r\u00fc se\u00e7.
+ui.gpuUnknown|Ekran kart\u0131 bilinmiyor
+ui.helpIdle|Ne yapt\u0131\u011f\u0131n\u0131, \u015fu an neye ayarl\u0131 oldu\u011funu ve varsay\u0131lan de\u011ferini g\u00f6rmek i\u00e7in herhangi bir ayar\u0131n \u00fczerine gel.
+ui.helpTitle|Ayar yard\u0131m\u0131
+ui.loadingNotes|Resmi s\u00fcr\u00fcm notlar\u0131 y\u00fckleniyor...
+ui.log.mods|Ba\u015flat\u0131c\u0131 Modlar\u0131
+ui.log.release|Resmi S\u00fcr\u00fcm
+ui.now|\u015e\u0130MD\u0130
+ui.pageBtn|Disk belle\u011fini ayarla
+ui.pageDesc|Sabit 32 GB disk belle\u011fi dosyas\u0131 i\u00e7in bir s\u00fcr\u00fcc\u00fc se\u00e7. Y\u00f6netici izni ve yeniden ba\u015flatma gerekir.
+ui.pageTitle|32 GB disk belle\u011fi ayarla (daha az \u00e7\u00f6kme)
+ui.pickGame|Oyun klas\u00f6r\u00fcn\u00fc se\u00e7 (MicrosoftGame.Config dosyas\u0131n\u0131n bulundu\u011fu klas\u00f6r)
+ui.profLowNote|Bu PC daha hafif ayarlar\u0131 al\u0131r (12 GB alt\u0131 ekran kart\u0131 belle\u011fi, 24 GB alt\u0131 RAM veya diz\u00fcst\u00fc bilgisayar).
+ui.profPicked|Profil: {0}
+ui.ready|Oynamaya haz\u0131r
+ui.readyChip|HAZIR
+ui.readySub|{0} haz\u0131rland\u0131. A\u015fa\u011f\u0131dan bir profil se\u00e7, istedi\u011fin ayar\u0131 ince ayarla, sonra Oyna'ya bas.
+ui.reset|S\u0131f\u0131rla
+ui.resetSetting|Varsay\u0131lana d\u00f6nd\u00fcr
+ui.runChip|\u00c7ALI\u015eIYOR
+ui.runHour|{0} sa {1} dk
+ui.runJust|az \u00f6nce ba\u015flad\u0131
+ui.runMin|{0} dk
+ui.runSub|{0} saatinde ba\u015flad\u0131. Burada yapt\u0131\u011f\u0131n de\u011fi\u015fiklikler Oyna'ya bir sonraki bas\u0131\u015f\u0131nda uygulan\u0131r.
+ui.runTip|Oyun \u00e7al\u0131\u015f\u0131yor. Kapat\u0131p yeniden ba\u015flatmak i\u00e7in bas (veya F5).
+ui.runTitle|Oyun \u00e7al\u0131\u015f\u0131yor
+ui.sending|\u00c7\u00f6kme raporu g\u00f6nderiliyor...
+ui.setup|Oyun klas\u00f6r\u00fcn\u00fc se\u00e7
+ui.setupChip|KURULUM GEREKL\u0130
+ui.setupSub|jaxe'ye kendi oyun kopyan\u0131 g\u00f6ster: MicrosoftGame.Config ve oyunun .exe dosyas\u0131n\u0131 i\u00e7eren klas\u00f6r. Gerisi senin i\u00e7in ayarlan\u0131r.
+ui.sliderOff|%0 (Kapal\u0131)
+ui.slotEmpty|Bo\u015f
+ui.slotFull|Kay\u0131tl\u0131
+ui.slotSaved|Kaydedildi: {0}
+ui.statusLine|Shader \u00f6nbelle\u011fi  {0}\nEtkin modlar  {1}  (mods\\ i\u00e7inde {2}, {3} betik){4}
+ui.statusMenuOff|mod men\u00fcs\u00fc kapal\u0131
+ui.statusModsOff|mods klas\u00f6r\u00fc kapal\u0131
+ui.tabReset|{0} varsay\u0131lanlara d\u00f6nd\u00fcr\u00fcld\u00fc.
+ui.themeSet|Tema: {0}
+ui.thisPc|BU B\u0130LG\u0130SAYAR
+ui.threads|{0} i\u015f par\u00e7ac\u0131\u011f\u0131
+ui.tipDot|Bir ayar\u0131n yan\u0131ndaki nokta varsay\u0131landan farkl\u0131 oldu\u011funu g\u00f6sterir; sekmeler bunlar\u0131 sayar.
+ui.tipProfile|'Profil', se\u00e7ti\u011fin profilin de\u011ferini korur. Yaln\u0131zca farkl\u0131 olmas\u0131n\u0131 istedi\u011fini de\u011fi\u015ftir.
+ui.tipSearch|Ctrl+F t\u00fcm ayarlarda ayn\u0131 anda arama yapar.
+ui.tuneBtn|Ayar\u0131 ba\u015flat
+ui.unknown|bilinmiyor
+ui.version|S\u00fcr\u00fcm
+ui.vramUnknown|VRAM bilinmiyor
+ui.yourCard|SEN\u0130N KARTIN
 '@
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 function T($key) {
@@ -6100,8 +6772,9 @@ $help = @{
     Upscaler       = "What scales the rendered picture up to the output.`nGame: the game's own built-in FSR. FSR: AMD FSR 4 (ML) on RX 9000 series, or FSR 3.1 on RX 6000/7000, NVIDIA, and Intel cards. XeSS: Intel XeSS (sharpest on Intel Arc, runs on any card). Off: native output with no upscaling.`nFrame generation requires FSR or XeSS."
     UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nOnly active when Upscaler is set to FSR or XeSS. Profile default: Native at 1080p, Quality above 1080p on High end; Performance on Low end."
     FsrVersion     = "Selects the AMD FidelityFX Super Resolution version used by FSR upscaling and FSR 2x frame generation.`nAuto: Uses FSR 4 on RX 9000 GPUs and FSR 3.1 on all other GPUs. Picking 3.1 on an RX 9000 forces the lighter analytical shader path if you want higher FPS over ML reconstruction."
+    Taa            = "The game's built-in temporal anti-aliasing (TAA).`nDefault: the game's own setting (recommended with FSR or XeSS).`nNative TAA (no upscaler): renders at full output resolution using the game's TAA with FSR and XeSS off (unless frame generation is on).`nOn (TAA 1) / On (TAA 2): forces TAA mode 1 or 2 while keeping your chosen upscaler.`nOff: turns TAA off at native resolution (turns FSR/XeSS off while frame generation is off, since FSR/XeSS needs jittered frames)."
     FrameRate      = "The frame-rate cap. The game runs at normal speed at any frame rate (its timers follow real time).`n60: default. Uncapped: as fast as the PC can. 30 game, 60 shown: the game at 30 and FSR frame generation to 60 (smoother on weak PCs).`nProfile: 60."
-    FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
+    FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the RX 6000 build on RX 6000 cards (the engine of 2026.12.12.2, the last one stable for them), the newest on every other card. Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
@@ -6128,11 +6801,17 @@ $help = @{
     D_grass_lod = "How far grass and plants are drawn. Lower is faster."
     D_small_cull_threshold = "Small far objects skipped sooner with higher numbers (faster, more pop-in). 0: all drawn."
     D_directional_shadow_quality = "Sun shadow detail. Big GPU cost at ultra."
-    D_reflection_quality = "Reflection detail (water, glass, cars)."
+    D_reflection_quality = "Reflection detail (water, glass, cars). Ultra also traces car-paint reflections at full render size at GI High (glass and water stay half-size to avoid blocky glass). Costs some frame rate; game build 1.0.2.1 only."
     D_global_illumination_quality = "Bounce lighting quality. Low is faster but flickers; medium (Low end's own) does not. Ultra is not offered: it speckles reflections with coloured dots."
     D_volumetrics_quality = "Fog, clouds and light shafts. A big GPU cost at high and ultra."
     D_particle_quality = "Smoke, sparks and explosions."
     D_hair_gpu_memory_budget = "Hair detail and its video memory."
+    WeatherFix = "Try this if the weather stops changing. Installs atomic dynamic weather and season cycle hooks (ported from VODKA / sov87/larp-weather-fix). On by default; turn Off to keep the unpatched weather cycle."
+    RainFix = "Restores missing rain in free roam on build 1.0.2.1. Missions and cutscenes keep their own weather (ported from VODKA). On by default; also live in-game under F10 > Picture."
+    DrawDistance = "Scales how far buildings, props and terrain stay visible (100% = default). Lower saves GPU time and memory."
+    CrowdDensity = "How many pedestrians appear in the streets (100% = default). Lower eases CPU and GPU load in busy areas."
+    TrafficDensity = "How many vehicles appear on the roads (100% = default). Lower eases CPU and GPU load while driving."
+    FixOwnOpti = "Repairs your own OptiScaler (XeSS) files in bin\ when needed. Keep On unless you manage OptiScaler manually."
     D_rt_directional_shadows = "Ray-traced sun shadows (Series X only)."
     D_rt_dynamic_shadows = "Ray-traced shadows of moving things (Series X only). Off is faster."
     D_motion_blur = "The game's motion blur. Off by default on every PC (Profile = off); on brings it back."
@@ -6165,7 +6844,7 @@ $help = @{
     AmdNrMfgTargetFps = "Target display frame rate for Dynamic Multi-Frame Generation (e.g. 120, 144, 165 or 240 Hz)."
     AmdNrFgPacing     = "Frame pacing mode for XeFG Multi-Frame Generation. Low latency disables extra swapchain pacing; Smooth enables ExtraPacing + PaceOnSwapchain."
     FwOn              = "Frame warp: when a frame is shown, the 3D picture is turned by the mouse movement the game has not read yet, so camera turns reach the screen about one frame sooner (the F9 panel's FRAME WARP row shows that turn's delay). The HUD stays still. Clicks and movement are not sped up. Not used in the Benchmark."
-    FwWithFg          = "Keeps frame warp on with XeSS frame generation (2x to 6x, the launcher's or AMD-NR's). Generated frames are then made from warped pictures: compare with it Off. FSR frame generation is never warped."
+    FwWithFg          = "Keeps frame warp on with frame generation (XeSS 2x to 6x, or FSR 2x). Generated frames are then made from warped pictures: compare with it Off."
     FwEdge            = "What fills the strip a fast turn uncovers at the screen edge (the game never drew it). Inpaint: fills it from a blur of the nearest picture (least noticeable). Stretch: repeats the edge pixels. Mirror: mirrors the picture into it. Fade: darkens it. Black: plain black, like Reflex 2."
     FwSmooth          = "Calms the shake of the warped picture: keeps part of the last frame's turn. Higher is steadier, lower follows quick flicks more closely."
     FwPad             = "Frame warp for the controller's right stick: how fast the camera turns at full stick (degrees per second) so the warp can show the turn a frame early. Match it to your in-game look speed; too high overshoots, Off warps only the mouse."
@@ -8015,7 +8694,8 @@ function Show-SwitchesGuide {
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '0'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
-        JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'
+        JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
+        JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'
     }
     # Rows that apply to this PC's graphics card are drawn in the accent colour.
     $swHwSet = @{}
@@ -8046,6 +8726,23 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
+        ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
+        ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')
+        ,@('JAXE_LOCAL_SHADOW_ISOLATION', '1', 'AMD test: isolate matching auxiliary local shadow depth writes. Use observe to log matches only.')
+        ,@('JAXE_LIGHTING_TAA', '1', 'Request native temporal anti-aliasing mode 1 instead of the game default. Keeps the selected upscaler.')
+        ,@('JAXE_FINAL_GATHER_0', '1', 'Experimental AMD FinalGather shader 2dc364df5d3278b8.')
+        ,@('JAXE_FINAL_GATHER_1', '1', 'Experimental AMD FinalGather shader 940c2635dc1312f4.')
+        ,@('JAXE_REFLECTION_PROBES', '1', 'Sample reflection passes and log dispatch history with lighting probes.')
+        ,@('JAXE_REFLECTION_RULES', '1', 'Apply linked temporal cache and spatial-filter corrections. Changes the four affected shader keys.')
+        ,@('JAXE_FIXED_PARITY', '1', 'Test fixed checkerboard parity in selected FinalGather replacements. Keeps frame-varying noise.')
+        ,@('JAXE_REFLECTION_SYNC', '1', 'AMD test: GPU barriers before and after recognized reflection passes.')
+        ,@('JAXE_LIGHTING_PROBES', '1', 'AMD diagnostics: measure lighting and FSR textures around flicker events. Off by default. May affect performance.')
+        ,@('JAXE_LIGHTING_DEEP', '1', 'Identify candidate atlas writers and measure adjacent shadow updates. Requires lighting probes.')
+        ,@('JAXE_PROBE_CHAIN', '1', 'Sample ray records, atlas injection, filter mips and temporal GI. Enable the lighting monitor and probes too. Readbacks can affect timing.')
+        ,@('JAXE_PROBE_CHAIN_SYNC', '1', 'AMD test with GPU barriers around probe lighting passes. Can reduce frame rate. Independent of diagnostic readbacks.')
+        ,@('JAXE_KEEP_READBACK', '0', 'AMD test: allow splitting submissions with pending texture readbacks when send-as-prepared is live.')
+        ,@('JAXE_RT_MIN_T', '0', 'AMD test: disable the nonnegative ray start guard. Changes the shader cache key.')
         ,@('JAXE_BARRIER_RANGE_DEDUP', '0', 'Turns off dropping repeated GPU barriers for the same texture parts (on by default; also off with JAXE_BARRIER_DEDUP=0).')
         ,@('JAXE_RT_FAST_TRACE', 'blas', 'Ray tracing structures: 1 = fast tracing (RX 9000 default); blas / tlas_fast = faster building. blas and tlas_fast were slower on RX 9000 in tests.')
         ,@('JAXE_RT_NO_UPDATE', '1', 'Testing: ray tracing structures rebuilt in full instead of updated.')
@@ -8085,6 +8782,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
         ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
+        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Check indirect mesh draw arguments on the GPU for RX 7900 XT hangs. Off by default. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F9 performance panel on at start.')
@@ -8093,6 +8791,9 @@ function Show-SwitchesGuide {
         ,@('JAXE_COOP', 'standby', 'Two-player co-op (experimental) loaded and waiting; host or join with F6, LAN or VPN.')
         ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')
         ,@('JAXE_DOF', 'on', 'Keeps the title''s depth of field (off by default); a few programs translate again once.')
+        ,@('JAXE_WEATHER_FIX', '0', 'Dynamic weather and season cycle fix (on by default). 0 turns it off.')
+        ,@('JAXE_RAIN_FIX', '0', 'Restores missing rain in free roam on build 1.0.2.1 while keeping mission and cutscene weather (on by default; also live in F10 > Picture). 0 turns it off.')
+        ,@('JAXE_WARM_COMPUTE', '0', 'Warms deferred compute pipelines into the driver cache at startup and releases them right away so unused RT resolve shaders do not freeze play (on by default on 16 GB+ VRAM AMD cards with 24 GB+ RAM). 0 turns it off, 1 forces it on.')
         ,@('JAXE_THEME', 'red', 'Dark look for the game''s F9 / F10 overlays (set by the Red, Santos and Gold themes).')
     )
     $dlg = New-UiDialog (TL 'sw.title' 'Switches - JAXE_ reference') 1120 800 -Resizable
@@ -8377,7 +9078,7 @@ $f = $script:uiWin
 $script:uiWin.Title = "jaxe+ $Version".Trim()
 $uiVerText.Text = $(if ($Version) { $Version } else { 'unknown' })
 Reg-T $uiVerLabel 'ui.version' 'Version' '' 'Text' { param($v) $v.Substring(0, 1).ToUpper() + $v.Substring(1).ToLower() }
-$uiUpdBtn.ToolTip = (TL 'tool.Check Updates' 'Check Updates')
+Reg-T $uiUpdBtn 'tool.Check Updates' 'Check Updates' '' 'ToolTip'
 $uiUpdBtn.Add_Click({ Check-Update })
 $ico = Join-Path $Root 'jaxe.ico'
 $script:uiIcon = $null
@@ -8688,6 +9389,15 @@ function Add-RowControl($rec, $el) {
     $el.VerticalAlignment = 'Center'
     [void]$rec.Grid.Children.Add((Set-Cell $el 1))
 }
+function Get-OptDisplay([string]$key, [string]$v) {
+    if ($key -eq 'Language') { return (Get-LangLabel $v) }
+    if ($key -eq 'Theme') { return $v }
+    $hasStar = ($v.Length -gt 0 -and $v.StartsWith($Star))
+    $plain = if ($hasStar) { $v.Substring($Star.Length) } else { $v }
+    $shown = TL ('opt.' + $plain) $plain
+    if ($hasStar) { return ($Star + $shown) }
+    $shown
+}
 function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, [switch]$Swatch) {
     $rec = New-UiRow $sec $label $key
     $items = @($items | ForEach-Object { [string]$_ })
@@ -8724,7 +9434,10 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
     } elseif (-not $Combo -and (($items.Count -le 4 -and $short) -or ($items.Count -eq 5 -and $tiny))) {
         $rec.Kind = 'seg'
         $c = New-Object Windows.Controls.ListBox; $c.Style = Sty 'Seg'
-        foreach ($it in $items) { [void]$c.Items.Add($it) }
+        foreach ($it in $items) {
+            $li = New-Object Windows.Controls.ListBoxItem; $li.Tag = $it; $li.Content = (Get-OptDisplay $key $it)
+            [void]$c.Items.Add($li)
+        }
         $c.Width = [math]::Min($script:uiCtlW, [math]::Max(190, 96 * $items.Count)); $c.HorizontalAlignment = 'Right'
         $c.Add_SelectionChanged({ param($snd, $ev)
             if ($snd.SelectedIndex -lt 0) { if (-not $script:uiSetting) { Set-Val ([string]$snd.Tag) }; return }
@@ -8733,7 +9446,10 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
     } else {
         $rec.Kind = 'combo'
         $c = New-Object Windows.Controls.ComboBox; $c.Width = $script:uiCtlW; $c.HorizontalAlignment = 'Right'
-        foreach ($it in $items) { [void]$c.Items.Add($it) }
+        foreach ($it in $items) {
+            $ci = New-Object Windows.Controls.ComboBoxItem; $ci.Tag = $it; $ci.Content = (Get-OptDisplay $key $it)
+            [void]$c.Items.Add($ci)
+        }
         $c.Add_SelectionChanged({ param($snd, $ev) if ($snd.SelectedIndex -ge 0) { Invoke-RowChanged ([string]$snd.Tag) } })
         Add-RowControl $rec $c
     }
@@ -8743,8 +9459,8 @@ function Add-Choice($sec, [string]$label, [string]$key, $items, [switch]$Combo, 
     Set-Val $key
 }
 function Get-SliderText($key, $v) {
-    if ($v -eq 'Profile') { return 'Profile' }
-    if ($v -eq 'off') { return '0% (Off)' }
+    if ($v -eq 'Profile') { return (TL 'opt.Profile' 'Profile') }
+    if ($v -eq 'off') { return (TL 'ui.sliderOff' '0% (Off)') }
     $d = 0.0
     if (-not [double]::TryParse([string]$v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return [string]$v }
     if ($key -eq 'D_exposure') { return ($d.ToString('+0.00;-0.00;0.00', [Globalization.CultureInfo]::InvariantCulture) + ' EV') }
@@ -8758,6 +9474,7 @@ function Add-Slider($sec, [string]$label, [string]$key, $items) {
     $rec.Last = if ($key -eq 'D_exposure') { [math]::Max(0, [array]::IndexOf($rec.Steps, '0.0')) } else { 0 }
     $g = New-Grid @('Auto', '*', '84'); $g.Width = $script:uiCtlW
     $pb = New-Btn 'Profile' 'Pill'; $pb.Tag = $key; $pb.Margin = '0,0,14,0'
+    Reg-T $pb.Label 'opt.Profile' 'Profile'
     $pb.Add_Click({ $r = $script:uiRows[[string]$this.Tag]; if ($r.State -eq 'Profile') { Set-SliderState $r ([string]$r.Steps[$r.Last]) } else { Set-SliderState $r 'Profile' }; Invoke-RowChanged $r.Key })
     $sl = New-Object Windows.Controls.Slider; $sl.Style = Sty 'Sld'
     $sl.Minimum = 0; $sl.Maximum = [math]::Max(1, $rec.Steps.Count - 1); $sl.TickFrequency = 1; $sl.IsSnapToTickEnabled = $true; $sl.IsMoveToPointEnabled = $true
@@ -8793,7 +9510,12 @@ function Get-Val($c) {
         'toggle' { if ($c.IsChecked) { return 'On' } else { return 'Off' } }
         'slider' { return [string]$rec.State }
         'swatch' { if ($c.SelectedItem) { return [string]$c.SelectedItem.Tag } else { return [string]$s[$rec.Key] } }
-        default { if ($null -ne $c.SelectedItem) { return [string]$c.SelectedItem } else { return [string]$s[$rec.Key] } }
+        default {
+            if ($null -ne $c.SelectedItem) {
+                if ($c.SelectedItem -is [Windows.FrameworkElement] -and $null -ne $c.SelectedItem.Tag) { return [string]$c.SelectedItem.Tag }
+                return [string]$c.SelectedItem
+            } else { return [string]$s[$rec.Key] }
+        }
     }
 }
 # Puts $s[$key] into its control (a value not in the list: the first one).
@@ -8812,7 +9534,10 @@ function Set-Val($key) {
             $hit = "$($Matches[1]) MB"
             $last = [math]::Max(0, $items.Count - 1)
             $choices[$key] = @($items[0..($last - 1)]) + @($hit) + @($items[$last])
-            if ($rec.Kind -eq 'combo') { $c.Items.Insert($last, $hit) }
+            if ($rec.Kind -eq 'combo') {
+                $ci = New-Object Windows.Controls.ComboBoxItem; $ci.Tag = $hit; $ci.Content = (Get-OptDisplay $key $hit)
+                $c.Items.Insert($last, $ci)
+            }
         }
     }
     if ($null -eq $hit) { $hit = $items[0] }
@@ -8822,7 +9547,14 @@ function Set-Val($key) {
             'toggle' { $c.IsChecked = ([string]$hit -eq 'On') }
             'slider' { Set-SliderState $rec ([string]$hit) }
             'swatch' { foreach ($li in $c.Items) { if ([string]$li.Tag -eq [string]$hit) { $c.SelectedItem = $li } }; $rec.ValText.Text = [string]$hit }
-            default { $c.SelectedItem = [string]$hit }
+            default {
+                $picked = $null
+                foreach ($li in $c.Items) {
+                    $tv = if ($li -is [Windows.FrameworkElement] -and $null -ne $li.Tag) { [string]$li.Tag } else { [string]$li }
+                    if ($tv -eq [string]$hit) { $picked = $li; break }
+                }
+                if ($null -ne $picked) { $c.SelectedItem = $picked } else { $c.SelectedItem = [string]$hit }
+            }
         }
     } finally { $script:uiSetting = $prev }
 }
@@ -8851,13 +9583,7 @@ function Invoke-RowChanged([string]$key) {
     # so both always show what will run.
     if ($key -in 'FrameGen', 'AmdNrFgMode' -and $boxes.Contains('FrameGen') -and $boxes.Contains('AmdNrFgMode')) {
         $v = [string](Get-Val $boxes[$key])
-        $other = if ($key -eq 'FrameGen') {
-            # Plain XeSS 2x-4x and FSR 2x are jaxe's own frame generation: AMD-NR's stays Off (its OptiScaler XeFG stuttered).
-            if ($v -match '^XeSS ([56])x \(AMD-NR\)$') { "XeFG $($Matches[1])x" } else { 'Off' }
-        } else {
-            if ($v -match '^XeFG ([5-6])x$') { "XeSS $($Matches[1])x (AMD-NR)" } elseif ($v -match '^XeFG ([2-4])x$') { "XeSS $($Matches[1])x" }
-            elseif ($v -eq 'FSR-FG 2x') { 'FSR 2x' } else { 'Off' }
-        }
+        $other = Get-LinkedFrameGen $key $v
         $ok = if ($key -eq 'FrameGen') { 'AmdNrFgMode' } else { 'FrameGen' }
         if ($s[$ok] -ne $other) {
             $s[$key] = $v; $s[$ok] = $other
@@ -8917,6 +9643,7 @@ $heroTop = New-Grid @('Auto', '*', 'Auto')
 $uiHeroState = New-Chip 'READY' 'GoodSoftBrush' 'GoodBrush' 'E73E'; $uiHeroState.Margin = '0,0,14,0'; $uiHeroState.VerticalAlignment = 'Center'
 $uiHeroTitle = New-Tb '' 26 'TextBrush' 'SemiBold'; $uiHeroTitle.FontFamily = Sty 'Display'; $uiHeroTitle.TextTrimming = 'CharacterEllipsis'; $uiHeroTitle.VerticalAlignment = 'Center'
 $uiHeroGo = New-Btn (TL 'ui.choose' 'Choose game folder') 'BtnAccent' 'E8B7'; $uiHeroGo.Margin = '14,0,0,0'; $uiHeroGo.MinHeight = 40; $uiHeroGo.VerticalAlignment = 'Center'
+Reg-T $uiHeroGo.Label 'ui.choose' 'Choose game folder'
 $uiHeroGo.Add_Click({ Invoke-BrowseGame })
 [void]$heroTop.Children.Add($uiHeroState); [void]$heroTop.Children.Add((Set-Cell $uiHeroTitle 1)); [void]$heroTop.Children.Add((Set-Cell $uiHeroGo 2))
 $uiHeroSub = New-Tb '' 13.5 'MutedBrush' -Wrap; $uiHeroSub.Margin = '1,8,0,0'
@@ -8948,12 +9675,17 @@ $hwIc = New-Object Windows.Controls.Border; $hwIc.Width = 34; $hwIc.Height = 34;
 $hwIc.Child = New-Glyph 'E7F4' 15 'AccentBrush'; $hwIc.Child.HorizontalAlignment = 'Center'
 $hwNm = New-Stack; $hwNm.Margin = '12,0,0,0'; $hwNm.VerticalAlignment = 'Center'
 $hwT1 = New-Tb (TL 'ui.thisPc' 'THIS PC') 10.5 'FaintBrush' 'Bold'
-$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
+Reg-T $hwT1 'ui.thisPc' 'THIS PC' '' 'Text' { param($v) $v.ToUpper() }
+$hwT2 = New-Tb $(if ($hw.Gpu) { [string]$hw.Gpu } else { TL 'ui.gpuUnknown' 'Graphics card unknown' }) 14.5 'TextBrush' 'SemiBold'; $hwT2.TextTrimming = 'CharacterEllipsis'; $hwT2.MaxWidth = 280
+if (-not $hw.Gpu) { Reg-T $hwT2 'ui.gpuUnknown' 'Graphics card unknown' }
 $hwCpu = New-Tb ([string]$hw.Cpu) 12 'MutedBrush'; $hwCpu.TextTrimming = 'CharacterEllipsis'; $hwCpu.MaxWidth = 280; $hwCpu.Margin = '0,1,0,0'
 [void](Add-Kids $hwNm @($hwT1, $hwT2, $hwCpu)); [void](Add-Kids $hwHead @($hwIc, $hwNm))
 $hwChips = New-Object Windows.Controls.WrapPanel; $hwChips.Margin = '0,14,0,0'
-$vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { 'VRAM unknown' }
-foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM", "$($hw.Threads) threads")) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; [void]$hwChips.Children.Add($hc) } }
+$vramText = if ($hw.VramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
+foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct) { $hc = New-Chip $ct 'Surface3Brush' 'TextBrush'; $hc.Margin = '0,0,6,6'; $hc.Padding = '8,3'; if (-not $hw.VramGB -and $ct -eq $vramText) { Reg-T $hc.Label 'ui.vramUnknown' 'VRAM unknown' }; [void]$hwChips.Children.Add($hc) } }
+$hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
+Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
+[void]$hwChips.Children.Add($hcThr)
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
 [void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
@@ -8982,10 +9714,11 @@ function Get-ModCount {
 function Set-StatusLine {
     $m = Get-ModCount
     $off = @()
-    if ($s.Mods -eq 'Off') { $off += 'mods folder off' }
-    if ($s.ModMenu -ne 'On') { $off += 'mod menu off' }
+    if ($s.Mods -eq 'Off') { $off += (TL 'ui.statusModsOff' 'mods folder off') }
+    if ($s.ModMenu -ne 'On') { $off += (TL 'ui.statusMenuOff' 'mod menu off') }
     $tail = if ($off.Count) { '  (' + ($off -join ', ') + ')' } else { '' }
-    $uiCacheLbl.Text = "Shader cache  $($script:cacheText)`nActive mods  $($m.Dll + $m.Luau)  ($($m.Dll) in mods\, $($m.Luau) scripts)$tail"
+    $ct = if ($script:cacheText -eq 'measuring...') { TL 'ui.cacheMeasuring' 'measuring...' } elseif ($script:cacheText -eq 'unknown') { TL 'ui.unknown' 'unknown' } else { $script:cacheText }
+    $uiCacheLbl.Text = (TL 'ui.statusLine' "Shader cache  {0}`nActive mods  {1}  ({2} in mods\, {3} scripts){4}") -f $ct, ($m.Dll + $m.Luau), $m.Dll, $m.Luau, $tail
 }
 $cacheTimer = New-Object Windows.Threading.DispatcherTimer
 $cacheTimer.Interval = [TimeSpan]::FromMilliseconds(300)
@@ -9034,7 +9767,7 @@ function Update-Folder {
     $t = Read-TitleInfo $gt.Text.Trim()
     $script:uiFolderOk = [bool]$t
     if ($t) {
-        $folderStatus.Text = "Found: $($t.Exe)   (title ID $($t.TitleId))"
+        $folderStatus.Text = (TL 'ui.folderFound' 'Found: {0}   (title ID {1})') -f $t.Exe, $t.TitleId
         Res $folderStatus 'Foreground' 'GoodBrush'; Res $uiFolderGlyph 'Foreground' 'GoodBrush'; $uiFolderGlyph.Text = [string][char]0xE73E
         $uiHeroTitle.Text = TL 'ui.ready' 'Ready to play'
         $uiHeroSub.Text = (TL 'ui.readySub' '{0} is set up. Pick a profile below, fine-tune anything you like, then press Play.') -f $t.Exe
@@ -9042,7 +9775,7 @@ function Update-Folder {
         $uiHeroState.Child.Children[0].Text = [string][char]0xE73E; Res $uiHeroState.Child.Children[0] 'Foreground' 'GoodBrush'
         $uiHeroGo.Visibility = 'Collapsed'
     } else {
-        $folderStatus.Text = "No MicrosoftGame.Config in this folder. Pick the folder that holds it and the game's .exe."
+        $folderStatus.Text = TL 'ui.folderMissing' "No MicrosoftGame.Config in this folder. Pick the folder that holds it and the game's .exe."
         Res $folderStatus 'Foreground' 'WarnBrush'; Res $uiFolderGlyph 'Foreground' 'WarnBrush'; $uiFolderGlyph.Text = [string][char]0xE7BA
         $uiHeroTitle.Text = TL 'ui.setup' 'Choose your game folder'
         $uiHeroSub.Text = TL 'ui.setupSub' "Point jaxe at your own copy of the game: the folder that holds MicrosoftGame.Config and the game's .exe. Everything else is set up for you."
@@ -9086,7 +9819,7 @@ foreach ($pr in $profCards) {
     $top = New-Stack 'Horizontal'; $top.Margin = '0,0,30,0'
     $nm = New-Tb '' 16 'TextBrush' 'SemiBold'; $nm.FontFamily = Sty 'Display'
     [void]$top.Children.Add($nm)
-    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'; [void]$top.Children.Add($yc) }
+    if ($mySeries -eq $pr.K) { $yc = New-Chip (TL 'ui.yourCard' 'YOUR CARD') 'AccentSoftBrush' 'AccentBrush'; $yc.Margin = '10,1,0,0'; $yc.VerticalAlignment = 'Center'; Reg-T $yc.Label 'ui.yourCard' 'YOUR CARD' '' 'Text' { param($v) $v.ToUpper() }; [void]$top.Children.Add($yc) }
     # Three lines at most; the rest is in the tooltip.
     $ds = New-Tb '' 12.5 'MutedBrush' -Wrap; $ds.Margin = '0,8,0,0'; $ds.LineHeight = 18; $ds.MaxHeight = 54; $ds.TextTrimming = 'WordEllipsis'
     Set-TipFromText $ds
@@ -9142,6 +9875,7 @@ function Set-PlayLowerLayout([bool]$narrow) {
     }
 }
 $qsHead = New-Eyebrow (TL 'sec.Quick setup' 'Quick setup')
+Reg-T $qsHead 'sec.Quick setup' 'Quick setup' '' 'Text' { param($v) $v.ToUpper() }
 [void]$qsCol.Children.Add($qsHead)
 $qsCard = New-Card '0'; $qsGrid = New-Stack; $qsCard.Child = $qsGrid
 [void]$qsCol.Children.Add((Set-Cell $qsCard 0 1))
@@ -9164,8 +9898,9 @@ function New-ActionCard([string]$glyph, [string]$title, [string]$desc) {
     $c
 }
 $acDetect = New-ActionCard 'E9D9' (T 'play.detect') (TL 'ui.detectDesc' "Reads this PC's graphics card, memory and processor and picks the profile, resolution, upscaler and frame-rate cap that suit it.")
-Reg-T $acDetect.TitleTb 'play.detect'
+Reg-T $acDetect.TitleTb 'play.detect'; Reg-T $acDetect.DescTb 'ui.detectDesc' "Reads this PC's graphics card, memory and processor and picks the profile, resolution, upscaler and frame-rate cap that suit it."
 $autoBtn = New-Btn (TL 'ui.detectBtn' 'Detect now') 'Btn' 'E9D9'
+Reg-T $autoBtn.Label 'ui.detectBtn' 'Detect now'
 $autoBtn.Add_Click({
     $a = Get-AutoSettings $hw
     foreach ($k in @($boxes.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
@@ -9182,41 +9917,86 @@ $tuneBox = New-Object Windows.Controls.ComboBox; $tuneBox.Width = 92
 foreach ($fp in '30', '40', '45', '50', '60', '75', '90', '120') { [void]$tuneBox.Items.Add($fp) }
 $tuneBox.SelectedItem = '60'; $tuneBox.ToolTip = 'fps'
 $tuneBtn = New-Btn (TL 'ui.tuneBtn' 'Run tune') 'Btn' 'E768'; $tuneBtn.Margin = '10,0,0,0'
+Reg-T $tuneBtn.Label 'ui.tuneBtn' 'Run tune'
 $tuneBtn.Add_Click({ Read-Form; Invoke-Tune ([int]$tuneBox.SelectedItem) })
 [void](Add-Kids $tuneRow @($tuneBox, $tuneBtn))
 $acTune.Slot.Content = $tuneRow
-# A fixed 32 GB page file on the Windows drive: the game commits far more than 16 GB RAM holds, and a small or
-# growing page file ends in "out of memory" crashes and stalls while Windows grows it. Needs admin and a restart.
+function Select-PagefileDrive {
+    $disks = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType = 3' -ErrorAction Stop |
+        Where-Object { $_.DeviceID -cmatch '^[A-Z]:$' -and $null -ne $_.FreeSpace } |
+        Sort-Object DeviceID)
+    if (-not $disks.Count) { throw 'No fixed drives available.' }
+
+    $dlg = New-UiDialog (TL 'page.title' 'Set 32 GB page file') 480
+    $box = New-Object Windows.Controls.ComboBox
+    $box.Margin = '0,0,0,12'
+    $box.MaxDropDownHeight = 240
+    foreach ($disk in $disks) {
+        $name = $disk.DeviceID
+        if ($name -eq $env:SystemDrive) { $name += ' (Windows)' }
+        elseif ($disk.VolumeName) { $name += ' ' + $disk.VolumeName }
+        $label = (TL 'page.free' '{0}  -  {1:N0} GB free') -f $name, [math]::Floor($disk.FreeSpace / 1GB)
+        $index = $box.Items.Add($label)
+        if ($disk.DeviceID -eq $env:SystemDrive) { $box.SelectedIndex = $index }
+    }
+    if ($box.SelectedIndex -lt 0) { $box.SelectedIndex = 0 }
+    $note = New-Tb (TL 'page.note' 'Requires 40 GB free, administrator access and a restart. This turns off automatic page file management for all drives and does not move existing page files.') 13 'MutedBrush' -Wrap
+    [void]$dlg.Body.Children.Add((Add-Kids (New-Stack) @($box, $note)))
+    [void](Add-DialogButton $dlg (TL 'page.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'ui.pageBtn' 'Set page file') 'BtnAccent' { [Windows.Window]::GetWindow($this).DialogResult = $true })
+    if ($dlg.Win.ShowDialog() -and $box.SelectedIndex -ge 0) { $disks[$box.SelectedIndex].DeviceID }
+}
+
 function Set-Pagefile32 {
     $want = 32768
-    $drive = $env:SystemDrive
+    try { $drive = Select-PagefileDrive }
+    catch { Show-Msg 'Could not list local drives. Check your drives and try again.' 'OK' 'Warning' | Out-Null; return }
+    if ($drive -cnotmatch '^[A-Z]:$') { return }
     $cur = @(Get-CimInstance Win32_PageFileSetting -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "$drive*" })
     $auto = (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile
     if (-not $auto -and $cur.Count -and $cur[0].InitialSize -ge $want) { Show-Msg "The page file on $drive is already set to $($cur[0].InitialSize) MB. Nothing to change." | Out-Null; return }
-    $free = [math]::Floor((Get-PSDrive $drive.TrimEnd(':')).Free / 1GB)
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive' AND DriveType = 3" -ErrorAction SilentlyContinue
+    if ($null -eq $disk.FreeSpace) { Show-Msg "$drive is no longer available. Choose another drive." 'OK' 'Warning' | Out-Null; return }
+    $free = [math]::Floor($disk.FreeSpace / 1GB)
     if ($free -lt 40) { Show-Msg "$drive has $free GB free; a 32 GB page file needs about 40 GB free. Free some space first." 'OK' 'Warning' | Out-Null; return }
-    if ((Show-Msg "Set a fixed 32 GB page file on $drive?`n`nWindows asks for admin rights, and the change takes effect after a restart. It uses 32 GB of disk space." 'YesNo' 'Question') -ne 'Yes') { return }
     $cmd = @"
+`$ErrorActionPreference = 'Stop'
+`$disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID = '$drive' AND DriveType = 3"
+if (`$disk.FreeSpace -lt 40GB) { exit 1 }
 `$cs = Get-CimInstance Win32_ComputerSystem
 if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$false } }
-`$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
-if (-not `$pf) { `$pf = New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = '$drive\pagefile.sys' } }
-Set-CimInstance -InputObject `$pf -Property @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+try {
+    `$pf = Get-CimInstance Win32_PageFileSetting | Where-Object { `$_.Name -like '$drive*' } | Select-Object -First 1
+    `$sizes = @{ InitialSize = [uint32]$want; MaximumSize = [uint32]$want }
+    if (`$pf) {
+        Set-CimInstance -InputObject `$pf -Property `$sizes
+    } else {
+        `$sizes.Name = '$drive\pagefile.sys'
+        New-CimInstance -ClassName Win32_PageFileSetting -Property `$sizes | Out-Null
+    }
+} catch {
+    if (`$cs.AutomaticManagedPagefile) { Set-CimInstance -InputObject `$cs -Property @{ AutomaticManagedPagefile = `$true } }
+    exit 1
+}
 "@
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cmd))
     try { $p = Start-Process powershell -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList "-NoProfile -EncodedCommand $enc" }
     catch { Show-Msg 'The page file was not changed (admin rights were refused).' 'OK' 'Warning' | Out-Null; return }
     $now = @(Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "$drive*" })
-    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
+    if ($p.ExitCode -eq 0 -and $now.Count -and $now[0].InitialSize -eq $want -and $now[0].MaximumSize -eq $want) { Show-Msg "Done: $drive now has a fixed 32 GB page file. Restart Windows for it to take effect." | Out-Null }
     else { Show-Msg 'The page file could not be changed. Set it by hand: System > About > Advanced system settings > Performance Settings > Advanced > Virtual memory.' 'OK' 'Warning' | Out-Null }
 }
-$acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "A fixed page file on the Windows drive stops the out-of-memory crashes and stalls 16 GB PCs get. Needs admin rights and a restart.")
+$acPage = New-ActionCard 'E7EF' (TL 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)') (TL 'ui.pageDesc' "Choose a drive for a fixed 32 GB page file. Requires administrator access and a restart.")
+Reg-T $acPage.TitleTb 'ui.pageTitle' 'Set 32 GB page file (fewer crashes)'; Reg-T $acPage.DescTb 'ui.pageDesc' "Choose a drive for a fixed 32 GB page file. Requires administrator access and a restart."
 $pageBtn = New-Btn (TL 'ui.pageBtn' 'Set page file') 'Btn' 'E7EF'
+Reg-T $pageBtn.Label 'ui.pageBtn' 'Set page file'
 $pageBtn.Add_Click({ Set-Pagefile32 })
 $acPage.Slot.Content = $pageBtn
 $acDetect.BorderThickness = '0'
 $acBench = New-ActionCard 'E9D2' (TL 'ui.benchTitle' 'Test fps (benchmark)') (TL 'ui.benchDesc' "Starts the game once with fixed benchmark settings to measure fps. Your own settings stay as they are.")
+Reg-T $acBench.TitleTb 'ui.benchTitle' 'Test fps (benchmark)'; Reg-T $acBench.DescTb 'ui.benchDesc' "Starts the game once with fixed benchmark settings to measure fps. Your own settings stay as they are."
 $benchBtn = New-Btn (TL 'ui.benchBtn' 'Run benchmark') 'Btn' 'E768'
+Reg-T $benchBtn.Label 'ui.benchBtn' 'Run benchmark'
 $benchBtn.Add_Click({ Read-Form; Start-Benchmark $s $hw | Out-Null })
 $acBench.Slot.Content = $benchBtn
 [void](Add-Kids $qsGrid @($acDetect, $acTune, $acBench, $acPage))
@@ -9226,6 +10006,7 @@ $acBench.Slot.Content = $benchBtn
 $ProfFile = Join-Path $Root 'profiles.json'
 $slHeadRow = New-Grid @('*', 'Auto')
 $slHead = New-Eyebrow (TL 'sec.Saved setups' 'Saved setups')
+Reg-T $slHead 'sec.Saved setups' 'Saved setups' '' 'Text' { param($v) $v.ToUpper() }
 $uiSlotNote = New-Tb '' 12 'MutedBrush'; $uiSlotNote.Margin = '0,0,4,10'; $uiSlotNote.VerticalAlignment = 'Bottom'
 [void]$slHeadRow.Children.Add($slHead); [void]$slHeadRow.Children.Add((Set-Cell $uiSlotNote 1))
 [void]$slCol.Children.Add($slHeadRow)
@@ -9326,6 +10107,7 @@ $sec = New-UiSection $pGr 'Upscaling'
 Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
+Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')
 $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
@@ -9346,7 +10128,7 @@ Add-Choice $sec 'Grass detail' 'D_grass_lod' @('Profile', '0.25', '0.5', '1', ($
 Add-Choice $sec 'Small objects' 'D_small_cull_threshold' @('Profile', ($Star + '0'), '1', '2', '4')
 $sec = New-UiSection $pDe 'Lighting and shadows'
 Add-Choice $sec 'Shadows' 'D_directional_shadow_quality' @('Profile', 'low', 'medium', 'high')
-Add-Choice $sec 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Reflections' 'D_reflection_quality' @('Profile', 'low', 'medium', 'high', 'ultra')
 Add-Choice $sec 'Global illumination' 'D_global_illumination_quality' @('Profile', 'low', 'medium', ($Star + 'high'))
 Add-Choice $sec 'RT sun shadows' 'D_rt_directional_shadows' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'RT moving shadows' 'D_rt_dynamic_shadows' @('Profile', 'off', ($Star + 'on'))
@@ -9354,6 +10136,8 @@ $sec = New-UiSection $pDe 'Effects'
 Add-Choice $sec 'Volumetrics (fog, clouds)' 'D_volumetrics_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'Particles' 'D_particle_quality' @('Profile', 'low', 'medium', 'high')
 Add-Choice $sec 'Hair' 'D_hair_gpu_memory_budget' @('Profile', 'low', 'medium', 'high')
+Add-Choice $sec 'Dynamic Weather Fix (Experimental)' 'WeatherFix' @('Off', 'On')
+Add-Choice $sec 'Rain Fix (Experimental)' 'RainFix' @('Off', 'On')
 $sec = New-UiSection $pDe 'Camera and picture'
 Add-Choice $sec 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
@@ -9381,10 +10165,13 @@ $nrStatusCard = New-Card '20,16'; $nrStatusCard.Margin = '0,0,0,22'
 $nrStatusStack = New-Stack
 $nrTopRow = New-Grid @('*', 'Auto')
 $nrStTitle = New-Tb 'AMD-NR Packages & Runtimes' 16 'TextBrush' 'SemiBold'; $nrStTitle.FontFamily = Sty 'Display'
+Reg-T $nrStTitle 'nr.cardTitle' 'AMD-NR Packages & Runtimes'
 $nrStSub = New-Tb "Downloaded on demand into amdnr\ (not bundled in the jaxe zip). Offline single-player only." 12.5 'MutedBrush' -Wrap; $nrStSub.Margin = '0,3,0,0'
+Reg-T $nrStSub 'nr.cardSub' "Downloaded on demand into amdnr\ (not bundled in the jaxe zip). Offline single-player only."
 $nrStHead = Add-Kids (New-Stack) @($nrStTitle, $nrStSub)
 $nrPopupBtn = New-Btn 'Download missing...' 'BtnAccent' 'E896'; $nrPopupBtn.VerticalAlignment = 'Center'
-$nrPopupBtn.Add_Click({ Show-AmdNrDownloadDialog 'Download or reinstall AMD-NR Suite, Mochi Direct D3D12 ACO runtime, Intel XeSS SDK (for XeSS frame generation 2x-6x), or the optional AMD-NR Launcher.' })
+Reg-T $nrPopupBtn.Label 'nr.dlMissing' 'Download missing...'
+$nrPopupBtn.Add_Click({ Show-AmdNrDownloadDialog (TL 'nr.dlgSub' 'Download or reinstall AMD-NR Suite, Mochi Direct D3D12 ACO runtime, Intel XeSS SDK (for XeSS frame generation 2x-6x), or the optional AMD-NR Launcher.') })
 [void]$nrTopRow.Children.Add($nrStHead); [void]$nrTopRow.Children.Add((Set-Cell $nrPopupBtn 1))
 $nrChipRow = New-Object Windows.Controls.WrapPanel; $nrChipRow.Margin = '0,12,0,10'
 $script:nrChipSuite = New-Chip 'AMD-NR Suite: checking...' 'Surface2Brush' 'MutedBrush'; $script:nrChipSuite.Margin = '0,0,8,6'
@@ -9398,6 +10185,7 @@ $script:nrDlMochiBtn = New-Btn "Get Mochi Runtime (121 MB)" 'Btn' 'E896'; $scrip
 $script:nrDlXessBtn  = New-Btn "Get Intel XeSS (60 MB)" 'Btn' 'E896'; $script:nrDlXessBtn.Margin = '0,0,8,6'
 $script:nrDlLchBtn   = New-Btn "Get AMD-NR Launcher (76 MB)" 'BtnGhost' 'E896'; $script:nrDlLchBtn.Margin = '0,0,8,6'
 $nrOpenDirBtn = New-Btn "Open amdnr\" 'BtnGhost' 'E8B7'; $nrOpenDirBtn.Margin = '0,0,0,6'
+Reg-T $nrOpenDirBtn.Label 'nr.openDir' "Open amdnr\"
 [void](Add-Kids $nrBtnRow @($script:nrDlSuiteBtn, $script:nrDlMochiBtn, $script:nrDlXessBtn, $script:nrDlLchBtn, $nrOpenDirBtn))
 [void](Add-Kids $nrStatusStack @($nrTopRow, $nrChipRow, $nrBtnRow))
 $nrStatusCard.Child = $nrStatusStack
@@ -9407,20 +10195,20 @@ function Update-AmdNrStatusCard {
     if (-not $script:nrChipSuite) { return }
     $hasS = Test-AmdNr; $hasM = Test-AmdNrMochi; $hasX = Test-Xess; $hasL = Test-AmdNrLauncher
     foreach ($it in @(
-        @($script:nrChipSuite, $hasS, "AMD-NR Suite ${AmdNrVer}: Installed", "AMD-NR Suite: Not installed (430 MB)"),
-        @($script:nrChipMochi, $hasM, "Mochi $AmdNrMochiVer ACO: Installed", "Mochi ACO: Not installed (121 MB)"),
-        @($script:nrChipXess,  $hasX, "Intel XeSS SDK: Installed", "Intel XeSS SDK: Not installed (60 MB)"),
-        @($script:nrChipLch,   $hasL, "AMD-NR Launcher: Installed", "AMD-NR Launcher: Optional (76 MB)")
+        @($script:nrChipSuite, $hasS, ((TL 'nr.chip.suiteOn' 'AMD-NR Suite {0}: Installed') -f $AmdNrVer), (TL 'nr.chip.suiteOff' 'AMD-NR Suite: Not installed (430 MB)')),
+        @($script:nrChipMochi, $hasM, ((TL 'nr.chip.mochiOn' 'Mochi {0} ACO: Installed') -f $AmdNrMochiVer), (TL 'nr.chip.mochiOff' 'Mochi ACO: Not installed (121 MB)')),
+        @($script:nrChipXess,  $hasX, (TL 'nr.chip.xessOn' 'Intel XeSS SDK: Installed'), (TL 'nr.chip.xessOff' 'Intel XeSS SDK: Not installed (60 MB)')),
+        @($script:nrChipLch,   $hasL, (TL 'nr.chip.lchOn' 'AMD-NR Launcher: Installed'), (TL 'nr.chip.lchOff' 'AMD-NR Launcher: Optional (76 MB)'))
     )) {
         $ch = $it[0]; $ok = $it[1]
         $ch.Label.Text = $(if ($ok) { $it[2] } else { $it[3] })
         Res $ch 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
         Res $ch.Label 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
     }
-    $script:nrDlSuiteBtn.Label.Text = $(if ($hasS) { "Reinstall AMD-NR Suite" } else { "Download AMD-NR Suite (430 MB)" })
-    $script:nrDlMochiBtn.Label.Text = $(if ($hasM) { "Reinstall Mochi Runtime" } else { "Download Mochi Runtime (121 MB)" })
-    $script:nrDlXessBtn.Label.Text  = $(if ($hasX) { "XeSS Installed" } else { "Download Intel XeSS (60 MB)" })
-    $script:nrDlLchBtn.Label.Text   = $(if ($hasL) { "Open AMD-NR Launcher" } else { "Download AMD-NR Launcher (76 MB)" })
+    $script:nrDlSuiteBtn.Label.Text = $(if ($hasS) { TL 'nr.btn.suiteOn' 'Reinstall AMD-NR Suite' } else { TL 'nr.btn.suiteOff' 'Download AMD-NR Suite (430 MB)' })
+    $script:nrDlMochiBtn.Label.Text = $(if ($hasM) { TL 'nr.btn.mochiOn' 'Reinstall Mochi Runtime' } else { TL 'nr.btn.mochiOff' 'Download Mochi Runtime (121 MB)' })
+    $script:nrDlXessBtn.Label.Text  = $(if ($hasX) { TL 'nr.btn.xessOn' 'XeSS Installed' } else { TL 'nr.btn.xessOff' 'Download Intel XeSS (60 MB)' })
+    $script:nrDlLchBtn.Label.Text   = $(if ($hasL) { TL 'nr.btn.lchOn' 'Open AMD-NR Launcher' } else { TL 'nr.btn.lchOff' 'Download AMD-NR Launcher (76 MB)' })
 }
 
 function Invoke-AmdNrPackageDownload([string]$pkg) {
@@ -9469,28 +10257,28 @@ $nrOpenDirBtn.Add_Click({ New-Item -ItemType Directory -Force $AmdNrDir | Out-Nu
 function Update-AmdNrDialogRows($rows) {
     foreach ($r in $rows) {
         $ok = switch ($r.Id) { 'suite' { Test-AmdNr } 'mochi' { Test-AmdNrMochi } 'xess' { Test-Xess } 'launcher' { Test-AmdNrLauncher } default { $false } }
-        $r.Chip.Label.Text = $(if ($ok) { 'Installed' } else { 'Missing' })
+        $r.Chip.Label.Text = $(if ($ok) { TL 'nr.installed' 'Installed' } else { TL 'nr.missing' 'Missing' })
         Res $r.Chip 'Background' $(if ($ok) { 'GoodSoftBrush' } else { 'WarnSoftBrush' })
         Res $r.Chip.Label 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
         $r.Btn.Style = Sty $(if ($ok) { 'BtnGhost' } else { 'BtnAccent' })
-        $r.Btn.Label.Text = $(if ($ok) { $(if ($r.Id -eq 'launcher') { 'Open' } else { 'Reinstall' }) } else { 'Download' })
+        $r.Btn.Label.Text = $(if ($ok) { $(if ($r.Id -eq 'launcher') { TL 'nr.open' 'Open' } else { TL 'nr.reinstall' 'Reinstall' }) } else { TL 'nr.download' 'Download' })
     }
     Update-AmdNrStatusCard
 }
 function Show-AmdNrDownloadDialog([string]$reason = '') {
-    $dlg = New-UiDialog 'AMD-NR Downloads' 640
+    $dlg = New-UiDialog (TL 'nr.dlgTitle' 'AMD-NR Downloads') 640
     $sp = New-Stack
-    $msg = if ($reason) { $reason } else { 'Download the AMD-NR packages you need. Every archive is SHA-256 verified from 3zwr1/AMD-NR---OptiScaler and Intel XeSS GitHub releases.' }
+    $msg = if ($reason) { $reason } else { TL 'nr.dlgNote' 'Download the AMD-NR packages you need. Every archive is SHA-256 verified from 3zwr1/AMD-NR---OptiScaler and Intel XeSS GitHub releases.' }
     $note = New-Tb $msg 13 'MutedBrush' -Wrap; $note.LineHeight = 19; $note.Margin = '0,0,0,14'
     [void]$sp.Children.Add($note)
     $stLine = New-Tb '' 12.5 'AccentBrush' 'SemiBold' -Wrap; $stLine.Margin = '0,0,0,10'; $stLine.Visibility = 'Collapsed'
     [void]$sp.Children.Add($stLine)
 
     $pkgList = @(
-        @{ Id = 'suite';    Name = "AMD-NR Suite ($AmdNrVer)";                Size = '430 MB'; Desc = 'Core OptiScaler AMD-NR DLL, XeSS frame generation 2x-6x, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy & dlssnr-amd (Required).' }
-        @{ Id = 'mochi';    Name = "Mochi Direct D3D12 ACO ($AmdNrMochiVer)"; Size = '121 MB'; Desc = 'Fast in-process Mochi neural rendering runtime (MochizukiNrRuntime.dll) for RDNA 2 / 3 / 4.' }
-        @{ Id = 'xess';     Name = 'Intel XeSS SDK (3.0.2)';                  Size = '60 MB';  Desc = 'Intel XeSS upscaler + XeFG + XeLL DLLs needed for 2x to 6x XeFG Multi-Frame Generation.' }
-        @{ Id = 'launcher'; Name = "AMD-NR Launcher ($AmdNrLauncherVer)";     Size = '76 MB';  Desc = 'Optional official AMDNR tool for local NR model extraction, Play Anywhere & Desktop NR.' }
+        @{ Id = 'suite';    Name = "AMD-NR Suite ($AmdNrVer)";                Size = '430 MB'; Desc = (TL 'nr.pkg.suite' 'Core OptiScaler AMD-NR DLL, XeSS frame generation 2x-6x, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy & dlssnr-amd (Required).') }
+        @{ Id = 'mochi';    Name = "Mochi Direct D3D12 ACO ($AmdNrMochiVer)"; Size = '121 MB'; Desc = (TL 'nr.pkg.mochi' 'Fast in-process Mochi neural rendering runtime (MochizukiNrRuntime.dll) for RDNA 2 / 3 / 4.') }
+        @{ Id = 'xess';     Name = 'Intel XeSS SDK (3.0.2)';                  Size = '60 MB';  Desc = (TL 'nr.pkg.xess' 'Intel XeSS upscaler + XeFG + XeLL DLLs needed for 2x to 6x XeFG Multi-Frame Generation.') }
+        @{ Id = 'launcher'; Name = "AMD-NR Launcher ($AmdNrLauncherVer)";     Size = '76 MB';  Desc = (TL 'nr.pkg.launcher' 'Optional official AMDNR tool for local NR model extraction, Play Anywhere & Desktop NR.') }
     )
     $rows = @()
     foreach ($pk in $pkgList) {
@@ -9503,7 +10291,7 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
         [void](Add-Kids $hd @($nm, $ch))
         $ds = New-Tb $pk.Desc 12 'MutedBrush' -Wrap; $ds.Margin = '0,4,0,0'; $ds.LineHeight = 17
         [void](Add-Kids $tx @($hd, $ds))
-        $bt = New-Btn 'Download' 'BtnAccent' 'E896'; $bt.VerticalAlignment = 'Center'; $bt.Tag = $pk.Id
+        $bt = New-Btn (TL 'nr.download' 'Download') 'BtnAccent' 'E896'; $bt.VerticalAlignment = 'Center'; $bt.Tag = $pk.Id
         [void]$g.Children.Add($tx); [void]$g.Children.Add((Set-Cell $bt 1))
         $bd.Child = $g; [void]$sp.Children.Add($bd)
         $rows += [pscustomobject]@{ Id = $pk.Id; Chip = $ch; Btn = $bt }
@@ -9514,30 +10302,30 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
         $r.Btn.Add_Click({
             $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
             $id = [string]$this.Tag
-            $parts.StLine.Text = "Downloading $id... keep this window open until finished."; $parts.StLine.Visibility = 'Visible'
+            $parts.StLine.Text = (TL 'nr.dlRunning' 'Downloading {0}... keep this window open until finished.') -f $id; $parts.StLine.Visibility = 'Visible'
             $this.IsEnabled = $false
             try { $ok = Invoke-AmdNrPackageDownload $id } finally { $this.IsEnabled = $true }
-            $parts.StLine.Text = $(if ($ok) { "Installed $id." } else { "Download of $id did not finish." })
+            $parts.StLine.Text = $(if ($ok) { (TL 'nr.dlDone' 'Installed {0}.') -f $id } else { (TL 'nr.dlFail' 'Download of {0} did not finish.') -f $id })
             Update-AmdNrDialogRows $parts.Rows
         })
     }
     Update-AmdNrDialogRows $rows
-    [void](Add-DialogButton $dlg 'Download All Needed' 'BtnAccent' {
+    [void](Add-DialogButton $dlg (TL 'nr.dlAll' 'Download All Needed') 'BtnAccent' {
         $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
         $this.IsEnabled = $false
         try {
             foreach ($id in 'suite', 'mochi', 'xess') {
                 $need = switch ($id) { 'suite' { -not (Test-AmdNr) } 'mochi' { -not (Test-AmdNrMochi) } 'xess' { -not (Test-Xess) } }
                 if ($need) {
-                    $parts.StLine.Text = "Downloading $id... please wait."; $parts.StLine.Visibility = 'Visible'
+                    $parts.StLine.Text = (TL 'nr.dlWait' 'Downloading {0}... please wait.') -f $id; $parts.StLine.Visibility = 'Visible'
                     [void](Invoke-AmdNrPackageDownload $id)
                     Update-AmdNrDialogRows $parts.Rows
                 }
             }
-            $parts.StLine.Text = 'All required AMD-NR packages are ready.'
+            $parts.StLine.Text = TL 'nr.dlAllReady' 'All required AMD-NR packages are ready.'
         } finally { $this.IsEnabled = $true }
     } 'E896')
-    [void](Add-DialogButton $dlg 'Close' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
     [void]$dlg.Win.ShowDialog()
 }
 
@@ -9798,6 +10586,7 @@ Add-Tool 'Mods and add-ons' 'E8B7' 'Open AMD-NR Folder' "Open the amdnr\ folder 
 Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest sixm (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
+Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
 Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
 Add-Tool 'Mods and add-ons' 'E7FC' 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
@@ -9817,6 +10606,7 @@ $logBarP = New-Stack 'Horizontal'; $logBar.Child = $logBarP
 $script:logToggle = @()
 foreach ($ld in @(@('Launcher Mods', 'mods'), @('Official Release', 'release'))) {
     $lb = New-Btn (TL ('ui.log.' + $ld[1]) $ld[0]) 'Pill'; $lb.Tag = $ld[1]; $lb.MinWidth = 150; $lb.MinHeight = 34; $lb.BorderThickness = 0; $lb.Background = [Windows.Media.Brushes]::Transparent
+    Reg-T $lb.Label ('ui.log.' + $ld[1]) $ld[0]
     $lb.Add_Click({ Set-LogView ([string]$this.Tag) })
     [void]$logBarP.Children.Add($lb); $script:logToggle += $lb
 }
@@ -9915,19 +10705,20 @@ function Remove-ExtraSwitch($fxK, $fxV) {
 function Set-FixSetting($fxK, $fxV) { $s[$fxK] = $fxV; Set-Val $fxK; Read-Form; Save-Settings $s; Show-Tier }
 # Each fix: switches (KEY=value) or launcher settings (Key -> on value / reset value).
 $FixList = @(
-    @{ T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
-    @{ T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
-    @{ T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
-    @{ T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
-    @{ T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; G = 'E7BA'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
-    @{ T = 'Crashes: AMD crash fix for every AMD card'; G = 'E7BA'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
-    @{ T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; G = 'E916'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
-    @{ T = 'Coloured tint on water edges or grass at night'; G = 'E790'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
-    @{ T = 'Dark moving blocks on water'; G = 'E790'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
-    @{ T = 'Crash while shaders are built (amdxc64 in the crash)'; G = 'E945'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
-    @{ T = 'Ground or trees missing / textures low on 8 GB cards'; G = 'E7F4'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
-    @{ T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
-    @{ T = 'Report a crash: keep crash data'; G = 'EBE8'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
+    @{ K = 'reticle9000'; T = 'Missing weapon reticle / crosshair on AMD RX 9000 (RDNA4)'; G = 'E81D'; D = "Alternate Reticle Rendering (RET-B, credit: Guru#3934): routes the two reticle mesh shaders through compute + vertex relay. Already enabled by default on AMD RX 9000 (RDNA4); Apply forces it on via JAXE_ASTRA_RETICLE_RELAY=1." ; Sw = @{ JAXE_ASTRA_RETICLE_RELAY = '1' } }
+    @{ K = 'reticleWin10'; T = 'Reticle still missing when aiming (Windows 10, RX 9060 XT and others)'; G = 'E81D'; D = "Draws the game's own reticle shader again, keeping the other two AMD crash workarounds. A player's reticle came back with it and an hour played without crashes. That shader once hung cards in one hospital scene: if that scene crashes, Reset." ; Sw = @{ JAXE_AMD_LEAVE_OUT = '06a8af4c912176a2,d36148c34da53e8c' } }
+    @{ K = 'soundCrackle'; T = 'Sound crackles when the frame rate drops (below about 30 fps)'; G = 'E767'; D = "Moves sound decoding and reverb off the game's busy threads onto time-critical sound threads, and lets more sound pacers run in Windows' Pro Audio class. Players heard no crackle with it (credit: Nitro112). Frame rate unchanged in their tests."; Sw = [ordered]@{ JAXE_APU_WORKERS = '1'; JAXE_DSP_THREAD = '1'; JAXE_SOUND_PACERS = '16' } }
+    @{ K = 'damageCrash'; T = 'Crash in gunfights, robberies or when hitting people (damage effect)'; G = 'E7BA'; D = "Translates the damage-effect shader that crashed with its index marked per lane, as RX 6000 already gets by itself. Keeps the effect, unlike leaving the shader out. First start after it rebuilds that one shader."; Sw = @{ JAXE_HEAP_NONUNIFORM = 'on' } }
+    @{ K = 'tearing'; T = 'Lines across the screen (tearing) on a screen without FreeSync / G-SYNC'; G = 'E7BA'; D = "Makes every frame wait for the screen's refresh, so no tearing shows. Adds a little input lag; on a variable-refresh screen leave this off."; Sw = @{ JAXE_VSYNC = '1' } }
+    @{ K = 'deviceRemoved'; T = 'Crashes: "device removed" (RX 6000 / RX 7000 mostly)'; G = 'E7BA'; D = "Sends every GPU barrier as the game asks instead of merging them. Fixed device-removed crashes on other ports; costs almost nothing. RX 6000/7000 get it by themselves since this update: this is for other cards."; Sw = @{ JAXE_BARRIER_DEDUP = '0' } }
+    @{ K = 'amdCrashAll'; T = 'Crashes: AMD crash fix for every AMD card'; G = 'E7BA'; D = "The main AMD crash fix on every AMD card (Auto only uses it on RX 6000). Also helped an RX 9070 XT at the gun shop. First start after it rebuilds shaders; it can make shadows flicker on RX 9000."; Set = @{ CrashFix = @('On (all AMD cards)', 'Auto') } }
+    @{ K = 'freeze16gb'; T = 'Freezes of 2-10 seconds in play (16 GB RAM)'; G = 'E916'; D = "Makes every compute pipeline while loading instead of at its first use in play. Players found it stops the freezes. Loading takes longer and uses more RAM; PCs with 24 GB or more already get it."; Sw = [ordered]@{ JAXE_LAZY_COMPUTE = '0' } }
+    @{ K = 'waterTint'; T = 'Coloured tint on water edges or grass at night'; G = 'E790'; D = "Keeps the game's memory copies apart instead of sharing them (players found it removes the blue/purple/green/red tint). Costs card memory: for cards with 12 GB or more."; Sw = @{ JAXE_ALIAS_SHARE = '0' } }
+    @{ K = 'waterBlocks'; T = 'Dark moving blocks on water'; G = 'E790'; D = "Skips the water's screen-space reflection pass: the blocks go, the water reflects less. This update fixes them with a corrected shader; use this only if the blocks still show."; Sw = @{ JAXE_LEAVE_OUT = '11276d0c8bbe180a' } }
+    @{ K = 'shaderCrash'; T = 'Crash while shaders are built (amdxc64 in the crash)'; G = 'E945'; D = "Builds shaders on fewer threads: slower first start, but steadier when CPU or RAM is tight."; Set = @{ CompileThreads = @('Fewer', 'Auto') } }
+    @{ K = 'lowTextures8gb'; T = 'Ground or trees missing / textures low on 8 GB cards'; G = 'E7F4'; D = "Keeps at least 3600 MB for streamed textures and ground. Use when the world loads in with holes; on a card that runs out of memory, Reset it."; Sw = @{ JAXE_STREAM_FLOOR_MB = '3600' } }
+    @{ K = 'noMods'; T = 'A mod may cause the problem'; G = 'E943'; D = "Loads nothing from the mods folder, to test whether a mod is the cause. Reset to have your mods back."; Sw = @{ JAXE_NO_MODS = '1' } }
+    @{ K = 'crashData'; T = 'Report a crash: keep crash data'; G = 'EBE8'; D = "The driver keeps what the card was doing, so the log names the shader that crashed. Slower: turn it on, play until the crash, then Tools > Save Logs and Reset."; Set = @{ CrashData = @('On', 'Off') } }
 )
 function Test-Fix($fxF) {
     if ($fxF.Sw) { foreach ($fxK in $fxF.Sw.Keys) { if (-not (Test-ExtraSwitch $fxK $fxF.Sw[$fxK])) { return $false } }; return $true }
@@ -9952,12 +10743,16 @@ foreach ($fxItem in $FixList) {
     Res $fxIc 'Background' 'AccentSoftBrush'; $fxIc.Child = New-Glyph $fxItem.G 16 'AccentBrush'; $fxIc.Child.HorizontalAlignment = 'Center'
     $fxTx = New-Stack; $fxTx.Margin = '16,0,24,0'
     $fxTl = New-Tb $fxItem.T 15 'TextBrush' 'SemiBold' -Wrap
+    Reg-T $fxTl ("fix.$($fxItem.K).title") $fxItem.T
     $fxDl = New-Tb $fxItem.D 13 'MutedBrush' -Wrap; $fxDl.Margin = '0,6,0,0'; $fxDl.LineHeight = 19
+    Reg-T $fxDl ("fix.$($fxItem.K).desc") $fxItem.D
     [void](Add-Kids $fxTx @($fxTl, $fxDl))
     $fxR = New-Stack; $fxR.VerticalAlignment = 'Center'; $fxR.MinWidth = 128
     $fxSt = New-Chip '' 'Surface2Brush' 'MutedBrush'; $fxSt.HorizontalAlignment = 'Right'; $fxSt.Margin = '0,0,0,12'
     $fxAb = New-Btn (TL 'ui.apply' 'Apply') 'BtnAccent' 'E73E'; $fxAb.Tag = $fxItem; $fxAb.HorizontalAlignment = 'Right'
+    Reg-T $fxAb.Label 'ui.apply' 'Apply'
     $fxRb = New-Btn (TL 'ui.reset' 'Reset') 'Btn' 'E777'; $fxRb.Tag = $fxItem; $fxRb.HorizontalAlignment = 'Right'
+    Reg-T $fxRb.Label 'ui.reset' 'Reset'
     $fxAb.Add_Click({
         $fxX = $this.Tag
         if ($fxX.Sw) { foreach ($fxK in $fxX.Sw.Keys) { Add-ExtraSwitch $fxK $fxX.Sw[$fxK] } } else { foreach ($fxK in $fxX.Set.Keys) { Set-FixSetting $fxK $fxX.Set[$fxK][0] } }
@@ -10076,7 +10871,7 @@ function Get-ValDisplay([string]$key, [string]$v) {
     if ($rec -and $rec.Kind -eq 'slider') { return (Get-SliderText $key $v) }
     if ($key -eq 'Extra' -and -not $v) { return (TL 'ui.empty' '(empty)') }
     if ($key -eq 'Language') { return (Get-LangLabel $v) }
-    $v
+    Get-OptDisplay $key $v
 }
 function Clear-Desc {
     $script:uiDescKey = $null
@@ -10311,7 +11106,7 @@ function Show-Tier {
     $prev = $script:uiSetting; $script:uiSetting = $true
     try { foreach ($rb in $script:uiProfCards) { $on = ([string]$rb.Tag -eq [string]$prof); if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on } } } finally { $script:uiSetting = $prev }
     $low = ((Get-Profile $hw $s) -eq 'Low end')
-    $uiProfNoteText.Text = $(if ($low) { 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
+    $uiProfNoteText.Text = $(if ($low) { TL 'ui.profLowNote' 'This PC gets the lighter settings (under 12 GB card memory, under 24 GB RAM, or a laptop).' } else { '' })
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     $boxes['UpscaleQuality'].IsEnabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
     $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
@@ -10356,7 +11151,25 @@ function Switch-Theme($name) {
 function Apply-Language {
     foreach ($alK in @($labels.Keys)) { $labels[$alK] = T "lbl.$alK" }
     foreach ($alK in @($help.Keys)) { $help[$alK] = T "help.$alK" }
-    foreach ($r in $script:uiRows.Values) { $r.Label.Text = $labels[$r.Key]; $r.Hint.Text = Get-HelpHint $r.Key; $r.Hint.Visibility = $(if ($r.Hint.Text) { 'Visible' } else { 'Collapsed' }) }
+    $alPrev = $script:uiSetting; $script:uiSetting = $true
+    try {
+        foreach ($r in $script:uiRows.Values) {
+            $r.Label.Text = $labels[$r.Key]
+            $r.Hint.Text = Get-HelpHint $r.Key
+            $r.Hint.Visibility = $(if ($r.Hint.Text) { 'Visible' } else { 'Collapsed' })
+            $r.Dot.ToolTip = (TL 'ui.changed' 'Changed from the default')
+            if ($r.Kind -eq 'slider') {
+                $r.ValText.Text = Get-SliderText $r.Key $r.State
+            } elseif (($r.Kind -eq 'seg' -or $r.Kind -eq 'combo') -and $r.Key -ne 'Language') {
+                foreach ($li in $r.Ctl.Items) {
+                    if ($li -is [Windows.FrameworkElement] -and $null -ne $li.Tag) { $li.Content = (Get-OptDisplay $r.Key ([string]$li.Tag)) }
+                }
+                if ($r.Kind -eq 'combo' -and $r.Ctl.SelectedIndex -ge 0) {
+                    $ix = $r.Ctl.SelectedIndex; $r.Ctl.SelectedIndex = -1; $r.Ctl.SelectedIndex = $ix
+                }
+            }
+        }
+    } finally { $script:uiSetting = $alPrev }
     foreach ($alR in @($script:trList)) {
         try { $v = $alR.Pre + (T $alR.K); if ($alR.Fx) { $v = & $alR.Fx $v }; $alR.C.($alR.Prop) = $v } catch { }
     }
@@ -10366,12 +11179,15 @@ function Apply-Language {
     }
     Update-ProfCardTexts
     Update-SlotButtons
+    Update-AmdNrStatusCard
+    if ($script:fixRows) { Update-FixRows }
+    if (-not $script:gameRunning) { Update-Folder }
     $xtBtn.ToolTip = (T 'btn.switches')
     if ($script:uiLogShown) { try { Set-LogView $script:logMode } catch { } }
     $script:autoHideApplied = $null
     Show-Tier
     if ($script:searchActive) { Update-GlobalSearch $uiSearchText.Text }
-    if ($boxes['Language']) { Set-Desc 'Language' }
+    if ($boxes['Language']) { Set-Desc 'Language' } elseif ($script:uiDescKey) { Set-Desc $script:uiDescKey } else { Clear-Desc }
     if ($script:gameRunning) { Set-GameRunningLook $true; Update-PlayState }
 }
 

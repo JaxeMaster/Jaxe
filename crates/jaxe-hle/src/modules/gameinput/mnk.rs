@@ -126,7 +126,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "Camera",
         label: "Camera distance / first person",
-        about: "Cycles the camera distances, then first person, then back (the layer's own; the controller's View opens the map).",
+        about: "Cycles through available third-person distances, then first person. Controller View opens the map.",
         default_text: "V",
     },
     ControlMeta {

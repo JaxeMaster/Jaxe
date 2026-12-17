@@ -1,7 +1,13 @@
 {
   "tag": "zh-CN",
   "name": "简体中文",
-  "aliases": ["zh", "zh-Hans", "zh-Hans-CN", "zh-SG", "zh-Hans-SG"],
+  "aliases": [
+    "zh",
+    "zh-Hans",
+    "zh-Hans-CN",
+    "zh-SG",
+    "zh-Hans-SG"
+  ],
   "messages": {
     "advisor.nv_heap_fix": "[advisor] 请在管理员 PowerShell 中执行一次修复：jaxe.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA 着色器堆仍为默认 512 MiB（可能导致 0x887A0005 设备丢失崩溃）。",
@@ -203,6 +209,8 @@
     "setting.frame_rate.label": "帧率上限",
     "setting.fsr_version.about": "使用哪种超分：FSR 3.1（任何显卡）、FSR 4.1（机器学习）或关闭（游戏自带）。默认：按启动器启动时的设置。与启动器共享。",
     "setting.fsr_version.label": "FSR 技术",
+    "setting.full_size_reflections.about": "全局光照为高时：车漆反射以完整渲染尺寸追踪，而非半分辨率；玻璃与水面保持不变。会略微降低帧率。仅限 1.0.2.1 版本。",
+    "setting.full_size_reflections.label": "全尺寸反射",
     "setting.fur_display_quality.about": "毛发显示品质。",
     "setting.fur_display_quality.label": "毛发显示品质",
     "setting.gamma.about": "画面伽马值，游戏默认 15 对应 2.4（gamma x 0.0533 + 1.6）。",
@@ -251,6 +259,8 @@
     "setting.ped_prop_max_texture_quality.label": "行人配饰纹理",
     "setting.pom_quality.about": "视差遮蔽贴图品质。",
     "setting.pom_quality.label": "视差遮蔽品质",
+    "setting.rain_fix.about": "默认跟随启动器。开启或关闭会立即覆盖。任务与过场动画保持原有天气。",
+    "setting.rain_fix.label": "降雨修复覆盖 (F10)",
     "setting.reflection_quality.about": "反射品质。",
     "setting.reflection_quality.label": "反射品质",
     "setting.reflex.about": "驱动尽量延迟每帧游戏逻辑以降低手柄延迟；增强模式还会锁定显卡高频。仅限 NVIDIA 显卡。",
@@ -396,6 +406,7 @@
     "status.fsr_version_answers": "FSR {0} 运行中。",
     "status.not_readied": "尚未就绪",
     "status.not_there": "不可用：{0}。",
+    "status.rain_fix_unavailable": "降雨修复不可用：需要 1.0.2.1 版本的天气挂钩。",
     "status.reflex_next_frame": "将在游戏下一帧提交给驱动。",
     "status.reflex_refused": "驱动拒绝了此模式。",
     "status.render_size": "渲染 {0}x{1} -> 输出 {2}x{3}。",

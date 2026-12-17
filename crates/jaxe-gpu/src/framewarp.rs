@@ -58,6 +58,12 @@ fn strength() -> f32 {
 
 /// Zoom into the picture by this share (`JAXE_FRAME_WARP_OVERSCAN`, percent, default 0) so a turn's uncovered strip
 /// stays off screen.
+/// `JAXE_FRAME_WARP_NO_EDGES=0` lets a turn uncover the edge (filled by the edge mode); default: never.
+fn no_edges() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| !std::env::var("JAXE_FRAME_WARP_NO_EDGES").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
+}
+
 fn overscan() -> f32 {
     static V: OnceLock<f32> = OnceLock::new();
     *V.get_or_init(|| env_f32("JAXE_FRAME_WARP_OVERSCAN", 0.0..=15.0, 0.0) / 100.0)
@@ -186,9 +192,14 @@ pub(crate) fn wanted() -> bool {
     on() && PENDING.get().is_some() && (!crate::xefg::on() || with_fg())
 }
 
+/// FSR frame generation's own copy of the scene is drawn turned (`dlssfg`): asked for with frame generation on.
+pub(crate) fn wanted_for_generation() -> bool {
+    on() && PENDING.get().is_some() && with_fg()
+}
+
 /// `JAXE_FRAME_WARP_WITH_FG=1`: warp with frame generation on too (testing: the generated frames then come from
 /// warped pictures, so a turn may show seams between real and generated ones).
-fn with_fg() -> bool {
+pub(crate) fn with_fg() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("JAXE_FRAME_WARP_WITH_FG").is_ok_and(|v| v.trim() == "1"))
 }
@@ -223,6 +234,51 @@ fn rotation(yaw_right: f32, pitch_up: f32) -> [[f32; 3]; 3] {
     r
 }
 
+/// Largest yaw and pitch within `(yaw, pitch)` that keep all four zoomed
+/// corners (`overscan`) inside the unwarped picture (no uncovered edge strip).
+fn clamp_to_overscan(yaw: f32, pitch: f32, tx: f32, ty: f32, overscan: f32) -> (f32, f32) {
+    let z = 1.0 / (1.0 + overscan);
+    let cover = |t: f32| (t.atan() - (t * z).atan()).max(0.0);
+    let (cx, cy) = (cover(tx), cover(ty));
+    let (mut yaw, mut pitch) = (yaw.clamp(-cx, cx), pitch.clamp(-cy, cy));
+    if yaw != 0.0 && pitch != 0.0 {
+        // Combined yaw+pitch pushes the leading diagonal corner slightly past the
+        // single-axis bound; shrink uniformly until all four zoomed corners stay in bounds.
+        let fits = |y: f32, p: f32| {
+            let r = rotation(y, p);
+            for sx in [-1.0f32, 1.0] {
+                for sy in [-1.0f32, 1.0] {
+                    let d = [sx * z * tx, sy * z * ty, -1.0];
+                    let o = [
+                        r[0][0] * d[0] + r[0][1] * d[1] + r[0][2] * d[2],
+                        r[1][0] * d[0] + r[1][1] * d[1] + r[1][2] * d[2],
+                        r[2][0] * d[0] + r[2][1] * d[1] + r[2][2] * d[2],
+                    ];
+                    let nz = -o[2];
+                    if nz <= 1e-3 || (o[0] / nz).abs() > tx || (o[1] / nz).abs() > ty {
+                        return false;
+                    }
+                }
+            }
+            true
+        };
+        if !fits(yaw, pitch) {
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..10 {
+                let mid = 0.5 * (lo + hi);
+                if fits(yaw * mid, pitch * mid) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            yaw *= lo;
+            pitch *= lo;
+        }
+    }
+    (yaw, pitch)
+}
+
 /// The present pass's warp constants for a picture of `size`, as the shader's four float4s: each row of the
 /// rotation, then tan(half horizontal FOV), tan(half vertical FOV) and 1.0 (warp on) in their w; then the zoom
 /// factor and the edge mode. `None`: frame warp off. With no pending turn the rotation is the identity (the
@@ -239,11 +295,25 @@ pub(crate) fn constants(size: [u32; 2]) -> Option<[u32; 16]> {
     static SMOOTHED: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
     let k = smooth();
     let prev = |i: usize| f32::from_bits(SMOOTHED[i].load(std::sync::atomic::Ordering::Relaxed));
-    let (yaw, pitch) = (prev(0) * k + yaw * (1.0 - k), prev(1) * k + pitch * (1.0 - k));
+    // Smoothing only calms a turn that grows; when the pending turn shrinks (the title has applied it to the
+    // picture), the warp follows at once, or it would turn the picture again by what is already in it (the
+    // picture ran ahead in the turn's direction and swayed back).
+    let calm = |p: f32, v: f32| if v.abs() > p.abs() && v.signum() == p.signum() { p * k + v * (1.0 - k) } else { v };
+    let (yaw, pitch) = (calm(prev(0), yaw), calm(prev(1), pitch));
     SMOOTHED[0].store(yaw.to_bits(), std::sync::atomic::Ordering::Relaxed);
     SMOOTHED[1].store(pitch.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let (m, k) = (max_turn(), strength());
     let (yaw, pitch) = ((yaw * k).clamp(-m, m), (pitch * k).clamp(-m, m));
+    // No uncovered edge (`JAXE_FRAME_WARP_NO_EDGES`, on by default): the turn stays within what the overscan zoom
+    // hides. This also keeps the orbit camera's error small (the warp turns about the eye, the title's third-person
+    // camera about the player, so a big warp slides the player toward the turn until the next frame).
+    let (yaw, pitch) = if no_edges() {
+        let ty0 = fov_tan_half();
+        let tx0 = ty0 * size[0] as f32 / size[1] as f32;
+        clamp_to_overscan(yaw, pitch, tx0, ty0, overscan())
+    } else {
+        (yaw, pitch)
+    };
     LAST_TURN.store(yaw.hypot(pitch).to_degrees().to_bits(), std::sync::atomic::Ordering::Relaxed);
     LAST_AT_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
     let ty = fov_tan_half();
@@ -283,5 +353,29 @@ mod tests {
         assert!(c[1] < 0.5 && (c[0] - 0.5).abs() < 1e-5, "{c:?}");
         let c = lookup(rotation(0.0, 0.0), 1.0, 0.7, [0.3, 0.8]);
         assert!((c[0] - 0.3).abs() < 1e-6 && (c[1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clamp_to_overscan_keeps_every_corner_inside_including_diagonals() {
+        use super::clamp_to_overscan;
+        let ty = (70.0f32.to_radians() * 0.5).tan();
+        let tx = ty * 16.0 / 9.0;
+        let overscan = 0.04;
+        let z = 1.0 / (1.0 + overscan);
+        for (yaw, pitch) in [(0.2, 0.0), (0.0, -0.2), (0.2, 0.2), (-0.15, 0.15)] {
+            let (cy, cp) = clamp_to_overscan(yaw, pitch, tx, ty, overscan);
+            let r = rotation(cy, cp);
+            for u in [0.0f32, 1.0] {
+                for v in [0.0f32, 1.0] {
+                    let zuv = [0.5 + (u - 0.5) * z, 0.5 + (v - 0.5) * z];
+                    let suv = lookup(r, tx, ty, zuv);
+                    assert!(
+                        suv[0] >= -1e-4 && suv[0] <= 1.0 + 1e-4 && suv[1] >= -1e-4 && suv[1] <= 1.0 + 1e-4,
+                        "corner ({u},{v}) spilled to {suv:?} for ({yaw},{pitch}) -> ({cy},{cp})"
+                    );
+                }
+            }
+        }
+        assert_eq!(clamp_to_overscan(0.1, 0.1, tx, ty, 0.0), (0.0, 0.0));
     }
 }

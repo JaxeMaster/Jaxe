@@ -1,7 +1,13 @@
 {
   "tag": "de",
   "name": "Deutsch",
-  "aliases": ["de-DE", "de-AT", "de-CH", "de-LI", "de-LU"],
+  "aliases": [
+    "de-DE",
+    "de-AT",
+    "de-CH",
+    "de-LI",
+    "de-LU"
+  ],
   "messages": {
     "advisor.nv_heap_fix": "[advisor] Einmalig in einer Administrator-PowerShell beheben: jaxe.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Der NVIDIA-Shader-Heap steht auf Standard 512 MiB (kann 0x887A0005 Device-Lost-Abstürze auslösen).",
@@ -203,6 +209,8 @@
     "setting.frame_rate.label": "FPS-Limit",
     "setting.fsr_version.about": "Welcher Upscaler: FSR 3.1 (jede Karte), FSR 4.1 (KI) oder aus (der des Spiels). Standard: wie vom Launcher gestartet. Mit dem Launcher geteilt.",
     "setting.fsr_version.label": "FSR-Technologie",
+    "setting.full_size_reflections.about": "Bei globaler Beleuchtung Hoch: Autolack-Reflexionen werden in voller statt halber Render-Auflösung berechnet; Glas und Wasser bleiben unverändert. Kostet etwas Bildrate. Nur Build 1.0.2.1.",
+    "setting.full_size_reflections.label": "Vollauflösende Reflexionen",
     "setting.fur_display_quality.about": "Qualität von Fell.",
     "setting.fur_display_quality.label": "Fellqualität",
     "setting.gamma.about": "Bildgamma, 2,4 beim Titelstandard 15 (gamma x 0,0533 + 1,6).",
@@ -251,6 +259,8 @@
     "setting.ped_prop_max_texture_quality.label": "Accessoire-Texturen",
     "setting.pom_quality.about": "Qualität des Parallax Occlusion Mapping.",
     "setting.pom_quality.label": "POM-Qualität",
+    "setting.rain_fix.about": "Standard folgt dem Launcher. Ein oder Aus überschreibt sofort. Missionen und Zwischensequenzen behalten ihr eigenes Wetter.",
+    "setting.rain_fix.label": "Regen-Fix-Überschreibung (F10)",
     "setting.reflection_quality.about": "Qualität von Reflexionen.",
     "setting.reflection_quality.label": "Reflexionsqualität",
     "setting.reflex.about": "Startet jeden Frame-Tick so spät wie möglich für geringere Eingabelatenz. Boost hält den höchsten Takt (NVIDIA).",
@@ -396,6 +406,7 @@
     "status.fsr_version_answers": "FSR {0} aktiv.",
     "status.not_readied": "nicht bereit",
     "status.not_there": "Nicht verfügbar: {0}.",
+    "status.rain_fix_unavailable": "Regen-Fix nicht verfügbar: benötigt den Wetter-Hook für Build 1.0.2.1.",
     "status.reflex_next_frame": "Wird beim nächsten Frame an den Treiber übergeben.",
     "status.reflex_refused": "Der Treiber hat den Modus abgelehnt.",
     "status.render_size": "Rendern {0}x{1} -> Ausgabe {2}x{3}.",

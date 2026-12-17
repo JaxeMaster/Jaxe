@@ -1,7 +1,10 @@
 {
   "tag": "tr",
   "name": "Türkçe",
-  "aliases": ["tr-TR", "tr-CY"],
+  "aliases": [
+    "tr-TR",
+    "tr-CY"
+  ],
   "messages": {
     "advisor.nv_heap_fix": "[advisor] Yönetici PowerShell'de bir kez düzeltin: jaxe.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] NVIDIA shader yığını varsayılan 512 MiB (0x887A0005 Device Lost çökmelerine yol açabilir).",
@@ -203,6 +206,8 @@
     "setting.frame_rate.label": "FPS sınırı",
     "setting.fsr_version.about": "Hangi ölçekleyici: FSR 3.1 (her kart), FSR 4.1 (yapay zekâ) veya kapalı (oyununki). Varsayılan: başlatıcının açtığı gibi. Başlatıcıyla ortak.",
     "setting.fsr_version.label": "FSR teknolojisi",
+    "setting.full_size_reflections.about": "Genel aydınlatma Yüksek iken: araç boyası yansımaları yarım yerine tam işleme boyutunda izlenir; cam ve su aynı kalır. Bir miktar kare hızına mal olur. Yalnızca 1.0.2.1 sürümü.",
+    "setting.full_size_reflections.label": "Tam boyutlu yansımalar",
     "setting.fur_display_quality.about": "Kürk görüntü kalitesi.",
     "setting.fur_display_quality.label": "Kürk kalitesi",
     "setting.gamma.about": "Görüntü gaması, varsayılan 15 değerinde 2,4 (gamma x 0,0533 + 1,6).",
@@ -251,6 +256,8 @@
     "setting.ped_prop_max_texture_quality.label": "Aksesuar doku sınırı",
     "setting.pom_quality.about": "Paralaks oklüzyon haritalama (POM) kalitesi.",
     "setting.pom_quality.label": "POM kalitesi",
+    "setting.rain_fix.about": "Varsayılan başlatıcıyı izler. Açık veya Kapalı hemen geçersiz kılar. Görevler ve ara sahneler kendi yağmurunu korur.",
+    "setting.rain_fix.label": "Yağmur düzeltmesi (F10)",
     "setting.reflection_quality.about": "Yansıma kalitesi.",
     "setting.reflection_quality.label": "Yansıma kalitesi",
     "setting.reflex.about": "Daha düşük giriş gecikmesi için oyun adımını en geç başlatır. Boost en yüksek saat hızını korur (NVIDIA).",
@@ -396,6 +403,7 @@
     "status.fsr_version_answers": "FSR {0} etkin.",
     "status.not_readied": "hazır değil",
     "status.not_there": "Kullanılamıyor: {0}.",
+    "status.rain_fix_unavailable": "Yağmur düzeltmesi kullanılamıyor: 1.0.2.1 sürümü için hava durumu kancası gerekli.",
     "status.reflex_next_frame": "Sonraki karede sürücüye iletilecek.",
     "status.reflex_refused": "Sürücü bu modu reddetti.",
     "status.render_size": "İşleme {0}x{1} -> çıkış {2}x{3}.",

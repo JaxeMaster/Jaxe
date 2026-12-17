@@ -74,6 +74,22 @@ const AUTO_CENTER_TARGET: usize = 0x00b6_9900;
 /// `camInterface::ms_DominantRenderedDirector` (`0x1450ea1c0`, `0x144e6be10`).
 const CAM_CINEMATIC_DIRECTOR: usize = 0x098c_1470;
 const CAM_DOMINANT_DIRECTOR: usize = 0x098c_14e8;
+// camScriptDirector singleton getter at RVA 0x04ee7630 (title 1.0.2.1).
+const CAM_SCRIPT_DIRECTOR: usize = 0x099f_ecf0;
+const CAM_GAMEPLAY_DIRECTOR: usize = 0x099f_ece8;
+
+pub fn is_first_person_aim_camera_active() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // The title's IS_FIRST_PERSON_AIM_CAM_ACTIVE (1.0.2.1, RVA 0x117f370)
+    // reads this flag via the gameplay director getter and RVA 0x4f92d40.
+    unsafe {
+        let director = ((base + CAM_GAMEPLAY_DIRECTOR) as *const u64).read_unaligned();
+        ptr_ok(director) && ((director + 0xc2b) as *const u8).read() != 0
+    }
+}
 
 /// Verified RAGE `joaat` HUD component hashes (`0x14012ac20`, `0x1427899c7`, `0x1427899e9`).
 const HUD_QUICK_SELECT: u32 = 0x2c79_0e9c; // joaat("hud_quick_select"): Weapon / Equipment / Radio wheel
@@ -2308,6 +2324,19 @@ unsafe fn cinematic_camera_active_in(base: usize) -> bool {
         let cinematic = ((base + CAM_CINEMATIC_DIRECTOR) as *const u64).read_unaligned();
         let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
         ptr_ok(cinematic) && cinematic == dominant
+    }
+}
+
+pub fn is_script_camera_active() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: both slots are within the validated title image.
+    unsafe {
+        let script = ((base + CAM_SCRIPT_DIRECTOR) as *const u64).read_unaligned();
+        let dominant = ((base + CAM_DOMINANT_DIRECTOR) as *const u64).read_unaligned();
+        ptr_ok(script) && dominant == script
     }
 }
 

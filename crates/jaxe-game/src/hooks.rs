@@ -2421,6 +2421,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
+        cycle_distance: 0x422_45C0,
+        distance_at: 0xac,
+        hood_at: 0xd9,
     }),
     // Population density getters, ported from larp-amd 4.7 (GPL-3.0-or-later).
     population: Some(Population {
@@ -2479,6 +2482,10 @@ pub struct FirstPerson {
     /// that holds the view mode, a u32 at `view_mode_at` in it.
     pub view_state: usize,
     pub view_mode_at: usize,
+    /// Native third-person cycle and the fields it updates on the view manager.
+    pub cycle_distance: usize,
+    pub distance_at: usize,
+    pub hood_at: usize,
 }
 
 /// The hooks of the build with this BLAKE3 hash, if we have any for it.

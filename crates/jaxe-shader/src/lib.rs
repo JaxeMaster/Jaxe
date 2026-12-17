@@ -108,6 +108,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
 pub const SWITCHES: &[&str] = &[
     "JAXE_BVH_FENCES",
     "JAXE_HEAP_FIRST_LANE",
+    "JAXE_RT_MIN_T",
     "JAXE_HEAP_NONUNIFORM",
     "JAXE_HOST_WAVE",
     "JAXE_JOIN_EDGES",

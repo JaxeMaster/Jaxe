@@ -180,7 +180,7 @@ float4 texel(Corner c) : SV_Target {
                 edge_fade = exp(-od * 25.0);
             } else if (mode == 4u) {
                 suv = saturate(suv);
-                blur = od * 0.8 + 0.003;
+                blur = min(od * 0.25, 0.02) + 0.002; // light: a heavy blur made the strip stand out
             }
         }
     }
@@ -668,6 +668,22 @@ pub(crate) fn record(
         constants,
         warp && !blend,
     )
+}
+
+/// [`record`] of an opaque plane filling `back` whole (no letterbox, no exposure: applied when it is shown),
+/// turned by frame warp when `warp`: frame generation's copy of an SDR scene.
+pub(crate) fn record_whole(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    warp: bool,
+) -> bool {
+    let constants = [1.0f32.to_bits(), crate::hdr::paper_white().to_bits(), 0, 0, 0, 0, 0, 0];
+    draw(host, list, back, size, format, (plane, viewed), None, false, false, constants, warp)
 }
 
 fn hdr_constants(

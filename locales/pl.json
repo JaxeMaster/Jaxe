@@ -1,7 +1,9 @@
 {
   "tag": "pl",
   "name": "Polski",
-  "aliases": ["pl-PL"],
+  "aliases": [
+    "pl-PL"
+  ],
   "messages": {
     "advisor.nv_heap_fix": "[advisor] Napraw raz w PowerShell administratora: jaxe.exe nv-profile --mb 2048",
     "advisor.nv_heap_warn": "[advisor] Sterta shaderów NVIDIA ma domyślne 512 MiB (może powodować błędy 0x887A0005 Device Lost).",
@@ -203,6 +205,8 @@
     "setting.frame_rate.label": "Limit klatek",
     "setting.fsr_version.about": "Który skaler: FSR 3.1 (każda karta), FSR 4.1 (SI) lub wył. (skaler gry). Domyślnie: jak uruchomił launcher. Wspólne z launcherem.",
     "setting.fsr_version.label": "Technologia FSR",
+    "setting.full_size_reflections.about": "Przy globalnym oświetleniu Wysokim: odbicia na lakierze aut są śledzone w pełnej rozdzielczości zamiast połowy; szkło i woda bez zmian. Kosztuje nieco FPS. Tylko wersja 1.0.2.1.",
+    "setting.full_size_reflections.label": "Odbicia w pełnej skali",
     "setting.fur_display_quality.about": "Jakość futra.",
     "setting.fur_display_quality.label": "Jakość futra",
     "setting.gamma.about": "Gamma obrazu, 2,4 przy domyślnej wartości 15 (gamma x 0,0533 + 1,6).",
@@ -251,6 +255,8 @@
     "setting.ped_prop_max_texture_quality.label": "Tekstury akcesoriów",
     "setting.pom_quality.about": "Jakość mapowania paralaksy (POM).",
     "setting.pom_quality.label": "Jakość POM",
+    "setting.rain_fix.about": "Domyślnie podąża za launcherem. Wł. lub Wył. nadpisuje natychmiast. Misje i przerywniki zachowują własną pogodę.",
+    "setting.rain_fix.label": "Poprawka deszczu (F10)",
     "setting.reflection_quality.about": "Jakość odbić.",
     "setting.reflection_quality.label": "Jakość odbić",
     "setting.reflex.about": "Opóźnia logikę klatki dla mniejszego opóźnienia wejścia. Boost utrzymuje najwyższy zegar (NVIDIA).",
@@ -396,6 +402,7 @@
     "status.fsr_version_answers": "FSR {0} aktywny.",
     "status.not_readied": "niegotowy",
     "status.not_there": "Niedostępne: {0}.",
+    "status.rain_fix_unavailable": "Poprawka deszczu niedostępna: wymaga haka pogody dla wersji 1.0.2.1.",
     "status.reflex_next_frame": "Przekazano sterownikowi przy następnej klatce.",
     "status.reflex_refused": "Sterownik odrzucił ten tryb.",
     "status.render_size": "Renderowanie {0}x{1} -> wyjście {2}x{3}.",

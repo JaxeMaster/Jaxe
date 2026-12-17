@@ -136,6 +136,8 @@ impl std::fmt::Display for Binding {
 
 /// A usable file of the folder.
 struct File {
+    measured: Option<Box<File>>,
+    instrumented: std::sync::atomic::AtomicBool,
     path: PathBuf,
     /// The container, its digest set if the file's did not match.
     bytes: Vec<u8>,
@@ -246,6 +248,11 @@ pub(crate) fn rt_program(hash: &str) -> Option<usize> {
         "f607780aa8e502d0" => Some(6),
         _ => None,
     }
+}
+
+pub(crate) fn verify_gather() -> bool {
+    static VERIFY: OnceLock<bool> = OnceLock::new();
+    *VERIFY.get_or_init(|| std::env::var("JAXE_VERIFY_GATHER").as_deref() == Ok("1"))
 }
 
 /// `JAXE_RETIRE_RT7=1`: the seven older RT replacements are left out ([`retired_rt_file`]) and the translator's
@@ -380,6 +387,31 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         .map(|e| e.path())
         .filter(|p| p.is_file() && !(retire_rt() && retired_rt_file(p)))
         .collect();
+    for (flag, hash) in [
+        ("JAXE_FINAL_GATHER_0", "2dc364df5d3278b8"),
+        ("JAXE_FINAL_GATHER_1", "940c2635dc1312f4"),
+    ] {
+        if std::env::var(flag).as_deref() == Ok("1") {
+            let variant = if std::env::var("JAXE_FIXED_PARITY").as_deref() == Ok("1") {
+                "finalgather-static"
+            } else {
+                "finalgather"
+            };
+            let path = dir.join(variant).join(format!("{hash}.compute.dxil"));
+            if path.is_file() {
+                tracing::info!(hash, flag, variant, "FinalGather experiment requested");
+                paths.push(path);
+            } else {
+                tracing::warn!(hash, flag, "missing FinalGather test shader");
+            }
+        }
+    }
+    for (flag,hash) in [("JAXE_GI_HISTORY","34fb51b8a0312e82"),("JAXE_GI_NORMALS","f0c91b4d2578f5bf")] {
+        if std::env::var(flag).as_deref()==Ok("1") {
+            let path=dir.join("lighting-history").join(format!("{hash}.compute.dxil"));
+            if path.is_file() { paths.push(path); } else {tracing::warn!(hash,"lighting history shader unavailable");}
+        }
+    }
     paths.sort();
     let (declarations, paths): (Vec<PathBuf>, Vec<PathBuf>) = paths
         .into_iter()
@@ -392,6 +424,15 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let vignette = std::env::var("JAXE_VIGNETTE").is_ok_and(|v| v == "on" || v == "1");
     for path in paths {
         let path = match path.file_name() {
+            Some(name)
+                if verify_gather()
+                    && matches!(
+                        name.to_str(),
+                        Some("b58eb3ca6ee46427.compute.dxil" | "3592426e3e9142d8.compute.dxil")
+                    ) =>
+            {
+                dir.join("gather-verify").join(name)
+            }
             Some(name) if vignette && dir.join("vignette").join(name).is_file() => {
                 dir.join("vignette").join(name)
             }
@@ -526,6 +567,30 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         if let Err(why) = declared {
             refused += 1;
             tracing::warn!(file = %path.display(), "shader replacement interface refused: {why}");
+        }
+    }
+    if crate::lighting_probe::stats::configured() || crate::lighting_probe::guard::enabled() {
+        for ((hash, stage), file) in &mut files {
+            if *stage != "compute" || !crate::lighting_probe::stats::supported(hash) { continue; }
+            let Some(folder) = file.path.parent() else {continue};
+            let guard = crate::lighting_probe::guard::enabled()
+                && hash == crate::lighting_probe::guard::TEMPORAL;
+            if !guard && !crate::lighting_probe::stats::configured() { continue; }
+            let variant = if guard { "stability" } else { "counters" };
+            let path = folder.join(variant).join(format!("{hash}.compute.dxil"));
+            if !path.is_file() {
+                if guard { tracing::warn!(hash, "AMD irradiance guard shader missing, using normal shader"); }
+                continue;
+            }
+            match load(&path) {
+                Ok((_, mut counter)) => {
+                    counter.views.clone_from(&file.views);
+                    counter.heap = file.heap;
+                    counter.interface.clone_from(&file.interface);
+                    file.measured = Some(Box::new(counter));
+                }
+                Err(why) => tracing::warn!(hash, %why, "lighting counters unavailable, using normal shader"),
+            }
         }
     }
     REFUSED.fetch_add(refused, Relaxed);
@@ -714,6 +779,8 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         bytes[4..20].copy_from_slice(&digest);
     }
     let file = File {
+        measured: None,
+        instrumented: Default::default(),
         path: path.to_owned(),
         bytes,
         digest_set,
@@ -913,7 +980,24 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
     let file = file(hash, stage)?;
-    let with = match with_views(host, &file.views) {
+    if matches!(file.path.parent().and_then(Path::file_name).and_then(|s| s.to_str()),
+        Some("finalgather" | "finalgather-static" | "lighting-history")) {
+        use jaxe_shader::emit::{host_is_amd_vendor, view_heap_limit, view_title_limit};
+        if !host_is_amd_vendor() || view_heap_limit() != 999999 || view_title_limit() != 606782 {
+            tracing::warn!(hash, "FinalGather requires AMD and standard descriptor limits, using translation");
+            return None;
+        }
+    }
+    let original = file;
+    let file = if let Some(counter) = file.measured.as_deref() {
+        if crate::lighting_probe::stats::ready() {
+            counter
+        } else {
+            tracing::warn!(hash, "AMD lighting: no private counter binding, using normal shader");
+            file
+        }
+    } else { file };
+    let mut with = match with_views(host, &file.views) {
         Ok(with) => with,
         Err(why) => {
             REFUSED.fetch_add(1, Relaxed);
@@ -926,6 +1010,19 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    if verify_gather()
+        && stage == "compute"
+        && matches!(hash, "b58eb3ca6ee46427" | "3592426e3e9142d8")
+        && file.bindings.iter().any(|b| {
+            b.kind == 7
+                && b.space == ROOT_CBV_SPACE
+                && b.lower == u32::from(SLOT_RT_COUNTS)
+                && b.upper == b.lower
+        })
+        && !with.root_uavs.contains(&SLOT_RT_COUNTS)
+    {
+        with.root_uavs.push(SLOT_RT_COUNTS);
+    }
     let undeclared = file.bindings.iter().find_map(|b| {
         let unbounded = b.upper < b.lower || b.upper - b.lower >= 256;
         (unbounded || (b.lower..=b.upper).any(|r| !declared(&with, b, r))).then_some(b)
@@ -944,6 +1041,13 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     }
     *host = with;
     host.dxil = file.bytes.clone();
+    if !std::ptr::eq(original, file) {
+        original.instrumented.store(true, std::sync::atomic::Ordering::Release);
+        if crate::lighting_probe::guard::enabled() && hash == crate::lighting_probe::guard::TEMPORAL {
+            tracing::info!(hash, "AMD irradiance guard: temporal shader bound");
+        }
+        tracing::info!(hash, "AMD lighting: using instrumented shader");
+    }
     // The replacement's own code says how it reads its views: no place is
     // shown an unsigned twin for it (`crate::halves`).
     host.half_views.clear();
@@ -1260,4 +1364,9 @@ mod fast_compute_tests {
         assert_eq!(base.get(&("6d7fe7745ab9c6d8".to_owned(), "compute")), Some(&"rt"));
         assert!(!base.contains_key(&("43e24028d4a1faef".to_owned(), "pixel")));
     }
+}
+
+pub(crate) fn measured(hash: &str) -> bool {
+    crate::lighting_probe::stats::ready()
+        && file(hash, "compute").is_some_and(|f| f.instrumented.load(std::sync::atomic::Ordering::Acquire))
 }

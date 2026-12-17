@@ -2088,6 +2088,12 @@ impl HostTexture {
         &self.casts
     }
 
+    /// Only a view actually created counts, not merely a permitted cast.
+    /// formatviews::pair currently supports only R32_UINT -> RGB9E5.
+    pub(crate) fn viewed_as_rgb9e5(&self) -> bool {
+        self.cast_viewed.load(std::sync::atomic::Ordering::Relaxed) && self.casts.contains(&67)
+    }
+
     /// A view in one of its castable formats was made of it: counted once.
     pub(crate) fn note_cast_view(&self) {
         if !self

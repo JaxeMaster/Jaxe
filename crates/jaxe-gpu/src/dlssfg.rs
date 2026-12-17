@@ -1968,6 +1968,16 @@ pub(crate) fn present(
     // space first.
     let native = unsafe { shown.texture.GetDesc().Format };
     let convert = hdr10 && !crate::hdr::passthrough(base_space, native);
+    // Frame warp with FSR frame generation (`JAXE_FRAME_WARP_WITH_FG=1`): the copy generation reads is drawn
+    // turned by the mouse movement not yet read, so the title's frame and the ones made from it follow the
+    // mouse. Interface planes are copied apart and stay still; an interface already in the scene turns with it.
+    let warp = crate::framewarp::wanted_for_generation();
+    if warp {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::info!(hdr10, "frame warp: frame generation's picture is turned before generation");
+        }
+    }
     if convert {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
@@ -1989,7 +1999,7 @@ pub(crate) fn present(
         // one does (`crate::barriers::bracket`); our pictures and copies in
         // their states of rest, which they are left in.
         unsafe {
-            let shown_access = if convert {
+            let shown_access = if convert || warp {
                 crate::barriers::ACCESS_SHADER_RESOURCE
             } else {
                 crate::barriers::ACCESS_COPY_SOURCE
@@ -2002,23 +2012,28 @@ pub(crate) fn present(
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            if convert {
+            if convert || warp {
                 list.ResourceBarrier(&[transition(
                     &pictures.kept,
                     PICTURE_REST,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
                 )]);
-                if !crate::planes::record_hdr_whole(
-                    host,
-                    list,
-                    &pictures.kept,
-                    size,
-                    format,
-                    (&shown.texture, base_viewed, base_space),
-                    None,
-                    crate::hdr::Out::Pq,
-                    false,
-                ) {
+                let drawn = if hdr10 {
+                    crate::planes::record_hdr_whole(
+                        host,
+                        list,
+                        &pictures.kept,
+                        size,
+                        format,
+                        (&shown.texture, base_viewed, base_space),
+                        None,
+                        crate::hdr::Out::Pq,
+                        warp,
+                    )
+                } else {
+                    crate::planes::record_whole(host, list, &pictures.kept, size, format, &shown.texture, base_viewed, warp)
+                };
+                if !drawn {
                     failure = Some("the HDR scene could not be converted for generation".into());
                     convert_failed = true;
                 }

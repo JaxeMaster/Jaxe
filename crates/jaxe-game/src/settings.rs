@@ -69,6 +69,13 @@ pub enum Target {
     /// adaptive triggers, R2 notch and haptics, off or on live; the plain rumble stays. The launcher's
     /// "DualSense (PS5)" Off does not load them at all (the pad is then read as any other).
     DualSense,
+    /// Reflections at the full render size at global illumination quality
+    /// High (`jaxe_hle::reflections`, ported from larp PR #46, GPL-3.0-or-later):
+    /// 0 the title's half size, 1 full size for car paint.
+    FullSizeReflections,
+    /// Live override of the launcher free-roam rain fix (ported from
+    /// `skuza-oss/vodka`, GPL-3.0-or-later): default follows `JAXE_RAIN_FIX`.
+    RainFix,
     /// Display language for the layer's menu, overlay and advisor
     /// (`jaxe_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -101,6 +108,8 @@ impl Target {
             Target::Language => Some("English"),
             Target::FirstPerson => Some("off"),
             Target::DualSense => Some("on"),
+            Target::FullSizeReflections => Some("off"),
+            Target::RainFix => Some("as the launcher started it"),
         }
     }
 
@@ -124,6 +133,8 @@ impl Target {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::DualSense
+            | Target::FullSizeReflections
+            | Target::RainFix
             | Target::Language => false,
         }
     }
@@ -513,6 +524,26 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Now,
         env: Some("JAXE_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "full_size_reflections",
+        page: Page::Picture,
+        label: "Full-size reflections",
+        about: "At global illumination quality High: car paint's reflections traced at the full render size instead of half, without the title's upscale; glass and water stay as they are. Costs some frame rate. Game build 1.0.2.1 only.",
+        target: Target::FullSizeReflections,
+        choices: SWITCH,
+        when: When::Start("the reflection preset and its hooks are set once, before the title starts"),
+        env: None,
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain Fix override (F10)",
+        about: "Default follows the launcher. On or Off overrides it immediately. Missions and cutscenes keep their own rain.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "first_person",
@@ -1580,3 +1611,40 @@ pub const SETTINGS: &[Setting] = &[
         When::Now,
     ),
 ];
+
+#[cfg(test)]
+mod full_size_reflections_tests {
+    use super::{SETTINGS, Target, When};
+
+    #[test]
+    fn full_size_reflections_are_a_switch_of_the_menu_and_the_file_read_at_start() {
+        let s = SETTINGS
+            .iter()
+            .find(|s| s.key == "full_size_reflections")
+            .expect("full_size_reflections is no option");
+        assert_eq!((s.target, s.env), (Target::FullSizeReflections, None));
+        assert_eq!(
+            s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("off", 0.0), ("on", 1.0)]
+        );
+        assert!(matches!(s.when, When::Start(_)));
+        assert!(!s.target.in_block());
+        assert_eq!(s.target.layer_default(), Some("off"));
+    }
+
+    #[test]
+    fn rain_fix_is_a_live_override_following_the_launcher_default() {
+        let s = SETTINGS
+            .iter()
+            .find(|s| s.key == "rain_fix")
+            .expect("rain_fix is no option");
+        assert_eq!((s.target, s.env), (Target::RainFix, None));
+        assert_eq!(
+            s.choices.iter().map(|c| (c.text, c.value)).collect::<Vec<_>>(),
+            [("off", 0.0), ("on", 1.0)]
+        );
+        assert_eq!(s.when, When::Now);
+        assert!(!s.target.in_block());
+        assert_eq!(s.target.layer_default(), Some("as the launcher started it"));
+    }
+}
