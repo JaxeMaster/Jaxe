@@ -1,23 +1,34 @@
 # Run against the staged package, without starting a game or writing settings.
-param([Parameter(Mandatory)][string]$Package)
+param(
+    [Parameter(Mandatory)][string]$Package,
+    [switch]$Bundled,
+    [string]$Reference
+)
 $ErrorActionPreference = 'Stop'
 $Bin = (Resolve-Path -LiteralPath "$Package\bin").Path
-$launcher = Join-Path $Package 'jaxe-irradiance-limit.ps1'
+$launcher = Join-Path $Package $(if ($Bundled) { 'jaxe.ps1' } else { 'jaxe-irradiance-limit.ps1' })
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$profile = $ast.Find({
-    param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -eq 'Set-IrradianceLimitProfile'
-}, $true)
-if (!$profile) { throw 'Missing profile function' }
-if (!(Test-Path -LiteralPath "$Bin\jaxe-irradiance-limit.exe") -or
+# Load only settings and pure helpers. Never run the launcher, even when
+# testing an unpacked ZIP on a machine with a configured copy of the game.
+foreach ($node in $ast.EndBlock.Statements) {
+    if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+         $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
+            'Get-LinkedFrameGen','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+            'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
+            'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
+        ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+         $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+$exe = if ($Bundled) { 'jaxe.exe' } else { 'jaxe-irradiance-limit.exe' }
+if (!(Test-Path -LiteralPath "$Bin\$exe") -or
     !(Select-String -LiteralPath "$Package\Jaxe-Irradiance-Limit.cmd" -SimpleMatch '-NoGui -IrradianceLimit' -Quiet)) {
     throw 'Missing executable or launcher arguments'
 }
-# Only load the profile function. Deliberately start with conflicting settings.
-. ([scriptblock]::Create($profile.Extent.Text))
+# Deliberately start the diagnostic shortcut with conflicting settings.
 $launch = @{
     Summary = 'FSR Ultra Quality, 60 fps'
     Game = @{frame_rate='60'; taa='1'; motion_blur='off'; resolution='2560x1440'}
@@ -30,7 +41,7 @@ $launch.Game.tex_lod_scale_global = '1.5'
 foreach ($flag in 'ALIAS_SHARE','SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
     $launch.Env["JAXE_$flag"] = '1'
 }
-Set-IrradianceLimitProfile $launch
+Set-IrradianceLimitProfile $launch -Bundled:$Bundled
 if ($launch.Game.frame_rate -ne '0' -or $launch.Game.taa -ne 'default' -or
     $launch.Game.motion_blur -ne 'default' -or $launch.Game.upscaler_sharpening -ne '0.4' -or
     $launch.Game.reflection_quality -ne 'default' -or $launch.Game.directional_shadow_quality -ne 'default' -or
@@ -79,8 +90,94 @@ $expected = @{
     JAXE_RT_FAST_TRACE = '0'
     JAXE_SIGNED_GUIDE = '1'
 }
+if ($Bundled) {
+    $expected.Remove('JAXE_SHADER_REPLACE')
+    $expected.JAXE_RADEON_LIGHTING = '1'
+}
 foreach ($key in $expected.Keys) {
     if ($launch.Env[$key] -cne $expected[$key]) { throw "Profile mismatch at $key" }
 }
 if ($launch.Env.Count -ne $expected.Count) { throw 'Unexpected profile overrides' }
 Write-Output "Validated $($expected.Count) lighting settings, shader paths and shortcut."
+
+if (!$Bundled) { return }
+
+# Compare the shipped files with a clean build. A count alone won't detect
+# FinalGather built without clears, or a stale shader under the right name.
+$dir = Join-Path $Bin 'shader-replace'
+if (!(Test-RadeonLightingFiles $dir)) { throw 'Incomplete Radeon lighting shader package' }
+$built = (Resolve-Path "$PSScriptRoot\..\target\shader-replace").Path
+$files = @(Get-ChildItem -LiteralPath $built -File -Recurse)
+foreach ($file in $files) {
+    $name = $file.FullName.Substring($built.Length + 1)
+    if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath (Join-Path $dir $name)).Hash) {
+        throw "Stale shader or descriptor in release: $name"
+    }
+}
+if ($files.Count -ne @(Get-ChildItem -LiteralPath $dir -File -Recurse).Count) { throw 'Unexpected shader files in release' }
+
+# Optional byte comparison to the independently staged #109 capture.
+# Normal play omits two non-static FinalGather and five diagnostic variants.
+if ($Reference) {
+    $referenceDir = (Resolve-Path "$Reference\bin\shader-sort-Irradiance-Clear-Half").Path
+    $checked = 0
+    foreach ($file in Get-ChildItem -LiteralPath $referenceDir -File -Recurse) {
+        $name = $file.FullName.Substring($referenceDir.Length + 1)
+        if ($name.StartsWith('finalgather\') -or $name.Contains('\counters\')) { continue }
+        $candidate = Join-Path $dir "radeon-lighting\$name"
+        if (!(Test-Path -LiteralPath $candidate)) { $candidate = Join-Path $dir $name }
+        if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $candidate).Hash) {
+            throw "Different from capture: $name"
+        }
+        $checked++
+    }
+    if ($checked -ne 162) { throw "Expected 162 reference files, checked $checked" }
+    Write-Output "Matched $checked shader and descriptor files from the capture."
+}
+
+# Exercise the real Get-Launch path used by Play and Compile Shaders.
+function Get-UltrawideSize { $null }
+function Test-WindowsHdr { $false }
+function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
+$Root = $Package
+$hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
+$Defaults.Resolution = '1440p'
+$Defaults.UpscaleQuality = 'Ultra Quality'
+$Defaults.FrameRate = '60'
+$Defaults.CompileThreads = 'Few'
+$normal = Get-Launch $hw $Defaults
+foreach ($key in $expected.Keys) {
+    if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }
+    if ($normal.Env[$key] -cne $expected[$key]) { throw "Normal Play lost $key" }
+}
+foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS','SHADER_REPLACE','FRAME_RATE') {
+    if ($normal.Env.Contains("JAXE_$key")) { throw "Unexpected default JAXE_$key" }
+}
+if ($normal.Game.frame_rate -ne '60' -or $normal.Game.upscaler_mode -ne 'ultra quality' -or
+    $normal.Game.resolution -ne '2560x1440' -or $normal.Env.JAXE_PRELOAD_THREADS -ne 'low') {
+    throw 'Normal Play overwrote display or worker choices'
+}
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
+$off = Get-Launch $hw $Defaults
+if ($off.Env.JAXE_IRRADIANCE_GUARD -or $off.Env.JAXE_RADEON_LIGHTING -or
+    $off.Env.JAXE_FAST_COMPUTE_SHADERS -ne 1 -or $off.Env.JAXE_RT_FAST_TRACE -ne 1) { throw 'Opt-out failed' }
+$Defaults.Extra = 'JAXE_LOG=info;JAXE_IRRADIANCE_LIMIT_TRACE=0'
+$custom = Get-Launch $hw $Defaults
+if ($custom.Env.JAXE_LOG -ne 'info' -or $custom.Env.JAXE_IRRADIANCE_LIMIT_TRACE -ne '0') { throw 'Extra lost priority' }
+$Defaults.Extra = 'JAXE_SHADER_REPLACE=custom'
+if ((Get-Launch $hw $Defaults).Env.JAXE_IRRADIANCE_GUARD) { throw 'Changed custom shader directory' }
+$Defaults.Extra = ''
+foreach ($gen in 'RDNA2','RDNA3','RDNA3.5','Other') {
+    $hw.Gen = $gen
+    if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw "Unexpected default on $gen" }
+}
+$hw.Gen = 'RDNA3'
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
+if ((Get-Launch $hw $Defaults).Env.JAXE_IRRADIANCE_GUARD -ne '1') { throw 'AMD opt-in failed' }
+$Defaults.Engine = 'RX 6000 build'
+if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw 'Changed old engine' }
+$Defaults.Engine = 'Auto'
+$hw.IsAMD = $false
+$hw.Gen = 'Other'
+if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw 'Changed non-AMD GPU' }
+Write-Output "Validated $($files.Count) packaged shader files, normal Play, overrides and hardware selection."

@@ -156,7 +156,7 @@ fn compile(
     from: &Path,
     to: &Path,
     profile: &str,
-    define: Option<&str>,
+    defines: &[&str],
 ) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
     let mut command = Command::new(dxc);
@@ -175,7 +175,7 @@ fn compile(
             "-O3",
             "-Qstrip_reflect",
         ])
-        .args(define.into_iter().flat_map(|symbol| ["-D", symbol]))
+        .args(defines.iter().flat_map(|&symbol| ["-D", symbol]))
         .arg("-I")
         .arg(include_dir)
         .arg(from)
@@ -212,6 +212,10 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("finalgather"),
         &repo.join("target").join("shader-replace").join("finalgather-static"),
     );
+    radeon_lighting(
+        &repo.join("shaders").join("replace"),
+        &repo.join("target").join("shader-replace").join("radeon-lighting"),
+    );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).
     replacements_in(
@@ -225,6 +229,81 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("fast-cs"),
         &repo.join("target").join("shader-replace").join("fast-cs"),
     );
+}
+
+/// Ship just the eleven different programs used during normal play. Reuse
+/// the release's other shaders and sidecars, including the fixed triangle
+/// reads in both gather shaders. Keep the existing experiments untouched.
+fn radeon_lighting(src: &Path, out: &Path) {
+    println!("cargo:rerun-if-env-changed=JAXE_LIGHTING_DXC");
+    let compiler = dxc();
+    // The RX 9070 XT capture used a newer DXC for these four shadows.
+    let shadow_compiler = std::env::var_os("JAXE_LIGHTING_DXC")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| compiler.clone(), PathBuf::from);
+    let mut newest = modified(&Path::new(env!("CARGO_MANIFEST_DIR")).join("build.rs"));
+    newest_include(src.parent().expect("shaders directory"), &mut newest);
+    // A compiler path change can select an older binary. Keep this stamp
+    // outside shader-replace so it never gets packaged or loaded as DXIL.
+    let stamp_path = out.parent().unwrap().with_file_name("radeon-compilers.txt");
+    let compilers = format!("{compiler:?}\n{shadow_compiler:?}");
+    let changed = std::fs::read_to_string(&stamp_path).ok().as_ref() != Some(&compilers);
+    let build = |dxc: &Path, folder: &str, hash: &str, variant: &str, flags: &[&str]| {
+        let path = src.join(folder).join(format!("{hash}.compute.hlsl"));
+        assert!(path.is_file(), "missing {}", path.display());
+        let dest = out.join(variant);
+        std::fs::create_dir_all(&dest).expect("create Radeon lighting folder");
+        let to = dest.join(format!("{hash}.compute.dxil"));
+        let stamp = modified(&path).max(newest).max(modified(dxc));
+        if !changed && modified(&to).is_some_and(|made| Some(made) >= stamp) {
+            return;
+        }
+        compile(dxc, src, &path, &to, "cs_6_6", flags).unwrap_or_else(|e| panic!("{e}"));
+    };
+    for hash in [
+        "4e816e1ef600ddcf",
+        "559d9f0184e15fe3",
+        "b1eb5db361c10621",
+        "c07823591d4c66c0",
+    ] {
+        build(&shadow_compiler, "", hash, "", &[]);
+    }
+    for hash in ["f22a76fcb967ee59", "f607780aa8e502d0"] {
+        build(&compiler, "", hash, "", &["precise="]);
+    }
+    // compile() adds JAXE_FIXED_PARITY for finalgather-static.
+    for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
+        build(
+            &compiler,
+            "finalgather",
+            hash,
+            "finalgather-static",
+            &["JAXE_GI_CLEAR=1", "JAXE_AGE_GUARD=1", "JAXE_GI_HALF_CLEAR=1"],
+        );
+    }
+    for hash in ["34fb51b8a0312e82", "f0c91b4d2578f5bf"] {
+        build(
+            &compiler,
+            "lighting-history",
+            hash,
+            "lighting-history",
+            &["JAXE_GI_HALF_CLEAR=1"],
+        );
+    }
+    build(
+        &compiler,
+        "lighting-history",
+        "34fb51b8a0312e82",
+        "lighting-history/stability",
+        &[
+            "JAXE_GI_HALF_CLEAR=1",
+            "JAXE_LIGHTING_STATS=1",
+            "JAXE_IRRADIANCE_GUARD=1",
+        ],
+    );
+    if changed {
+        std::fs::write(stamp_path, compilers).expect("record Radeon shader compilers");
+    }
 }
 
 fn replacements_in(sources: &Path, out: &Path) {
@@ -286,7 +365,7 @@ fn replacements_in(sources: &Path, out: &Path) {
                     path,
                     &variant,
                     profile,
-                    Some("JAXE_VERIFY_GATHER"),
+                    &["JAXE_VERIFY_GATHER"],
                 )
             {
                 failed.push(e);
@@ -302,7 +381,7 @@ fn replacements_in(sources: &Path, out: &Path) {
             path,
             &to,
             profile,
-            None,
+            &[],
         ) {
             failed.push(e);
         }

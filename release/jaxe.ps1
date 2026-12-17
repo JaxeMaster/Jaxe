@@ -58,8 +58,13 @@ $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 if ($IrradianceLimit) {
     if (!$NoGui -or $Benchmark -or $Tune) { throw 'Use Jaxe-Irradiance-Limit.cmd to launch this profile.' }
-    $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
-    if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+    # The standalone archive has its own binary. The normal distribution
+    # can replay the same experiment using its bundled lighting variants.
+    $standaloneLighting = (Split-Path -Leaf $PSCommandPath) -eq 'jaxe-irradiance-limit.ps1'
+    if ($standaloneLighting) {
+        $Exe = Join-Path $Bin 'jaxe-irradiance-limit.exe'
+        if (!(Test-Path -LiteralPath $Exe -PathType Leaf)) { throw "Missing $Exe" }
+    }
 }
 $ExeMain = $Exe
 # RX 6000 engine: 2026.12.12.2's jaxe.exe, the last one RX 6000 players found stable (12.13.1 and later: 'device removed'
@@ -515,6 +520,48 @@ function Get-LinkedFrameGen($key, $v) {
     if ($v -eq 'FSR-FG 2x') { return 'FSR 2x' }
     return 'Off'
 }
+# Shared with the standalone #109 capture. Even when log output is filtered,
+# the count-table copies and both surrounding GPU barriers must still run.
+function Set-RadeonLighting($e) {
+    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    $e.JAXE_SUBRENDER_WORKERS = '5'
+    # The RX 9000 preset gained these switches after the reference launcher.
+    $e.JAXE_ALIAS_SHARE = '0'
+    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+        $e.Remove("JAXE_$flag")
+    }
+    # The guard needs the ordered graphics queue. Broad probe captures would
+    # disable the limit trace and change the synchronization under test.
+    foreach ($flag in 'ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
+            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
+            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
+        $e["JAXE_$flag"] = '0'
+    }
+    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
+            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
+            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
+            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
+            'IRRADIANCE_LIMIT_TRACE') {
+        $e["JAXE_$flag"] = '1'
+    }
+}
+
+# A fast-cs file with the same hash cannot substitute for guarded history or half clears.
+function Test-RadeonLightingFiles($dir) {
+    $required = @(
+        '4e816e1ef600ddcf','559d9f0184e15fe3','b1eb5db361c10621','c07823591d4c66c0',
+        'f22a76fcb967ee59','f607780aa8e502d0',
+        'finalgather-static\2dc364df5d3278b8','finalgather-static\940c2635dc1312f4',
+        'lighting-history\34fb51b8a0312e82','lighting-history\f0c91b4d2578f5bf',
+        'lighting-history\stability\34fb51b8a0312e82'
+    )
+    foreach ($name in $required) {
+        $path = Join-Path $dir "radeon-lighting\$name.compute.dxil"
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+    }
+    Test-Path -LiteralPath (Join-Path $dir 'fast-cs\b1317a69b11072be.compute.dxil') -PathType Leaf
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -910,7 +957,20 @@ function Get-Launch($hw, $s) {
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $e[$k] = $v } }
+    $extra = @{}
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    # Only RX 9000 on the current engine has gameplay evidence. A custom shader
+    # directory owns its own variants. Never reinterpret the RX 6000 package.
+    $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $hw.Gen -eq 'RDNA4' }
+    $extra.Remove('JAXE_RADEON_LIGHTING')
+    if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
+        Set-RadeonLighting $e
+        $e.JAXE_RADEON_LIGHTING = '1'
+        # Keep every copy. Suppress the four verbose records per frame unless
+        # logging was explicitly requested. The capture still uses full info.
+        if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
+    }
+    foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
     # Force the game's documented on value for a temporal lighting comparison.
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
@@ -943,6 +1003,7 @@ function Get-Launch($hw, $s) {
     if ($s.Extra -match 'JAXE_CARD_BUDGET_MB=(\d+)') { $cmd += @('--card-budget', $Matches[1]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    if ($e.JAXE_RADEON_LIGHTING -eq '1') { $sum += ', Radeon lighting' }
     if ($taa -eq 'On (TAA 1)') { $sum += ', TAA 1' }
     elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
     elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
@@ -2393,15 +2454,22 @@ function Start-Benchmark($s, $hw) {
 }
 # Reproduce the Radeon lighting run with its GPU copies, barriers and counters.
 # Keep the rest of the user's graphics and hardware profile.
-function Set-IrradianceLimitProfile($launch) {
-    $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
-    foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
-            'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
-            'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
-            'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
-        if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
-            throw "Incomplete irradiance profile. Missing $required"
+function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
+    if ($Bundled) {
+        $launch.Env.Remove('JAXE_SHADER_REPLACE')
+        $launch.Env.JAXE_RADEON_LIGHTING = '1'
+    } else {
+        $profile = Join-Path $Bin 'shader-sort-Irradiance-Clear-Half'
+        foreach ($required in 'lighting-history\stability\34fb51b8a0312e82.compute.dxil',
+                'lighting-history\f0c91b4d2578f5bf.compute.dxil','fast-cs\b1317a69b11072be.compute.dxil',
+                'finalgather-static\940c2635dc1312f4.compute.dxil','finalgather-static\2dc364df5d3278b8.compute.dxil',
+                'f22a76fcb967ee59.compute.dxil','f607780aa8e502d0.compute.dxil') {
+            if (!(Test-Path -LiteralPath (Join-Path $profile $required) -PathType Leaf)) {
+                throw "Incomplete irradiance profile. Missing $required"
+            }
         }
+        $launch.Env.JAXE_SHADER_REPLACE = $profile
+        $launch.Env.Remove('JAXE_RADEON_LIGHTING')
     }
     $launch.Game['frame_rate'] = '0'
     # The observed run used the pre-12.16 High profile. Keep the two
@@ -2416,31 +2484,11 @@ function Set-IrradianceLimitProfile($launch) {
     $launch.Game['upscaler_sharpening'] = '0.4'
     $launch.Summary = ($launch.Summary -replace '\b\d+ fps\b', 'uncapped') + ', irradiance limit trace'
     $e = $launch.Env
-    $e.JAXE_SHADER_REPLACE = $profile
-    $e.JAXE_FAST_COMPUTE_SHADERS = 'b1317a69b11072be'
+    Set-RadeonLighting $e
     $e.JAXE_PRELOAD_THREADS = '24'
-    $e.JAXE_SUBRENDER_WORKERS = '5'
     $e.JAXE_LOG = 'info'
+    $e.JAXE_FRAME_RATE = '0'
     $e.Remove('JAXE_LIGHTING_TAA')
-    # The RX 9000 preset gained these switches after the reference launcher.
-    $e.JAXE_ALIAS_SHARE = '0'
-    foreach ($flag in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS') {
-        $e.Remove("JAXE_$flag")
-    }
-    # The guard needs the ordered graphics queue. Broad probe captures would
-    # disable the limit trace and change the synchronization under test.
-    foreach ($flag in 'FRAME_RATE','ASYNC_COMPUTE','ONE_QUEUE','LIGHTING_SYNC','LIGHTING_PROBES',
-            'LIGHTING_DEEP','LIGHTING_STATS','LIGHTING_EDGES','REFLECTION_PROBES','PROBE_CHAIN',
-            'PROBE_WRITERS','FILTER_STATS','GUIDE_LEGACY','RT_FAST_TRACE') {
-        $e["JAXE_$flag"] = '0'
-    }
-    foreach ($flag in 'BARRIER_ORDER_FIX','RT_CURRENT_FRAME','LOCAL_SHADOW_ISOLATION',
-            'FINAL_GATHER_0','FINAL_GATHER_1','FINAL_GATHER_SYNC','FIXED_PARITY','GI_HISTORY',
-            'GI_NORMALS','REFLECTION_TRACK','SIGNED_GUIDE','RDNA_REFLECTIONS','REFLECTION_RULES',
-            'REFLECTION_SYNC','PROBE_CHAIN_SYNC','LIGHTING_MONITOR','IRRADIANCE_GUARD',
-            'IRRADIANCE_LIMIT_TRACE') {
-        $e["JAXE_$flag"] = '1'
-    }
 }
 
 function Start-Game($s, $hw) {
@@ -2473,6 +2521,11 @@ function Start-Game($s, $hw) {
     Install-BundledSave
     [void](Sync-FromGame)
     $l = Get-Launch $hw $s
+    $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
+    if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
+        Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
+        return
+    }
     # A DualSense connected: its adaptive triggers, light bar, R2 notch, haptics and touchpad come from jaxe's own HID
     # reader, which only runs while SDL does not read the pads; SDL is pointed at an empty folder so it stays out.
     # Any other pad keeps SDL. JAXE_DS_TRIGGERS=0 or JAXE_DUALSENSE=0 in Extra keeps SDL too.
@@ -2561,7 +2614,7 @@ function Start-Game($s, $hw) {
     }
     Set-FrameGenKey $l
     if ($script:IrradianceLimit) {
-        Set-IrradianceLimitProfile $l
+        Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
     Set-GameSettings $l.Game
@@ -8726,6 +8779,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_RADEON_LIGHTING', '0', 'Lighting flicker fix. On by default on RX 9000 with the current engine. 0 disables it, 1 opts in on other Radeon cards. Requires the bundled shaders.')
         ,@('JAXE_LIGHTING_MONITOR', '0', 'AMD test: disable automatic bright and dark flicker sampling in the play log.')
         ,@('JAXE_LIGHTING_SYNC', '1', 'AMD test: enable extra synchronization before lighting passes. Off by default.')
         ,@('JAXE_FINAL_GATHER_SYNC', '1', 'AMD test: order GPU work before and after the two FinalGather dispatches only.')

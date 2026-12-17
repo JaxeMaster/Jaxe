@@ -1,18 +1,52 @@
 # Radeon lighting and irradiance diagnostics for [#93](https://github.com/JaxeMaster/Jaxe/issues/93)
 
-## Reproduce the observed profile
+## Normal Play
 
-Build on Windows from the repository root with the usual Jaxe prerequisites and a Windows SDK with DXC. These commands produce a separate launcher, executable and shader directory. They leave the game installation untouched.
+On RX 9000 with the current engine, Play and Compile Shaders select the Radeon lighting variants automatically. No custom executable, shader directory or Advanced variables are needed. The settings snapshot should show `JAXE_RADEON_LIGHTING=1`. The trigger is the detected GPU generation, independent of the selected preset.
+
+- For an A/B comparison, set `JAXE_RADEON_LIGHTING=0` in Advanced variables and restart. Remove the override to restore automatic selection.
+- On other AMD cards using the current engine, use `JAXE_RADEON_LIGHTING=1` to test. The separate RX 6000 engine, custom shader directories and non-AMD cards keep their own paths.
+- Individual Advanced variables still take precedence in normal play. Start with an empty list when reproducing. In particular, enabling all fast compute replacements can overwrite both FinalGather passes and both history shaders **after** selection. Keep `JAXE_FAST_COMPUTE_SHADERS=b1317a69b11072be`.
+- Normal Play keeps the player's graphics settings, FPS cap and compiler worker selection. It uses five recording workers. It leaves the driver's conservative automatic shader worker limit intact. The diagnostic shortcut deliberately changes these settings for reproduction.
+- The allocation readbacks stay active even when their log lines are filtered. For a short capture, set `JAXE_LOG=info` in Advanced variables and restart. Remove it afterwards. Four records per active frame can grow the log quickly.
+
+## What was missing in v2026.12.17.1
+
+The tag included the code from [#109](https://github.com/JaxeMaster/Jaxe/pull/109), including the updated shadow sources. The public ZIP used the ordinary RX 9000 preset. It omitted the standalone launcher, its executable and its shader directory. Normal Play never set the guard or allocation trace, and the ZIP lacked the guarded temporal shader. The standard fixed-parity files also lacked the capture's clear and age flags. Checking source presence or comparing only shader hash names misses these differences.
+
+The normal release now shares the existing executable, shader directory, descriptors and both committed-hit fixes. Cargo adds eleven programs under `bin/shader-replace/radeon-lighting/` once packaged. The GPU loader selects six root substitutions by filename, takes the static FinalGather and history programs from this directory, and retains the ordinary root's view and interface declarations. The guard looks up its measured variant relative to the selected history program.
+
+| Programs | Build requirements |
+| --- | --- |
+| `4e816e1ef600ddcf`, `559d9f0184e15fe3`, `b1eb5db361c10621`, `c07823591d4c66c0` | Shadow fixes built with the capture's newer DXC |
+| `f22a76fcb967ee59`, `f607780aa8e502d0` | Reference traversal and irradiance control with `-Dprecise=` |
+| `finalgather-static/{2dc364df5d3278b8,940c2635dc1312f4}` | Fixed parity, GI clear, half clear and age guard together |
+| `lighting-history/{34fb51b8a0312e82,f0c91b4d2578f5bf}` | Temporal history and corrected normals with half clear |
+| `lighting-history/stability/34fb51b8a0312e82` | Half clear, lighting stats and irradiance guard together |
+
+## Build and verify the release
+
+Use a clean Windows checkout. The measured compiler pair is Windows SDK 10.0.26100.0 DXC 1.8.2502.11 for the ordinary set and DXC 1.9.2609.5 for the four shadows. Point the second path at your local installation. Without `JAXE_LIGHTING_DXC` the build uses the ordinary compiler for both. Such a build needs separate validation.
 
 ```powershell
+$env:DXC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe'
+$env:JAXE_LIGHTING_DXC = 'C:\tools\dxc-1.9.2609.5\bin\x64\dxc.exe'
 cargo build --locked --release -p jaxe
-$package = .\tools\stage-irradiance-limit.ps1 -VerifyReference
-.\tools\test_lighting_launcher.ps1 -Package $package
+$reference = .\tools\stage-irradiance-limit.ps1 -SdkDxc $env:DXC -VerifyReference
+.\tools\test_lighting_launcher.ps1 -Package $reference
 ```
 
-The reference used DXC 1.9.2609.5 via the `DXC` environment variable during the Cargo build and the Windows SDK 10.0.26100.0 compiler (1.8.2502.11) for the other profile shaders. Pass `-SdkDxc` to select the SDK executable. The staging script verifies all 169 shader and descriptor files by relative path and SHA-256. With different compiler versions omit `-VerifyReference` to allow a warning and inspect `shader-profile.sha256`. Treat a different digest as a separate build.
+Package the new executable, `release/jaxe.ps1`, `release/Jaxe-Irradiance-Limit.cmd` and **all** of `target/shader-replace` recursively under `bin/shader-replace` alongside the usual runtime files. The standalone reference directory is for comparison and does not go in the public ZIP. Extract the actual candidate ZIP into an empty folder. Run this from the build checkout, with the path pointing at the extracted folder containing `jaxe.ps1`.
 
-Copy the contents of the resulting directory into a configured Jaxe release with the game closed. Start **Jaxe-Irradiance-Limit.cmd**. The regular launcher and executable keep their original names. To leave this profile, close the game and start the regular launcher. Launchers write the game's settings as usual.
+```powershell
+.\tools\test_lighting_launcher.ps1 -Bundled -Package $unpacked -Reference $reference
+```
+
+The test checks the ordinary Play settings, opt-out, manual overrides, hardware selection, old engine, diagnostic profile and packaged bytes. This revision has 183 files in the release shader tree and matches 162 of the standalone files. The other seven are two non-static FinalGather and five diagnostic counter variants that normal play never requests. The 169-file reference manifest for the December 17 capture is `52e3109f30797f38b7cf9e9a0e9cc173b1474ac1e2c9534e36cf1247279d03c3`. Only the two committed-hit gather shaders changed from the December 16 capture. Review any future digest change against the per-file manifest.
+
+## Reproduce the observed profile
+
+Close the game. In a configured release, select 1440p, FSR 4.1 Ultra Quality, default GI, RT on and frame generation off. Run **Jaxe-Irradiance-Limit.cmd** or `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\jaxe.ps1 -NoGui -IrradianceLimit`. The latter always uses the bundled path. A separately staged profile also works and the shortcut prefers its dedicated script when present. To return to ordinary settings, close the game and use Play. To disable the default lighting changes as well, use the opt-out above.
 
 The shortcut selects the new engine, 24 shader preload workers, five subrender workers, uncapped frame rate, default title TAA, default directional shadows and reflections, default motion blur and 0.4 sharpening. As in the original run it leaves local shadow quality and the global texture LOD scale untouched. It also disables alias sharing and omits the newer RX 9000 memory and graphics-copy overrides. It keeps the saved resolution, upscaler, frame generation and RT selections. The observed machine used an RX 9070 XT, Series X settings, 2560×1440, FSR 4.1 Ultra Quality, default GI, RT on and frame generation off. The shortcut sets info logging, including in shells that inherited a different `RUST_LOG`.
 
@@ -23,11 +57,15 @@ The shortcut selects the new engine, 24 shader preload workers, five subrender w
 - **Irradiance guard.** `JAXE_IRRADIANCE_GUARD=1` tracks pairs of shadow-trace dispatch arguments. The guarded temporal replacement checks for an extreme workload switch and validates history before changing lighting. Its counters distinguish eligibility from pixels changed. The profile does not impose a minimum work count.
 - **Irradiance trace.** `JAXE_IRRADIANCE_LIMIT_TRACE=1` and `JAXE_LIGHTING_MONITOR=1` capture the 88-byte count table before and after the allocator, table update and both scheduler calls. The allocator and update also sample byte 28 of each declared constant source when readable. Each copy group has GPU barriers on both sides. The extra copies, ordering and logging can affect timing. Removing them changes the experiment. Keep the wider probe chain off because it takes precedence over this trace.
 
-The regular AMD build includes the lightweight picture monitor, ray-start guard and texture readback protection by default. The separate profile explicitly selects the extra replacements, synchronization and allocation trace. The four shadow shader source changes also apply when rebuilding the normal replacement set.
+## December 17 gameplay result
+
+On the RX 9070 XT the player reported visible flickering with the stock release and no visible flickering with the staged profile using the same official executable. In the five minutes beginning with the first allocation record, the monitor sampled **16,147 frames** with **zero severe dark events** and 168 candidates. All **11,896** allocation groups had one allocator, one update and two scheduler calls. Both sampled limit sources agreed in all groups. The analyzer reported zero missed, full or failed readbacks. Some frames have no allocation group.
+
+The two sessions differed in settings as well as GPU work. The monitor can miss localized changes. Test ordinary Play separately against the shortcut before release. Keep the same save, camera sweep, time of day, graphics settings, cache state and duration. Compare a stock opt-out run, normal Play and the diagnostic shortcut. Record visual results, severe events, frame times, memory pressure and GPU resets. If simplifying the profile, vary one factor at a time, especially GPU copies versus log output.
 
 ## Check a run
 
-Check `logs/settings-*.txt` for the expected switches. Look for `AMD irradiance guard: temporal shader bound`, `AMD irradiance allocation`, the shader replacement count and any rejected bindings in `logs/run-*.log.err`. Use the analyzer on that file.
+Check `logs/settings-*.txt` for the expected switches. With info logging, the bundled path should report `guarded=true`, both static FinalGather variants, one fast addition, 91 usable replacements and zero refusals on this revision. A loaded variant alone cannot establish that its descriptor limits and private counters passed at runtime. Look for `AMD irradiance guard: temporal shader bound`, `AMD irradiance allocation`, the shader replacement count and any rejected bindings in `logs/run-*.log.err`. Use the analyzer on that file.
 
 ```powershell
 $log = 'path\to\run.log.err'
