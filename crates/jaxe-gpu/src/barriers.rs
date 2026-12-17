@@ -2080,9 +2080,9 @@ pub(crate) fn title_transition(
     title_groups(list, 1, std::ptr::from_ref(&group).cast());
 }
 
-/// Order the histogram clear before its depth-weighted accumulation dispatch.
+/// Order compute UAV producers and consumers (histogram and phone lighting).
 /// This is a compute UAV dependency only. No fence or CPU wait.
-pub(crate) fn histogram_wait(list: &HostList) {
+pub(crate) fn compute_uav_wait(list: &HostList) {
     let order = Global {
         sync: [SYNC_COMPUTE_SHADING; 2],
         access: [ACCESS_UNORDERED_ACCESS; 2],

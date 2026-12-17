@@ -54,9 +54,9 @@
 //! **The budget.** The title's counter `g_mem_stream_pool_used` is kept as
 //! the title's pager keeps it, under the title's own lock
 //! (`g_xmem_pager_lock`, through the title's lock functions): a block adds
-//! its chunk's size rounded to 64 KiB at the map's success, a new small
+//! its chunk's size rounded to 64 KiB before the first allocation, a new small
 //! page adds 64 KiB, a small page emptied takes it back. A map whose
-//! estimate does not fit under `g_mem_stream_pool_budget` is refused and
+//! whole-block reservation does not fit under `g_mem_stream_pool_budget` is refused and
 //! sets `g_mem_stream_starved`; a new small page is refused when the
 //! counter stands at the budget. The peak is kept. This module keeps its
 //! own count from what it holds, for the frame line beside the title's.
@@ -377,8 +377,9 @@ fn lower_budget() {
             .join(", ")
     };
     tracing::info!(
-        "streamed memory: the title's pool budget lowered from {} MB to {} MB (--stream-budget), its category budgets from {} MB to {} MB",
+        "streamed memory: the title's pool budget from {} MB to {} MB (category target {} MB), its category budgets from {} MB to {} MB",
         own >> 20,
+        kept_total(asked, own) >> 20,
         asked >> 20,
         mb(0),
         mb(1)
@@ -389,7 +390,7 @@ fn lower_budget() {
 /// budgets are lowered (and moved by `JAXE_STREAM_AUTO`). The total pool also admits loads that category fitting
 /// cannot discard (what the phone's screen and a map need to finish opening): lowered, near the card's target
 /// those were refused and the phone's screen stayed black until the world gave pages back (issue #94). From
-/// victory-bogdy V2.4 `pager.rs` (GPL-3.0-or-later). Off by default; the launcher turns it on per series.
+/// victory-bogdy V2.4 `pager.rs` (GPL-3.0-or-later). The AMD launcher enables it for automatic streaming.
 fn keep_total() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -917,7 +918,7 @@ impl Locked {
                 }
                 return Pause::Menu { ceiling };
             }
-            if CEILING.load(Relaxed) == 0 && budget == lowered && PAUSE_SAID.load(Relaxed) == 0 {
+            if CEILING.load(Relaxed) == 0 && budget == kept_total(lowered, OWN.load(Relaxed)) && PAUSE_SAID.load(Relaxed) == 0 {
                 return Pause::Off;
             }
             CEILING.store(0, Relaxed);
@@ -1393,7 +1394,8 @@ impl State {
         // At or past it: a budget stepping back from a loan stands at the
         // use, never under it ([`repaid`]), but no small page may take the
         // use past it.
-        if t.used() >= t.budget() && !t.lend(PAGE as u64) {
+        if t.budget().saturating_sub(t.used()) < PAGE as u64 && !t.lend(PAGE as u64) {
+            t.starve();
             add(REFUSED_BUDGET, 1);
             return None;
         }
@@ -1533,24 +1535,27 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
     let count = virtuals + physicals;
     // SAFETY: as above.
     let size = |i: usize| unsafe { chunk(map, i).add(2).read_unaligned() };
-    // The title's estimate before any hand-out: blocks by their 64 KiB, the
-    // slots of the small chunks (4 KiB each, summed in 32 bits) by the 64
-    // KiB pages they would fill together.
-    let (mut slots, mut blocks) = (0u32, 0u64);
+    // VODKA 7bb21547 / Larp #2411. Reserve whole blocks now. A small
+    // chunk may fit a page we already paid for, even at the pool limit.
+    let mut blocks = 0u64;
     for i in 0..count {
-        let s = size(i);
-        if s.wrapping_add(4095) < 0x10000 {
-            slots = slots.wrapping_add((s.wrapping_add(4095) & 0xF000) as u32);
-        } else {
-            blocks = blocks.wrapping_add(round64k(s));
+        let bytes = size(i);
+        if bytes >= BIG {
+            let Some(sum) = bytes.checked_next_multiple_of(PAGE as u64)
+                .and_then(|n| blocks.checked_add(n)) else {
+                t.starve();
+                add(REFUSED_BUDGET, 1);
+                return false;
+            };
+            blocks = sum;
         }
     }
-    let total = blocks.wrapping_add(u64::from(slots.wrapping_add(0xFFFF) & 0xFFFF_0000));
     t.settle();
     // As the budget stands before any loan of this map's (for the map, or
     // for a new small page of it): a map refused after them takes them back.
     let before = t.loans();
-    if t.used().wrapping_add(total) > t.budget() && !t.lend(total) {
+    let used = t.used();
+    if blocks != 0 && used.checked_add(blocks).is_none_or(|n| n > t.budget()) && !t.lend(blocks) {
         t.unlend(before);
         t.starve();
         add(REFUSED_BUDGET, 1);
@@ -1564,6 +1569,7 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
         ));
         return false;
     };
+    t.set_used(used + blocks);
     let mut done = 0;
     for i in 0..count {
         let s = size(i);
@@ -1592,6 +1598,7 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
             }
         }
+        t.set_used(used);
         // Nothing of the map stays handed out (the title's count is back
         // where it was), and nothing it was lent stays lent, in the pause or
         // out of it (`settle` keeps a loan through the pause).
@@ -1603,7 +1610,6 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> bool {
         let s = size(i);
         let gpu = i >= virtuals;
         if s >= BIG {
-            t.set_used(t.used().wrapping_add(round64k(s)));
             add(if gpu { BLOCKS_GPU } else { BLOCKS_CPU }, 1);
         } else {
             add(if gpu { SLOTS_GPU } else { SLOTS_CPU }, 1);
@@ -2260,6 +2266,35 @@ mod tests {
             map[16 + 24 * i + 16..16 + 24 * i + 24].copy_from_slice(&size.to_le_bytes());
         }
         map
+    }
+
+    #[test]
+    fn phone_slots_reuse_full_pool_and_mixed_maps_rollback() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        let _serial = title_of_statics(2000 * MIB - 2 * PAGE as u64, 2000 * MIB);
+        T_PAUSE.store(0, Relaxed);
+        // SAFETY: private reservation and title-shaped test maps, released below.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE, PAGE_READWRITE);
+            assert!(!base.is_null());
+            *state() = Some(State::new(base as usize, 4));
+            let mut first = map_of_kinds(&[4096], &[4096]);
+            let mut next = map_of_kinds(&[4096], &[4096]);
+            assert!(alloc_map(first.as_mut_ptr()));
+            assert_eq!(T_USED.load(Relaxed), 2000 * MIB);
+            assert!(alloc_map(next.as_mut_ptr()));
+            free_map(next.as_mut_ptr());
+            free_map(first.as_mut_ptr());
+            let mut mixed = map_of_kinds(&[4096, PAGE as u64], &[4096]);
+            assert!(!alloc_map(mixed.as_mut_ptr()));
+            assert_eq!(T_USED.load(Relaxed), 2000 * MIB - 2 * PAGE as u64);
+            assert!(alloc_map(first.as_mut_ptr()));
+            free_map(first.as_mut_ptr());
+            *state() = None;
+            VirtualFree(base, 0, MEM_RELEASE);
+        }
     }
 
     /// In the streaming pause, a map whose estimate is lent for, of which a

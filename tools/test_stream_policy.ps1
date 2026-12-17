@@ -10,7 +10,7 @@ $helper = $ast.Find({param($n)
 . ([scriptblock]::Create($helper.Extent.Text))
 $prior = @{}
 try {
-    foreach ($key in 'JAXE_MEMORY_AUTO','JAXE_STREAM_AUTO','JAXE_STREAM_FLOOR_MB','JAXE_STREAM_PRESSURE_MB','JAXE_VRAM_TARGET_PCT') {
+    foreach ($key in 'JAXE_STREAM_KEEP_TOTAL','JAXE_MEMORY_AUTO','JAXE_STREAM_AUTO','JAXE_STREAM_FLOOR_MB','JAXE_STREAM_PRESSURE_MB','JAXE_VRAM_TARGET_PCT') {
         $prior[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key,$null)
     }
@@ -20,8 +20,9 @@ try {
                 foreach ($budget in 'Auto','3000 MB',"Game's own") {
                     foreach ($management in 'Auto','Off') {
                         $map = [ordered]@{}
-                        $hw = @{Gen=$gen; VramGB=$size}
+                        $hw = @{Gen=$gen; VramGB=$size; IsAMD=($gen -like 'RDNA*')}
                         Set-StreamPolicy $hw @{StreamBudget=$budget;MemoryManagement=$management} $mode $map
+                        if ($map.Contains('JAXE_STREAM_KEEP_TOTAL') -ne ($hw.IsAMD -and $budget -eq 'Auto')) { throw 'Phone budget mismatch' }
                         if ($map.JAXE_MEMORY_AUTO -ne [int]($management -eq 'Auto')) { throw 'Profile mismatch' }
                         if ($map.Contains('JAXE_VRAM_TARGET_PCT') -or $map.Contains('JAXE_STREAM_PRESSURE_MB')) { throw 'Runtime profile bypassed' }
                         if ($budget -eq 'Auto') {

@@ -51,7 +51,7 @@ fn ring_descriptors(slots: usize) -> u32 {
 
 /// Where slot `slot`'s views start in the heap, for descriptors `step`
 /// bytes apart.
-pub(super) fn slot_offset(slot: usize, step: usize) -> usize {
+pub(crate) fn slot_offset(slot: usize, step: usize) -> usize {
     slot * VIEWS as usize * step
 }
 
@@ -98,7 +98,7 @@ fn view_heap(
 
 /// The heap and slot this conversion writes its views to: a slot of the
 /// ring, held by `list` until it has run.
-pub(super) fn views_slot(
+pub(crate) fn views_slot(
     list: &HostList,
     device: &ID3D12Device,
 ) -> windows::core::Result<(ID3D12DescriptorHeap, usize)> {

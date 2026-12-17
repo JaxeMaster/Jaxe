@@ -217,6 +217,13 @@ foreach ($gen in 'RDNA3','RDNA4') {
             ($result.Env.JAXE_IRRADIANCE_GUARD -eq '1') -ne ($gb -ge 16) -or
             $result.Env.JAXE_ALIAS_SHARE -ne [int]($gb -lt 16)) { throw "Default on $gen with $gb GB" }
     }
+    $hw.VramGB = 8
+    $Defaults.Extra = 'JAXE_RT=off'
+    if ((Get-Launch $hw $Defaults).Env.JAXE_ALIAS_SHARE -ne 0) { throw 'RT off shared phone targets' }
+    $Defaults.Extra = 'JAXE_RT=off;JAXE_ALIAS_SHARE=1;JAXE_STREAM_KEEP_TOTAL=0'
+    $manual = (Get-Launch $hw $Defaults).Env
+    if ($manual.JAXE_ALIAS_SHARE -ne 1 -or $manual.JAXE_STREAM_KEEP_TOTAL -ne 0) { throw 'Phone override ignored' }
+    $Defaults.Extra = ''
     $hw.VramGB = 16
     $Defaults.Ultrawide = '3440x1440 (21:9)'
     $Defaults.FrameGen = 'XeSS 2x'
