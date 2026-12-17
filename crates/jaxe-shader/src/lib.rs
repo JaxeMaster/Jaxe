@@ -107,6 +107,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
 /// The switches the translation of a shader reads (`JAXE_...`): part of
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
+    "JAXE_AMD_PLAIN_BRANCHES",
     "JAXE_BVH_FENCES",
     "JAXE_HEAP_FIRST_LANE",
     "JAXE_RT_MIN_T",
