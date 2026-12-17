@@ -2612,9 +2612,9 @@ function Start-Game($s, $hw) {
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
     Initialize-Cache
-    Install-BundledSave
     [void](Sync-FromGame)
     $l = Get-Launch $hw $s
+    if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
     if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
         Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
