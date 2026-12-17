@@ -634,7 +634,7 @@ mod auto {
                     full_ticks = 0;
                     candidate
                 } else if candidate > now {
-                    if in_pause() || crate::cardmem::auto::level() != 0 {
+                    if in_pause() || crate::cardmem::auto::block_pool_growth() {
                         full_ticks = 0;
                         continue;
                     }

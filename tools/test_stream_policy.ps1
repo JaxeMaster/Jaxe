@@ -36,6 +36,12 @@ try {
     $map = @{JAXE_MEMORY_AUTO=0; JAXE_STREAM_FLOOR_MB=3800; JAXE_VRAM_TARGET_PCT=82}
     Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map
     if ($map.JAXE_MEMORY_AUTO -ne 0 -or $map.JAXE_STREAM_FLOOR_MB -ne 3800 -or $map.Contains("JAXE_STREAM_PRESSURE_MB") -or $map.JAXE_VRAM_TARGET_PCT -ne 82) { throw 'Manual override lost' }
+    $map = @{JAXE_VRAM_RECLAIM=1}
+    Set-StreamPolicy @{VramGB=16} @{StreamBudget='Auto'} 'Series S' $map
+    if ($map.JAXE_STREAM_AUTO -ne 1 -or $map.JAXE_STREAM_FLOOR_MB -ne 2000) { throw 'Explicit reclaim opt-in lost' }
+    $map = @{JAXE_VRAM_RECLAIM=1; JAXE_STREAM_AUTO=0}
+    Set-StreamPolicy @{VramGB=16} @{StreamBudget='Auto'} 'Series X' $map
+    if ($map.JAXE_STREAM_AUTO -ne 0) { throw 'Manual opt-out lost' }
     $env:JAXE_MEMORY_AUTO='0'
     $map=@{}
     Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map

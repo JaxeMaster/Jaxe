@@ -12,7 +12,7 @@ The target is a soft limit. Required resources can exceed it. The managed pool s
 
 ## What changes during play
 
-The one-second sweep reads local and shared DXGI usage, free physical RAM, process and system commit headroom, streaming refusals and slow GPU waits. Sustained refusals can trigger relief even with free VRAM. A slow GPU wait is an indirect signal. Two consecutive samples with waits of at least 100 ms also require local or host pressure to trigger emergency action.
+During submission the controller samples at most once per second. Cleanup waits for a safe submission boundary. The controller reads local and shared DXGI usage, free physical RAM, process and system commit headroom, streaming refusals and slow GPU waits. Sustained refusals can trigger relief even with free VRAM. A slow GPU wait is an indirect signal. Emergency escalation from waits requires two consecutive samples with both memory pressure and a GPU wait of at least 100 ms. Shared memory alone contributes only when local usage reaches 75% of its budget and shared usage reaches 95% of its own. Low physical RAM and commit headroom are independent signals.
 
 | Overlay state | Response |
 | --- | --- |
@@ -22,7 +22,7 @@ The one-second sweep reads local and shared DXGI usage, free physical RAM, proce
 | Critical | Include mid-distance textures and keep a smaller scratch reserve. |
 | Emergency | Allow one level of reduction on nearby streamed textures and release idle reserves sooner. |
 
-Manual texture reductions and automatic reductions use the greater of the two. Recovery takes at least eight healthy sweeps per step. Quick relapses extend this to 16 or 32 sweeps. Streaming pauses interrupt consecutive samples. The expanded performance overlay shows the profile, pressure and cumulative empty-heap and scratch bytes released. That counter measures releases over the session. A later allocation can reuse the same capacity.
+Manual texture reductions and automatic reductions use the greater of the two. Recovery takes at least eight healthy samples per step. Quick relapses extend this to 16 or 32 samples. Streaming pauses interrupt consecutive samples. The expanded performance overlay shows the profile, pressure and cumulative empty-heap and scratch bytes released. That counter measures releases over the session. A later allocation can reuse the same capacity.
 
 ## Overrides and validation
 

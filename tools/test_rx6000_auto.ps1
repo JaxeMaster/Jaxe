@@ -40,7 +40,7 @@ try {
     if ((Select-PlayEngine @{Gen='RDNA3'} $auto) -ne $ExeMain) {throw 'Wrong generation'}
     $map=@{JAXE_RX6000_AUTO='0'}
     Set-StreamPolicy $hw $auto 'Series X' $map
-    if ($map.Contains('JAXE_STREAM_PRESSURE_MB')) {throw 'Auto opt-out ignored'}
+    if ($map.JAXE_MEMORY_AUTO -ne 1) {throw 'Shading opt-out disabled memory management'}
     $Root = $Bin
     $Defaults.Resolution = '1440p'
     $Defaults.FrameRate = '60'
@@ -82,7 +82,7 @@ try {
     $script:Rx6700Test = $true
     $launch = Get-Launch $hw $Defaults
     $map = $launch.Env
-    if ($map.JAXE_TEST_RX6700XT -ne 1 -or $map.JAXE_PRELOAD_THREADS -ne 24 -or
+    if ($map.JAXE_TEST_RX6700XT -ne 1 -or $map.JAXE_TEST_VRAM_GB -ne 12 -or $map.JAXE_PRELOAD_THREADS -ne 24 -or
         $map.JAXE_GUARD_MESH_INDIRECT -ne 1 -or $map.JAXE_D3D12_DRED -ne 1 -or
         ($launch.Cmd -join ' ') -notmatch '--card-budget 10240' -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Forced profile' }
     $script:MeshLaneTest = $true

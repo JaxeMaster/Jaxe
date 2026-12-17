@@ -656,6 +656,12 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
         if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 0 }
         return
     }
+    # Preserve the explicit larger-card reclaim opt-in independently of
+    # automatic profile selection. Its pool settings remain overridable.
+    if ($hw.VramGB -gt 12 -and $e.JAXE_VRAM_RECLAIM -eq '1' -and
+        $s.MemoryManagement -ne 'Off' -and !$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) {
+        $e.JAXE_STREAM_AUTO = 1
+    }
     # The runtime selects the default floor from the active console.
     # Preserve explicit floors and the older standalone opt-in.
     if (($e.JAXE_STREAM_AUTO -eq '1' -or $env:JAXE_STREAM_AUTO -eq '1' -or ($hw.VramGB -gt 0 -and $hw.VramGB -lt 8)) -and
@@ -1109,10 +1115,6 @@ function Get-Launch($hw, $s) {
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Explicit sizes override automatic pool management.
     $budget = 0
-    # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
-    # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
-    # 10-12 GB cards too (12-15): an RX 6700 (12 GB) filled the card after ~30 min and fell to 8 fps with the game's
-    # full pool; the managed pool only shrinks while the card is short, so a card with room keeps the game's own.
     Set-StreamPolicy $hw $s $console $e
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }

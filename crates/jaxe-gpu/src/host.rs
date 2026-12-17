@@ -1065,7 +1065,7 @@ fn system_memory() -> Option<(u64, u64)> {
     ok.then_some((m.ullAvailPhys, m.ullAvailPageFile))
 }
 
-/// Check system commit on the maintenance sweep only. The process may
+/// Check system commit on the one-second memory sample only. The process may
 /// have a tighter commit limit than the system (e.g. a job object).
 pub(crate) fn memory_headroom() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
@@ -1179,7 +1179,6 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
-    crate::cardmem::auto::sweep();
     crate::shadow::reclaim_pressure();
     trim_idle_scratch(crate::cardmem::auto::level());
     trim_empty_heaps_over_budget(now);
@@ -4212,16 +4211,19 @@ impl<T> Spare<T> {
             3 => 16 << 20,
             _ => 0,
         };
-        let mut count = 0;
-        for (_, size) in self.kept.iter().take(self.cold) {
-            if self.bytes.saturating_sub(*size) < warm {
-                break;
+        // An oversized first chunk can be too large to drop while smaller
+        // cold chunks still fit the reclaimable surplus.
+        let mut remaining = self.bytes;
+        let freed = self.kept.extract_if(..self.cold, |(_, size)| {
+            if remaining.saturating_sub(*size) < warm {
+                return false;
             }
-            self.bytes -= size;
-            count += 1;
-        }
-        self.cold = self.kept.len() - count;
-        self.kept.drain(..count).collect()
+            remaining -= *size;
+            true
+        }).collect();
+        self.bytes = remaining;
+        self.cold = self.kept.len();
+        freed
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
@@ -4252,6 +4254,17 @@ fn trim_idle_scratch(level: u8) {
         crate::cardmem::auto::released(*size);
     }
     drop(freed);
+}
+
+#[test]
+fn scratch_trim_skips_an_oversized_cold_chunk() {
+    let mut pool = Spare::new();
+    pool.give(0, 32 << 20, SPARE_MOST);
+    pool.give(1, 4 << 20, SPARE_MOST);
+    assert!(pool.trim(2).is_empty());
+    assert_eq!(pool.trim(2), vec![(1, 4 << 20)]);
+    assert_eq!(pool.take(32 << 20), Some(0));
+    assert_eq!(pool.bytes, 0);
 }
 
 #[test]
@@ -12564,6 +12577,7 @@ impl Host {
         }
         crate::submitzones::to(crate::submitzones::Place::Sweep);
         tick();
+        crate::cardmem::auto::tick(COARSE_MS.load(Ordering::Relaxed));
         let behind = late && flying();
         // Before this submission counts as started: what the sweep lets go
         // of is named by no list, and nothing runs now (behind flights the

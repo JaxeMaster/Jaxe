@@ -1,14 +1,17 @@
-//! One decision per maintenance sweep. Capacity selects a policy once. DXGI
+//! Sample once per second during submission. Capacity selects a policy once. DXGI
 //! reports the changing process budget independently of that selection.
 //! Distance priority follows vodka-rdna 44bcbcb and LarpCity #5691.
 //! Only the published byte is read in the texture band hook.
 use std::sync::{
     Mutex,
-    atomic::{AtomicU8, AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed},
 };
 
 static SIZE: AtomicU8 = AtomicU8::new(0);
 static LEVEL: AtomicU8 = AtomicU8::new(0);
+// Only memory pressure should prevent a full pool from growing. In particular,
+// a stream refusal can be a symptom of an excessively small pool.
+static BLOCK_POOL_GROWTH: AtomicBool = AtomicBool::new(false);
 static STALLS: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
 const MIB: u64 = 1 << 20;
@@ -69,6 +72,9 @@ fn target_for(size: u8) -> Option<u64> {
 pub(crate) fn level() -> u8 {
     LEVEL.load(Relaxed)
 }
+pub(crate) fn block_pool_growth() -> bool {
+    BLOCK_POOL_GROWTH.load(Relaxed)
+}
 pub(crate) fn stall() {
     STALLS.fetch_add(1, Relaxed);
 }
@@ -98,9 +104,17 @@ struct Signals {
     stalls: u64,
 }
 impl Signals {
+    fn block_growth(self) -> bool {
+        self.target == 0 || self.used >= self.target || self.host_hot()
+    }
     fn host_hot(self) -> bool {
-        self.shared
-            .is_some_and(|(used, budget)| budget > 0 && used >= budget - budget / 10)
+        // A tight non-local segment alone need not mean spill. As in LarpCity,
+        // require substantial local use as well. Physical and commit pressure
+        // remain independently actionable.
+        (self.used >= self.budget - self.budget / 4
+            && self
+                .shared
+                .is_some_and(|(used, budget)| budget > 0 && used >= budget - budget / 20))
             || self
                 .free
                 .is_some_and(|(ram, commit)| ram < 2048 * MIB || commit < 2048 * MIB)
@@ -134,14 +148,14 @@ impl Control {
         } else {
             0
         };
-        self.stalled = if s.stalls > 0 {
+        self.stalled = if s.stalls > 0 && (tight || host) {
             self.stalled.saturating_add(1)
         } else {
             0
         };
         // Give the managed pool its five two-second growth ticks first.
         let hungry = self.starved >= if tight || host || size == 8 { 2 } else { 12 };
-        let emergency = over || (self.stalled >= 2 && (tight || host));
+        let emergency = over || self.stalled >= 2;
         let critical = s.free.is_some_and(|(_, commit)| commit < 512 * MIB);
         let limit = if emergency {
             4
@@ -177,9 +191,11 @@ impl Control {
             let spare = s.target.saturating_sub(s.used);
             let calm = limit == 0
                 && s.refused == 0
-                && s.stalls == 0
                 && spare >= (s.budget / 16).clamp(128 * MIB, 512 * MIB);
-            if self.level > 0 && (calm || (self.level == 4 && !emergency)) {
+            // Drop back to the remaining pressure floor, even if some host
+            // pressure persists. Unrelated slow GPU waits cannot pin quality.
+            let ease = self.level > limit && (self.level == 4 || (limit != 0 && s.refused == 0));
+            if self.level > 0 && (calm || ease) {
                 self.cool += 1;
                 if self.cool >= 8 << self.backoff {
                     self.level -= 1;
@@ -196,9 +212,20 @@ impl Control {
     }
 }
 
-pub(crate) fn sweep() {
+fn due(last: &AtomicU64, now: u64) -> bool {
+    let previous = last.load(Relaxed);
+    now.saturating_sub(previous) >= 1000
+        && last
+            .compare_exchange(previous, now, Relaxed, Relaxed)
+            .is_ok()
+}
+
+/// No GPU objects are touched here. In-flight submissions can defer the
+/// separate resource sweep for many seconds.
+pub(crate) fn tick(now: u64) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
     let size = SIZE.load(Relaxed);
-    if size == 0 {
+    if size == 0 || !due(&LAST, now) {
         return;
     }
     static STATE: std::sync::LazyLock<Mutex<Control>> = std::sync::LazyLock::new(Default::default);
@@ -218,6 +245,7 @@ pub(crate) fn sweep() {
         });
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     state.sample(size, signal);
+    BLOCK_POOL_GROWTH.store(signal.is_none_or(Signals::block_growth), Relaxed);
     let level = state.level;
     if LEVEL.swap(level, Relaxed) != level {
         tracing::info!(
@@ -332,10 +360,10 @@ mod tests {
             );
         }
         assert_eq!(c.level, 0);
-        c.sample(8, None);
         let s = Signals {
+            used: 8000 * MIB,
             stalls: 1,
-            shared: Some((91, 100)),
+            shared: Some((96, 100)),
             ..healthy()
         };
         c.sample(8, Some(s));
@@ -344,6 +372,88 @@ mod tests {
         assert_eq!(c.level, 4);
         c.sample(8, None);
         assert_eq!(c.level, 4);
+    }
+    #[test]
+    fn sample_cadence_is_independent_of_resource_sweeps() {
+        let last = AtomicU64::new(0);
+        assert!(!due(&last, 999));
+        assert!(due(&last, 1000));
+        assert!(!due(&last, 1000));
+        assert!(!due(&last, 999));
+        assert!(due(&last, 2000));
+    }
+    #[test]
+    fn local_headroom_can_resolve_starvation() {
+        assert!(
+            !Signals {
+                refused: 17,
+                ..healthy()
+            }
+            .block_growth()
+        );
+        assert!(
+            !Signals {
+                shared: Some((99, 100)),
+                ..healthy()
+            }
+            .block_growth()
+        );
+        assert!(
+            Signals {
+                used: 8000 * MIB,
+                shared: Some((95, 100)),
+                ..healthy()
+            }
+            .block_growth()
+        );
+        assert!(
+            Signals {
+                free: Some((1024 * MIB, 4096 * MIB)),
+                ..healthy()
+            }
+            .block_growth()
+        );
+        assert!(
+            Signals {
+                free: Some((4096 * MIB, 1024 * MIB)),
+                ..healthy()
+            }
+            .block_growth()
+        );
+        assert!(
+            Signals {
+                used: 9000 * MIB,
+                ..healthy()
+            }
+            .block_growth()
+        );
+    }
+    #[test]
+    fn partial_recovery_and_unrelated_waits() {
+        let mut c = Control {
+            level: 3,
+            ..Default::default()
+        };
+        for _ in 0..8 {
+            c.sample(
+                10,
+                Some(Signals {
+                    free: Some((1536 * MIB, 4096 * MIB)),
+                    ..healthy()
+                }),
+            );
+        }
+        assert_eq!(c.level, 2);
+        for _ in 0..16 {
+            c.sample(
+                10,
+                Some(Signals {
+                    stalls: 1,
+                    ..healthy()
+                }),
+            );
+        }
+        assert_eq!(c.level, 0);
     }
     #[test]
     fn profile_ramp_and_recovery() {
