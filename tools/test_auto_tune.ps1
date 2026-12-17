@@ -128,6 +128,22 @@ try {
     Start-Game $s $hw | Out-Null
     if ($env:JAXE_INPUT_SCRIPT -or 'game: frame_rate = 75' -notin $runs[-1]) { throw 'Play did not sync normally' }
 
+    # Reuse the launcher process. Each Play must pass both opt-outs to the child.
+    $s.MemoryManagement = 'Off'
+    $s.StreamBudget = "Game's own (6236 MB)"
+    foreach ($attempt in 1..3) {
+        Start-Game $s $hw | Out-Null
+        if ('JAXE_MEMORY_AUTO=0' -notin $runs[-1] -or 'JAXE_STREAM_AUTO=0' -notin $runs[-1]) {
+            throw "Lost manual memory settings on Play $attempt"
+        }
+    }
+    $s.MemoryManagement = 'Auto'
+    $s.StreamBudget = 'Auto'
+    Start-Game $s $hw | Out-Null
+    if ('JAXE_MEMORY_AUTO=1' -notin $runs[-1] -or ($runs[-1] -match '^JAXE_STREAM_AUTO=')) {
+        throw 'Prior manual settings leaked into Auto'
+    }
+
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null
     $Tune = 90

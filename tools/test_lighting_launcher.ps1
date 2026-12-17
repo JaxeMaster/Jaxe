@@ -1,4 +1,4 @@
-# Run against the staged package, without starting a game or writing settings.
+﻿# Run against the staged package, without starting a game or writing settings.
 param(
     [Parameter(Mandatory)][string]$Package,
     [switch]$Bundled,
@@ -148,6 +148,7 @@ if ($Reference) {
 
 # Exercise the real Get-Launch path used by Play and Compile Shaders.
 function Test-WindowsHdr { $false }
+function Test-Rx6000Package($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 function Test-OldEngine($hw, $s) { $s.Engine -eq 'RX 6000 build' }
 $Root = $Package
 $hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
@@ -180,9 +181,8 @@ foreach ($key in $expected.Keys) {
     if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }
     if ($normal.Env[$key] -cne $expected[$key]) { throw "Normal Play lost $key" }
 }
-foreach ($key in 'OBJECT_DIRECT','COPY_ON_GRAPHICS') {
-    if ($normal.Env["JAXE_$key"] -ne 1) { throw "Lighting lost JAXE_$key" }
-}
+if ($normal.Env.JAXE_OBJECT_DIRECT -ne 1) { throw 'Lighting lost JAXE_OBJECT_DIRECT' }
+if ($normal.Env.JAXE_COPY_ON_GRAPHICS) { throw 'Lighting put copies on the graphics queue' }
 foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','SHADER_REPLACE','FRAME_RATE') {
     if ($normal.Env.Contains("JAXE_$key")) { throw "Unexpected default JAXE_$key" }
 }
@@ -210,7 +210,7 @@ foreach ($gen in 'RDNA3','RDNA4') {
     foreach ($gb in 0,8,12,15,16,20,24) {
         $hw.VramGB = $gb
         $result = Get-Launch $hw $Defaults
-        if ($result.Env.JAXE_OBJECT_DIRECT -ne 1 -or $result.Env.JAXE_COPY_ON_GRAPHICS -ne 1) {
+        if ($result.Env.JAXE_OBJECT_DIRECT -ne 1 -or ($result.Env.JAXE_COPY_ON_GRAPHICS -eq 1) -eq ($gb -ge 16)) {
             throw "Upload path changed on $gen with $gb GB"
         }
         if (($result.Env.JAXE_RADEON_LIGHTING -eq '1') -ne ($gb -ge 16) -or
@@ -237,15 +237,18 @@ foreach ($gen in 'RDNA2','RDNA3','RDNA4') {
         $hw.VramGB = $gb
         $result = Get-Launch $hw $Defaults
         $uploads = $gen -ne 'RDNA2' -and $gb -ge 16
-        foreach ($flag in 'JAXE_OBJECT_DIRECT','JAXE_COPY_ON_GRAPHICS') {
-            if (($result.Env[$flag] -eq 1) -ne $uploads) { throw "$flag on $gen with $gb GB" }
-        }
+        if (($result.Env.JAXE_OBJECT_DIRECT -eq 1) -ne $uploads) { throw "JAXE_OBJECT_DIRECT on $gen with $gb GB" }
+        if ($uploads -and $result.Env.JAXE_COPY_ON_GRAPHICS) { throw "JAXE_COPY_ON_GRAPHICS on $gen with $gb GB" }
     }
 }
 $hw.Gen = 'RDNA3'
 $hw.VramGB = 16
 $Defaults.DirectObjects = 'Off'
 if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -eq 1) { throw 'Ignored DirectObjects Off' }
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
+if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 0) { throw 'RDNA preset overrode Off without lighting' }
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0;JAXE_OBJECT_DIRECT=1'
+if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 1) { throw 'Advanced override lost' }
 $Defaults.DirectObjects = 'Auto'
 $Defaults.Extra = 'JAXE_OBJECT_DIRECT=0;JAXE_COPY_ON_GRAPHICS=0'
 $result = Get-Launch $hw $Defaults

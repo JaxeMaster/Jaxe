@@ -50,17 +50,42 @@ try {
     Write-Story $old 'old'
     Write-Fixture "$old\storage\state" 'original'
     Write-Fixture "$old\settings.ini" 'settings'
+    Write-Fixture "$old\launcher-wrote.ini" 'legacy choices'
     # A run outside the launcher left an empty saves folder and stale storage: it must not hide this progress.
     [void][IO.Directory]::CreateDirectory("$here\saves\$account\empty")
     Write-Fixture "$here\storage\state" 'stale'
+    Write-Fixture "$here\settings.ini" 'shared'
+    # A locked source must leave the active shared tree exactly where it was.
+    $lock = [IO.File]::Open("$old\$slot", 'Open', 'Read', 'None')
+    $failed = $false
+    try { Initialize-TitleData $TitleId } catch { $failed = $true } finally { $lock.Dispose() }
+    if (!$failed) { throw 'Expected migration to fail on a locked source file' }
+    Assert-File "$here\storage\state" 'stale'
+    Assert-File "$here\settings.ini" 'shared'
+    if (Get-ChildItem -LiteralPath $DataRoot -Force -Directory -Filter '.migration-*') { throw 'Leaked migration staging folder' }
     Initialize-TitleData $TitleId
     Assert-File "$here\$slot" 'old'
     Assert-File "$here\storage\state" 'original'
     if (@(Get-ChildItem -LiteralPath $DataRoot -Directory -Filter "$TitleId-empty-*").Count -ne 1) { throw 'Empty shared folder was not set aside' }
-    Assert-File "$here\settings.ini" 'settings'
+    Assert-File "$here\settings.ini" 'shared'
+    if (Test-Path -LiteralPath "$here\launcher-wrote.ini") { throw 'Legacy choices leaked into shared settings' }
     Write-Story $old 'different'
     Initialize-TitleData $TitleId
     Assert-File "$here\$slot" 'old'
+    # Keep the shared sync record with its settings, and never replace a hidden save slot.
+    $other = '7952987B'
+    Write-Story "$Root\data\$other" 'legacy'
+    [void][IO.Directory]::CreateDirectory("$DataRoot\$other\saves")
+    Write-Fixture "$DataRoot\$other\settings.ini" 'current settings'
+    Write-Fixture "$DataRoot\$other\launcher-wrote.ini" 'current choices'
+    Initialize-TitleData $other
+    Assert-File "$DataRoot\$other\settings.ini" 'current settings'
+    Assert-File "$DataRoot\$other\launcher-wrote.ini" 'current choices'
+    Write-Story "$DataRoot\$other" 'new progress'
+    $slotDir = (Get-Item -LiteralPath "$DataRoot\$other\$slot").Directory.Parent
+    $slotDir.Attributes = $slotDir.Attributes -bor [IO.FileAttributes]::Hidden
+    Initialize-TitleData $other
+    Assert-File "$DataRoot\$other\$slot" 'new progress'
     $source = "$env:LOCALAPPDATA\VIctory\data\$TitleId"
     Write-Story $source 'other'
     Write-Fixture "$source\storage\state" 'imported'

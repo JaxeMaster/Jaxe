@@ -16,9 +16,8 @@
 //! it on its queue has finished, with the first failure (in queue order)
 //! since the previous status entry, or success.
 //!
-//! A BCPack request from a file is served from the decoded-result store
-//! when it holds the same request's bytes, and its decoded bytes are kept
-//! there when not ([`store`]); every other request is decoded.
+//! File-backed BCPack and large plain zlib requests can reuse previously
+//! decoded bytes across runs ([`store`]). Misses take the usual decode path.
 //! Diagnostics builds count the requests and their time ([`stats`]).
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -28,9 +27,10 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::ops::{Deref, DerefMut};
 use std::os::windows::fs::FileExt;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use jaxe_formats::bcpack::{self, Tables};
 use jaxe_gpu::mips::Destination;
@@ -161,7 +161,11 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let id = store::FileId::of(&name, &file);
     let file = Instance::create(
         Object::new("dstorage file", &FILE_VTABLE),
-        File { file, id },
+        File {
+            file,
+            id,
+            readers: OnceLock::new(),
+        },
     );
     put(out, file)
 }
@@ -311,6 +315,43 @@ struct File {
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
+    // Independent synchronous file objects, retained only for this archive's lifetime.
+    readers: OnceLock<Box<[OnceLock<Option<std::fs::File>>]>>,
+}
+
+thread_local! {
+    static READER_SLOT: Cell<usize> = const { Cell::new(0) };
+}
+
+impl File {
+    // As in skuza-oss/vodka 24c529af, reopen the handle, never the virtual
+    // path. A duplicated handle would still serialize synchronous reads.
+    fn reader(&self, slot: usize) -> &std::fs::File {
+        if slot == 0 {
+            return &self.file;
+        }
+        let readers = self
+            .readers
+            .get_or_init(|| (1..workers()).map(|_| OnceLock::new()).collect());
+        readers
+            .get(slot - 1)
+            .and_then(|cell| cell.get_or_init(|| self.reopen()).as_ref())
+            .unwrap_or(&self.file)
+    }
+
+    fn reopen(&self) -> Option<std::fs::File> {
+        use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
+        // SAFETY: the retained archive owns the original handle for this call.
+        let handle =
+            unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+            tracing::debug!(error = %std::io::Error::last_os_error(), "dstorage: sharing archive handle");
+            return None;
+        }
+        // SAFETY: ReOpenFile returned an independent, newly owned handle.
+        Some(unsafe { std::fs::File::from_raw_handle(handle) })
+    }
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -444,6 +485,8 @@ struct Job {
     into: Option<Destination>,
     staging: u64,
     queued: Stamp,
+    class: usize,
+    backlog: usize,
 }
 
 // SAFETY: as for `Lane`.
@@ -481,10 +524,10 @@ fn scheduler() -> Option<&'static Scheduler> {
     STARTED.call_once(|| {
         let workers = workers();
         let started = (0..workers)
-            .filter(|i| {
+            .filter(|&i| {
                 std::thread::Builder::new()
                     .name(format!("dstorage {i}"))
-                    .spawn(|| work(scheduler))
+                    .spawn(move || work(scheduler, i))
                     .is_ok()
             })
             .count();
@@ -532,7 +575,7 @@ impl Scheduler {
     }
 }
 
-/// Keeps BCPack requests' decoded bytes in `dir` (a folder of the cache)
+/// Keeps eligible requests' decoded bytes in `dir` (a folder of the cache)
 /// across runs ([`store`]).
 pub fn use_cache(dir: std::path::PathBuf) {
     store::open(dir);
@@ -551,21 +594,15 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
-/// A worker: runs the next read of the most deserving queue.
-/// The priority the storage workers run at: below normal by default, so a burst of
-/// decompression requests never preempts the title's render thread; `JAXE_DSTORAGE_PRIORITY`
-/// asks for another Win32 thread priority (-2..=2).
-fn priority() -> i32 {
-    static PRIORITY: OnceLock<i32> = OnceLock::new();
+/// Fixed priority overrides also turn off automatic boosts.
+fn priority() -> (i32, bool) {
+    static PRIORITY: OnceLock<(i32, bool)> = OnceLock::new();
     *PRIORITY.get_or_init(|| {
         let asked = std::env::var("JAXE_DSTORAGE_PRIORITY").ok();
-        let priority = priority_from(asked.as_deref());
-        tracing::info!(
-            priority,
-            asked = asked.as_deref(),
-            "dstorage: worker priority (JAXE_DSTORAGE_PRIORITY)"
-        );
-        priority
+        let base = priority_from(asked.as_deref());
+        let adaptive = asked.as_deref().is_none_or(|s| s.trim() == "auto");
+        tracing::info!(base, adaptive, "dstorage: worker priority");
+        (base, adaptive)
     })
 }
 
@@ -691,16 +728,42 @@ fn workers_from(value: Option<&str>, all: usize, baseline: usize) -> usize {
     }
 }
 
-fn work(scheduler: &'static Scheduler) {
-    // The storage workers run below normal by default (or at the priority the switch asks for),
-    // so a burst of decompression work never preempts the title's render thread.
-    #[cfg(windows)]
-    unsafe {
-        windows_sys::Win32::System::Threading::SetThreadPriority(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            priority_constant(priority()),
-        );
+// Queue-age thresholds adapted from skuza-oss/vodka 19c68e65. Keep the
+// boost local to storage, with one leading worker on shared CPUs and two
+// on larger hosts. Never change queue order or boost an explicitly pinned pool.
+fn read_priority(base: i32, adaptive: bool, class: usize, backlog: usize, age: Duration) -> i32 {
+    if !adaptive {
+        base
+    } else if age >= Duration::from_millis(if class >= 2 { 10 } else { 30 }) {
+        1
+    } else if backlog >= 8 || age >= Duration::from_millis(4) {
+        0
+    } else {
+        base
     }
+}
+
+fn set_priority(priority: i32) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: the pseudo-handle is for the calling storage worker.
+    if unsafe { SetThreadPriority(GetCurrentThread(), priority_constant(priority)) } == 0 {
+        static WARN: std::sync::Once = std::sync::Once::new();
+        let error = std::io::Error::last_os_error();
+        WARN.call_once(|| tracing::warn!(%error, "dstorage: setting worker priority failed"));
+    }
+}
+
+fn work(scheduler: &'static Scheduler, reader: usize) {
+    if std::env::var("JAXE_DSTORAGE_PARALLEL_READS").as_deref() != Ok("0") {
+        READER_SLOT.set(reader);
+    }
+    let (base, adaptive) = priority();
+    let leaders = if std::thread::available_parallelism().is_ok_and(|n| n.get() > 12) {
+        2
+    } else {
+        1
+    };
+    set_priority(base);
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -714,7 +777,20 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
+        let active = read_priority(
+            base,
+            adaptive && reader < leaders,
+            job.class,
+            job.backlog,
+            job.queued.elapsed(),
+        );
+        if active != base {
+            set_priority(active);
+        }
         let result = execute(&job.request, job.into.as_ref());
+        if active != base {
+            set_priority(base);
+        }
         // A read into a mip handle's transient buffer: its bytes are in
         // (or failed), and the buffer it completes is detiled and its copy
         // queued here, before the status entry after it is written
@@ -781,6 +857,8 @@ impl Lanes {
             into,
             staging,
             queued,
+            class,
+            backlog: lane.reads.len() + 1,
         })
     }
 
@@ -1257,7 +1335,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
                 if !bounce {
                     return read_into(request, out).map(|()| size);
                 }
-                let mut data = ScratchBuf::take(&SCRATCH_A, size);
+                let mut data = ScratchBuf::take(&SCRATCH_A, size)?;
                 read_into(request, &mut data)?;
                 out.copy_from_slice(&data);
                 Ok(size)
@@ -1271,8 +1349,7 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
     } else {
         None
     };
-    // The store: a BCPack request from a file it holds is written from
-    // there, through the same destination path as a decode.
+    // Cache hits use the same guarded destination path as a fresh decode.
     let wanted = store::wanted(request, file_id(request));
     let stored = wanted
         .as_ref()
@@ -1346,10 +1423,19 @@ struct ScratchBuf {
 }
 
 impl ScratchBuf {
-    fn take(slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>, len: usize) -> Self {
+    fn take(
+        slot: &'static std::thread::LocalKey<Cell<Vec<u8>>>,
+        len: usize,
+    ) -> Result<Self, HRESULT> {
         let mut buf = slot.with(Cell::take);
+        let additional = len.saturating_sub(buf.len());
+        if buf.try_reserve_exact(additional).is_err() {
+            reclaim_scratch();
+            buf.try_reserve_exact(additional)
+                .map_err(|_| E_OUTOFMEMORY)?;
+        }
         buf.resize(len, 0);
-        Self { slot, buf }
+        Ok(Self { slot, buf })
     }
 
     fn truncate(&mut self, len: usize) {
@@ -1403,7 +1489,7 @@ impl Deref for SourceBuf {
 fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBuf, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
-        let mut packed = ScratchBuf::take(&SCRATCH_B, request.intermediate_size as usize);
+        let mut packed = ScratchBuf::take(&SCRATCH_B, request.intermediate_size as usize)?;
         let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
         packed.truncate(n);
         return Ok(SourceBuf::Scratch(packed));
@@ -1513,7 +1599,7 @@ fn read_source(request: &Request) -> Result<SourceBuf, HRESULT> {
         let bytes = unsafe { std::slice::from_raw_parts(request.source.cast(), size) };
         return Ok(SourceBuf::Borrowed(bytes));
     }
-    let mut bytes = ScratchBuf::take(&SCRATCH_A, size);
+    let mut bytes = ScratchBuf::take(&SCRATCH_A, size)?;
     read_into(request, &mut bytes)?;
     Ok(SourceBuf::Scratch(bytes))
 }
@@ -1534,20 +1620,48 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     }
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
-    let file = &unsafe { &*request.source.cast::<Instance<File>>() }
-        .state
-        .file;
+    let archive = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    let file = archive.reader(READER_SLOT.get());
+    read_exact_with(
+        out,
+        request.offset,
+        |buf, at| file.seek_read(buf, at),
+        reclaim_scratch,
+    )
+}
+
+fn reclaim_scratch() {
+    drop(SCRATCH_A.take());
+    drop(SCRATCH_B.take());
+    store::reclaim();
+}
+
+// Recovery adapted from Elijah-J, skuza-oss/vodka #2619. At the Windows
+// commit limit even a small read can fail. Retry only the unread suffix once.
+fn read_exact_with(
+    out: &mut [u8],
+    offset: u64,
+    mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    reclaim: impl FnOnce(),
+) -> Result<(), HRESULT> {
+    use windows_sys::Win32::Foundation::ERROR_NO_SYSTEM_RESOURCES;
+    let mut reclaim = Some(reclaim);
     let mut done = 0;
-    loop {
-        if done == out.len() {
-            break Ok(());
-        }
-        match file.seek_read(&mut out[done..], request.offset + done as u64) {
-            Ok(0) => break Err(END_OF_FILE),
+    while done < out.len() {
+        let at = offset.checked_add(done as u64).ok_or(E_INVALIDARG)?;
+        match read(&mut out[done..], at) {
+            Ok(0) => return Err(END_OF_FILE),
             Ok(n) => done += n,
-            Err(error) => break Err(from_win32(&error)),
+            Err(error) if error.raw_os_error() == Some(ERROR_NO_SYSTEM_RESOURCES as i32) => {
+                let Some(release) = reclaim.take() else {
+                    return Err(from_win32(&error));
+                };
+                release();
+            }
+            Err(error) => return Err(from_win32(&error)),
         }
     }
+    Ok(())
 }
 
 /// Runs `fill` on the destination's first `len` bytes; `fill` returns how
@@ -1622,6 +1736,96 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn only_eligible_readers_boost_for_backlog_or_age() {
+        let priority =
+            |class, backlog, ms| read_priority(-1, true, class, backlog, Duration::from_millis(ms));
+        assert_eq!(priority(1, 7, 3), -1);
+        assert_eq!(priority(1, 8, 0), 0);
+        assert_eq!(priority(1, 1, 4), 0);
+        assert_eq!(priority(1, 1, 29), 0);
+        assert_eq!(priority(1, 1, 30), 1);
+        assert_eq!(priority(2, 1, 10), 1);
+        for fixed in -2..=2 {
+            assert_eq!(
+                read_priority(fixed, false, 2, 100, Duration::from_secs(1)),
+                fixed
+            );
+        }
+    }
+
+    #[test]
+    fn archive_readers_reuse_independent_handles_and_fall_back_to_original() {
+        let archive = File {
+            file: std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
+            id: None,
+            readers: OnceLock::from(vec![OnceLock::new(), OnceLock::from(None)].into_boxed_slice()),
+        };
+        let original = archive.reader(0).as_raw_handle();
+        let other = archive.reader(1).as_raw_handle();
+        assert_ne!(original, other);
+        assert_eq!(archive.reader(1).as_raw_handle(), other);
+        assert_eq!(archive.reader(2).as_raw_handle(), original);
+        assert_eq!(archive.reader(3).as_raw_handle(), original);
+        let mut signature = [0; 2];
+        archive.reader(1).seek_read(&mut signature, 0).unwrap();
+        assert_eq!(&signature, b"MZ");
+    }
+
+    #[test]
+    fn resource_retry_resumes_at_first_unread_byte_and_is_bounded() {
+        let mut offsets = Vec::new();
+        let mut reclaimed = 0;
+        let mut bytes = [0; 4];
+        read_exact_with(
+            &mut bytes,
+            42,
+            |buf, at| {
+                offsets.push(at);
+                match offsets.len() {
+                    1 => {
+                        buf[..2].copy_from_slice(b"ab");
+                        Ok(2)
+                    }
+                    2 => Err(std::io::Error::from_raw_os_error(1450)),
+                    _ => {
+                        buf.copy_from_slice(b"cd");
+                        Ok(2)
+                    }
+                }
+            },
+            || reclaimed += 1,
+        )
+        .unwrap();
+        assert_eq!(reclaimed, 1);
+        assert_eq!(offsets, [42, 44, 44]);
+        assert_eq!(&bytes, b"abcd");
+
+        for (error, attempts) in [(1450, 2), (5, 1)] {
+            let mut calls = 0;
+            let mut reclaimed = 0;
+            let result = read_exact_with(
+                &mut bytes,
+                0,
+                |_, _| {
+                    calls += 1;
+                    Err(std::io::Error::from_raw_os_error(error))
+                },
+                || reclaimed += 1,
+            );
+            assert_eq!(
+                result,
+                Err(from_win32(&std::io::Error::from_raw_os_error(error)))
+            );
+            assert_eq!(calls, attempts);
+            assert_eq!(reclaimed, attempts - 1);
+        }
+        assert_eq!(
+            read_exact_with(&mut bytes, 0, |_, _| Ok(0), || panic!()),
+            Err(END_OF_FILE)
+        );
+    }
 
     #[test]
     fn storage_worker_budget_reserves_small_cpu_capacity_and_honors_overrides() {

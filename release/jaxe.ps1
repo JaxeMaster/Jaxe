@@ -162,11 +162,12 @@ $BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
 
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
-    (Test-Path -LiteralPath $saves -PathType Container) -and
-        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
+    # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
+    (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop) -and
+        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -Force -ErrorAction Stop | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
 }
 
-# Publish a complete copy in one rename. Never overwrite another install's progress.
+# Stage the replacement before changing the active path. Never overwrite another install's progress.
 function Initialize-TitleData($id) {
     if (-not $id) { return }
     $target = Join-Path $DataRoot $id
@@ -175,17 +176,14 @@ function Initialize-TitleData($id) {
     if (!(Test-Path -LiteralPath $legacy -PathType Container)) { return }
     $existing = Test-Path -LiteralPath $target -PathType Container
     if ($existing -and !(Test-HasSaves "$legacy\saves")) { return }
-    # A shared folder without save slots (left by a run outside the launcher) must not hide this install's
-    # progress: set it aside whole and copy this install's data fresh.
-    if ($existing -and (Test-Path -LiteralPath "$target\saves")) {
-        [IO.Directory]::Move($target, "$target-empty-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        $existing = $false
-    }
+    # An empty saves directory can be left by a run outside the launcher.
+    # Keep the active tree in place until the replacement is complete.
+    $replaceEmpty = $existing -and (Test-Path -LiteralPath "$target\saves" -PathType Container)
     [void][IO.Directory]::CreateDirectory($DataRoot)
     $stage = Join-Path $DataRoot ('.migration-' + [guid]::NewGuid())
     try {
         [void][IO.Directory]::CreateDirectory($stage)
-        if ($existing) {
+        if ($existing -and !$replaceEmpty) {
             # A settings-only launch can already have created this title folder.
             # Publish saves last so an interrupted copy can be retried.
             foreach ($part in 'storage','saves') {
@@ -195,10 +193,33 @@ function Initialize-TitleData($id) {
                 }
             }
         } else {
-            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force) {
+            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force -ErrorAction Stop) {
                 if ($item.Name -ne 'temp') { Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force -ErrorAction Stop }
             }
-            [IO.Directory]::Move($stage, $target)
+            if (!$replaceEmpty) {
+                [IO.Directory]::Move($stage, $target)
+                return
+            }
+            # Keep current F10 choices and the matching launcher sync record.
+            if (Test-Path -LiteralPath "$target\settings.ini" -PathType Leaf) {
+                foreach ($name in 'settings.ini','launcher-wrote.ini') {
+                    if (Test-Path -LiteralPath "$target\$name" -PathType Leaf) {
+                        Copy-Item -LiteralPath "$target\$name" -Destination $stage -Force -ErrorAction Stop
+                    } elseif (Test-Path -LiteralPath "$stage\$name" -PathType Leaf) {
+                        Remove-Item -LiteralPath "$stage\$name" -Force -ErrorAction Stop
+                    }
+                }
+            }
+            # Another install may have populated the shared folder during the copy.
+            if ((Test-HasSaves "$target\saves") -or !(Test-HasSaves "$stage\saves")) { return }
+            $backup = "$target-empty-" + [guid]::NewGuid()
+            [IO.Directory]::Move($target, $backup)
+            try {
+                [IO.Directory]::Move($stage, $target)
+            } catch {
+                [IO.Directory]::Move($backup, $target)
+                throw
+            }
         }
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -244,6 +265,7 @@ function Get-Hardware {
     }
     [pscustomobject]@{
         Gpu = $name; Gen = $gen; IsAMD = ($name -match 'AMD|Radeon')
+        DriverVersion = $gpu.DriverVersion
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = [Environment]::ProcessorCount
@@ -696,6 +718,7 @@ function Set-UploadPolicy($settings, $envMap) {
     $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
     if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
     if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectObjects -eq 'Off') { $envMap.JAXE_OBJECT_DIRECT = 0 }
     if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
     if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
         $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
@@ -707,24 +730,88 @@ function ConvertFrom-GpuProbe([string]$text) {
     if (!$record.Success) { return }
     $g = $record.Groups
     $state = $g[1].Value
-    $label = @{ full='Full'; partial='Partial'; limited='Limited'; shared='Shared memory'; unknown='Unknown' }[$state]
+    $label = @{ full='Full access'; partial='Partial access'; limited='Limited access'; shared='Shared memory'; unknown='Unknown' }[$state]
     $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
     if ($state -in 'limited','partial','full') {
         $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
         $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
     }
-    if ($state -eq 'limited') { $tip += 'Small VRAM window. Check Resizable BAR or Smart Access Memory in firmware if supported.' }
-    if ($state -eq 'shared') { $tip += 'This adapter uses unified memory.' }
-    if ($state -eq 'unknown') { $tip += 'The CPU-visible VRAM window could not be verified.' }
-    if ($state -in 'full','partial' -and $g[4].Value -eq 'no') { $tip += 'Windows or the driver does not expose D3D12 GPU uploads.' }
-    $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
-        elseif ($state -eq 'full' -and $g[4].Value -eq 'yes') { 'GoodBrush' } else { 'TextBrush' }
-    [pscustomobject]@{ Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color }
+    # A missing DirectX feature says nothing about the measured VRAM window.
+    $color = if ($state -eq 'full') { 'GoodBrush' }
+        elseif ($state -in 'limited','partial') { 'WarnBrush' } else { 'TextBrush' }
+    [pscustomobject]@{
+        Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color
+        State=$state; Gpu=$g[5].Value; Upload=$g[4].Value
+    }
+}
+
+function Get-RebarSystem {
+    # ProductName can still say Windows 10 on Windows 11. Use the actual build number.
+    $build = 0; $windows = 'Windows'; $boot = 'Unknown'
+    try {
+        $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $build = [int]$os.CurrentBuildNumber
+        if ($os.InstallationType -eq 'Client') {
+            if ($build -ge 22000) { $windows += ' 11' } elseif ($build -ge 10240) { $windows += ' 10' }
+        }
+        if ($os.DisplayVersion) { $windows += ' ' + $os.DisplayVersion }
+    } catch { Write-Verbose $_ }
+    try {
+        [uint32]$type = 0
+        if ([jaxeUi.Native]::GetFirmwareType([ref]$type)) {
+            if ($type -eq 1) { $boot = 'Legacy BIOS' } elseif ($type -eq 2) { $boot = 'UEFI' }
+        }
+    } catch { Write-Verbose $_ }
+    [pscustomobject]@{ Build=$build; Windows=$windows; Boot=$boot }
+}
+
+function Get-RebarDetails($result, $system) {
+    $os = if ($system.Build -gt 0) { "$($system.Windows) (build $($system.Build))" } else { 'Windows build unknown' }
+    $tip = @($result.Tip, $os, "Windows boot mode: $($system.Boot)")
+    # On a hybrid PC, the launcher's first adapter may differ from the D3D12 device.
+    if ($hw.DriverVersion -and $hw.Gpu -eq $result.Gpu) { $tip += "Display driver: $($hw.DriverVersion)" }
+    $firmware = ''
+    if ($result.State -in 'limited','partial') {
+        $firmware = switch ($system.Boot) {
+            'Legacy BIOS' { 'Windows started in legacy mode. Check your PC maker''s UEFI migration instructions before changing CSM (legacy boot support). Switching it off can prevent Windows from starting.' }
+            'UEFI' { 'Windows already boots in UEFI mode. If your GPU software reports ReBAR off, check your motherboard guide for Above 4G Decoding, Re-Size BAR and CSM (legacy boot support). Jaxe cannot read those switches.' }
+            default { 'Run msinfo32 and check BIOS Mode. Consult your PC maker before changing boot settings.' }
+        }
+    }
+
+    # https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/
+    # The build is a prerequisite. Only D3D12 can report capability on this adapter.
+    $minBuild = 26080
+    $summary = 'Direct GPU uploads unverified'
+    $color = 'MutedBrush'
+    $action = 'Jaxe could not verify direct upload support. It checks again when you play and can use regular copies.'
+    if ($result.Upload -eq 'yes') {
+        $summary = 'Direct GPU uploads supported'
+        $action = 'DirectX 12 supports direct uploads. Under Graphics > GPU uploads, Auto lets Jaxe use them when memory is available. Off requests regular copies.'
+    } elseif ($result.Upload -eq 'no') {
+        $summary = 'Direct GPU uploads unavailable'
+        $color = 'WarnBrush'
+        if (!$system.Build) {
+            $action = "Run winver to check your Windows version. Direct uploads require Windows 11 build $minBuild or later and a compatible graphics driver."
+        } elseif ($system.Build -lt $minBuild) {
+            $summary = 'Direct uploads need newer Windows'
+            $action = "You have $os. DirectX 12 needs build $minBuild or later for direct uploads. A BIOS or driver change alone cannot add them. For this optional feature, use Windows 11 24H2 or newer with a compatible driver."
+        } elseif ($result.State -in 'limited','partial') {
+            $action = 'Windows meets the build requirement. Direct uploads on a dedicated graphics card also need ReBAR. Verify it first, then check the graphics driver.'
+        } else {
+            $action = 'Windows meets the build requirement. DirectX 12 reports no support on this GPU without giving a specific reason. Check for a driver update for the GPU below, then restart Jaxe.'
+        }
+    }
+    [pscustomobject]@{
+        Label=$result.Label; Color=$result.Color; State=$result.State; Gpu=$result.Gpu
+        Tip=($tip -join [Environment]::NewLine); Firmware=$firmware
+        UploadText=$summary; UploadColor=$color; Action=$action
+    }
 }
 
 function Start-RebarProbe {
     # Driver initialization is isolated. Never delay Play or change settings from a probe.
-    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { return }
+    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { Set-RebarStatus $null; return }
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $ExeMain
     $info.Arguments = 'gpu-probe'
@@ -744,16 +831,16 @@ function Start-RebarProbe {
         if ($script:barClock.ElapsedMilliseconds -lt 8000 -and
             (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
         $script:barTimer.Stop()
+        $result = $null
         try {
             if (!$script:barProcess.HasExited) { $script:barProcess.Kill(); return }
             if ($script:barProcess.ExitCode -ne 0 -or !$script:barRead.IsCompleted) { return }
             $result = ConvertFrom-GpuProbe $script:barRead.Result
-            if ($result) {
-                $script:barChip.Label.Text = $result.Label
-                $script:barChip.ToolTip = $result.Tip
-                Res $script:barChip.Label 'Foreground' $result.Color
-            }
-        } catch { Write-Verbose $_ } finally { $script:barPid = $null; $script:barProcess.Dispose() }
+        } catch { Write-Verbose $_ } finally {
+            $script:barPid = $null
+            $script:barProcess.Dispose()
+            Set-RebarStatus $result
+        }
     })
     $script:barTimer.Start()
     if ($script:uiWin) {
@@ -1052,7 +1139,9 @@ function Get-Launch($hw, $s) {
     }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
     # settings file (fsr_version, live in F10), frame generation's as a switch.
-    if ($s.FsrVersion -match '^(\d\.\d)') {
+    # Only a 3.x pick pins frame generation: there is no 4.1 frame generation, so "4.1" pinned nothing and logged a
+    # warning; a 4.x pick keeps the newest (FSR 4's on RX 9000; 3.1 is set above for the other cards).
+    if ($s.FsrVersion -match '^(3\.\d)') {
         if ($e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_VERSION = $Matches[1] }
     }
     $game['upscaler_mode'] = Get-GameQuality $uq
@@ -1214,7 +1303,10 @@ function Get-Launch($hw, $s) {
     # RX 9000: plus the larp-amd 4.7 shader optimizer (bit 1<<23, passes 31<<18): 44.7 against 42.9 fps average over
     # 4 interleaved bench runs each, better 1% lows (12-15). 2026-12-17: the optimizer bits on every RDNA card; RX 6000
     # still without bit 4096 (16716031 - 4096).
-    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 16711935 } elseif ($rdna) { 16716031 } else { 200959 })
+    # 2026-12-18: RX 6000 back to its tested 196863. With the optimizer bits the AMD compiler faulted on ~90 compute
+    # programs (amdxc64 access violation) and precompile stopped at 96-97% on RX 6900 XTs once 17.3 made the
+    # newest engine RX 6000's Auto.
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($rdna) { 16716031 } else { 200959 })
     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
     # mask intact. The engine checks native 16-bit support before lowering.
     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
@@ -1292,8 +1384,9 @@ function Get-Launch($hw, $s) {
         $e.JAXE_RADEON_LIGHTING = '1'
         # Direct uploads and ordered copies do not select lighting shaders.
         # Keep the smaller cards and RX 6000 on their existing lighting path.
+        # 2026-12-18: copies stay on the copy queue (17.2's lighting path): forcing them onto the graphics queue in
+        # 17.3 tripled frame-to-frame jitter on a player's RX 9070 XT and logged held submissions at presents.
         if ($hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16) {
-            $e.JAXE_COPY_ON_GRAPHICS = 1
             if ($s.DirectObjects -ne 'Off' -and $s.UploadMode -ne 'Off') { $e.JAXE_OBJECT_DIRECT = 1 }
         }
         # Keep every copy. Suppress the four verbose records per frame unless
@@ -2560,7 +2653,7 @@ function Set-AmdNr($nr) {
     $dlssNrSec = @{ Enabled = $(if ($nrOn) { 'true' } else { 'false' }) }
     if ($nrOn) {
         $backend = switch ($nr.Runtime) {
-            'Mochi (Direct D3D12 ACO)' { 'mochi' }
+            'Mochi (Direct D3D12 ACO)' { 'mochizuki' }
             'lmxxf' { 'lmxxf' }
             'Daniel NeuralHub' { 'daniel' }
             default { 'auto' }
@@ -2870,6 +2963,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (-not $TuneInput) { [void](Sync-FromGame) }
+    # As in Start-Compile, clear the previous child's switches before resolving
+    # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
+    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s
     if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
@@ -2977,7 +3073,6 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
-    Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $env:JAXE_GAME_DIR = $s.GameDir
     $env:JAXE_LAUNCHER_DIR = $Root
     $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
@@ -7499,7 +7594,12 @@ sw.JAXE_COHERENT_VIEWS|Shader \u00e7evirisi: AMD'de grup bariyerleri boyunca i\u
 sw.JAXE_COLD_SKIP|De\u011fi\u015fmemi\u015f veriler i\u00e7in bellek denetimlerini atlamay\u0131 kapat\u0131r (varsay\u0131lan a\u00e7\u0131k; kapal\u0131 daha yava\u015ft\u0131r). Yaln\u0131zca sorun test etmek i\u00e7in.
 sw.JAXE_D3D12_BACKGROUND|Test: oyun s\u0131ras\u0131nda s\u00fcr\u00fcc\u00fcn\u00fcn shader'lar\u0131 arka planda yeniden iyile\u015ftirmesini durdurur. Daha az tak\u0131lma hedefler; shader'lar biraz daha az iyile\u015ftirilmi\u015f \u00e7al\u0131\u015fabilir.
 sw.JAXE_DSP_THREAD|Ses: yank\u0131 i\u015flemi oyunun mikser i\u015f par\u00e7ac\u0131\u011f\u0131 yerine kendi ses i\u015f par\u00e7ac\u0131\u011f\u0131m\u0131zda hesaplan\u0131r. Ses c\u0131z\u0131rt\u0131s\u0131 i\u00e7in.
-sw.JAXE_DSTORAGE_PRIORITY|DirectStorage i\u015f par\u00e7ac\u0131klar\u0131n\u0131n \u00f6nceli\u011fi: -2 ile 2 aras\u0131. Verilmezse normalin alt\u0131; b\u00f6ylece bir a\u00e7ma patlamas\u0131 oyunun \u00e7izim i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6n\u00fcne ge\u00e7mez.
+sw.JAXE_DSTORAGE_PRIORITY|Otomatik modda geciken okumalarda bir veya iki i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6nceli\u011fi ge\u00e7ici olarak artar. Sabit de\u011ferler -2 ile 2 aras\u0131ndad\u0131r. Eski davran\u0131\u015f i\u00e7in -1 kullan\u0131n.
+sw.JAXE_DSTORAGE_PARALLEL_READS|Ar\u015fivi paralel okumak i\u00e7in ayr\u0131 dosya tan\u0131t\u0131c\u0131lar\u0131 kullan\u0131r. 0 ile tek tan\u0131t\u0131c\u0131 payla\u015f\u0131l\u0131r.
+sw.JAXE_DSTORAGE_STORE_ZLIB|En az 16 KiB boyutundaki ZLIB sonu\u00e7lar\u0131n\u0131 diskte saklar. 0 yaln\u0131zca BCPack \u00f6nbelle\u011fini kullan\u0131r.
+sw.JAXE_DSTORAGE_ZLIB_CAP_MB|ZLIB \u00f6nbellek s\u0131n\u0131r\u0131 (MiB). 0 kapat\u0131r.
+sw.JAXE_DSTORAGE_CACHE_GB|BCPack \u00f6nbellek s\u0131n\u0131r\u0131 (GiB). Mevcut verileri silmez.
+sw.JAXE_KEEP_MIN_FREE_MB|\u00d6nbellek diskinde bo\u015f tutulacak alan (MiB, en az 2048). Alan yetersizse yazma duraklat\u0131l\u0131r.
 sw.JAXE_FINAL_GATHER_0|Deneysel AMD FinalGather shader 2dc364df5d3278b8.
 sw.JAXE_FINAL_GATHER_1|Deneysel AMD FinalGather shader 940c2635dc1312f4.
 sw.JAXE_FINAL_GATHER_SYNC|AMD testi: yaln\u0131zca iki FinalGather g\u00f6nderimi \u00f6ncesi ve sonras\u0131nda GPU i\u015fini s\u0131ralar.
@@ -7740,8 +7840,8 @@ $help = @{
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
-    UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
-    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off adds no request of its own (the Radeon profile may still use them).'
+    UploadMode = 'Uploads move game data to your graphics card. Auto can skip an extra copy when supported. Staged uses queued copies for the feed. Off disables direct uploads for comparison. Regular uploads still work. See Play > This PC > ReBAR for support details.'
+    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 6, 8, 10 and 12 GB cards it releases idle resources and reduces texture detail under pressure. The 6 GB tier is experimental. Off disables this profile. Applies on next launch.'
@@ -8625,6 +8725,7 @@ using System;
 using System.Runtime.InteropServices;
 namespace jaxeUi {
 public static class Native {
+    [DllImport("kernel32.dll")] public static extern bool GetFirmwareType(out uint type);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -9530,6 +9631,143 @@ function New-GuideCard([string]$title, $pairs) {
     $card.Child = $sp
     $card
 }
+function New-RebarButton {
+    $button = New-Object Windows.Controls.Button
+    $button.Style = Sty 'Btn'
+    $button.Padding = '12,8'; $button.Margin = '0,5,0,6'
+    $button.HorizontalContentAlignment = 'Stretch'
+    $row = New-Grid @('Auto','*','Auto')
+    $icon = New-Glyph 'E946' 17 'AccentBrush'
+    $icon.Margin = '0,0,11,0'
+    $text = New-Stack
+    $label = New-Tb 'ReBAR: Checking...' 14 'TextBrush' 'SemiBold' -Wrap
+    $uploads = New-Tb 'Checking direct GPU uploads' 12 'MutedBrush' -Wrap
+    $uploads.Margin = '0,2,0,0'
+    [void](Add-Kids $text @($label, $uploads))
+    $more = New-Stack 'Horizontal'; $more.VerticalAlignment = 'Center'; $more.Margin = '8,0,0,0'
+    $arrow = New-Glyph 'E76C' 10 'TextBrush'; $arrow.Margin = '6,0,0,0'
+    [void](Add-Kids $more @((New-Tb (TL 'rebar.details' 'Details') 12 'TextBrush' 'SemiBold'), $arrow))
+    [void](Add-Kids $row @($icon, (Set-Cell $text 1), (Set-Cell $more 2)))
+    $button.Content = $row
+    $button | Add-Member -NotePropertyMembers @{ Label=$label; Uploads=$uploads; Icon=$icon }
+    $button.IsEnabled = $false
+    $button.Add_Click({
+        $dlg = New-RebarDialog $this.Tag
+        [void]$dlg.Win.ShowDialog()
+    })
+    $button
+}
+
+function Set-RebarStatus($result, $system = (Get-RebarSystem)) {
+    # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
+    if (!$result) {
+        $result = [pscustomobject]@{
+            Label='ReBAR: Unknown'; Tip='The GPU check did not return a result.'; Color='TextBrush'
+            State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
+        }
+    }
+    $result = Get-RebarDetails $result $system
+    $button = $script:barChip
+    $button.Tag = $result
+    $button.Label.Text = $result.Label
+    $button.Uploads.Text = $result.UploadText
+    Res $button.Uploads 'Foreground' $result.UploadColor
+    $tone = switch ($result.Color) {
+        'GoodBrush' { @('GoodBrush','GoodSoftBrush','E73E') }
+        'WarnBrush' { @('WarnBrush','WarnSoftBrush','E7BA') }
+        default     { @('AccentBrush','AccentSoftBrush','E946') }
+    }
+    $button.Icon.Text = [char][Convert]::ToInt32($tone[2],16)
+    Res $button.Icon 'Foreground' $tone[0]
+    Res $button.Label 'Foreground' $result.Color
+    Res $button 'BorderBrush' $tone[0]
+    Res $button 'Background' $tone[1]
+    $button.ToolTip = $result.Tip
+    [Windows.Automation.AutomationProperties]::SetName($button, "$($result.Label). $($button.Uploads.Text). Open Resizable BAR details.")
+    $button.IsEnabled = $true
+}
+
+function New-RebarDialog($result) {
+    $width = [Math]::Min(580 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
+    $dlg = New-UiDialog 'Resizable BAR and GPU uploads' $width
+    $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
+    $stack = New-Stack
+    $status = New-Tb $result.Label 19 $result.Color 'SemiBold' -Wrap
+    # Keep verification steps offline. Only the guide button opens an external page.
+    $guide, $url, $verify = switch -Regex ([string]$result.Gpu) {
+        'AMD|Radeon' {
+            'AMD guide'; 'https://www.amd.com/en/resources/support-articles/faqs/DH3-020.html'
+            'In AMD Software, look for Smart Access Memory (SAM) under Performance > Tuning.'
+            break
+        }
+        'NVIDIA|GeForce' {
+            'NVIDIA guide'; 'https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/'
+            'In NVIDIA Control Panel, open System Information and look for Resizable BAR.'
+            break
+        }
+        'Intel' {
+            'Intel guide'; 'https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html'
+            'Use Intel Driver & Support Assistant to check whether Resizable BAR is enabled.'
+            break
+        }
+        default {
+            'Microsoft docs'; 'https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html'
+            'Check your graphics card software for Resizable BAR support.'
+        }
+    }
+    $meaning = switch ($result.State) {
+        'full'    { 'Your processor can reach most or all of the graphics card''s memory at once. ReBAR looks good. No BIOS or CSM changes are needed.' }
+        'partial' { "The CPU can access part of your graphics memory at once. $verify" }
+        'limited' { "The CPU can access only a small portion of your graphics memory at once. $verify" }
+        'shared'  { 'The CPU and GPU share memory. The usual ReBAR comparison for a dedicated graphics card does not apply.' }
+        'unknown' { "Jaxe could not measure CPU access to graphics memory. ReBAR may still be enabled. $verify" }
+    }
+    $description = New-Tb $meaning 14 'TextBrush' -Wrap
+    $description.Margin = '0,5,0,0'
+    [void](Add-Kids $stack @($status,$description))
+    if ($result.Firmware) {
+        $firmware = New-Tb $result.Firmware 13 'MutedBrush' -Wrap
+        $firmware.Margin = '0,6,0,0'
+        [void]$stack.Children.Add($firmware)
+    }
+    $uploads = New-Tb $result.UploadText 16 $(if ($result.UploadColor -eq 'WarnBrush') { 'WarnBrush' } else { 'TextBrush' }) 'SemiBold' -Wrap
+    $uploads.Margin = '0,16,0,5'
+    $action = New-Tb $result.Action 14 'TextBrush' -Wrap
+    $about = New-Tb 'What does this mean for my game?' 14 'TextBrush' 'SemiBold' -Wrap
+    $about.Margin = '0,16,0,5'
+    $rebar = New-Tb 'Resizable BAR (ReBAR, or Smart Access Memory on AMD) lets your processor access more graphics memory at once. Jaxe estimates this from the driver. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
+    $explain = New-Tb 'An upload moves game data to your graphics card, all inside your PC. Textures are the images that give surfaces their detail. Direct uploads can skip an extra copy for some data. You can play with regular uploads. This check alone cannot explain an FPS drop.' 13 'MutedBrush' -Wrap
+    $explain.Margin = '0,6,0,0'
+    $readings = New-Card '14,12'
+    $readings.Margin = '0,16,0,0'
+    $values = New-Tb $result.Tip 13 'TextBrush' -Wrap
+    $values.LineHeight = 20
+    $copy = New-Btn 'Copy' 'Btn' 'E8C8'
+    $copy.VerticalAlignment = 'Top'; $copy.Margin = '8,0,0,0'
+    $copy.ToolTip = 'Copy just these diagnostics and the ReBAR status'
+    $copy.Tag = $result.Label + [Environment]::NewLine + $result.Tip
+    $copy.Add_Click({
+        try { [Windows.Clipboard]::SetText($this.Tag); $this.Label.Text = 'Copied' }
+        catch { Show-Msg 'Could not copy the diagnostics.' 'OK' 'Warning' | Out-Null }
+    })
+    $readings.Child = Add-Kids (New-Grid @('*','Auto')) @($values,(Set-Cell $copy 1))
+    [void](Add-Kids $stack @($uploads,$action,$about,$rebar,$explain,$readings))
+    $scroll = New-Object Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Content = $stack
+    [void]$dlg.Body.Children.Add($scroll)
+    $openGuide = {
+        try { Start-Process -FilePath $this.Tag -ErrorAction Stop }
+        catch { Show-Msg "Could not open the guide. $($this.Tag)" 'OK' 'Warning' | Out-Null }
+    }
+    $link = Add-DialogButton $dlg $guide 'Btn' $openGuide 'E8A7'
+    $link.Tag = $url; $link.ToolTip = $url
+    $requirements = Add-DialogButton $dlg 'Windows requirements' 'Btn' $openGuide 'E8A7'
+    $requirements.Tag = 'https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/'
+    $requirements.ToolTip = $requirements.Tag
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'BtnAccent' { [Windows.Window]::GetWindow($this).Close() })
+    $dlg
+}
+
 function Show-ControlsGuide {
     $dlg = New-UiDialog (TL 'ctl.title' 'Controls - keyboard, mouse and hotkeys') 980 760 -Resizable
     $dlg.Win.MinWidth = 760; $dlg.Win.MinHeight = 560
@@ -9613,6 +9851,8 @@ function Show-SwitchesGuide {
     # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add. JAXE_D3D12_DRED is left out:
     # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
+        JAXE_DSTORAGE_PRIORITY = 'auto'; JAXE_DSTORAGE_PARALLEL_READS = '1'; JAXE_DSTORAGE_STORE_ZLIB = '1'
+        JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
@@ -9676,7 +9916,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')
         ,@('JAXE_XMA_THREADS', '2', 'Sound: XMA decoding split over 1-8 threads (default 1).')
-        ,@('JAXE_SHADER_OPT', '16716031', 'Testing (RX 9000): larp-amd 4.7''s shader optimizer (as SAS 1.8 uses): about 19% smaller shaders, so possibly more fps. Shaders are prepared again once. RX 6000 / 7000: use 16711935 (same without the bit RX 6000 crashes on). Remove it to go back.')
+        ,@('JAXE_SHADER_OPT', '16716031', 'Testing (RX 9000): larp-amd 4.7''s shader optimizer (as SAS 1.8 uses): about 19% smaller shaders, so possibly more fps. Shaders are prepared again once. RX 7000: 16716031. RX 6000: 196863 (the optimizer made its driver''s compiler fault). Remove it to go back.')
         ,@('JAXE_RADIO_SCROLL', '0', 'On by default: the mouse wheel changes the radio station while driving (up: next, down: previous). Existing wheel bindings keep priority; on foot unchanged. 0 turns it off.')
         ,@('JAXE_VSYNC', '1', 'V-sync: every frame waits for the screen''s refresh, so no tearing on a screen without FreeSync / G-SYNC (the game''s own v-sync only paces frames). Costs a little input lag; 0 or unset: off.')
         ,@('JAXE_CONTROLS', 'mnk', 'Input: auto, mnk (mouse and keyboard) or pad (controller).')
@@ -9708,7 +9948,12 @@ function Show-SwitchesGuide {
         ,@('JAXE_KILLS_GO_ON', 'auto', 'Shader translation: the pixel programs whose every lane goes on past a kill (the killed ones until the export). Unset: on an AMD card under Windows, where the console''s form removed the device (0x887A0006); keeps foliage edges clean. 0: none (with JAXE_NO_LIVE_QUADS=0 too: the console''s form). all: every program. Or a list of program hashes.')
         ,@('JAXE_RDNA_FLOAT', '13', 'Shader translation: the host''s own float forms on AMD RDNA (1 = the exact minimum and maximum, 13 = all the exact ones, the default). 0 turns them off.')
         ,@('JAXE_OPT_VIEW_MIRROR', '1', 'The view heap''s fast paths: an unchanged stride is not written to the card memory again, and a slot that is not a buffer view takes no lock. 0 turns them off.')
-        ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'The DirectStorage workers'' priority: -2 to 2. Not given: below normal, so a burst of decompression does not preempt the title''s render thread.')
+        ,@('JAXE_DSTORAGE_PRIORITY', '-1', 'Auto briefly boosts one or two storage workers for backlogs and delayed reads. Set a fixed priority from -2 to 2 to disable boosts. Use -1 for the previous behavior.')
+        ,@('JAXE_DSTORAGE_PARALLEL_READS', '0', 'Use separate archive handles for parallel reads. Set 0 to share one handle per archive.')
+        ,@('JAXE_DSTORAGE_STORE_ZLIB', '0', 'Cache decoded ZLIB requests of at least 16 KiB on disk across runs. Set 0 to keep only BCPack caching.')
+        ,@('JAXE_DSTORAGE_ZLIB_CAP_MB', '4096', 'Plain ZLIB cache limit in MiB. Zero disables ZLIB caching.')
+        ,@('JAXE_DSTORAGE_CACHE_GB', '64', 'BCPack cache limit in GiB. Lowering it leaves existing entries intact.')
+        ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
         ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
@@ -10628,13 +10873,10 @@ foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct)
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
-$script:barChip = New-Chip 'ReBAR: Unknown' 'Surface3Brush' 'MutedBrush'
-$script:barChip.ToolTip = 'CPU-visible VRAM could not be verified. GPU uploads are checked independently at runtime.'
-$script:barChip.Margin = '0,0,6,6'
-[void]$hwChips.Children.Add($script:barChip)
+$script:barChip = New-RebarButton
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
-[void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
+[void](Add-Kids $hwS @($hwHead, $hwChips, $script:barChip, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
 [void]$heroG.Children.Add($heroIn)
@@ -12504,7 +12746,7 @@ $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
-    try { Start-RebarProbe } catch { Write-Verbose $_ }
+    try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
     if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
 })
 $script:uiApp.Add_DispatcherUnhandledException({

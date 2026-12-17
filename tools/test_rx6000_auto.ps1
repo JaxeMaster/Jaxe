@@ -64,6 +64,7 @@ try {
         if ($map.JAXE_TEST_RX6700XT -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Diagnostic settings leaked' }
     }
     if ($map.JAXE_SHADER_OPT -band 0x1000000) { throw 'RX 6000 received the RX 7000 shader mask' }
+    if ($map.JAXE_SHADER_OPT -ne 196863) { throw 'RX 6000 lost its tested shader mask (the optimizer bits fault its compiler)' }
     $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
     if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw 'Lighting replaced RX 6000 shaders' }
     $Defaults.Extra = ''
