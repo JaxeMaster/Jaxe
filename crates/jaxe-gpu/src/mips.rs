@@ -1481,6 +1481,24 @@ fn cached_mip_placements_match_d3d12() {
         },
         ..Default::default()
     };
+    if !cfg!(debug_assertions) {
+        use std::hint::black_box;
+        for cached in [false, true, true, false] {
+            let start = std::time::Instant::now();
+            for i in 0..500_000 {
+                let query = if cached {
+                    placed_footprint
+                } else {
+                    query_footprint
+                };
+                black_box(query(black_box(&d), i % 16, 0).unwrap());
+            }
+            eprintln!(
+                "BC7 16 subresources cached={cached}, ns/query {:.2}",
+                start.elapsed().as_nanos() as f64 / 500_000.0
+            );
+        }
+    }
     for sub in 0..16 {
         for offset in [0, 512, 65536] {
             let expected = query_footprint(&d, sub, offset).unwrap();

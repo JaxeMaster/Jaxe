@@ -19977,6 +19977,43 @@ mod empty_list_tests {
         assert!(!d.empty_for_submit());
     }
 
+    /// Compare separate processes with JAXE_SKIP_EMPTY_LISTS=0 and =1.
+    /// Each synchronous submission includes real work and a fence wait.
+    #[test]
+    #[ignore = "release D3D12 microbenchmark, run alone"]
+    fn time_empty_title_batch_on_device() {
+        jaxe_core::logging::init();
+        let host = host().unwrap();
+        let lists: Vec<_> = (0..193).map(|_| host.new_list().unwrap()).collect();
+        crate::barriers::sync_wait(&lists[96]);
+        for list in &lists {
+            list.close_title();
+        }
+        let runs: Vec<_> = lists.iter().collect();
+        assert_eq!(
+            runs.iter()
+                .filter(|l| l.can_skip_empty(Repeat::default(), false))
+                .count(),
+            192
+        );
+        let mut times = Vec::new();
+        for i in 0..550 {
+            let start = std::time::Instant::now();
+            host.execute(&runs);
+            if i >= 50 {
+                times.push(start.elapsed().as_nanos());
+            }
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{} skip={} synchronous 192 empty + 1 barrier, ns median={} p95={}",
+            host.adapter_name(),
+            host.skip_empty_lists(),
+            times[250],
+            times[474],
+        );
+    }
+
     #[test]
     #[ignore = "requires D3D12 and JAXE_SKIP_EMPTY_LISTS=1 without capture"]
     fn empty_title_submission_on_device() {
@@ -19988,8 +20025,20 @@ mod empty_list_tests {
         list.close_title();
         assert!(list.can_skip_empty(plain, false));
         assert!(!list.can_skip_empty(plain, true));
-        assert!(!list.can_skip_empty(Repeat { syncs: true, ..plain }, false));
-        assert!(!list.can_skip_empty(Repeat { again: true, ..plain }, false));
+        assert!(!list.can_skip_empty(
+            Repeat {
+                syncs: true,
+                ..plain
+            },
+            false
+        ));
+        assert!(!list.can_skip_empty(
+            Repeat {
+                again: true,
+                ..plain
+            },
+            false
+        ));
         let queue = crate::queues::GRAPHICS;
         let before = host.signalled[queue].load(Ordering::Acquire);
         let calls = HOST_ECL_CALLS.load(Ordering::Relaxed);
