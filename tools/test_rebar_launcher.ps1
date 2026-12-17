@@ -1,5 +1,5 @@
-# Load only launcher helpers. No window, settings file or game needed.
-param([string]$ProbeExe)
+# Use -STA with -TestUi or -ProbeExe for the actual WPF controls. No visible window, settings file or game.
+param([string]$ProbeExe, [switch]$TestUi)
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
@@ -8,7 +8,8 @@ if ($errors) { throw $errors[0] }
 foreach ($fn in $ast.FindAll({
     param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','New-Chip','New-Tb','New-Stack','Res'
+        $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','Set-RebarStatus',
+            'New-RebarButton','New-RebarDialog','Get-UiOwner','New-UiDialog','Add-DialogButton','TL'
 }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
 
 # Settings saved by older launchers have no UploadMode.
@@ -44,19 +45,59 @@ $unknown = ConvertFrom-GpuProbe "JAXE_GPU`tfull`t16304`t16191`tunknown`tTest GPU
 if ($unknown.Color -ne 'TextBrush') { throw 'Unverified D3D12 capability' }
 $noVulkan = ConvertFrom-GpuProbe "JAXE_GPU`tunknown`t0`t16191`tyes`tTest GPU"
 if ($noVulkan.Tip -notlike '*upload support: yes*' -or $noVulkan.Tip -like '*firmware*') { throw 'No Vulkan' }
+if ($TestUi -or $ProbeExe) {
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $s = @{ Theme='Purple'; Language='English' }
+    $script:i18n = @{ English=@{} }
+    $hw = @{}
+    $source = $ast.Extent.Text
+    $start = $source.IndexOf('# ---- the application and its look ----')
+    $end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
+    . ([scriptblock]::Create($source.Substring($start, $end - $start)))
+    $script:barChip = New-RebarButton
+    if ($barChip.IsEnabled) { throw 'Details enabled before probe' }
+    foreach ($case in @(
+        @('full', 'yes', 'AMD Radeon', 'www.amd.com', 'supported'),
+        @('full', 'no', 'AMD Radeon', 'www.amd.com', 'unavailable'),
+        @('limited', 'no', 'NVIDIA GeForce', 'www.nvidia.com', 'unavailable'),
+        @('partial', 'unknown', 'Intel Arc', 'www.intel.com', 'unverified'),
+        @('shared', 'no', 'Test GPU', 'microsoft.github.io', 'unavailable'),
+        @('unknown', 'yes', 'Test GPU', 'microsoft.github.io', 'supported')
+    )) {
+        $state, $upload, $gpu, $domain, $summary = $case
+        $visible = @{ full=16384; partial=8192; limited=256; shared=0; unknown=0 }[$state]
+        $record = ConvertFrom-GpuProbe "JAXE_GPU`t$state`t$visible`t16384`t$upload`t$gpu"
+        Set-RebarStatus $record
+        $barChip.Measure([Windows.Size]::new(334, 200))
+        $barChip.Arrange([Windows.Rect]::new(0, 0, 334, $barChip.DesiredSize.Height))
+        if (!$barChip.IsEnabled -or $barChip.Label.Text -ne $record.Label -or
+            $barChip.Uploads.Text -notlike "*$summary" -or $barChip.ToolTip -ne $record.Tip -or
+            $barChip.Label.ActualHeight -le 0 -or $barChip.Label.Foreground -ne (Sty $record.Color)) {
+            throw "Status row for $state"
+        }
+        $dlg = New-RebarDialog $barChip.Tag
+        if (([uri]$dlg.Foot.Children[0].Tag).Host -ne $domain) { throw "Wrong guide for $gpu" }
+        $dlg.Win.Close()
+    }
+    $ExeMain = Join-Path $PSScriptRoot 'missing-engine.exe'
+    Start-RebarProbe
+    if (!$barChip.IsEnabled -or $barChip.Tag.State -ne 'unknown' -or
+        $barChip.Uploads.Text -notlike '*unverified') { throw 'Failed probe should still offer help' }
+    $dlg = New-RebarDialog $barChip.Tag
+    if (!$dlg.Foot.Children[0].Tag) { throw 'Missing help without an adapter name' }
+    $dlg.Win.Close()
+}
 if ($ProbeExe) {
-    Add-Type -AssemblyName PresentationFramework
     $ExeMain = (Resolve-Path $ProbeExe).Path
     $Bin = Split-Path $ExeMain
-    $script:uiDpCache = @{}
-    $script:barChip = New-Chip 'Waiting'
+    $script:barChip = New-RebarButton
     Start-RebarProbe
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     while ($script:barTimer.IsEnabled -and $timeout.ElapsedMilliseconds -lt 10000) {
         [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::Background)
         Start-Sleep -Milliseconds 30
     }
-    if ($script:barChip.Label.Text -eq 'Waiting') { throw 'No live probe result' }
+    if (!$barChip.IsEnabled -or !$barChip.Tag.Gpu) { throw 'No live probe result' }
     $script:barChip.Label.Text
     $script:barChip.ToolTip
 }

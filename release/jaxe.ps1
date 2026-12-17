@@ -728,24 +728,23 @@ function ConvertFrom-GpuProbe([string]$text) {
     if (!$record.Success) { return }
     $g = $record.Groups
     $state = $g[1].Value
-    $label = @{ full='Full'; partial='Partial'; limited='Limited'; shared='Shared memory'; unknown='Unknown' }[$state]
+    $label = @{ full='Full access'; partial='Partial access'; limited='Limited access'; shared='Shared memory'; unknown='Unknown' }[$state]
     $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
     if ($state -in 'limited','partial','full') {
         $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
         $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
     }
-    if ($state -eq 'limited') { $tip += 'Small VRAM window. Check Resizable BAR or Smart Access Memory in firmware if supported.' }
-    if ($state -eq 'shared') { $tip += 'This adapter uses unified memory.' }
-    if ($state -eq 'unknown') { $tip += 'The CPU-visible VRAM window could not be verified.' }
-    if ($state -in 'full','partial' -and $g[4].Value -eq 'no') { $tip += 'Windows or the driver does not expose D3D12 GPU uploads.' }
     $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
         elseif ($state -eq 'full' -and $g[4].Value -eq 'yes') { 'GoodBrush' } else { 'TextBrush' }
-    [pscustomobject]@{ Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color }
+    [pscustomobject]@{
+        Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color
+        State=$state; Gpu=$g[5].Value; Upload=$g[4].Value
+    }
 }
 
 function Start-RebarProbe {
     # Driver initialization is isolated. Never delay Play or change settings from a probe.
-    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { return }
+    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { Set-RebarStatus $null; return }
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $ExeMain
     $info.Arguments = 'gpu-probe'
@@ -765,16 +764,16 @@ function Start-RebarProbe {
         if ($script:barClock.ElapsedMilliseconds -lt 8000 -and
             (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
         $script:barTimer.Stop()
+        $result = $null
         try {
             if (!$script:barProcess.HasExited) { $script:barProcess.Kill(); return }
             if ($script:barProcess.ExitCode -ne 0 -or !$script:barRead.IsCompleted) { return }
             $result = ConvertFrom-GpuProbe $script:barRead.Result
-            if ($result) {
-                $script:barChip.Label.Text = $result.Label
-                $script:barChip.ToolTip = $result.Tip
-                Res $script:barChip.Label 'Foreground' $result.Color
-            }
-        } catch { Write-Verbose $_ } finally { $script:barPid = $null; $script:barProcess.Dispose() }
+        } catch { Write-Verbose $_ } finally {
+            $script:barPid = $null
+            $script:barProcess.Dispose()
+            Set-RebarStatus $result
+        }
     })
     $script:barTimer.Start()
     if ($script:uiWin) {
@@ -9553,6 +9552,127 @@ function New-GuideCard([string]$title, $pairs) {
     $card.Child = $sp
     $card
 }
+function New-RebarButton {
+    $button = New-Object Windows.Controls.Button
+    $button.Style = Sty 'Btn'
+    $button.Padding = '12,8'; $button.Margin = '0,5,0,6'
+    $button.HorizontalContentAlignment = 'Stretch'
+    $row = New-Grid @('Auto','*','Auto')
+    $icon = New-Glyph 'E946' 17 'AccentBrush'
+    $icon.Margin = '0,0,11,0'
+    $text = New-Stack
+    $label = New-Tb 'ReBAR: Checking...' 14 'TextBrush' 'SemiBold' -Wrap
+    $uploads = New-Tb 'Checking direct GPU uploads' 12 'MutedBrush' -Wrap
+    $uploads.Margin = '0,2,0,0'
+    [void](Add-Kids $text @($label, $uploads))
+    $more = New-Stack 'Horizontal'; $more.VerticalAlignment = 'Center'; $more.Margin = '8,0,0,0'
+    $arrow = New-Glyph 'E76C' 10 'TextBrush'; $arrow.Margin = '6,0,0,0'
+    [void](Add-Kids $more @((New-Tb (TL 'rebar.details' 'Details') 12 'TextBrush' 'SemiBold'), $arrow))
+    [void](Add-Kids $row @($icon, (Set-Cell $text 1), (Set-Cell $more 2)))
+    $button.Content = $row
+    $button | Add-Member -NotePropertyMembers @{ Label=$label; Uploads=$uploads; Icon=$icon }
+    $button.IsEnabled = $false
+    $button.Add_Click({
+        $dlg = New-RebarDialog $this.Tag
+        [void]$dlg.Win.ShowDialog()
+    })
+    $button
+}
+
+function Set-RebarStatus($result) {
+    # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
+    if (!$result) {
+        $result = [pscustomobject]@{
+            Label='ReBAR: Unknown'; Tip='The GPU check did not return a result.'; Color='TextBrush'
+            State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
+        }
+    }
+    $button = $script:barChip
+    $button.Tag = $result
+    $button.Label.Text = $result.Label
+    $button.Uploads.Text = @{
+        yes='Direct GPU uploads supported'
+        no='Direct GPU uploads unavailable'
+        unknown='Direct GPU uploads unverified'
+    }[$result.Upload]
+    $tone = switch ($result.Color) {
+        'GoodBrush' { @('GoodBrush','GoodSoftBrush','E73E') }
+        'WarnBrush' { @('WarnBrush','WarnSoftBrush','E7BA') }
+        default     { @('AccentBrush','AccentSoftBrush','E946') }
+    }
+    $button.Icon.Text = [char][Convert]::ToInt32($tone[2],16)
+    Res $button.Icon 'Foreground' $tone[0]
+    Res $button.Label 'Foreground' $result.Color
+    Res $button 'BorderBrush' $tone[0]
+    Res $button 'Background' $tone[1]
+    $button.ToolTip = $result.Tip
+    [Windows.Automation.AutomationProperties]::SetName($button, "$($result.Label). $($button.Uploads.Text). Open Resizable BAR details.")
+    $button.IsEnabled = $true
+}
+
+function New-RebarDialog($result) {
+    $width = [Math]::Min(530 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
+    $dlg = New-UiDialog 'Resizable BAR (ReBAR)' $width
+    $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
+    $stack = New-Stack
+    $status = New-Tb $result.Label 19 $result.Color 'SemiBold' -Wrap
+    # Keep verification steps offline. Only the guide button opens an external page.
+    $guide, $url, $verify = switch -Regex ([string]$result.Gpu) {
+        'AMD|Radeon' {
+            'AMD guide'; 'https://www.amd.com/en/resources/support-articles/faqs/DH3-020.html'
+            'In AMD Software, look for Smart Access Memory (SAM) under Performance > Tuning.'
+            break
+        }
+        'NVIDIA|GeForce' {
+            'NVIDIA guide'; 'https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/'
+            'In NVIDIA Control Panel, open System Information and look for Resizable BAR.'
+            break
+        }
+        'Intel' {
+            'Intel guide'; 'https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html'
+            'Use Intel Driver & Support Assistant to check whether Resizable BAR is enabled.'
+            break
+        }
+        default {
+            'Microsoft docs'; 'https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html'
+            'Check your graphics card software for Resizable BAR support.'
+        }
+    }
+    $meaning = switch ($result.State) {
+        'full'    { 'The CPU can access most or all of your graphics memory at once. No ReBAR changes are needed.' }
+        'partial' { "The CPU can access part of your graphics memory at once. $verify" }
+        'limited' { "The CPU can access only a small portion of your graphics memory at once. $verify" }
+        'shared'  { 'The CPU and GPU share memory. The usual ReBAR comparison for a dedicated graphics card does not apply.' }
+        'unknown' { "Jaxe could not measure CPU access to graphics memory. ReBAR may still be enabled. $verify" }
+    }
+    $description = New-Tb $meaning 14 'TextBrush' -Wrap
+    $description.Margin = '0,6,0,16'
+    $readings = New-Card '14,12'
+    $readings.Child = New-Tb $result.Tip 13 'TextBrush' -Wrap
+    $readings.Child.LineHeight = 20
+    $about = New-Tb 'How this affects Jaxe' 14 'TextBrush' 'SemiBold'
+    $about.Margin = '0,18,0,6'
+    $explain = New-Tb 'Resizable BAR lets the CPU reach more graphics memory at once. Jaxe estimates this from the driver. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
+    $upload = switch ($result.Upload) {
+        'yes' { 'Windows also supports direct GPU uploads. With GPU uploads set to Auto, Jaxe can skip an extra copy for some data when memory is available.' }
+        'no'  { 'Windows does not offer direct GPU uploads on this adapter. You can still play. Jaxe copies data to the GPU in a separate step.' }
+        default { 'Jaxe checks direct GPU upload support separately when the game starts. It can copy data to the GPU in a separate step if needed.' }
+    }
+    $action = New-Tb $upload 13 'MutedBrush' -Wrap
+    $action.Margin = '0,8,0,0'
+    [void](Add-Kids $stack @($status,$description,$readings,$about,$explain,$action))
+    $scroll = New-Object Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Content = $stack
+    [void]$dlg.Body.Children.Add($scroll)
+    $link = Add-DialogButton $dlg $guide 'Btn' {
+        try { Start-Process -FilePath $this.Tag -ErrorAction Stop }
+        catch { Show-Msg "Could not open the guide. $($this.Tag)" 'OK' 'Warning' | Out-Null }
+    } 'E8A7'
+    $link.Tag = $url; $link.ToolTip = $url
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'BtnAccent' { [Windows.Window]::GetWindow($this).Close() })
+    $dlg
+}
+
 function Show-ControlsGuide {
     $dlg = New-UiDialog (TL 'ctl.title' 'Controls - keyboard, mouse and hotkeys') 980 760 -Resizable
     $dlg.Win.MinWidth = 760; $dlg.Win.MinHeight = 560
@@ -10651,13 +10771,10 @@ foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct)
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
-$script:barChip = New-Chip 'ReBAR: Unknown' 'Surface3Brush' 'MutedBrush'
-$script:barChip.ToolTip = 'CPU-visible VRAM could not be verified. GPU uploads are checked independently at runtime.'
-$script:barChip.Margin = '0,0,6,6'
-[void]$hwChips.Children.Add($script:barChip)
+$script:barChip = New-RebarButton
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
-[void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
+[void](Add-Kids $hwS @($hwHead, $hwChips, $script:barChip, $hwSep, $uiCacheLbl))
 $heroR.Child = $hwS
 [void]$heroIn.Children.Add($heroL); [void]$heroIn.Children.Add((Set-Cell $heroR 1))
 [void]$heroG.Children.Add($heroIn)
@@ -12527,7 +12644,7 @@ $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
-    try { Start-RebarProbe } catch { Write-Verbose $_ }
+    try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
     if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
 })
 $script:uiApp.Add_DispatcherUnhandledException({
