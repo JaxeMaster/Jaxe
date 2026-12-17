@@ -118,6 +118,7 @@ pub mod frame;
 mod halves;
 pub mod hdr;
 mod host;
+pub mod rebar;
 pub(crate) mod hudless;
 pub use host::{note_title_window, set_cursor_wanted, set_on_close};
 mod indirect;

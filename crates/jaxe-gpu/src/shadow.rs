@@ -2518,7 +2518,7 @@ impl Shadow {
         let size = len.next_multiple_of(1 << 16);
         let host = host()?;
         let pool = crate::hostmem::Pool::FedHeap;
-        let direct = if crate::heapfeed::direct_wanted(host.gpu_upload_supported()) {
+        let direct = if crate::heapfeed::direct_wanted(host.gpu_upload_supported()) && host.upload_room(size) {
             host.uav_buffer_in_heap_of(pool, size, D3D12_HEAP_TYPE_GPU_UPLOAD)
                 .and_then(|(buffer, heap)| {
                     let mut at: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -2551,6 +2551,7 @@ impl Shadow {
                 (buffer, heap, None)
             }
         };
+        tracing::info!(direct = mapped.is_some(), bytes = size, "graphics heap upload path");
         crate::host::name(&buffer, || {
             format!("the title's graphics heap {start:#x}+{len:#x}, fed in the card's memory")
         });

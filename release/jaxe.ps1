@@ -160,6 +160,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
@@ -515,6 +516,81 @@ function Get-LinkedFrameGen($key, $v) {
     if ($v -eq 'FSR-FG 2x') { return 'FSR 2x' }
     return 'Off'
 }
+function Set-UploadPolicy($settings, $envMap) {
+    # Auto preserves the shipped direct feed. Advanced switches are applied last.
+    $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
+    if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
+    if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
+    if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
+        $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
+    }
+}
+
+function ConvertFrom-GpuProbe([string]$text) {
+    $record = [regex]::Match($text, '(?m)^JAXE_GPU\t(full|partial|limited|shared|unknown)\t(\d+)\t(\d+)\t(yes|no|unknown)\t([^\r\n]+)')
+    if (!$record.Success) { return }
+    $g = $record.Groups
+    $state = $g[1].Value
+    $label = @{ full='Full'; partial='Partial'; limited='Limited'; shared='Shared memory'; unknown='Unknown' }[$state]
+    $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
+    if ($state -in 'limited','partial','full') {
+        $tip += "CPU-visible VRAM: $($g[2].Value) / $($g[3].Value) MiB (Vulkan estimate)"
+    }
+    if ($state -eq 'limited') { $tip += 'Small VRAM window. Check Resizable BAR or Smart Access Memory in firmware if supported.' }
+    if ($state -eq 'shared') { $tip += 'This adapter uses unified memory.' }
+    if ($state -eq 'unknown') { $tip += 'The CPU-visible VRAM window could not be verified.' }
+    if ($state -in 'full','partial' -and $g[4].Value -eq 'no') { $tip += 'Windows or the driver does not expose D3D12 GPU uploads.' }
+    $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
+        elseif ($state -eq 'full') { 'GoodBrush' } else { 'TextBrush' }
+    [pscustomobject]@{ Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color }
+}
+
+function Start-RebarProbe {
+    # Driver initialization is isolated. Never delay Play or change settings from a probe.
+    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { return }
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $ExeMain
+    $info.Arguments = 'gpu-probe'
+    $info.WorkingDirectory = $Bin
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.EnvironmentVariables['VK_LOADER_LAYERS_DISABLE'] = '~implicit~'
+    $script:barProcess = [Diagnostics.Process]::Start($info)
+    $script:barPid = $script:barProcess.Id
+    $script:barRead = $script:barProcess.StandardOutput.ReadToEndAsync()
+    $script:barClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:barTimer = New-Object Windows.Threading.DispatcherTimer
+    $script:barTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+    $script:barTimer.Add_Tick({
+        if ($script:barClock.ElapsedMilliseconds -lt 8000 -and
+            (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
+        $script:barTimer.Stop()
+        try {
+            if (!$script:barProcess.HasExited) { $script:barProcess.Kill(); return }
+            if ($script:barProcess.ExitCode -ne 0 -or !$script:barRead.IsCompleted) { return }
+            $result = ConvertFrom-GpuProbe $script:barRead.Result
+            if ($result) {
+                $script:barChip.Label.Text = $result.Label
+                $script:barChip.ToolTip = $result.Tip
+                Res $script:barChip.Label 'Foreground' $result.Color
+            }
+        } catch { Write-Verbose $_ } finally { $script:barPid = $null; $script:barProcess.Dispose() }
+    })
+    $script:barTimer.Start()
+    if ($script:uiWin) {
+        $script:uiWin.Add_Closed({
+            if ($script:barTimer.IsEnabled) {
+                $script:barTimer.Stop()
+                try { if (!$script:barProcess.HasExited) { $script:barProcess.Kill() } }
+                catch { Write-Verbose $_ } finally { $script:barProcess.Dispose() }
+            }
+        })
+    }
+}
+
 function Get-Launch($hw, $s) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -869,7 +945,8 @@ function Get-Launch($hw, $s) {
     # 45 min with no failure (tester, 12/12). The crash message already names 196863 (minmax_watch.rs).
     # RX 9000: plus the larp-amd 4.7 shader optimizer (bit 1<<23, passes 31<<18): 44.7 against 42.9 fps average over
     # 4 interleaved bench runs each, better 1% lows (12-15). RX 6000/7000 keep the old set until measured there.
-    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($hw.Gen -eq 'RDNA4') { 16716031 } else { 200959 }); $e.JAXE_FEED_DIRECT = 1
+    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($hw.Gen -eq 'RDNA4') { 16716031 } else { 200959 })
+    Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
     if ($hw.VramGB -lt 12) { $e.JAXE_LOAD_RESET = '0' }
@@ -1124,7 +1201,9 @@ function Set-GameSettings($game) {
 function Test-Ready($s) {
     if (-not (Test-Path -LiteralPath $Exe)) { Show-Msg "bin\jaxe.exe is missing from $Root.`nExtract the release zip again (some antivirus tools quarantine it)." 'OK' 'Error' | Out-Null; return $false }
     if (-not $s.GameDir -or -not (Set-Title $s.GameDir) -or -not (Test-Path -LiteralPath (Join-Path $s.GameDir $GameExeName))) { Show-Msg "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe)." 'OK' 'Warning' | Out-Null; return $false }
-    $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)
+    # The short-lived hardware probe uses the same executable as the game.
+    $running = @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid })
     if ($running) {
         if ((Show-Msg "The game is already running (it may still be starting, or be stuck with no window).`n`nEnd it and start again?" 'YesNo' 'Question') -ne 'Yes') { return $false }
         $running | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -6831,6 +6910,10 @@ $help = @{
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
+    UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
+    DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
+    DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
+    UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
@@ -8765,6 +8848,10 @@ function Show-SwitchesGuide {
         ,@('JAXE_STREAM_FLOOR_MB', '3600', 'Floor of that automatic pool (3600 Series X, 2000 Series S). Too low leaves ground and trees missing.')
         ,@('JAXE_CARD_BUDGET_MB', '7000', 'Testing: runs the game as if the card''s memory budget were this many MB (an 8 GB card''s is about 7000).')
         ,@('JAXE_SHADER_OPT', '200959', 'Faster shader translation options (native 16-bit, plain multiply, exact min/max and half rounding). A change may rebuild shaders once.')
+        ,@('JAXE_GPU_UPLOAD', '1', 'Set to 0 to disable D3D12 GPU upload heaps for comparison.')
+        ,@('JAXE_UPLOAD_RESERVE_MB', '0', 'Local budget headroom in MiB for new GPU upload allocations.')
+        ,@('JAXE_OBJECT_DIRECT', '0', 'Request direct uploads for eligible buffer objects.')
+        ,@('JAXE_PIECES_DIRECT', '0', 'Request direct uploads for streamed geometry.')
         ,@('JAXE_FEED_DIRECT', '1', 'Graphics heap fed straight from title memory: about +17 % fps on an RX 9070 XT.')
         ,@('JAXE_PIPELINE_SMOOTH', '1', 'Smooth shader compiles in play (Compile: Smooth): pipelines met for the first time stall the frame less.')
         ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
@@ -9686,6 +9773,10 @@ foreach ($ct in @([string]$hw.Gen, $vramText, "$($hw.RamGB) GB RAM")) { if ($ct)
 $hcThr = New-Chip ((TL 'ui.threads' '{0} threads') -f $hw.Threads) 'Surface3Brush' 'TextBrush'; $hcThr.Margin = '0,0,6,6'; $hcThr.Padding = '8,3'
 Reg-T $hcThr.Label 'ui.threads' '{0} threads' '' 'Text' { param($v) $v -f $hw.Threads }
 [void]$hwChips.Children.Add($hcThr)
+$script:barChip = New-Chip 'ReBAR: Unknown' 'Surface3Brush' 'MutedBrush'
+$script:barChip.ToolTip = 'CPU-visible VRAM could not be verified. GPU uploads are checked independently at runtime.'
+$script:barChip.Margin = '0,0,6,6'
+[void]$hwChips.Children.Add($script:barChip)
 $hwSep = New-Object Windows.Controls.Border; $hwSep.Height = 1; $hwSep.Margin = '0,6,0,10'; Res $hwSep 'Background' 'LineBrush'
 $uiCacheLbl = New-Tb '' 12.5 'MutedBrush' -Wrap
 [void](Add-Kids $hwS @($hwHead, $hwChips, $hwSep, $uiCacheLbl))
@@ -10112,6 +10203,10 @@ $sec = New-UiSection $pGr 'Frame rate'
 Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60', '70', '75', '90', '120', '240', 'Uncapped', '30 game, 60 shown')
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
+Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
+Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
+Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
+Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
 Add-Choice $sec 'Engine' 'Engine' @('Auto', 'Newest', 'RX 6000 build')
@@ -10562,6 +10657,7 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         $liRows = New-Object Collections.ArrayList
         [void]$liRows.Add('jaxe launch info (' + (Get-Date -Format 's') + ')')
         [void]$liRows.Add('GPU: ' + [string]$hw.Gpu + ' (' + [string]$hw.Gen + ')')
+        [void]$liRows.Add($script:barChip.Label.Text + [Environment]::NewLine + $script:barChip.ToolTip)
         [void]$liRows.Add('VRAM: ' + [string]$hw.VramGB + ' GB')
         [void]$liRows.Add('RAM: ' + [string]$hw.RamGB + ' GB, CPU threads: ' + [string]$hw.Threads)
         [void]$liRows.Add('Profile: ' + [string](Get-Profile $hw $s) + ' (setting: ' + [string]$s.Profile + ')')
@@ -11381,6 +11477,7 @@ $script:uiFirstShow = $true
 $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
+    try { Start-RebarProbe } catch { Write-Verbose $_ }
     if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
 })
 $script:uiApp.Add_DispatcherUnhandledException({

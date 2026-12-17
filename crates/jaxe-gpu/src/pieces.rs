@@ -696,9 +696,9 @@ fn direct() -> bool {
         }
         let can = crate::host::host().is_some_and(|h| h.gpu_upload_supported());
         if can {
-            tracing::info!("JAXE_PIECES_DIRECT: the pieces' buffers are in GPU upload heaps (large BAR); their bytes are written there at their making, not copied");
+            tracing::info!("JAXE_PIECES_DIRECT: requesting direct geometry uploads where allocation and budget allow");
         } else {
-            tracing::warn!("JAXE_PIECES_DIRECT: the host device has no GPU upload heaps (no large BAR / Resizable BAR off); the pieces go by the copy queue");
+            tracing::warn!("JAXE_PIECES_DIRECT: GPU uploads unavailable or disabled, using the copy queue");
         }
         can
     })
