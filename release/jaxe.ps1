@@ -162,11 +162,12 @@ $BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
 
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
-    (Test-Path -LiteralPath $saves -PathType Container) -and
-        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
+    # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
+    (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop) -and
+        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -Force -ErrorAction Stop | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
 }
 
-# Publish a complete copy in one rename. Never overwrite another install's progress.
+# Stage the replacement before changing the active path. Never overwrite another install's progress.
 function Initialize-TitleData($id) {
     if (-not $id) { return }
     $target = Join-Path $DataRoot $id

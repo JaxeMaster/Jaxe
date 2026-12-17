@@ -72,6 +72,20 @@ try {
     Write-Story $old 'different'
     Initialize-TitleData $TitleId
     Assert-File "$here\$slot" 'old'
+    # Keep the shared sync record with its settings, and never replace a hidden save slot.
+    $other = '7952987B'
+    Write-Story "$Root\data\$other" 'legacy'
+    [void][IO.Directory]::CreateDirectory("$DataRoot\$other\saves")
+    Write-Fixture "$DataRoot\$other\settings.ini" 'current settings'
+    Write-Fixture "$DataRoot\$other\launcher-wrote.ini" 'current choices'
+    Initialize-TitleData $other
+    Assert-File "$DataRoot\$other\settings.ini" 'current settings'
+    Assert-File "$DataRoot\$other\launcher-wrote.ini" 'current choices'
+    Write-Story "$DataRoot\$other" 'new progress'
+    $slotDir = (Get-Item -LiteralPath "$DataRoot\$other\$slot").Directory.Parent
+    $slotDir.Attributes = $slotDir.Attributes -bor [IO.FileAttributes]::Hidden
+    Initialize-TitleData $other
+    Assert-File "$DataRoot\$other\$slot" 'new progress'
     $source = "$env:LOCALAPPDATA\VIctory\data\$TitleId"
     Write-Story $source 'other'
     Write-Fixture "$source\storage\state" 'imported'
