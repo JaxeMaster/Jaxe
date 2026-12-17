@@ -458,6 +458,7 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         .partition(|p| p.extension().is_some_and(|e| e == "interface"));
     // `JAXE_VIGNETTE=on`: the vignette is off by default (the final pass's replacement draws none); its variant
     // with the title's vignette is in `vignette\` beside it and is read in its place.
+    let soft_bloom = std::env::var("JAXE_SOFT_BLOOM").as_deref() == Ok("1");
     let vignette = std::env::var("JAXE_VIGNETTE").is_ok_and(|v| v == "on" || v == "1");
     for path in paths {
         let path = match path.file_name() {
@@ -475,6 +476,20 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
             }
             _ => path,
         };
+        // Resolve the vignette first. An older shader pack might lack either
+        // variant, in which case retain the base pass for the selected vignette.
+        let mut path = path;
+        if path.file_name().and_then(|n| n.to_str()) == Some("7c649c422f6208e4.pixel.dxil") {
+            if soft_bloom {
+                let variant = path.with_file_name("soft-bloom").join("7c649c422f6208e4.pixel.dxil");
+                if variant.is_file() {
+                    path = variant;
+                } else {
+                    tracing::warn!("soft bloom unavailable in this shader set, keeping native bloom");
+                }
+            }
+            tracing::info!(file = %path.display(), "selected final picture shader");
+        }
         match load(&path) {
             Ok((key, file)) => {
                 files.insert(key, file);

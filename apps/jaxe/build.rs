@@ -351,12 +351,16 @@ fn replacements_in(sources: &Path, out: &Path) {
             }
             continue;
         }
-        if matches!(
-            name,
-            "b58eb3ca6ee46427.compute" | "3592426e3e9142d8.compute"
-        ) {
-            let dir = out.join("gather-verify");
-            std::fs::create_dir_all(&dir).expect("create gather-verify directory");
+        let extra = match name {
+            "b58eb3ca6ee46427.compute" | "3592426e3e9142d8.compute" => {
+                Some(("gather-verify", "JAXE_VERIFY_GATHER"))
+            }
+            "7c649c422f6208e4.pixel" => Some(("soft-bloom", "JAXE_SOFT_BLOOM")),
+            _ => None,
+        };
+        if let Some((folder, define)) = extra {
+            let dir = out.join(folder);
+            std::fs::create_dir_all(&dir).expect("create shader variant directory");
             let variant = dir.join(format!("{name}.dxil"));
             if !modified(&variant).is_some_and(|made| Some(made) >= from && Some(made) >= include)
                 && let Err(e) = compile(
@@ -365,7 +369,7 @@ fn replacements_in(sources: &Path, out: &Path) {
                     path,
                     &variant,
                     profile,
-                    &["JAXE_VERIFY_GATHER"],
+                    &[define],
                 )
             {
                 failed.push(e);

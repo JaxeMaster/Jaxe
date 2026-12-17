@@ -314,7 +314,10 @@ fn title_version(desc: *const u8) -> Option<u32> {
 pub(crate) fn create(desc: *const u8) -> (Context, u32) {
     let _zone = jaxe_tracy::zone!("upscaler: FSR context");
     // SAFETY: the title's description of this type.
-    let title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
+    let mut title = unsafe { desc.cast::<CreateUpscale>().read_unaligned() };
+    if ffx::force_auto_exposure() {
+        title.flags |= ffx::AUTO_EXPOSURE;
+    }
     let refused = |why: &str, result: u32| {
         REFUSED.fetch_add(1, Relaxed);
         tracing::error!(
@@ -587,6 +590,12 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
             d.sharpen = u8::from(sharpness > 0.0);
             d.sharpness = sharpness;
             crate::lighting_probe::fsr(list, &host, d.pre_exposure, d.reset != 0, d.render, d.vectors_scale);
+            d.pre_exposure = ffx::pre_exposure(d.pre_exposure, "FSR");
+            if let Some(frame) = crate::lighting::trace_frame() {
+                tracing::info!(frame, render = ?d.render, output = ?d.upscale, raw = title.pre_exposure,
+                    multiplier = d.pre_exposure, auto = runtime.identity.flags & ffx::AUTO_EXPOSURE != 0,
+                    texture = host[3].is_some(), reset = d.reset, sharpness, "optics FSR");
+            }
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
             list.note_gpu_work();
             // SAFETY: the runtime's context, an open host list and live

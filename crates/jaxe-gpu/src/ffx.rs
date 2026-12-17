@@ -17,6 +17,58 @@ use std::sync::OnceLock;
 
 use windows::core::Interface;
 
+/// FFX_UPSCALE_ENABLE_AUTO_EXPOSURE on the context creation flags.
+pub(crate) const AUTO_EXPOSURE: u32 = 1 << 5;
+
+/// FFX and NGX both need a positive, finite multiplier. Signed zero means
+/// the title did not specify one. Count anomalous inputs without logging per frame.
+pub(crate) fn pre_exposure(value: f32, upscaler: &'static str) -> f32 {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static COUNTS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    if value.is_finite() && value > 0.0 {
+        return value;
+    }
+    let kind = if value == 0.0 {
+        0
+    } else if value.is_nan() {
+        1
+    } else if value.is_infinite() {
+        2
+    } else {
+        3
+    };
+    let count = COUNTS[kind].fetch_add(1, Relaxed) + 1;
+    if count.is_power_of_two() {
+        let reason = ["unset", "NaN", "infinite", "negative"][kind];
+        tracing::info!(upscaler, reason, count, "using neutral pre-exposure");
+    }
+    1.0
+}
+
+/// A developer can request the upscaler's own automatic exposure. Never
+/// suppress it when the title has supplied no replacement exposure texture.
+pub(crate) fn force_auto_exposure() -> bool {
+    static AUTO: OnceLock<bool> = OnceLock::new();
+    *AUTO.get_or_init(|| std::env::var("JAXE_UPSCALER_AUTO_EXPOSURE").as_deref() == Ok("1"))
+}
+
+#[test]
+fn validate_pre_exposure() {
+    for value in [0.0, -0.0, -2.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(pre_exposure(value, "test"), 1.0);
+    }
+    for value in [
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        0.25,
+        1.0,
+        3.5,
+        f32::MAX,
+    ] {
+        assert_eq!(pre_exposure(value, "test").to_bits(), value.to_bits());
+    }
+}
+
 /// `ffxReturnCode_t` values (`FfxApiReturnCodes`).
 pub const OK: u32 = 0;
 pub const ERROR: u32 = 1;

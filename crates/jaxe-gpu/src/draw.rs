@@ -8660,7 +8660,16 @@ impl State {
     /// the host pipeline's depth, stencil and blend state and the targets
     /// it drew into (diagnostics).
     pub(crate) fn queried(&self, list: &HostList, ran: bool) {
-        if !list.queries().open() {
+        let queried = list.queries().open();
+        if let Some(frame) = crate::lighting::trace_frame()
+            && let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This)
+            && !p.compute
+        {
+            for stage in &p.stages {
+                crate::lighting::trace_pass(frame, &stage.shader.hash, ran, queried);
+            }
+        }
+        if !queried {
             return;
         }
         crate::query::drawn(list, ran, || {

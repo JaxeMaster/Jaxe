@@ -344,7 +344,6 @@ const FFX_HDR: u32 = 1 << 0;
 const FFX_DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const FFX_MV_JITTERED: u32 = 1 << 2;
 const FFX_DEPTH_INVERTED: u32 = 1 << 3;
-const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
 const NGX_VERSION_API: u32 = 0x15;
@@ -1046,7 +1045,7 @@ pub extern "system" fn create_context(
         flags = format_args!("{:#x}", ctx.flags),
         hdr = ctx.flags & FFX_HDR != 0,
         depth_inverted = ctx.flags & FFX_DEPTH_INVERTED != 0,
-        auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0,
+        auto_exposure = ctx.flags & crate::ffx::AUTO_EXPOSURE != 0,
         max_render = format_args!("{}x{}", ctx.max_render[0], ctx.max_render[1]),
         max_upscale = format_args!("{}x{}", ctx.max_upscale[0], ctx.max_upscale[1]),
         "upscaler: the title made its FidelityFX context"
@@ -1499,7 +1498,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let (feature, old) = {
             let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
             // With no exposure texture the feature finds the exposure.
-            let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
+            let auto_exposure = ctx.flags & crate::ffx::AUTO_EXPOSURE != 0
+                || exposure.is_none()
+                || crate::ffx::force_auto_exposure();
             let fits = slot.as_ref().is_some_and(|f| {
                 f.output == upscale
                     && render[0] <= f.render[0]
@@ -1553,14 +1554,13 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_f32(c"Sharpness", 0.0);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
             map.set_u32(c"DLSS.Render.Subrect.Dimensions.Height", render[1]);
-            map.set_f32(
-                c"DLSS.Pre.Exposure",
-                if pre_exposure == 0.0 {
-                    1.0
-                } else {
-                    pre_exposure
-                },
-            );
+            let multiplier = crate::ffx::pre_exposure(pre_exposure, "DLSS");
+            if let Some(frame) = crate::lighting::trace_frame() {
+                tracing::info!(frame, ?render, output = ?upscale, raw = pre_exposure,
+                    multiplier, auto = feature.auto_exposure, texture = exposure.is_some(),
+                    reset, "optics DLSS");
+            }
+            map.set_f32(c"DLSS.Pre.Exposure", multiplier);
             map.set_f32(c"DLSS.Exposure.Scale", 1.0);
             map.set_f32(c"FrameTimeDeltaInMsec", frame_ms);
             // SAFETY: an open host list, a live feature and its map.

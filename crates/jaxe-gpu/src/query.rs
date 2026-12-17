@@ -372,6 +372,10 @@ fn finish(list: &crate::host::HostList, q: &Open) {
         None
     };
     if let Some(why) = why {
+        if let Some(frame) = crate::lighting::trace_frame() {
+            tracing::info!(frame, query = q.index, no_slot = q.lost, draws = q.draws,
+                recorded = q.recorded, "optics occlusion fallback");
+        }
         count(why, 1);
         list.defer_write(
             q.answers.answer(q.index) as *mut u8,

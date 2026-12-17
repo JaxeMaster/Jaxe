@@ -6319,6 +6319,37 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, exact, zero, r)
     }
 
+    /// The three unmasked glare jitter sites identified by Delphinium 4076722e.
+    /// Fold turns before multiplication by tau so near-zero values do not
+    /// lose precision subtracting a rounded pi. A single odd polynomial over
+    /// [-1/4, 1/4] avoids driver-dependent sine and cosine approximations.
+    fn glare_trig(&mut self, a: V, cosine: bool) -> V {
+        let c = self.cur;
+        let zero = self.s.m.f32(0);
+        let whole = self.unary(26, a);
+        let part = self.s.m.bin(c, Bin::Sub, a, whole);
+        let size = self.unary(6, part);
+        let x = if cosine {
+            let quarter = self.s.m.f32(0.25f32.to_bits());
+            self.s.m.bin(c, Bin::Sub, quarter, size)
+        } else {
+            let half = self.s.m.f32(0.5f32.to_bits());
+            let reflected = self.s.m.bin(c, Bin::Sub, half, size);
+            let folded = self.max_min(false, size, reflected);
+            let neg = self.s.m.bin(c, Bin::Sub, zero, folded);
+            let negative = self.s.m.cmp(c, pred::OLT, part, zero);
+            self.s.m.select(c, negative, neg, folded)
+        };
+        let square = self.s.m.bin(c, Bin::Mul, x, x);
+        let mut terms = super::optics::SINE.into_iter();
+        let mut y = self.s.m.f32(terms.next().unwrap().to_bits());
+        for coeff in terms {
+            let k = self.s.m.f32(coeff.to_bits());
+            y = self.fmad(y, square, k);
+        }
+        self.s.m.bin(c, Bin::Mul, x, y)
+    }
+
     /// The high dword of a 32 × 32-bit product.
     fn mul_hi(&mut self, a: V, b: V, signed: bool) -> V {
         let c = self.cur;
@@ -11996,7 +12027,18 @@ impl<'a> Lower<'a> {
                 let a = f(self, 0)?;
                 let one = self.s.m.f32(1.0f32.to_bits());
                 let r = self.s.m.bin(c, Bin::SDiv, one, a);
-                let r = if inst.name() == "v_rcp_f32" && self.rcp_quantized(inst) {
+                let r = if inst.machine.offset == 0x14c
+                    && super::by_hash::current_lowering().optics.bloom
+                    && inst.name() == "v_rcp_f32"
+                {
+                    // One residual correction at the bloom filter weight reciprocal.
+                    let zero = self.s.m.f32(0);
+                    let neg = self.s.m.bin(c, Bin::Sub, zero, a);
+                    let residual = self.fmad(neg, r, one);
+                    let refined = self.fmad(r, residual, r);
+                    let valid = self.s.m.cmp(c, pred::ORD, refined, refined);
+                    self.s.m.select(c, valid, refined, r)
+                } else if inst.name() == "v_rcp_f32" && self.rcp_quantized(inst) {
                     self.rcp_rounded(a, r)
                 } else {
                     r
@@ -12021,6 +12063,11 @@ impl<'a> Lower<'a> {
                     _ => 12,
                 };
                 let r = match op {
+                    12 | 13 if matches!((op, inst.machine.offset), (12, 316) | (13, 320 | 432))
+                        && super::by_hash::current_lowering().optics.jitter =>
+                    {
+                        self.glare_trig(a, op == 12)
+                    }
                     12 | 13 => self.trig_turns(a, op == 12),
                     22 => self.fract(a, 1.0, f32::from_bits(0x3F7F_FFFF)),
                     _ => self.unary(op, a),
@@ -16001,6 +16048,11 @@ impl<'a> Lower<'a> {
             (true, false) => ("storeVertexOutput", 171),
             (true, true) => ("storePrimitiveOutput", 172),
         };
+        let gain = if self.s.pixel && matches!(e.target, Target::Color(0)) {
+            super::by_hash::current_lowering().optics.gain
+        } else {
+            None
+        };
         for (id, col, value, half) in stores {
             let mut x = self.i32_of(value)?;
             if let Some(high) = half {
@@ -16028,6 +16080,17 @@ impl<'a> Lower<'a> {
                     (".f32", f)
                 }
                 _ => (".i32", x),
+            };
+            let x = match gain {
+                Some(gain) if col < 3 && suffix == ".f32" => {
+                    let k = self.s.m.f32((f32::from(gain) / 100.0).to_bits());
+                    if gain == 0 {
+                        k
+                    } else {
+                        self.s.m.bin(self.cur, Bin::Mul, x, k)
+                    }
+                }
+                _ => x,
             };
             if self.relay_b {
                 if !mesh || primitive || guard.is_some() || b != 43 {

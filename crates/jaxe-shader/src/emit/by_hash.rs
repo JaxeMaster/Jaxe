@@ -64,6 +64,13 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     code_rules_for(code.len(), code_key(code))
 }
 
+const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
+
+fn fog_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_FOG_TILE_BOUNDS").as_deref() != Ok("0"))
+}
+
 const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
@@ -74,6 +81,7 @@ fn reflection_enabled() -> bool {
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
+        .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(if reflection_enabled() {
             REFLECTION_CODE
         } else {
@@ -401,6 +409,7 @@ const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs")
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
+    pub optics: super::optics::Rule,
     /// [`ALIKE`].
     pub alike: bool,
     /// [`HALF_WAVE_LDS`].
@@ -430,6 +439,7 @@ pub(super) fn lowering(c: &Container) -> Lowering {
 
 fn lowering_of(h: u64) -> Lowering {
     Lowering {
+        optics: super::optics::rule(h),
         alike: ALIKE.contains(&h),
         halves: HALF_WAVE_LDS.contains(&h),
         batch: BATCHED_LANE_READS.contains(&h),
@@ -452,6 +462,7 @@ thread_local! {
     /// The lowering details of the program being emitted on this thread ([`enter_lowering`]).
     static LOWERING: std::cell::Cell<Lowering> =
         const { std::cell::Cell::new(Lowering {
+            optics: super::optics::Rule::NATIVE,
             alike: false,
             halves: false,
             batch: false,
@@ -589,6 +600,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             exchanged_adds,
             bounded_scalar_reads,
             uint_buffer,
+            optics,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -612,6 +624,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         // as it was.
         if bounded_scalar_reads {
             f.u64(9);
+        }
+        if optics != super::optics::Rule::NATIVE {
+            f.u64(10);
+            f.u8(optics.gain.unwrap_or(100));
+            f.bool(optics.jitter);
+            f.bool(optics.bloom);
         }
         any = true;
     }
