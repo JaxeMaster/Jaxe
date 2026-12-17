@@ -32,6 +32,13 @@ foreach ($state in 'full','partial','limited','shared','unknown') {
 }
 $full = ConvertFrom-GpuProbe "JAXE_GPU`tfull`t16304`t16191`tyes`tTest GPU"
 if ($full.Tip -notlike '*Vulkan*16304 MiB*DXGI*16191 MiB*') { throw 'Separate memory measurements' }
+if ($full.Color -ne 'GoodBrush') { throw 'Full with upload support' }
+$unavailable = ConvertFrom-GpuProbe "JAXE_GPU`tfull`t16304`t16191`tno`tTest GPU"
+if ($unavailable.Color -ne 'WarnBrush' -or $unavailable.Tip -like '*firmware*') { throw 'Full without uploads' }
+$unknown = ConvertFrom-GpuProbe "JAXE_GPU`tfull`t16304`t16191`tunknown`tTest GPU"
+if ($unknown.Color -ne 'TextBrush') { throw 'Unverified D3D12 capability' }
+$noVulkan = ConvertFrom-GpuProbe "JAXE_GPU`tunknown`t0`t16191`tyes`tTest GPU"
+if ($noVulkan.Tip -notlike '*upload support: yes*' -or $noVulkan.Tip -like '*firmware*') { throw 'No Vulkan' }
 if ($ProbeExe) {
     Add-Type -AssemblyName PresentationFramework
     $ExeMain = (Resolve-Path $ProbeExe).Path

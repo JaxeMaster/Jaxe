@@ -8,9 +8,9 @@ On Play, hover over the ReBAR chip under This PC. Copy Launch Info includes the 
 | Partial | The window exceeds 256 MiB but covers less than 90%. |
 | Limited | At most 256 MiB is visible. Check firmware support for Resizable BAR or Smart Access Memory. |
 | Shared memory | D3D12 reports unified memory. |
-| Unknown | No reliable measurement. This includes a missing Vulkan loader or ambiguous adapter match. |
+| Unknown | No reliable measurement. This includes a missing or pre-1.1 Vulkan loader or ambiguous adapter match. |
 
-The probe matches Vulkan to the D3D12 adapter by LUID. It reports D3D12 OPTIONS16 GPU upload support separately. A large window alone cannot guarantee successful D3D12 allocations. The renderer makes its own decision for each buffer. Look for `graphics heap upload path` in the engine log to see whether a direct graphics heap was actually mapped.
+The probe matches Vulkan to the D3D12 adapter by LUID. It reports D3D12 OPTIONS16 GPU upload support separately. A large window alone cannot guarantee successful D3D12 allocations. The renderer makes its own decision for each buffer. With `JAXE_LOG=info`, look for `graphics heap upload path` in the engine log to see whether a direct graphics heap was actually mapped.
 
 ## Comparing upload paths
 

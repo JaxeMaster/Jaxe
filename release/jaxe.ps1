@@ -543,7 +543,7 @@ function ConvertFrom-GpuProbe([string]$text) {
     if ($state -eq 'unknown') { $tip += 'The CPU-visible VRAM window could not be verified.' }
     if ($state -in 'full','partial' -and $g[4].Value -eq 'no') { $tip += 'Windows or the driver does not expose D3D12 GPU uploads.' }
     $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
-        elseif ($state -eq 'full') { 'GoodBrush' } else { 'TextBrush' }
+        elseif ($state -eq 'full' -and $g[4].Value -eq 'yes') { 'GoodBrush' } else { 'TextBrush' }
     [pscustomobject]@{ Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color }
 }
 

@@ -50,6 +50,10 @@ fn aperture(luid: [u8; 8]) -> Option<u64> {
         let path =
             std::path::PathBuf::from(String::from_utf16(&dir[..len]).ok()?).join("vulkan-1.dll");
         let entry = ash::Entry::load_from(path).ok()?;
+        // Device LUID matching requires the Vulkan 1.1 properties query.
+        if entry.try_enumerate_instance_version().ok()?? < vk::API_VERSION_1_1 {
+            return None;
+        }
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_1);
         let info = vk::InstanceCreateInfo::default().application_info(&app);
         let instance = entry.create_instance(&info, None).ok()?;
@@ -167,6 +171,13 @@ mod tests {
     fn aperture_states() {
         let total = 24 << 30;
         assert_eq!(classify(None, total, None), "unknown");
+        assert_eq!(classify(Some(false), total, Some(0)), "unknown");
+        assert_eq!(classify(Some(false), 0, Some(total)), "unknown");
+        // Vulkan and DXGI can account for reserved memory differently.
+        assert_eq!(
+            classify(Some(false), 16191 << 20, Some(16304 << 20)),
+            "full"
+        );
         assert_eq!(classify(Some(true), total, Some(total)), "shared");
         assert_eq!(classify(Some(false), total, Some(256 << 20)), "limited");
         assert_eq!(classify(Some(false), total, Some(4 << 30)), "partial");
@@ -189,6 +200,8 @@ mod tests {
                 vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE;
         }
         assert_eq!(visible(&m), Some(12 << 30));
+        m.memory_types[2].heap_index = 2;
+        assert_eq!(visible(&m), None);
         m.memory_type_count = 1;
         assert_eq!(visible(&m), None);
     }
