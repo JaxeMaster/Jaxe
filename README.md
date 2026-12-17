@@ -9,6 +9,10 @@ shaders once (a progress bar shows it).
 No game files are included. Licensed under the GNU General Public License v3.0 or later (see LICENSE); a modified
 version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, OptiScaler, the mod menu, VI-Ultrawide by PicaroDL in `crates/jaxe-ultrawide`, MIT).
 
+Texture streaming uses Sergey Aksenov's [fast-bcpack](https://github.com/SergeAx/fast-bcpack),
+based on Ahmet Dedeler's [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs).
+See the [decoder notices](release/fast-bcpack-notices.md) and [CPU settings](docs/cpu.md).
+
 ## AMDNR: disclaimer and credits
 
 AMDNR (Adaptive Motion & Depth Neural Renderer) is a separate, independent community project by **3z** ([3zwr1/AMD-NR---OptiScaler](https://github.com/3zwr1/AMD-NR---OptiScaler), GPL-3.0). It is not part of jaxe, and jaxe's developers did not write it.

@@ -608,7 +608,7 @@ fn priority_constant(priority: i32) -> i32 {
 /// quarter of them measured 28 -> 20 % of the frames over 60 ms in their
 /// swings, at the cost of throughput while the camera turns.
 fn shared_workers(processors: usize) -> usize {
-    (processors / 4).clamp(2, 8)
+    (processors / 4).clamp(2, 8).min(processors.max(1))
 }
 
 /// The installed physical memory in GiB.
@@ -646,9 +646,15 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
     }
 }
 
-/// The workers when the switch does not say otherwise.
+/// On small CPUs the storage workers share processors with recording and
+/// shader compilation. Leave the majority available for those tasks.
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    parallelism.max(1).min(memory_cap(ram_gib))
+    let budget = if parallelism <= 12 {
+        shared_workers(parallelism)
+    } else {
+        parallelism
+    };
+    budget.min(memory_cap(ram_gib))
 }
 
 /// The number of unpack workers (`JAXE_DSTORAGE_WORKERS`): `auto` for a
@@ -1616,6 +1622,19 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn storage_worker_budget_reserves_small_cpu_capacity_and_honors_overrides() {
+        for (threads, expected) in [(1, 1), (4, 2), (8, 2), (12, 3), (16, 16), (24, 16)] {
+            let baseline = dstorage_workers_for(Some(64), threads);
+            assert_eq!(workers_from(None, threads, baseline), expected);
+            assert_eq!(workers_from(Some("0"), threads, baseline), expected);
+            assert_eq!(workers_from(Some("8"), threads, baseline), 8);
+        }
+        assert_eq!(dstorage_workers_for(Some(16), 24), 4);
+        assert_eq!(workers_from(Some("auto"), 12, 8), 3);
+        assert_eq!(workers_from(Some("auto"), 32, 16), 8);
+    }
 
     // Both tests use the shared scheduler. Keep the manual start() in the
     // cancellation test from racing submissions in the live worker test.

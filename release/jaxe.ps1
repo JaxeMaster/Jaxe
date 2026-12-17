@@ -949,11 +949,11 @@ function Get-Launch($hw, $s) {
     # Every card (2026-12-16): a Win10 RX 6000/7000 player with more than 10 GB kept a 4K swap chain (small, scaled window)
     # until JAXE_PRESENT_CAP=1; the cap only makes the presented buffers the monitor's size. JAXE_PRESENT_CAP=0 in Extra turns it off.
     if (-not $e.Contains('JAXE_PRESENT_CAP')) { $e.JAXE_PRESENT_CAP = 1 }
-    # Copies only the card still holds are let go (every PC). With 12+ threads: title waits poll 50 us, its job
-    # workers are woken on joins, 8 file workers (RX 9070 XT city walk: 48.5 -> 52.3 fps, -0.7 GB RAM, -0.4 GB VRAM);
-    # fewer threads keep them off (polling takes processor time those PCs do not have spare).
+    # Keep the existing wait policy at 12+ threads. Leave storage sizing to the runtime
+    # through 12 logical processors so a 6C/12T CPU has three unpack workers.
     $e.JAXE_MEMORY_ORPHANS = 1
-    if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1; $e.JAXE_DSTORAGE_WORKERS = 8 }
+    if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1 }
+    if ($hw.Threads -gt 12) { $e.JAXE_DSTORAGE_WORKERS = 8 }
     # 24 GB RAM or more: every compute pipeline is made while loading, none at its first use in play (players' 2-10 s
     # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
     if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
