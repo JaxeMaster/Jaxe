@@ -438,13 +438,8 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize, title_qu
     let plan = plan(lists);
     add(PLAN_US, planning.elapsed().as_micros() as u64);
     let groups = plan.bounds.len() - 1;
-    if m == LIVE && groups > 1 && crate::lighting::protect_readback() {
-        let runs: Vec<_> = lists.iter().map(|&l| crate::list::host_lists_of(l)).collect();
-        if crate::copyback::buffers::will_copy(&runs) {
-            // Let submit_cut flush any pending work and use its unsplit path.
-            crate::lighting::kept_whole();
-            return false;
-        }
+    if m == LIVE && groups > 1 && protect_readback(lists) {
+        return false;
     }
     let _clear = Clear;
     if m == REPORT {
@@ -730,4 +725,35 @@ fn at_exit() {
     let total: [u64; N] = std::array::from_fn(|i| TOTAL[i].load(Relaxed));
     let frames = crate::frame::current().saturating_sub(FIRST_FRAME.load(Relaxed)).max(1) as f64;
     say(&total, frames, "summary since start (at exit)");
+}
+
+fn protect_readback(lists: &[This]) -> bool {
+    if !crate::lighting::protect_readback() {
+        return false;
+    }
+    let runs: Vec<_> = lists
+        .iter()
+        .map(|&l| crate::list::host_lists_of(l))
+        .collect();
+    if crate::copyback::buffers::will_copy(&runs) {
+        crate::lighting::kept_whole();
+        return true;
+    }
+    false
+}
+
+// Plan while the original pointers are valid. The worker receives only owned lists.
+// Preserve the same dependency-checked cuts as synchronous send-as-prepared.
+pub(crate) fn detach_groups(lists: &[This]) -> Vec<(Vec<crate::list::Detached>, Vec<usize>)> {
+    if mode() != LIVE || lists.len() < 2 {
+        return vec![crate::list::detach(lists)];
+    }
+    let p = plan(lists);
+    if p.bounds.len() > 2 && protect_readback(lists) {
+        return vec![crate::list::detach(lists)];
+    }
+    p.bounds
+        .windows(2)
+        .map(|w| crate::list::detach(&lists[w[0]..w[1]]))
+        .collect()
 }

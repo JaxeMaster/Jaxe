@@ -973,6 +973,14 @@ function Get-Launch($hw, $s) {
     # taken back to off by the fork it came from, for "device removed" 0x887A0005 crashes); RX 9000 keeps it.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $e.JAXE_BARRIER_DEDUP = 0 }
     $oldEngine = Test-OldEngine $hw $s
+    # ZonX 1.3.3 defaults for the current engine. Advanced switches override
+    # these individually. The separate RX 6000 package keeps its settings.
+    if (-not $oldEngine) {
+        $e.JAXE_SUBMIT_AHEAD = 1
+        $e.JAXE_SEND_AS_PREPARED = 1
+        $e.JAXE_FOLD_SENDS = 1
+        $e.JAXE_ASYNC_RESIDENT = 1
+    }
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.

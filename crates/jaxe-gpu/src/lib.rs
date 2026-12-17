@@ -140,6 +140,7 @@ pub mod object;
 pub mod overlay;
 #[cfg(feature = "diagnostics")]
 mod pickwatch;
+mod paging;
 pub mod pipeline;
 pub mod framewarp;
 pub mod planes;
@@ -147,6 +148,7 @@ mod primitive;
 pub mod query;
 pub mod queue;
 mod queues;
+mod submitahead;
 pub mod reflex;
 pub mod regions;
 mod residency;

@@ -100,6 +100,95 @@ fn shared_upload_timeline_on_graphics() {
     }
 }
 
+/// Check the upload and paging paths on one isolated host, without a title.
+#[test]
+#[ignore = "requires a D3D12 device with asynchronous residency and an isolated host"]
+fn folded_upload_and_async_texture_on_device() {
+    use crate::queues::GRAPHICS;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+
+    let h = host().expect("D3D12");
+    eprintln!("Upload and paging test on {}", h.adapter_name());
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 1024,
+        Height: 1024,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        ..Default::default()
+    };
+    let flags = crate::paging::texture_heap_flag(&h.device);
+    assert_eq!(flags, D3D12_HEAP_FLAG_CREATE_NOT_RESIDENT);
+    const SIZE: u64 = 32768;
+    let (src, ptr) = h.upload_buffer(Pool::Upload, SIZE).unwrap();
+    let dst = h.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let back = h.read_back_buffer(Pool::ReadBack, SIZE).unwrap();
+    let (first, upload) = h.small_list().unwrap();
+    let (second, read) = h.small_list().unwrap();
+    let mut submitted = h.submitted.lock().unwrap();
+    // SAFETY: two open direct lists and distinct live buffers. Wait for the
+    // covering fence before mapping the readback or releasing either list.
+    unsafe {
+        std::ptr::write_bytes(ptr, 0x5a, SIZE as usize);
+        src.Unmap(0, None);
+        upload.CopyBufferRegion(&dst, 0, &src, 0, SIZE);
+        finish_uploads(&upload, [&dst, &dst]);
+        upload.Close().unwrap();
+        first.closed();
+        read.CopyBufferRegion(&back, 0, &dst, 0, SIZE);
+        read.Close().unwrap();
+        second.closed();
+
+        let mut texture = None;
+        h.device
+            .CreateCommittedResource(
+                &heap,
+                flags,
+                &desc,
+                D3D12_RESOURCE_STATE_COMMON,
+                None,
+                &mut texture,
+            )
+            .unwrap();
+        let texture = texture.unwrap();
+        assert!(crate::paging::enqueue(&h.device, &texture));
+        let value = h
+            .send_lists(
+                &mut submitted,
+                GRAPHICS,
+                &[Some(upload.cast().unwrap()), Some(read.cast().unwrap())],
+            )
+            .unwrap();
+        crate::paging::settle(&texture);
+        let event = CreateEventW(None, false, false, None).unwrap();
+        h.fences[GRAPHICS]
+            .SetEventOnCompletion(value, event)
+            .unwrap();
+        assert_eq!(WaitForSingleObject(event, 10000), WAIT_OBJECT_0);
+        CloseHandle(event).unwrap();
+        h.device.GetDeviceRemovedReason().unwrap();
+        let mut mapped = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut mapped)).unwrap();
+        let got = std::slice::from_raw_parts(mapped.cast::<u8>(), SIZE as usize);
+        let mismatch = got.iter().position(|&b| b != 0x5a);
+        back.Unmap(0, None);
+        assert_eq!(mismatch, None, "first mismatched byte");
+        assert_eq!(crate::paging::async_counts()[0], 1);
+    }
+}
+
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
 pub(crate) fn pc_state(state: u32) -> u32 {
@@ -452,8 +541,68 @@ const LAYER_GROUPS: usize = 1;
 const LAYER_BATCHES: usize = 2;
 const LAYER_SAVED: usize = 3;
 
+fn fold_sends() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = ["JAXE_COALESCE_SENDS", "JAXE_FOLD_SENDS"]
+            .iter()
+            .all(|key| {
+                !std::env::var(key).is_ok_and(|v| {
+                    matches!(
+                        v.trim().to_ascii_lowercase().as_str(),
+                        "0" | "off" | "false" | "no"
+                    )
+                })
+            });
+        tracing::info!(on, "Jaxe folds graphics uploads (JAXE_FOLD_SENDS)");
+        on
+    })
+}
+
+// ZonX 539c2dc / sousanamain rc.6-beta.2. A buffer implicitly promoted
+// for a copy does not decay between lists submitted in the same call.
+fn finish_uploads<'a>(
+    list: &ID3D12GraphicsCommandList,
+    destinations: impl IntoIterator<Item = &'a ID3D12Resource>,
+) {
+    let mut seen = std::collections::HashSet::new();
+    let transitions: Vec<_> = destinations
+        .into_iter()
+        .filter(|r| seen.insert(r.as_raw() as usize))
+        .map(|r| {
+            transition(
+                r,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COMMON,
+            )
+        })
+        .collect();
+    if !transitions.is_empty() {
+        // SAFETY: all destinations were just written on this open direct list.
+        unsafe { list.ResourceBarrier(&transitions) };
+    }
+}
+
+fn folding_uploads() -> bool {
+    LAYER_SENDS.with_borrow(|sends| sends.active && fold_sends())
+}
+
+/// Only explicitly transitioned uploads can share an execute with game lists.
+/// Keep the original fence boundary for mixed batches and separate card checks.
+fn fold_prefix(all_uploads: bool, has_title: bool, card_check: bool) -> bool {
+    all_uploads && has_title && !card_check && fold_sends()
+}
+
+#[test]
+fn separate_checks_and_mixed_uploads_keep_their_boundary() {
+    assert!(!fold_prefix(false, true, false));
+    assert!(!fold_prefix(true, false, false));
+    assert!(!fold_prefix(true, true, true));
+}
+
 #[derive(Default)]
 struct LayerSends {
+    only_uploads: bool,
     active: bool,
     lists: Vec<Option<ID3D12CommandList>>,
     batches: u64,
@@ -472,6 +621,7 @@ impl LayerSendScope {
         LAYER_SENDS.with_borrow_mut(|sends| {
             debug_assert!(!sends.active && sends.lists.is_empty());
             sends.active = active;
+            sends.only_uploads = true;
             sends.lists.clear();
             sends.batches = 0;
         });
@@ -5925,7 +6075,7 @@ enum Late {
     /// card has run everything before the write ([`Sent`]'s `writes`).
     Write(usize, crate::queue::Written, usize, u64),
     /// A fence (its address) signalled behind the flights before it.
-    Signal(usize, u64),
+    Signal(crate::fence::FenceRef, u64),
 }
 
 struct Line {
@@ -7128,7 +7278,7 @@ fn stale_under_flights(runs: &[&HostList]) -> bool {
 /// A fence signal on a queue ([`late`]): goes behind the flights in the
 /// air, if there are any, and is set when they are settled. Whether it
 /// did; if not the caller sets the fence now.
-pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
+pub(crate) fn late_signal(fence: crate::object::This, value: u64) -> bool {
     if !late() {
         return false;
     }
@@ -7136,7 +7286,8 @@ pub(crate) fn late_signal(fence: usize, value: u64) -> bool {
     if line.line.is_empty() && !line.settling {
         return false;
     }
-    line.line.push(Late::Signal(fence, value));
+    line.line
+        .push(Late::Signal(crate::fence::FenceRef::retain(fence), value));
     LATE_STATS[14].fetch_add(1, Ordering::Relaxed);
     drop(line);
     // The relay processes signals. The queue helper has no work yet.
@@ -8540,7 +8691,7 @@ impl Host {
         HOST_ECL_CALLS.fetch_add(1, Ordering::Relaxed);
         crate::submitzones::host(|| {
             // SAFETY: closed lists of our own on the graphics queue.
-            unsafe { self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(lists) };
+            unsafe { crate::paging::execute(&self.queues[crate::queues::GRAPHICS], lists) };
         });
         self.card_sent(crate::queues::GRAPHICS);
     }
@@ -8549,6 +8700,10 @@ impl Host {
     /// prefix. Returns whether the batch was deferred. Queue waits made by
     /// `graphics_send` stay ahead of the eventual ECL, where they belong.
     fn layer_execute(&self, lists: &[Option<ID3D12CommandList>]) -> bool {
+        self.queue_layer(lists, false)
+    }
+
+    fn queue_layer(&self, lists: &[Option<ID3D12CommandList>], upload: bool) -> bool {
         if lists.is_empty() {
             return false;
         }
@@ -8556,6 +8711,7 @@ impl Host {
             if !sends.active {
                 return false;
             }
+            sends.only_uploads &= upload;
             sends.batches += 1;
             sends.lists.extend_from_slice(lists);
             true
@@ -8576,16 +8732,20 @@ impl Host {
     }
 
     /// Takes the lists accumulated for the current submission.
-    fn take_layer_lists() -> (Vec<Option<ID3D12CommandList>>, u64) {
+    fn take_layer_lists() -> (Vec<Option<ID3D12CommandList>>, u64, bool) {
         LAYER_SENDS.with_borrow_mut(|sends| {
-            (std::mem::take(&mut sends.lists), std::mem::take(&mut sends.batches))
+            (
+                std::mem::take(&mut sends.lists),
+                std::mem::take(&mut sends.batches),
+                std::mem::replace(&mut sends.only_uploads, true),
+            )
         })
     }
 
     /// A tile-mapping queue operation cannot join an ECL. Flush the deferred
     /// lists first so mappings and unmappings keep their original queue order.
     fn flush_layer_lists(&self) {
-        let (lists, batches) = Self::take_layer_lists();
+        let (lists, batches, _) = Self::take_layer_lists();
         if lists.is_empty() {
             return;
         }
@@ -8693,10 +8853,13 @@ impl Host {
                         send.len,
                     );
                 }
+                if folding_uploads() {
+                    finish_uploads(&list, owned.iter().map(|send| &send.copy.buffer));
+                }
                 crate::cardzones::layer_close(&list);
                 crate::submitzones::host(|| -> windows::core::Result<()> {
                     list.Close()?;
-                    self.layer_execute(&[Some(list.cast()?)]);
+                    self.queue_layer(&[Some(list.cast()?)], true);
                     Ok(())
                 })?;
                 Ok(())
@@ -8848,6 +9011,7 @@ impl Host {
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         let do_merge = host_batch();
         let do_ecl_batch = copy_ecl_batch();
+        let folding = do_ecl_batch && folding_uploads();
         thread_local! {
             static PLACES_SCRATCH: std::cell::RefCell<Vec<(usize, u64, u64)>> =
                 const { std::cell::RefCell::new(Vec::new()) };
@@ -9040,6 +9204,14 @@ impl Host {
                                                 }
                                             }
 
+                                            if folding {
+                                                finish_uploads(
+                                                    &list,
+                                                    rs.runs_data[start..end]
+                                                        .iter()
+                                                        .map(|&i| to_res(get(i).1)),
+                                                );
+                                            }
                                             crate::cardzones::layer_close(&list);
                                             list.Close()?;
                                             list.cast()
@@ -9056,7 +9228,10 @@ impl Host {
                                         closed_lists.push((lease, list));
                                     } else {
                                         crate::submitzones::host(|| unsafe {
-                                            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(cmd)])
+                                            crate::paging::execute(
+                                                &self.queues[crate::queues::GRAPHICS],
+                                                &[Some(cmd)],
+                                            )
                                         });
                                         self.card_sent(crate::queues::GRAPHICS);
                                         keep_small(number, (lease, list), Vec::new());
@@ -9065,7 +9240,7 @@ impl Host {
                                 if do_ecl_batch && !exec_lists.is_empty() {
                                     // Route through layer_execute so graphics-queue copies can
                                     // coalesce into the submission's prefix ECL when active.
-                                    self.layer_execute(exec_lists);
+                                    self.queue_layer(exec_lists, true);
                                     for (lease, list) in closed_lists.drain(..) {
                                         keep_small(number, (lease, list), Vec::new());
                                     }
@@ -9173,7 +9348,7 @@ impl Host {
             let t_exec = std::time::Instant::now();
             // SAFETY: closed list of our own on `self.copy_queue`.
             crate::submitzones::host(|| unsafe {
-                self.copy_queue.ExecuteCommandLists(&[Some(cmd)])
+                crate::paging::execute(&self.copy_queue, &[Some(cmd)])
             });
             keep_copy(number, (lease, list));
             let exec_us = t_exec.elapsed().as_micros() as u64;
@@ -9334,7 +9509,7 @@ impl Host {
                             if !exec_lists.is_empty() {
                                 // SAFETY: closed lists of our own on `self.copy_queue`, submitted in run order.
                                 crate::submitzones::host(|| unsafe {
-                                    self.copy_queue.ExecuteCommandLists(exec_lists)
+                                    crate::paging::execute(&self.copy_queue, exec_lists)
                                 });
                                 exec_lists.clear();
                                 {
@@ -10902,7 +11077,7 @@ impl Host {
                 }
                 list.Close()?;
                 let graphics = &self.queues[crate::queues::GRAPHICS];
-                graphics.ExecuteCommandLists(&[Some(list.cast::<ID3D12CommandList>()?)]);
+                crate::paging::execute(graphics, &[Some(list.cast::<ID3D12CommandList>()?)]);
                 graphics.Signal(fence, sent)?;
                 self.card_sent(crate::queues::GRAPHICS);
                 fence.SetEventOnCompletion(sent, event)?;
@@ -11076,7 +11251,7 @@ impl Host {
                     self.signalled[crate::queues::COMPUTE].load(Ordering::Acquire),
                     crate::queues::WHY_SEND,
                 );
-                graphics.ExecuteCommandLists(&lists);
+                crate::paging::execute(graphics, &lists);
                 graphics.Signal(&fence, sent)?;
                 {
                     let mut mark = RELAY_FETCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -11415,7 +11590,7 @@ impl Host {
                 }
                 Late::Write(at, what, bytes, _) => what.write(at as *mut u8, bytes),
                 Late::Signal(fence, value) => {
-                    crate::fence::set(fence as crate::object::This, value)
+                    crate::fence::set(fence.as_this(), value)
                 }
             }
         }
@@ -11573,7 +11748,10 @@ impl Host {
                         );
                     }
                     list.Close()?;
-                    self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+                    crate::paging::execute(
+                        &self.queues[crate::queues::GRAPHICS],
+                        &[Some(list.cast()?)],
+                    );
                     self.card_sent(crate::queues::GRAPHICS);
                     let value = self.signal(submitted, crate::queues::GRAPHICS)?;
                     self.fences[crate::queues::GRAPHICS].SetEventOnCompletion(value, self.event)?;
@@ -11712,7 +11890,7 @@ impl Host {
             crate::cardzones::sending(self, queue);
             let _timed = crate::framewaits::host_execute(lists.len());
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(lists) };
+            unsafe { crate::paging::execute(&self.queues[queue], lists) };
         }
         #[cfg(feature = "diagnostics")]
         {
@@ -11763,7 +11941,7 @@ impl Host {
             crate::cardzones::sending(self, queue);
             let _timed = crate::framewaits::host_execute(end - start);
             // SAFETY: closed lists and our queue.
-            unsafe { self.queues[queue].ExecuteCommandLists(&lists[start..end]) };
+            unsafe { crate::paging::execute(&self.queues[queue], &lists[start..end]) };
             marks.push(self.signal(submitted, queue)?);
             crate::queues::marked(queue);
             start = end;
@@ -12267,7 +12445,7 @@ impl Host {
     ) -> windows::core::Result<()> {
         // SAFETY: a closed list, our queue and the caller's fence.
         unsafe {
-            self.queues[crate::queues::GRAPHICS].ExecuteCommandLists(&[Some(list.cast()?)]);
+            crate::paging::execute(&self.queues[crate::queues::GRAPHICS], &[Some(list.cast()?)]);
             self.queues[crate::queues::GRAPHICS].Signal(fence, value)?;
         }
         self.card_sent(crate::queues::GRAPHICS);
@@ -12920,9 +13098,13 @@ impl Host {
             lists.push(Some(check));
         }
         // Layer uploads precede every title list in the same queue order.
-        // With late submissions their fence signal must precede the title
-        // lists too, so make the layer prefix the first send_groups group.
-        let (layer_lists, layer_batches) = Self::take_layer_lists();
+        let (layer_lists, layer_batches, only_uploads) = Self::take_layer_lists();
+        let fold = late
+            && fold_prefix(
+                only_uploads,
+                !lists.is_empty(),
+                card.as_ref().is_some_and(|c| c.check.is_some()),
+            );
         let layer_count = layer_lists.len();
         if layer_count != 0 {
             Self::note_layer_group(layer_batches);
@@ -12940,15 +13122,16 @@ impl Host {
             }
             lists.splice(0..0, layer_lists);
         }
-        let coalesced_signal = layer_count != 0
+        let mark_uploads = layer_count != 0
             && late
             && self.sends_made.swap(false, Ordering::Relaxed);
+        let coalesced_signal = mark_uploads && !fold;
         if coalesced_signal {
             ends.insert(0, layer_count);
             for group in &mut groups_of {
                 *group += 1;
             }
-        } else {
+        } else if !mark_uploads {
             self.sends_signal(&mut submitted, late);
         }
         let layer_signal = coalesced_signal.then_some(layer_count);
@@ -12998,10 +13181,11 @@ impl Host {
                     "a submission sent ahead could not be followed by a signal ({e})"
                 )),
             };
-            if coalesced_signal
-                && let Some(&mark) = marks.first()
-            {
-                self.sends_at.store(mark, Ordering::Release);
+            if mark_uploads {
+                // With a folded prefix the first title mark covers the uploads.
+                // A submission without an intermediate mark uses its final fence.
+                self.sends_at
+                    .store(marks.first().copied().unwrap_or(fence), Ordering::Release);
             }
             drop(card_order);
             sendprep::sent(queue, fence, runs);
@@ -17250,6 +17434,14 @@ impl Meter {
             );
         }
         late_line(frames);
+        crate::submitahead::line(frames);
+        let paging = crate::paging::async_counts();
+        if paging != [0; 4] {
+            tracing::info!(
+                ?paging,
+                "texture paging since startup [queued, refused, views waited, queue waits]"
+            );
+        }
         #[cfg(feature = "diagnostics")]
         crate::queues::line(frames);
         #[cfg(feature = "diagnostics")]

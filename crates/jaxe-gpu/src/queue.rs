@@ -230,8 +230,8 @@ const _: () = assert!(std::mem::offset_of!(Queue, kind) == 0x10);
 
 /// One thing a waiting queue holds back.
 enum Held {
-    /// The queue waits for the fence (its address) to reach the value.
-    Wait(usize, u64),
+    /// The queue keeps the fence alive until it reaches the value.
+    Wait(crate::fence::FenceRef, u64),
     /// A list of the next submission waits for a memory value.
     Value(crate::list::ValueWait),
     /// A submission: the lists' host sides, taken from the title's lists
@@ -241,7 +241,7 @@ enum Held {
     /// it ([`value_met`]; 0: none).
     Run(Vec<crate::list::Detached>, Vec<usize>, [u64; 2]),
     /// A signal of the queue's, due after what it holds before it.
-    Signal(usize, u64),
+    Signal(crate::fence::FenceRef, u64),
 }
 
 /// The queues that hold something (their addresses). A queue is taken off
@@ -429,6 +429,90 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 //
 // A present runs what queues still hold: a wait is not kept across frames.
 
+/// `JAXE_SUBMIT_AHEAD` (`crate::submitahead`): detached title submission sent on the layer thread.
+/// Ported from LarpCity PR #5706 (GPL-3.0-or-later), adapted via larp-amd for ZonX.
+pub(crate) struct Ahead {
+    queue: usize,
+    to: usize,
+    head: Vec<(Vec<crate::list::Detached>, Vec<usize>)>,
+    tail: crate::list::Parts,
+    lists: usize,
+}
+
+// SAFETY: detached host command lists are Send, and the queue stays live until `release`,
+// which drains `submitahead` first.
+unsafe impl Send for Ahead {}
+
+impl Ahead {
+    fn take(this: This, lists: &[This]) -> Ahead {
+        let cut = lists
+            .iter()
+            .position(|&l| crate::list::cut_list(l))
+            .unwrap_or(lists.len());
+        let head = if cut > 0 {
+            crate::host::sendprep::detach_groups(&lists[..cut])
+        } else {
+            Vec::new()
+        };
+        let tail = if cut < lists.len() {
+            crate::list::detach_parts(&lists[cut..])
+        } else {
+            Vec::new()
+        };
+        Ahead {
+            queue: this as usize,
+            to: crate::queues::for_kind(queue(this).kind),
+            head,
+            tail,
+            lists: lists.len(),
+        }
+    }
+
+    pub(crate) fn lists(&self) -> usize {
+        self.lists
+    }
+
+    pub(crate) fn run(self) {
+        let this = self.queue as This;
+        let Some(host) = crate::host::host() else {
+            return;
+        };
+        let (now, behind) = if lock(&queue(this).held).is_empty() {
+            (self.head, Vec::new())
+        } else {
+            (Vec::new(), self.head)
+        };
+        for (taken, order) in now {
+            host.execute_late(taken, order, self.to, [0; 2]);
+        }
+        let mut pushed = false;
+        {
+            let mut held = lock(&queue(this).held);
+            for (taken, order) in behind {
+                held.push(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+            for (waits, taken, order) in self.tail {
+                held.extend(waits.into_iter().map(Held::Value));
+                held.push(Held::Run(taken, order, [0; 2]));
+                pushed = true;
+            }
+        }
+        if pushed {
+            waiting_add(this as usize);
+        }
+        release_held(false, Releaser::Queue);
+    }
+}
+
+fn waiting_add(addr: usize) {
+    let mut waiting = lock(&WAITING);
+    if !waiting.contains(&addr) {
+        waiting.push(addr);
+    }
+    WAITING_NONEMPTY.store(true, Ordering::SeqCst);
+}
+
 /// A submission to a queue whose lists are cut at their waits.
 /// The lists before the first one that waits run at once if the queue
 /// holds nothing; the rest goes behind what the queue holds, part by part
@@ -436,6 +520,16 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// lists. [`release_held`] runs the queue's line as far as the values are
 /// there, now and whenever a submission has run.
 fn submit_cut(this: This, lists: &[This]) {
+    // With submit-ahead, the worker owns submission order. Bypass the
+    // synchronous path's pending merge so it cannot delay an earlier list.
+    if crate::submitahead::on() {
+        let began = std::time::Instant::now();
+        let ahead = Ahead::take(this, lists);
+        crate::dlssfg::submitted(lists);
+        crate::submitahead::push_lists(ahead, began);
+        return;
+    }
+
     let Some(host) = crate::host::host() else {
         return;
     };
@@ -586,11 +680,7 @@ fn submit_cut(this: This, lists: &[This]) {
                 held.push(Held::Run(taken, order, [0; 2]));
             }
         }
-        let mut waiting = lock(&WAITING);
-        if !waiting.contains(&(this as usize)) {
-            waiting.push(this as usize);
-        }
-        WAITING_NONEMPTY.store(true, Ordering::SeqCst);
+        waiting_add(this as usize);
     }
     // What ran may be what another queue waits for, and what was just
     // given to the queue may be free to run already.
@@ -639,8 +729,8 @@ pub(crate) fn release_held(all: bool, by: Releaser) {
             loop {
                 let met = match held.first() {
                     None => break,
-                    Some(&Held::Wait(fence, value))
-                        if !all && crate::fence::value(fence as This) < value =>
+                    Some(&Held::Wait(ref fence, value))
+                        if !all && crate::fence::value(fence.as_this()) < value =>
                     {
                         break;
                     }
@@ -753,8 +843,8 @@ pub(crate) fn release_held(all: bool, by: Releaser) {
                     // Behind what was sent to the card and not waited
                     // for, if anything was.
                     Held::Signal(fence, value) => {
-                        if !crate::host::late_signal(fence, value) {
-                            crate::fence::set(fence as This, value);
+                        if !crate::host::late_signal(fence.as_this(), value) {
+                            crate::fence::set(fence.as_this(), value);
                         }
                     }
                 }
@@ -796,25 +886,27 @@ pub(crate) fn held_report() -> Vec<String> {
         };
         let stands = match held.first() {
             None => "nothing".to_string(),
-            Some(&Held::Wait(fence, value)) => {
+            Some(&Held::Wait(ref fence, value)) => {
                 format!(
                     "a wait for the fence {fence:#x} to reach {value} (now {})",
-                    crate::fence::value(fence as This)
+                    crate::fence::value(fence.as_this()),
+                    fence = fence.addr()
                 )
             }
             Some(Held::Value(wait)) => format!("{wait:?} (in memory now: {:?})", wait.now()),
             Some(Held::Run(_, order, _)) => format!("a submission of {} lists", order.len()),
-            Some(&Held::Signal(fence, value)) => {
-                format!("a signal of the fence {fence:#x} to {value}")
+            Some(&Held::Signal(ref fence, value)) => {
+                format!("a signal of the fence {:#x} to {value}", fence.addr())
             }
         };
         let count = |f: fn(&Held) -> bool| held.iter().filter(|h| f(h)).count();
         let signals: Vec<String> = held
             .iter()
             .filter_map(|h| match h {
-                &Held::Signal(fence, value) => Some(format!(
-                    "{fence:#x} to {value} (now {})",
-                    crate::fence::value(fence as This)
+                &Held::Signal(ref fence, value) => Some(format!(
+                    "{:#x} to {value} (now {})",
+                    fence.addr(),
+                    crate::fence::value(fence.as_this())
                 )),
                 _ => None,
             })
@@ -929,6 +1021,7 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
 /// one finds it there freed. A release that leaves a reference takes
 /// neither.
 extern "system" fn release(this: This) -> u32 {
+    crate::submitahead::drain(crate::submitahead::Drain::Release);
     object::release_boxed_held::<Queue, _>(this, || {
         let one = releasing(Releaser::Queue);
         let mut waiting = lock(&WAITING);
@@ -966,6 +1059,7 @@ extern "system" fn execute(this: This, count: u32, lists: *const This) {
             submit_cut(this, lists);
             return;
         }
+        crate::submitahead::drain(crate::submitahead::Drain::Other);
         let kept = hold(this, || {
             let (taken, order) = crate::list::detach(lists);
             Held::Run(taken, order, [0; 2])
@@ -1068,17 +1162,30 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Signal);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Signal);
     crate::framewaits::signalled(fence as usize, value);
+    if !this.is_null() && crate::submitahead::busy() {
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || {
+            let _ = signal_now(queue as This, fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    signal_now(this, fence, value)
+}
+
+fn signal_now(this: This, fence: This, value: u64) -> HRESULT {
     crate::host::sendprep::title_signal(this as usize);
     // A held-back submission goes before the signal: the signal must be
     // behind everything submitted before it on this queue.
     flush_pending_why(this, FlushWhy::Signal);
     // A queue that waits signals after what it holds.
-    if hold(this, || Held::Signal(fence as usize, value)) {
+    if hold(this, || {
+        Held::Signal(crate::fence::FenceRef::retain(fence), value)
+    }) {
         return S_OK;
     }
     // Behind the submissions sent to the card and not waited for: the
     // fence is set when they are settled.
-    if crate::host::late_signal(fence as usize, value) {
+    if crate::host::late_signal(fence, value) {
         return S_OK;
     }
     let _ = this;
@@ -1097,6 +1204,17 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
     }
     let _zones = crate::submitzones::enter(crate::submitzones::Place::Wait);
     let _timed = crate::framewaits::call(crate::framewaits::Call::Wait);
+    if !this.is_null() && crate::submitahead::busy() {
+        let (queue, fence) = (this as usize, crate::fence::FenceRef::retain(fence));
+        crate::submitahead::push_call(move || {
+            let _ = wait_now(queue as This, fence.as_this(), value);
+        });
+        return S_OK;
+    }
+    wait_now(this, fence, value)
+}
+
+fn wait_now(this: This, fence: This, value: u64) -> HRESULT {
     // A held-back submission goes before the wait is evaluated: the fence
     // the wait names may be signalled by it.
     flush_pending_why(this, FlushWhy::Wait);
@@ -1125,7 +1243,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
             let mut held = lock(&queue(this).held);
             let behind = !held.is_empty() || now < value;
             if behind {
-                held.push(Held::Wait(fence as usize, value));
+                held.push(Held::Wait(crate::fence::FenceRef::retain(fence), value));
             }
             behind
         };
@@ -1141,13 +1259,7 @@ extern "system" fn wait(this: This, fence: This, value: u64) -> HRESULT {
             }
         }
         if behind {
-            {
-                let mut waiting = lock(&WAITING);
-                if !waiting.contains(&(this as usize)) {
-                    waiting.push(this as usize);
-                }
-                WAITING_NONEMPTY.store(true, Ordering::SeqCst);
-            }
+            waiting_add(this as usize);
             // The fence may have got there meanwhile.
             release_held(false, Releaser::Queue);
         }
@@ -1279,6 +1391,7 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
+    crate::submitahead::drain(crate::submitahead::Drain::Present);
     title_role!("title: presents");
     std::thread_local! {
         static PLACED: () = {

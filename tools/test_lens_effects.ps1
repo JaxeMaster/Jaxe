@@ -52,6 +52,20 @@ $end = $source.IndexOf('# =============================== Neural Rendering', $st
 $script:ready = $true
 Show-Tier
 
+$performance = 'JAXE_SUBMIT_AHEAD','JAXE_SEND_AS_PREPARED','JAXE_FOLD_SENDS','JAXE_ASYNC_RESIDENT'
+$baseline = Get-Launch $hw $s
+foreach ($key in $performance) {
+    if ($baseline.Env[$key] -ne 1) { throw "Missing current engine default $key" }
+}
+$previousExtra = $s.Extra
+$s.Extra = (($performance + 'JAXE_AMD_SKIP_LENS_PREPASS','JAXE_GI_REFLECT_FIX','JAXE_CULL_FIRST','JAXE_AMD_PLAIN_BRANCHES') | ForEach-Object { "$_=0" }) -join ';'
+$comparison = Get-Launch $hw $s
+foreach ($entry in $s.Extra -split ';') {
+    $key = $entry.Split('=')[0]
+    if ("$($comparison.Env[$key])" -ne '0') { throw "Lost comparison setting $key" }
+}
+$s.Extra = $previousExtra
+
 function Assert-Settings($expected, $rows) {
     $visible = @($script:lensSection.Items | Where-Object { $_.Border.Visibility -eq 'Visible' })
     if ($visible.Count -ne $rows) { throw "Expected $rows visible rows. Got $($visible.Key -join ', ')" }
@@ -108,6 +122,15 @@ $s.Extra = ''
 $script:lensSection.Wrap.Measure([Windows.Size]::new(820, 1200))
 if ($script:lensSection.Wrap.DesiredSize.Height -le 0) { throw 'Empty section' }
 $s.Engine = 'RX 6000 build'
+# Pretend the alternate package is present. Get-Launch only needs its path.
+$alternate = $ExeRx6000
+try {
+    $ExeRx6000 = $ExeMain
+    $legacy = Get-Launch $hw $s
+    foreach ($key in $performance) {
+        if ($legacy.Env.Contains($key)) { throw "Legacy package received $key" }
+    }
+} finally { $ExeRx6000 = $alternate }
 Update-LensEffectsView
 if ($boxes.LensEffects.IsEnabled -or $script:uiRows.LensEffects.Hint.Text -notmatch 'Newest') { throw 'Missing engine guidance' }
 'WPF lens controls, presets, launch mapping, custom restore and engine guidance passed'

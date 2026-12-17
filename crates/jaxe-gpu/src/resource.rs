@@ -2489,19 +2489,35 @@ fn host_texture(
         // SAFETY: a description of the host's layout, a clear value of the
         // same (format, then color or depth and stencil), the formats as
         // many as given; the out pointer is ours.
-        let made = unsafe {
+        let flags = if fills(&d) {
+            crate::paging::texture_heap_flag(&host.device)
+        } else {
+            D3D12_HEAP_FLAG_NONE
+        };
+        let create = |flags, texture: &mut Option<ID3D12Resource>| unsafe {
             device.CreateCommittedResource3(
                 &heap,
-                D3D12_HEAP_FLAG_NONE,
+                flags,
                 &desc1,
                 D3D12_BARRIER_LAYOUT(state as i32),
                 clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
                 None::<&ID3D12ProtectedResourceSession>,
                 (!formats.is_empty()).then_some(formats.as_slice()),
-                &mut texture,
+                texture,
             )
         };
-        made.map(|()| texture)
+        if flags != D3D12_HEAP_FLAG_NONE {
+            if create(flags, &mut texture).is_ok()
+                && texture
+                    .as_ref()
+                    .is_some_and(|t| crate::paging::enqueue(&host.device, t))
+            {
+                return Ok(texture);
+            }
+            // Drop the unpublishable object before retrying with the same cast list.
+            texture = None;
+        }
+        create(D3D12_HEAP_FLAG_NONE, &mut texture).map(|()| texture)
     };
     let mut made = make(&casts);
     if !casts.is_empty() && !matches!(made, Ok(Some(_))) {

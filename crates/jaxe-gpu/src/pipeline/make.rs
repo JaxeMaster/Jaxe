@@ -2407,7 +2407,10 @@ const AMD_LENS_PREPASS: &str = "3f1c61d954b46f31";
 /// (`0`/`off`/`false`/`no` keep it): on AMD cards only.
 fn lens_prepass_left_out(is_amd: bool, asked: Option<&str>) -> bool {
     let kept = asked.map(str::trim).is_some_and(|v| {
-        v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no")
+        v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
     });
     is_amd && !kept
 }
@@ -2440,7 +2443,10 @@ fn amd_lens_left_out(shaders: &[Arc<Shader>]) -> bool {
         let asked = std::env::var("JAXE_AMD_SKIP_LENS_PREPASS").ok();
         let out = lens_prepass_left_out(is_amd, asked.as_deref());
         if is_amd {
-            tracing::info!(left_out = out, "pipelines: the lamp lens prepass on this AMD card (JAXE_AMD_SKIP_LENS_PREPASS)");
+            tracing::info!(
+                left_out = out,
+                "pipelines: the lamp lens prepass on this AMD card (JAXE_AMD_SKIP_LENS_PREPASS)"
+            );
         }
         out
     });
