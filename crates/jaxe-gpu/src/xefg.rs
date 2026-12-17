@@ -192,6 +192,11 @@ pub(crate) fn presents() -> bool {
 
 static CHAIN_PRESENTS: AtomicBool = AtomicBool::new(false);
 
+/// A live XeSS swap chain with generation selected, including its first frame.
+pub(crate) fn active() -> bool {
+    presents() && !PAUSED.load(Relaxed)
+}
+
 /// The frames shown to each of the title's while XeSS FG generates now (0: not generating).
 static SHOWN_EACH: AtomicU32 = AtomicU32::new(0);
 static GENERATED: AtomicU64 = AtomicU64::new(0);
@@ -450,7 +455,7 @@ const IDENTITY: [f32; 16] = [
 ];
 
 /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
-/// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
+/// motion vectors, the scene without the interface and its resource state, and constants.
 /// Without inputs (no dispatch of the layer's upscaler this frame) generation pauses.
 ///
 /// Returns the depth and motion vector copies tagged: the caller holds them on the list until it has run. Intel's
@@ -460,8 +465,7 @@ const IDENTITY: [f32; 16] = [
 #[must_use]
 pub(crate) fn tag(
     list: &ID3D12GraphicsCommandList,
-    hudless: &ID3D12Resource,
-    hudless_state: D3D12_RESOURCE_STATES,
+    scene: Option<(&ID3D12Resource, D3D12_RESOURCE_STATES)>,
     size: [u32; 2],
 ) -> Option<std::sync::Arc<crate::dlssfg::InputCopies>> {
     let mut running = held();
@@ -480,11 +484,18 @@ pub(crate) fn tag(
         }
     }
     r.tagged = false;
-    if PAUSED.load(Relaxed) {
+    // Consume this frame's inputs even if paused or the scene draw failed. Reusing them
+    // after resuming would pair a new picture with old depth and motion vectors.
+    let input = if crate::dlssfg::generated_each() == 0 {
+        crate::dlssfg::take_for_xefg()
+    } else {
+        None // The other generator already took this frame before stepping aside.
+    };
+    let Some((hudless, hudless_state)) = scene.filter(|_| !PAUSED.load(Relaxed)) else {
         set_enabled(api, r, false);
         return None;
-    }
-    let Some(input) = crate::dlssfg::take_for_xefg() else {
+    };
+    let Some(input) = input else {
         COUNTS[NO_INPUTS].fetch_add(1, Relaxed);
         set_enabled(api, r, false);
         return None;

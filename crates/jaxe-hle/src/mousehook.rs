@@ -2390,7 +2390,6 @@ pub unsafe fn install(base: usize) {
     };
     AFTER.store(stub, Ordering::Relaxed);
     BASE.store(base, Ordering::Release);
-    jaxe_gpu::framewarp::set_pending_source(pending_turn);
     // SAFETY: caller's promise; `hook_entry` validates the exact 8-byte prologue.
     match unsafe { callhook::hook_entry(base + LOOK_PULL, &LOOK_PULL_PROLOGUE, look_entered) } {
         Ok(()) => tracing::info!(
@@ -2409,6 +2408,8 @@ pub unsafe fn install(base: usize) {
             return;
         }
     }
+
+    jaxe_gpu::framewarp::set_pending_source(pending_turn);
 
     match callhook::after_stub(auto_center_after) {
         Ok(ac_stub) => {

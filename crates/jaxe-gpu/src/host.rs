@@ -17914,16 +17914,6 @@ impl Host {
             Some(crate::hdr::Out::Sdr) => true,
             None => false,
         };
-        // The base plane is copied where it has the picture's size and no
-        // adjustment or conversion is active; otherwise it is drawn.
-        // Frame warp draws the scene plane (it turns it); the plain copy cannot.
-        let warp = crate::framewarp::wanted();
-        let whole = !warp
-            && !composed
-            && base.2 == format
-            && own == (width, height)
-            && !crate::planes::exposure_active()
-            && crate::planes::aspect_viewport([width, height]).is_none();
         // Frame generation shows the frame itself, behind the frames it
         // generates before it, unless the frame is read back at once. An
         // HDR10 chain is supported; the SDR way down from a refused HDR10
@@ -17956,6 +17946,17 @@ impl Host {
         }
         // Not generated this frame: AMD's swap chain (if any) presents plainly.
         crate::fsrfg::proxy_off();
+        // The base plane is copied where it has the picture's size and no
+        // adjustment or conversion is active; otherwise it is drawn.
+        // Frame warp draws the scene plane (it turns it); the plain copy cannot.
+        let warp = crate::framewarp::wanted();
+        let whole = !warp
+            && !composed
+            && base.2 == format
+            && own == (width, height)
+            && !crate::planes::exposure_active()
+            && crate::planes::aspect_viewport([width, height]).is_none();
+        let mut turn = None;
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -18057,8 +18058,7 @@ impl Host {
                     )]);
                     if let Some(inputs) = crate::xefg::tag(
                         list,
-                        h,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        Some((h, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)),
                         [width, height],
                     ) {
                         copy.hold(Box::new((inputs, h.clone())));
@@ -18070,18 +18070,8 @@ impl Host {
                     )]);
                 } else if let Some(inputs) = crate::xefg::tag(
                     list,
-                    &base.0.texture,
-                    D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    Some((&base.0.texture, D3D12_RESOURCE_STATE_COPY_SOURCE)),
                     [width, height],
-                ) {
-                    copy.hold(Box::new(inputs));
-                }
-            } else if !crate::xefg::on() {
-                if let Some(inputs) = crate::xefg::tag(
-                    list,
-                    &base.0.texture,
-                    D3D12_RESOURCE_STATES(0x40 | 0x80),
-                    [own.0, own.1],
                 ) {
                     copy.hold(Box::new(inputs));
                 }
@@ -18100,147 +18090,96 @@ impl Host {
             }
             if drawn {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                if composed {
-                    let out = out.expect("a composed frame has an output");
+                if !whole {
+                    let size = [width, height];
+                    let sample = crate::framewarp::sample(warp, size);
+                    let hud_free = hudless
+                        .as_ref()
+                        .filter(|_| sample.is_some() && over.is_empty());
+                    if let Some(h) = hud_free {
+                        list.ResourceBarrier(&[transition(
+                            h,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                        )]);
+                        copy.keep(h);
+                    }
+
                     let overlay = over
                         .first()
+                        .filter(|_| composed)
                         .map(|plane| (&plane.0.texture, plane.2, plane.5));
-                    crate::planes::record_hdr(
-                        self,
-                        list,
-                        &back,
-                        [width, height],
-                        format,
+                    let picture = crate::planes::Scene::new(
                         (&base.0.texture, base.2, base.5),
                         overlay,
-                        out,
-                        warp,
+                        out.filter(|_| composed),
+                        Some(size),
+                        sample.as_ref().map(|s| s.draw(hud_free)),
                     );
-                    // XeSS frame generation wants the scene without the
-                    // interface in the back buffer's HDR10 space.
-                    if crate::xefg::on() && out == crate::hdr::Out::Pq {
-                        if let Some(hudless) = crate::xefg::hudless_like(&self.device, &back) {
-                            // A scene already PQ at the back buffer's size
-                            // is copied; anything else is composed into PQ.
-                            let direct = base.5 == crate::hdr::Space::Pq2020
-                                && base.2 == format
-                                && own == (width, height);
-                            if direct {
+                    let displayed = picture.record(self, list, &back, size, format);
+                    if displayed {
+                        turn = sample.as_ref().map(|s| s.turn);
+                    }
+                    if crate::xefg::presents() {
+                        let scene = if displayed
+                            && crate::xefg::active()
+                            && out != Some(crate::hdr::Out::Sdr)
+                        {
+                            crate::xefg::hudless_like(&self.device, &back)
+                        } else {
+                            None
+                        };
+                        let mut ready = false;
+                        if let Some(target) = &scene {
+                            // SDR interface planes are drawn later. If the interface is already
+                            // in the back buffer, draw just the scene instead of copying the HUD.
+                            if let Some(bare) = picture.without_interface() {
                                 list.ResourceBarrier(&[transition(
-                                    &hudless,
+                                    target,
                                     crate::xefg::HUDLESS_REST,
-                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    D3D12_RESOURCE_STATE_RENDER_TARGET,
                                 )]);
-                                list.CopyResource(&hudless, &base.0.texture);
+                                ready = bare.record(self, list, target, size, format);
                                 list.ResourceBarrier(&[transition(
-                                    &hudless,
-                                    D3D12_RESOURCE_STATE_COPY_DEST,
+                                    target,
+                                    D3D12_RESOURCE_STATE_RENDER_TARGET,
                                     crate::xefg::HUDLESS_REST,
                                 )]);
                             } else {
+                                to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
                                 list.ResourceBarrier(&[transition(
-                                    &hudless,
+                                    target,
                                     crate::xefg::HUDLESS_REST,
-                                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
                                 )]);
-                                crate::planes::record_hdr_whole(
-                                    self,
-                                    list,
-                                    &hudless,
-                                    [width, height],
-                                    format,
-                                    (&base.0.texture, base.2, base.5),
-                                    None,
-                                    crate::hdr::Out::Pq,
-                                    false,
-                                );
+                                list.CopyResource(target, &back);
                                 list.ResourceBarrier(&[transition(
-                                    &hudless,
-                                    D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                    target,
+                                    D3D12_RESOURCE_STATE_COPY_DEST,
                                     crate::xefg::HUDLESS_REST,
                                 )]);
+                                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                                ready = true;
                             }
-                            if let Some(inputs) = crate::xefg::tag(
-                                list,
-                                &hudless,
-                                crate::xefg::HUDLESS_REST,
-                                [width, height],
-                            ) {
-                                copy.hold(Box::new(inputs));
-                            }
+                            copy.keep(target);
+                        }
+                        let tagged = scene
+                            .as_ref()
+                            .filter(|_| ready)
+                            .map(|t| (t, crate::xefg::HUDLESS_REST));
+                        if let Some(inputs) = crate::xefg::tag(list, tagged, size) {
+                            copy.hold(Box::new(inputs));
                         }
                     }
-                } else {
-                    if !whole {
-                        // Frame warp turns the picture without the interface and keeps the interface still.
-                        let hud_free = hudless.as_ref().filter(|_| warp && over.is_empty());
-                        if let Some(h) = hud_free {
-                            list.ResourceBarrier(&[transition(
-                                h,
-                                D3D12_RESOURCE_STATE_COPY_DEST,
-                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                            )]);
-                            crate::framewarp::set_hud_free(Some(h.clone()));
-                        }
-                        crate::planes::record(
-                            self,
-                            list,
-                            &back,
-                            [width, height],
-                            format,
-                            &base.0.texture,
-                            base.2,
-                            false,
-                            warp,
-                        );
-                        if let Some(h) = hud_free {
-                            crate::framewarp::set_hud_free(None);
-                            list.ResourceBarrier(&[transition(
-                                h,
-                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                                D3D12_RESOURCE_STATE_COPY_DEST,
-                            )]);
-                        }
-                        if crate::xefg::on() {
-                            // The picture before the interface planes, at the back buffer's size (XeSS FG wants both
-                            // of one size).
-                            match crate::xefg::hudless_like(&self.device, &back) {
-                                Some(hudless) => {
-                                    to(&mut state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                                    list.ResourceBarrier(&[transition(
-                                        &hudless,
-                                        crate::xefg::HUDLESS_REST,
-                                        D3D12_RESOURCE_STATE_COPY_DEST,
-                                    )]);
-                                    list.CopyResource(&hudless, &back);
-                                    list.ResourceBarrier(&[transition(
-                                        &hudless,
-                                        D3D12_RESOURCE_STATE_COPY_DEST,
-                                        crate::xefg::HUDLESS_REST,
-                                    )]);
-                                    if let Some(inputs) = crate::xefg::tag(
-                                        list,
-                                        &hudless,
-                                        crate::xefg::HUDLESS_REST,
-                                        [width, height],
-                                    ) {
-                                        copy.hold(Box::new(inputs));
-                                    }
-                                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-                                }
-                                None => {
-                                    if let Some(inputs) = crate::xefg::tag(
-                                        list,
-                                        &base.0.texture,
-                                        D3D12_RESOURCE_STATES(0x40 | 0x80),
-                                        [own.0, own.1],
-                                    ) {
-                                        copy.hold(Box::new(inputs));
-                                    }
-                                }
-                            }
-                        }
+                    if let Some(h) = hud_free {
+                        list.ResourceBarrier(&[transition(
+                            h,
+                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                            D3D12_RESOURCE_STATE_COPY_DEST,
+                        )]);
                     }
+                }
+                if !composed {
                     for plane in &over {
                         crate::planes::record(
                             self,
@@ -18251,7 +18190,6 @@ impl Host {
                             &plane.0.texture,
                             plane.2,
                             true,
-                            false,
                         );
                     }
                 }
@@ -18343,8 +18281,12 @@ impl Host {
                 let _zone = jaxe_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 crate::xefg::before_present();
-                presented(p.swap_chain.Present(present_interval(), present_flags()));
-                crate::framewarp::presented();
+                let at = std::time::Instant::now();
+                let result = p.swap_chain.Present(present_interval(), present_flags());
+                presented(result);
+                if result.0 == 0 {
+                    crate::framewarp::presented(turn, at);
+                }
                 crate::xefg::after_present();
                 if flown != 0 {
                     present_ahead(flown, air, called.elapsed());
