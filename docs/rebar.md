@@ -18,7 +18,7 @@ Under Graphics, open Memory and stability. Restart the game between runs. Keep t
 
 | GPU uploads | Direct objects | Direct geometry | What changes |
 | --- | --- | --- | --- |
-| Auto | Off | Off | Launcher default. Request direct feed on supported hardware. |
+| Auto | Off | Off | Launcher and CLI default. Request direct feed on supported hardware. |
 | Staged | Off | Off | Queue graphics feed copies. Scratch can still use GPU uploads. |
 | Off | Off | Off | Disable D3D12 GPU upload heaps across the current engine. |
 | Auto | On | Off | Also try eligible buffer objects. |
@@ -26,7 +26,7 @@ Under Graphics, open Memory and stability. Restart the game between runs. Keep t
 
 The two experimental switches can be combined. Off under GPU uploads takes precedence. GPU upload headroom optionally checks the current DXGI local budget before new allocations. The check is a snapshot and cannot reserve memory against concurrent allocations. If the check or allocation fails, the existing fallback applies. Leave headroom off for the original allocation policy.
 
-The launcher sets `JAXE_FEED_DIRECT=1` in Auto. Staged sets it to 0. Off also sets `JAXE_GPU_UPLOAD=0`. The optional settings use `JAXE_OBJECT_DIRECT=1`, `JAXE_PIECES_DIRECT=1` and `JAXE_UPLOAD_RESERVE_MB` in MiB. Older standalone engines may ignore new switches.
+Without the launcher, leaving `JAXE_FEED_DIRECT` unset or setting it to `auto` requests direct feeding on supported devices. Set it to `0` to opt out. The launcher sets `JAXE_FEED_DIRECT=1` in Auto. Staged sets it to 0. Off also sets `JAXE_GPU_UPLOAD=0`. The optional settings use `JAXE_OBJECT_DIRECT=1`, `JAXE_PIECES_DIRECT=1` and `JAXE_UPLOAD_RESERVE_MB` in MiB. Older standalone engines may ignore new switches.
 
 ## Checks
 

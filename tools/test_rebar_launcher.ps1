@@ -11,6 +11,10 @@ foreach ($fn in $ast.FindAll({
         $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','New-Chip','New-Tb','New-Stack','Res'
 }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
 
+# Settings saved by older launchers have no UploadMode.
+$map = [ordered]@{}
+Set-UploadPolicy @{} $map
+if ($map.JAXE_FEED_DIRECT -ne 1 -or $map.Contains('JAXE_GPU_UPLOAD')) { throw 'Missing automatic feed default' }
 foreach ($mode in 'Auto','Staged','Off') {
     $map = @{}
     Set-UploadPolicy @{ UploadMode=$mode } $map

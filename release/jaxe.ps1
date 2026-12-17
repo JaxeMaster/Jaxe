@@ -8776,7 +8776,7 @@ function Show-SwitchesGuide {
     # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
-        JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '0'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
+        JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'
         JAXE_WEATHER_FIX = '1'; JAXE_RAIN_FIX = '1'
