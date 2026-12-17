@@ -66,6 +66,7 @@ try {
     Write-Story "$tempRoot\builds\portable\data\$TitleId" 'portable'
     Write-Fixture "$tempRoot\builds\broken\data\$TitleId\$slot" 'missing manifest'
     Write-Story "$tempRoot\builds\empty\data\$TitleId" ''
+    Write-Fixture "$source\saves\another-account\private" 'other player'
     $sources = @(Get-SaveSources)
     if ($sources.Count -ne 7 -or 'VODKA' -notin $sources.Name -or 'portable' -notin $sources.Name -or
         'NewFork' -notin $sources.Name -or 'ReVIctory' -notin $sources.Name -or 'Standalone' -notin $sources.Name) {
@@ -88,6 +89,8 @@ try {
     Assert-File "$here\$slot" 'other'
     Assert-File "$here\storage\state" 'imported'
     Assert-File "$source\$slot" 'other'
+    if (Test-Path -LiteralPath "$here\saves\another-account") { throw 'Copied unrelated player data' }
+    Assert-File "$source\saves\another-account\private" 'other player'
     $backup = @(Get-SaveSources -Restore)
     if ($backup.Count -ne 1) { throw "Missing backup $message" }
     Import-SaveFrom $backup[0].Path $false -Restore
@@ -96,6 +99,15 @@ try {
     Assert-File "$old\$slot" 'different'
     1..4 | ForEach-Object { Backup-LaunchSave }
     if (@(Get-SaveSources -Restore).Count -ne 5) { throw 'Backup rotation failed' }
+    # A failed or empty commit cannot displace a valid rolling backup.
+    $before = @(Get-SaveSources -Restore | Sort-Object Path).Path
+    Write-Story $here ''
+    try { Backup-LaunchSave } catch { if ($_ -notlike '*Missing save data*') { throw } }
+    $after = @(Get-SaveSources -Restore | Sort-Object Path).Path
+    if (Compare-Object $before $after) { throw 'An invalid launch snapshot displaced a good backup' }
+    Write-Story $here 'old'
+    Import-SaveFrom "$here\saves\$account" $false
+    if ($message -notlike '*active Jaxe save*') { throw 'Nested self import accepted' }
     Import-SaveFrom "$source\storage" $false
     if ($message -notlike 'Import failed*') { throw 'Invalid source accepted' }
     Assert-File "$here\$slot" 'old'

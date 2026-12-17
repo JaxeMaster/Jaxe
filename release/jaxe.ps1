@@ -2838,17 +2838,18 @@ function Backup-LaunchSave {
         foreach ($part in 'saves','storage') {
             if (Test-Path -LiteralPath "$here\$part") { Copy-Item -LiteralPath "$here\$part" -Destination $stage -Force -Recurse }
         }
+        # Do not rotate out a good snapshot when the current save is incomplete.
+        $profile = Join-Path "$stage\saves" (Get-SaveAccount)
+        if (!(Test-Path -LiteralPath $profile) -or !(Get-SaveSlots $profile)) { return }
         if (!(Test-Path -LiteralPath "$stage\storage")) { [IO.File]::WriteAllText("$stage\no-storage", '') }
         [IO.Directory]::Move($stage, "$base\save-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
     }
-    Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' | Sort-Object Name -Descending |
-        Select-Object -Skip 3 | ForEach-Object {
-            if ($_.Name -match '^save-\d{8}-\d{6}-\d{3}$' -and !$_.LinkType) {
-                Remove-Item -LiteralPath $_.FullName -Recurse -Force
-            }
-        }
+    Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' |
+        Where-Object { $_.Name -match '^save-\d{8}-\d{6}-\d{3}$' -and !$_.LinkType } |
+        Sort-Object Name -Descending | Select-Object -Skip 3 |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
 }
 
 # The launcher only auto-detects the title and account used by this build.
@@ -3023,11 +3024,21 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
         foreach ($candidate in @("$src\data\$TitleId", "$src\$TitleId", $src)) {
             if (Test-Path -LiteralPath "$candidate\saves" -PathType Container) { $src = "$candidate\saves"; break }
         }
-        if ($src -eq "$DataRoot\$TitleId\saves") { throw 'That is the active Jaxe save. Pick another source.' }
+        $active = "$DataRoot\$TitleId\saves"
+        if ($src -eq $active -or $src.StartsWith("$active\", [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'That is the active Jaxe save. Pick another source.'
+        }
         $account = Get-SaveAccount
         $storage = if ((Split-Path $src -Leaf) -eq 'saves') { "$(Split-Path $src)\storage" }
         if (Test-Path -LiteralPath "$src\$account" -PathType Container) {
-            Copy-Item -LiteralPath $src -Destination "$stage\saves" -Recurse -Force
+            if ($Restore) {
+                Copy-Item -LiteralPath $src -Destination "$stage\saves" -Recurse -Force
+            } else {
+                # Only import the account and title advertised in the picker.
+                $slot = "$stage\saves\$account"
+                [void][IO.Directory]::CreateDirectory((Split-Path $slot))
+                Copy-Item -LiteralPath "$src\$account" -Destination $slot -Recurse -Force
+            }
         } else {
             # Loose slots and presets can have arbitrary wrapper directories.
             if ($stage.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Select a specific save folder.' }
