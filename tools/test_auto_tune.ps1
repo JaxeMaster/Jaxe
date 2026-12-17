@@ -1,0 +1,117 @@
+# Exercise Tune through the launcher's settings log, without a window or a game.
+$ErrorActionPreference = 'Stop'
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path, [ref]$null, [ref]$errors)
+if ($errors) { throw $errors[0] }
+$functions = 'Invoke-Tune','Start-Game','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
+    'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
+    'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
+    'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
+    'Set-UploadPolicy','Write-LauncherSettings'
+foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
+    . ([scriptblock]::Create($fn.Extent.Text))
+}
+foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|TuneSteps)$') {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+
+function Test-Ready { $true }
+function Get-Process {}
+function Start-Sleep {}
+function Use-Engine {}
+function Remove-OldMods {}
+function Set-Vise {}
+function Set-Sixm {}
+function Set-Kerosene {}
+function Get-Agility { $true }
+function Initialize-Cache { $script:cacheRates += @($s.FrameRate) }
+function Install-BundledSave {}
+function Test-OldEngine { $false }
+function Test-WindowsHdr { $false }
+function Repair-OwnOptiScaler {}
+function Set-OptiScaler { $true }
+function Get-Val($control) { $control }
+function Set-Val($key) { $boxes[$key] = $s[$key] }
+function Show-Tier { if (!$boxes) { throw 'Tried to refresh a missing window' }; Read-Form }
+function Show-Msg { 'Yes' }
+function Measure-RunFps { $readings.Dequeue() }
+function Start-Process($RedirectStandardError) {
+    Set-Content -LiteralPath $RedirectStandardError -Value ''
+    $log = $RedirectStandardError -replace 'run-([\d-]+)\.log\.err$', 'settings-$1.txt'
+    $runs.Add((Get-Content -LiteralPath $log))
+    if ($env:JAXE_INPUT_SCRIPT) {
+        $script:inputPath = $env:JAXE_INPUT_SCRIPT
+        $steps = Get-Content -LiteralPath $inputPath
+        if (@($steps -match 'press A').Count -ne 4 -or !($steps -match 'stick r')) { throw 'Incomplete input' }
+    }
+    [pscustomobject]@{ HasExited = $true }
+}
+
+$oldTemp = $env:TEMP
+$oldEnv = @(Get-ChildItem Env:JAXE_*)
+$Root = Join-Path $oldTemp ("jaxe tune " + [guid]::NewGuid())
+$Bin = Join-Path $Root 'bin'
+$Exe = Join-Path $Bin 'jaxe.exe'
+$Ini = Join-Path $Root 'jaxe.ini'
+$UwDir = Join-Path $Root 'ultrawide'
+$TitleId = 'test'
+$GameExeName = 'game.exe'
+$dir = Join-Path $Root "data\$TitleId"
+$hw = @{ Gen='RDNA3'; Gpu='RX 7800 XT'; VramGB=16; RamGB=32; Threads=16; IsAMD=$true }
+$s = $Defaults
+$s.GameDir = $Root
+$s.ModMenu = 'Off'
+$s.Extra = 'JAXE_DS_TRIGGERS=0'
+$xt = @{ Text=$s.Extra }
+$boxes = @{ FrameRate='30'; Resolution='1440p'; FrameGen='FSR 2x'; D_lod_scale='0.25' }
+$choices = @{ D_lod_scale=@('Profile','0.25','0.5','0.75') }
+$cacheRates = @()
+$runs = [Collections.Generic.List[object]]::new()
+New-Item -ItemType Directory -Path $dir | Out-Null
+try {
+    $env:TEMP = $Root
+    Read-Form
+    # A previous Play enables settings sync. F10 also changed a detail value.
+    Set-Content "$dir\settings.ini" @('frame_rate = 30','lod_scale = 0.5')
+    Set-Content "$dir\launcher-wrote.ini" @('frame_rate=30','lod_scale=default')
+    $readings = [Collections.Queue]::new(@(45,65))
+    Invoke-Tune 60 | Out-Null
+    if ($runs.Count -ne 2) { throw 'Expected two Tune launches' }
+    foreach ($run in $runs) {
+        if (!$inputPath -or "JAXE_INPUT_SCRIPT=$inputPath" -notin $run) { throw 'Missing Tune input script' }
+        foreach ($line in 'game: frame_rate = 0','game: frame_gen = off','game: resolution = 1920x1080','JAXE_DS_TRIGGERS=0') {
+            if ($line -notin $run) { throw "Missing Tune setting $line" }
+        }
+    }
+    if ($cacheRates.Count -ne 1 -or $cacheRates[0] -ne '30') { throw 'Cache migration could save temporary settings' }
+    if ('game: lod_scale = default' -notin $runs[0] -or 'game: lod_scale = 0.75' -notin $runs[1]) { throw 'Wrong detail steps' }
+    if ($s.FrameRate -ne '60' -or $s.FrameGen -ne 'FSR 2x' -or $s.D_lod_scale -ne '0.75') { throw 'Wrong result' }
+    if ($env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath) -or (Select-String -LiteralPath $Ini -SimpleMatch JAXE_INPUT_SCRIPT)) { throw 'Leaked Tune script' }
+
+    $before = Get-Content $Ini -Raw
+    $TuneSteps = @($TuneSteps[0])
+    $readings = [Collections.Queue]::new(@(0))
+    Invoke-Tune 90 | Out-Null
+    if ((Get-Content $Ini -Raw) -ne $before -or $s.FrameRate -ne '60') { throw 'No reading changed settings' }
+
+    $boxes.FrameRate = '75'
+    Start-Game $s $hw | Out-Null
+    if ($env:JAXE_INPUT_SCRIPT -or 'game: frame_rate = 75' -notin $runs[-1]) { throw 'Play did not sync normally' }
+
+    # Command-line -Tune runs before the window and Show-Tier exist.
+    $boxes = $null
+    $Tune = 90
+    $readings = [Collections.Queue]::new(@(65))
+    $report = Invoke-Tune $Tune
+    if ($report -notmatch '65 fps' -or $s.FrameRate -ne '90') { throw 'Missing command-line result' }
+    'Auto Tune checks passed'
+} finally {
+    $env:TEMP = $oldTemp
+    Remove-Item Env:JAXE_* -ErrorAction SilentlyContinue
+    foreach ($entry in $oldEnv) { Set-Item "Env:$($entry.Name)" $entry.Value }
+    Remove-Item -LiteralPath $Root -Recurse -Force
+}

@@ -380,21 +380,21 @@ function Invoke-Tune($target) {
     if (-not (Test-Ready $s)) { return }
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself up to $($TuneSteps.Count) times (about 3-4 minutes each, so up to 25 minutes). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to find the most world detail that holds $target fps on this PC (your profile, 1080p and FSR 4 anti-aliasing stay).`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
-    $keep = @{}; foreach ($k in @($s.Keys)) { $keep[$k] = $s[$k] }
-    $script = Join-Path $env:TEMP 'jaxe-tune-input.txt'
-    # A presses through the start screens (as the test runs: press to start, Continue), then the camera turns.
-    Set-Content -LiteralPath $script -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
+    # Cache migration can save settings. Do it and sync the form once, before applying test values.
+    Initialize-Cache
+    [void](Sync-FromGame)
+    $tuneInput = Join-Path $env:TEMP ("jaxe-tune-{0}.txt" -f [guid]::NewGuid())
     $results = @(); $chosen = $null; $best = $null; $bestFps = 0
     if ($f) { $f.Hide() }
     try {
+        Set-Content -LiteralPath $tuneInput -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
         foreach ($st in $TuneSteps) {
-            foreach ($k in $keep.Keys) { $s[$k] = $keep[$k] }
-            foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-            $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'; $s.FsrVersion = 'Auto'
-            foreach ($k in $st.Keys) { if ($k -ne 'N') { $s[$k] = $st[$k] } }
-            $s.FrameRate = 'Uncapped'; $s.FrameGen = 'Off'
-            $s.Extra = (@($keep.Extra, "JAXE_INPUT_SCRIPT=$script") | Where-Object { $_ }) -join ';'
-            $p = Start-Game $s $hw
+            $run = [ordered]@{}
+            foreach ($k in $s.Keys) { $run[$k] = if ($k -like 'D_*') { 'Profile' } else { $s[$k] } }
+            $run.Resolution = '1080p'; $run.Upscaler = 'FSR'; $run.UpscaleQuality = 'Native'; $run.FsrVersion = 'Auto'
+            foreach ($k in $st.Keys) { if ($k -ne 'N') { $run[$k] = $st[$k] } }
+            $run.FrameRate = 'Uncapped'; $run.FrameGen = 'Off'
+            $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { break }
             Start-Sleep -Seconds 3
             $err = (Get-ChildItem "$Root\logs\run-*.log.err" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
@@ -412,22 +412,26 @@ function Invoke-Tune($target) {
             if ($fps -and $fps -ge $target) { $chosen = $st; break }
         }
     } finally {
-        foreach ($k in $keep.Keys) { $s[$k] = $keep[$k] }
-        Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
+        if ($env:JAXE_INPUT_SCRIPT -eq $tuneInput) { Remove-Item Env:JAXE_INPUT_SCRIPT }
+        Remove-Item -LiteralPath $tuneInput -Force -ErrorAction SilentlyContinue
         if ($f) { $f.Show() }
     }
-    $last = if ($chosen) { $chosen } elseif ($best) { $best } else { $TuneSteps[0] }
-    foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
-    $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'
-    foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
-    $s.FrameRate = "$target"
-    if ($boxes) { foreach ($k in @($boxes.Keys)) { Set-Val $k } }
-    # The window's boxes show the tuned values too: Show-Tier (and closing the launcher) read the boxes back into
-    # the settings, and stale boxes put the old values back over the tuned ones (testers: "doesn't save").
-    if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
-    Save-Settings $s; Show-Tier
-    $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
+    if ($best) {
+        $last = if ($chosen) { $chosen } else { $best }
+        foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
+        $s.Resolution = '1080p'; $s.Upscaler = 'FSR'; $s.UpscaleQuality = 'Native'
+        foreach ($k in $last.Keys) { if ($k -ne 'N') { $s[$k] = $last[$k] } }
+        $s.FrameRate = "$target"
+        # Show-Tier reads the form, so update the controls first.
+        if ($boxes) { foreach ($k in @($boxes.Keys)) { if ($s.Contains($k)) { Set-Val $k } } }
+        Save-Settings $s
+        if ($boxes) { Show-Tier }
+        $head = if ($chosen) { "Kept: $($chosen.N) (reaches $target fps)." } else { "No step reached $target fps; kept the closest: $($last.N) ($bestFps fps)." }
+    } else {
+        $head = 'No FPS reading. Auto Tune left your launcher settings unchanged.'
+    }
     $report = "$head`n`n" + ($results -join "`n")
+    New-Item -ItemType Directory -Force "$Root\logs" | Out-Null
     Set-Content -LiteralPath "$Root\logs\tune-$(Get-Date -Format 'yyyyMMdd-HHmmss').txt" -Value $report
     if ($script:Tune) { $report } else { Show-Msg $report | Out-Null }
 }
@@ -1238,7 +1242,7 @@ function Sync-FromGameNow {
 # a key missing is added under the right section). What it wrote is kept beside it (launcher-wrote.ini): a key whose
 # value in the file differs from that while the launcher's own pick did not change since was changed in the game's F10
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
-function Set-GameSettings($game) {
+function Set-GameSettings($game, [switch]$TuneStep) {
     if (-not $TitleId) { return }
     $dir = Join-Path $Root "data\$TitleId"
     $file = Join-Path $dir 'settings.ini'
@@ -1254,7 +1258,8 @@ function Set-GameSettings($game) {
         $m = [regex]::Match($text, $pattern)
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
-        if ($null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
+        if (-not $TuneStep -and $null -ne $inFile -and $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and
+            $game[$k] -eq $wrote[$k] -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
@@ -2585,7 +2590,7 @@ function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
     $e.Remove('JAXE_LIGHTING_TAA')
 }
 
-function Start-Game($s, $hw) {
+function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
     Use-Engine $hw $s
@@ -2611,10 +2616,13 @@ function Start-Game($s, $hw) {
     if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
-    Initialize-Cache
+    if (-not $TuneInput) { Initialize-Cache }
     Install-BundledSave
-    [void](Sync-FromGame)
+    # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
+    if (-not $TuneInput) { [void](Sync-FromGame) }
     $l = Get-Launch $hw $s
+    # Keep the temporary script out of the player's saved Advanced switches.
+    if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
     if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
         Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
@@ -2711,7 +2719,7 @@ function Start-Game($s, $hw) {
         Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
-    Set-GameSettings $l.Game
+    Set-GameSettings $l.Game -TuneStep:([bool]$TuneInput)
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
         Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
