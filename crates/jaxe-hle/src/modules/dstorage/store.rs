@@ -28,7 +28,7 @@
 //! (256 by default).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
@@ -37,7 +37,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Condvar, Mutex, OnceLock, RwLock};
+use std::sync::{Condvar, LazyLock, Mutex, OnceLock, RwLock};
 
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
@@ -97,6 +97,7 @@ static UNKNOWN_FILE: AtomicU64 = AtomicU64::new(0);
 static STORED: AtomicU64 = AtomicU64::new(0);
 static STORED_BYTES: AtomicU64 = AtomicU64::new(0);
 static DUPLICATES: AtomicU64 = AtomicU64::new(0);
+static AVOIDED_BYTES: AtomicU64 = AtomicU64::new(0);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static OVER_CAP: AtomicU64 = AtomicU64::new(0);
 static CHECKED: AtomicU64 = AtomicU64::new(0);
@@ -170,6 +171,8 @@ struct Entry {
     key: Key,
     path: Box<str>,
     bytes: Kept,
+    // Test entries can go straight to append_entry without using the queue.
+    _pending: Option<PendingKey>,
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
@@ -671,6 +674,37 @@ enum Unread {
     Bad,
 }
 
+/// Only the cache writer coalesces duplicates. Each request still decodes
+/// and delivers its bytes independently, even if a prior delivery fails.
+static PENDING_KEYS: LazyLock<Mutex<HashSet<Key, BuildHasherDefault<KeyHasher>>>> =
+    LazyLock::new(Default::default);
+
+struct PendingKey(Key);
+
+impl PendingKey {
+    fn reserve(key: Key) -> Option<Self> {
+        let mut keys = PENDING_KEYS.lock().unwrap_or_else(|e| e.into_inner());
+        if !keys.insert(key) {
+            return None;
+        }
+        Some(Self(key))
+    }
+}
+
+impl Drop for PendingKey {
+    fn drop(&mut self) {
+        PENDING_KEYS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+pub(crate) struct PendingWrite {
+    bytes: Kept,
+    key: PendingKey,
+}
+
 /// Decoded bytes held for the writer; their room in its queue is given
 /// back when they are dropped.
 pub(crate) struct Kept(Vec<u8>);
@@ -768,7 +802,7 @@ impl Wanted<'_> {
     }
 
     /// A copy of `bytes` for the writer, if its queue has room for them.
-    pub(crate) fn keep(&self, bytes: &[u8]) -> Option<Kept> {
+    pub(crate) fn keep(&self, bytes: &[u8]) -> Option<PendingWrite> {
         if !WRITING.load(Acquire) || STATE.load(Acquire) == FAILED {
             return None;
         }
@@ -776,6 +810,18 @@ impl Wanted<'_> {
             OVER_CAP.fetch_add(1, Relaxed);
             return None;
         }
+        // Never hold the key lock during the copy, queueing or disk I/O.
+        // On any early return the reservation drops with the bytes.
+        let Some(key) = PendingKey::reserve(self.key) else {
+            DUPLICATES.fetch_add(1, Relaxed);
+            AVOIDED_BYTES.fetch_add(bytes.len() as u64, Relaxed);
+            return None;
+        };
+        let bytes = Self::copy_for_writer(bytes)?;
+        Some(PendingWrite { bytes, key })
+    }
+
+    fn copy_for_writer(bytes: &[u8]) -> Option<Kept> {
         let n = bytes.len() as u64;
         if PENDING.fetch_add(n, Relaxed) + n > QUEUE_BYTES {
             PENDING.fetch_sub(n, Relaxed);
@@ -787,12 +833,13 @@ impl Wanted<'_> {
 
     /// Hands a request's decoded bytes (its decode and destination done) to
     /// the writer.
-    pub(crate) fn put(self, bytes: Kept) {
+    pub(crate) fn put(self, pending: PendingWrite) {
         let Some(store) = STORE.get() else { return };
         let entry = Entry {
             key: self.key,
             path: self.file.path.clone(),
-            bytes,
+            bytes: pending.bytes,
+            _pending: Some(pending.key),
         };
         let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
         if !WRITING.load(Acquire) {
@@ -845,7 +892,7 @@ pub(crate) fn report() {
     tracing::debug!(
         "dstorage store ({state}): BCPack requests served {} ({:.1} MB), not found {}, bad entries {}, \
          not looked up: memory source {}, store not read yet {}, file not known {}; stored {} ({:.1} MB), \
-         already stored {}, not stored: writer's queue full {}, over the cap {}; in the store {} entries, \
+         duplicate writes {} ({:.1} MB of copies avoided), not stored: writer's queue full {}, over the cap {}; in the store {} entries, \
          {:.2} GB; checked {}, different {}",
         take(&HITS),
         mb(take(&HIT_BYTES)),
@@ -857,6 +904,7 @@ pub(crate) fn report() {
         take(&STORED),
         mb(take(&STORED_BYTES)),
         take(&DUPLICATES),
+        mb(take(&AVOIDED_BYTES)),
         take(&DROPPED),
         take(&OVER_CAP),
         ENTRIES.load(Relaxed),
@@ -869,6 +917,26 @@ pub(crate) fn report() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_write_is_unique_until_dropped() {
+        let file = fake_file("pending-key");
+        let key = fake_key(&file, 128, 4096);
+        let first = PendingKey::reserve(key).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert!(PendingKey::reserve(key).is_none()));
+            }
+        });
+        let other = PendingKey::reserve(fake_key(&file, 256, 4096)).unwrap();
+        let mut queued = make_entry(&file, 128, vec![1; 4096]);
+        queued._pending = Some(first);
+        let mut queue = VecDeque::from([queued]);
+        assert!(PendingKey::reserve(key).is_none());
+        queue.clear();
+        assert!(PendingKey::reserve(key).is_some());
+        assert!(PendingKey::reserve(other.0).is_none());
+    }
 
     struct TempDir(PathBuf);
 
@@ -937,6 +1005,7 @@ mod tests {
             key,
             path: file.path.clone(),
             bytes: Kept(payload),
+            _pending: None,
         }
     }
 
