@@ -2038,7 +2038,9 @@ impl Queue {
     /// Returns whether it is new to the queue, or `None` if nothing changed.
     fn push(&mut self, p: &Arc<Pending>, priority: u8) -> Option<bool> {
         let prev = p.queue_state.load(Ordering::Relaxed);
-        if prev >= priority {
+        // The worker can finish and release the entry between queue()'s
+        // fast check and taking the queue lock. A draw still needs its PSO.
+        if prev >= priority || (priority == QUEUED && p.warmed.load(Ordering::Relaxed)) {
             return None;
         }
         p.queue_state.store(priority, Ordering::Relaxed);
@@ -2155,12 +2157,20 @@ fn start(p: &Arc<Pending>, priority: u8) {
         return;
     }
     if !workers() {
-        if p.queue_state.swap(MAKING, Ordering::Relaxed) == NOT_QUEUED {
-            // Thread creation failed. Count inline work in the same batch.
+        // Thread creation failed. Serialize with release just as Queue::push
+        // does, then drop the lock before making the pipeline inline.
+        {
+            let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
+            if p.queue_state.load(Ordering::Relaxed) != NOT_QUEUED
+                || (priority == QUEUED && p.warmed.load(Ordering::Relaxed))
+            {
+                return;
+            }
+            p.queue_state.store(MAKING, Ordering::Relaxed);
             count_new(p);
-            p.make(Some(p));
-            finished(p);
         }
+        p.make(Some(p));
+        finished(p);
         return;
     }
     let mut queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
@@ -2729,6 +2739,20 @@ mod tests {
         assert!(should_keep_made(true, false));
         assert!(should_keep_made(false, true));
         assert!(!should_keep_made(false, false));
+    }
+
+    #[test]
+    fn late_warmup_after_release_still_allows_a_draw() {
+        let p = Arc::new(Pending::new(
+            vec![super::super::shader("pixel", b"released")],
+            None,
+        ));
+        let mut q = Queue::new();
+        p.warmed.store(true, Ordering::Relaxed);
+        assert_eq!(q.push(&p, QUEUED), None);
+        assert!(q.queued.is_empty());
+        assert_eq!(q.push(&p, REQUESTED), Some(true));
+        assert!(matches!(q.pop(0), Some(Work::Pipeline(x)) if Arc::ptr_eq(&x, &p)));
     }
 
     #[test]

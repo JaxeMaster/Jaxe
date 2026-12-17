@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw ($errors -join "`n") }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-LinkedFrameGen','Test-WantOldEngine','Set-UploadPolicy','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Test-WantOldEngine','Set-UploadPolicy','Set-StreamPolicy','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -18,6 +18,7 @@ foreach ($node in $ast.EndBlock.Statements) {
 }
 function Get-UltrawideSize { $null }
 # Exercise routing as though a separate rollback executable is bundled.
+function Test-Rx6000Package($hw, $s) { Test-WantOldEngine $hw $s }
 function Test-OldEngine($hw, $s) { Test-WantOldEngine $hw $s }
 function Test-WindowsHdr { $false }
 $hw = @{ Gen = 'RDNA4'; IsAMD = $true }
