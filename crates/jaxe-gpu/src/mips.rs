@@ -1384,12 +1384,66 @@ fn subresource(shape: &Shape, hosted: &Hosted, level: u32, slice: u32) -> Option
     (level - base < mips && slice < slices).then_some(slice * mips + level - base)
 }
 
-/// The footprint of subresource `sub` of a texture of description `d`, its
-/// rows, the bytes of a row with no padding, and its bytes.
-fn footprint(
-    d: &D3D12_RESOURCE_DESC,
+type Footprint = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64);
+
+#[derive(Clone, Copy, PartialEq)]
+struct FootprintKey {
+    desc: D3D12_RESOURCE_DESC,
     sub: u32,
-) -> Option<(D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> {
+    offset: u64,
+}
+
+// Per streaming worker, on first use. The process has one host device.
+// The slot hash only spreads common sizes and formats. Compare every
+// descriptor field, subresource and placement before reusing a result.
+const FOOTPRINT_SLOTS: usize = 128;
+
+fn cached_footprint(
+    key: FootprintKey,
+    query: impl FnOnce() -> Option<Footprint>,
+) -> Option<Footprint> {
+    use std::cell::Cell;
+    type Slot = Cell<Option<(FootprintKey, Footprint)>>;
+    thread_local! {
+        static CACHE: Box<[Slot]> = vec![Slot::default(); FOOTPRINT_SLOTS].into_boxed_slice();
+    }
+    let d = &key.desc;
+    let hash = d.Width
+        ^ (u64::from(d.Height) << 16)
+        ^ (u64::from(d.MipLevels) << 32)
+        ^ (u64::from(d.DepthOrArraySize) << 40)
+        ^ (d.Format.0 as u64).rotate_left(48)
+        ^ key.offset.rotate_left(21)
+        ^ u64::from(key.sub).rotate_left(8);
+    let slot =
+        (hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> (64 - FOOTPRINT_SLOTS.ilog2())) as usize;
+    CACHE.with(|cache| {
+        if let Some((stored, result)) = cache[slot].get()
+            && stored == key
+        {
+            return Some(result);
+        }
+        let result = query()?;
+        cache[slot].set(Some((key, result)));
+        Some(result)
+    })
+}
+
+/// The footprint of subresource `sub`, rows, unpadded row bytes and total bytes.
+fn footprint(d: &D3D12_RESOURCE_DESC, sub: u32) -> Option<Footprint> {
+    placed_footprint(d, sub, 0)
+}
+
+fn placed_footprint(d: &D3D12_RESOURCE_DESC, sub: u32, offset: u64) -> Option<Footprint> {
+    let key = FootprintKey {
+        desc: *d,
+        sub,
+        offset,
+    };
+    cached_footprint(key, || query_footprint(d, sub, offset))
+}
+
+fn query_footprint(d: &D3D12_RESOURCE_DESC, sub: u32, offset: u64) -> Option<Footprint> {
     let host = crate::host::host()?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let (mut rows, mut row_bytes, mut bytes) = (0u32, 0u64, 0u64);
@@ -1399,7 +1453,7 @@ fn footprint(
             d,
             sub,
             1,
-            0,
+            offset,
             Some(&mut footprint),
             Some(&mut rows),
             Some(&mut row_bytes),
@@ -1407,6 +1461,80 @@ fn footprint(
         );
     }
     (bytes != u64::MAX && bytes > 0).then_some((footprint, rows, row_bytes, bytes))
+}
+
+#[test]
+#[ignore = "requires D3D12"]
+fn cached_mip_placements_match_d3d12() {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    jaxe_core::logging::init();
+    let d = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: 2048,
+        Height: 1024,
+        DepthOrArraySize: 2,
+        MipLevels: 8,
+        Format: DXGI_FORMAT_BC7_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        ..Default::default()
+    };
+    if !cfg!(debug_assertions) {
+        use std::hint::black_box;
+        for cached in [false, true, true, false] {
+            let start = std::time::Instant::now();
+            for i in 0..500_000 {
+                let query = if cached {
+                    placed_footprint
+                } else {
+                    query_footprint
+                };
+                black_box(query(black_box(&d), i % 16, 0).unwrap());
+            }
+            eprintln!(
+                "BC7 16 subresources cached={cached}, ns/query {:.2}",
+                start.elapsed().as_nanos() as f64 / 500_000.0
+            );
+        }
+    }
+    for sub in 0..16 {
+        for offset in [0, 512, 65536] {
+            let expected = query_footprint(&d, sub, offset).unwrap();
+            assert_eq!(placed_footprint(&d, sub, offset), Some(expected));
+            assert_eq!(placed_footprint(&d, sub, offset), Some(expected));
+        }
+    }
+}
+
+#[test]
+fn footprint_cache_checks_the_full_key_and_retries_failed_queries() {
+    let mut key = FootprintKey {
+        desc: D3D12_RESOURCE_DESC {
+            Width: 2048,
+            Height: 512,
+            ..Default::default()
+        },
+        sub: 1,
+        offset: 0,
+    };
+    let value = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(), 2, 64, 320);
+    assert!(cached_footprint(key, || None).is_none());
+    assert_eq!(cached_footprint(key, || Some(value)), Some(value));
+    assert_eq!(cached_footprint(key, || panic!("cache miss")), Some(value));
+    let old = key;
+    // Flags do not enter the slot hash, so this is a forced collision.
+    key.desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    assert!(cached_footprint(key, || None).is_none());
+    assert_eq!(
+        cached_footprint(old, || panic!("failed fill evicted a hit")),
+        Some(value)
+    );
+    assert_eq!(cached_footprint(key, || Some(value)), Some(value));
+    assert!(cached_footprint(old, || None).is_none());
+    assert!(cached_footprint(FootprintKey { sub: 2, ..key }, || None).is_none());
+    assert!(cached_footprint(FootprintKey { offset: 512, ..key }, || None).is_none());
 }
 
 /// `layout` with the levels `pieces` names of slice `slice` placed where they
@@ -3111,7 +3239,6 @@ impl Plan {
 
 /// The [`Plan`] of title level `level` of `hosted` (of `shape`).
 fn plan(shape: &Shape, hosted: &Hosted, level: u32) -> Option<Plan> {
-    let host = crate::host::host()?;
     let d = hosted.desc();
     let three_d = d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
     let slices = if three_d {
@@ -3124,25 +3251,10 @@ fn plan(shape: &Shape, hosted: &Hosted, level: u32) -> Option<Plan> {
     let (mut total, mut rows, mut row_bytes) = (0u64, 0u32, 0u64);
     for slice in 0..slices {
         let sub = subresource(shape, hosted, level, slice)?;
-        let mut f = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
-        let mut bytes = 0u64;
         total = total.next_multiple_of(PLACEMENT);
-        // SAFETY: outputs for one subresource.
-        unsafe {
-            host.device.GetCopyableFootprints(
-                d,
-                sub,
-                1,
-                total,
-                Some(&mut f),
-                Some(&mut rows),
-                Some(&mut row_bytes),
-                Some(&mut bytes),
-            );
-        }
-        if bytes == u64::MAX || bytes == 0 {
-            return None;
-        }
+        let (f, nrows, row_size, bytes) = placed_footprint(d, sub, total)?;
+        rows = nrows;
+        row_bytes = row_size;
         total += bytes;
         parts.push((sub, f));
     }

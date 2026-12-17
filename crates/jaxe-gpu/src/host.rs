@@ -3381,8 +3381,8 @@ pub(crate) struct HostList {
     /// range a copy reads.
     notes: Mutex<Vec<Note>>,
     dirty: std::sync::atomic::AtomicU16,
-    /// Work recorded into this list since its last open (`GPU_EMPTY`,
-    /// `GPU_BARRIERS`, `GPU_COMMANDS`), for `JAXE_FOLD_BARRIER_LISTS=1`.
+    /// Recording state for empty title lists and barrier-only folding.
+    /// GPU_EMPTY alone never authorizes skipping a list.
     gpu_work: std::sync::atomic::AtomicU8,
     /// Title barrier batches captured while `gpu_work` is still below
     /// `GPU_COMMANDS` (`JAXE_FOLD_BARRIER_LISTS=1`).
@@ -3410,8 +3410,10 @@ const LEASE_PRELUDE: usize = 1;
 const LEASE_BEHIND: usize = 2;
 
 const GPU_EMPTY: u8 = 0;
-const GPU_BARRIERS: u8 = 1;
-const GPU_COMMANDS: u8 = 2;
+/// Only close_title can promote an untouched recording to this state.
+const GPU_TITLE_EMPTY: u8 = 1;
+const GPU_BARRIERS: u8 = 2;
+const GPU_COMMANDS: u8 = 3;
 
 /// An open native list holds its allocator exclusively. Cap how many title
 /// lists stay parked between worker close and submission.
@@ -5159,6 +5161,39 @@ struct Deferred {
 }
 
 impl Deferred {
+    fn untouched(&self) -> bool {
+        self.copies.is_empty()
+            && self.uploads.is_empty()
+            && self.kept.is_empty()
+            && self.copies_held.is_empty()
+            && self.held_batches.is_empty()
+            && self.held.is_empty()
+            && self.probes.is_empty()
+            && self.textures.is_empty()
+            && self.writes.is_empty()
+            && self.backs.is_empty()
+            && self.at_close.is_empty()
+    }
+
+    /// Stricter than the cut heuristic. Check before close-time fills or
+    /// submission steps can drain the evidence of work.
+    fn empty_for_submit(&self) -> bool {
+        self.untouched()
+            && self.gpu_writes.is_empty()
+            && self.upload_bytes == 0
+            && self.kept_ids.is_empty()
+            && self.lighting_ops.is_empty()
+            && self.refreshed.is_empty()
+            && self.wrote.is_empty()
+            && self.texture_backs.is_empty()
+            && self.readbacks.is_empty()
+            && self.readback_backs.is_empty()
+            && !self.budget_zeroed
+            && self.indirect_used == 0
+            && self.open_uses.is_empty()
+            && !self.ends_at_write
+    }
+
     /// Holds `buffer` (`size` bytes of upload memory) until the list is
     /// reset.
     fn hold_upload(&mut self, buffer: ID3D12Resource, size: u64) {
@@ -12953,6 +12988,8 @@ impl Host {
         let mut ends: Vec<usize> = Vec::new();
         let mut groups_of: Vec<usize> = Vec::with_capacity(runs.len());
         let mut waits: Vec<(usize, usize)> = Vec::new();
+        let skip_empty = !own && self.skip_empty_lists();
+        let mut omitted = 0;
         let fold_barriers = fold_barrier_lists() && !own && !dred_on();
         #[cfg(feature = "diagnostics")]
         let fold_barriers = fold_barriers
@@ -13003,6 +13040,10 @@ impl Host {
             firsts.push(lists.len());
             let repeat = list.repeat();
             let write_mark = late && list.ends_at_write();
+            // Only omit the native list. Keep the run, its preludes, fence
+            // group, lifetime and retirement even if every list is empty.
+            let empty = skip_empty && list.can_skip_empty(repeat, write_mark);
+            omitted += u64::from(empty);
             if fold_barriers {
                 if !prelude.is_empty() && prelude_kind != list.kind {
                     let tail = title_tail.take();
@@ -13016,7 +13057,7 @@ impl Host {
                 queue_prelude(&mut prelude, repeat_sync, list.prelude_fills(&mut noted));
                 let released = list.released();
                 let folded = list.fold_barriers(!released, unique);
-                let send_title_list = !released && folded.is_none();
+                let send_title_list = !released && !empty && folded.is_none();
                 if let Some(batches) = folded {
                     list.layouts_submitted();
                     queue_barriers(&mut prelude, batches);
@@ -13064,7 +13105,7 @@ impl Host {
                 // A list given back with nothing recorded since (that of a
                 // title list submitted again with no reset) is not run: its
                 // allocator may have been reset since.
-                if list.released() {
+                if list.released() || empty {
                     crate::allocators::skipped();
                 } else {
                     #[cfg(feature = "diagnostics")]
@@ -13087,6 +13128,9 @@ impl Host {
             if write_mark {
                 ends.push(lists.len());
             }
+        }
+        if omitted != 0 {
+            crate::allocators::skipped_empty(omitted);
         }
         if fold_barriers {
             let tail = title_tail.take();
@@ -14035,7 +14079,7 @@ impl HostList {
     }
 
     pub(crate) fn close(&self) {
-        self.prepare_close();
+        self.prepare_close(false);
         self.close_native();
     }
 
@@ -14044,11 +14088,11 @@ impl HostList {
     /// command-bearing lists open until submission so folded barrier-only
     /// lists and preludes can append directly onto them before `Close()`.
     pub(crate) fn close_title(&self) {
+        self.prepare_close(true);
         if !fold_barrier_lists() {
-            self.close();
+            self.close_native();
             return;
         }
-        self.prepare_close();
         let can_park = self.gpu_work.load(Ordering::Relaxed) >= GPU_COMMANDS && late() && !dred_on();
         #[cfg(feature = "diagnostics")]
         let can_park = can_park && crate::capture::folder().is_none() && !crate::passrec::on();
@@ -14076,12 +14120,24 @@ impl HostList {
         }
     }
 
-    fn prepare_close(&self) {
+    fn prepare_close(&self, title: bool) {
         crate::query::close(self);
         self.card_budget_out();
         // The fills held for the close (`crate::fillclose`), on the thread
         // that closes the list.
-        self.deferred().at_close.run(true);
+        {
+            let mut deferred = self.deferred();
+            // The named texture sets also set dirty. Internal lists and
+            // intermediate cuts always take the normal submission path.
+            if title
+                && self.gpu_work.load(Ordering::Relaxed) == GPU_EMPTY
+                && self.dirty.load(Ordering::Relaxed) == 0
+                && deferred.empty_for_submit()
+            {
+                self.gpu_work.store(GPU_TITLE_EMPTY, Ordering::Relaxed);
+            }
+            deferred.at_close.run(true);
+        }
         // After everything else the list records.
         self.own_back();
     }
@@ -14125,6 +14181,8 @@ impl HostList {
         textures: &[crate::barriers::Texture],
     ) {
         if !fold_barrier_lists() {
+            // Even a global-only barrier makes a list nonempty.
+            self.note_gpu_work();
             return;
         }
         if self.gpu_work.load(Ordering::Relaxed) < GPU_COMMANDS {
@@ -14877,27 +14935,23 @@ impl HostList {
         self.hudless.swap(0, Ordering::Relaxed)
     }
 
+    fn can_skip_empty(&self, repeat: Repeat, write_mark: bool) -> bool {
+        self.gpu_work.load(Ordering::Relaxed) == GPU_TITLE_EMPTY
+            && !write_mark
+            && !repeat.syncs
+            && !repeat.again
+            && !repeat.worked
+            && self.hudless() == 0
+            && self.dirty.load(Ordering::Relaxed) == 0
+    }
+
     /// Whether nothing recorded since the list was opened does any work:
     /// no draw or dispatch (the first keeps its pipeline), no copy, clear,
     /// upload or resolve (they defer a step or name a texture), no barrier
     /// of a texture, no bottom-of-pipe write. State set on the list does not count.
     pub(crate) fn untouched(&self) -> bool {
-        {
-            let deferred = self.deferred();
-            if !(deferred.copies.is_empty()
-                && deferred.uploads.is_empty()
-                && deferred.kept.is_empty()
-                && deferred.copies_held.is_empty()
-                && deferred.held_batches.is_empty()
-                && deferred.held.is_empty()
-                && deferred.probes.is_empty()
-                && deferred.textures.is_empty()
-                && deferred.writes.is_empty()
-                && deferred.backs.is_empty()
-                && deferred.at_close.is_empty())
-            {
-                return false;
-            }
+        if !self.deferred().untouched() {
+            return false;
         }
         self.named
             .lock()
@@ -19164,6 +19218,23 @@ impl Host {
             .is_some_and(|d| d.VendorId == 0x1002)
     }
 
+    fn skip_empty_lists(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let enabled = !cfg!(feature = "diagnostics")
+                && !dred_on()
+                && !crate::pix::capturing()
+                && !crate::cardzones::on()
+                && match std::env::var("JAXE_SKIP_EMPTY_LISTS").as_deref() {
+                    Ok("0") => false,
+                    Ok("1") => true,
+                    _ => self.is_rdna4(),
+                };
+            tracing::info!(enabled, "skip empty title command lists (JAXE_SKIP_EMPTY_LISTS)");
+            enabled
+        })
+    }
+
     /// Whether the host GPU adapter is an AMD RDNA 4 (RX 9000 series) GPU.
     pub(crate) fn is_rdna4(&self) -> bool {
         self.adapter_ids()
@@ -19886,6 +19957,111 @@ fn in_flight(
         text.push_str(&format!("; command {i} (op {}): {marker}", op.0));
     }
     text
+}
+
+#[cfg(test)]
+mod empty_list_tests {
+    use super::*;
+
+    #[test]
+    fn deferred_work_survives_the_cut_heuristic() {
+        let mut d = Deferred::default();
+        assert!(d.empty_for_submit());
+        d.ends_at_write = true;
+        assert!(d.untouched() && !d.empty_for_submit());
+        d.ends_at_write = false;
+        d.lighting_ops.push(String::new());
+        assert!(!d.empty_for_submit());
+        d.lighting_ops.clear();
+        d.writes.push((0, crate::queue::Written::Own(0), 8));
+        assert!(!d.empty_for_submit());
+    }
+
+    /// Compare separate processes with JAXE_SKIP_EMPTY_LISTS=0 and =1.
+    /// Each synchronous submission includes real work and a fence wait.
+    #[test]
+    #[ignore = "release D3D12 microbenchmark, run alone"]
+    fn time_empty_title_batch_on_device() {
+        jaxe_core::logging::init();
+        let host = host().unwrap();
+        let lists: Vec<_> = (0..193).map(|_| host.new_list().unwrap()).collect();
+        crate::barriers::sync_wait(&lists[96]);
+        for list in &lists {
+            list.close_title();
+        }
+        let runs: Vec<_> = lists.iter().collect();
+        assert_eq!(
+            runs.iter()
+                .filter(|l| l.can_skip_empty(Repeat::default(), false))
+                .count(),
+            192
+        );
+        let mut times = Vec::new();
+        for i in 0..550 {
+            let start = std::time::Instant::now();
+            host.execute(&runs);
+            if i >= 50 {
+                times.push(start.elapsed().as_nanos());
+            }
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{} skip={} synchronous 192 empty + 1 barrier, ns median={} p95={}",
+            host.adapter_name(),
+            host.skip_empty_lists(),
+            times[250],
+            times[474],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 and JAXE_SKIP_EMPTY_LISTS=1 without capture"]
+    fn empty_title_submission_on_device() {
+        jaxe_core::logging::init();
+        let host = host().unwrap();
+        assert!(host.skip_empty_lists());
+        let list = host.new_list().unwrap();
+        let plain = Repeat::default();
+        list.close_title();
+        assert!(list.can_skip_empty(plain, false));
+        assert!(!list.can_skip_empty(plain, true));
+        assert!(!list.can_skip_empty(
+            Repeat {
+                syncs: true,
+                ..plain
+            },
+            false
+        ));
+        assert!(!list.can_skip_empty(
+            Repeat {
+                again: true,
+                ..plain
+            },
+            false
+        ));
+        let queue = crate::queues::GRAPHICS;
+        let before = host.signalled[queue].load(Ordering::Acquire);
+        let calls = HOST_ECL_CALLS.load(Ordering::Relaxed);
+        host.execute(&[&list]);
+        assert!(host.signalled[queue].load(Ordering::Acquire) > before);
+        assert_eq!(HOST_ECL_CALLS.load(Ordering::Relaxed), calls);
+
+        list.reset();
+        assert!(!list.can_skip_empty(plain, false));
+        crate::barriers::sync_wait(&list);
+        list.close_title();
+        assert!(!list.can_skip_empty(plain, false));
+        host.execute(&[&list]);
+        assert!(HOST_ECL_CALLS.load(Ordering::Relaxed) > calls);
+
+        list.reset();
+        list.mark_hudless(1);
+        list.close_title();
+        assert!(!list.can_skip_empty(plain, false));
+        list.reset();
+        list.close();
+        assert!(!list.can_skip_empty(plain, false));
+    }
 }
 
 #[cfg(test)]

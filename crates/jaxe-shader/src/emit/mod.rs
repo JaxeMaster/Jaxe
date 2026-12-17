@@ -123,8 +123,8 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use lower::{
     bvh_fences_enabled, coherent_views_enabled, heap_first_lane, heap_nonuniform_programs,
-    host_is_amd, host_is_amd_vendor, host_uses_wave32, set_host_amd, set_host_max_wave,
-    set_host_rdna, set_host_rdna2,
+    host_is_amd, host_is_amd_vendor, host_uses_wave32, separate_texture_size_handles, set_host_amd,
+    set_host_max_wave, set_host_rdna, set_host_rdna2,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;

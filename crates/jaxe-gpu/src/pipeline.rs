@@ -64,6 +64,7 @@ pub(crate) struct Shader {
     /// The first 8 bytes of its BLAKE3, as logged.
     pub(crate) hash: String,
     container: Vec<u8>,
+    pub(crate) phone: Option<crate::phone::Role>,
     /// Reflections' miss program (`CS_RayMiss_<8 hex>_`), recognised from the
     /// console container bytes ([`is_ray_miss`]).
     pub(crate) ray_miss: bool,
@@ -122,6 +123,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 hash: full.to_hex()[..16].to_owned(),
                 // (Depth of field off changes a few programs' bytes: `crate::nodof`.)
                 container: crate::nodof::container(bytes, &full.to_hex()[..16]),
+                phone: crate::phone::identify(stage, &full.to_hex()[..16], bytes),
                 ray_miss: stage == "compute" && is_ray_miss(bytes),
                 translated: OnceLock::new(),
                 quad: OnceLock::new(),
@@ -431,6 +433,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         cull: first.cull,
         hash: format!("{}-quad-mask", first.hash),
         container: Vec::new(),
+        phone: None,
         ray_miss: false,
         translated,
         quad: OnceLock::new(),

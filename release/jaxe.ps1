@@ -864,6 +864,10 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
         if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 0 }
         return
     }
+    # Keep the native admission budget for required UI loads. Explicit budgets still win.
+    if ($hw.IsAMD -and !$e.Contains('JAXE_STREAM_KEEP_TOTAL') -and !$env:JAXE_STREAM_KEEP_TOTAL) {
+        $e.JAXE_STREAM_KEEP_TOTAL = 1
+    }
     # Preserve the explicit larger-card reclaim opt-in independently of
     # automatic profile selection. Its pool settings remain overridable.
     if ($hw.VramGB -gt 12 -and $e.JAXE_VRAM_RECLAIM -eq '1' -and
@@ -1400,6 +1404,11 @@ function Get-Launch($hw, $s) {
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
     # Explicit sizes override automatic pool management.
     $budget = 0
+    # Darner 533e1cb7. RT-off sessions can spare separate render targets.
+    if ($hw.IsAMD -and !$extra.Contains('JAXE_ALIAS_SHARE') -and !$env:JAXE_ALIAS_SHARE -and
+        ($e.JAXE_RT -eq 'off' -or (!$e.JAXE_RT -and $env:JAXE_RT -eq 'off'))) {
+        $e.JAXE_ALIAS_SHARE = 0
+    }
     Set-StreamPolicy $hw $s $console $e
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }

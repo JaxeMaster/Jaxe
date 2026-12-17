@@ -2,7 +2,7 @@
 //! Optional spatial outlier rejection between the reflection spatial filter
 //! and the opaque temporal resolve. Never sample the composite or albedo.
 //! See jaxe-shader/src/emit/by_hash/reflection_code.rs for the producer/consumer pair.
-mod convert;
+pub(crate) mod convert;
 use crate::{barriers, host::HostList, resource::HostTexture};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};

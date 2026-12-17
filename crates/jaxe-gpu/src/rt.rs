@@ -1097,6 +1097,7 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
 fn live_parts<'a, I, B, L, S, R>(
     items: I,
     count: usize,
+    identity: impl Fn(&B) -> usize,
 ) -> (Vec<u64>, Vec<u32>, Vec<B>, Vec<L>, Vec<S>, Vec<R>)
 where
     I: IntoIterator<
@@ -1118,7 +1119,10 @@ where
 {
     let mut table = Vec::with_capacity(count * 2);
     let mut offsets = Vec::with_capacity(count);
-    let mut buffers = Vec::with_capacity(count);
+    // Thousands of BLASes can share a handful of slabs. Retain the resource
+    // once, but keep the per-structure leases and ranges in address order.
+    let mut seen = crate::host::FastSet::default();
+    let mut buffers = Vec::new();
     let mut leases = Vec::with_capacity(count);
     let mut spans = Vec::with_capacity(count);
     let mut ranges = Vec::with_capacity(count);
@@ -1128,7 +1132,9 @@ where
         }
         table.extend_from_slice(&[address, gpu]);
         offsets.push(offset);
-        buffers.push(buffer.clone());
+        if seen.insert(identity(buffer)) {
+            buffers.push(buffer.clone());
+        }
         if let Some(lease) = lease {
             leases.push(lease.clone());
         }
@@ -1168,7 +1174,7 @@ static LIVE: Mutex<Option<(u64, Arc<Live>)>> = Mutex::new(None);
 /// since, else made here (the map is locked for the reading of its entries only).
 fn live() -> Arc<Live> {
     let mut kept = LIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, table, offsets, mut buffers, leases, spans, ranges) = {
+    let (at, table, offsets, buffers, leases, spans, ranges) = {
         let m = map();
         let at = BOTTOMS.load(Ordering::Relaxed);
         if let Some((made_at, live)) = kept.as_ref()
@@ -1198,12 +1204,11 @@ fn live() -> Arc<Live> {
                     s.range.as_ref(),
                 )
             });
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, count);
+        let (table, offsets, buffers, leases, spans, ranges) =
+            live_parts(items, count, |r| r.as_raw() as usize);
         (at, table, offsets, buffers, leases, spans, ranges)
     };
     // (in the order of the title addresses: the map's)
-    buffers.sort_unstable_by_key(|r| r.as_raw() as usize);
-    buffers.dedup_by_key(|r| r.as_raw() as usize);
     let live = Arc::new(Live {
         table,
         offsets,
@@ -3048,16 +3053,41 @@ struct Header {
     descs: u64,
 }
 
+// The console descriptors contain only integers. Keep them padding-free so
+// one checked read can replace the per-field memory probes (Larp #200).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct BuildInputs {
+    kind: u32,
+    flags: u32,
+    count: u32,
+    layout: u32,
+    descs: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct TriangleInputs {
+    kind: u32,
+    flags: u32,
+    transform: u64,
+    index_format: u32,
+    vertex_format: u32,
+    indices: u32,
+    vertices: u32,
+    ib: u64,
+    vb: u64,
+    stride_word: u64,
+}
+
+const _: () = {
+    assert!(size_of::<BuildInputs>() == 24);
+    assert!(size_of::<TriangleInputs>() == 56);
+};
+
 fn header(at: u64) -> Result<Header, Refusal> {
-    let (Some(kind), Some(flags), Some(count), Some(layout), Some(descs)) = (
-        read::<u32>(at),
-        read::<u32>(at + 4),
-        read::<u32>(at + 8),
-        read::<u32>(at + 12),
-        read::<u64>(at + 16),
-    ) else {
-        return Err(Refusal::Unreadable);
-    };
+    let BuildInputs { kind, flags, count, layout, descs } =
+        read(at).ok_or(Refusal::Unreadable)?;
     if count > 0 && layout != 0 {
         return Err(Refusal::Layout);
     }
@@ -3129,17 +3159,19 @@ struct Described {
 /// field is not 0, an index buffer where there is an index format, a vertex buffer where there
 /// are vertices) is `stand_in` here, the others 0.
 fn describe(g: u64, stand_in: u64) -> Result<Described, Refusal> {
-    let r = |at: u64| read::<u32>(at).ok_or(Refusal::Unreadable);
-    let r64 = |at: u64| read::<u64>(at).ok_or(Refusal::Unreadable);
-    if r(g)? != 0 {
+    let Some(TriangleInputs {
+        kind, flags, transform, index_format, vertex_format, indices, vertices, ib, vb, stride_word,
+    }) = read(g) else {
+        // A shorter procedural record may end at a page boundary. Its
+        // readable kind still takes precedence over an unreadable tail.
+        return Err(match read::<u32>(g) {
+            Some(1..) => Refusal::Procedural,
+            _ => Refusal::Unreadable,
+        });
+    };
+    if kind != 0 {
         return Err(Refusal::Procedural);
     }
-    let flags = r(g + 4)?;
-    let transform = r64(g + 8)?;
-    let (index_format, vertex_format) = (r(g + 16)?, r(g + 20)?);
-    let (indices, vertices) = (r(g + 24)?, r(g + 28)?);
-    let (ib, vb) = (r64(g + 32)?, r64(g + 40)?);
-    let stride_word = r64(g + 48)?;
     // The console's stride is the low 15 bits; bit 15 swaps corners 0 and 2 of a packed
     // index buffer's triangles.
     let stride = stride_word & 0x7FFF;
@@ -3719,6 +3751,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // Top levels: the instances with host addresses, and each instance's copy in the top
     // level's instance array. Entries stay in job-index order for the cursor below.
     type InstanceTable = (ID3D12Resource, Arc<Holds>, Arc<Vec<Arc<Range>>>);
+    // Scratch lives through this list. Reuse an upload only inside this
+    // batch and only while the identical Live snapshot is retained.
+    let mut uploaded: Option<(Arc<Live>, u64, u64)> = None;
     let mut tables: Vec<(usize, InstanceTable)> = Vec::new();
     for (k, job) in jobs.iter_mut().enumerate() {
         // (an empty top level has its array too: a list recorded while it was empty binds it, and
@@ -3743,21 +3778,25 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         let live = live();
         let (table, offsets, holds) = (&live.table, &live.offsets, live.holds.clone());
         let ranges = live.ranges.clone();
-        let bytes = (table.len() as u64 * 8).max(16);
-        let Some((table_gpu, data)) = l.scratch(bytes) else {
-            continue;
-        };
-        // SAFETY: `bytes` of upload memory the list holds; the table fits.
-        unsafe {
-            std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table.len() * 8)
-        };
-        let bytes = (offsets.len() as u64 * 4).max(16);
-        let Some((offsets_gpu, data)) = l.scratch(bytes) else {
-            continue;
-        };
-        // SAFETY: `bytes` of upload memory the list holds; the offsets fit.
-        unsafe {
-            std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), data, offsets.len() * 4)
+        let (table_gpu, offsets_gpu) = match &uploaded {
+            Some((previous, t, o)) if Arc::ptr_eq(previous, &live) => (*t, *o),
+            _ => {
+                let table_bytes = std::mem::size_of_val(table.as_slice());
+                let offset_bytes = std::mem::size_of_val(offsets.as_slice());
+                let Some((t, data)) = l.scratch(table_bytes.max(16) as u64) else {
+                    continue;
+                };
+                let Some((o, indices)) = l.scratch(offset_bytes.max(16) as u64) else {
+                    continue;
+                };
+                // SAFETY: disjoint scratch allocations held by this list.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(table.as_ptr().cast::<u8>(), data, table_bytes);
+                    std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), indices, offset_bytes);
+                }
+                uploaded = Some((live.clone(), t, o));
+                (t, o)
+            }
         };
         ready.copies.instances.bind(l);
         l.hold(Box::new(array.clone()));
@@ -6354,7 +6393,42 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod live_parts_tests {
-    use super::live_parts;
+    use super::{Refusal, describe, header, live_parts};
+
+    #[test]
+    fn read_console_inputs_at_unaligned_addresses() {
+        let mut words = [0u32; 15];
+        let raw = &mut words[1..];
+        raw.copy_from_slice(&[0, 3, 0x110, 1, 53, 16, 8, 4, 0x220, 2, 0x330, 3, 0x800c, 0]);
+        let address = raw.as_ptr() as u64;
+        let g = describe(address, 42).unwrap();
+        assert_eq!((g.indices, g.vertices, g.stride, g.swap), (8, 4, 12, true));
+        assert_eq!((g.transform, g.ib, g.vb), (0x1_00000110, 0x2_00000220, 0x3_00000330));
+        raw[0] = 1;
+        assert!(matches!(describe(address, 42), Err(Refusal::Procedural)));
+        assert!(matches!(describe(0, 42), Err(Refusal::Unreadable)));
+        raw[..6].copy_from_slice(&[1, 0, 7, 0, 0x1234, 5]);
+        let h = header(address).unwrap();
+        assert_eq!((h.top, h.count, h.descs), (false, 7, 0x5_00001234));
+        raw[3] = 1;
+        assert!(matches!(header(address), Err(Refusal::Layout)));
+        assert!(matches!(header(0), Err(Refusal::Unreadable)));
+    }
+
+    #[test]
+    fn shared_slabs_keep_all_three_leases_and_offsets() {
+        let entries = [7usize, 8, 7];
+        let items = entries.iter().enumerate().map(|(i, b)| {
+            (false, i as u64, 10 + i as u64, i as u32, b, Some(b), Some(b), Some(b))
+        });
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3, |b| *b);
+        assert_eq!(table, [0, 10, 1, 11, 2, 12]);
+        assert_eq!(offsets, [0, 1, 2]);
+        assert_eq!(buffers, [7, 8]);
+        assert_eq!(leases, entries);
+        assert_eq!(spans, entries);
+        assert_eq!(ranges, entries);
+    }
 
     #[test]
     fn live_parts_keeps_entry_arrays_aligned_and_filters_optional_holds() {
@@ -6395,7 +6469,7 @@ mod live_parts_tests {
                 Some(&ranges[1]),
             ),
         ];
-        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3);
+        let (table, offsets, buffers, leases, spans, ranges) = live_parts(items, 3, |b| usize::from(*b));
         assert_eq!(table, [0x10, 0x110, 0x20, 0x220, 0x30, 0x330]);
         assert_eq!(offsets, [1, 2, 3]);
         assert_eq!(buffers, [2, 3, 4]);

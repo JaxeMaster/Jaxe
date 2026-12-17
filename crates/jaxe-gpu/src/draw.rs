@@ -5477,6 +5477,43 @@ impl State {
         true
     }
 
+    fn phone_light(&mut self, list: &HostList, p: &HostPipeline) {
+        let Some(stage) = p.stages.first() else {
+            return;
+        };
+        let Some(role) = stage.shader.phone else {
+            return;
+        };
+        let t = stage.translated();
+        if t.replaced || !crate::phone::enabled(role) {
+            return;
+        }
+        let table = |slot| match self.roots_ref(true).get(slot) {
+            Some(&Root::Table(base)) => Some(base),
+            _ => None,
+        };
+        let Some(base) = table(1) else { return };
+        let probes = if role == crate::phone::Role::Probes {
+            t.host
+                .user_data
+                .iter()
+                .find(|u| u.index == 6)
+                .map_or(0, |u| match u.root {
+                    RootType::Other(k) => self.host_word(true, k, u.slot, u.dword, None),
+                    _ => self.user_value(true, u.slot, u.root, u.dword),
+                })
+        } else {
+            0
+        };
+        if crate::phone::record(list, role, table(0), base, &t.used, probes) {
+            if role == crate::phone::Role::Room {
+                self.after_foreign(list);
+            } else {
+                self.host_compute_lost();
+            }
+        }
+    }
+
     /// Runs a dispatch on the host. `threads`: x, y and z count threads
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
@@ -5571,6 +5608,9 @@ impl State {
                 list.note_gpu_work();
                 unsafe { list.list.Dispatch(x, y, z) }
             }
+        }
+        if x != 0 && y != 0 && z != 0 {
+            self.phone_light(list, p);
         }
         note_rt_source(p, "direct");
         crate::lighting::after_dispatch(list, p);
@@ -9394,6 +9434,7 @@ impl State {
             }
         };
         if kind == DISPATCH {
+            self.phone_light(list, p);
             note_rt_source(p, "indirect");
             crate::lighting::after_dispatch(list, p);
         }

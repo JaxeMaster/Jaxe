@@ -206,7 +206,7 @@ pub(crate) fn dispatch(list: &HostList, shader: &crate::pipeline::Shader, bound:
         trace_pass(frame, &shader.hash, bound, false);
     }
     if histogram_wait(&shader.hash, bound) {
-        crate::barriers::histogram_wait(list);
+        crate::barriers::compute_uav_wait(list);
     }
     if !jaxe_shader::emit::host_is_amd_vendor() {
         return;
