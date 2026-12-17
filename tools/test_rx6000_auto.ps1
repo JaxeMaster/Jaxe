@@ -5,7 +5,7 @@ $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher)
 if ($errors) { throw $errors[0] }
 foreach ($helper in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Test-WantOldEngine','Test-Rx6000Package','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
+    $n.Name -in 'Test-WantOldEngine','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Set-RadeonLighting','Test-MeshGuardGpu',
         'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex'
@@ -63,6 +63,10 @@ try {
         if ($map.JAXE_MESH_COUNTS -ne 'exact' -or $map.JAXE_STREAM_PRESSURE_MB -ne 3000) { throw "$card profile" }
         if ($map.JAXE_TEST_RX6700XT -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Diagnostic settings leaked' }
     }
+    if ($map.JAXE_SHADER_OPT -band 0x1000000) { throw 'RX 6000 received the RX 7000 shader mask' }
+    $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
+    if ((Get-Launch $hw $Defaults).Env.JAXE_RADEON_LIGHTING) { throw 'Lighting replaced RX 6000 shaders' }
+    $Defaults.Extra = ''
     $Defaults.MeshGuard = 'Off'
     $Defaults.Engine = 'RX 6000 build'
     $legacy = (Get-Launch $hw $Defaults).Env

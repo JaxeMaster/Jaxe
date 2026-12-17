@@ -1367,11 +1367,11 @@ impl Presenting {
         {
             shot.finish_after_fence(self.fence.clone(), self.sent);
         }
-        ran.then(|| {
-            let at = Instant::now();
+        let at = ran.then(Instant::now);
+        if ran {
             self.present();
-            at
-        })
+        }
+        at
     }
 
     fn present(&self) {

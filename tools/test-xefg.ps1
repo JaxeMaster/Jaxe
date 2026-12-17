@@ -7,8 +7,12 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $Root 'jaxe.ps1'), [ref]$null, [ref]$errors)
 if ($errors) { throw ($errors -join "`n") }
 foreach ($node in $ast.EndBlock.Statements) {
+    if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -in 'Set-UploadPolicy','Set-StreamPolicy') {
+        . ([scriptblock]::Create($node.Extent.Text))
+        continue
+    }
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-LinkedFrameGen','Set-UploadPolicy','Set-StreamPolicy','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -18,6 +22,7 @@ foreach ($node in $ast.EndBlock.Statements) {
 }
 function Get-UltrawideSize { $null }
 function Test-Rx6000Package { $false }
+function Test-OldEngine { $false }
 function Test-WindowsHdr { $false }
 $hw = @{ Gen = 'RDNA4'; IsAMD = $true }
 $Defaults.Resolution = '1080p'
