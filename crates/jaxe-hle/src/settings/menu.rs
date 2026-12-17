@@ -142,6 +142,7 @@ pub(super) struct Menu {
     top: [usize; PAGE_COUNT],
     /// While a value is being chosen: its index in the option's picks.
     edit: Option<usize>,
+    flare_before_preview: Option<f64>,
     /// While waiting for the user to press a key / mouse button / wheel to rebind.
     rebind: Option<Rebind>,
     /// Ignore navigation keys until all keys are released after a rebind finishes.
@@ -313,6 +314,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if let Some(at) = rows.iter().position(|&r| r == ControlRow::Quit) {
             s.menu.open = true;
             super::set_menu_open(true);
+            cancel_flare_preview(s);
             s.menu.page = TAB_CONTROLS;
             s.menu.cursor[TAB_CONTROLS] = at;
             s.menu.edit = Some(1);
@@ -489,7 +491,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     true
 }
 
+fn cancel_flare_preview(s: &mut State) {
+    if let Some(value) = s.menu.flare_before_preview.take() {
+        crate::screenfx::set_flare_strength(value);
+    }
+}
+
 fn close(s: &mut State) {
+    cancel_flare_preview(s);
     s.menu.open = false;
     s.menu.pad_bind = None;
     super::set_menu_open(false);
@@ -532,7 +541,35 @@ fn act_on(s: &mut State, act: u32) {
     let Some(&o) = list.get(at) else { return };
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
-        let n = s.opts[o].def.choices.len() + 1;
+        let opt = &s.opts[o];
+        if opt.def.target == Target::LensFlareIntensity {
+            let choices = opt.def.choices;
+            let current = pick(e).unwrap_or(choices.len() - 1);
+            if act & (UP | LEFT | DOWN | RIGHT) != 0 {
+                let next = if act & (UP | LEFT) != 0 {
+                    current.saturating_sub(1)
+                } else {
+                    (current + 1).min(choices.len() - 1)
+                };
+                if next != current {
+                    s.menu.flare_before_preview = Some(
+                        opt.wanted
+                            .map_or(crate::screenfx::DEFAULT_FLARE, |i| choices[i].value),
+                    );
+                    crate::screenfx::set_flare_strength(choices[next].value);
+                    s.menu.edit = Some(index(Some(next)));
+                }
+            } else if act & CONFIRM != 0 {
+                s.menu.flare_before_preview = None;
+                s.menu.edit = None;
+                change(s, o, pick(e));
+            } else if act & BACK != 0 {
+                cancel_flare_preview(s);
+                s.menu.edit = None;
+            }
+            return;
+        }
+        let n = opt.def.choices.len() + 1;
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
@@ -1366,7 +1403,19 @@ fn show(s: &State) {
             (None, Some(e)) => {
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.display_text(pick(e))),
+                    if opt.def.target == Target::LensFlareIntensity {
+                        let value = pick(e)
+                            .map_or(crate::screenfx::DEFAULT_FLARE, |i| opt.def.choices[i].value);
+                        let step = (value * 20.0).round() as usize;
+                        format!(
+                            "{}|{} {:>3.0}%",
+                            "-".repeat(step),
+                            "-".repeat(20 - step),
+                            value * 100.0
+                        )
+                    } else {
+                        format!("< {} >", opt.display_text(pick(e)))
+                    },
                     Tone::Value,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
@@ -2115,5 +2164,74 @@ mod profile_tests {
         assert_eq!(again, s);
         assert!(profile_sections("").is_empty());
         assert!(profile_sections("[profile 0]\na = b\n").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod flare_tests {
+    use super::*;
+
+    #[test]
+    fn preview_cancels_and_confirm_saves_the_slider_value() {
+        let def = jaxe_game::settings::SETTINGS
+            .iter()
+            .find(|d| d.target == Target::LensFlareIntensity)
+            .unwrap();
+        assert_eq!(def.target.layer_default(), Some("1.0"));
+        assert_eq!(def.choices.len(), 21);
+        for (i, choice) in def.choices.iter().enumerate() {
+            assert_eq!(choice.value, i as f64 / 20.0);
+            assert_eq!(super::super::parse(def, choice.text), Some(Some(i)));
+        }
+        let path = std::env::temp_dir().join(format!("jaxe-flare-{}.ini", std::process::id()));
+        let mut s = State {
+            path,
+            file: file::File::parse(""),
+            menu: Menu::default(),
+            opts: vec![super::super::Opt {
+                def,
+                wanted: None,
+                running: None,
+                queued: None,
+                title: None,
+                env: None,
+            }],
+            manager: None,
+            live: false,
+            applied: false,
+            ultrawide_output: None,
+        };
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.edit, Some(index(Some(19))));
+        assert_eq!(s.menu.flare_before_preview, Some(1.0));
+        act_on(&mut s, BACK);
+        assert_eq!(s.opts[0].wanted, None);
+        s.opts[0].wanted = Some(10);
+        s.opts[0].running = Some(10);
+        act_on(&mut s, CONFIRM);
+        act_on(&mut s, LEFT);
+        assert_eq!(s.menu.edit, Some(index(Some(9))));
+        assert_eq!(s.menu.flare_before_preview, Some(0.5));
+        act_on(&mut s, BACK);
+        assert_eq!(s.opts[0].wanted, Some(10));
+        assert!(s.menu.flare_before_preview.is_none());
+        act_on(&mut s, CONFIRM);
+        for _ in 0..22 {
+            act_on(&mut s, RIGHT);
+        }
+        act_on(&mut s, CONFIRM);
+        assert_eq!(s.opts[0].running, Some(20));
+        let text = std::fs::read_to_string(&s.path).unwrap();
+        std::fs::remove_file(&s.path).unwrap();
+        assert!(text.contains("lens_flare_intensity = 1.0"));
+        act_on(&mut s, CONFIRM);
+        for _ in 0..22 {
+            act_on(&mut s, LEFT);
+        }
+        assert_eq!(s.menu.edit, Some(index(Some(0))));
+        act_on(&mut s, BACK);
+        assert_eq!(s.opts[0].wanted, Some(20));
+        crate::screenfx::set_flare_strength(crate::screenfx::DEFAULT_FLARE);
     }
 }
