@@ -723,11 +723,9 @@ impl Feed {
     }
 }
 
-/// Programs whose texture size queries keep the texture's own heap handle on an AMD host
-/// (`Lower::size_view_handle`), as on every other host. AMD's shader compiler crashes making
-/// their pipelines when the size query takes a handle of its own, which every other program
-/// gets there; with the shared handle their pipelines are made. The four ray-traced resolves
-/// of the characters' heads (ped_standard_head and ped_standard_lod_head), each in two builds.
+/// These head resolves reuse the texture handle even on AMD hosts that normally use a
+/// separate handle for size queries (`Lower::size_view_handle`). AMD's compiler crashes
+/// with a separate handle. RDNA 2 already shares the handle for every texture.
 const SHARED_TEXTURE_SIZES: &[u64] = &[
     0xa1266cc7391ae0d6, // ped_standard_head:CS_RaytracingResolve_b1139868
     0xa73284b60aa303ed, // ped_standard_head:CS_RaytracingResolve_ae7b7f3c

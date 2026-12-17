@@ -2695,6 +2695,7 @@ pub fn set_host_amd(on: bool) {
 thread_local! {
     /// Tests: the host's vendor for [`host_is_amd`] on this thread (`None`: as set).
     pub(crate) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_HOST_RDNA2: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_HOST_WAVE32: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
@@ -2745,9 +2746,6 @@ pub fn bvh_fences_enabled() -> bool {
 
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Tells the translator whether the host GPU looks like AMD RDNA 2 under Windows: an AMD card
-/// whose driver reports no byte offset views (`D3D12_OPTIONS22`), which every RDNA 2 card that
-/// lost the device did and no RDNA 3 or 4 card does.
 /// Whether the host's shaders run on AMD RDNA hardware, whose own
 /// instructions for some console float operations give the console's
 /// results ([`super::rdna_float`]): `v_max_f32` and `v_min_f32` keep the
@@ -2787,8 +2785,24 @@ pub(super) fn host_rdna() -> u32 {
     }
 }
 
+/// Flag hosts that look like RDNA 2 (AMD without byte offset views in `D3D12_OPTIONS22`).
 pub fn set_host_rdna2(on: bool) {
     HOST_RDNA2.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn host_is_rdna2() -> bool {
+    #[cfg(test)]
+    if let Some(rdna2) = TEST_HOST_RDNA2.get() {
+        return rdna2;
+    }
+    HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Separate handles for texture size queries are the AMD default except on RDNA 2.
+/// The RX 6750 XT and 6800 XT reported compiler faults on this form in 17.3.
+/// Keep this decision in the translation cache key even with heap overrides.
+pub fn separate_texture_size_handles() -> bool {
+    host_is_amd_vendor() && !host_is_rdna2()
 }
 
 /// Whether a heap index that is not marked non-uniform is read as one value for the wave
@@ -2811,10 +2825,7 @@ pub fn heap_first_lane() -> bool {
     {
         Some("1") => true,
         Some("0") => false,
-        _ => {
-            HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
-                && HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
-        }
+        _ => HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed) && host_is_rdna2(),
     }
 }
 
@@ -2840,9 +2851,7 @@ pub fn heap_first_lane() -> bool {
 pub fn heap_nonuniform_programs() -> Vec<u64> {
     const RDNA2: &[u64] = &[0x3e28_ebd6_128b_d351];
     let host = || {
-        if HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
-            && HOST_RDNA2.load(std::sync::atomic::Ordering::Relaxed)
-        {
+        if HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed) && host_is_rdna2() {
             RDNA2.to_vec()
         } else {
             Vec::new()
@@ -10697,10 +10706,8 @@ impl<'a> Lower<'a> {
     /// `amdxc64` dereferences a null pointer (`0xC0000005` / `exit -1073741819`) during shader
     /// compilation when a buffer's `getDimensions` size query shares a uniform heap handle with
     /// the buffer's loads. Giving the size query its own non-uniform handle prevents merging.
-    /// On an AMD host a texture's size query gets its own handle too, as the same crash comes
-    /// from a texture's (`+0x861b9f`); other hosts keep the texture's handle as before, and so
-    /// do the programs `by_hash::SHARED_TEXTURE_SIZES` names, whose pipelines the same
-    /// compiler crashes on with the handle of their own.
+    /// The texture workaround for `+0x861b9f` has two exceptions: RDNA 2 and
+    /// the programs in `by_hash::SHARED_TEXTURE_SIZES`. Both reuse the texture handle.
     fn size_view_handle(
         &mut self,
         site: Site,
@@ -10709,8 +10716,8 @@ impl<'a> Lower<'a> {
         props: (u32, u32),
         buffer: bool,
     ) -> Result<V, Why> {
-        let own_texture_size =
-            host_is_amd_vendor() && !super::by_hash::current_lowering().shared_texture_sizes;
+        let own_texture_size = separate_texture_size_handles()
+            && !super::by_hash::current_lowering().shared_texture_sizes;
         if !(buffer || own_texture_size) || self.x.res.waterfall.loads.contains(&site) {
             return self.handle(site, src, false, props);
         }
@@ -17633,6 +17640,33 @@ mod int_image_load_tests {
             }
         }
         names
+    }
+
+    #[test]
+    fn rdna2_reuses_texture_size_handles_and_keeps_buffer_workaround() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+
+        let emit = |amd, rdna2, shared_texture_sizes, reg| {
+            let _scope = enter_lowering(Lowering {
+                shared_texture_sizes,
+                ..Default::default()
+            });
+            let old_amd = super::TEST_HOST_AMD.replace(Some(amd));
+            let old_rdna2 = super::TEST_HOST_RDNA2.replace(Some(rdna2));
+            // AND the image load with descriptor word 2 to keep both reads live.
+            let dxil = emit_image_load_cs(&[vop2(0x1b, 0, 5, reg)]);
+            super::TEST_HOST_RDNA2.set(old_rdna2);
+            super::TEST_HOST_AMD.set(old_amd);
+            assert!(dxil_names(&dxil).iter().any(|n| n == "dx.op.getDimensions"));
+            dxil
+        };
+        // s18 is the texture's size word. Compare against the per-program exception.
+        let shared = emit(true, false, true, 18);
+        assert!(emit(true, true, false, 18) == shared);
+        assert!(emit(true, false, false, 18) != shared);
+        assert!(emit(false, false, false, 18) == emit(false, false, true, 18));
+        // s10 is the buffer's record count. Both AMD paths need the workaround.
+        assert!(emit(true, true, false, 10) == emit(true, false, false, 10));
     }
 
     #[test]
