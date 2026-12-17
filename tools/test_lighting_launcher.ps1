@@ -146,10 +146,9 @@ $Root = $Package
 $hw = @{ Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=62; Threads=24; Gpu='AMD Radeon RX 9070 XT' }
 $Defaults.Resolution = '1440p'
 $Defaults.UpscaleQuality = 'Ultra Quality'
-$Defaults.FrameRate = '60'
-$Defaults.CompileThreads = 'Few'
 $ExeMain = Join-Path $Bin $exe
 $script:FlareEngines = @{}
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
 $native = Get-Launch $hw $Defaults
 if ($native.Env.JAXE_RADEON_LIGHTING -or $native.Env.JAXE_STARBURST -or $native.Env.JAXE_SOFT_BLOOM) {
     throw 'Lighting presets must be opt-in'
@@ -161,14 +160,23 @@ if ($soft.Env.JAXE_STARBURST -ne '65' -or $soft.Env.JAXE_LENS_GHOSTS -ne '50' -o
     throw 'Soft effects must work independently of the Radeon lighting pack'
 }
 $Defaults.LensEffects = 'Native'
-# Upstream ships the Radeon lighting profile as an opt-in.
+$Defaults.Extra = ''
+$Defaults.FrameRate = '60'
+$Defaults.CompileThreads = 'Few'
+$defaultLaunch = Get-Launch $hw $Defaults
+if (!$defaultLaunch.LightingDefault -and ($defaultLaunch.Env.JAXE_RADEON_LIGHTING -or $defaultLaunch.Env.JAXE_IRRADIANCE_GUARD)) {
+    throw 'Unexpected lighting profile on default launch'
+}
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
 $normal = Get-Launch $hw $Defaults
 foreach ($key in $expected.Keys) {
     if ($key -in 'JAXE_LOG','JAXE_PRELOAD_THREADS','JAXE_FRAME_RATE') { continue }
     if ($normal.Env[$key] -cne $expected[$key]) { throw "Normal Play lost $key" }
 }
-foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','OBJECT_DIRECT','COPY_ON_GRAPHICS','SHADER_REPLACE','FRAME_RATE') {
+foreach ($key in 'OBJECT_DIRECT','COPY_ON_GRAPHICS') {
+    if ($normal.Env["JAXE_$key"] -ne 1) { throw "Lighting lost JAXE_$key" }
+}
+foreach ($key in 'SMART_TRIM','COMPACT_HEAPS','VIEW_RESIDENCY','SHADER_REPLACE','FRAME_RATE') {
     if ($normal.Env.Contains("JAXE_$key")) { throw "Unexpected default JAXE_$key" }
 }
 if ($normal.Game.frame_rate -ne '60' -or $normal.Game.upscaler_mode -ne 'ultra quality' -or

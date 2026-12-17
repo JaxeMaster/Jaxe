@@ -503,6 +503,15 @@ pub(crate) fn f16_rne() -> bool {
 /// the sign bit, as the console's do.
 pub const OPT_F16_OPS: u32 = 65536;
 
+/// Native scalar and packed half multiply-add. Separate from the binary
+/// operations because the widened fallback can round the sum twice.
+pub const OPT_F16_MAD: u32 = 1 << 24;
+
+pub(crate) fn f16_mad() -> bool {
+    const REQUIRED: u32 = OPT_NATIVE_F16 | OPT_F16_OPS | OPT_F16_MAD;
+    shader_opt() & REQUIRED == REQUIRED
+}
+
 /// Whether f16 add, subtract and multiply are native `half` operations
 /// ([`OPT_F16_OPS`]).
 pub(crate) fn f16_ops() -> bool {
@@ -536,7 +545,8 @@ const OPT_EXTRA: u32 = OPT_NATIVE_F16
     | OPT_MINMAX_EQUAL
     | OPT_F16_WIDEN
     | OPT_F16_RNE
-    | OPT_F16_OPS;
+    | OPT_F16_OPS
+    | OPT_F16_MAD;
 
 /// Whether the host device runs native 16-bit operations: not told (the
 /// offline translator: taken as yes), yes, no.

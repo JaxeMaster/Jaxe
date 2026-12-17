@@ -80,6 +80,30 @@ $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
 $Rx6000Urls = @('https://github.com/JaxeMaster/Jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine-3.zip',
     'https://git.gtahub.st/MrEikka/jaxe/releases/download/rx6000-engine-3/jaxe-rx6000-engine.zip')
 $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
+# Alternate builds can be replaced independently. Detect the actual setting key
+# in the selected binary, once per file revision, without executing the engine.
+$script:FlareEngines = @{}
+function Test-FlareEngine([string]$Path, [string]$key = 'lens_flare_intensity') {
+    try {
+        $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+        $id = "$key|$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
+        if (!$script:FlareEngines.ContainsKey($id)) {
+            $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::ASCII, $false)
+            try {
+                $chars = New-Object char[] 65536
+                $tail = ''
+                $found = $false
+                while (($n = $reader.Read($chars, 0, $chars.Length)) -gt 0) {
+                    $block = $tail + [string]::new($chars, 0, $n)
+                    if ($block.Contains($key)) { $found = $true; break }
+                    $tail = $block.Substring([math]::Max(0, $block.Length - $key.Length + 1))
+                }
+                $script:FlareEngines[$id] = $found
+            } finally { $reader.Dispose() }
+        }
+        return $script:FlareEngines[$id]
+    } catch { return $false }
+}
 # The benchmark always runs the newest engine: 12.12.2's predates the benchmark's route script (JAXE_DRIVE_BENCH).
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
 function Test-OldEngine($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
@@ -109,30 +133,6 @@ function Use-Engine($hw, $s) {
 function Select-PlayEngine($hw, $s) {
     if (Test-OldEngine $hw $s) { return $ExeRx6000 }
     return $ExeMain
-}
-# Alternate builds can be replaced independently. Detect the actual setting key
-# in the selected binary, once per file revision, without executing the engine.
-$script:FlareEngines = @{}
-function Test-FlareEngine([string]$Path, [string]$key = 'lens_flare_intensity') {
-    try {
-        $file = Get-Item -LiteralPath $Path -ErrorAction Stop
-        $id = "$key|$Path|$($file.Length)|$($file.LastWriteTimeUtc.Ticks)"
-        if (!$script:FlareEngines.ContainsKey($id)) {
-            $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::ASCII, $false)
-            try {
-                $chars = New-Object char[] 65536
-                $tail = ''
-                $found = $false
-                while (($n = $reader.Read($chars, 0, $chars.Length)) -gt 0) {
-                    $block = $tail + [string]::new($chars, 0, $n)
-                    if ($block.Contains($key)) { $found = $true; break }
-                    $tail = $block.Substring([math]::Max(0, $block.Length - $key.Length + 1))
-                }
-                $script:FlareEngines[$id] = $found
-            } finally { $reader.Dispose() }
-        }
-        return $script:FlareEngines[$id]
-    } catch { return $false }
 }
 $Ini = Join-Path $Root 'jaxe.ini'
 $Repo = 'MrEikka/jaxe'
@@ -193,10 +193,10 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
-    UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    UploadMode = 'Auto'; DirectObjects = 'Auto'; DirectPieces = 'Off'; UploadReserve = 'Off'
+    GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     LensEffects = 'Native'; StarburstStrength = '100%'; GhostStrength = '100%'
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
-    GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
@@ -597,11 +597,54 @@ function Test-MeshGuardGpu($hw) {
     return $hw.Gpu -match '\bRX\s*7900\s*XTX?\b'
 }
 
+# The launcher, engine and final picture shaders may have been updated separately.
+# Report the missing component instead of offering controls that silently do nothing.
+function Get-LensEffectsIssue($hw, $s) {
+    $engine = Select-PlayEngine $hw $s
+    if ((Test-WantOldEngine $hw $s) -and $engine -eq $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
+        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+        return 'Update the launcher and game engine together to use lens effects.'
+    }
+    $folder = if ($script:IrradianceLimit -and $script:standaloneLighting) { 'shader-sort-Irradiance-Clear-Half' }
+        elseif ($engine -ne $ExeMain) { 'shader-replace-rx6000' } else { 'shader-replace' }
+    $base = Join-Path $Bin $folder
+    if ($s.Vignette -eq 'On') { $base = Join-Path $base 'vignette' }
+    if (!(Test-Path -LiteralPath (Join-Path $base 'soft-bloom\7c649c422f6208e4.pixel.dxil') -PathType Leaf)) {
+        return 'Install the matching lighting shaders to use lens effects.'
+    }
+}
+
+# Launch and precompile use the same settings. Native leaves all overrides absent.
+# Keep the independent F10 multiplier and last custom values when switching presets.
+function Set-LensEffects($hw, $s, $envMap) {
+    if ($s.Contains('_Bench') -or $s.LensEffects -notin 'Soft','Custom') { return }
+    if (Get-LensEffectsIssue $hw $s) { return }
+    if ($s.LensEffects -eq 'Soft') {
+        $envMap.JAXE_STARBURST = '65'
+        $envMap.JAXE_LENS_GHOSTS = '50'
+        $envMap.JAXE_SOFT_BLOOM = '1'
+        return
+    }
+    foreach ($pair in @(@('StarburstStrength','JAXE_STARBURST'), @('GhostStrength','JAXE_LENS_GHOSTS'))) {
+        $value = [string]$s[$pair[0]]
+        if ($value -match '^([0-9]|[1-9][0-9])%$' -and [int]$Matches[1] % 5 -eq 0) {
+            $envMap[$pair[1]] = $Matches[1]
+        }
+    }
+    if ($s.LensBloom -eq 'Soft') { $envMap.JAXE_SOFT_BLOOM = '1' }
+    if ($s.LensPrecision -in 'Glare','Both') { $envMap.JAXE_GLARE_PRECISION = '1' }
+    if ($s.LensPrecision -in 'Bloom','Both') { $envMap.JAXE_BLOOM_PRECISION = '1' }
+    if ($s.LensExposure -in 'Stabilize transitions','Both') { $envMap.JAXE_EXPOSURE_WAIT = '1' }
+    if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
+}
+
 function Set-UploadPolicy($settings, $envMap) {
     # Auto preserves the shipped direct feed. Advanced switches are applied last.
     $envMap.JAXE_FEED_DIRECT = [int]($settings.UploadMode -notin 'Staged','Off')
     if ($settings.UploadMode -eq 'Off') { $envMap.JAXE_GPU_UPLOAD = 0 }
     if ($settings.DirectObjects -eq 'On') { $envMap.JAXE_OBJECT_DIRECT = 1 }
+    if ($settings.DirectObjects -eq 'Off') { $envMap.JAXE_OBJECT_DIRECT = 0 }
     if ($settings.DirectPieces -eq 'On') { $envMap.JAXE_PIECES_DIRECT = 1 }
     if ($settings.UploadReserve -match '^(512|1024|2048) MB$') {
         $envMap.JAXE_UPLOAD_RESERVE_MB = $Matches[1]
@@ -671,49 +714,6 @@ function Start-RebarProbe {
             }
         })
     }
-}
-
-
-# The launcher, engine and final picture shaders may have been updated separately.
-# Report the missing component instead of offering controls that silently do nothing.
-function Get-LensEffectsIssue($hw, $s) {
-    $engine = Select-PlayEngine $hw $s
-    if ((Test-WantOldEngine $hw $s) -and $engine -eq $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
-    if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
-        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
-        return 'Update the launcher and game engine together to use lens effects.'
-    }
-    $folder = if ($script:IrradianceLimit -and $script:standaloneLighting) { 'shader-sort-Irradiance-Clear-Half' }
-        elseif ($engine -ne $ExeMain) { 'shader-replace-rx6000' } else { 'shader-replace' }
-    $base = Join-Path $Bin $folder
-    if ($s.Vignette -eq 'On') { $base = Join-Path $base 'vignette' }
-    if (!(Test-Path -LiteralPath (Join-Path $base 'soft-bloom\7c649c422f6208e4.pixel.dxil') -PathType Leaf)) {
-        return 'Install the matching lighting shaders to use lens effects.'
-    }
-}
-
-# Launch and precompile use the same settings. Native leaves all overrides absent.
-# Keep the independent F10 multiplier and last custom values when switching presets.
-function Set-LensEffects($hw, $s, $envMap) {
-    if ($s.Contains('_Bench') -or $s.LensEffects -notin 'Soft','Custom') { return }
-    if (Get-LensEffectsIssue $hw $s) { return }
-    if ($s.LensEffects -eq 'Soft') {
-        $envMap.JAXE_STARBURST = '65'
-        $envMap.JAXE_LENS_GHOSTS = '50'
-        $envMap.JAXE_SOFT_BLOOM = '1'
-        return
-    }
-    foreach ($pair in @(@('StarburstStrength','JAXE_STARBURST'), @('GhostStrength','JAXE_LENS_GHOSTS'))) {
-        $value = [string]$s[$pair[0]]
-        if ($value -match '^([0-9]|[1-9][0-9])%$' -and [int]$Matches[1] % 5 -eq 0) {
-            $envMap[$pair[1]] = $Matches[1]
-        }
-    }
-    if ($s.LensBloom -eq 'Soft') { $envMap.JAXE_SOFT_BLOOM = '1' }
-    if ($s.LensPrecision -in 'Glare','Both') { $envMap.JAXE_GLARE_PRECISION = '1' }
-    if ($s.LensPrecision -in 'Bloom','Both') { $envMap.JAXE_BLOOM_PRECISION = '1' }
-    if ($s.LensExposure -in 'Stabilize transitions','Both') { $envMap.JAXE_EXPOSURE_WAIT = '1' }
-    if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
 }
 
 function Get-Launch($hw, $s) {
@@ -1090,6 +1090,9 @@ function Get-Launch($hw, $s) {
     # 4 interleaved bench runs each, better 1% lows (12-15). 2026-12-17: the optimizer bits on every RDNA card; RX 6000
     # still without bit 4096 (16716031 - 4096).
     $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 16711935 } elseif ($rdna) { 16716031 } else { 200959 })
+    # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
+    # mask intact. The engine checks native 16-bit support before lowering.
+    if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
     Set-UploadPolicy $s $e
     # The automatic frame reset after loads (flicker cure) only with 12 GB+: it makes the renderer's resources again,
     # and on 8 GB cards testers saw the frame rate fall after such a change.
@@ -1126,11 +1129,11 @@ function Get-Launch($hw, $s) {
     # Shader wave width picked by hand (System tab): the host wave size the console's shaders are translated for. Part of the
     # shader cache key, so a change rebuilds every shader once. Auto = the widest the card runs (64 on Radeon).
     if ($s.WaveWidth -in '32', '64') { $e.JAXE_HOST_MAX_WAVE = $s.WaveWidth }
+    if ($s.LensEffects -in 'Soft','Custom') { Set-LensEffects $hw $s $e }
     # The render size follows the monitor: the layer asks for the monitor's own width scaled to
     # 1920 wide (the reference build's render size), unless a pick or an explicit resolution says
     # otherwise.
     $e.JAXE_MATCH_MONITOR = '1'
-    if ($s.LensEffects -in 'Soft','Custom') { Set-LensEffects $hw $s $e }
     # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
     $extra = @{}
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1]; $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
@@ -1141,6 +1144,12 @@ function Get-Launch($hw, $s) {
     if ($wanted -and $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')) {
         Set-RadeonLighting $e
         $e.JAXE_RADEON_LIGHTING = '1'
+        # Direct uploads and ordered copies do not select lighting shaders.
+        # Keep the smaller cards and RX 6000 on their existing lighting path.
+        if ($hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16) {
+            $e.JAXE_COPY_ON_GRAPHICS = 1
+            if ($s.DirectObjects -ne 'Off' -and $s.UploadMode -ne 'Off') { $e.JAXE_OBJECT_DIRECT = 1 }
+        }
         # Keep every copy. Suppress the four verbose records per frame unless
         # logging was explicitly requested. The capture still uses full info.
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
@@ -1322,17 +1331,17 @@ function Sync-FromGameNow {
     $taken
 }
 
+# Shared with headless launches so a live F10 adjustment survives the next start.
+$FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 # Writes the profile's keys into the game's settings file (the engine writes the full file at its first start;
 # a key missing is added under the right section). What it wrote is kept beside it (launcher-wrote.ini): a key whose
 # value in the file differs from that while the launcher's own pick did not change since was changed in the game's F10
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
-# Shared with headless launches so a live F10 adjustment survives the next start.
-$FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 function Set-GameSettings($game) {
-    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
     if (-not $TitleId) { return }
     $dir = Join-Path $Root "data\$TitleId"
     $file = Join-Path $dir 'settings.ini'
+    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
     $text = if (Test-Path -LiteralPath $file) { [IO.File]::ReadAllText($file) } else { "[untested]`r`n" }
@@ -2807,13 +2816,13 @@ function Start-Game($s, $hw) {
             }
         }
     }
+    $hasFlare = Test-FlareEngine $Exe
+    if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     Set-FrameGenKey $l
     if ($script:IrradianceLimit) {
         Set-IrradianceLimitProfile $l -Bundled:$bundledTrace
         $env:RUST_LOG = 'info'
     }
-    $hasFlare = Test-FlareEngine $Exe
-    if (!$hasFlare) { $l.Game.Remove('lens_flare_intensity') }
     Set-GameSettings $l.Game
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
@@ -7149,7 +7158,7 @@ $help = @{
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
     UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
-    DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
+    DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
@@ -10458,7 +10467,7 @@ Add-Choice $sec 'Frame rate cap' 'FrameRate' @('Profile', '30', '40', '45', '60'
 Add-Choice $sec 'Frame rate in background' 'BackgroundFps' @('Off', '5', '15', '30', '60')
 $sec = New-UiSection $pGr 'Memory and stability'
 Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
-Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
+Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Auto', 'Off', 'On')
 Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
 Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))

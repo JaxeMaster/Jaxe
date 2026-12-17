@@ -13,6 +13,7 @@ foreach ($node in $ast.FindAll({param($n)
 $script:FlareEngines = @{}
 if ($Engine -and !(Test-FlareEngine $Engine)) { throw "Setting missing in $Engine" }
 $Root = Join-Path $env:TEMP ('jaxe-optics-' + [guid]::NewGuid().ToString('N'))
+$DataRoot = Join-Path $Root 'data'
 $TitleId = 'synthetic'
 $dir = Join-Path $Root "data\$TitleId"
 $Ini = Join-Path $Root 'jaxe.ini'
