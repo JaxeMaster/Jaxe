@@ -434,8 +434,14 @@ const ALIVE: usize = 4;
 /// ([`skipped`]); and allocators alive.
 static COUNTS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 
-/// A submission did not send a host list: it was given back with nothing
-/// recorded since (a title list submitted again with no reset).
+/// Subset of skipped lists omitted by JAXE_SKIP_EMPTY_LISTS.
+static EMPTY: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn skipped_empty(count: u64) {
+    EMPTY.fetch_add(count, Relaxed);
+}
+
+/// A submission omitted a released, folded or empty host list.
 pub(crate) fn skipped() {
     COUNTS[SKIPPED].fetch_add(1, Relaxed);
 }
@@ -473,12 +479,13 @@ pub(crate) fn log(frames: f64) {
     let untouched = "";
     tracing::debug!(
         "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} reset; \
-         {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}{untouched}",
+         {} alive, {free} of them reset and free; host lists skipped {:.1} (empty title lists {:.1}){untouched}",
         used as f64 / frames,
         lists as f64 / frames,
         lists as f64 / used.max(1) as f64,
         reset as f64 / frames,
         COUNTS[ALIVE].load(Relaxed),
         skipped as f64 / frames,
+        EMPTY.swap(0, Relaxed) as f64 / frames,
     );
 }

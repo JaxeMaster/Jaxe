@@ -142,7 +142,7 @@ fn sample_once_per_block_with_varying_phase() {
 
 /// Whether lists take timestamps at all in this run.
 #[inline(always)]
-fn on() -> bool {
+pub(crate) fn on() -> bool {
     jaxe_tracy::ON || capture()
 }
 
