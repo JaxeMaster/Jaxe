@@ -265,6 +265,7 @@ function Get-Hardware {
     }
     [pscustomobject]@{
         Gpu = $name; Gen = $gen; IsAMD = ($name -match 'AMD|Radeon')
+        DriverVersion = $gpu.DriverVersion
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = [Environment]::ProcessorCount
@@ -735,11 +736,76 @@ function ConvertFrom-GpuProbe([string]$text) {
         $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
         $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
     }
-    $color = if ($state -eq 'limited' -or ($g[4].Value -eq 'no' -and $state -in 'full','partial')) { 'WarnBrush' }
-        elseif ($state -eq 'full' -and $g[4].Value -eq 'yes') { 'GoodBrush' } else { 'TextBrush' }
+    # A missing DirectX feature says nothing about the measured VRAM window.
+    $color = if ($state -eq 'full') { 'GoodBrush' }
+        elseif ($state -in 'limited','partial') { 'WarnBrush' } else { 'TextBrush' }
     [pscustomobject]@{
         Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color
         State=$state; Gpu=$g[5].Value; Upload=$g[4].Value
+    }
+}
+
+function Get-RebarSystem {
+    # ProductName can still say Windows 10 on Windows 11. Use the actual build number.
+    $build = 0; $windows = 'Windows'; $boot = 'Unknown'
+    try {
+        $os = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction Stop
+        $build = [int]$os.CurrentBuildNumber
+        if ($os.InstallationType -eq 'Client') {
+            if ($build -ge 22000) { $windows += ' 11' } elseif ($build -ge 10240) { $windows += ' 10' }
+        }
+        if ($os.DisplayVersion) { $windows += ' ' + $os.DisplayVersion }
+    } catch { Write-Verbose $_ }
+    try {
+        [uint32]$type = 0
+        if ([jaxeUi.Native]::GetFirmwareType([ref]$type)) {
+            if ($type -eq 1) { $boot = 'Legacy BIOS' } elseif ($type -eq 2) { $boot = 'UEFI' }
+        }
+    } catch { Write-Verbose $_ }
+    [pscustomobject]@{ Build=$build; Windows=$windows; Boot=$boot }
+}
+
+function Get-RebarDetails($result, $system) {
+    $os = if ($system.Build -gt 0) { "$($system.Windows) (build $($system.Build))" } else { 'Windows build unknown' }
+    $tip = @($result.Tip, $os, "Windows boot mode: $($system.Boot)")
+    # On a hybrid PC, the launcher's first adapter may differ from the D3D12 device.
+    if ($hw.DriverVersion -and $hw.Gpu -eq $result.Gpu) { $tip += "Display driver: $($hw.DriverVersion)" }
+    $firmware = ''
+    if ($result.State -in 'limited','partial') {
+        $firmware = switch ($system.Boot) {
+            'Legacy BIOS' { 'Windows started in legacy mode. Check your PC maker''s UEFI migration instructions before changing CSM (legacy boot support). Switching it off can prevent Windows from starting.' }
+            'UEFI' { 'Windows already boots in UEFI mode. If your GPU software reports ReBAR off, check your motherboard guide for Above 4G Decoding, Re-Size BAR and CSM (legacy boot support). Jaxe cannot read those switches.' }
+            default { 'Run msinfo32 and check BIOS Mode. Consult your PC maker before changing boot settings.' }
+        }
+    }
+
+    # https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/
+    # The build is a prerequisite. Only D3D12 can report capability on this adapter.
+    $minBuild = 26080
+    $summary = 'Direct GPU uploads unverified'
+    $color = 'MutedBrush'
+    $action = 'Jaxe could not verify direct upload support. It checks again when you play and can use regular copies.'
+    if ($result.Upload -eq 'yes') {
+        $summary = 'Direct GPU uploads supported'
+        $action = 'DirectX 12 supports direct uploads. Under Graphics > GPU uploads, Auto lets Jaxe use them when memory is available. Off requests regular copies.'
+    } elseif ($result.Upload -eq 'no') {
+        $summary = 'Direct GPU uploads unavailable'
+        $color = 'WarnBrush'
+        if (!$system.Build) {
+            $action = "Run winver to check your Windows version. Direct uploads require Windows 11 build $minBuild or later and a compatible graphics driver."
+        } elseif ($system.Build -lt $minBuild) {
+            $summary = 'Direct uploads need newer Windows'
+            $action = "You have $os. DirectX 12 needs build $minBuild or later for direct uploads. A BIOS or driver change alone cannot add them. For this optional feature, use Windows 11 24H2 or newer with a compatible driver."
+        } elseif ($result.State -in 'limited','partial') {
+            $action = 'Windows meets the build requirement. Direct uploads on a dedicated graphics card also need ReBAR. Verify it first, then check the graphics driver.'
+        } else {
+            $action = 'Windows meets the build requirement. DirectX 12 reports no support on this GPU without giving a specific reason. Check for a driver update for the GPU below, then restart Jaxe.'
+        }
+    }
+    [pscustomobject]@{
+        Label=$result.Label; Color=$result.Color; State=$result.State; Gpu=$result.Gpu
+        Tip=($tip -join [Environment]::NewLine); Firmware=$firmware
+        UploadText=$summary; UploadColor=$color; Action=$action
     }
 }
 
@@ -7763,7 +7829,7 @@ $help = @{
     Prompts        = "Set Controls and Button icons to Auto to switch between PlayStation, Xbox and keyboard icons as you play. Pick a specific style to keep it. Restart after changing settings."
     Intro          = "Skip: straight into the game, past the startup videos. Play: shows them."
     Ultimate       = "On: the game gets the Ultimate edition's content (the Ultimate upgrade and its add-on pack; saves made with them need them). Off: the standard edition only."
-    UploadMode = 'Auto requests direct graphics heap writes when supported. Staged uses queued copies for the feed. Off disables all D3D12 GPU upload heaps for comparison. This does not change firmware.'
+    UploadMode = 'Uploads move game data to your graphics card. Auto can skip an extra copy when supported. Staged uses queued copies for the feed. Off disables direct uploads for comparison. Regular uploads still work. See Play > This PC > ReBAR for support details.'
     DirectObjects = 'Auto follows the Radeon profile. On requests direct writes for eligible buffers. Off uses copies.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
@@ -8648,6 +8714,7 @@ using System;
 using System.Runtime.InteropServices;
 namespace jaxeUi {
 public static class Native {
+    [DllImport("kernel32.dll")] public static extern bool GetFirmwareType(out uint type);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -9580,7 +9647,7 @@ function New-RebarButton {
     $button
 }
 
-function Set-RebarStatus($result) {
+function Set-RebarStatus($result, $system = (Get-RebarSystem)) {
     # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
     if (!$result) {
         $result = [pscustomobject]@{
@@ -9588,14 +9655,12 @@ function Set-RebarStatus($result) {
             State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
         }
     }
+    $result = Get-RebarDetails $result $system
     $button = $script:barChip
     $button.Tag = $result
     $button.Label.Text = $result.Label
-    $button.Uploads.Text = @{
-        yes='Direct GPU uploads supported'
-        no='Direct GPU uploads unavailable'
-        unknown='Direct GPU uploads unverified'
-    }[$result.Upload]
+    $button.Uploads.Text = $result.UploadText
+    Res $button.Uploads 'Foreground' $result.UploadColor
     $tone = switch ($result.Color) {
         'GoodBrush' { @('GoodBrush','GoodSoftBrush','E73E') }
         'WarnBrush' { @('WarnBrush','WarnSoftBrush','E7BA') }
@@ -9612,8 +9677,8 @@ function Set-RebarStatus($result) {
 }
 
 function New-RebarDialog($result) {
-    $width = [Math]::Min(530 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
-    $dlg = New-UiDialog 'Resizable BAR (ReBAR)' $width
+    $width = [Math]::Min(580 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
+    $dlg = New-UiDialog 'Resizable BAR and GPU uploads' $width
     $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
     $stack = New-Stack
     $status = New-Tb $result.Label 19 $result.Color 'SemiBold' -Wrap
@@ -9640,36 +9705,54 @@ function New-RebarDialog($result) {
         }
     }
     $meaning = switch ($result.State) {
-        'full'    { 'The CPU can access most or all of your graphics memory at once. No ReBAR changes are needed.' }
+        'full'    { 'Your processor can reach most or all of the graphics card''s memory at once. ReBAR looks good. No BIOS or CSM changes are needed.' }
         'partial' { "The CPU can access part of your graphics memory at once. $verify" }
         'limited' { "The CPU can access only a small portion of your graphics memory at once. $verify" }
         'shared'  { 'The CPU and GPU share memory. The usual ReBAR comparison for a dedicated graphics card does not apply.' }
         'unknown' { "Jaxe could not measure CPU access to graphics memory. ReBAR may still be enabled. $verify" }
     }
     $description = New-Tb $meaning 14 'TextBrush' -Wrap
-    $description.Margin = '0,6,0,16'
-    $readings = New-Card '14,12'
-    $readings.Child = New-Tb $result.Tip 13 'TextBrush' -Wrap
-    $readings.Child.LineHeight = 20
-    $about = New-Tb 'How this affects Jaxe' 14 'TextBrush' 'SemiBold'
-    $about.Margin = '0,18,0,6'
-    $explain = New-Tb 'Resizable BAR lets the CPU reach more graphics memory at once. Jaxe estimates this from the driver. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
-    $upload = switch ($result.Upload) {
-        'yes' { 'Windows also supports direct GPU uploads. With GPU uploads set to Auto, Jaxe can skip an extra copy for some data when memory is available.' }
-        'no'  { 'Windows does not offer direct GPU uploads on this adapter. You can still play. Jaxe copies data to the GPU in a separate step.' }
-        default { 'Jaxe checks direct GPU upload support separately when the game starts. It can copy data to the GPU in a separate step if needed.' }
+    $description.Margin = '0,5,0,0'
+    [void](Add-Kids $stack @($status,$description))
+    if ($result.Firmware) {
+        $firmware = New-Tb $result.Firmware 13 'MutedBrush' -Wrap
+        $firmware.Margin = '0,6,0,0'
+        [void]$stack.Children.Add($firmware)
     }
-    $action = New-Tb $upload 13 'MutedBrush' -Wrap
-    $action.Margin = '0,8,0,0'
-    [void](Add-Kids $stack @($status,$description,$readings,$about,$explain,$action))
+    $uploads = New-Tb $result.UploadText 16 $(if ($result.UploadColor -eq 'WarnBrush') { 'WarnBrush' } else { 'TextBrush' }) 'SemiBold' -Wrap
+    $uploads.Margin = '0,16,0,5'
+    $action = New-Tb $result.Action 14 'TextBrush' -Wrap
+    $about = New-Tb 'What does this mean for my game?' 14 'TextBrush' 'SemiBold' -Wrap
+    $about.Margin = '0,16,0,5'
+    $rebar = New-Tb 'Resizable BAR (ReBAR, or Smart Access Memory on AMD) lets your processor access more graphics memory at once. Jaxe estimates this from the driver. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
+    $explain = New-Tb 'An upload moves game data to your graphics card, all inside your PC. Textures are the images that give surfaces their detail. Direct uploads can skip an extra copy for some data. You can play with regular uploads. This check alone cannot explain an FPS drop.' 13 'MutedBrush' -Wrap
+    $explain.Margin = '0,6,0,0'
+    $readings = New-Card '14,12'
+    $readings.Margin = '0,16,0,0'
+    $values = New-Tb $result.Tip 13 'TextBrush' -Wrap
+    $values.LineHeight = 20
+    $copy = New-Btn 'Copy' 'Btn' 'E8C8'
+    $copy.VerticalAlignment = 'Top'; $copy.Margin = '8,0,0,0'
+    $copy.ToolTip = 'Copy just these diagnostics and the ReBAR status'
+    $copy.Tag = $result.Label + [Environment]::NewLine + $result.Tip
+    $copy.Add_Click({
+        try { [Windows.Clipboard]::SetText($this.Tag); $this.Label.Text = 'Copied' }
+        catch { Show-Msg 'Could not copy the diagnostics.' 'OK' 'Warning' | Out-Null }
+    })
+    $readings.Child = Add-Kids (New-Grid @('*','Auto')) @($values,(Set-Cell $copy 1))
+    [void](Add-Kids $stack @($uploads,$action,$about,$rebar,$explain,$readings))
     $scroll = New-Object Windows.Controls.ScrollViewer
     $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Content = $stack
     [void]$dlg.Body.Children.Add($scroll)
-    $link = Add-DialogButton $dlg $guide 'Btn' {
+    $openGuide = {
         try { Start-Process -FilePath $this.Tag -ErrorAction Stop }
         catch { Show-Msg "Could not open the guide. $($this.Tag)" 'OK' 'Warning' | Out-Null }
-    } 'E8A7'
+    }
+    $link = Add-DialogButton $dlg $guide 'Btn' $openGuide 'E8A7'
     $link.Tag = $url; $link.ToolTip = $url
+    $requirements = Add-DialogButton $dlg 'Windows requirements' 'Btn' $openGuide 'E8A7'
+    $requirements.Tag = 'https://devblogs.microsoft.com/directx/agility-sdk-1-613-0/'
+    $requirements.ToolTip = $requirements.Tag
     [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'BtnAccent' { [Windows.Window]::GetWindow($this).Close() })
     $dlg
 }
