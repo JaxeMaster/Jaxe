@@ -2795,6 +2795,62 @@ function Write-LauncherSettings($settings, [string]$path) {
 }
 
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
+# Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
+# Keep one extra block for redaction across the eventual cut.
+function Read-ReportTail([string]$path, [int]$limit) {
+    $reader = [IO.StreamReader]::new($path)
+    try {
+        $buffer = [char[]]::new($limit + 4096)
+        $last = ''; $previous = ''; $total = 0L
+        while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
+            $previous = $last
+            $last = [string]::new($buffer, 0, $n)
+            $total += $n
+        }
+        $text = $previous + $last
+        $skipped = $total - $text.Length
+        $text = Protect-ReportText $text
+        # Discard the leading context too if masking shortened the retained blocks.
+        $cut = [Math]::Max([int]($text.Length - $limit), 0)
+        if ($skipped) { $cut = [Math]::Max($cut, [Math]::Min(1024, $text.Length)) }
+        if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
+        if ($skipped + $cut -gt 0) { return "[... earlier text left out ...]`r`n" + $text.Substring($cut) }
+        return $text
+    } finally { $reader.Dispose() }
+}
+
+# Local exports keep the complete log. Hold back enough characters to match a
+# username spanning two reads, including in files without line breaks.
+function Copy-LocalReportLog([string]$path, [string]$destination) {
+    $reader = [IO.StreamReader]::new($path)
+    try {
+        $writer = [IO.StreamWriter]::new($destination, $false, [Text.UTF8Encoding]::new($false))
+        try {
+            $name = $env:USERNAME
+            $pattern = [regex]::new([regex]::Escape([string]$name), 'IgnoreCase')
+            $buffer = [char[]]::new(65536)
+            $pending = ''
+            while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
+                $block = $pending + [string]::new($buffer, 0, $n)
+                if (!$name) { $writer.Write($block); continue }
+                $end = [Math]::Max(0, $block.Length - $name.Length + 1)
+                $match = $pattern.Match($block, [Math]::Max(0, $end - $name.Length + 1))
+                if ($match.Success -and $match.Index -lt $end) {
+                    # Resolve overlapping names in the same order as Replace.
+                    $match = $pattern.Match($block)
+                    while ($match.Success -and $match.Index -lt $end) {
+                        if ($match.Index + $match.Length -gt $end) { $end = $match.Index + $match.Length; break }
+                        $match = $match.NextMatch()
+                    }
+                }
+                $writer.Write($pattern.Replace($block.Substring(0, $end), 'user'))
+                $pending = $block.Substring($end)
+            }
+            $writer.Write($pending)
+        } finally { $writer.Dispose() }
+    } finally { $reader.Dispose() }
+}
+
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
@@ -2822,12 +2878,12 @@ function New-LogBundle([int]$TailChars = 0) {
     New-Item -ItemType Directory -Force $tmp | Out-Null
     foreach ($capture in $captures) { Copy-Item -LiteralPath $capture.FullName -Destination $tmp }
     foreach ($f in $files) {
-        $text = [IO.File]::ReadAllText($f.FullName) -replace [regex]::Escape($env:USERNAME), 'user'
+        $destination = Join-Path $tmp $f.Name
         if ($TailChars -gt 0) {
-            $text = Protect-ReportText $text
-            if ($text.Length -gt $TailChars) { $text = "[... the first $($text.Length - $TailChars) characters are left out ...]`r`n" + $text.Substring($text.Length - $TailChars) }
+            [IO.File]::WriteAllText($destination, (Read-ReportTail $f.FullName $TailChars))
+        } else {
+            Copy-LocalReportLog $f.FullName $destination
         }
-        [IO.File]::WriteAllText((Join-Path $tmp $f.Name), $text)
     }
     if ($TailChars -eq 0) {
         # Pair each included run with its launch-time choices, even after a restart or a profile change.
@@ -2843,8 +2899,9 @@ function New-LogBundle([int]$TailChars = 0) {
             Write-LauncherSettings $s (Join-Path $tmp 'current.jaxe.ini')
         }
     }
-    $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss').zip"
-    Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
+    $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$(Get-Random).zip"
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip)
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     $zip
 }
@@ -2873,14 +2930,17 @@ function Protect-ReportText([string]$text) {
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
 function Get-CrashHeadline {
     $line = ''
-    $pattern = 'device removed|unhandled exception|panicked'
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:device removed|unhandled exception|panicked)[^\r\n]*')
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($err) { $m = Select-String -LiteralPath $err.FullName -Pattern $pattern | Select-Object -First 1; if ($m) { $line = $m.Line } }
+    if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
-        $m = Select-String -LiteralPath (Join-Path $Root "data\$TitleId\crashes.log") -Pattern $pattern -ErrorAction SilentlyContinue | Select-Object -Last 1
-        if ($m) { $line = $m.Line }
+        $history = Join-Path $Root "data\$TitleId\crashes.log"
+        if (Test-Path -LiteralPath $history) {
+            $match = $pattern.Match((Read-ReportTail $history 400000))
+            while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
+        }
     }
-    $line = (Protect-ReportText $line).Trim()
+    $line = ([string]$line).Trim()
     if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
     if (-not $line) { return [pscustomobject]@{ Summary = ''; Signature = '' } }
     # Without what differs from one PC or run to the next: the detail in brackets and pointers.
