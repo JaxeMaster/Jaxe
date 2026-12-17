@@ -306,7 +306,9 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     let mut asked = ASKED.load(Relaxed) & !0xFFFF;
-    let physical = crate::host::host().map_or(0, |h| h.adapter_memory());
+    let physical = crate::cardmem::auto::pool_capacity(
+        crate::host::host().map_or(0, |h| h.adapter_memory()),
+    );
     // Managed (`JAXE_STREAM_AUTO`) with no budget asked: from its floor, the size that streams fastest (a bigger pool
     // cost about 3 fps by itself on a 16 GB card), grown only while the pool is full and the card has room.
     if asked == 0 && auto::on() && own != 0 {
@@ -494,7 +496,8 @@ mod auto {
     const TICK: std::time::Duration = std::time::Duration::from_secs(2);
 
     pub(super) fn on() -> bool {
-        std::env::var("JAXE_STREAM_AUTO").is_ok_and(|v| matches!(v.trim(), "1" | "on"))
+        ASKED.load(Relaxed) == 0 && std::env::var("JAXE_STREAM_AUTO")
+            .map_or_else(|_| crate::cardmem::auto::enabled(), |v| matches!(v.trim(), "1" | "on"))
     }
 
     /// The normal floor: `JAXE_STREAM_FLOOR_MB` (the launcher's: 3600 for Series X, where 2000 left ground
@@ -503,6 +506,10 @@ mod auto {
         std::env::var("JAXE_STREAM_FLOOR_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
+            .or_else(|| crate::cardmem::auto::enabled().then(|| match crate::console::current() {
+                crate::console::Console::SeriesS => 2000,
+                crate::console::Console::SeriesX => 3600,
+            }))
             .map_or(start, |mb| (mb << 20).min(start))
             & !0xFFFF
     }
@@ -590,6 +597,8 @@ mod auto {
         let low = std::env::var("JAXE_STREAM_PRESSURE_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
+            .or_else(|| (crate::cardmem::auto::enabled()
+                && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none()).then_some(3000))
             .filter(|&mb| mb >= 3000 && ASKED.load(Relaxed) == 0)
             .map_or(floor, |mb| mb.saturating_mul(1 << 20).min(floor));
         tracing::info!(
@@ -612,7 +621,7 @@ mod auto {
                 };
                 let now = LOWERED.load(Relaxed);
                 let target = f.target();
-                let candidate = if target == 0 {
+                let candidate = if target == 0 || in_pause() {
                     pressure = Pressure::default();
                     now
                 } else if low < floor && (now < floor || (now == floor && f.used > target)) {
@@ -625,7 +634,7 @@ mod auto {
                     full_ticks = 0;
                     candidate
                 } else if candidate > now {
-                    if in_pause() {
+                    if in_pause() || crate::cardmem::auto::level() != 0 {
                         full_ticks = 0;
                         continue;
                     }
@@ -1802,7 +1811,16 @@ static BREACHES: AtomicU64 = AtomicU64::new(0);
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
+// Independent of the variable interval of the diagnostic frame log.
+static REFUSALS: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn take_refusals() -> u64 {
+    REFUSALS.swap(0, Relaxed)
+}
+
 fn add(i: usize, n: u64) {
+    if matches!(i, REFUSED_BUDGET | REFUSED_ROOM) {
+        REFUSALS.fetch_add(n, Relaxed);
+    }
     FRAME[i].fetch_add(n, Relaxed);
 }
 

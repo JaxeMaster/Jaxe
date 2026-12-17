@@ -1013,15 +1013,71 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
     (now >> 32).saturating_sub(moment >> 32) >= frames && tenths * 100 >= ms
 }
 
+fn discrete_device(device: &ID3D12Device) -> bool {
+    let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+    // SAFETY: node zero, with the corresponding feature structure and its exact size.
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_ARCHITECTURE1,
+            (&raw mut arch).cast(),
+            size_of_val(&arch) as u32,
+        )
+    }.is_ok() && !arch.UMA.as_bool()
+}
+
+#[test]
+#[ignore = "requires a discrete D3D12 adapter, run alone with --ignored"]
+fn live_memory_profile() -> windows::core::Result<()> {
+    // SAFETY: read-only queries against the same adapter selected for gameplay.
+    let (bytes, discrete, budget) = unsafe {
+        let (device, _) = create_host_device()?;
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+            .EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid())?;
+        let mut local = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        let mut shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut local)?;
+        adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)?;
+        let bytes = adapter.GetDesc1()?.DedicatedVideoMemory as u64;
+        eprintln!("dedicated={} MiB local={} MiB shared={} MiB", bytes >> 20,
+            local.Budget >> 20, shared.Budget >> 20);
+        (bytes, discrete_device(&device), local.Budget)
+    };
+    assert!(discrete && budget > 0 && memory_headroom().is_some());
+    crate::cardmem::auto::init(bytes, discrete);
+    let f = crate::cardmem::Figures { used: 0, budget, system: budget };
+    eprintln!("profile={:?} target={} MiB", crate::cardmem::auto::status(), f.target() >> 20);
+    assert!(f.target() > 0 && f.target() <= budget);
+    Ok(())
+}
+
 /// Available physical RAM on the host in bytes, from `GlobalMemoryStatusEx`.
 pub(crate) fn available_physical_ram() -> Option<u64> {
+    system_memory().map(|(ram, _)| ram)
+}
+
+fn system_memory() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     // SAFETY: plain data the call fills in.
     let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     // SAFETY: a sized structure.
     let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
-    ok.then_some(m.ullAvailPhys)
+    ok.then_some((m.ullAvailPhys, m.ullAvailPageFile))
+}
+
+/// Check system commit on the maintenance sweep only. The process may
+/// have a tighter commit limit than the system (e.g. a job object).
+pub(crate) fn memory_headroom() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let (ram, process) = system_memory()?;
+    // SAFETY: plain output structure with its exact byte length.
+    let mut info: PERFORMANCE_INFORMATION = unsafe { std::mem::zeroed() };
+    let len = std::mem::size_of_val(&info) as u32;
+    if unsafe { GetPerformanceInfo(&mut info, len) } == 0 {
+        return Some((ram, process));
+    }
+    let pages = info.CommitLimit.saturating_sub(info.CommitTotal);
+    Some((ram, process.min(pages.saturating_mul(info.PageSize) as u64)))
 }
 
 /// Select a cache idle timeout from available physical RAM (`[normal, <4 GiB, <2 GiB]`).
@@ -1123,15 +1179,15 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
+    crate::cardmem::auto::sweep();
     crate::shadow::reclaim_pressure();
-    crate::cardmem::rx6000::sweep();
+    trim_idle_scratch(crate::cardmem::auto::level());
     trim_empty_heaps_over_budget(now);
 }
 
 /// `JAXE_OVERBUDGET_RECLAIM=0` turns it off (on by default; ported from a fork of this layer,
 /// GPL-3.0-or-later): while the card's use is above its budget, the buffer
-/// pools give back every empty heap instead of keeping one spare per kind,
-/// at most every 5 s.
+/// pools give back empty heaps. Auto can start earlier at a profile-specific interval.
 fn trim_empty_heaps_over_budget(now: u64) {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let on = *ON.get_or_init(|| {
@@ -1145,16 +1201,17 @@ fn trim_empty_heaps_over_budget(now: u64) {
     let Some(f) = crate::cardmem::figures() else {
         return;
     };
-    let limit = if crate::cardmem::rx6000::trim_early() { f.target() } else { f.budget };
-    if limit == 0 || f.used <= limit {
+    if f.budget == 0 || (f.used <= f.budget && crate::cardmem::auto::level() == 0) {
         return;
     }
     static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if now < LAST.load(Ordering::Relaxed) + 5_000 {
+    if now < LAST.load(Ordering::Relaxed) + crate::cardmem::auto::trim_ms() {
         return;
     }
     LAST.store(now, Ordering::Relaxed);
-    let (heaps, bytes) = crate::heaps::trim_empty();
+    let idle = if f.used > f.budget || crate::cardmem::auto::level() >= 3 { 0 } else { 1000 };
+    let (heaps, bytes) = crate::heaps::trim_empty(now, idle);
+    crate::cardmem::auto::released(bytes);
     if heaps > 0 {
         tracing::info!(
             "card memory: above trim threshold, {heaps} empty pool heaps given back ({} MB); used {} / budget {} MB",
@@ -2810,8 +2867,10 @@ fn create() -> windows::core::Result<Host> {
                 || options[1] == 0
         };
         jaxe_shader::emit::set_host_rdna2(rdna2);
-        let rx_name = adapter.as_ref().and_then(|a| a.GetDesc1().ok())
-            .map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
+        crate::cardmem::auto::init(bytes, discrete_device(&device));
+        let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         tracing::info!(
             radeon = is_amd,
@@ -4120,6 +4179,7 @@ fn scratch_buffer(host: &Host, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// Things of some sizes that nothing holds now, kept for whoever next asks
 /// for one of the same size.
 struct Spare<T> {
+    cold: usize,
     kept: Vec<(T, u64)>,
     bytes: u64,
 }
@@ -4127,6 +4187,7 @@ struct Spare<T> {
 impl<T> Spare<T> {
     const fn new() -> Self {
         Spare {
+            cold: 0,
             kept: Vec::new(),
             bytes: 0,
         }
@@ -4136,7 +4197,31 @@ impl<T> Spare<T> {
     fn take(&mut self, size: u64) -> Option<T> {
         let at = self.kept.iter().rposition(|(_, s)| *s == size)?;
         self.bytes -= size;
+        if at < self.cold {
+            self.cold -= 1;
+        }
         Some(self.kept.remove(at).0)
+    }
+
+    // Only the prefix untouched since the previous sweep can be idle.
+    // A take removes its entry and a return always appends a fresh one.
+    fn trim(&mut self, level: u8) -> Vec<(T, u64)> {
+        let warm = match level {
+            0 | 1 => SPARE_MOST,
+            2 => 32 << 20,
+            3 => 16 << 20,
+            _ => 0,
+        };
+        let mut count = 0;
+        for (_, size) in self.kept.iter().take(self.cold) {
+            if self.bytes.saturating_sub(*size) < warm {
+                break;
+            }
+            self.bytes -= size;
+            count += 1;
+        }
+        self.cold = self.kept.len() - count;
+        self.kept.drain(..count).collect()
     }
 
     /// Keeps `thing` (`size` bytes) unless that takes the kept bytes past
@@ -4153,6 +4238,36 @@ impl<T> Spare<T> {
 
 /// Scratch chunks no list holds.
 static SPARE: Mutex<Spare<Chunk>> = Mutex::new(Spare::new());
+
+fn trim_idle_scratch(level: u8) {
+    if !crate::cardmem::auto::enabled() {
+        return;
+    }
+    let freed = SPARE.lock().unwrap_or_else(|e| e.into_inner()).trim(level);
+    for (_, size) in &freed {
+        for i in [1, 3] {
+            ALIVE[i].fetch_sub(1, Ordering::Relaxed);
+            ALIVE[i + 1].fetch_sub(*size, Ordering::Relaxed);
+        }
+        crate::cardmem::auto::released(*size);
+    }
+    drop(freed);
+}
+
+#[test]
+fn scratch_reuse_protects_active_chunks() {
+    let mut pool = Spare::new();
+    for i in 0..3 {
+        pool.give(i, 16 << 20, SPARE_MOST);
+    }
+    assert!(pool.trim(4).is_empty());
+    assert_eq!(pool.take(16 << 20), Some(2));
+    pool.give(2, 16 << 20, SPARE_MOST);
+    assert_eq!(pool.trim(2), vec![(0, 16 << 20)]);
+    assert_eq!(pool.bytes, 32 << 20);
+    assert_eq!(pool.trim(4).len(), 2);
+    assert_eq!(pool.bytes, 0);
+}
 
 /// A scratch chunk of `size` bytes: one kept ([`SPARE`]) or a new one.
 fn take_chunk(host: &Host, size: u64) -> Option<Chunk> {
@@ -16532,6 +16647,16 @@ fn wait_long(event: HANDLE, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
+    // Includes relay and synchronous submission waits. A slow GPU alone
+    // cannot identify paging. The controller also requires memory pressure.
+    let start = crate::cardmem::auto::enabled().then(std::time::Instant::now);
+    wait_card_inner(event, what);
+    if start.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(100)) {
+        crate::cardmem::auto::stall();
+    }
+}
+
+fn wait_card_inner(event: HANDLE, what: &'static str) {
     #[cfg(feature = "diagnostics")]
     {
         let started = std::time::Instant::now();
@@ -18813,9 +18938,11 @@ impl Host {
             adapter
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)
                 .ok()?;
-            adapter
-                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
-                .ok()?;
+            // Some drivers expose only the local segment. A missing shared
+            // budget must not suppress the valid local pressure signal.
+            if adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared).is_err() {
+                shared = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            }
         }
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log

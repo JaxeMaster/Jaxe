@@ -1358,6 +1358,9 @@ mod sampler {
                         over(g[0]),
                     ));
                 }
+                if on(VRAM) && let Some(status) = crate::cardmem::auto::status() {
+                    rows.push(line("Memory auto", status, Tone::Value));
+                }
                 if on(VRAM_BAR) || on(POOLS) {
                     memory(&mut rows, g[0][0], g[0][1], on(VRAM_BAR), on(POOLS));
                 }

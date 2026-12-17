@@ -60,7 +60,7 @@ try {
         foreach ($k in 'MESH_WAVE32','SMART_TRIM','COPY_ON_GRAPHICS','HEAP_FIRST_LANE','GUARD_MESH_INDIRECT') {
             if ($map["JAXE_$k"] -ne 1) { throw "Missing $k on $card" }
         }
-        if ($map.JAXE_MESH_COUNTS -ne 'exact' -or $map.JAXE_STREAM_PRESSURE_MB -ne 3000) { throw "$card profile" }
+        if ($map.JAXE_MESH_COUNTS -ne 'exact' -or $map.JAXE_MEMORY_AUTO -ne 1) { throw "$card profile" }
         if ($map.JAXE_TEST_RX6700XT -or $map.JAXE_HEAP_NONUNIFORM) { throw 'Diagnostic settings leaked' }
     }
     $Defaults.MeshGuard = 'Off'

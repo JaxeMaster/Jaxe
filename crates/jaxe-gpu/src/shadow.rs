@@ -1747,8 +1747,9 @@ pub(crate) fn window_use() -> [u64; 7] {
 // Inspired by iceboerg00/larp-amd#1173. On Jaxe title buffers can
 // retain GPU writes, so eligibility is narrower than the idle-window sweep.
 pub(crate) fn pressure_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_VRAM_RECLAIM").is_ok_and(|s| s.trim() == "1"))
+    static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| std::env::var("JAXE_VRAM_RECLAIM").ok().map(|s| s.trim() == "1"))
+        .unwrap_or_else(crate::cardmem::auto::enabled)
 }
 
 /// Budget only the primary card sides here. Hash twins and mapped

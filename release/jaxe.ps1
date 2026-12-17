@@ -171,7 +171,7 @@ $Defaults = [ordered]@{
     UploadMode = 'Auto'; DirectObjects = 'Off'; DirectPieces = 'Off'; UploadReserve = 'Off'
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_exposure = 'Profile'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
@@ -647,22 +647,25 @@ function Start-RebarProbe {
 }
 
 function Set-StreamPolicy($hw, $s, $console, $e) {
-    $autoDisabled = $e.JAXE_RX6000_AUTO -in '0','off' -or (!$e.Contains('JAXE_RX6000_AUTO') -and $env:JAXE_RX6000_AUTO -in '0','off')
-    if ($s.StreamBudget -eq 'Auto' -and $hw.VramGB -le 12) {
-        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
-        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) {
-            $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 })
-            # Keep the usual launch budget. Only allow a smaller pool after sustained VRAM pressure.
-            if (!$autoDisabled -and $hw.Gen -eq 'RDNA2' -and $hw.VramGB -ge 10 -and $console -ne 'Series S' -and
-                !$e.Contains('JAXE_STREAM_PRESSURE_MB') -and !$env:JAXE_STREAM_PRESSURE_MB) {
-                $e.JAXE_STREAM_PRESSURE_MB = 3000
-            }
-        }
+    # The runtime selects a profile using the active D3D12 device, including
+    # on hybrid systems where the launcher's adapter may differ.
+    if (!$e.Contains('JAXE_MEMORY_AUTO') -and !$env:JAXE_MEMORY_AUTO) {
+        $e.JAXE_MEMORY_AUTO = [int]($s.MemoryManagement -ne 'Off')
     }
-    # Opt-in pressure trial on larger Radeon cards. Preserve explicit overrides and manual pool sizes.
-    elseif ($s.StreamBudget -eq 'Auto' -and $hw.IsAMD -and $e.JAXE_VRAM_RECLAIM -eq '1') {
-        if (!$e.Contains('JAXE_STREAM_AUTO')) { $e.JAXE_STREAM_AUTO = 1 }
-        if (!$e.Contains('JAXE_STREAM_FLOOR_MB')) { $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 }) }
+    if ($s.StreamBudget -ne 'Auto') {
+        if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 0 }
+        return
+    }
+    # The runtime selects the default floor from the active console.
+    # Preserve explicit floors and the older standalone opt-in.
+    if (($e.JAXE_STREAM_AUTO -eq '1' -or $env:JAXE_STREAM_AUTO -eq '1' -or ($hw.VramGB -gt 0 -and $hw.VramGB -lt 8)) -and
+        !$e.Contains('JAXE_STREAM_FLOOR_MB') -and !$env:JAXE_STREAM_FLOOR_MB) {
+        $e.JAXE_STREAM_FLOOR_MB = $(if ($console -eq 'Series S') { 2000 } else { 3600 })
+    }
+    # Preserve the older small-card policy below the supported profiles.
+    if ($hw.VramGB -gt 0 -and $hw.VramGB -lt 8 -and $s.MemoryManagement -ne 'Off') {
+        if (!$e.Contains('JAXE_STREAM_AUTO') -and !$env:JAXE_STREAM_AUTO) { $e.JAXE_STREAM_AUTO = 1 }
+        if (!$e.Contains('JAXE_VRAM_TARGET_PCT') -and !$env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
     }
 }
 
@@ -1010,9 +1013,6 @@ function Get-Launch($hw, $s) {
     # FSR 2x pacing (Frame generation page): AMD's frame generation swap chain makes and paces the generated frame
     # (driver-assisted frame pacing on RX 9000 with a recent driver) instead of jaxe's own presenting.
     if (($s.FsrFgPacing -eq 'AMD driver' -or ($s.FsrFgPacing -eq 'Auto' -and $hw.Gen -eq 'RDNA4')) -and $e.JAXE_FRAME_GENERATOR -eq 'fsr') { $e.JAXE_FSR_FG_SWAPCHAIN = 1 }
-    # 8-10 GB cards: aim card memory at 88% of the budget, not 94% (victory-bogdy's 8 GB finding: fewer device hangs and
-    # mass texture drops). An env value set by hand wins.
-    if ($hw.VramGB -and $hw.VramGB -lt 12 -and -not $env:JAXE_VRAM_TARGET_PCT) { $e.JAXE_VRAM_TARGET_PCT = 88 }
     # Frame rate while another window has the focus (Graphics > Frame rate): the PC rests while you alt-tab.
     if ("$($s.BackgroundFps)" -match '^\d+$') { $e.JAXE_BACKGROUND_FPS = $s.BackgroundFps }
     # Frame generation shows a frame begun early to catch up as a judder: frames begin evenly with it.
@@ -1083,6 +1083,7 @@ function Get-Launch($hw, $s) {
         if ($script:MeshLaneTest) { $e.JAXE_HEAP_NONUNIFORM = 'default,59b1ba494f18c894' }
         if ($script:Rx6700Test) {
             $e.JAXE_TEST_RX6700XT = 1
+            $e.JAXE_TEST_VRAM_GB = 12
             $e.JAXE_PRELOAD_THREADS = 24
             $e.JAXE_CARD_BUDGET_MB = 10240
         }
@@ -1106,15 +1107,7 @@ function Get-Launch($hw, $s) {
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
     $cmd = @('--console', $(if ($console -eq 'Series S') { 'series-s' } else { 'series-x' }))
-    # Streamed-memory pool, fixed by the card's size. The title's own pool (Series X 6236 MB, Series S 3977 MB) is
-    # sized for a console that has all its memory to itself: on a 16 GB card it filled the card and spilled into
-    # system RAM (fps halving minutes in); 3.6 GB measured clean there. 07.2 sized it from the memory other programs
-    # held at launch, and Windows' counter read 5-6 GB on some idle PCs: 1.6 GB pools on 16 GB cards left the world a
-    # low-resolution mosaic (whole walls missing). A number in StreamBudget still sets it by hand.
-    # ponytail: fixed table by card size; per-card tuning from player logs if it falls short.
-    # Auto as in 06.13, the last build 8 GB players saw the world whole in: 2000 MB on Low end with 8 GB or less,
-    # the game's own pool on every other card (the per-card table of 07.2 on capped 10-16 GB cards too, and
-    # those reported walls and ground missing). The Streaming memory choice sets any of them by hand.
+    # Explicit sizes override automatic pool management.
     $budget = 0
     # Auto: the game manages the pool by the card's memory, from the game's own down to a floor only while the card fills:
     # 3600 MB in Series X mode (2000 left ground and trees missing there), 2000 in Series S mode.
@@ -2522,7 +2515,7 @@ function Get-Radio {
 $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
-    StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
+    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
@@ -7097,7 +7090,8 @@ $help = @{
     DirectObjects = 'Experimental. Write eligible buffer objects directly into video memory when available. Off keeps the existing copy path.'
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
-    StreamBudget   = "How much of the card's memory the game streams textures and buildings into. Auto: on 10 GB+ cards, the game's own pool (6236 MB Series X, 3977 MB Series S); on cards under 10 GB (e.g. 8 GB), keeps a fixed pool (2000 MB Series S / Low end, or up to a third of the card in Series X). Pick a 100 MB step (1600-6000 MB) to tune by hand. Blurry or late ground/walls: pick bigger. Frame rate halving after minutes: pick smaller."
+    MemoryManagement = 'Auto uses the active discrete GPU capacity and live Windows memory budget. On 8, 10 and 12 GB cards it releases idle resources and temporarily reduces distant texture detail under pressure. Off disables this profile. Applies on next launch.'
+    StreamBudget   = "Auto follows memory management. An explicit size fixes the streaming pool. Game's own keeps the original pool size."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem)."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
@@ -10392,6 +10386,7 @@ Add-Choice $sec 'GPU uploads' 'UploadMode' @('Auto', 'Staged', 'Off')
 Add-Choice $sec 'Direct buffer objects' 'DirectObjects' @('Off', 'On')
 Add-Choice $sec 'Direct geometry uploads' 'DirectPieces' @('Off', 'On')
 Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 MB', '2048 MB') -Combo
+Add-Choice $sec 'Memory management' 'MemoryManagement' @('Auto', 'Off')
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
 Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Auto', 'On', 'Off')

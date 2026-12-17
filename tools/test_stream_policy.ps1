@@ -1,4 +1,4 @@
-# Exercise the launcher policy without starting the launcher or changing settings.
+# Check the actual launcher function without starting a game or writing settings.
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
@@ -8,31 +8,39 @@ $helper = $ast.Find({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Set-StreamPolicy'
 }, $true)
 . ([scriptblock]::Create($helper.Extent.Text))
-$prior = $env:JAXE_STREAM_PRESSURE_MB
+$prior = @{}
 try {
-    $env:JAXE_STREAM_PRESSURE_MB = $null
-    foreach ($gen in 'RDNA2','RDNA3','Other') {
-        foreach ($size in 8,10,12,16) {
+    foreach ($key in 'JAXE_MEMORY_AUTO','JAXE_STREAM_AUTO','JAXE_STREAM_FLOOR_MB','JAXE_STREAM_PRESSURE_MB','JAXE_VRAM_TARGET_PCT') {
+        $prior[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key,$null)
+    }
+    foreach ($gen in 'RDNA2','RDNA3','NVIDIA','Intel') {
+        foreach ($size in 0,8,10,12,16) {
             foreach ($mode in 'Series X','Series S') {
                 foreach ($budget in 'Auto','3000 MB',"Game's own") {
-                    $map = [ordered]@{}
-                    $hw = @{Gen=$gen; VramGB=$size; IsAMD=($gen -ne 'Other')}
-                    Set-StreamPolicy $hw @{StreamBudget=$budget} $mode $map
-                    $auto = $budget -eq 'Auto' -and $size -le 12
-                    $trial = $auto -and $gen -eq 'RDNA2' -and $size -ge 10 -and $mode -eq 'Series X'
-                    if ($trial -ne ($map.JAXE_STREAM_PRESSURE_MB -eq 3000)) { throw "$gen $size $mode $budget" }
-                    if ($auto -ne ($map.JAXE_STREAM_AUTO -eq 1)) { throw 'Auto mismatch' }
-                    if ($auto -and $map.JAXE_STREAM_FLOOR_MB -ne $(if ($mode -eq 'Series S') {2000} else {3600})) { throw 'Floor mismatch' }
+                    foreach ($management in 'Auto','Off') {
+                        $map = [ordered]@{}
+                        $hw = @{Gen=$gen; VramGB=$size}
+                        Set-StreamPolicy $hw @{StreamBudget=$budget;MemoryManagement=$management} $mode $map
+                        if ($map.JAXE_MEMORY_AUTO -ne [int]($management -eq 'Auto')) { throw 'Profile mismatch' }
+                        if ($map.Contains('JAXE_VRAM_TARGET_PCT') -or $map.Contains('JAXE_STREAM_PRESSURE_MB')) { throw 'Runtime profile bypassed' }
+                        if ($budget -eq 'Auto') {
+                            if ($map.Contains('JAXE_STREAM_AUTO')) { throw 'Forced automatic pool' }
+                            if ($map.Contains('JAXE_STREAM_FLOOR_MB')) { throw 'Runtime floor bypassed' }
+                        } elseif ($map.JAXE_STREAM_AUTO -ne 0) { throw 'Manual pool override' }
+                    }
                 }
             }
         }
     }
-    $hw = @{Gen='RDNA2'; VramGB=12; IsAMD=$true}
-    foreach ($map in @(@{JAXE_STREAM_FLOOR_MB=3800}, @{JAXE_STREAM_PRESSURE_MB='0'}, @{JAXE_STREAM_AUTO='0'})) {
-        $copy = $map.Clone()
-        Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map
-        foreach ($key in $copy.Keys) { if ($map[$key] -ne $copy[$key]) { throw "Changed $key" } }
-        if ($copy.Contains('JAXE_STREAM_FLOOR_MB') -and $map.Contains('JAXE_STREAM_PRESSURE_MB')) { throw 'Custom floor bypassed' }
-    }
+    $map = @{JAXE_MEMORY_AUTO=0; JAXE_STREAM_FLOOR_MB=3800; JAXE_VRAM_TARGET_PCT=82}
+    Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map
+    if ($map.JAXE_MEMORY_AUTO -ne 0 -or $map.JAXE_STREAM_FLOOR_MB -ne 3800 -or $map.Contains("JAXE_STREAM_PRESSURE_MB") -or $map.JAXE_VRAM_TARGET_PCT -ne 82) { throw 'Manual override lost' }
+    $env:JAXE_MEMORY_AUTO='0'
+    $map=@{}
+    Set-StreamPolicy $hw @{StreamBudget='Auto'} 'Series X' $map
+    if ($map.Contains('JAXE_MEMORY_AUTO')) { throw 'Environment override lost' }
     'Stream policy checks passed'
-} finally { $env:JAXE_STREAM_PRESSURE_MB = $prior }
+} finally {
+    foreach ($key in $prior.Keys) { [Environment]::SetEnvironmentVariable($key,$prior[$key]) }
+}

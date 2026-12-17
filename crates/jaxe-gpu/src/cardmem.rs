@@ -123,7 +123,7 @@ impl Figures {
         let target = self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST));
         // `JAXE_VRAM_TARGET_PCT=<50..95>`: a lower target, as a share of the budget (8 GB cards: 88, from
         // victory-bogdy V1.8, where 94% ran close enough to the edge to hang the device and drop textures in bulk).
-        match target_pct() {
+        match target_pct().or_else(auto::percent) {
             Some(pct) => target.min(self.budget / 100 * pct),
             None => target,
         }
@@ -153,6 +153,7 @@ struct Look {
     frame: u64,
     at: Option<Instant>,
     figures: Option<Figures>,
+    shared: Option<(u64, u64)>,
     heaps: u64,
 }
 
@@ -160,6 +161,7 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     frame: 0,
     at: None,
     figures: None,
+    shared: None,
     heaps: 0,
 });
 /// The card's room under the target at the last look, with the count of
@@ -217,7 +219,7 @@ pub(crate) fn set_room(room: Option<u64>) {
 /// The figures of this frame and the streamed textures' heaps' bytes at the
 /// look that gave them; the system is asked at the first call of a frame
 /// (and after [`HELD`] where none begins). `None`: the system reports none.
-fn look() -> (Option<Figures>, u64) {
+fn look() -> (Option<Figures>, u64, Option<(u64, u64)>) {
     let frame = crate::frame::current();
     let mut l = LOOK
         .lock()
@@ -225,20 +227,16 @@ fn look() -> (Option<Figures>, u64) {
     if l.at
         .is_some_and(|at| l.frame == frame && at.elapsed() < HELD)
     {
-        return (l.figures, l.heaps);
+        return (l.figures, l.heaps, l.shared);
     }
     let asked = ASKED.load(Relaxed);
-    l.figures = crate::host::host()
-        .and_then(|h| h.video_memory())
-        .map(|[system, used, ..]| Figures {
-            budget: if asked == 0 {
-                system
-            } else {
-                system.min(asked)
-            },
-            system,
-            used,
-        });
+    let groups = crate::host::host().and_then(|h| h.video_memory());
+    l.shared = groups.map(|[_, _, budget, used]| (used, budget));
+    l.figures = groups.map(|[system, used, ..]| Figures {
+        budget: if asked == 0 { system } else { system.min(asked) },
+        system,
+        used,
+    });
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
     publish_room(
         &ROOM_LOOK,
@@ -250,7 +248,7 @@ fn look() -> (Option<Figures>, u64) {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    (l.figures, l.heaps)
+    (l.figures, l.heaps, l.shared)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -295,11 +293,12 @@ pub fn texture_drop_placed() {
     TEXTURE_DROP_PLACED.store(true, Relaxed);
 }
 
+pub(crate) mod auto;
 pub(crate) mod rx6000;
 
 /// Additional distance-aware reduction for the band selected by the title.
 pub fn texture_drop_for_band(band: u32) -> u32 {
-    rx6000::drop_at(band, texture_drop())
+    auto::drop_at(band, texture_drop())
 }
 
 /// The texture detail's line for the menu: empty when it takes effect.
@@ -315,11 +314,11 @@ pub fn texture_drop_status() -> String {
 /// what those heaps grew by since the frame's look, stays at or under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
-    let (Some(f), at_look) = look() else {
+    let (Some(f), at_look, _) = look() else {
         return true;
     };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(at_look));
-    f.used + grown + bytes <= f.target()
+    auto::level() == 0 && f.used + grown + bytes <= f.target()
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
