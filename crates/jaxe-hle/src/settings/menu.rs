@@ -1751,17 +1751,19 @@ fn show_hud(s: &State) {
     });
 }
 
-/// Starts the launcher again, once this process is gone, to start the game with the settings file as F10 left it
-/// (what takes effect only at a start: the resolution, the ultrawide size): `jaxe.ps1 -NoGui` beside the data folder
-/// the launcher passed (`JAXE_DATA_DIR`), from a hidden PowerShell that waits for this process first. The caller ends
-/// the title after.
+/// Restart through the same installation after F10 settings changes. Older
+/// launchers kept data directly below their install directory.
 fn restart_through_launcher() -> Result<(), String> {
-    let data = std::env::var_os("JAXE_DATA_DIR")
+    let root = std::env::var_os("JAXE_LAUNCHER_DIR")
         .filter(|d| !d.is_empty())
-        .ok_or("not started by the launcher (no JAXE_DATA_DIR)")?;
-    let root = std::path::Path::new(&data)
-        .parent()
-        .ok_or("no folder above the data folder")?;
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            let data = std::env::var_os("JAXE_DATA_DIR")?;
+            std::path::Path::new(&data)
+                .parent()
+                .map(std::path::Path::to_path_buf)
+        })
+        .ok_or("not started by the launcher (no launcher directory)")?;
     let script = root.join("jaxe.ps1");
     if !script.is_file() {
         return Err(format!("{} is not there", script.display()));

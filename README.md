@@ -9,6 +9,24 @@ shaders once (a progress bar shows it).
 No game files are included. Licensed under the GNU General Public License v3.0 or later (see LICENSE); a modified
 version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, OptiScaler, the mod menu, VI-Ultrawide by PicaroDL in `crates/jaxe-ultrawide`, MIT).
 
+## Saves and backups
+
+Updated Jaxe installations share saves, storage and in-game settings in
+`%LOCALAPPDATA%\jaxe\data`. Launcher preferences stay in each installation's
+`jaxe.ini`. On first use, Jaxe copies existing local progress from that installation
+and leaves the original files in place. If the shared folder already has saves,
+you can choose another installation manually.
+
+Close the game in both launchers before switching saves. In **Tools > Saves** choose
+**Import Saves from Other Launchers** to review compatible saves by source, date
+and slot. Jaxe searches Local, LocalLow and Roaming AppData, the game folder and
+neighboring installations. Use **Browse** for a custom location. Importing replaces all current
+slots with a copy. Later changes stay separate from the source launcher.
+
+**Restore Save Backup** lists snapshots made before imports and restores, plus
+the three most recent launch backups. New backups live in
+`%LOCALAPPDATA%\jaxe\backups`. Clearing the shader cache leaves them intact.
+
 ## AMDNR: disclaimer and credits
 
 AMDNR (Adaptive Motion & Depth Neural Renderer) is a separate, independent community project by **3z** ([3zwr1/AMD-NR---OptiScaler](https://github.com/3zwr1/AMD-NR---OptiScaler), GPL-3.0). It is not part of jaxe, and jaxe's developers did not write it.

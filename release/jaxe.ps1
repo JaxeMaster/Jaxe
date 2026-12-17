@@ -122,10 +122,50 @@ function Read-TitleInfo($dir) {
     [pscustomobject]@{ Exe = $exe; TitleId = $id.ToUpper() }
 }
 $GameExeName = ''
+$DataRoot = Join-Path $env:LOCALAPPDATA 'jaxe\data'
+$BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
+
+# Publish a complete copy in one rename. Never overwrite another install's progress.
+function Initialize-TitleData($id) {
+    if (-not $id) { return }
+    $target = Join-Path $DataRoot $id
+    $legacy = Join-Path $Root "data\$id"
+    if ($target -eq $legacy -or (Test-Path -LiteralPath "$target\saves")) { return }
+    if (!(Test-Path -LiteralPath $legacy -PathType Container)) { return }
+    $existing = Test-Path -LiteralPath $target -PathType Container
+    if ($existing -and !(Test-Path -LiteralPath "$legacy\saves" -PathType Container)) { return }
+    [void][IO.Directory]::CreateDirectory($DataRoot)
+    $stage = Join-Path $DataRoot ('.migration-' + [guid]::NewGuid())
+    try {
+        [void][IO.Directory]::CreateDirectory($stage)
+        if ($existing) {
+            # A settings-only launch can already have created this title folder.
+            # Publish saves last so an interrupted copy can be retried.
+            foreach ($part in 'storage','saves') {
+                if ((Test-Path -LiteralPath "$legacy\$part") -and !(Test-Path -LiteralPath "$target\$part")) {
+                    Copy-Item -LiteralPath "$legacy\$part" -Destination $stage -Recurse -Force -ErrorAction Stop
+                    [IO.Directory]::Move("$stage\$part", "$target\$part")
+                }
+            }
+        } else {
+            foreach ($item in Get-ChildItem -LiteralPath $legacy -Force) {
+                if ($item.Name -ne 'temp') { Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force -ErrorAction Stop }
+            }
+            [IO.Directory]::Move($stage, $target)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+}
+
 $TitleId = ''
 function Set-Title($dir) {
     $t = Read-TitleInfo $dir
-    if ($t) { $script:GameExeName = $t.Exe; $script:TitleId = $t.TitleId }
+    if ($t) {
+        Initialize-TitleData $t.TitleId
+        $script:GameExeName = $t.Exe
+        $script:TitleId = $t.TitleId
+    }
     [bool]$t
 }
 $Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
@@ -1185,7 +1225,7 @@ function Sync-FromGame {
 }
 function Sync-FromGameNow {
     if (-not $TitleId) { return $false }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'; $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     if (-not (Test-Path -LiteralPath $file) -or -not (Test-Path -LiteralPath $wroteFile)) { return $false }
     $inFile = @{}; $wrote = @{}
@@ -1240,7 +1280,7 @@ function Sync-FromGameNow {
 # menu, and F10's value is kept and taken into the launcher's Detail choice (it used to be written over at every Play).
 function Set-GameSettings($game) {
     if (-not $TitleId) { return }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
     $wroteFile = Join-Path $dir 'launcher-wrote.ini'
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -2612,9 +2652,9 @@ function Start-Game($s, $hw) {
     if (-not $keroOn) { [void](Set-Kerosene $false) }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
     Initialize-Cache
-    Install-BundledSave
     [void](Sync-FromGame)
     $l = Get-Launch $hw $s
+    if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
     if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
         Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
@@ -2714,14 +2754,15 @@ function Start-Game($s, $hw) {
     Set-GameSettings $l.Game
     # A benchmark's own data folder takes the game settings just written.
     if ($l.Env.JAXE_DATA_DIR -and $TitleId) {
-        Copy-Item -LiteralPath (Join-Path $Root "data\$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
+        Copy-Item -LiteralPath (Join-Path $DataRoot "$TitleId\settings.ini") -Destination (Join-Path $l.Env.JAXE_DATA_DIR "$TitleId\settings.ini") -Force -ErrorAction SilentlyContinue
     }
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $env:JAXE_GAME_DIR = $s.GameDir
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"
+    $env:JAXE_LAUNCHER_DIR = $Root
+    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot
     $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
-    New-Item -ItemType Directory -Force "$Root\logs", "$Root\data" | Out-Null
+    New-Item -ItemType Directory -Force "$Root\logs", $DataRoot | Out-Null
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "$Root\logs\run-$stamp.log"
     if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
@@ -2742,16 +2783,9 @@ function Start-Game($s, $hw) {
     }
     $a = @('run', "`"$(Join-Path $s.GameDir $GameExeName)`"", '--execute') + $l.Cmd + @('--')
     if ($s.Intro -eq 'Skip') { $a += '-skipToIIS' }
-    # Rolling save backup: a copy of data\<title id>\saves before every start; the 3 newest copies are kept.
-    try {
-        $saveDir = Join-Path $Root "data\$TitleId\saves"
-        if ($TitleId -and (Test-Path -LiteralPath $saveDir -PathType Container) -and @(Get-ChildItem -LiteralPath $saveDir -Force -ErrorAction SilentlyContinue).Count) {
-            $bkRoot = Join-Path $Root "data\$TitleId\auto-backups"
-            New-Item -ItemType Directory -Force $bkRoot | Out-Null
-            Copy-Item -LiteralPath $saveDir -Destination (Join-Path $bkRoot "save-$(Get-Date -Format 'yyyyMMdd-HHmmss')") -Recurse -Force -ErrorAction Stop
-            Get-ChildItem -LiteralPath $bkRoot -Directory -Filter 'save-*' | Sort-Object Name -Descending | Select-Object -Skip 3 | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-        }
-    } catch { }
+    if (!$l.Env.JAXE_DATA_DIR) {
+        try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
+    }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
     Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
 }
@@ -2769,7 +2803,7 @@ function Reset-Shaders {
 # A save shipped with the release (saves\*.zip): put in place at the first start of an install that has none.
 function Install-BundledSave {
     if (-not $TitleId) { return }
-    $saves = Join-Path $Root "data\$TitleId\saves"
+    $saves = Join-Path $DataRoot "$TitleId\saves"
     if (Test-Path -LiteralPath $saves) { if (@(Get-ChildItem -LiteralPath $saves -Recurse -Directory | Where-Object Name -match '^(SARC\d+|Player)~').Count) { return } }
     $zip = @(Get-ChildItem -LiteralPath (Join-Path $Root 'saves') -Filter '*.zip' -ErrorAction SilentlyContinue) | Select-Object -First 1
     if ($zip) { Import-SaveFrom $zip.FullName $true }
@@ -2792,46 +2826,288 @@ function Import-Save {
     Import-SaveFrom $d.FileName $false
 }
 
-function Import-SaveFrom($file, $quiet) {
-    $data = Join-Path $Root 'data'; $id = $TitleId
-    $d = [pscustomobject]@{ FileName = $file }
-    $here = Join-Path $data $id
-    $backup = Join-Path $data "save-backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    $tmp = Join-Path $env:TEMP "jaxe-save-$(Get-Random)"
-    $replace = {
-        param($src, $part)
-        $to = Join-Path $here $part
-        if (Test-Path -LiteralPath $to) { New-Item -ItemType Directory -Force $backup | Out-Null; Move-Item -LiteralPath $to (Join-Path $backup (Split-Path $part -Leaf)) }
-        New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
-        Copy-Item -LiteralPath $src $to -Recurse
-    }
+function Backup-LaunchSave {
+    if (!$TitleId) { return }
+    $here = Join-Path $DataRoot $TitleId
+    if (!(Test-Path -LiteralPath "$here\saves" -PathType Container)) { return }
+    if (!(Get-ChildItem -LiteralPath "$here\saves" -Force)) { return }
+    $base = Join-Path $BackupRoot "$TitleId\auto"
+    $stage = Join-Path $base ('.pending-' + [guid]::NewGuid())
     try {
-        if ($d.FileName -like '*.exe') {
-            $dir = Split-Path $d.FileName
-            $mine = [IO.Path]::GetFullPath($here).TrimEnd('\')
-            $from = @((Join-Path $dir "data\$id"), (Join-Path (Split-Path $dir) "data\$id"), (Join-Path $env:LOCALAPPDATA "jaxe\data\$id")) |
-                Where-Object { [IO.Path]::GetFullPath($_).TrimEnd('\') -ne $mine -and (Test-Path -LiteralPath (Join-Path $_ 'saves')) } | Select-Object -First 1
-            if (-not $from) { Show-Msg 'No save for this game found for that install. Nothing was imported.' 'OK' 'Error' | Out-Null; return }
-            foreach ($part in 'saves', 'storage') { if (Test-Path -LiteralPath (Join-Path $from $part)) { & $replace (Join-Path $from $part) $part } }
-            $what = "the save from $from"
-        } else {
-            # A save folder as it is (not zipped) is copied the same way as a zip's contents.
-            if (Test-Path -LiteralPath $d.FileName -PathType Container) { New-Item -ItemType Directory -Force $tmp | Out-Null; Copy-Item -LiteralPath $d.FileName (Join-Path $tmp 'in') -Recurse }
-            else { Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($d.FileName, $tmp) }
-            $dirs = @(Get-ChildItem -LiteralPath $tmp -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
-            if (-not $dirs.Count) { Show-Msg 'No save slots found in that zip (expected SARC...~ or Player~ folders). Nothing was imported.' 'OK' 'Error' | Out-Null; return }
-            $slot = Join-Path $tmp 'slot'
-            New-Item -ItemType Directory -Force $slot | Out-Null
-            foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName (Join-Path $slot $x.Name) -Recurse }
-            & $replace $slot "saves\0009000000000001\00000000-0000-0000-0000-0000$($id.ToLower())"
-            $storage = @(Get-ChildItem -LiteralPath $tmp -Directory -Recurse | Where-Object Name -eq 'storage') | Select-Object -First 1
-            if ($storage) { & $replace $storage.FullName 'storage' }
-            $what = "$($dirs.Count) save folder(s)$(if ($storage) { ' and storage' })"
+        [void][IO.Directory]::CreateDirectory($stage)
+        foreach ($part in 'saves','storage') {
+            if (Test-Path -LiteralPath "$here\$part") { Copy-Item -LiteralPath "$here\$part" -Destination $stage -Force -Recurse }
         }
-        $kept = if (Test-Path -LiteralPath $backup) { "`nThe previous save was moved to $backup." } else { '' }
-        if (-not $quiet) { Show-Msg "Imported $what.$kept" | Out-Null }
-    } catch { if (-not $quiet) { Show-Msg "Import failed: $($_.Exception.Message)" 'OK' 'Error' | Out-Null } }
-    finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
+        if (!(Test-Path -LiteralPath "$stage\storage")) { [IO.File]::WriteAllText("$stage\no-storage", '') }
+        [IO.Directory]::Move($stage, "$base\save-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')")
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+    Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' | Sort-Object Name -Descending |
+        Select-Object -Skip 3 | ForEach-Object {
+            if ($_.Name -match '^save-\d{8}-\d{6}-\d{3}$' -and !$_.LinkType) {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force
+            }
+        }
+}
+
+# The launcher only auto-detects the title and account used by this build.
+function Get-SaveAccount {
+    "0009000000000001\00000000-0000-0000-0000-0000$($TitleId.ToLowerInvariant())"
+}
+
+# XGameSave reads the highest committed v<N>, never a partial v<N>.new.
+# Its manifest contains length-prefixed UTF-8 strings followed by numbered blobs on disk.
+function Get-SaveSlots($profile) {
+    foreach ($slot in Get-ChildItem -LiteralPath $profile -Directory -Force) {
+        if ($slot.Name -notmatch '^(SARC\d+|Player)~') { continue }
+        $name = $Matches[1]
+        $version = Get-ChildItem -LiteralPath $slot.FullName -Directory |
+            Where-Object Name -match '^v\d+$' | Sort-Object { [uint64]$_.Name.Substring(1) } -Descending | Select-Object -First 1
+        if (!$version) { throw "No committed save in $name." }
+        $manifest = Get-Item -LiteralPath "$($version.FullName)\manifest"
+        $reader = [IO.BinaryReader]::new($manifest.OpenRead())
+        try {
+            $count = 0
+            while ($reader.BaseStream.Position -lt $reader.BaseStream.Length) {
+                $length = $reader.ReadUInt32()
+                if ($length -gt 65536 -or $length -gt ($reader.BaseStream.Length - $reader.BaseStream.Position)) {
+                    throw "Invalid manifest in $name."
+                }
+                $value = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($length))
+                if (!$count -and $value -cne $name) { throw "Wrong container name in $name." }
+                if ($count -ge 2) {
+                    $blob = [IO.FileInfo]::new("$($version.FullName)\$($count - 2)")
+                    if (!$blob.Exists -or ($value -eq 'Save Game Data' -and !$blob.Length)) {
+                        throw "Missing save data in $name."
+                    }
+                }
+                $count++
+            }
+            if ($count -lt 3) { throw "Empty save in $name." }
+        } finally { $reader.Dispose() }
+        [pscustomobject]@{ Name = $name; Date = $manifest.LastWriteTime }
+    }
+}
+
+# Look one level below each application for vendor/build subfolders. Only
+# inspect save files when a folder matches the active title and account.
+function Get-LauncherRoots {
+    foreach ($dir in @($Root, $s.GameDir, $env:LARP_DATA_DIR, $env:DARNER_HOME)) {
+        if ($dir -and [IO.Path]::IsPathRooted($dir)) { $dir }
+    }
+    $portable = Split-Path $Root
+    $low = Join-Path (Split-Path $env:LOCALAPPDATA) 'LocalLow'
+    foreach ($parent in @($portable, $env:LOCALAPPDATA, $env:APPDATA, $low)) {
+        if (!$parent) { continue }
+        foreach ($app in Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue) {
+            if ($app.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($app.Name -in 'Temp','Microsoft','Packages','Windows','CrashDumps' -or $app.Name -like '*blyatware*') { continue }
+            $app.FullName
+            if ($parent -eq $portable) { continue }
+            foreach ($build in Get-ChildItem -LiteralPath $app.FullName -Directory -Force -ErrorAction SilentlyContinue) {
+                if ($build.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+                if ($build.Name -in 'cache','logs','backups','temp','saves','webview','GPUCache','node_modules') { continue }
+                $build.FullName
+            }
+        }
+    }
+}
+
+function Get-SaveSources([switch]$Restore) {
+    $candidates = [ordered]@{}
+    if ($Restore) {
+        foreach ($base in @("$BackupRoot\$TitleId", "$BackupRoot\$TitleId\auto", "$DataRoot\$TitleId\auto-backups")) {
+            foreach ($dir in Get-ChildItem -LiteralPath $base -Directory -Filter 'save-*' -ErrorAction SilentlyContinue) {
+                $path = "$($dir.FullName)\saves"
+                if ($base -like '*\auto-backups') { $path = $dir.FullName }
+                $kind = if ($base -eq "$BackupRoot\$TitleId") { 'Before import or restore' } else { 'Before launch' }
+                $candidates[$path] = $kind
+            }
+        }
+    } else {
+        $account = Get-SaveAccount
+        foreach ($dir in Get-LauncherRoots) {
+            if ($dir -like '*blyatware*') { continue }
+            foreach ($path in @("$dir\data\$TitleId\saves", "$dir\$TitleId\saves", "$dir\saves")) {
+                if (![IO.Directory]::Exists("$path\$account")) { continue }
+                $path = [IO.Path]::GetFullPath($path)
+                if ($path -eq "$DataRoot\$TitleId\saves" -or $candidates.Contains($path)) { continue }
+                $label = Split-Path $dir -Leaf
+                if ($label -in 'data','saved',$TitleId) { $label = Split-Path (Split-Path $dir) -Leaf }
+                if ($label -eq 'app.skuza.vodka') { $label = 'VODKA' }
+                if ($label -eq 'larp') { $label = 'LarpCity' }
+                if ($label -eq 'revictory') { $label = 'ReVIctory' }
+                $candidates[$path] = $label
+            }
+        }
+    }
+    foreach ($path in $candidates.Keys) {
+        try {
+            $slots = @(Get-SaveSlots (Join-Path $path (Get-SaveAccount)))
+            $story = @($slots | Where-Object Name -like 'SARC*')
+            if (!$slots.Count -or (!$Restore -and !$story.Count)) { continue }
+            $date = if ($Restore) {
+                $folder = if ((Split-Path $path -Leaf) -eq 'saves') { Split-Path $path } else { $path }
+                (Get-Item -LiteralPath $folder).CreationTime
+            } else { ($story | Sort-Object Date -Descending)[0].Date }
+            [pscustomobject]@{
+                Name = $candidates[$path]; Path = $path; Date = $date
+                Slots = if ($story.Count) { $story.Name -join ', ' } else { 'Player' }
+            }
+        } catch { Write-Verbose "Skipping $path ($($_.Exception.Message))" }
+    }
+}
+
+# Stage before touching the live save. Both roots are on the same volume.
+function Install-SaveSet($stage, [switch]$ClearStorage) {
+    if (Get-Process jaxe,jaxe-rx6000,jaxe-rx6000-auto,jaxe-irradiance-limit -ErrorAction SilentlyContinue |
+        Where-Object { $_.Id -ne $script:barPid }) { throw 'Close the game first.' }
+    $here = Join-Path $DataRoot $TitleId
+    $backup = Join-Path $BackupRoot "$TitleId\save-$(Get-Date -Format 'yyyyMMdd-HHmmss-fff')"
+    $parts = @('saves')
+    if ($ClearStorage -or (Test-Path -LiteralPath "$stage\storage")) { $parts += 'storage' }
+    [void][IO.Directory]::CreateDirectory($here)
+    $moved = @()
+    $installed = @()
+    # Serialize imports across Jaxe installations.
+    $lock = [IO.File]::Open("$here\.import.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        if ((Test-Path -LiteralPath "$here\saves") -or ($parts.Count -gt 1 -and (Test-Path -LiteralPath "$here\storage"))) {
+            if (Test-Path -LiteralPath $backup) { throw 'Backup already exists. Try again.' }
+            [void][IO.Directory]::CreateDirectory($backup)
+            # A save-only preset retains the live storage. Snapshot it for a later restore.
+            if (!(Test-Path -LiteralPath "$here\storage")) {
+                [IO.File]::WriteAllText("$backup\no-storage", '')
+            } elseif ($parts.Count -eq 1) {
+                Copy-Item -LiteralPath "$here\storage" -Destination $backup -Force -Recurse
+            }
+        }
+        foreach ($part in $parts) {
+            if (Test-Path -LiteralPath "$here\$part") {
+                [IO.Directory]::Move("$here\$part", "$backup\$part")
+                $moved += $part
+            }
+        }
+        foreach ($part in $parts) {
+            if (Test-Path -LiteralPath "$stage\$part") {
+                [IO.Directory]::Move("$stage\$part", "$here\$part")
+                $installed += $part
+            }
+        }
+    } catch {
+        foreach ($part in $installed) { [IO.Directory]::Move("$here\$part", "$stage\$part") }
+        foreach ($part in $moved) { [IO.Directory]::Move("$backup\$part", "$here\$part") }
+        throw
+    } finally { $lock.Dispose() }
+    if ($moved.Count) { return $backup }
+}
+
+function Import-SaveFrom($file, $quiet, [switch]$Restore) {
+    $stage = Join-Path $DataRoot ('.import-' + [guid]::NewGuid())
+    try {
+        if (!$TitleId) { throw 'Pick the game folder first.' }
+        $src = (Get-Item -LiteralPath $file).FullName
+        if (!$Restore -and $src -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
+        [void][IO.Directory]::CreateDirectory($stage)
+        if ($src -like '*.exe') {
+            $dir = Split-Path $src
+            $src = @("$dir\data\$TitleId", "$(Split-Path $dir)\data\$TitleId") |
+                Where-Object { Test-Path -LiteralPath "$_\saves" } | Select-Object -First 1
+            if (!$src) { throw 'No separate saves found beside this executable. New Jaxe builds already share saves.' }
+        } elseif ($src -like '*.zip') {
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [IO.Compression.ZipFile]::ExtractToDirectory($src, "$stage\in")
+            $src = "$stage\in"
+        }
+        foreach ($candidate in @("$src\data\$TitleId", "$src\$TitleId", $src)) {
+            if (Test-Path -LiteralPath "$candidate\saves" -PathType Container) { $src = "$candidate\saves"; break }
+        }
+        if ($src -eq "$DataRoot\$TitleId\saves") { throw 'That is the active Jaxe save. Pick another source.' }
+        $account = Get-SaveAccount
+        $storage = if ((Split-Path $src -Leaf) -eq 'saves') { "$(Split-Path $src)\storage" }
+        if (Test-Path -LiteralPath "$src\$account" -PathType Container) {
+            Copy-Item -LiteralPath $src -Destination "$stage\saves" -Recurse -Force
+        } else {
+            # Loose slots and presets can have arbitrary wrapper directories.
+            if ($stage.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Select a specific save folder.' }
+            $dirs = @(Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
+            if ($dirs.FullName -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
+            if (!$dirs.Count) { throw 'No save slots found. Select a folder containing SARC or Player folders.' }
+            if (@($dirs | ForEach-Object { $_.Parent.FullName } | Select-Object -Unique).Count -gt 1) { throw 'Multiple profiles found. Select a single save folder.' }
+            $slot = "$stage\saves\$account"
+            [void][IO.Directory]::CreateDirectory($slot)
+            foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName -Destination $slot -Recurse -Force }
+            if (!$storage) {
+                $storage = (Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
+            }
+        }
+        $slots = @(Get-SaveSlots "$stage\saves\$account")
+        if (!$slots.Count -or (!$Restore -and !($slots | Where-Object Name -like 'SARC*'))) {
+            throw 'No complete story save found.'
+        }
+        if ($storage -and (Test-Path -LiteralPath $storage -PathType Container)) {
+            Copy-Item -LiteralPath $storage -Destination "$stage\storage" -Recurse -Force
+        }
+        # Older rolling backups only contained saves. Preserve storage for those.
+        $clearStorage = $Restore -and (Test-Path -LiteralPath "$(Split-Path $src)\no-storage")
+        $backup = Install-SaveSet $stage -ClearStorage:$clearStorage
+        if (!$quiet) {
+            $message = if ($Restore) { 'Save restored.' } else { 'Save imported.' }
+            if ($backup) { $message += [Environment]::NewLine + "Previous save backed up in $backup" }
+            Show-Msg $message | Out-Null
+        }
+    } catch {
+        $action = if ($Restore) { 'Restore' } else { 'Import' }
+        if (!$quiet) { Show-Msg "$action failed. $($_.Exception.Message)" 'OK' 'Error' | Out-Null }
+        else { Write-Warning "$action failed. $($_.Exception.Message)" }
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Show-SavePicker([switch]$Restore) {
+    Read-Form
+    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
+    $verb = if ($Restore) { 'Restore' } else { 'Import' }
+    $dlg = New-UiDialog "$verb save" 680 460 -Resizable
+    $dlg.Win.MinWidth = 400
+    $dlg.Win.MinHeight = 260
+    $list = New-Object Windows.Controls.ScrollViewer
+    $list.VerticalScrollBarVisibility = 'Auto'
+    $stack = New-Stack
+    $list.Content = $stack
+    [void]$dlg.Body.Children.Add($list)
+    $items = @(Get-SaveSources -Restore:$Restore | Sort-Object Date -Descending)
+    if (!$items.Count) {
+        $hint = if ($Restore) { 'No compatible backups found yet.' } else { 'No compatible saves detected. Browse to a folder containing your saves.' }
+        [void]$stack.Children.Add((New-Tb $hint 14 'MutedBrush' -Wrap))
+    }
+    foreach ($item in $items) {
+        $button = New-Object Windows.Controls.Button
+        $button.Style = Sty 'TCard'
+        $button.Margin = '0,5,8,5'
+        $button.Tag = $item.Path
+        $lines = New-Stack
+        $heading = "$($item.Name)    $($item.Date.ToString('yyyy-MM-dd HH:mm:ss'))"
+        [void]$lines.Children.Add((New-Tb $heading 14 'TextBrush' 'SemiBold' -Wrap))
+        [void]$lines.Children.Add((New-Tb "Slots  $($item.Slots)" 13 'AccentBrush' -Wrap))
+        [void]$lines.Children.Add((New-Tb $item.Path 12 'MutedBrush' -Wrap))
+        $button.Content = $lines
+        $button.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
+        [void]$stack.Children.Add($button)
+    }
+    if (!$Restore) {
+        [void](Add-DialogButton $dlg 'Browse...' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
+    }
+    [void](Add-DialogButton $dlg 'Cancel' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void]$dlg.Win.ShowDialog()
+    $picked = $dlg.Win.Tag
+    if ($picked -eq 'browse') { $picked = Select-Folder 'Pick an installation, data or saves folder' }
+    if (!$picked) { return }
+    if ((Show-Msg "$verb from $picked? All current slots will be backed up and replaced. Close both games before continuing." 'YesNo' 'Question') -eq 'Yes') {
+        Import-SaveFrom $picked $false -Restore:$Restore
+    }
 }
 
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
@@ -2931,7 +3207,7 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
 function Reset-GameSettings {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
-    $file = Join-Path $Root "data\$TitleId\settings.ini"
+    $file = Join-Path $DataRoot "$TitleId\settings.ini"
     if (Test-Path -LiteralPath $file) { Move-Item -LiteralPath $file "$file.old" -Force }
     Show-Msg "In-game settings reset (the old file is settings.ini.old). The launcher's profile applies at the next Play." | Out-Null
 }
@@ -3016,7 +3292,7 @@ function New-LogBundle([int]$TailChars = 0) {
         }
     }
     if ($TitleId) {
-        $data = Join-Path $Root "data\$TitleId"
+        $data = Join-Path $DataRoot "$TitleId"
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
     }
@@ -3081,7 +3357,7 @@ function Get-CrashHeadline {
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
-        $history = Join-Path $Root "data\$TitleId\crashes.log"
+        $history = Join-Path $DataRoot "$TitleId\crashes.log"
         if (Test-Path -LiteralPath $history) {
             $match = $pattern.Match((Read-ReportTail $history 400000))
             while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
@@ -3176,7 +3452,8 @@ function Start-Compile {
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
-    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = "$Root\data"; $env:JAXE_GAME_DIR = $s.GameDir
+    $env:JAXE_LAUNCHER_DIR = $Root
+    $env:JAXE_CACHE_DIR = $Cache; $env:JAXE_DATA_DIR = $DataRoot; $env:JAXE_GAME_DIR = $s.GameDir
     try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru }
     catch { Show-Msg "Windows did not let jaxe.exe start ($($_.Exception.Message)).`nIf a security prompt or your antivirus asked about jaxe.exe, allow it, then Compile Shaders again." 'OK' 'Warning' | Out-Null; return }
     # Waited for with the window still answering (as Invoke-Background does), not with Start-Process -Wait: a window
@@ -7135,7 +7412,8 @@ CUSTOM LAUNCHER EDITION (VS. STOCK JAXE)
 6. Play Tab Upgrades, Custom Profile Slots & Auto-Backups
    - Expanded {STAR} Ultra - Maxed PC, High End - Series X and Low End - Series S preset cards, live shader cache size (GB) & active mod counter on the hardware card, and quick-open buttons for Game Folder and Saves/Data.
    - Two persistent custom profile slots (Slot 1 & Slot 2 saved in profiles.json) for 1-click full-setup switching.
-   - Automatic rolling save backups (data\<title id>\auto-backups\, keeping the 3 newest copies) before every launch.
+   - Shared saves and in-game settings in %LOCALAPPDATA%\jaxe\data. Tools > Saves can import from another launcher or restore a backup.
+   - Backups in %LOCALAPPDATA%\jaxe\backups include the three most recent launches and separate copies made before imports and restores.
 
 7. Keyboard Shortcuts, ? Controls & Switches References
    - PLAY - F5 launch button; 1-6 (or NumPad 1-6) jump to tabs; Ctrl+Tab cycles tabs; F5 or Ctrl+Enter launches; Esc leaves text boxes or clears search.
@@ -9982,7 +10260,7 @@ $openGame.Add_Click({
 $openSaves.Add_Click({
     Read-Form
     if (-not (Set-Title $s.GameDir) -or -not $TitleId) { Show-Msg 'Pick the game folder first (Browse...).' 'OK' 'Warning' | Out-Null; return }
-    $dir = Join-Path $Root "data\$TitleId"
+    $dir = Join-Path $DataRoot "$TitleId"
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { Show-Msg "There is no save or data folder yet ($dir). The game makes it the first time it runs." | Out-Null; return }
     Start-Process -FilePath $dir
 })
@@ -10740,6 +11018,8 @@ Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Where the compiled shaders are 
     Show-Msg "The shader cache is now in $new." | Out-Null
     Update-Status $true
 }
+Add-Tool 'Saves' 'E8B5' 'Import Saves from Other Launchers' "Search AppData and nearby installations automatically. Review save dates and slots, or browse to another folder." { Show-SavePicker }
+Add-Tool 'Saves' 'E777' 'Restore Save Backup' "Recover a previous save from before a launch or import. Your current save is backed up first." { Show-SavePicker -Restore }
 Add-Tool 'Saves' 'E8B5' 'Import Save Folder' "Pick a folder (not zipped) that holds your save: the SARC0000~... folders, or a folder above them (a whole old install's data folder works). The save you have now is backed up first." {
     Read-Form
     if (-not (Set-Title $s.GameDir)) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
@@ -11534,7 +11814,7 @@ $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 # launcher offers to send or save the logs at its next start: players rarely find a logs button.
 function Ask-CrashUpload {
     if (-not $TitleId) { return }
-    $data = Join-Path $Root "data\$TitleId"
+    $data = Join-Path $DataRoot "$TitleId"
     $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
         @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
