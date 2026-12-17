@@ -10966,6 +10966,14 @@ function Update-FixRows {
         $fxR.Reset.Visibility = $(if ($fxOn) { 'Visible' } else { 'Collapsed' })
         Res $fxR.Card 'BorderBrush' $(if ($fxOn) { 'AccentBrush' } else { 'LineBrush' })
     }
+    # The Fixes tab in the sidebar shows how many fixes are applied, as the settings tabs show their changed settings.
+    foreach ($fxPg in $script:uiPages) {
+        if ($fxPg.Key -ne 'Fixes' -or -not $fxPg.Badge) { continue }
+        $fxN = @($script:fixRows | Where-Object { Test-Fix $_.Fix }).Count
+        $fxPg.Badge.Visibility = $(if ($fxN -gt 0) { 'Visible' } else { 'Collapsed' })
+        $fxPg.BadgeText.Text = [string]$fxN
+        $fxPg.Badge.ToolTip = "$fxN " + $(if ($fxN -ne 1) { TL 'ui.fixCountMany' 'fixes applied' } else { TL 'ui.fixCountOne' 'fix applied' })
+    }
 }
 foreach ($fxItem in $FixList) {
     $fxCard = New-Card '20,18'; $fxCard.Margin = '0,0,0,12'
@@ -11001,6 +11009,7 @@ foreach ($fxItem in $FixList) {
     $script:fixRows += [pscustomobject]@{ Fix = $fxItem; State = $fxSt; Apply = $fxAb; Reset = $fxRb; Card = $fxCard }
 }
 $xt.Add_TextChanged({ if ($script:fixRows) { Update-FixRows } })
+Update-FixRows  # so the Fixes tab shows its count from the start, not only once the page is opened
 
 # =============================== search ===============================
 # Every setting of Graphics, Detail and System is matched by its name or help text (every typed word must be in it).
