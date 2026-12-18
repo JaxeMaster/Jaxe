@@ -20,14 +20,21 @@ function Update-UiNow { }
 function Set-UiBusy($on) { $script:busy = $on }
 function TL($key,$fallback) { $fallback }
 function Get-Val($box) { $box }
+function Set-Val($key) { $boxes[$key] = $s[$key] }
+function Show-Toast($text) { $script:toast = $text }
 function Save-Logs { $script:saves++ }
-function Show-Msg($text,$buttons='OK') {
+function Show-Msg($text,$buttons='OK',$icon,$buttonText,$option) {
     if ($script:busy) { throw 'Dialog opened while busy' }
     if ($script:failOpen) { $script:failOpen = $false; throw 'Simulated dialog failure' }
     if ($script:reenter) {
         $script:reenter = $false
         $script:seenAtPrompt = $s.CrashSeen
         Ask-CrashUpload
+    }
+    if ($option) {
+        $script:offers++
+        if ($option.Checked) { throw 'Preselected GPU capture' }
+        $option.Checked = $script:chooseCapture
     }
     $script:lastText = $text
     $script:dialogs += $buttons
@@ -47,7 +54,10 @@ function Send-Report($kind) {
 function Reset-Case([string[]]$buttons = @(), [string[]]$replies = @()) {
     $script:answers = [Collections.Queue]::new($buttons)
     $script:results = [Collections.Queue]::new($replies)
-    $script:s = [ordered]@{CrashReports='Ask'; CrashSeen=''; CrashFix='Auto'}
+    $script:s = [ordered]@{CrashReports='Ask'; CrashSeen=''; CrashFix='Auto'; CrashData='Off'; DebugMode='Off'}
+    $script:offers = 0
+    $script:chooseCapture = $false
+    $script:toast = ''
     $script:boxes = @{}
     $script:dialogs = @()
     $script:saves = 0
@@ -83,6 +93,55 @@ try {
     [IO.File]::WriteAllText($log, "device removed diagnostic enabled`njaxe: first-chance exception`ntitle: suspending (quit)")
     Ask-CrashUpload
     Check-Case '' 0 0
+
+    # The optional checkbox shares the existing prompt. Only a deliberate
+    # send or save arms the next game, never closing or cancelling.
+    [IO.File]::WriteAllText($log,$failure)
+    foreach ($case in @(
+        @{ Mode='Ask'; Buttons=@('Yes','OK'); Responses=@(''); Choose=$true; Arm=$true; Dialogs='YesNoCancel,OK'; Sends=1; Saves=0 },
+        @{ Mode='Ask'; Buttons=@('No'); Choose=$true; Arm=$true; Dialogs='YesNoCancel'; Sends=0; Saves=1 },
+        @{ Mode='Ask'; Buttons=@('No'); Choose=$false; Arm=$false; Dialogs='YesNoCancel'; Sends=0; Saves=1 },
+        @{ Mode='Ask'; Buttons=@('Cancel'); Choose=$true; Arm=$false; Dialogs='YesNoCancel'; Sends=0; Saves=0 },
+        @{ Mode='Never'; Buttons=@('Yes'); Choose=$true; Arm=$true; Dialogs='YesNo'; Sends=0; Saves=1 },
+        @{ Mode='Never'; Buttons=@('No'); Choose=$true; Arm=$false; Dialogs='YesNo'; Sends=0; Saves=0 }
+    )) {
+        Reset-Case $case.Buttons @($case.Responses | Where-Object { $null -ne $_ })
+        $s.CrashReports = $case.Mode
+        $boxes.CrashData = 'Off'
+        $script:chooseCapture = $case.Choose
+        Ask-CrashUpload
+        Check-Case $case.Dialogs $case.Sends $case.Saves
+        $expected = if ($case.Arm) { 'Next game' } else { 'Off' }
+        if ($script:offers -ne 1 -or $s.CrashData -ne $expected -or $boxes.CrashData -ne $expected -or
+            "CrashData=$expected" -notin (Get-Content $Ini) -or $s.CrashReports -ne $case.Mode) { throw 'Wrong GPU capture consent' }
+    }
+    Reset-Case @() @('')
+    $s.CrashReports = 'Always'
+    Ask-CrashUpload
+    Check-Case '' 1 0
+    if ($s.CrashData -ne 'Off' -or $script:toast -notlike '*Next game*') { throw 'Automatic report should only show a tip' }
+    foreach ($setting in 'On','Next game','Debug') {
+        Reset-Case @('Cancel')
+        if ($setting -eq 'Debug') { $boxes.DebugMode = 'On' } else { $boxes.CrashData = $setting }
+        Ask-CrashUpload
+        Check-Case 'YesNoCancel' 0 0
+        if ($script:offers) { throw 'Offered duplicate diagnostics' }
+    }
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log,"device removed diagnostic enabled`njaxe: unhandled exception 0xc0000005")
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+    if ($script:offers) { throw 'Offered GPU capture on a CPU crash' }
+    Remove-Item -LiteralPath $log
+    foreach ($gpuLast in $false,$true) {
+        Reset-Case @('Cancel')
+        $latest = if ($gpuLast) { $failure } else { 'jaxe: panic on thread main' }
+        [IO.File]::WriteAllText($record,"unix time 1, process 2`n$failure`nunix time 2, process 3`n$latest")
+        Ask-CrashUpload
+        Check-Case 'YesNoCancel' 0 0
+        if ([bool]$script:offers -ne $gpuLast) { throw 'Used the wrong GPU crash record' }
+    }
+    Remove-Item -LiteralPath $record
 
     # A missing crash record must not suppress a terminal failure. A running
     # game defers the prompt. Multiple timer ticks and reopening do not repeat it.

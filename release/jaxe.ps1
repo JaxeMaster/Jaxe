@@ -406,9 +406,8 @@ function Load-Settings {
         $s.SmoothOnce = '5'
         if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
     }
-    # 2026.12.12: the crash data is on for the first run after this change on an AMD card, so a device
-    # removal names the shader that caused it. It costs about 13 % of the frame rate while it is on,
-    # so it is off again after that run (the setting itself is left as the player had it).
+    # Step 6 requests DRED on the first AMD game launch, without changing
+    # the player's Crash data setting or enabling binary GPU captures.
     if ([int]$s.SmoothOnce -lt 6) {
         $s.SmoothOnce = '6'
         if ($NoGui -and (Test-Path -LiteralPath $Ini)) { Save-Settings $s }
@@ -955,7 +954,7 @@ function Set-LensEffects($hw, $s, $envMap) {
     if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
 }
 
-function Get-Launch($hw, $s) {
+function Get-Launch($hw, $s, [switch]$ForGame) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
     if ($s.AmdNrOtterRR -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off') { $c = [ordered]@{}; foreach ($k in @($s.Keys)) { $c[$k] = $s[$k] }; $c.AmdNrOtterRR = 'Off'; $c.AmdNrRayRegen = 'Off'; $s = $c }
@@ -1282,15 +1281,12 @@ function Get-Launch($hw, $s) {
     # 24 GB RAM or more: every compute pipeline is made while loading, none at its first use in play (players' 2-10 s
     # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
     if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
-    if ($s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
-    # The first run after this change on an AMD card: the crash data is on, so a device removal names
-    # the shader that caused it. It is off again from the next run on.
-    elseif ($hw.IsAMD -and $s.SmoothOnce -eq '6' -and -not (Test-Path -LiteralPath (Join-Path $Root 'logs\dred-once'))) {
-        $e.JAXE_D3D12_DRED = 1
-        # The folder first (a directory, not a file), then the marker in it.
-        New-Item -ItemType Directory -Path (Join-Path $Root 'logs') -Force | Out-Null
-        New-Item -ItemType File -Path (Join-Path $Root 'logs\dred-once') -Force | Out-Null
-    }
+    # Summaries, settings sync and shader compilation call Get-Launch too.
+    # Only Start-Game can spend a one-shot request, after process creation.
+    $firstDred = $ForGame -and $hw.IsAMD -and $s.SmoothOnce -eq '6' -and
+        !(Test-Path -LiteralPath (Join-Path $Root 'logs\dred-once'))
+    $captureOnce = $ForGame -and $s.CrashData -eq 'Next game'
+    if ($firstDred -or $captureOnce -or $s.CrashData -eq 'On') { $e.JAXE_D3D12_DRED = 1 }
     # Debug mode (heavy, for reporting a new problem, crash or not): every diagnostic a release exe has. Debug-level log
     # (pipelines, blobs, drops by reason, memory), crash data, what each pass took on the card, the performance log, and
     # every thread's stack at 2, 10 and 30 minutes. Costs frames; the player's Extra still wins.
@@ -1423,6 +1419,9 @@ function Get-Launch($hw, $s) {
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
     }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
+    # The engine checks for presence. Passing the literal string "0" turns
+    # DRED on, so translate an explicit Advanced opt-out into an absent key.
+    if ($e.JAXE_D3D12_DRED -in '0','off','false','no','') { $e.Remove('JAXE_D3D12_DRED') }
     # Force the game's documented on value for a temporal lighting comparison.
     if ($e.JAXE_LIGHTING_TAA -eq '1') { $game['taa'] = '1' }
     $e.Remove('JAXE_COOP')
@@ -1490,6 +1489,7 @@ function Get-Launch($hw, $s) {
         $sum += ', BENCHMARK RUN'
     }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
+        FirstDred = $firstDred; CaptureOnce = $captureOnce
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
     Set-FrameGenKey $l
     $l
@@ -3030,6 +3030,7 @@ function Set-IrradianceLimitProfile($launch, [switch]$Bundled) {
 function Start-Game($s, $hw, [string]$TuneInput) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy) { return }
+    $savedSettings = $s
     if ($script:Rx6700Test -and !$s.Contains('_Bench')) {
         # These choices only affect this launch. Keep the saved settings intact.
         $oneRun = @{}
@@ -3078,7 +3079,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # As in Start-Compile, clear the previous child's switches before resolving
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
-    $l = Get-Launch $hw $s
+    $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench'))
     if (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
     if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
@@ -3207,7 +3208,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         $stampTime = $stampTime.AddSeconds(1)
     } while ([IO.File]::Exists("$Root\logs\settings-$stamp.txt") -or [IO.File]::Exists("$Root\logs\run-$stamp.log.err"))
     $log = "$Root\logs\run-$stamp.log"
-    if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
+    if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On' -or $l.CaptureOnce) {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
@@ -3240,9 +3241,21 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
     $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+    if (!$gameProcess) { return }
     # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
     try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
     $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
+    # Keep tracking the child even if writing a marker or updating the UI fails.
+    if ($l.FirstDred -and $env:JAXE_D3D12_DRED) {
+        try { [IO.File]::WriteAllText((Join-Path $Root 'logs\dred-once'), $stamp) }
+        catch { Write-Warning "Could not record the first DRED launch: $_" }
+    }
+    if ($l.CaptureOnce) {
+        $s.CrashData = 'Off'
+        $savedSettings.CrashData = 'Off'
+        try { if ($boxes -and $boxes.Contains('CrashData')) { Set-Val 'CrashData' } } catch { Write-Verbose $_ }
+        try { Save-Settings $savedSettings } catch { Write-Warning "Could not reset one-game diagnostics: $_" }
+    }
     $gameProcess
 }
 
@@ -3890,6 +3903,7 @@ function Reset-GameSettings {
 # Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
 function Write-LauncherSettings($settings, [string]$path) {
     $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
+        Where-Object { $_.Key -ne 'CrashData' -or $_.Value -ne 'Next game' } |
         ForEach-Object { "$($_.Key)=$($_.Value)" }
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
 }
@@ -8292,7 +8306,7 @@ $help = @{
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
     CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
-    CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
+    CrashData      = "Record GPU commands and capture extra data for a driver crash. This can lower FPS and create large files. Next game resets to Off as soon as the game starts. On keeps recording each time. The first AMD launch may record commands alone.`nTools > Save Logs keeps GPU captures in the full desktop ZIP."
     HdrPaperWhite  = "With HDR on: how bright menus, the HUD and white paper-like surfaces are, in nits. Raise it if the picture looks dim next to Windows; lower it in a dark room."
     BackgroundFps  = "Frame rate while another program has the focus (alt-tab, a browser on the other screen): the card and processor rest. The game keeps running, only slower. Off: full speed always."
     FsrFgPacing    = "Who paces FSR 2x frame generation. Auto: AMD driver on RX 9000, Jaxe on other cards. Jaxe: jaxe's own presenting (as before). AMD driver: AMD's frame generation swap chain makes the generated frame and paces it, with the driver's hardware frame pacing on RX 9000 and a recent Adrenalin. Try it if FSR 2x feels uneven."
@@ -10035,7 +10049,7 @@ function Add-DialogButton($dlg, [string]$text, [string]$style = 'Btn', [scriptbl
 
 # Message boxes: the logic's own Show-Msg calls, in the window's look. Returns the same answers as Windows'
 # MessageBox ('OK', 'Yes', 'No', 'Cancel'). Before the window exists it is Windows' own box.
-function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null) {
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null, $option = $null) {
     $fallbackText = [string]$text
     if ($buttonText) { $fallbackText += "`n`nYes = $($buttonText.Yes)    No = $($buttonText.No)" }
     if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon) }
@@ -10050,7 +10064,15 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
     Res $badge 'Background' $look[2]; $badge.Child = (New-Glyph $look[0] 19 $look[1]); $badge.Child.HorizontalAlignment = 'Center'
     $msg = New-Tb ([string]$text) 14 'TextBrush' -Wrap; $msg.LineHeight = 21
     $sv = New-Object Windows.Controls.ScrollViewer; $sv.VerticalScrollBarVisibility = 'Auto'; $sv.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.6
-    $sv.Content = $msg; $sv.Margin = '18,2,0,0'
+    $sv.Margin = '18,2,0,0'
+    if ($option) {
+        $cb = New-Object Windows.Controls.CheckBox
+        $cb.Style = Sty 'Check'; $cb.IsChecked = $false; $cb.Margin = '0,18,0,0'
+        $hint = New-Tb $option.Hint 12.5 'MutedBrush' -Wrap
+        $hint.Margin = '0,4,0,0'
+        $cb.Content = Add-Kids (New-Stack) @((New-Tb $option.Label 13 'TextBrush' 'SemiBold' -Wrap), $hint)
+        $sv.Content = Add-Kids (New-Stack) @($msg, $cb)
+    } else { $sv.Content = $msg }
     [void]$row.Children.Add($badge); [void]$row.Children.Add((Set-Cell $sv 1))
     [void]$dlg.Body.Children.Add($row)
     $first = $true
@@ -10076,6 +10098,7 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
     }
     finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
     $res = [string]$dlg.Win.Tag
+    if ($option) { $option.Checked = $res -in 'Yes','No' -and [bool]$cb.IsChecked }
     if (-not $res) { $res = if ($set -contains 'Cancel') { 'Cancel' } elseif ($set -contains 'No') { 'No' } else { 'OK' } }
     [Windows.Forms.DialogResult]$res
 }
@@ -10314,8 +10337,8 @@ function Show-SwitchesGuide {
     $swStockEnv = Get-SwitchEnv $swStk
     $swAct = Get-SwitchEnv $s
     # A switch the launcher leaves out shows what jaxe.exe does without it (its reading of each, in the Rust sources)
-    # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add. JAXE_D3D12_DRED is left out:
-    # any value at all turns it on. Switches whose default depends on the card or the game's settings stay '(not set)'.
+    # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add.
+    # Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
         JAXE_DSTORAGE_PRIORITY = 'auto'; JAXE_DSTORAGE_PARALLEL_READS = '1'; JAXE_DSTORAGE_STORE_ZLIB = '1'
         JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
@@ -11798,6 +11821,7 @@ function Save-ProfileSlot($num) {
     Read-Form
     $set = [ordered]@{}
     foreach ($k in ($choices.Keys | Where-Object { $_ -ne 'Theme' -and $_ -ne 'Language' -and $_ -ne 'AutoHideHelp' } | Sort-Object)) { $set[$k] = [string]$s[$k] }
+    if ($set.CrashData -eq 'Next game') { $set.Remove('CrashData') }
     $slots = Get-ProfileSlots
     $all = [ordered]@{}
     foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
@@ -12175,7 +12199,7 @@ Add-Choice $sec 'Shader compiles in play' 'Compile' @('Complete', 'Smooth')
 Add-Choice $sec 'Shader build threads' 'CompileThreads' @('Auto', 'Max', 'Fewer', 'Few')
 Add-Choice $sec 'Shader wave width' 'WaveWidth' @('Auto', '32', '64')
 $sec = New-UiSection $pSy 'Diagnostics'
-Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'On')
+Add-Choice $sec 'Crash data' 'CrashData' @('Off', 'Next game', 'On')
 Add-Choice $sec 'Debug mode' 'DebugMode' @('Off', 'On')
 if ($ReportUrl) { Add-Choice $sec 'Crash reports' 'CrashReports' @('Ask', 'Always', 'Never') }
 # Advanced switches: free text (KEY=value;KEY=value), with the Switches reference one click away.
@@ -13343,7 +13367,25 @@ function Invoke-CrashCheck($check) {
     if ($check.BeforeUtc) {
         $script:deferredCrash = [pscustomobject]@{ Path=$run.FullName; BeforeUtc=$check.BeforeUtc; Started=$check.Started }
     }
-    if ($boxes -and $boxes.Contains('CrashReports')) { $s.CrashReports = Get-Val $boxes['CrashReports'] }
+    foreach ($key in 'CrashReports','CrashData','DebugMode') {
+        if ($boxes -and $boxes.Contains($key)) { $s[$key] = Get-Val $boxes[$key] }
+    }
+    # Offer a capture only for a terminal GPU failure. Ordinary device
+    # diagnostics can also appear in CPU crashes and normal shutdown logs.
+    $gpuFailure = $tail -match '(?im)^jaxe: host GPU failure:|host GPU device removed (?:after|while)\b' -or
+        $code -in '0x887A0005','0x887A0006','0x887A0007'
+    if (!$gpuFailure -and !$fatal -and $last -and $last.Name -eq 'crashes.log') {
+        # The engine appends one timestamped record per crash.
+        $latest = ((Read-CrashRunTail $last) -split '(?m)^unix time \d+, process \d+\r?\n')[-1]
+        $gpuFailure = $latest -match '(?im)^jaxe: host GPU failure:'
+    }
+    $option = if ($gpuFailure -and $s.CrashData -eq 'Off' -and $s.DebugMode -ne 'On') {
+        @{
+            Label = TL 'msg.captureNext' 'Capture extra GPU data for the next game only'
+            Hint = TL 'msg.captureHint' 'May lower FPS. GPU snapshots stay on this PC and can make the full ZIP large.'
+            Checked = $false
+        }
+    }
     $reason = if ($fatal) { 'fatal log' } elseif ($last) { 'crash record' } else { 'abnormal exit' }
     Write-CrashDecision "detected: $reason, exit $code, attempt $($check.Attempts)"
     $a = $null
@@ -13355,29 +13397,39 @@ function Invoke-CrashCheck($check) {
         $text = TL 'msg.crashSend' "The game closed unexpectedly.`n`nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed."
         if ($check.BeforeUtc) { $text = "An earlier game session closed unexpectedly.`n`n" + ($text -split "`n`n", 2)[-1] }
         if ($abnormal) { $text += "`n`nExit code $code" }
-        $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') }
+        $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') } $option
         if ($a -notin 'Yes','No','Cancel') { throw 'Crash dialog returned no answer' }
     } else {
-        $save = Show-Msg "The game closed unexpectedly.`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')}
+        $save = Show-Msg "The game closed unexpectedly.`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')} $option
         if ($save -notin 'Yes','No') { throw 'Save dialog returned no answer' }
         $a = if ($save -eq 'Yes') { 'Save' } else { 'Cancel' }
     }
     $check.Handled = $true
-    if ($ticks -gt $seen) {
-        $s.CrashSeen = $ticks.ToString()
-        try { Save-Settings $s } catch { Write-CrashDecision 'could not persist CrashSeen' }
+    $arm = $option -and $option.Checked -and $a -in 'Yes','No','Save'
+    if ($arm) {
+        $s.CrashData = 'Next game'
+        try { if ($boxes -and $boxes.Contains('CrashData')) { Set-Val 'CrashData' } } catch { Write-Verbose $_ }
+        Write-CrashDecision 'GPU capture requested for next game'
+    }
+    if ($ticks -gt $seen) { $s.CrashSeen = $ticks.ToString() }
+    if ($ticks -gt $seen -or $arm) {
+        try { Save-Settings $s } catch { Write-CrashDecision 'could not persist crash settings' }
     }
     if ($a -eq 'Yes') { Send-CrashReport $false }
     elseif ($a -in 'No','Save') { Write-CrashDecision 'local save selected'; Save-Logs }
     elseif ($a -eq 'Cancel') { Write-CrashDecision 'dismissed' }
     # A 'device removed' crash with the AMD crash fix off on this card: offer it.
-    if ($hw.IsAMD -and $s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
+    if ($a -ne 'Cancel' -and $gpuFailure -and $hw.IsAMD -and $s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
         if ($tail -match 'device removed') {
             if ((Show-Msg "The crash was the graphics driver stopping the game ('device removed').`n`nTurn on the AMD crash fix for this card? It often stops these crashes; it can make some shadows flicker, and the next start builds the shaders again once (a few minutes). (Graphics > AMD crash fix: set it back to Auto to undo.)" 'YesNo' 'Question') -eq 'Yes') {
                 $s.CrashFix = 'On (all AMD cards)'; Save-Settings $s
                 if ($boxes -and $boxes.Contains('CrashFix')) { Set-Val 'CrashFix' }
             }
         }
+    }
+    # Automatic reports stay non-interactive. Players can opt in from System.
+    if ($option -and $ReportUrl -and $s.CrashReports -eq 'Always' -and !$script:closing) {
+        Show-Toast (TL 'msg.gpuCrashTip' 'GPU crash detected. For extra diagnostics, choose System > Crash data > Next game.') 'E946'
     }
 }
 
