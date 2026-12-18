@@ -2733,6 +2733,7 @@ pub fn set_host_amd(on: bool) {
 thread_local! {
     /// Tests: the host's vendor for [`host_is_amd`] on this thread (`None`: as set).
     pub(crate) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    static TEST_HEAP_NONUNIFORM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     static TEST_HOST_RDNA2: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_HOST_WAVE32: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
@@ -2889,6 +2890,8 @@ fn default_heap_programs() -> &'static [u64] {
 pub fn heap_nonuniform_programs() -> Vec<u64> {
     let host = default_heap_programs();
     let value = std::env::var("JAXE_HEAP_NONUNIFORM").unwrap_or_default();
+    #[cfg(test)]
+    let value = TEST_HEAP_NONUNIFORM.get().map(String::from).unwrap_or(value);
     // "on" must keep both defaults on RDNA 2, even with the launcher fix enabled.
     let forced: &[u64] = if host.is_empty() { &[DECAL] } else { host };
     parse_heap_nonuniform(&value, host.to_vec(), forced)
@@ -2978,10 +2981,12 @@ pub(super) fn heap_nonuniform_here() -> bool {
     hash != 0 && heap_nonuniform_programs().contains(&hash)
 }
 
-/// Limit the load workaround to these two programs on the affected cards.
-/// A custom list can mark other programs without changing their load optimizations.
-pub(super) fn rdna2_heap_program() -> bool {
-    default_heap_programs().contains(&super::by_hash::current_hash())
+/// Called for programs selected by heap_nonuniform_programs. The launcher
+/// can opt other AMD cards into the decal fix. Keep indirect lighting and
+/// unrelated custom hashes on their existing paths.
+pub(super) fn protect_heap_loads() -> bool {
+    let hash = super::by_hash::current_hash();
+    (hash == DECAL && host_is_amd_vendor()) || default_heap_programs().contains(&hash)
 }
 
 /// Whether the program is being lowered with console lanes in pairs ([`with_lane_pairs`]),
@@ -17742,23 +17747,25 @@ mod int_image_load_tests {
     }
 
     #[test]
-    fn rdna2_decal_and_lighting_keep_descriptor_loads_per_lane() {
+    fn amd_decal_and_rdna2_lighting_keep_descriptor_loads_per_lane() {
         use super::super::by_hash::enter_hash;
 
         // Both views in this shader take their indices from root tables. Check
         // the finished DXIL, including the optional first-lane load pass.
-        let emit = |amd, rdna2, hash| {
+        let emit = |amd, rdna2, hash, setting| {
+            let previous = super::TEST_HEAP_NONUNIFORM.replace(Some(setting));
             let _hash = enter_hash(hash);
             let old_amd = super::TEST_HOST_AMD.replace(Some(amd));
             let old_rdna2 = super::TEST_HOST_RDNA2.replace(Some(rdna2));
             let dxil = emit_image_load_cs(&[vop1(0x006, 0, 256 + 5)]);
             super::TEST_HOST_RDNA2.set(old_rdna2);
             super::TEST_HOST_AMD.set(old_amd);
+            super::TEST_HEAP_NONUNIFORM.set(previous);
             dxil
         };
-        let other = emit(true, true, 1);
-        let decal = emit(true, true, 0x3e28_ebd6_128b_d351);
-        let light = emit(true, true, 0x3e7c_51f5_a390_d0f0);
+        let other = emit(true, true, 1, "default");
+        let decal = emit(true, true, 0x3e28_ebd6_128b_d351, "default");
+        let light = emit(true, true, 0x3e7c_51f5_a390_d0f0, "default");
         assert!(decal == light);
         assert!(decal != other);
         let names = dxil_names(&decal);
@@ -17767,10 +17774,15 @@ mod int_image_load_tests {
         if super::super::uniform_loads() {
             assert!(dxil_names(&other).iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")));
         }
+        let enabled = emit(true, false, super::DECAL, "on");
+        assert!(!dxil_names(&enabled).iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")));
+        assert!(enabled == emit(true, false, super::DECAL, "3e28ebd6128bd351"));
+        assert!(emit(true, false, super::DECAL, "off") == emit(true, false, 1, "default"));
+        assert!(emit(true, false, 0x3e7c_51f5_a390_d0f0, "on") == emit(true, false, 1, "default"));
         for (amd, rdna2) in [(true, false), (false, true)] {
-            let control = emit(amd, rdna2, 1);
-            assert!(emit(amd, rdna2, 0x3e28_ebd6_128b_d351) == control);
-            assert!(emit(amd, rdna2, 0x3e7c_51f5_a390_d0f0) == control);
+            let control = emit(amd, rdna2, 1, "default");
+            assert!(emit(amd, rdna2, super::DECAL, "default") == control);
+            assert!(emit(amd, rdna2, 0x3e7c_51f5_a390_d0f0, "default") == control);
         }
     }
 
