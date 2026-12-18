@@ -19,5 +19,8 @@ tracing.workspace = true
 jaxe-loader.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Memory"] }
+
 [lints]
 workspace = true

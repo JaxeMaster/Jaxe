@@ -1652,6 +1652,13 @@ pub fn heap_events(blake3_hex: &str, base: usize) {
         tracing::warn!("hook: none for this build (heap events); the graphics heap is not fed");
         return;
     };
+    // Independent of the feed. Even if a later detour fails, a missing
+    // instance must not keep the worker probing until the watchdog fires.
+    // SAFETY: the table matches this image hash and the title has not started.
+    match unsafe { jaxe_game::view_probe::install(base + events.view_probe) } {
+        Ok(()) => tracing::info!("view finish: bounded instance lookup installed"),
+        Err(e) => tracing::warn!("view finish: instance lookup remains unbounded: {e}"),
+    }
     let _ = TABLE.set((events, base));
     let e = &events;
     // The enqueues and the discard first, which take what the kicks note
