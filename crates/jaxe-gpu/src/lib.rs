@@ -58,6 +58,8 @@ mod constcheck;
 pub mod copyback;
 mod cullfirst;
 mod copyheaps;
+mod corona;
+pub use corona::set_flare_percent;
 #[cfg(feature = "diagnostics")]
 mod copystat;
 pub mod dlss;

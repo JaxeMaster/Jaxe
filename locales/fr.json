@@ -242,7 +242,7 @@
     "setting.imposter_quality.label": "Qualité imposteurs",
     "setting.language.about": "Langue d'affichage du menu, de l'overlay de performance et du conseiller. Effet immédiat.",
     "setting.language.label": "Langue",
-    "setting.lens_flare_intensity.about": "100 % par défaut. 0 % désactive les reflets, 100 % rétablit leur intensité originale. Version 1.0.2.1 uniquement.",
+    "setting.lens_flare_intensity.about": "Règle les reflets et les halos. À 0 %, les lampes et les faisceaux restent visibles. 100 % conserve le préréglage choisi. Version 1.0.2.1 uniquement.",
     "setting.lens_flare_intensity.label": "Intensité des reflets optiques",
     "setting.lens_flares_screen_res_div_exponent.about": "Résolution des reflets optiques, en division par puissance de deux.",
     "setting.lens_flares_screen_res_div_exponent.label": "Résolution lens flare",

@@ -239,7 +239,7 @@
     "setting.imposter_quality.label": "Imposter kalitesi",
     "setting.language.about": "Menü, performans paneli ve danışman dili. Hemen etkili olur.",
     "setting.language.label": "Dil",
-    "setting.lens_flare_intensity.about": "Varsayılan %100. %0 kapatır, %100 özgün şiddeti geri getirir. Yalnızca 1.0.2.1 sürümünde.",
+    "setting.lens_flare_intensity.about": "Mercek parlamalarını ve ışık halelerini ayarlar. %0'da lambalar ve ışık huzmeleri görünür kalır. %100 seçili ön ayarı korur. Yalnızca 1.0.2.1 sürümünde.",
     "setting.lens_flare_intensity.label": "Mercek parlaması şiddeti",
     "setting.lens_flares_screen_res_div_exponent.about": "Mercek parlaması çözünürlüğü, ekranın ikinin kuvvetine bölümü.",
     "setting.lens_flares_screen_res_div_exponent.label": "Mercek parlaması çöz.",

@@ -232,6 +232,9 @@ unsafe extern "C" fn building(regs: *mut Regs) {
     let values = (base + VALUES) as *mut f32;
     let stub = RETURN_STUB.load(Ordering::Acquire);
     let percent = FLARE_PERCENT.load(Ordering::Relaxed);
+    // The light sprites use a separate additive draw. Publish the same frame's
+    // setting even on the fast path that leaves native post-processing alone.
+    jaxe_gpu::set_flare_percent(if off[Effect::LensFlares as usize] { 0 } else { percent });
     if (off == [false; 3] && percent == 100) || stub == 0 {
         return;
     }

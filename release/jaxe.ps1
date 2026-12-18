@@ -913,21 +913,14 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
 }
 
 
-# The launcher, engine and final picture shaders may have been updated separately.
-# Report the missing component instead of offering controls that silently do nothing.
+# RX 6000 Auto uses the current engine with a separate shader pack. Its missing
+# soft-bloom variant must not block the independent glare, ghost or halo controls.
 function Get-LensEffectsIssue($hw, $s) {
     $engine = Select-PlayEngine $hw $s
-    if ((Test-WantOldEngine $hw $s) -and $engine -eq $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if ($s.Engine -eq 'RX 6000 build') { return 'Choose Newest under Graphics > Engine to use lens effects.' }
     if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
         if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
         return 'Update the launcher and game engine together to use lens effects.'
-    }
-    $folder = if ($script:IrradianceLimit -and $script:standaloneLighting) { 'shader-sort-Irradiance-Clear-Half' }
-        elseif ($engine -ne $ExeMain) { 'shader-replace-rx6000' } else { 'shader-replace' }
-    $base = Join-Path $Bin $folder
-    if ($s.Vignette -eq 'On') { $base = Join-Path $base 'vignette' }
-    if (!(Test-Path -LiteralPath (Join-Path $base 'soft-bloom\7c649c422f6208e4.pixel.dxil') -PathType Leaf)) {
-        return 'Install the matching lighting shaders to use lens effects.'
     }
 }
 
@@ -8010,10 +8003,10 @@ $help = @{
     LensEffects = "Choose Soft for gentler glare or Custom to tune it. Native restores the original streaks, ghosts and bloom. Lens flare intensity stays independent. Changes apply the next time you start the game."
     StarburstStrength = "Controls the streaks around bright lights. Each glare pass uses this strength. 0% removes streaks, 100% keeps the original."
     GhostStrength = "Controls the faint reflections across the lens. 0% removes ghosts and 100% keeps the original."
-    LensBloom = "Soft reduces the glow around very bright areas. Native keeps the original bloom."
+    LensBloom = "Soft reduces light halos to 65% and softens bloom around bright areas. Native keeps both at their original strength."
     LensPrecision = "Tests more precise glare or bloom calculations. Try Glare for shimmering streaks or Bloom for flickering highlights. Default keeps the usual calculations."
     LensExposure = "Tests fixes for flashes when lighting changes. Stabilize transitions adds GPU synchronization and can cost performance. Upscaler auto exposure asks FSR or DLSS to meter the scene. Default follows the game."
-    D_lens_flare_intensity = "Scales lens flares in 5% steps (default 100%). 0% disables them, 100% keeps the game's intensity. Also adjustable in F10 > Picture on build 1.0.2.1."
+    D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
     AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
@@ -12288,7 +12281,7 @@ function Update-LensEffectsView {
     $row.Hint.Text = if ($issue) { $issue }
         elseif ($s.Extra -match '(?i)(^|;)\s*JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|MASKED_GLARE|UNMASKED_GLARE|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)=') {
             'Advanced switches override some lens settings.'
-        } elseif ($s.LensEffects -eq 'Soft') { '65% starbursts, 50% lens ghosts and softer bloom.' }
+        } elseif ($s.LensEffects -eq 'Soft') { '65% light halos and starbursts, 50% lens ghosts and softer bloom.' }
         elseif ($s.LensEffects -eq 'Custom') { 'Tune the effects below. Changes apply on the next launch.' }
         else { Get-HelpHint 'LensEffects' }
     foreach ($item in $script:lensSection.Items) {
@@ -12647,8 +12640,7 @@ function Show-Tier {
     $script:uiProfNote.Visibility = $(if ($low) { 'Visible' } else { 'Collapsed' })
     $boxes['UpscaleQuality'].IsEnabled = ($s.Upscaler -ne 'Off' -and $s.Upscaler -ne 'Game')
     $selectedEngine = Select-PlayEngine $hw $s
-    $script:flareVisible = (Test-FlareEngine $selectedEngine) -and
-        !(($selectedEngine -eq $ExeMain) -and (Test-WantOldEngine $hw $s))
+    $script:flareVisible = $s.Engine -ne 'RX 6000 build' -and (Test-FlareEngine $selectedEngine)
     if (!$script:searchActive) { Update-LensEffectsView }
     $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
     Set-StatusLine

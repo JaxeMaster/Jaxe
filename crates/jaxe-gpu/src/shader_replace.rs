@@ -373,6 +373,50 @@ fn retired_rt_files_include_sidecars_only_for_the_compute_stage() {
     assert!(!retired_rt_file(Path::new("3b471c0000000000.compute.dxil")));
 }
 
+const FINAL_PICTURE: &str = "7c649c422f6208e4.pixel.dxil";
+
+/// Prefer the selected pack. RX 6000 package 3 predates soft bloom, but ships
+/// the same final pass as the main pack for both vignette choices. Only borrow
+/// its soft variant when the selected native programs are byte-identical.
+fn soft_bloom_variant(dir: &Path, native: &Path) -> Option<PathBuf> {
+    let variant = native.with_file_name("soft-bloom").join(FINAL_PICTURE);
+    if variant.is_file() {
+        return Some(variant);
+    }
+    if dir.file_name()? != "shader-replace-rx6000" {
+        return None;
+    }
+    let main = dir.with_file_name("shader-replace").join(native.strip_prefix(dir).ok()?);
+    let soft = main.with_file_name("soft-bloom").join(FINAL_PICTURE);
+    (soft.is_file() && std::fs::read(native).ok()? == std::fs::read(main).ok()?).then_some(soft)
+}
+
+#[test]
+fn rx6000_soft_bloom_requires_matching_native_variant() {
+    let root = std::env::temp_dir().join(format!("jaxe-soft-bloom-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let rx = root.join("shader-replace-rx6000");
+    for sub in ["", "vignette"] {
+        let base = rx.join(sub);
+        let main = root.join("shader-replace").join(sub);
+        let native = base.join(FINAL_PICTURE);
+        let soft = main.join("soft-bloom").join(FINAL_PICTURE);
+        std::fs::create_dir_all(soft.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(&soft, b"soft").unwrap();
+        std::fs::write(&native, b"native").unwrap();
+        std::fs::write(main.join(FINAL_PICTURE), b"different").unwrap();
+        assert_eq!(soft_bloom_variant(&rx, &native), None);
+        std::fs::write(main.join(FINAL_PICTURE), b"native").unwrap();
+        assert_eq!(soft_bloom_variant(&rx, &native), Some(soft));
+        let local = base.join("soft-bloom").join(FINAL_PICTURE);
+        std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+        std::fs::write(&local, b"local").unwrap();
+        assert_eq!(soft_bloom_variant(&rx, &native), Some(local));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
     let mut files = HashMap::new();
     let mut refused = 0u64;
@@ -479,10 +523,9 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         // Resolve the vignette first. An older shader pack might lack either
         // variant, in which case retain the base pass for the selected vignette.
         let mut path = path;
-        if path.file_name().and_then(|n| n.to_str()) == Some("7c649c422f6208e4.pixel.dxil") {
+        if path.file_name().and_then(|n| n.to_str()) == Some(FINAL_PICTURE) {
             if soft_bloom {
-                let variant = path.with_file_name("soft-bloom").join("7c649c422f6208e4.pixel.dxil");
-                if variant.is_file() {
+                if let Some(variant) = soft_bloom_variant(dir, &path) {
                     path = variant;
                 } else {
                     tracing::warn!("soft bloom unavailable in this shader set, keeping native bloom");

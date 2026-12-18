@@ -239,7 +239,7 @@
     "setting.imposter_quality.label": "Imposter quality",
     "setting.language.about": "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
     "setting.language.label": "Language",
-    "setting.lens_flare_intensity.about": "100% by default. 0% turns flares off and 100% restores original intensity. Build 1.0.2.1 only.",
+    "setting.lens_flare_intensity.about": "Scales flares and light halos. 0% leaves lamps and beams lit. 100% keeps the selected preset. Build 1.0.2.1 only.",
     "setting.lens_flare_intensity.label": "Lens flare intensity",
     "setting.lens_flares_screen_res_div_exponent.about": "Resolution of lens flares, as a power-of-two division of the screen.",
     "setting.lens_flares_screen_res_div_exponent.label": "Lens flare resolution shift",

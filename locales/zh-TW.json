@@ -241,7 +241,7 @@
     "setting.imposter_quality.label": "遠景替代體品質",
     "setting.language.about": "選單、效能面板與診斷提示的顯示語言。修改後立即生效。",
     "setting.language.label": "語言",
-    "setting.lens_flare_intensity.about": "預設 100%。0% 關閉光暈，100% 恢復原始強度。僅適用於 1.0.2.1 版本。",
+    "setting.lens_flare_intensity.about": "調整鏡頭光暈和燈光周圍的光環。設為 0% 時，燈光和光束仍然可見。100% 保留所選預設的強度。僅適用於 1.0.2.1 版本。",
     "setting.lens_flare_intensity.label": "鏡頭光暈強度",
     "setting.lens_flares_screen_res_div_exponent.about": "鏡頭光暈解析度，依螢幕的 2 的冪次縮放。",
     "setting.lens_flares_screen_res_div_exponent.label": "鏡頭光暈解析度",

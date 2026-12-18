@@ -242,7 +242,7 @@
     "setting.imposter_quality.label": "Imposter-Qualität",
     "setting.language.about": "Anzeigesprache für Menü, Leistungs-Overlay und Berater. Wirkt sofort.",
     "setting.language.label": "Sprache",
-    "setting.lens_flare_intensity.about": "Standard 100%. 0% schaltet den Effekt aus, 100% entspricht dem Original. Nur Build 1.0.2.1.",
+    "setting.lens_flare_intensity.about": "Regelt Blendenflecke und Lichthöfe. Bei 0% bleiben Lampen und Lichtkegel sichtbar. 100% entspricht der gewählten Voreinstellung. Nur Build 1.0.2.1.",
     "setting.lens_flare_intensity.label": "Lens-Flare-Stärke",
     "setting.lens_flares_screen_res_div_exponent.about": "Auflösung der Blendenflecke als Zweierpotenz-Teilung des Bildschirms.",
     "setting.lens_flares_screen_res_div_exponent.label": "Lens-Flare-Auflösung",

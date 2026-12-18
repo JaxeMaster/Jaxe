@@ -32,14 +32,17 @@ function Test-WindowsHdr { $false }
 function Get-UltrawideSize { $null }
 function Show-Tier {
     Read-Form
-    $script:flareVisible = Test-FlareEngine $ExeMain
-    Update-LensEffectsView
+    . $lensVisibility
 }
 $s = [ordered]@{}
 foreach ($key in $Defaults.Keys) { $s[$key] = $Defaults[$key] }
 $s.Engine = 'Newest'
 $s.Resolution = '1080p'
 $source = $ast.Extent.Text
+$start = $source.IndexOf('$selectedEngine = Select-PlayEngine $hw $s')
+$end = $source.IndexOf('$launchSummary = try', $start)
+$lensVisibility = [scriptblock]::Create($source.Substring($start, $end - $start))
+$script:searchActive = $false
 $start = $source.IndexOf('# ---- the application and its look ----')
 $end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
 . ([scriptblock]::Create($source.Substring($start, $end - $start)))
@@ -121,6 +124,39 @@ Assert-Settings $custom 7
 $s.Extra = ''
 $script:lensSection.Wrap.Measure([Windows.Size]::new(820, 1200))
 if ($script:lensSection.Wrap.DesiredSize.Height -le 0) { throw 'Empty section' }
+# RX 6000 Auto uses the current executable with a separate shader directory.
+# A stale stamp or an explicit rollback still selects the legacy executable.
+$alternate = $ExeRx6000
+$ExeRx6000 = [IO.Path]::GetTempFileName()
+$Rx6000Stamp = [IO.Path]::GetTempFileName()
+$Rx6000Ver = '3'
+try {
+    $hw.Gen = 'RDNA2'
+    $s.Engine = 'Auto'
+    [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
+    $boxes.LensEffects.SelectedIndex = 1
+    $boxes.D_lens_flare_intensity.Value = 10
+    Show-Tier
+    $launch = Get-Launch $hw $s
+    if (!$script:flareVisible -or !$boxes.LensEffects.IsEnabled -or
+        $script:uiRows.D_lens_flare_intensity.Border.Visibility -ne 'Visible' -or
+        $launch.Game.lens_flare_intensity -ne '0.5' -or
+        $launch.Env.JAXE_SHADER_REPLACE -ne (Join-Path $Bin 'shader-replace-rx6000') -or
+        $launch.Env.JAXE_STARBURST -ne '65' -or $launch.Env.JAXE_LENS_GHOSTS -ne '50' -or
+        $launch.Env.JAXE_SOFT_BLOOM -ne '1') { throw 'RX 6000 Auto lost lens settings' }
+    $boxes.D_lens_flare_intensity.Value = 20
+    $boxes.LensEffects.SelectedIndex = 2
+    $custom.JAXE_LENS_GHOSTS = '0'
+    Assert-Settings $custom 7
+    [IO.File]::WriteAllText($Rx6000Stamp, '2')
+    Show-Tier
+    if ($script:flareVisible -or $boxes.LensEffects.IsEnabled -or
+        (Get-Launch $hw $s).Env.JAXE_STARBURST) { throw 'Legacy engine received lens controls' }
+} finally {
+    Remove-Item -LiteralPath $ExeRx6000, $Rx6000Stamp
+    $ExeRx6000 = $alternate
+    $hw.Gen = 'RDNA4'
+}
 $s.Engine = 'RX 6000 build'
 # Pretend the alternate package is present. Get-Launch only needs its path.
 $alternate = $ExeRx6000

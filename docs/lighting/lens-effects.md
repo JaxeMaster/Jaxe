@@ -6,17 +6,18 @@ Open **Detail > Lighting & effects > Lens effects** in the launcher. Choose a lo
 
 | Choice | Result |
 | --- | --- |
-| Native | Default. Use the original starbursts, ghosts and bloom. |
-| Soft | Use 65% strength per starburst pass, 50% lens ghost strength and softer bloom. This is a starting point for visual testing. |
+| Native | Default. Use the original halos, starbursts, ghosts and bloom. |
+| Soft | Use 65% light halo strength, 65% strength per starburst pass, 50% lens ghost strength and softer bloom. |
 | Custom | Show separate controls for starbursts, lens ghosts, bloom and the two experimental precision and exposure options. The launcher remembers these values when switching presets. |
 
 Use **F10 > Picture > Lens flare intensity** to fine-tune the master level during play. It stays independent of the selected look. For the original flare intensity, choose **Native** and set the intensity to **100%**. If the launcher says the RX 6000 engine lacks support, select **Graphics > Memory and stability > Engine > Newest** before selecting a look. The fog guard and invalid pre-exposure correction are automatic.
 
 ## Player behavior
 
-* **Lens flare intensity** defaults to **100%** in the launcher and F10 Picture on title build 1.0.2.1. At 100% the hook leaves the current frame's intensity alone. Lower settings scale that frame, including its native angular response. A manually selected 50% stays at 50%. Cancel restores the prior setting.
+* **Lens flare intensity** defaults to **100%** in the launcher and F10 Picture on title build 1.0.2.1. It scales both the frame's flare intensity and the light halos drawn separately by `PS_corona`. At 0% lamps, beams and reflections stay visible. At 100% the selected look is preserved. Cancel restores the prior setting.
+* To compare, park facing a bright streetlamp at night and switch between 100%, 0% and 50% in F10. Watch the halo against the dark background. **Soft** and **Custom > Bloom > Soft** apply a 65% halo multiplier before the slider, so a 50% slider gives 32.5% of the original additive halo. These percentages describe the effect before tone mapping.
 * A development launcher Profile that wrote 50% migrates to 100%. If an old settings file and the launcher's previous write both say 50% with no recorded manual pick, that case is indistinguishable from the old default. Explicit launcher picks, F10 changes and unowned settings are preserved.
-* The launcher checks the selected executable for the setting key and hides the slider if it is missing. This detects engine support. The runtime still checks the title version and hook installation. RX 6000 engines 2 and 3 lack the key. Use **Newest** to compare the same code across AMD generations. Changing the engine can affect performance and rendering independently.
+* RX 6000 **Auto** with package 3 uses the current executable and retains the RX 6000 shaders. The lens controls work there and on **Newest**. The legacy **RX 6000 build** lacks the controls. The runtime still checks the title version and hook installation.
 * The fog correction checks the native code length and FNV key of the tile classifier before modifying its four instruction ranges. It drops padding coordinates before list reservation. The implementation and decoder tests adapt [LARP aa41b84c](https://git.larpcity.xyz/larpcity/larp/src/commit/aa41b84cf318b7228f52b4afb987dc0d8dfa71b8/crates/larp-shader/tests/fog_tile_bounds.rs) under GPL-3.0-or-later.
 * FSR and DLSS keep finite positive pre-exposure. Zero, negative, infinite and NaN inputs use 1.0. Occurrences are counted by category and logged at powers of two.
 * The Native lens preset keeps the game’s original glare, ghosts and bloom. The AMD lamp workaround and rendering fixes apply independently.
@@ -64,7 +65,7 @@ For diagnostics only, use the existing Advanced switches field (`Extra` in `jaxe
 | `JAXE_UNMASKED_GLARE=0` | Zero RGB in only the eight unmasked programs. |
 | `JAXE_STARBURST=65` | Give both families 65% per-pass RGB gain. Individual family values override this common value. |
 | `JAXE_LENS_GHOSTS=0` | Zero only the ghost pass. All four gain parameters take integers from 0 to 100, default 100. Alpha and target writes remain present. A chain of passes can compound gains. |
-| `JAXE_SOFT_BLOOM=1` | Select a compiled variant of the active final shader. Bloom gain reaches one half at peak 0.28 after local scaling. The base scene is unchanged. The loader falls back to native bloom if that variant is absent. |
+| `JAXE_SOFT_BLOOM=1` | Use 65% light halo strength and the soft final shader. Bloom gain reaches one half at peak 0.28 after local scaling. If the RX 6000 pack lacks this variant, the loader can use the main pack's variant when both native final shaders match byte for byte for the selected vignette. Otherwise bloom stays native and the halo control still works. |
 | `JAXE_GLARE_PRECISION=1` | Use a folded sine polynomial at the three unmasked jitter sites. |
 | `JAXE_BLOOM_PRECISION=1` | Test a reciprocal residual correction at the pixel bloom weight site, offset 0x14c. |
 | `JAXE_EXPOSURE_WAIT=1` | Order compute UAV accesses before the depth-weighted histogram accumulation dispatch. Adds no CPU fence. |

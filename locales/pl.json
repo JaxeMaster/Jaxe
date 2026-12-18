@@ -238,7 +238,7 @@
     "setting.imposter_quality.label": "Jakość imposterów",
     "setting.language.about": "Język menu, nakładki wydajności i doradcy. Działa natychmiast.",
     "setting.language.label": "Język",
-    "setting.lens_flare_intensity.about": "Domyślnie 100%. 0% wyłącza flary, 100% przywraca oryginalną intensywność. Tylko wersja 1.0.2.1.",
+    "setting.lens_flare_intensity.about": "Reguluje flary i poświatę. Przy 0% lampy i wiązki światła pozostają widoczne. 100% zachowuje wybrany profil. Tylko wersja 1.0.2.1.",
     "setting.lens_flare_intensity.label": "Intensywność flar",
     "setting.lens_flares_screen_res_div_exponent.about": "Rozdzielczość flar obiektywu jako potęga dwójki podziału ekranu.",
     "setting.lens_flares_screen_res_div_exponent.label": "Rozdzielczość flar",

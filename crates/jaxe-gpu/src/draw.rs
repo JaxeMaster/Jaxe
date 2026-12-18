@@ -559,6 +559,7 @@ pub(crate) struct State {
     viewports: Vec<D3D12_VIEWPORT>,
     scissors: Vec<RECT>,
     blend: Option<[f32; 4]>,
+    corona: crate::corona::Override,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
     /// The quad sample mask the title set since it last set a pipeline
@@ -3077,6 +3078,7 @@ impl State {
             viewports,
             scissors,
             blend,
+            corona,
             stencil,
             depth_bounds,
             quad_mask,
@@ -3148,6 +3150,7 @@ impl State {
         viewports.reuse();
         scissors.reuse();
         *blend = None;
+        *corona = Default::default();
         *stencil = None;
         *depth_bounds = None;
         *quad_mask = None;
@@ -4249,6 +4252,12 @@ impl State {
             }
             self.host_roots[usize::from(compute)] = root;
             self.sent.begin(compute);
+        }
+        // The title can change its blend factor without changing the pipeline.
+        if !compute
+            && let Some(factor) = self.corona.factor(p.corona, self.blend)
+        {
+            crate::draw::blend_factor(list, Some(&factor));
         }
         // By host object: a title pipeline released and another made at its
         // address is another host pipeline (the list keeps the old one).

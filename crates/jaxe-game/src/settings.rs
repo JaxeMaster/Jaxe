@@ -444,7 +444,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "lens_flare_intensity",
         page: Page::Picture,
         label: "Lens flare intensity",
-        about: "Scales the game's lens flares. 0% disables them, 100% keeps the original intensity. Build 1.0.2.1 only.",
+        about: "Scales flares and light halos. 0% leaves lamps and beams lit. 100% keeps the selected preset. Build 1.0.2.1 only.",
         target: Target::LensFlareIntensity,
         choices: &[
             c("0.0", 0.0),

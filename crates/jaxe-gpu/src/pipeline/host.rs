@@ -633,6 +633,7 @@ fn shadow_pipeline(
 }
 
 pub(crate) struct HostPipeline {
+    pub(crate) corona: bool,
     pub(crate) coarse_geometry: bool,
     pub(crate) depth_bias: Option<[f32; 3]>,
     _shared_shadow: Option<Arc<ShadowSlot>>,
@@ -982,6 +983,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                corona: false,
                 depth_bias: None,
                 _shared_shadow: None,
                 compute: true,
@@ -1071,6 +1073,7 @@ impl HostPipeline {
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
             return Some(HostPipeline {
+                corona: false,
                 depth_bias,
                 _shared_shadow: shared,
                 compute: false,
@@ -1141,6 +1144,11 @@ impl HostPipeline {
             SampleDesc: g.samples,
             ..Default::default()
         };
+        let corona = find("pixel").is_some_and(|ps| crate::corona::enable(&ps.hash, &mut desc));
+        if corona {
+            // The original ONE/ONE pipeline cannot consume a live blend factor.
+            state.push_str(" corona blend factor");
+        }
         // A pipeline with the geometry stage has a name of its own on
         // disk; the others keep theirs.
         let name = |gs: Option<&Vec<u8>>| match gs {
@@ -1223,6 +1231,7 @@ impl HostPipeline {
             "host pipeline: graphics state"
         );
         Some(HostPipeline {
+            corona,
             depth_bias,
             _shared_shadow: shared,
             compute: false,
