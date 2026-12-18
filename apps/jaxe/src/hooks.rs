@@ -273,6 +273,21 @@ const WC_HEAP: u64 = 0xF000_0000;
 /// (2 GiB): the title turns the count into bytes in 32 bits.
 const ALIAS_PAGES: u32 = 0x8000;
 
+/// What [`capacities`] sizes for this build that the built-in ultrawide
+/// output's patches size too: the write-combined heap's rows and the alias
+/// pool. Its patches of the same bytes ran first and left ours finding
+/// other bytes there (not patched, the title at the patches' sizes), so
+/// they leave them to us; none for a build without a table.
+pub fn ultrawide_sizes(blake3_hex: &str) -> jaxe_ultrawide::JaxeSizes {
+    match jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) {
+        Some(_) => jaxe_ultrawide::JaxeSizes {
+            heap: Some(WC_HEAP),
+            alias_pool: true,
+        },
+        None => jaxe_ultrawide::JaxeSizes::default(),
+    }
+}
+
 /// `xmem_extheap_alloc_vfn` and `xmem_extheap_free_vfn` as they were.
 static WC_HEAP_ALLOC: AtomicUsize = AtomicUsize::new(0);
 static WC_HEAP_FREE: AtomicUsize = AtomicUsize::new(0);
@@ -374,7 +389,12 @@ pub fn range_allocator(blake3_hex: &str, base: usize) {
 /// of pages, so the table moves to memory of ours near the image and the
 /// four instructions that address it are aimed there; without that the
 /// pool keeps the console's size. Call before the title runs.
-pub fn capacities(blake3_hex: &str, base: usize) {
+///
+/// `ultrawide`: the built-in ultrawide output's options when it patched the
+/// title. Its patches leave this heap and this pool to us
+/// ([`ultrawide_sizes`]); the pool takes the pages its size needs when they
+/// are more than ours.
+pub fn capacities(blake3_hex: &str, base: usize, ultrawide: Option<&jaxe_ultrawide::Options>) {
     let Some(c) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.capacities.as_ref()) else {
         tracing::warn!(
             "hook: none for this build (capacities): the write-combined heap and the alias pool are the console's"
@@ -455,7 +475,12 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         c.wc_heap.len()
     );
 
-    let table = match jaxe_loader::near_data(base + c.alias_page_table, ALIAS_PAGES as usize * 8) {
+    // The ultrawide output's size may need more pages than ours (past 4K,
+    // or a native render): then the pool has its count.
+    let alias_pages = ultrawide
+        .and_then(jaxe_ultrawide::alias_pages)
+        .map_or(ALIAS_PAGES, |n| n.max(ALIAS_PAGES));
+    let table = match jaxe_loader::near_data(base + c.alias_page_table, alias_pages as usize * 8) {
         Ok(table) => table,
         Err(e) => {
             tracing::warn!("hook: alias pool not enlarged: {e}");
@@ -497,32 +522,45 @@ pub fn capacities(blake3_hex: &str, base: usize) {
         }
         return;
     }
-    let pages = c
-        .alias_pages
-        .iter()
-        .filter(|&&(rva, opcode, count)| {
-            let code = |n: u32| {
-                let mut code = [opcode; 5];
-                code[1..].copy_from_slice(&n.to_le_bytes());
-                code
-            };
-            match unsafe { jaxe_loader::patch(base + rva, &code(count), &code(ALIAS_PAGES)) } {
-                Ok(()) => true,
-                Err(e) => {
-                    tracing::warn!(
-                        "hook: alias pool page count at title+{rva:#x} not patched: {e}"
-                    );
-                    false
-                }
+    // Ours is the most given to the title's 32-bit shift that turns the
+    // count into bytes; more takes the ultrawide output's rewrite of the
+    // block that loads both models' counts, with the shift in 64 bits.
+    let pages = if alias_pages > ALIAS_PAGES {
+        let (rva, stock, wide) = jaxe_ultrawide::page_block(alias_pages);
+        match unsafe { jaxe_loader::patch(base + rva, &stock, &wide) } {
+            Ok(()) => c.alias_pages.len(),
+            Err(e) => {
+                tracing::warn!("hook: alias pool page block at title+{rva:#x} not patched: {e}");
+                0
             }
-        })
-        .count();
+        }
+    } else {
+        c.alias_pages
+            .iter()
+            .filter(|&&(rva, opcode, count)| {
+                let code = |n: u32| {
+                    let mut code = [opcode; 5];
+                    code[1..].copy_from_slice(&n.to_le_bytes());
+                    code
+                };
+                match unsafe { jaxe_loader::patch(base + rva, &code(count), &code(alias_pages)) } {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(
+                            "hook: alias pool page count at title+{rva:#x} not patched: {e}"
+                        );
+                        false
+                    }
+                }
+            })
+            .count()
+    };
     if pages > 0 {
-        jaxe_hle::alias_pool_pages(ALIAS_PAGES as usize);
+        jaxe_hle::alias_pool_pages(alias_pages as usize);
     }
     tracing::debug!(
-        "hook: alias pool of {ALIAS_PAGES:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
-        ALIAS_PAGES as usize >> 4,
+        "hook: alias pool of {alias_pages:#x} pages ({} MiB) in {pages} of {} console models' counts, its page table moved to {table:#x}",
+        alias_pages as usize >> 4,
         c.alias_pages.len()
     );
 }

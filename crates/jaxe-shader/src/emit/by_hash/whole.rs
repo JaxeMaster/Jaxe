@@ -235,4 +235,12 @@
     // this program's group grid, one host wave's tiles of one list, differing from frame to
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
+    // CS_RTConstantCostShadowsTileClassificationNormalCones (8 x 8 threads, one console wave): the tile
+    // classifier of the constant-cost RT local shadows (RT local shadows medium and up), one thread per 2 x 2
+    // tiles. In the half-wave form on 32-lane hosts it gives grainy columns and square blocks in local RT
+    // shadows (idea from larp, rewritten).
+    (0x2620_6188_6907_2a85, Rule::WaveWide),
+    // CS_TraceShadowRays_ScreenSpaceOnlyFullRes: one console wave per group, read wave-wide; also in
+    // `idle_lds_reads.rs` (idea from larp, rewritten).
+    (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
 ]

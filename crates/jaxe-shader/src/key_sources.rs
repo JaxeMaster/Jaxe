@@ -123,3 +123,46 @@ mod tests {
         std::fs::write(path, out).unwrap();
     }
 }
+
+#[cfg(test)]
+mod every_translator_file {
+    /// Every file of the translator is in the cache key ([`crate::sources`]): a translator
+    /// file left out would serve stale translations after a change to it. Not listed, and
+    /// keyed otherwise: `key_sources.rs` (it makes the key), and the data tables by program
+    /// hash under `emit/by_hash/` and `emit/sites/`, digested in each program's own key
+    /// ([`crate::emit::rules_for`]).
+    #[test]
+    fn every_translator_file_is_keyed() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        let mut dirs = vec![src.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    files.push(
+                        path.strip_prefix(&src)
+                            .unwrap()
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    );
+                }
+            }
+        }
+        let tables = |f: &str| f.starts_with("emit/by_hash/") || f.starts_with("emit/sites/");
+        let missing: Vec<_> = files
+            .iter()
+            .filter(|f| {
+                f.as_str() != "key_sources.rs"
+                    && !tables(f)
+                    && !crate::OWN_SOURCES.iter().any(|(p, _)| p == f)
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "translator files not in the cache key (OWN_SOURCES): {missing:?}"
+        );
+    }
+}

@@ -16,6 +16,7 @@ mod tiles;
 use std::path::Path;
 
 pub use options::{DisableUpscaling, INI_NAME, Options};
+pub use patches::JaxeSizes;
 
 /// The options of the file at `path` (written with its defaults if there is none), with `size` over its size:
 /// `Some(None)` the monitor's, `Some(Some(size))` that one, `None` the file's own.
@@ -51,12 +52,31 @@ pub fn wanted(o: &Options) -> bool {
     patches::wanted(o)
 }
 
+/// The alias pool's count of 64 KiB pages the size of `o` needs (its page pool, which the patches grow past 4K or at a
+/// native render), or None when the stock count is enough. For jaxe's capacities hook when it sizes the pool
+/// ([`JaxeSizes::alias_pool`]).
+pub fn alias_pages(o: &Options) -> Option<u32> {
+    patches::alias_pages(o)
+}
+
+/// The patches' rewrite of the block that loads both consoles' alias page counts, for `pages` (past the count that
+/// the block's 32-bit shift turns into bytes): (offset in the title, the stock bytes, the new ones).
+pub fn page_block(pages: u32) -> (usize, Vec<u8>, Vec<u8>) {
+    patches::page_block(pages)
+}
+
 /// Patches the title's image mapped at `base`, as `o` asks; `dir`: the game folder (its MicrosoftGame.Config names
-/// the version for the log). Returns the number of patches made, or why none were.
+/// the version for the log); `jaxe`: what jaxe's own hooks size, which the patches leave to them. Returns the number
+/// of patches made, or why none were.
 ///
 /// # Safety
 /// `base` is the title's mapped image, and no thread runs its code yet.
-pub unsafe fn patch(o: &Options, base: usize, dir: Option<&Path>) -> Result<usize, String> {
+pub unsafe fn patch(
+    o: &Options,
+    base: usize,
+    dir: Option<&Path>,
+    jaxe: JaxeSizes,
+) -> Result<usize, String> {
     // SAFETY: the caller's.
-    unsafe { patches::patch_at(o, base, dir) }
+    unsafe { patches::patch_at(o, base, dir, jaxe) }
 }

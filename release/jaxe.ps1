@@ -828,7 +828,8 @@ function Start-RebarProbe {
     $script:barTimer = New-Object Windows.Threading.DispatcherTimer
     $script:barTimer.Interval = [TimeSpan]::FromMilliseconds(150)
     $script:barTimer.Add_Tick({
-        if ($script:barClock.ElapsedMilliseconds -lt 8000 -and
+        # 30 s: the first start after an update (new exe, cold driver) took 10-20 s here; warm runs take ~1 s.
+        if ($script:barClock.ElapsedMilliseconds -lt 30000 -and
             (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
         $script:barTimer.Stop()
         $result = $null
@@ -2056,7 +2057,7 @@ function Update-Sixm {
     $live = Join-Path $Root 'mods\sixm\sixm.dll'
     if (Test-Path -LiteralPath $live) { Copy-Item -LiteralPath (Join-Path $SixmDir 'mods\sixm\sixm.dll') $live -Force -ErrorAction SilentlyContinue }
     if ($s.Multiplayer -eq 'On') { [void](Set-Sixm $true) }
-    Show-Msg "Multiplayer (sixm) updated to $v." | Out-Null
+    Show-Msg "Multiplayer (FasterMP) updated to $v." | Out-Null
 }
 # The official sixm/FasterMP from before jaxe shipped its own build (cached tag is upstream's, e.g. p11.197, not a jaxe
 # release's v20xx...) can't join servers running jaxe's build: removed at the first start after updating. Only its DLLs
@@ -3004,7 +3005,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     # The window was closed while it waited for the mod menu's download: no game is started from a closed launcher.
     if ($script:closing) { return }
     if ($s.Multiplayer -eq 'On' -and $s.Mods -eq 'Off') { Show-Msg 'Multiplayer needs System > Mods (mods folder) On. The game starts without it.' | Out-Null }
-    elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (sixm) could not be downloaded (offline?). The game starts without it.' | Out-Null }
+    elseif ($s.Multiplayer -eq 'On' -and -not (Set-Sixm $true)) { Show-Msg 'Multiplayer (FasterMP) could not be downloaded (offline?). The game starts without it.' | Out-Null }
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
@@ -7841,7 +7842,7 @@ $help = @{
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "How many CPU threads build the shaders (at the first start and while playing). Auto: 3/4 of the CPU, at most 8 on AMD cards (their driver crashes under more; half on small CPUs with Low end). Max: all of it (fastest first start). Fewer: half. Few: a quarter.`nFor a crash while the shaders are built (amdxc64 in the log): try Fewer."
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
-    Multiplayer    = "sixm online multiplayer (third-party, GPL-3.0; downloaded once). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
+    Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off. Steam Controller Support: reads the controller through Steam Input (Steam Controller, Steam Deck, any pad Steam knows; Steam must be running; Steam shows you as playing Spacewar). Falls back to the normal controller support if Steam Input is not there; not on the RX 6000 engine.`nF10 > Controls rebinds keys in the game."
@@ -11730,7 +11731,7 @@ $pMo = New-UiPage 'Mods' 'Mod menus, multiplayer and the mods folder.' 'E74C' $t
 $sec = New-UiSection $pMo 'Mods and content'
 Add-Choice $sec 'Mod menu (VISE, F5)' 'ModMenu' @('Off', 'On')
 Add-Choice $sec 'Kerosene menu (F12)' 'Kerosene' @('Off', 'On')
-Add-Choice $sec 'Multiplayer (sixm, F7)' 'Multiplayer' @('Off', 'On')
+Add-Choice $sec 'Multiplayer (FasterMP, F7)' 'Multiplayer' @('Off', 'On')
 Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
 Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
 Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')

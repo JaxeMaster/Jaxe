@@ -700,6 +700,16 @@ impl Module {
     /// Runs the clean-up passes named in `passes` ([`ALL`]: every one).
     pub(crate) fn optimise(&mut self, passes: u32) {
         if passes & NEW == 0 {
+            // The old passes have no such exchange: on an AMD host the branches on a negated
+            // condition are made plain first (`JAXE_AMD_PLAIN_BRANCHES`), so that RX 6000
+            // profiles and runs without the NEW bit get it too; the negation left unread
+            // goes with the dead code.
+            if passes & FOLD != 0
+                && super::super::lower::host_is_amd_vendor()
+                && super::super::lower::amd_plain_branches()
+            {
+                self.branch_on_plain_conditions();
+            }
             return self.old_optimise(passes & !NEW_PASSES);
         }
         if passes & (MODULE & !DEAD & !WIDE) != 0 {

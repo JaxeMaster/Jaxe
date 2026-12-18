@@ -239,9 +239,11 @@ pub fn run(
     unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
     // The settings file before the hooks that read it.
     jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
-    // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given.
+    // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given. Its
+    // options, when it patched the title, are for the capacities hook below (the alias pool its size needs).
     // SAFETY: the mapped, bound image; no title thread runs yet.
-    let ultrawide = ultrawide || unsafe { native_ultrawide(image.base(), exe) };
+    let native = unsafe { native_ultrawide(&hash, image.base(), exe) };
+    let ultrawide = ultrawide || native.is_some();
     // Under the ultrawide output the title keeps its own output size and its stock UI pool: the patches size the
     // picture and its UI themselves, and a settings file's resolution other than 3840x2160 made the title assert at
     // System Init (measured with the mod: 1920x1080 crashed every time, 3840x2160 ran).
@@ -269,7 +271,7 @@ pub fn run(
     bvh_builder(&image, &hash)?;
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
-    crate::hooks::capacities(&hash, image.base());
+    crate::hooks::capacities(&hash, image.base(), native.as_ref());
     crate::hooks::range_allocator(&hash, image.base());
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20))
@@ -615,18 +617,17 @@ impl LoaderLock {
 /// the size `jaxe_hle::settings::ultrawide_requested` gives (`JAXE_ULTRAWIDE`, else the settings file's `ultrawide`).
 /// Its other options (field of view, HUD scale, safe zone, loading art) are its options file's: `JAXE_ULTRAWIDE_OPTIONS`,
 /// else `uw-options.ini` beside jaxe.exe. Not when the launcher gives the mod's dll (`JAXE_ULTRAWIDE_DLL`), which
-/// patches the same code. Returns whether the title was patched.
+/// patches the same code. What the capacities hook sizes for this build (`hash`: the write-combined heap, the alias
+/// pool) is left to it (`crate::hooks::ultrawide_sizes`). Returns the options the title was patched for, if it was.
 ///
 /// # Safety
 /// `base` is the title's mapped image, and no thread runs its code yet.
 #[cfg(windows)]
-unsafe fn native_ultrawide(base: usize, exe: &Path) -> bool {
+unsafe fn native_ultrawide(hash: &str, base: usize, exe: &Path) -> Option<jaxe_ultrawide::Options> {
     if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) {
-        return false;
+        return None;
     }
-    let Some(size) = jaxe_hle::settings::ultrawide_requested() else {
-        return false;
-    };
+    let size = jaxe_hle::settings::ultrawide_requested()?;
     let options = std::env::var_os("JAXE_ULTRAWIDE_OPTIONS")
         .filter(|p| !p.is_empty())
         .map(std::path::PathBuf::from)
@@ -639,27 +640,32 @@ unsafe fn native_ultrawide(base: usize, exe: &Path) -> bool {
     }
     let Some((w, h)) = o.res else {
         println!("ultrawide      no size (the monitor's not read): the title's own output");
-        return false;
+        return None;
     };
+    let jaxe = crate::hooks::ultrawide_sizes(hash);
     // SAFETY: the caller's.
-    match unsafe { jaxe_ultrawide::patch(&o, base, exe.parent()) } {
+    match unsafe { jaxe_ultrawide::patch(&o, base, exe.parent(), jaxe) } {
         Ok(n) => {
             jaxe_hle::settings::set_ultrawide_output((w, h));
             println!("ultrawide      {w}x{h}: the title patched for it ({n} patches, VI-Ultrawide's; options {})", options.display());
             tracing::info!(width = w, height = h, patches = n, "ultrawide: title patched");
-            true
+            Some(o)
         }
         Err(why) => {
             println!("ultrawide      {w}x{h} not applied: {why}; the title's own output");
             tracing::warn!(width = w, height = h, why, "ultrawide: title not patched");
-            false
+            None
         }
     }
 }
 
 #[cfg(not(windows))]
-unsafe fn native_ultrawide(_base: usize, _exe: &Path) -> bool {
-    false
+unsafe fn native_ultrawide(
+    _hash: &str,
+    _base: usize,
+    _exe: &Path,
+) -> Option<jaxe_ultrawide::Options> {
+    None
 }
 
 /// `JAXE_ULTRAWIDE_DLL`: the community ultrawide mod (wider output sizes, field of view and HUD for them), loaded

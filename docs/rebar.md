@@ -1,6 +1,6 @@
 # Resizable BAR and GPU uploads
 
-On Play, hover over the ReBAR chip under This PC. Copy Launch Info includes the same measurements. The launcher runs the main engine's `gpu-probe` command once in a background process with an eight-second timeout. Drivers, firmware and Windows can all affect the result. The launcher never changes firmware.
+On Play, hover over the ReBAR chip under This PC. Copy Launch Info includes the same measurements. The launcher runs the main engine's `gpu-probe` command once in a background process with a 30-second timeout (the first start after an update can take 10-20 s). Drivers, firmware and Windows can all affect the result. The launcher never changes firmware.
 
 | Status | Meaning |
 | --- | --- |

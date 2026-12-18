@@ -251,7 +251,7 @@ fn pool_px(o: &Options) -> Option<u64> {
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen
 /// rectangle, camera aspect (3D and cutscenes), FOV aspect factor.
-fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, read: Read) -> Option<Vec<Patch>> {
+fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, jaxe: JaxeSizes, read: Read) -> Option<Vec<Patch>> {
     let (w, h) = (rx as f64, ry as f64);
     let mut p: Vec<Patch> = Vec::new();
     for i in 0..5usize {
@@ -281,17 +281,22 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     let heap = |row: usize| 0x6186250 + row + 8 + 2 * 8;
     let x_cur = read(heap(0x50), 8)?;
     let mut x_size = u64::from_le_bytes(x_cur[..].try_into().unwrap());
+    // jaxe: these rows are the write-combined heap's, which jaxe's capacities hook sets to its own size on both
+    // consoles (`JaxeSizes::heap`): then the rows are left to it, and its size is the cap below.
+    let cap = jaxe.heap.unwrap_or(0xfff0_0000);
     if let Some(px) = pool_px {
         // Its allocator keeps the size in 32 bits (+0x554f6d3), so stay under 4 GB (8796 MB wrapped to 604 MB).
         let raw_size = (x_size * px / (3840 * 2160) + 0xfffff) & !0xfffff;
-        x_size = raw_size.min(0xfff0_0000);
-        p.push((heap(0x50), x_cur, x_size.to_le_bytes().to_vec()));
+        x_size = raw_size.min(cap);
+        if jaxe.heap.is_none() {
+            p.push((heap(0x50), x_cur, x_size.to_le_bytes().to_vec()));
+        }
         // Even 4 GB is not enough for native 8K (VICTORY_RENDER_SCALE=1). The target allocator (+0x193e1df) can take
         // title memory directly (+0x5f3fcc0) and only falls back to that heap when the call fails; the game picks
         // that path per resource (flag 0x40, [rsi+0x45] bit 4) and frees by the heap bit it sets (+0x193e274).
         // Only divert every target there when the grown heap actually hits the 4 GB cap — forcing it at 3440x1440
         // native caused Scaleform UI gradient backgrounds/highlights to render invisible on PengVIn.
-        if raw_size >= 0xfff0_0000 {
+        if raw_size >= cap {
             p.push((0x193e1e3, hex("7514"), hex("eb14")));
             p.push((0x193e202, hex("742c"), hex("9090")));
         }
@@ -300,12 +305,13 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // Series S (row 0: 1277 MB) runs out at any custom output with the 4K-proportion UI (2560x1080: a 2 MB target, int3
     // at +0x2219650); give it what Series X gets.
     let s_cur = read(heap(0), 8)?;
-    if u64::from_le_bytes(s_cur[..].try_into().unwrap()) < x_size {
+    if jaxe.heap.is_none() && u64::from_le_bytes(s_cur[..].try_into().unwrap()) < x_size {
         p.push((heap(0), s_cur, x_size.to_le_bytes().to_vec()));
     }
     // Its page pool too (+0x1d488ac `mov eax, 0x1290`: 297 MB; 2560x1080 needed 316 MB, int3 at +0x2473e88): Series X's
     // count fits the stock page array. Past 4K memory_only rewrites the whole block for both consoles.
-    if pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
+    // jaxe: the alias pool's, which jaxe's capacities hook gives more pages than this on both consoles (`JaxeSizes`).
+    if !jaxe.alias_pool && pool_px.is_none() && read(0x1d488ac, 5) == Some(hex("b890120000")) {
         p.push((0x1d488ac, hex("b890120000"), hex("b8602c0000")));
     }
     // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
@@ -456,6 +462,42 @@ fn lighting(o: &Options, native: bool, hook: u64) -> Vec<Patch> {
     vec![(DEVICE_SLOT, vec![0; 8], hook.to_le_bytes().to_vec()), (DEVICE_THUNK, jmp(tiles::CREATE_DEVICE_IAT), jmp(DEVICE_SLOT))]
 }
 
+/// The page pool's count of 64 KB pages for these options (see `memory_only`) when its stock pools are too small
+/// (`pool_px`), else None. jaxe calls this pool the alias pool.
+pub fn alias_pages(o: &Options) -> Option<u32> {
+    let px = pool_px(o)?;
+    Some(pool_pages(o.res?, Some(px)))
+}
+
+/// Pages for a native render at (rx, ry) (2.25x the targets of the title's 2/3), or for `pool_px` when more, within
+/// the PAGES_MEM page array.
+fn pool_pages((rx, ry): (u32, u32), pool_px: Option<u64>) -> u32 {
+    let px = (rx as u64 * ry as u64 * 9 / 4).max(pool_px.unwrap_or(0));
+    (0x2c60 * px / (3840 * 2160)).min(PAGES_MEM as u64 / 8) as u32
+}
+
+/// The block +0x1d488ac..c4 (Series S/X page counts, `shl ecx, 16`, call +0x5eb2780) rewritten for `pages` on both
+/// consoles, with the shift in 64 bits (the reserve call takes a 64-bit size): (rva, stock bytes, new bytes).
+pub fn page_block(pages: u32) -> Patch {
+    const AT: usize = 0x1d488ac;
+    let mut c = vec![0x90; 7];
+    c.push(0xbe);
+    c.extend(pages.to_le_bytes()); // mov esi, pages
+    c.extend(hex("4889f148c1e110e8")); // mov rcx, rsi ; shl rcx, 16 ; call
+    c.extend(rel(0x5eb2780, AT + c.len() + 4));
+    (AT, hex("b890120000be602c0000480f45f089f1c1e110e8bc9e1604"), c)
+}
+
+/// What jaxe's own capacities hook sizes (for a build it has a table for) that these patches size too: the
+/// write-combined heap's rows (`heap`: jaxe's size) and the alias pool's page counts and page table (`alias_pool`).
+/// The patches then leave those to jaxe, and jaxe takes the pages they need (`alias_pages`). Default: neither, the
+/// patches size both themselves.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JaxeSizes {
+    pub heap: Option<u64>,
+    pub alias_pool: bool,
+}
+
 /// Patches that only exist in memory: the menu cave lives in the zero-filled tail of the last .text page,
 /// which is not in the exe file, and points at a static of this dll. `hud_at`: RVA of HUD_MEM fresh bytes for
 /// the HUD stubs (None = no HUD scaling).
@@ -473,15 +515,7 @@ fn memory_only(o: &Options, hud_at: Option<usize>, pages_at: Option<usize>) -> V
         // Sized for a native render (VICTORY_RENDER_SCALE=1: 2.25x the targets of the title's 2/3; 4.65 GB needed at
         // 7680x4320). The block +0x1d488ac..c4 (Series S/X page counts, `shl ecx, 16`, call +0x5eb2780) is rewritten
         // with the shift in 64 bits; the reserve call takes a 64-bit size.
-        let px = (rx as u64 * ry as u64 * 9 / 4).max(pool_px(o).unwrap_or(0));
-        let pages = (0x2c60 * px / (3840 * 2160)).min(PAGES_MEM as u64 / 8) as u32;
-        const AT: usize = 0x1d488ac;
-        let mut c = vec![0x90; 7];
-        c.push(0xbe);
-        c.extend(pages.to_le_bytes()); // mov esi, pages
-        c.extend(hex("4889f148c1e110e8")); // mov rcx, rsi ; shl rcx, 16 ; call
-        c.extend(rel(0x5eb2780, AT + c.len() + 4));
-        p.push((AT, hex("b890120000be602c0000480f45f089f1c1e110e8bc9e1604"), c));
+        p.push(page_block(pool_pages((rx, ry), pool_px(o))));
         for d in [0x2473fa4, 0x247407c, 0x24740ef, 0x5eb2790] {
             p.push((d, rel(0x75eaee0, d + 4).to_vec(), rel(at, d + 4).to_vec()));
         }
@@ -889,11 +923,11 @@ fn disable_fsr_4k(read: Read, restore_cmov: bool) -> Vec<Patch> {
     p
 }
 
-pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
+pub fn patch_list(o: &Options, jaxe: JaxeSizes, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     let mut p = Vec::new();
     if let Some(res) = o.res {
         let ui = hud_k(o).map_or(res, |k| ((res.0 as f64 * k).round() as u32, (res.1 as f64 * k).round() as u32));
-        p.extend(resolution(res, ui, pool_px(o), read).ok_or_else(Vec::new)?);
+        p.extend(resolution(res, ui, pool_px(o), jaxe, read).ok_or_else(Vec::new)?);
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
@@ -1021,11 +1055,12 @@ fn peek(addr: usize, n: usize) -> Option<Vec<u8>> {
 
 /// Patches the title's image mapped at `base` (none of its code run yet), as the options ask; `dir` is the game
 /// folder (its MicrosoftGame.Config names the version for the log). Every byte a patch replaces is checked first: a
-/// build these offsets are not for, or code that differs, is left as it is. Returns the number of patches made.
+/// build these offsets are not for, or code that differs, is left as it is. `jaxe`: what jaxe's own hooks size, left
+/// to them. Returns the number of patches made.
 ///
 /// # Safety
 /// `base` is the title's mapped image, and no thread runs its code yet.
-pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>) -> Result<usize, String> {
+pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeSizes) -> Result<usize, String> {
     let read = |rva: usize, n: usize| -> Option<Vec<u8>> { peek(base + rva, n) };
     let id = image_id(&read).ok_or("no PE header at the title's base")?;
     if !(is_game_image(id, &read) && version_ok(o, id, dir)) {
@@ -1040,7 +1075,8 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>) -> Result<u
     } else {
         None
     };
-    let pages_at = if pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
+    // The page pool is jaxe's alias pool when jaxe sizes it: its page table and counts are left to jaxe then.
+    let pages_at = if !jaxe.alias_pool && pool_px(o).is_some() && read(0x1d488b1, 5) == Some(hex("be602c0000")) {
         let at = alloc_near(base, &read, PAGES_MEM).map(|m| m - base);
         if at.is_none() {
             tracing::warn!("ultrawide: no memory near the game for the page pool");
@@ -1054,7 +1090,7 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>) -> Result<u
     let mut extra = memory_only(o, hud_at, pages_at);
     extra.extend(lighting(o, native, tiles::create_device as *const () as u64));
     let extra_bad = differing(&extra, &read);
-    let mut list = match patch_list(o, &read) {
+    let mut list = match patch_list(o, jaxe, &read) {
         Ok(list) => list,
         Err(bad) if bad.is_empty() => return Err("nothing to patch".to_owned()),
         Err(bad) => return Err(format!("game code differs at {}", offsets(&bad))),
@@ -1233,13 +1269,13 @@ mod tests {
 
     #[test]
     fn safezone_range_patches_slider_and_clamps_independently() {
-        assert!(super::patch_list(&crate::options::Options::default(), &|_, _| None).unwrap().is_empty());
+        assert!(super::patch_list(&crate::options::Options::default(), super::JaxeSizes::default(), &|_, _| None).unwrap().is_empty());
 
         let o = crate::options::Options { safezone_min_x: Some(0.5), ..Default::default() };
         assert!(super::wanted(&o));
         assert!(super::memory_only(&o, None, None).is_empty());
 
-        let Err(missing) = super::patch_list(&o, &|_, _| None) else { panic!("expected Err when unmapped") };
+        let Err(missing) = super::patch_list(&o, super::JaxeSizes::default(), &|_, _| None) else { panic!("expected Err when unmapped") };
         assert_eq!(missing, vec![
             super::SAFEZONE_CAVE,
             super::SAFEZONE_MIN_DATA,
@@ -1256,7 +1292,7 @@ mod tests {
             super::SAFEZONE_CLAMP_Y => Some(super::hex("c5f82e159376e903")),
             _ => None,
         };
-        let p = super::patch_list(&o, &read).unwrap();
+        let p = super::patch_list(&o, super::JaxeSizes::default(), &read).unwrap();
         assert_eq!(p.len(), 5);
         assert_eq!(p[0].0, super::SAFEZONE_CAVE);
         let cave = &p[0].2;
@@ -1289,13 +1325,13 @@ mod tests {
         ));
 
         let high = crate::options::Options { safezone_min_x: Some(0.85), ..Default::default() };
-        let ph = super::patch_list(&high, &read).unwrap();
+        let ph = super::patch_list(&high, super::JaxeSizes::default(), &read).unwrap();
         assert_eq!(ph[1].2, 0.85f32.to_le_bytes().to_vec());
         assert_eq!(&ph[0].2[0x00..0x08], &[0.85f32.to_le_bytes(), (0.93f32).to_le_bytes()].concat());
         assert_eq!(&ph[0].2[0x10..0x18], &[(0.7f32).to_le_bytes(), (0.7f32).to_le_bytes()].concat());
 
         let y_only = crate::options::Options { safezone_min_y: Some(0.6), ..Default::default() };
-        let py = super::patch_list(&y_only, &read).unwrap();
+        let py = super::patch_list(&y_only, super::JaxeSizes::default(), &read).unwrap();
         assert_eq!(py[1].2, 0.6f32.to_le_bytes().to_vec());
         assert_eq!(&py[0].2[0x00..0x18], &[
             (0.93f32).to_le_bytes(),
@@ -1307,7 +1343,7 @@ mod tests {
         ].concat());
 
         let both = crate::options::Options { safezone_min_x: Some(0.5), safezone_min_y: Some(0.4), ..Default::default() };
-        let pb = super::patch_list(&both, &read).unwrap();
+        let pb = super::patch_list(&both, super::JaxeSizes::default(), &read).unwrap();
         assert_eq!(pb[1].2, 0.4f32.to_le_bytes().to_vec());
         assert_eq!(&pb[0].2[0x10..0x18], &[0.5f32.to_le_bytes(), 0.4f32.to_le_bytes()].concat());
     }
@@ -1340,7 +1376,7 @@ mod pool_tests {
     fn pool_after(cur: &str) -> Option<Vec<u8>> {
         let cur = super::hex(cur);
         let read = |at: usize, n: usize| Some(if at == 0x247ad45 { cur.clone() } else { vec![0; n] });
-        let p = super::resolution((2560, 1080), (5120, 2160), None, &read)?;
+        let p = super::resolution((2560, 1080), (5120, 2160), None, super::JaxeSizes::default(), &read)?;
         p.into_iter().find(|x| x.0 == 0x247ad45).map(|x| x.2)
     }
 
@@ -1356,3 +1392,128 @@ mod pool_tests {
     }
 }
 
+#[cfg(test)]
+mod jaxe_sizes_tests {
+    use super::*;
+
+    /// jaxe's capacities hook for this build: the write-combined heap's rows, the alias pool's two counts and the four
+    /// uses of its page table (jaxe-game's table), as (rva, bytes).
+    const JAXE_SITES: [(usize, usize); 8] = [(0x6186268, 8), (0x61862B8, 8), (0x1d488ac, 5), (0x1d488b1, 5), (0x2473fa1, 7), (0x2474079, 7), (0x24740ec, 7), (0x5eb278d, 7)];
+    const JAXE: JaxeSizes = JaxeSizes { heap: Some(0xF000_0000), alias_pool: true };
+
+    fn touches(p: &[Patch], (at, n): (usize, usize)) -> bool {
+        p.iter().any(|(a, old, _)| *a < at + n && at < a + old.len())
+    }
+
+    #[test]
+    fn jaxe_sizes_leave_the_heap_and_the_alias_pool_to_jaxe() {
+        let read = |at: usize, n: usize| Some(match at {
+            0x6186268 => 0x4FD0_0000u64.to_le_bytes().to_vec(),
+            0x61862B8 => 0x8970_0000u64.to_le_bytes().to_vec(),
+            0x1d488ac => hex("b890120000"),
+            0x247ad45 => hex("b800002005b900000004"),
+            _ => vec![0; n],
+        });
+        // 2560x1080 (stock pools): the Series S heap row and the Series S page count, and only those, left to jaxe.
+        let own = resolution((2560, 1080), (5120, 2160), None, JaxeSizes::default(), &read).unwrap();
+        let left = resolution((2560, 1080), (5120, 2160), None, JAXE, &read).unwrap();
+        assert!(touches(&own, (0x6186268, 8)) && touches(&own, (0x1d488ac, 5)));
+        assert!(JAXE_SITES.iter().all(|&s| !touches(&left, s)));
+        assert_eq!(own.len() - left.len(), 2);
+        // Native 7680x4320: both heap rows left to jaxe; past jaxe's size every target still goes to title memory.
+        let o = Options { res: Some((7680, 4320)), disable_upscaling: DisableUpscaling::Full, ..Default::default() };
+        let own = resolution((7680, 4320), (7680, 4320), pool_px(&o), JaxeSizes::default(), &read).unwrap();
+        let left = resolution((7680, 4320), (7680, 4320), pool_px(&o), JAXE, &read).unwrap();
+        assert!(touches(&own, (0x61862B8, 8)) && touches(&own, (0x6186268, 8)));
+        assert!(JAXE_SITES.iter().all(|&s| !touches(&left, s)));
+        assert!(touches(&left, (0x193e1e3, 2)) && touches(&left, (0x193e202, 2)));
+        // With no page array of its own (jaxe's alias pool), memory_only leaves the counts and the table's uses alone.
+        assert!(touches(&memory_only(&o, None, Some(0xB200000)), (0x1d488ac, 24)));
+        assert!(JAXE_SITES.iter().all(|&s| !touches(&memory_only(&o, None, None), s)));
+    }
+
+    #[test]
+    fn alias_pages_are_what_the_page_pool_would_get() {
+        let o = |res, disable| Options { res: Some(res), disable_upscaling: if disable { DisableUpscaling::Full } else { DisableUpscaling::Off }, ..Default::default() };
+        // The stock pools are enough: nothing asked of jaxe.
+        assert_eq!(alias_pages(&o((3440, 1440), false)), None);
+        assert_eq!(alias_pages(&o((2560, 1080), false)), None);
+        assert_eq!(alias_pages(&Options::default()), None);
+        // Past 4K: a native render's worth, the same count memory_only writes in its page block.
+        let past_4k = o((5120, 2160), false);
+        let pages = alias_pages(&past_4k).unwrap();
+        assert_eq!(pages, (0x2c60u64 * 5120 * 2160 * 9 / 4 / (3840 * 2160)) as u32);
+        assert!(pages > 0x8000, "{pages:#x}");
+        let block = memory_only(&past_4k, None, Some(0xB200000)).into_iter().find(|p| p.0 == 0x1d488ac).unwrap();
+        assert_eq!(block, page_block(pages));
+        // Native 8K: past 0x10000, within the mod's page array.
+        let pages = alias_pages(&o((7680, 4320), true)).unwrap();
+        assert!((0x1_0000..=(PAGES_MEM / 8) as u32).contains(&pages), "{pages:#x}");
+    }
+
+    #[test]
+    fn page_block_loads_the_count_with_a_64_bit_shift() {
+        let (at, stock, new) = page_block(0x1_8f60);
+        assert_eq!((at, stock.len(), new.len()), (0x1d488ac, 24, 24));
+        // mov eax, 0x1290; mov esi, 0x2c60; cmovne esi, eax; mov ecx, esi; shl ecx, 16; call +0x5eb2780
+        assert_eq!(stock, hex("b890120000be602c0000480f45f089f1c1e110e8bc9e1604"));
+        assert_eq!(new[..7], [0x90; 7]);
+        assert_eq!(new[7], 0xbe);
+        assert_eq!(new[8..12], 0x1_8f60u32.to_le_bytes());
+        assert_eq!(new[12..20], hex("4889f148c1e110e8"));
+        // the call still goes where the stock one went
+        let call = |b: &[u8]| (at + 24) as i64 + i32::from_le_bytes(b[20..24].try_into().unwrap()) as i64;
+        assert_eq!(call(&new), 0x5eb2780);
+        assert_eq!(call(&stock), 0x5eb2780);
+    }
+
+    /// The title's own bytes (`JAXE_TEST_TITLE`: its game_scarlett_master.exe), mapped by section as the loader maps
+    /// it: with jaxe's sizes and without, every patch finds the bytes it expects, and with them none touches what
+    /// jaxe's capacities hook patches, whose stock bytes (and the page block's) are the title's.
+    /// `JAXE_TEST_TITLE=... cargo test -p jaxe-ultrawide -- --ignored`.
+    #[test]
+    #[ignore]
+    fn jaxe_sizes_match_the_title() {
+        let Some(path) = std::env::var_os("JAXE_TEST_TITLE") else { panic!("set JAXE_TEST_TITLE") };
+        let file = std::fs::read(path).unwrap();
+        let u16_at = |o: usize| u16::from_le_bytes(file[o..o + 2].try_into().unwrap()) as usize;
+        let u32_at = |o: usize| u32::from_le_bytes(file[o..o + 4].try_into().unwrap()) as usize;
+        let pe = u32_at(0x3c);
+        let (sections, opt) = (u16_at(pe + 6), u16_at(pe + 20));
+        let size = u32_at(pe + 0x50);
+        // the image, then fresh memory for the HUD stubs and the page array that `alloc_near` would find above it
+        let hud_at = (size + 0xffff) & !0xffff;
+        let pages_at = hud_at + 0x10000;
+        let mut img = vec![0u8; pages_at + PAGES_MEM];
+        let headers = u32_at(pe + 0x54);
+        img[..headers].copy_from_slice(&file[..headers]);
+        for s in 0..sections {
+            let h = pe + 24 + opt + 40 * s;
+            let (va, raw, ptr) = (u32_at(h + 12), u32_at(h + 16), u32_at(h + 20));
+            let n = raw.min(file.len().saturating_sub(ptr));
+            img[va..va + n].copy_from_slice(&file[ptr..ptr + n]);
+        }
+        let read = |at: usize, n: usize| img.get(at..at + n).map(<[u8]>::to_vec);
+        let id = image_id(&read).unwrap();
+        assert!(BUILDS.iter().any(|b| (b.0, b.1) == id), "build {:08x}-{:x}", id.0, id.1);
+        // jaxe-game's capacities table: the rows and counts it expects stock.
+        assert_eq!(read(0x6186268, 8).unwrap(), 0x4FD0_0000u64.to_le_bytes());
+        assert_eq!(read(0x61862B8, 8).unwrap(), 0x8970_0000u64.to_le_bytes());
+        assert_eq!(read(0x1d488ac, 24).unwrap(), page_block(0x2c60).1);
+        for res in [(2560, 1080), (3440, 1440), (3840, 1600), (5120, 2160), (3840, 1080), (5120, 1440), (7680, 2160), (7680, 4320)] {
+            let o = Options { res: Some(res), ..Default::default() };
+            for o in [o.clone(), Options { hud_scale: Some(0.8), ..o.clone() }, Options { disable_upscaling: DisableUpscaling::Full, ..o }] {
+                for jaxe in [JaxeSizes::default(), JAXE] {
+                    let mut p = patch_list(&o, jaxe, &read).unwrap_or_else(|e| panic!("{res:?} {o:?}: differs at {}", offsets(&e)));
+                    let pages = (!jaxe.alias_pool && pool_px(&o).is_some()).then_some(pages_at);
+                    let extra = memory_only(&o, hud_k(&o).map(|_| hud_at), pages);
+                    assert_eq!(differing(&extra, &read), Vec::<usize>::new(), "{res:?} {o:?} {jaxe:?}");
+                    p.extend(extra);
+                    if jaxe.alias_pool {
+                        assert!(JAXE_SITES.iter().all(|&s| !touches(&p, s)), "{res:?} {o:?}");
+                    }
+                }
+            }
+        }
+    }
+}

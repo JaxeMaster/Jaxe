@@ -93,6 +93,8 @@ pub(crate) struct Parts<'a> {
 enum Stop {
     /// A phi whose incoming value has no DXIL form was read: redo with it missing.
     Retry(Value, Why),
+    /// Every phi one round of [`Lower::fill_phis`] found so, in its order: redo with all of them missing.
+    RetryAll(Vec<(Value, Why)>),
     /// Branches a stripped form left out (by block) with a meeting of the group behind
     /// them: redo with the whole group asked there whether a lane is left ([`Lower::gone`]);
     /// and those behind which lanes may not leave loops on their own ([`Lower::exit`]);
@@ -374,6 +376,17 @@ pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered,
                         offset: 0,
                         what: "a phi that does not settle",
                     });
+                }
+            }
+            Err(Stop::RetryAll(list)) => {
+                if list.iter().any(|(v, _)| bad.contains_key(v)) {
+                    return Err(ShaderError::Unsupported {
+                        offset: 0,
+                        what: "a phi that does not settle",
+                    });
+                }
+                for (v, why) in list {
+                    bad.entry(v).or_insert(why);
                 }
             }
             Err(Stop::Ask(sites, held, own)) => {
@@ -1498,6 +1511,31 @@ fn need(block: usize) {
             n.push(block);
         }
     });
+}
+
+/// For [`Lower::live_edges`]: `None` when a state seen before (`seen`, each as its conditions
+/// sorted without repeats) holds only conditions `known` holds too, so `known` reaches no edge
+/// it did not; else `known` as `seen` keeps it. Looked up by each subset of `known` (at most
+/// `2^MAX_KNOWN` of them) rather than against every state seen: a program with thousands of
+/// states for one join spent seconds in that scan (9a33a94e28209a2f: 11 of its 12 s). The
+/// answer is the scan's.
+fn not_covered<T: Ord + Copy + std::hash::Hash>(
+    seen: &HashSet<Vec<T>>,
+    known: &[T],
+) -> Option<Vec<T>> {
+    let mut set = known.to_vec();
+    set.sort_unstable();
+    set.dedup();
+    let covered = (0u32..1 << set.len()).any(|mask| {
+        let subset: Vec<T> = set
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| mask >> j & 1 == 1)
+            .map(|(_, &c)| c)
+            .collect();
+        seen.contains(&subset)
+    });
+    (!covered).then_some(set)
 }
 
 /// VGPR values that are the same in every lane holding them (`all` is [`all_lane_blocks`]):
@@ -16681,10 +16719,19 @@ impl<'a> Lower<'a> {
     /// each loop: 192 VGPRs for the light gather (`Gather_Classified`) where 144 do, so fewer
     /// waves and 20 ms passes on AMD. A loop with no such block keeps the jump's test.
     fn fold_limits(&mut self) {
-        if !super::loop_fold() {
+        let (p, st) = (self.x.p, self.x.st);
+        // A group program with an `s_barrier` folds its loops too ([`super::loop_fold_barriers`]):
+        // a lane that left the program at the jump's limit never reached the barrier after the
+        // loop, and the group's other lanes waited there for it.
+        let barrier = || {
+            !self.s.pixel
+                && p.blocks
+                    .iter()
+                    .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier"))
+        };
+        if !super::loop_fold() && !(super::loop_fold_barriers() && barrier()) {
             return;
         }
-        let (p, st) = (self.x.p, self.x.st);
         let n = p.blocks.len();
         let order = crate::ir::reverse_postorder(&p.blocks);
         let mut index = vec![usize::MAX; n];
@@ -16806,17 +16853,17 @@ impl<'a> Lower<'a> {
         let mut work: Vec<(Value, Vec<(Bool, bool)>)> =
             self.read_phis.iter().map(|&v| (v, Vec::new())).collect();
         let mut live = HashSet::new();
-        let mut seen = HashMap::<Value, Vec<Vec<(Bool, bool)>>>::new();
+        let mut seen = HashMap::<Value, HashSet<Vec<(Bool, bool)>>>::new();
         while let Some((v, known)) = work.pop() {
             let Some(&(b, i)) = self.phi_at.get(&v) else {
                 continue;
             };
             let done = seen.entry(v).or_default();
             // Known of fewer lanes than before: nothing new is live.
-            if done.iter().any(|d| d.iter().all(|c| known.contains(c))) {
+            let Some(conditions) = not_covered(done, &known) else {
                 continue;
-            }
-            done.push(known.clone());
+            };
+            done.insert(conditions);
             for (n, &q) in p.blocks[b].preds.iter().enumerate() {
                 if self.tail[q].is_none() {
                     continue;
@@ -16961,6 +17008,9 @@ impl<'a> Lower<'a> {
         // is never read.
         let live = self.live_edges();
         marked.get_or_insert(self.read_phis.len());
+        // Every join read over an edge whose value has no DXIL form: all are redone missing at
+        // once ([`Stop::RetryAll`]), not one per attempt (2e28ea6fb9dad3c2 was lowered 109 times).
+        let mut failed: Vec<(Value, Why)> = Vec::new();
         for (v, b, i) in std::mem::take(&mut self.data_phis) {
             let phi = &p.blocks[b].phis[i];
             let bit = phi.reg == Reg::Scc;
@@ -17009,7 +17059,14 @@ impl<'a> Lower<'a> {
                     {
                         match self.mask_dword(arg) {
                             Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            Err(why) => {
+                                failed.push((phi.value, why));
+                                if bit {
+                                    self.s.m.bool(false)
+                                } else {
+                                    self.s.m.i32(0)
+                                }
+                            }
                         }
                     }
                     // SCC of a mask operation ("some lane is left") joined with a scalar test:
@@ -17031,21 +17088,49 @@ impl<'a> Lower<'a> {
                             for &other in p.blocks[b].preds.iter().filter(|&&o| o != q) {
                                 need(other);
                             }
-                            return Err(Stop::Retry(phi.value, LANE_MASK));
-                        }
-                        match self.scc_some(arg) {
-                            Ok(x) => x,
-                            Err(why) => return Err(Stop::Retry(phi.value, why)),
+                            failed.push((phi.value, LANE_MASK));
+                            if bit {
+                                self.s.m.bool(false)
+                            } else {
+                                self.s.m.i32(0)
+                            }
+                        } else {
+                            match self.scc_some(arg) {
+                                Ok(x) => x,
+                                Err(why) => {
+                                    failed.push((phi.value, why));
+                                    if bit {
+                                        self.s.m.bool(false)
+                                    } else {
+                                        self.s.m.i32(0)
+                                    }
+                                }
+                            }
                         }
                     }
                     (Some(Val::Bit(_)), false) if read => {
-                        return Err(Stop::Retry(phi.value, "an SCC joined with SGPR values"));
+                        failed.push((phi.value, "an SCC joined with SGPR values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (Some(Val::Missing(why)), _) if read => {
-                        return Err(Stop::Retry(phi.value, why));
+                        failed.push((phi.value, why));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     _ if read => {
-                        return Err(Stop::Retry(phi.value, "a join of mismatched values"));
+                        failed.push((phi.value, "a join of mismatched values"));
+                        if bit {
+                            self.s.m.bool(false)
+                        } else {
+                            self.s.m.i32(0)
+                        }
                     }
                     (val, _) => {
                         zeroed.push((
@@ -17067,6 +17152,9 @@ impl<'a> Lower<'a> {
                 incoming.push((x, qb));
             }
             self.s.m.set_phi(v, incoming);
+        }
+        if !failed.is_empty() {
+            return Err(Stop::RetryAll(failed));
         }
         for (v, b, i) in std::mem::take(&mut self.free_phis) {
             let phi = &p.blocks[b].phis[i];
@@ -17758,7 +17846,8 @@ mod int_image_load_tests {
 /// `JAXE_AMD_PLAIN_BRANCHES`: on an AMD host ([`host_is_amd_vendor`]), a branch on the negation of
 /// a condition is written as a branch on the condition with its targets exchanged
 /// (the clean-up passes of `bitcode::opt`): AMD's compiler was seen to get the negated form
-/// wrong (a scene without direct sunlight on an RX 7800 XT). On by default on AMD; `0`, `off`, `false` or
+/// wrong (a scene without direct sunlight on an RX 7800 XT). With or without the NEW bit of
+/// `JAXE_SHADER_OPT` (before the old passes without it). On by default on AMD; `0`, `off`, `false` or
 /// `no` turn it off. No other host reads it. Read once; part of the translation cache key
 /// when set ([`crate::SWITCHES`]).
 pub fn amd_plain_branches() -> bool {
@@ -17835,5 +17924,46 @@ mod loop_body_tests {
         let mut got: Vec<usize> = body.into_iter().collect();
         got.sort();
         assert_eq!(got, [1, 2, 3]);
+    }
+}
+
+#[cfg(test)]
+mod covered_tests {
+    use super::not_covered;
+    use std::collections::HashSet;
+
+    /// The scan `not_covered` replaces: some state seen holds only conditions of `known`.
+    fn scan(seen: &[Vec<u32>], known: &[u32]) -> bool {
+        seen.iter().any(|d| d.iter().all(|c| known.contains(c)))
+    }
+
+    #[test]
+    fn answers_as_the_scan_did() {
+        let mut seen_list: Vec<Vec<u32>> = Vec::new();
+        let mut seen = HashSet::new();
+        // Every state of up to 4 conditions out of 6, in a fixed order, repeats included.
+        let mut x = 12345u32;
+        for _ in 0..2000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            let n = (x >> 8) as usize % 5;
+            let known: Vec<u32> = (0..n).map(|k| (x >> (12 + 3 * k)) % 6).collect();
+            let covered = scan(&seen_list, &known);
+            match not_covered(&seen, &known) {
+                None => assert!(covered, "{known:?}"),
+                Some(set) => {
+                    assert!(!covered, "{known:?}");
+                    seen_list.push(known.clone());
+                    seen.insert(set);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_state_covers_every_other() {
+        let mut seen = HashSet::new();
+        seen.insert(Vec::<u32>::new());
+        assert_eq!(not_covered(&seen, &[3, 1]), None);
+        assert_eq!(not_covered(&HashSet::new(), &[3, 1, 3]), Some(vec![1, 3]));
     }
 }

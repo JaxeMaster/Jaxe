@@ -69,8 +69,16 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
     ("emit/bitcode/opt.rs", include_str!("emit/bitcode/opt.rs")),
     (
+        "emit/bitcode/opt_old.rs",
+        include_str!("emit/bitcode/opt_old.rs"),
+    ),
+    (
         "emit/bitcode/pairs.rs",
         include_str!("emit/bitcode/pairs.rs"),
+    ),
+    (
+        "emit/bitcode/uniform.rs",
+        include_str!("emit/bitcode/uniform.rs"),
     ),
     ("emit/by_hash.rs", include_str!("emit/by_hash.rs")),
     ("emit/container.rs", include_str!("emit/container.rs")),
@@ -85,6 +93,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("emit/own_bits.rs", include_str!("emit/own_bits.rs")),
     ("emit/rect.rs", include_str!("emit/rect.rs")),
     ("emit/rayquery.rs", include_str!("emit/rayquery.rs")),
+    ("emit/relay.rs", include_str!("emit/relay.rs")),
     ("emit/sampler.rs", include_str!("emit/sampler.rs")),
     ("emit/shader.rs", include_str!("emit/shader.rs")),
     ("emit/sites.rs", include_str!("emit/sites.rs")),
@@ -108,11 +117,11 @@ const OWN_SOURCES: &[(&str, &str)] = &[
 /// what a kept translation was made with.
 pub const SWITCHES: &[&str] = &[
     "JAXE_AMD_PLAIN_BRANCHES",
+    "JAXE_BARRIER_FENCE",
     "JAXE_BVH_FENCES",
     "JAXE_HEAP_FIRST_LANE",
     "JAXE_RT_MIN_T",
     "JAXE_HEAP_NONUNIFORM",
-    "JAXE_HOST_WAVE",
     "JAXE_JOIN_EDGES",
     "JAXE_REPEATED_TESTS",
     "JAXE_LOOP_FOLD",
@@ -128,3 +137,94 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_UNIFORM_LOADS",
     "JAXE_KILLS_GO_ON",
 ];
+
+#[cfg(test)]
+mod switches_tests {
+    use std::collections::BTreeMap;
+
+    /// Switches the translator reads that are keyed otherwise, by each program's own key
+    /// ([`crate::emit::rules_for`] digests the rule values they pick).
+    const KEYED_PER_PROGRAM: &[&str] = &[
+        "JAXE_BLOOM_PRECISION",
+        "JAXE_FOG_TILE_BOUNDS",
+        "JAXE_GI_REFLECT_FIX",
+        "JAXE_GLARE_PRECISION",
+        "JAXE_LENS_GHOSTS",
+        "JAXE_MASKED_GLARE",
+        "JAXE_REFLECTION_RULES",
+        "JAXE_STARBURST",
+        "JAXE_UNMASKED_GLARE",
+    ];
+
+    /// Switches the translator reads that change no translation: audits, the validator and
+    /// the host pipeline check, the key's own dump.
+    const NOT_TRANSLATION: &[&str] = &[
+        "JAXE_AUDIT_DIR",
+        "JAXE_AUDIT_MAX_WAVE",
+        "JAXE_AUDIT_OUT",
+        "JAXE_D3D12_DEBUG",
+        "JAXE_DXIL",
+        "JAXE_KEY_SOURCES_DUMP",
+        "JAXE_WARP",
+    ];
+
+    /// Every `"JAXE_..."` string written in the translator's sources, with how often.
+    fn named() -> BTreeMap<String, usize> {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut names = BTreeMap::new();
+        let mut dirs = vec![src];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (at, _) in text.match_indices("\"JAXE_") {
+                    let rest = &text[at + 1..];
+                    let len = rest
+                        .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                        .unwrap_or(rest.len());
+                    if len > "JAXE_".len() && rest[len..].starts_with('"') {
+                        *names.entry(rest[..len].to_owned()).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// The shader cache keys on [`crate::SWITCHES`] (`jaxe-gpu` `shader_cache`): a switch
+    /// that changes a translation and is missing there serves translations cached without
+    /// it; an entry nothing reads only costs a key change when it is set.
+    #[test]
+    fn switches_are_what_the_translator_reads() {
+        let named = named();
+        let unkeyed: Vec<_> = named
+            .keys()
+            .map(String::as_str)
+            .filter(|n| {
+                !crate::SWITCHES.contains(n)
+                    && !KEYED_PER_PROGRAM.contains(n)
+                    && !NOT_TRANSLATION.contains(n)
+            })
+            .collect();
+        assert!(
+            unkeyed.is_empty(),
+            "switches the translator reads, not in SWITCHES: {unkeyed:?}"
+        );
+        // Named once: only in SWITCHES itself.
+        let unread: Vec<_> = crate::SWITCHES
+            .iter()
+            .filter(|n| named.get(**n).copied().unwrap_or(0) < 2)
+            .collect();
+        assert!(
+            unread.is_empty(),
+            "SWITCHES entries nothing reads: {unread:?}"
+        );
+    }
+}

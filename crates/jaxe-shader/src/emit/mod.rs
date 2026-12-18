@@ -245,11 +245,33 @@ pub const WIND_FIRE_MESH: u64 = 0x6308_3c77_7948_927a;
 
 /// Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
 /// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `JAXE_LOOP_FOLD`:
-/// Default to light gathers and the wind/fire mesh. `lights` selects only the light gathers,
-/// `all` selects every program, and `0` disables folding. Part of the cache key ([`crate::SWITCHES`]).
+/// Default to light gathers, the wind/fire mesh and the group programs with a barrier
+/// ([`loop_fold_barriers`]). `lights` selects only the light gathers, `all` selects every program,
+/// and `0` disables folding. Part of the cache key ([`crate::SWITCHES`]).
 pub fn loop_fold() -> bool {
+    match loop_fold_asked() {
+        0 => false,
+        2 => true,
+        3 if by_hash::current_hash() == WIND_FIRE_MESH => true,
+        _ => FOLDED_PROGRAMS
+            .binary_search(&by_hash::current_hash())
+            .is_ok(),
+    }
+}
+
+/// With `JAXE_LOOP_FOLD` unset, a mesh or compute program with an `s_barrier` has its loops
+/// folded too (`lower`'s `fold_limits`). A lane the limit stopped at the jump left the program
+/// and never reached the group barrier after the loop, and the group's other lanes waited there
+/// for it until Windows reset the card (0x887A0006 in an indirect mesh draw, mesh
+/// 42b6510162772158, with `JAXE_MESH_COUNTS=exact` keeping a barrier before the output counts).
+/// The wind/fire mesh is one case of it.
+pub fn loop_fold_barriers() -> bool {
+    loop_fold_asked() == 3
+}
+
+fn loop_fold_asked() -> u8 {
     static ASKED: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    let asked = *ASKED.get_or_init(|| {
+    *ASKED.get_or_init(|| {
         match std::env::var("JAXE_LOOP_FOLD")
             .ok()
             .as_deref()
@@ -260,15 +282,7 @@ pub fn loop_fold() -> bool {
             Some("lights") => 1,
             _ => 3,
         }
-    });
-    match asked {
-        0 => false,
-        2 => true,
-        3 if by_hash::current_hash() == WIND_FIRE_MESH => true,
-        _ => FOLDED_PROGRAMS
-            .binary_search(&by_hash::current_hash())
-            .is_ok(),
-    }
+    })
 }
 
 /// The light gather's programs (`Gather_Classified_*`, by their hash as the logs name it): with the iteration
