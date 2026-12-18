@@ -2867,36 +2867,31 @@ pub fn heap_first_lane() -> bool {
     }
 }
 
-/// Programs whose every non-constant heap index is marked non-uniform (`NonUniformResourceIndex`)
-/// in [`super::shader::Shader::heap_handle`], by the 16-hex-digit hash the log names them by.
-///
-/// Why: in these compute programs jaxe's own lowering gives the lanes of one wave different
-/// indices (a scalar joined behind a per-lane branch: the slot index in some lanes, 0 in the
-/// others) without the mark, so the index may be read from one lane, ours or the driver's. On
-/// RDNA 2 the wave then samples a slot that holds another kind of view: a page fault outside
-/// every resource. 3e28ebd6128bd351 is the first-cutscene and damage-effect crash (issue #13,
-/// where an RX 6650 XT compiled and ran it marked without the fault; the same program in
-/// testers' Radeon GPU Detective captures).
-///
-/// On by default on [`set_host_rdna2`] AMD hosts with that one program. 3e7c51f5a390d0f0
-/// (indirect light, running at the crash in #19) is not in the default: one RX 6800 XT run with
-/// it marked (one tester report) is all there is, so testers opt in.
-/// `JAXE_HEAP_NONUNIFORM`: unset, empty or `default` the host's default; `on`/`1` the default
-/// list on any host; `off`/`0`/`none` none; or hashes of 16 hex digits (`0x` allowed) separated
-/// by commas, which replace the list (`default` among them adds the default list). A value with
-/// none of these keeps the default. Marking every index of non-pixel programs made amdxc64 crash
-/// on an RX 7800 XT, so it stays a short list.
+// Projected decals and indirect lighting. A descriptor index joined after a
+// per-lane branch can be a slot in some lanes and zero in others. On RX 6000
+// cards sharing that slot can select an incompatible view and fault (#149).
+const DECAL: u64 = 0x3e28_ebd6_128b_d351;
+const RDNA2_HEAP_PROGRAMS: &[u64] = &[DECAL, 0x3e7c_51f5_a390_d0f0];
+
+fn default_heap_programs() -> &'static [u64] {
+    if host_is_amd_vendor() && host_is_rdna2() {
+        RDNA2_HEAP_PROGRAMS
+    } else {
+        &[]
+    }
+}
+
+/// Programs whose dynamic descriptor indices must stay per lane.
+/// `JAXE_HEAP_NONUNIFORM` accepts `default`, `off`, or a comma-separated
+/// list of hashes (include `default` to extend the host list). The launcher's
+/// damage-effect fix (`on`) also enables decals on other cards. Keep that
+/// override narrow because broader marking has crashed amdxc64 on RDNA 3.
 pub fn heap_nonuniform_programs() -> Vec<u64> {
-    const RDNA2: &[u64] = &[0x3e28_ebd6_128b_d351];
-    let host = || {
-        if HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed) && host_is_rdna2() {
-            RDNA2.to_vec()
-        } else {
-            Vec::new()
-        }
-    };
+    let host = default_heap_programs();
     let value = std::env::var("JAXE_HEAP_NONUNIFORM").unwrap_or_default();
-    parse_heap_nonuniform(&value, host(), RDNA2)
+    // "on" must keep both defaults on RDNA 2, even with the launcher fix enabled.
+    let forced: &[u64] = if host.is_empty() { &[DECAL] } else { host };
+    parse_heap_nonuniform(&value, host.to_vec(), forced)
 }
 
 /// [`heap_nonuniform_programs`] of the value `value`, with `host` the host's default list and
@@ -2912,14 +2907,20 @@ fn parse_heap_nonuniform(value: &str, host: Vec<u64>, forced: &[u64]) -> Vec<u64
             let mut understood = false;
             for token in list.split(',').map(str::trim) {
                 if token == "default" {
-                    programs.extend(host.iter().copied());
+                    for &h in &host {
+                        if !programs.contains(&h) {
+                            programs.push(h);
+                        }
+                    }
                     understood = true;
                     continue;
                 }
                 let digits = token.strip_prefix("0x").unwrap_or(token);
                 if digits.len() == 16 {
                     if let Ok(h) = u64::from_str_radix(digits, 16) {
-                        programs.push(h);
+                        if !programs.contains(&h) {
+                            programs.push(h);
+                        }
                         understood = true;
                     }
                 }
@@ -2959,6 +2960,10 @@ mod heap_nonuniform_tests {
             parse("default, 3e7c51f5a390d0f0", vec![A], &[A]),
             vec![A, B]
         );
+        // Older manual workarounds already add the lighting hash.
+        assert_eq!(parse("default,3e7c51f5a390d0f0", vec![A, B], &[A, B]), [A, B]);
+        assert_eq!(parse("on", vec![A, B], &[A, B]), [A, B]);
+        assert_eq!(parse("3e28ebd6128bd351", vec![A, B], &[A, B]), [A]);
         // nothing understood: the host's default stays
         assert_eq!(parse("compute", vec![A], &[A]), vec![A]);
         assert_eq!(parse("all", vec![A], &[A]), vec![A]);
@@ -2971,6 +2976,12 @@ mod heap_nonuniform_tests {
 pub(super) fn heap_nonuniform_here() -> bool {
     let hash = super::by_hash::current_hash();
     hash != 0 && heap_nonuniform_programs().contains(&hash)
+}
+
+/// Limit the load workaround to these two programs on the affected cards.
+/// A custom list can mark other programs without changing their load optimizations.
+pub(super) fn rdna2_heap_program() -> bool {
+    default_heap_programs().contains(&super::by_hash::current_hash())
 }
 
 /// Whether the program is being lowered with console lanes in pairs ([`with_lane_pairs`]),
@@ -17728,6 +17739,39 @@ mod int_image_load_tests {
             }
         }
         names
+    }
+
+    #[test]
+    fn rdna2_decal_and_lighting_keep_descriptor_loads_per_lane() {
+        use super::super::by_hash::enter_hash;
+
+        // Both views in this shader take their indices from root tables. Check
+        // the finished DXIL, including the optional first-lane load pass.
+        let emit = |amd, rdna2, hash| {
+            let _hash = enter_hash(hash);
+            let old_amd = super::TEST_HOST_AMD.replace(Some(amd));
+            let old_rdna2 = super::TEST_HOST_RDNA2.replace(Some(rdna2));
+            let dxil = emit_image_load_cs(&[vop1(0x006, 0, 256 + 5)]);
+            super::TEST_HOST_RDNA2.set(old_rdna2);
+            super::TEST_HOST_AMD.set(old_amd);
+            dxil
+        };
+        let other = emit(true, true, 1);
+        let decal = emit(true, true, 0x3e28_ebd6_128b_d351);
+        let light = emit(true, true, 0x3e7c_51f5_a390_d0f0);
+        assert!(decal == light);
+        assert!(decal != other);
+        let names = dxil_names(&decal);
+        assert!(names.iter().any(|n| n == "dx.op.createHandleFromHeap"));
+        assert!(!names.iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")));
+        if super::super::uniform_loads() {
+            assert!(dxil_names(&other).iter().any(|n| n.starts_with("dx.op.waveReadLaneFirst")));
+        }
+        for (amd, rdna2) in [(true, false), (false, true)] {
+            let control = emit(amd, rdna2, 1);
+            assert!(emit(amd, rdna2, 0x3e28_ebd6_128b_d351) == control);
+            assert!(emit(amd, rdna2, 0x3e7c_51f5_a390_d0f0) == control);
+        }
     }
 
     #[test]
