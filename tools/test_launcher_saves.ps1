@@ -5,11 +5,16 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path "$PSScri
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Test-HasSaves','Initialize-TitleData','Get-SaveAccount','Get-SaveSlots','Get-LauncherRoots','Get-SaveSources','Install-SaveSet','Import-SaveFrom','Backup-LaunchSave'
+    $n.Name -in 'Get-SaveDirectories','Test-HasSaves','Initialize-TitleData','Get-SaveAccount','Get-SaveSlots','Get-LauncherRoots','Get-SaveSources','Install-SaveSet','Import-SaveFrom','Backup-LaunchSave'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 function Get-Process { if ($script:gameRunning) { [pscustomobject]@{Id=42} } }
 function Show-Msg($text,$buttons,$icon) { $script:message = $text }
+function New-TestJunction($link,$target) {
+    [void][IO.Directory]::CreateDirectory((Split-Path $link))
+    $output = & cmd.exe /d /c mklink /J $link $target 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Could not create test junction: $output" }
+}
 function Assert-File($path,$value) {
     if ([IO.File]::ReadAllText($path) -ne $value) { throw "Unexpected content in $path ($message)" }
 }
@@ -181,7 +186,17 @@ try {
     Import-SaveFrom "$tempRoot\bundle.zip" $false
     Assert-File "$here\$slot" 'preset'
     Assert-File "$here\storage\state" 'bundled'
-    'Migration, detection, import, restore, rotation, rollback and ZIP presets passed'
+    # Junction-backed saves must be detected and imported just like ordinary directories.
+    $linkedTarget = "$tempRoot\linked-target"
+    Write-Story $linkedTarget 'junction-save'
+    $linkedSource = "$tempRoot\linked-source"
+    New-TestJunction $linkedSource $linkedTarget
+    if (!(Test-HasSaves $linkedSource)) { throw 'Save detection failed through a directory junction' }
+    $linkedSlots = @(Get-SaveDirectories $linkedSource | Where-Object Name -like 'SARC*')
+    if ($linkedSlots.Count -ne 1) { throw "Junction traversal returned $($linkedSlots.Count) slots" }
+    Import-SaveFrom $linkedSource $false
+    Assert-File "$here\$slot" 'junction-save'
+    'Migration, detection, junction traversal, import, restore, rotation, rollback and ZIP presets passed'
 } finally {
     $env:LOCALAPPDATA = $original
     $env:APPDATA = $roaming
