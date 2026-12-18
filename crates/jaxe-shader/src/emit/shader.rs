@@ -897,8 +897,8 @@ impl Shader {
         // driver's code ran fewer waves)
         // The optional load pass can broadcast a descriptor table read before
         // it reaches a non-uniform handle (#149). Keep the original loads for
-        // the two affected RDNA 2 programs, including after divergent joins.
-        let protect_loads = self.force_nonuniform && super::lower::rdna2_heap_program();
+        // AMD decals and RDNA 2 indirect lighting, including after divergent joins.
+        let protect_loads = self.force_nonuniform && super::lower::protect_heap_loads();
         if self.threads.is_some()
             && self.mesh.is_none()
             && !protect_loads
