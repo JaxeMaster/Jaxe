@@ -77,6 +77,22 @@ foreach ($n in 3,4) {
 }
 'XeFG control and saved settings checks passed'
 
+foreach ($n in 5,6) {
+    $Defaults.FrameGen = "XeSS ${n}x (AMD-NR)"
+    $Defaults.AmdNrEnabled = 'Off'
+    $Defaults.AmdNrQuickNr = 'Off'
+    $Defaults.AmdNrRuntime = 'Mochi (Direct D3D12 ACO)'
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.AmdNr.Runtime -ne 'Off' -or $launch.AmdNr.Count -ne $n) { throw "Saved runtime activated for XeFG ${n}x only" }
+    $Defaults.AmdNrQuickNr = 'On'
+    if ((Get-Launch $hw $Defaults).AmdNr.Runtime -ne $Defaults.AmdNrRuntime) { throw "Quick setup lost with XeFG ${n}x" }
+    $Defaults['_Bench'] = '1'
+    if ((Get-Launch $hw $Defaults).AmdNr) { throw "AMD-NR active in benchmark with XeFG ${n}x" }
+    $Defaults.Remove('_Bench')
+}
+$Defaults.AmdNrRuntime = 'Off'
+'Frame generation alone leaves neural rendering off'
+
 $hw.Gen = 'RDNA3'
 foreach ($n in 2,3,4) {
     foreach ($suite in 'Off','On','Quick') {

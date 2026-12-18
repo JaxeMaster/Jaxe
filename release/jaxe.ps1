@@ -962,7 +962,7 @@ function Get-Launch($hw, $s) {
     $prof = Get-Profile $hw $s
     $low = $prof -eq 'Low end'
     $ultra = $prof -eq 'Ultra'
-    $e = [ordered]@{}; $opti = $null
+    $e = [ordered]@{}; $opti = $null; $amdnr = $null
     $game = @{}; foreach ($k in $GameKeys) { $game[$k] = if ($ultra -and $UltraGame[$k]) { $UltraGame[$k] } elseif ($low -and $LowGame[$k]) { $LowGame[$k] } elseif (-not $low -and $HighGame[$k]) { $HighGame[$k] } else { 'default' } }
     # The Detail page's picks over the profile's (each written to the game's settings file).
     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
@@ -1094,7 +1094,7 @@ function Get-Launch($hw, $s) {
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
         $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
-    elseif ($fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
+    elseif (-not $s.Contains('_Bench') -and $fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
         # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
         $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
@@ -1133,7 +1133,10 @@ function Get-Launch($hw, $s) {
             if ($hw.Gen -ne 'RDNA4') { $e.JAXE_FSR_FG_VERSION = '3.1' }
             $fgPick = 'FSR 2x'
         }
-        $nrAnyActive = ($nrCount -gt 0 -or $s.AmdNrRuntime -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off' -or $s.AmdNrRtgi -ne 'Off' -or $s.AmdNrGi -ne 'Off' -or $s.AmdNrLook -ne 'Off' -or $s.AmdNrFsr4Fast -ne 'Off (Stock)' -or $s.AmdNrOtterRR -eq 'On')
+        # XeFG 5x/6x can load the suite just for frame generation. Ignore a saved runtime while the
+        # suite is off. Resolve-AmdNrQuick has already turned it on for an explicit quick setup request.
+        $runtime = if ($s.AmdNrEnabled -eq 'On' -and $s.AmdNrRuntime) { [string]$s.AmdNrRuntime } else { 'Off' }
+        $nrAnyActive = ($nrCount -gt 0 -or $runtime -ne 'Off' -or $s.AmdNrRayRegen -ne 'Off' -or $s.AmdNrRtgi -ne 'Off' -or $s.AmdNrGi -ne 'Off' -or $s.AmdNrLook -ne 'Off' -or $s.AmdNrFsr4Fast -ne 'Off (Stock)' -or $s.AmdNrOtterRR -eq 'On')
         if ($nrAnyActive -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
             $native = ($up -eq 'Off')
             $e.JAXE_UPSCALER = 'fsr'; $up = 'FSR'
@@ -1144,23 +1147,12 @@ function Get-Launch($hw, $s) {
             Proxy = [string]$s.AmdNrProxy; MenuKey = [string]$s.AmdNrMenuKey; Spoofing = [string]$s.AmdNrSpoofing
             FgMode = $nrFg; Count = $nrCount; DynamicMfg = [string]$s.AmdNrDynamicMfg; MfgTargetFps = [string]$s.AmdNrMfgTargetFps; FgPacing = [string]$s.AmdNrFgPacing
             RayRegen = [string]$s.AmdNrRayRegen; RrPreRdna4 = [string]$s.AmdNrRrPreRdna4; RrPathTraced = [string]$s.AmdNrRrPathTraced; RrSkinSmooth = [string]$s.AmdNrRrSkinSmooth; RrStability = [string]$s.AmdNrRrStability
-            Runtime = [string]$s.AmdNrRuntime; Style = [string]$s.AmdNrStyle; Placement = [string]$s.AmdNrPlacement; Passes = [string]$s.AmdNrPasses
+            Runtime = $runtime; Style = [string]$s.AmdNrStyle; Placement = [string]$s.AmdNrPlacement; Passes = [string]$s.AmdNrPasses
             WorkingScale = [string]$s.AmdNrWorkingScale; FinalImage = [string]$s.AmdNrFinalImage; Intensity = [string]$s.AmdNrIntensity; Temporal = [string]$s.AmdNrTemporal
             SkinProtect = [string]$s.AmdNrSkinProtect; SkinIndep = [string]$s.AmdNrSkinIndep; HaloGuard = [string]$s.AmdNrHaloGuard
             Interleave = [string]$s.AmdNrInterleave; ChainedHist = [string]$s.AmdNrChainedHist; FastMode = [string]$s.AmdNrFastMode; DynamicRes = [string]$s.AmdNrDynamicRes
             Fsr4Fast = [string]$s.AmdNrFsr4Fast; Rtgi = [string]$s.AmdNrRtgi; Gi = [string]$s.AmdNrGi; Look = [string]$s.AmdNrLook; NeuralLight = [string]$s.AmdNrNeuralLight; OtterRR = [string]$s.AmdNrOtterRR
             Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4'); Gen = $hw.Gen
-        }
-        # F9 panel: what AMD-NR runs (shown ON only while its proxy DLL is loaded) and its path-traced denoiser profile.
-        $nrParts = @()
-        if ($s.AmdNrRuntime -ne 'Off') { $nrParts += "$((([string]$s.AmdNrRuntime) -split ' ')[0].ToUpper()) X$($s.AmdNrPasses)" }
-                if ($s.AmdNrRtgi -ne 'Off') { $nrParts += 'RTGI' }
-        if ($s.AmdNrGi -ne 'Off') { $nrParts += 'GI' }
-        if ($s.AmdNrLook -ne 'Off') { $nrParts += 'LOOK' }
-        if ($nrParts) {
-            $e.JAXE_NR_SHOWN = $nrParts -join ' + '
-            $proxyDll = if ($s.AmdNrProxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $s.AmdNrProxy } else { 'winmm.dll' }
-            $e.JAXE_NR_PROXY = Join-Path $Bin $proxyDll
         }
     }
     # FSR version picked by hand, on any card (Auto: the newest the driver offers): the upscaler's through the game's
@@ -2451,6 +2443,12 @@ $AmdNrSha = '7B3DA3E67D8CDE8FAC58BDEF887BF034420879FEEE4B2DF3BA71BAE4F1E52535'
 $AmdNrMochiVer = '0.1.1'
 $AmdNrMochiUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Mochi-0.1.1-component.zip'
 $AmdNrMochiSha = '37DD178DC55ECC496F602E01475B3FDFB64900129094879C0DFE20FD18683E3A'
+# model-tools\dlssnr_extract_model.exe from that exact component and the two inputs it supports.
+$AmdNrExtractorSha = '4FD57201C4E2A86555B82A7D023F554085C0EBAEA3A54E0406B6102B9CBDFBCF'
+$AmdNrInputSha = @(
+    '2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F' # 310.9.16
+    'E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E' # 310.8.0
+)
 $AmdNrLauncherVer = '0.3.5.143'
 $AmdNrLauncherUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Launcher-0.3.5.143.exe'
 $AmdNrLauncherSha = '97831422D2AD41EFAB5C5A1E608F92FB0E0D808821AE067FD172CEFFD897D207'
@@ -2463,51 +2461,99 @@ function Test-Xess {
 function Test-AmdNr {
     (Test-Path -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.dll')) -and (Test-Path -LiteralPath (Join-Path $AmdNrDir 'OptiScaler.ini'))
 }
-function Test-AmdNrMochi {
-    Test-Path -LiteralPath (Join-Path $AmdNrDir 'MochizukiNrRuntime.dll')
+function Test-AmdNrFile($path) {
+    [IO.File]::Exists($path) -and ([IO.FileInfo]::new($path)).Length -gt 0
 }
-# Any neural network files made on this PC (lmxxf pak, Daniel weights/host, extracted dlssnr-amd .bin), in the suite or bin\.
-function Test-AmdNrWeights {
-    foreach ($dir in $AmdNrDir, $Bin) {
-        foreach ($f in 'LmxxfNrRuntime.pak', 'dlssnr_on_amd_weights.bin') { if (Test-Path -LiteralPath (Join-Path $dir $f)) { return $true } }
-        if (Get-ChildItem -LiteralPath $dir -Filter 'neuralhub_host.dll' -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1) { return $true }
-        $d = Join-Path $dir 'dlssnr-amd'
-        # The suite ships X.bin.sha256 for each network; the made weights land beside it as X.bin.
-        if ((Test-Path -LiteralPath $d) -and (Get-ChildItem -LiteralPath $d -Filter '*.bin.sha256' -Recurse -Depth 1 -ErrorAction SilentlyContinue |
-                Where-Object { Test-Path -LiteralPath ($_.FullName -replace '\.sha256$', '') } | Select-Object -First 1)) { return $true }
-        foreach ($f in 'CC_SMALL_FP8.bin', 'CC_SILVER_AARDWOLD.bin', 'dlssnr-small.bin', 'dlssnr.bin') { if (Test-Path -LiteralPath (Join-Path $d $f)) { return $true } }
+function Test-AmdNrMochi {
+    Test-AmdNrFile (Join-Path $AmdNrDir 'MochizukiNrRuntime.dll')
+}
+# The other backends are installed beside the game by AMD-NR Launcher. Their files cannot satisfy Mochi.
+function Test-AmdNrAlternative($runtime) {
+    if ($runtime -in 'Auto', 'lmxxf') {
+        if ((Test-AmdNrFile "$Bin\LmxxfNrRuntime.dll") -and (Test-AmdNrFile "$Bin\LmxxfNrRuntime.pak")) { return $true }
+    }
+    if ($runtime -in 'Auto', 'Daniel NeuralHub') {
+        foreach ($hostDll in Get-ChildItem -LiteralPath $Bin -Filter 'neuralhub_host.dll' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue) {
+            $dir = $hostDll.DirectoryName
+            if ($hostDll.Length -and ((Test-AmdNrFile "$dir\data\nvngx_dlssnr.dll") -or
+                (Test-AmdNrFile "$dir\dlssnr_on_amd_weights.bin") -or (Test-AmdNrFile "$Bin\dlssnr_on_amd_weights.bin"))) { return $true }
+        }
     }
     $false
 }
-# AMDNR-Launcher.exe makes the network files in whichever game folder it set up (its records in
-# %LOCALAPPDATA%\AMDNR\records name each one's ExeDirectory), not in jaxe: players had to copy CC_*.bin and the
-# CC_*_OPTIMIZED folders from there into bin\dlssnr-amd by hand (Fluxer 12-18). Copied into amdnr\dlssnr-amd here,
-# from which Set-AmdNr syncs bin\. Missing files only; true when something was copied.
+# Only full Mochi models count. The package already contains .bin fragments, deltas and checksums.
+function Get-AmdNrModels($dir) {
+    $model = '^CC_(SMALL_FP8|SILVER_AARDWOLD)(_(EXPERIMENTAL|OPTIMIZED|OPTIMIZED_INT4|OPTIMIZED_INT4_SINK))?\.bin$'
+    foreach ($file in Get-ChildItem -LiteralPath $dir -File -Filter '*.bin' -Depth 1 -ErrorAction SilentlyContinue) {
+        if (-not $file.Length) { continue }
+        if ($file.DirectoryName -eq $dir) {
+            if ($file.Name -in 'dlssnr-small.bin','dlssnr.bin' -or $file.Name -match $model) { $file }
+        } elseif ($file.Directory.Name -like 'CC_*_OPTIMIZED*' -and $file.Name -match $model) { $file }
+    }
+}
+function Test-AmdNrWeights {
+    foreach ($dir in $AmdNrDir, $Bin) {
+        if (Get-AmdNrModels "$dir\dlssnr-amd" | Select-Object -First 1) { return $true }
+    }
+    $false
+}
+# AMD-NR Launcher records the games it prepared. Import only model files, never another game's
+# executables, configuration or shaders. The matching Mochi component supplies the support files.
+function Copy-AmdNrModels($from) {
+    $to = Join-Path $AmdNrDir 'dlssnr-amd'
+    foreach ($file in Get-AmdNrModels $from) {
+        $dest = Join-Path $to $file.FullName.Substring($from.Length + 1)
+        if (Test-AmdNrFile $dest) { continue }
+        [void][IO.Directory]::CreateDirectory((Split-Path $dest))
+        # A failed copy must not leave a partial .bin that looks ready on the next launch.
+        $part = Join-Path $AmdNrDir ("model-" + [guid]::NewGuid() + '.part')
+        try {
+            [IO.File]::Copy($file.FullName, $part)
+            Move-Item -LiteralPath $part -Destination $dest -Force
+        } finally { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+    }
+}
 function Import-AmdNrWeights {
     $records = Join-Path $env:LOCALAPPDATA 'AMDNR\records'
-    if (-not (Test-Path -LiteralPath $records)) { return $false }
-    $to = Join-Path $AmdNrDir 'dlssnr-amd'
-    $got = $false
     foreach ($r in Get-ChildItem -LiteralPath $records -Filter '*.json' -File -ErrorAction SilentlyContinue) {
-        try { $exeDir = [string](Get-Content -LiteralPath $r.FullName -Raw | ConvertFrom-Json).ExeDirectory } catch { continue }
-        if (-not $exeDir) { continue }
-        $from = Join-Path $exeDir 'dlssnr-amd'
-        if (-not (Get-ChildItem -LiteralPath $from -Filter 'CC_*.bin' -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { continue }
-        [void][IO.Directory]::CreateDirectory($to)
-        foreach ($e in @(Get-ChildItem -LiteralPath $from -Filter 'CC_*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'CC_*.bin' -or ($_.PSIsContainer -and $_.Name -like 'CC_*_OPTIMIZED*') })) {
-            $items = if ($e.PSIsContainer) { @(Get-ChildItem -LiteralPath $e.FullName -Recurse -File -ErrorAction SilentlyContinue) } else { @($e) }
-            foreach ($f in $items) {
-                $dest = Join-Path $to $f.FullName.Substring($from.Length + 1)
-                if (Test-Path -LiteralPath $dest) { continue }
-                [void][IO.Directory]::CreateDirectory((Split-Path $dest))
-                try { Copy-Item -LiteralPath $f.FullName $dest -Force; $got = $true } catch { }
-            }
-        }
+        try {
+            $exeDir = [string](Get-Content -LiteralPath $r.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).ExeDirectory
+            if ($exeDir -notmatch '^[a-z]:[\\/]') { continue }
+            Copy-AmdNrModels ([IO.Path]::GetFullPath("$exeDir\dlssnr-amd"))
+        } catch { continue } # stale or incomplete record
     }
-    $got
+    Test-AmdNrWeights
+}
+function Find-AmdNrInput {
+    # Stay within Jaxe and AMD-NR's own cache. Never load the input DLL.
+    $paths = @("$AmdNrDir\nvngx_dlssnr.dll", "$Bin\dlss\nvngx_dlssnr.dll", "$Bin\nvngx_dlssnr.dll",
+        "$Bin\AMDNR-NeuralHub-090\data\nvngx_dlssnr.dll", "$Bin\AMDNR-NeuralHub-080\data\nvngx_dlssnr.dll")
+    $paths += @(Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\AMDNR" -Filter 'nvngx_dlssnr.dll' -File -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty FullName)
+    foreach ($path in $paths) {
+        try { if ((Get-Sha256 $path) -in $AmdNrInputSha) { return $path } } catch { continue }
+    }
+}
+function New-AmdNrModels($source) {
+    $tool = Join-Path $AmdNrDir 'model-tools\dlssnr_extract_model.exe'
+    $tmp = Join-Path $env:TEMP ("jaxe-mochi-" + [guid]::NewGuid())
+    try {
+        if ((Get-Sha256 $tool) -ne $AmdNrExtractorSha) { return $false }
+        [void][IO.Directory]::CreateDirectory($tmp)
+        # The extractor checks the input and every model entry. Publish only after a successful exit.
+        $ok = Invoke-Background {
+            param($tool, $source, $tmp)
+            $proc = Start-Process -FilePath $tool -ArgumentList ('"{0}" "{1}"' -f $source, $tmp) -WorkingDirectory $tmp -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
+            $proc.ExitCode -eq 0
+        } @($tool, $source, $tmp) 90
+        if (-not $ok) { return $false }
+        Copy-AmdNrModels $tmp
+        Test-AmdNrWeights
+    } catch { $false }
+    finally { Remove-Item -LiteralPath $tmp -Force -Recurse -ErrorAction SilentlyContinue }
 }
 function Test-AmdNrLauncher {
-    Test-Path -LiteralPath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
+    Test-AmdNrFile (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
 }
 # OtterRR (TheAutomatic, PolyForm Noncommercial: free use, credit kept): ray reconstruction for AMD as an OptiScaler
 # .asi plugin, run through AMD-NR's OptiScaler. Fetched on demand into amdnr\otterrr, hash pinned.
@@ -2599,18 +2645,79 @@ function Get-AmdNrLauncher([bool]$fresh = $false) {
     $r = Invoke-Background $LargeFileFetch @($AmdNrLauncherUrl, $AmdNrLauncherSha, $dest, 270) 300
     ($r -eq 'ok') -and (Test-AmdNrLauncher)
 }
-function Set-AmdNr($nr) {
+# Return Cancel when setup takes over, so Jaxe never starts the game while another installer writes to it.
+function Initialize-AmdNrRuntime($runtime) {
+    if (-not $runtime -or $runtime -eq 'Off' -or (Test-AmdNrAlternative $runtime)) { return 'Ready' }
+    $mochi = $runtime -eq 'Auto' -or $runtime -like 'Mochi*'
+    $models = $false
+    $source = $null
+    $needPackage = $false
+    if ($mochi) {
+        $models = (Test-AmdNrWeights) -or (Import-AmdNrWeights)
+        $needPackage = -not ((Test-AmdNrMochi) -or (Test-AmdNrFile "$Bin\MochizukiNrRuntime.dll"))
+        if ($models -and -not $needPackage) { return 'Ready' }
+        if (-not $models) {
+            $source = Find-AmdNrInput
+            $tool = Join-Path $AmdNrDir 'model-tools\dlssnr_extract_model.exe'
+            try { $needPackage = $needPackage -or (Get-Sha256 $tool) -ne $AmdNrExtractorSha }
+            catch { $needPackage = $true }
+            if ($source -and -not $needPackage -and (New-AmdNrModels $source)) { return 'Ready' }
+        }
+    }
+
+    # Always retry local setup on Play. Only suppress a question the player already skipped this session.
+    if ($script:closing) { return 'Cancel' }
+    $setup = "$runtime/$models/$([bool]$source)/$needPackage"
+    if ($NoGui -or $script:nrSkippedSetup -eq $setup) { return 'Skip' }
+    $action = Show-AmdNrSetup $runtime $models ([bool]$source) $needPackage
+    switch ($action) {
+        'Skip' { $script:nrSkippedSetup = $setup; return 'Skip' }
+        'Launcher' { [void](Invoke-AmdNrPackageDownload 'launcher' -Open); return 'Cancel' }
+        'Choose' {
+            $picker = New-Object Microsoft.Win32.OpenFileDialog -Property @{
+                Title = 'Choose nvngx_dlssnr.dll (310.9.16 or 310.8.0)'
+                Filter = 'NVIDIA neural rendering (nvngx_dlssnr.dll)|nvngx_dlssnr.dll'
+            }
+            if (-not (Show-FileDialog $picker)) { return 'Cancel' }
+            $source = $picker.FileName
+            $valid = try { (Get-Sha256 $source) -in $AmdNrInputSha } catch { $false }
+            if (-not $valid) {
+                Show-Msg 'Jaxe could not verify that file. Choose an original nvngx_dlssnr.dll version 310.9.16 or 310.8.0.' 'OK' 'Warning' | Out-Null
+                return 'Cancel'
+            }
+        }
+        'Install' { } # Model or verified input already found.
+        default { return 'Cancel' }
+    }
+    if ($needPackage -and -not (Invoke-AmdNrPackageDownload 'mochi')) { return 'Cancel' }
+    if ($script:closing) { return 'Cancel' }
+    if ($models -or (New-AmdNrModels $source)) { return 'Ready' }
+    if (-not $script:closing) {
+        Show-Msg 'Mochi could not create the model files. Check free space and write access to amdnr\dlssnr-amd, then try Reinstall Mochi Runtime on the Neural Rendering tab.' 'OK' 'Warning' | Out-Null
+    }
+    'Cancel'
+}
+function Set-AmdNr($nr, $envMap) {
     $ini = Join-Path $Bin 'OptiScaler.ini'
     $mark = Join-Path $Bin 'OptiScaler.jaxe'
     # Never overwrite a player's own manually installed OptiScaler.
     if ($nr -and (Test-Path -LiteralPath $ini) -and -not (Test-Path -LiteralPath $mark)) {
-        Show-Msg "Your own OptiScaler is installed in bin\ (OptiScaler.ini without launcher mark). The launcher leaves it untouched (its own AMD-NR is used). Remove bin\OptiScaler.ini to let the launcher manage AMD-NR." 'OK' 'Information' | Out-Null
+        # AMD-NR Launcher can install its own OptiScaler during guided setup.
+        if ($script:uiReadyForMsg -and $nr.Runtime -and $nr.Runtime -ne 'Off') {
+            Show-Toast 'Using your installed OptiScaler. Change neural rendering in its in-game menu.' 'E946'
+        } else {
+            Show-Msg 'Jaxe found an existing OptiScaler installation in bin. Its settings take priority over the AMD-NR settings in Jaxe.' 'OK' 'Information' | Out-Null
+        }
         $script:OwnOpti = $true
         $script:OwnOptiFg = Test-OwnOptiFg $ini
         return $false
     }
     if (-not $nr) { return (Set-OptiScaler $null) }
     if (-not (Test-AmdNr)) { return $false }
+    switch (Initialize-AmdNrRuntime $nr.Runtime) {
+        'Skip' { $nr.Runtime = 'Off' }
+        'Cancel' { throw [OperationCanceledException]::new() }
+    }
     $proxyName = if ($nr.Proxy -in 'winmm.dll', 'dxgi.dll', 'd3d12.dll', 'winhttp.dll', 'version.dll') { $nr.Proxy } else { 'winmm.dll' }
     # Only remove the old proxy separately when changing slots.
     if (Test-Path -LiteralPath $mark) {
@@ -2704,6 +2811,7 @@ function Set-AmdNr($nr) {
     $set['FSR'] = $fsrSec
 
     # 6x Multi-Frame Generation (XeFG up to 6x / FSR-FG 2x)
+    $nrOn = ([string]$nr.Runtime) -notin '', 'Off'
     if ($nr.FgMode -match '^XeFG (\d)x$') {
         $interp = [int]$Matches[1] - 1
         $set['FrameGen'] = @{ Enabled = 'true'; FGInput = 'xefg'; FGOutput = 'xefg'; DisableHudless = 'false' }
@@ -2727,7 +2835,7 @@ function Set-AmdNr($nr) {
         }
         $set['XeFG'] = $xefgSec
         $set['Inputs'] = @{ EnableDlssInputs = 'false'; EnableXeSSInputs = 'false'; EnableFsr2Inputs = 'false'; EnableFsr3Inputs = 'false'; EnableFfxInputs = 'false' }
-        if ($nr.Runtime -ne 'Off' -or $nr.RayRegen -ne 'Off' -or $nr.Rtgi -ne 'Off' -or $nr.Gi -ne 'Off' -or $nr.Look -ne 'Off') {
+        if ($nrOn -or $nr.RayRegen -ne 'Off' -or $nr.Rtgi -ne 'Off' -or $nr.Gi -ne 'Off' -or $nr.Look -ne 'Off') {
             $set['Inputs']['EnableFfxInputs'] = 'true'; $set['Inputs']['UseFfxInputs'] = 'true'
         }
     } elseif ($nr.FgMode -eq 'FSR-FG 2x') {
@@ -2752,7 +2860,6 @@ function Set-AmdNr($nr) {
     }
 
     # Neural Rendering Runtime (Mochi Direct D3D12 ACO / lmxxf / Daniel NeuralHub)
-    $nrOn = ($nr.Runtime -ne 'Off')
     $dlssSec = @{ NeuralHubEnabled = 'false'; NeuralHubNrEnabled = 'false' }
     $dlssNrSec = @{ Enabled = $(if ($nrOn) { 'true' } else { 'false' }) }
     if ($nrOn) {
@@ -2822,6 +2929,16 @@ function Set-AmdNr($nr) {
     }
     Set-Content -LiteralPath $ini -Value $out -Encoding ASCII
     Set-Content -LiteralPath $mark -Value ("$((Get-FileHash -LiteralPath $ini).Hash)|$proxyName") -Encoding ASCII
+    # F9 must describe the runtime actually written to the ini, including a one-launch skip.
+    $nrParts = @()
+    if ($nrOn) { $nrParts += "$(($nr.Runtime -split ' ')[0].ToUpper()) X$($nr.Passes)" }
+    if ($nr.Rtgi -and $nr.Rtgi -ne 'Off') { $nrParts += 'RTGI' }
+    if ($nr.Gi -and $nr.Gi -ne 'Off') { $nrParts += 'GI' }
+    if ($nr.Look -and $nr.Look -ne 'Off') { $nrParts += 'LOOK' }
+    if ($null -ne $envMap -and $nrParts) {
+        $envMap.JAXE_NR_SHOWN = $nrParts -join ' + '
+        $envMap.JAXE_NR_PROXY = $proxyPath
+    }
     $true
 }
 
@@ -3112,24 +3229,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
                 if (-not (Get-AmdNr)) { Show-Msg 'AMD-NR Suite could not be downloaded (offline?). Starting without AMD-NR this time.' 'OK' 'Warning' | Out-Null; $l.AmdNr = $null }
             } else { $l.AmdNr = $null }
         }
-        if ($l.AmdNr -and $l.AmdNr.Runtime -like 'Mochi*' -and -not (Test-AmdNrMochi)) {
-            if ((Show-Msg "AMD-NR Mochi Direct D3D12 ACO runtime ($AmdNrMochiVer, 121 MB) is not downloaded yet. Download it now?`n`nNo: fall back to Auto NR runtime this time." 'YesNo' 'Question') -eq 'Yes') {
-                if (-not (Get-AmdNrMochi)) { Show-Msg 'Mochi runtime could not be downloaded. Using Auto NR runtime this time.' 'OK' 'Warning' | Out-Null; $l.AmdNr.Runtime = 'Auto' }
-            } else { $l.AmdNr.Runtime = 'Auto' }
-        }
-        # The suite ships no network weights (only deltas): AMDNR-Launcher.exe makes them once per PC. Without them the
-        # overlay says "No neural runtime found" and NR does nothing (Fluxer reports 12-16), so say it here.
-        # Only a picked runtime needs the weights: the frame-generation-only object has no Runtime ($null -ne 'Off' was
-        # true, so XeFG 5x/6x players saw this on every start). Shown once per launcher session, then NR runs Off.
-        $nrNeedsWeights = $l.AmdNr -and ([string]$l.AmdNr.Runtime) -notin '', 'Off'
-        if ($nrNeedsWeights -and -not (Test-AmdNrWeights)) { [void](Import-AmdNrWeights) }
-        if ($nrNeedsWeights -and -not (Test-AmdNrWeights)) {
-            if (-not $script:nrWeightsShown) {
-                $script:nrWeightsShown = $true
-                Show-Msg "Neural rendering is on, but its network files are not made on this PC yet, so NR does nothing this time (frame generation and upscaling still work).`n`nOne time: open amdnr\AMDNR-Launcher.exe in the jaxe folder and let it prepare the runtime / import the models, then start again.`n`nTo stop this message: set Neural runtime to Off on the Neural Rendering tab." 'OK' 'Information' | Out-Null
-            }
-            $l.AmdNr.Runtime = 'Off'
-        }
+        if ($script:closing) { return }
         if (-not $l.AmdNr -and $l.Env.Contains('JAXE_XESS_FG') -and [int]$l.Env.JAXE_XESS_FG -gt 4) {
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED')
         }
@@ -3144,8 +3244,13 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $script:OwnOpti = $false; $script:OwnOptiFg = $false
     [void](Repair-OwnOptiScaler)
     try {
-        $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr } else { Set-OptiScaler $l.Opti }
+        $requestedRuntime = $l.AmdNr.Runtime
+        $optiReady = if ($l.AmdNr) { Set-AmdNr $l.AmdNr $l.Env } else { Set-OptiScaler $l.Opti }
     } catch [OperationCanceledException] { return }
+    if ($script:closing) { return }
+    if ($requestedRuntime -and $requestedRuntime -ne 'Off' -and $l.AmdNr.Runtime -eq 'Off') {
+        $l.Summary += ', neural rendering skipped (setup incomplete)'
+    }
     if ($l.AmdNr) {
         if (-not $optiReady) {
             if ($script:OwnOpti -and $script:OwnOptiFg) {
@@ -8039,7 +8144,7 @@ $help = @{
     AmdNrRrPathTraced = "Enables AMD-NR's Path Traced denoiser profile and temporal filter for cleaner ray-traced reflections and shadows."
     AmdNrRrSkinSmooth = "Enables FSR-RR skin smoothing to reduce ray-tracing speckle and noise on character faces and skin."
     AmdNrRrStability  = "Controls temporal stability bias for Ray Regeneration (Stable reduces shimmer; Responsive reduces ghosting in fast motion)."
-    AmdNrRuntime      = "Neural Rendering runtime backend.`nMochi (Direct D3D12 ACO) is the fastest in-process runtime for RDNA 2/3/4 (requires downloading the Mochi component). lmxxf and Daniel NeuralHub are alternative runtimes. Note: neural model weights are extracted locally from your own PC via AMD-NR Launcher."
+    AmdNrRuntime      = "Auto uses an available runtime. Mochi needs the Mochi package and a model. Jaxe checks for existing models and can build them from your nvngx_dlssnr.dll on Play. Use AMD-NR Launcher for lmxxf or Daniel NeuralHub.`nTo disable neural rendering, set both Neural rendering and Neural runtime to Off."
     AmdNrStyle        = "Curated neural rendering look preset: Standard, Natural, Cinematic, Balanced Cinema, or Full Look."
     AmdNrPlacement    = "Where Neural Rendering runs in the frame.`nBefore upscaling (Faster, recommended) processes at internal render resolution; After upscaling runs at full output resolution (heavier)."
     AmdNrPasses       = "Number of neural rendering passes per frame. 1 pass is fastest and recommended for 1440p/4K or 12-16 GB VRAM."
@@ -8059,7 +8164,7 @@ $help = @{
     AmdNrGi           = "AMD-NR Global Illumination enhancement pass (Off by default; costs GPU time)."
     AmdNrLook         = "AMD Look material detail, local lighting and tone enhancement pass (Off by default)."
     AmdNrNeuralLight  = "Enables neural lighting enhancement inside the active Neural Rendering runtime."
-    AmdNrQuickNr      = "Neural rendering: AMD-NR's neural image model over the game's picture (more detail, more natural light). Costs GPU time: Low latency costs least. Needs the AMD-NR Suite download (asked for when you turn it on)."
+    AmdNrQuickNr      = "Applies a neural model to the game image. Low latency costs the least GPU time. This switch uses Auto if Neural runtime is Off. On Play, Jaxe checks for a local model and offers setup if needed."
     AmdNrQuickPreset  = "Quality: sharpest and steadiest picture (3 neural passes, full size, smooth frame pacing). Balanced: in between. Low latency: 1 pass at 67% size and the quickest frame pacing. Custom: the switch only turns neural rendering on; the advanced settings below decide the rest."
 }
 
@@ -10957,6 +11062,7 @@ function Invoke-RowChanged([string]$key) {
         }
     }
     if ($key -in 'AmdNrEnabled', 'AmdNrRuntime', 'AmdNrFgMode', 'FrameGen', 'AmdNrQuickNr', 'AmdNrOtterRR') {
+        if ($key -in 'AmdNrEnabled', 'AmdNrQuickNr', 'AmdNrRuntime') { $script:nrSkippedSetup = $null }
         $s = Resolve-AmdNrQuick $s $hw
         $needCore = ($s.AmdNrEnabled -eq 'On' -or $s.FrameGen -match '\(AMD-NR\)$') -and -not (Test-AmdNr)
         $needMochi = ($s.AmdNrEnabled -eq 'On' -and $s.AmdNrRuntime -like 'Mochi*') -and -not (Test-AmdNrMochi)
@@ -11658,7 +11764,7 @@ function Update-AmdNrStatusCard {
     $script:nrDlLchBtn.Label.Text   = $(if ($hasL) { TL 'nr.btn.lchOn' 'Open AMD-NR Launcher' } else { TL 'nr.btn.lchOff' 'Download AMD-NR Launcher (76 MB)' })
 }
 
-function Invoke-AmdNrPackageDownload([string]$pkg) {
+function Invoke-AmdNrPackageDownload([string]$pkg, [switch]$Open) {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first before downloading or updating AMD-NR files.' 'OK' 'Warning' | Out-Null; return $false }
     $ok = $false
     switch ($pkg) {
@@ -11681,12 +11787,17 @@ function Invoke-AmdNrPackageDownload([string]$pkg) {
             else { Show-Msg "Intel XeSS SDK could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
         }
         'launcher' {
-            if (Test-AmdNrLauncher) { Start-Process -FilePath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe') -WorkingDirectory $AmdNrDir; $ok = $true }
-            else {
+            $installed = Test-AmdNrLauncher
+            $ok = $installed
+            if (-not $installed) {
                 Show-Toast "Downloading AMD-NR Launcher $AmdNrLauncherVer (76 MB)... please wait." 'E896'
                 $ok = Get-AmdNrLauncher $true
                 if ($ok) { Show-Toast "AMD-NR Launcher installed into amdnr\." 'E73E' }
                 else { Show-Msg "AMD-NR Launcher could not be downloaded (offline or hash mismatch). Try again later." 'OK' 'Warning' | Out-Null }
+            }
+            if ($ok -and ($installed -or $Open) -and -not $script:closing) {
+                try { Start-Process -FilePath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe') -WorkingDirectory $AmdNrDir -ErrorAction Stop }
+                catch { $ok = $false; Show-Msg "Could not open AMD-NR Launcher. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
             }
         }
     }
@@ -11699,6 +11810,50 @@ $script:nrDlMochiBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'mochi') })
 $script:nrDlXessBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'xess') })
 $script:nrDlLchBtn.Add_Click({ [void](Invoke-AmdNrPackageDownload 'launcher') })
 $nrOpenDirBtn.Add_Click({ New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir })
+
+function Show-AmdNrSetup($runtime, $models, $hasInput, $needPackage) {
+    $width = [Math]::Min(610 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
+    $dlg = New-UiDialog 'Set up neural rendering' $width
+    $sp = New-Stack
+    $mochi = $runtime -eq 'Auto' -or $runtime -like 'Mochi*'
+    $install = $mochi -and $needPackage -and ($models -or $hasInput)
+    if ($install) {
+        $reason = if ($models) { 'Jaxe found a model, but the Mochi runtime is missing.' }
+                  else { 'Jaxe found nvngx_dlssnr.dll and needs the Mochi package to build the model.' }
+        $steps = 'Download Mochi to finish setup and start the game with neural rendering.'
+    } elseif ($mochi) {
+        $reason = if ($hasInput) { 'Mochi could not build a model from the local nvngx_dlssnr.dll.' }
+                  else { 'Jaxe could not find a model for neural rendering.' }
+        $steps = "In AMD-NR Launcher, select bin\$([IO.Path]::GetFileName($Exe)), choose Mochi and click Install. This sets up OptiScaler in the same folder. Then press Play in Jaxe."
+        $steps += "`n`nOr choose nvngx_dlssnr.dll (310.9.16 or 310.8.0) to let Jaxe build the model locally."
+        if ($needPackage) { $steps += ' This downloads Mochi (121 MB).' }
+    } else {
+        $reason = "Jaxe could not find a complete $runtime installation."
+        $steps = "In AMD-NR Launcher, select bin\$([IO.Path]::GetFileName($Exe)), choose $runtime and click Install. Then press Play in Jaxe."
+    }
+    $title = New-Tb $reason 15 'TextBrush' 'SemiBold' -Wrap
+    $body = New-Tb $steps 14 'TextBrush' -Wrap; $body.Margin = '0,12,0,12'; $body.LineHeight = 21
+    $hint = New-Tb "Frame generation and upscaling work without neural rendering.`nTo stop prompts, set both Neural rendering and Neural runtime to Off." 13 'MutedBrush' -Wrap
+    [void](Add-Kids $sp @($title, $body, $hint))
+    [void]$dlg.Body.Children.Add($sp)
+    $click = { $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() }
+    $skip = Add-DialogButton $dlg 'Play without neural rendering' 'Btn' $click
+    $skip.Tag = 'Skip'
+    if ($install) {
+        $btn = Add-DialogButton $dlg 'Download Mochi (121 MB)' 'BtnAccent' $click
+        $btn.Tag = 'Install'
+    } else {
+        if ($mochi) {
+            $btn = Add-DialogButton $dlg 'Choose DLL...' 'Btn' $click
+            $btn.Tag = 'Choose'
+        }
+        $label = if (Test-AmdNrLauncher) { 'Open AMD-NR Launcher' } else { 'Download & open (76 MB)' }
+        $btn = Add-DialogButton $dlg $label 'BtnAccent' $click
+        $btn.Tag = 'Launcher'
+    }
+    [void]$dlg.Win.ShowDialog()
+    [string]$dlg.Win.Tag
+}
 
 # Popup dialog shown automatically on the Neural Rendering page when required AMD-NR downloads are missing.
 function Update-AmdNrDialogRows($rows) {
@@ -11769,7 +11924,7 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
                     Update-AmdNrDialogRows $parts.Rows
                 }
             }
-            $parts.StLine.Text = TL 'nr.dlAllReady' 'All required AMD-NR packages are ready.'
+            $parts.StLine.Text = TL 'nr.dlAllReady' 'Packages installed. Jaxe checks for neural rendering models when you press Play.'
         } finally { $this.IsEnabled = $true }
     } 'E896')
     [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
