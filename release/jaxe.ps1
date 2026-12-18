@@ -1775,7 +1775,18 @@ $ViseFetch = {
         New-Item -ItemType Directory -Force $Tmp | Out-Null
         $zip = Join-Path $Tmp 'vise.zip'
         if ($Repo) {
-            $r = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 15
+            # The API allows 60 asks an hour per address (every check of the launcher counts): when it says no, the
+            # latest-release page's redirect names the tag and the files come from their plain download links.
+            $r = try { Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 15 } catch {
+                $q = [Net.WebRequest]::Create("https://github.com/$Repo/releases/latest"); $q.AllowAutoRedirect = $false; $q.UserAgent = 'jaxe-launcher'; $q.Timeout = 15000
+                $rs = $q.GetResponse(); $t = ("$($rs.Headers['Location'])" -split '/')[-1]; $rs.Close()
+                if ($t -notmatch '^v(\d+(\.\d+)+)$') { throw "no latest release found ($($_.Exception.Message))" }
+                $base = "https://github.com/$Repo/releases/download/$t"
+                $zn = "VISE-Runner-Bundle-$($Matches[1])-windows-x64.zip"
+                [pscustomobject]@{ tag_name = $t; assets = @(
+                    [pscustomobject]@{ name = $zn; browser_download_url = "$base/$zn" },
+                    [pscustomobject]@{ name = 'SHA256SUMS.txt'; browser_download_url = "$base/SHA256SUMS.txt" }) }
+            }
             if ($Have -and $Have -eq $r.tag_name) { return [pscustomobject]@{ State = 'current'; Tag = $r.tag_name } }
             $zipA = @($r.assets | Where-Object { $_.name -like 'VISE-Runner-Bundle-*-windows-x64.zip' }) | Select-Object -First 1
             $sumA = @($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1
@@ -2014,8 +2025,18 @@ function Get-Sixm([bool]$fresh = $false) {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 $h = @{ 'User-Agent' = 'jaxe-launcher' }
                 # Windows PowerShell sends a JSON array down the pipe as one object: kept in a variable first.
-                $all = Invoke-RestMethod "https://api.github.com/repos/$SixmRepo/releases?per_page=40" -Headers $h -TimeoutSec 20
-                $rels = @($all | Where-Object { -not $_.prerelease -and -not $_.draft })
+                # The API's 60 asks an hour per address run out (every launcher check counts): then the latest release,
+                # by its page's redirect, with the files' plain download links (each still checked by SHA256SUMS.txt).
+                $rels = try {
+                    $all = Invoke-RestMethod "https://api.github.com/repos/$SixmRepo/releases?per_page=40" -Headers $h -TimeoutSec 20
+                    @($all | Where-Object { -not $_.prerelease -and -not $_.draft })
+                } catch {
+                    $q = [Net.WebRequest]::Create("https://github.com/$SixmRepo/releases/latest"); $q.AllowAutoRedirect = $false; $q.UserAgent = 'jaxe-launcher'; $q.Timeout = 20000
+                    $rs = $q.GetResponse(); $t = ("$($rs.Headers['Location'])" -split '/')[-1]; $rs.Close()
+                    if ($t -notmatch '^v\d{4}\.') { throw "no latest release found ($($_.Exception.Message))" }
+                    $base = "https://github.com/$SixmRepo/releases/download/$t"
+                    @([pscustomobject]@{ tag_name = $t; assets = @('sixm.dll', 'sixm_host.dll', 'SHA256SUMS.txt' | ForEach-Object { [pscustomobject]@{ name = $_; browser_download_url = "$base/$_" } }) })
+                }
                 # Since p11.35 a release carries sixm_host.dll and sixm.dll as files of their own (the standalone zip is
                 # gone), with SHA256SUMS.txt: both come from the newest release that has them, each checked.
                 $client = $rels | Where-Object { ($_.assets.name -contains 'sixm.dll') -and ($_.assets.name -contains 'sixm_host.dll') } | Select-Object -First 1
@@ -2039,10 +2060,10 @@ function Get-Sixm([bool]$fresh = $false) {
                     if ($want -and (Get-FileHash -LiteralPath $out -Algorithm SHA256).Hash -ne $want.ToUpperInvariant()) { return "error: $name does not match its checksum" }
                 }
                 $client.tag_name
-            } catch { "error: $($_.Exception.Message)" }
+            } catch { "error: $($_.Exception.GetBaseException().Message)" }
         } @($SixmRepo, $have, $haveTag, $tmp) 360
         if ($got -eq 'current') { return $true }
-        if (-not $got -or "$got".StartsWith('error:')) { return $have }
+        if (-not $got -or "$got".StartsWith('error:')) { $script:sixmWhy = if ($got) { "$got".Substring(6).Trim() } else { 'no answer in time' }; return $have }
         $x = Join-Path $tmp 'mods'
         foreach ($f in $SixmNeed) { if (-not (Test-Path -LiteralPath (Join-Path $x $f))) { throw "the download has no $f" } }
         $to = Join-Path $SixmDir 'mods'
@@ -2076,8 +2097,11 @@ function Set-Sixm($on) {
 }
 function Update-Sixm {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update multiplayer.' 'OK' 'Warning' | Out-Null; return }
-    if (-not (Get-Sixm $true)) { Show-Msg 'Multiplayer (FasterMP) could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
+    $script:sixmWhy = ''
+    $ok = Get-Sixm $true
     $v = "$(Get-Content -LiteralPath (Join-Path $SixmDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+    if (-not $ok) { Show-Msg "Multiplayer (FasterMP) could not be downloaded ($(if ($script:sixmWhy) { $script:sixmWhy } else { 'offline?' })). Try again later." 'OK' 'Warning' | Out-Null; return }
+    if ($script:sixmWhy) { Show-Msg "The newest multiplayer (FasterMP) could not be downloaded ($($script:sixmWhy)); $v stays. Try again later." 'OK' 'Warning' | Out-Null; return }
     $live = Join-Path $Root 'mods\sixm\sixm.dll'
     if (Test-Path -LiteralPath $live) { Copy-Item -LiteralPath (Join-Path $SixmDir 'mods\sixm\sixm.dll') $live -Force -ErrorAction SilentlyContinue }
     if ($s.Multiplayer -eq 'On') { [void](Set-Sixm $true) }
@@ -2102,13 +2126,15 @@ try { Remove-OldSixm } catch { }
 # change in kerosene-patched\kerosene.patch): F12 opens it, no pad combo opens it (the pad still navigates it), and its
 # quick actions (clean mode, ghost, no-clip, first person) have no key unless the player picks one in its settings.
 # On: ViceHook.dll, Kerosene.asi and Kerosene\ go in mods\ (the mods loader loads ViceHook, ViceHook its .asi).
-$KeroseneTag = 'v0.10.1-alpha'
-$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/857358429'  # v0.10.1-alpha's build for this host
-$KeroseneSha = 'EAE4D5C6810EFA65087279B0241FBA6A45CDFAA9B43CEE0549D60D37D0FEF537'
+$KeroseneTag = 'v0.13.5-alpha'
+$KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023'  # v0.13.5-alpha's build for this host
+$KeroseneSha = '4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E'
 $KeroseneDir = Join-Path $Root 'kerosene'
 function Get-Kerosene([bool]$fresh = $false) {
     $have = Test-Path -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll')
-    if ($have -and -not $fresh) { return $true }
+    # An older release's copy is replaced (it used to stay for good: only a missing one was downloaded).
+    $current = $have -and "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() -eq $KeroseneTag
+    if ($current -and -not $fresh) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
     $new = "$KeroseneDir.new"
     try {
@@ -2149,7 +2175,9 @@ function Set-Kerosene($on) {
 }
 function Update-Kerosene {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
-    if (-not (Get-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
+    $ok = Get-Kerosene $true
+    $kv = "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+    if (-not $ok -or $kv -ne $KeroseneTag) { Show-Msg "Kerosene $KeroseneTag could not be downloaded (offline?)$(if ($ok -and $kv) { "; $kv stays" }). Try again later." 'OK' 'Warning' | Out-Null; return }
     if ($s.Kerosene -eq 'On') { [void](Set-Kerosene $true) }
     $newer = ''
     try {
