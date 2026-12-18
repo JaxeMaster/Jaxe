@@ -149,6 +149,7 @@ mod switches_tests {
         "JAXE_FOG_TILE_BOUNDS",
         "JAXE_GI_REFLECT_FIX",
         "JAXE_GLARE_PRECISION",
+        "JAXE_HEAT_HAZE",
         "JAXE_LENS_GHOSTS",
         "JAXE_MASKED_GLARE",
         "JAXE_REFLECTION_RULES",

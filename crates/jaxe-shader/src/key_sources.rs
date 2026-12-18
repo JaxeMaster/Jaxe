@@ -44,6 +44,27 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),
         upstream_fnv: 0xcdf1daf6711d467d,
     },
+    // 2026-12-18: heat haze off (`JAXE_HEAT_HAZE=0`, `native::heathaze`). With the switch unset no program's
+    // code changes; with it set, only the patched programs key apart (`by_hash::rules_for`). So every player's
+    // cache stays good across the update.
+    Kept {
+        path: "native.rs",
+        ours: 0xa4754bda4ed3aaf0,
+        upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
+        upstream_fnv: 0xb95622a16e5d0c34,
+    },
+    Kept {
+        path: "emit/by_hash.rs",
+        ours: 0x5c5c70d7cd4c62d0,
+        upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
+        upstream_fnv: 0xab75c522e3a21219,
+    },
+    Kept {
+        path: "lib.rs",
+        ours: 0x3609d132227b8697,
+        upstream: include_str!("../key-sources/v2026.12.18.7/lib.rs.txt"),
+        upstream_fnv: 0x77589e7033032235,
+    },
 ];
 
 /// The text the key takes for the file at `path` (under `src`), whose text

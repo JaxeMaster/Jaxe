@@ -175,6 +175,9 @@ impl NativeProgram {
     pub fn patched_code(&self) -> Vec<u8> {
         let mut code = self.code.clone();
         crate::emit::by_hash::replace_code(&mut code);
+        if let Some((at, word)) = self.heat_haze_patch() {
+            code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
         if let StageIo::Ps { patches, .. } = &self.io {
             for p in patches {
                 let at = p.offset as usize * 4;
@@ -184,6 +187,18 @@ impl NativeProgram {
             }
         }
         code
+    }
+}
+
+impl NativeProgram {
+    /// With heat haze off (`JAXE_HEAT_HAZE=0`, [`heathaze`]): the word that takes this
+    /// program's no-haze path, if it is a heat haze program. A program with a code rule of its own
+    /// is left as it is: the rule is keyed by the code as stored.
+    pub fn heat_haze_patch(&self) -> Option<(usize, u32)> {
+        if !heathaze::off() || crate::emit::by_hash::code_rules(&self.code).next().is_some() {
+            return None;
+        }
+        heathaze::patch(&self.code, self.stage, self.wave64)
     }
 }
 
@@ -724,4 +739,145 @@ fn le32(entry: &[u8], at: usize) -> u32 {
 fn bytes(data: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
     let start = usize::try_from(offset).ok()?;
     data.get(start..start.checked_add(usize::try_from(len).ok()?)?)
+}
+
+/// Heat haze off (`JAXE_HEAT_HAZE=0`), the module below.
+pub mod heathaze {
+    //! Heat haze off (`JAXE_HEAT_HAZE=0`): the shimmer over hot roads and engines.
+    //!
+    //! Ported from VODKA (skuza, git.gtahub.st/skuza/vodka, GPL-3.0; vodka-rdna's
+    //! `larp-shader/src/emit/postfx.rs`), whose matchers came from Darner (TrustNo1, GPL-3.0).
+    //! The console code is patched before translation, only in a program of exactly the
+    //! shape looked for; any other is left as it is. Each patch takes the title's own
+    //! no-haze path, so the picture and the sky's in-scattering stay as they were.
+    //!
+    //! Keyed per program ([`super::by_hash::rules_for`]): only the programs patched are
+    //! translated again when the switch changes, never the whole cache.
+
+    use crate::gfx10::{self, Fields, Operand};
+    use crate::native::HwStage;
+
+    /// Whether heat haze is taken out (`JAXE_HEAT_HAZE=0` or `off`).
+    pub fn off() -> bool {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *OFF.get_or_init(|| {
+            std::env::var("JAXE_HEAT_HAZE")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+        })
+    }
+
+    /// The word to write and where, in a heat haze program's `code`, or `None` for any other.
+    pub fn patch(code: &[u8], stage: HwStage, wave64: bool) -> Option<(usize, u32)> {
+        match stage {
+            HwStage::Ps => early_composite(code, wave64),
+            HwStage::Cs => scattering(code),
+            _ => None,
+        }
+    }
+
+    /// `PS_EarlyComposite_HeatHaze_*` (Simple, Double and their Downsample forms): the
+    /// intensity constants at CB offset 0x118 guard the 8-sample noise distortion with
+    /// `s_cbranch_vccnz`; an unconditional `s_branch` over it exports the undistorted UVs.
+    fn early_composite(code: &[u8], wave64: bool) -> Option<(usize, u32)> {
+        const SHAPE: [&str; 11] = [
+            "s_buffer_load_dwordx2",
+            "s_waitcnt",
+            "s_or_b32",
+            "s_cmp_lg_u32",
+            "s_cselect_b32",
+            "v_mov_b32",
+            "v_cmp_eq_u32",
+            "v_mov_b32",
+            "v_mov_b32",
+            "s_andn2_b64",
+            "s_cbranch_vccnz",
+        ];
+        let insns = gfx10::decode(code).ok()?;
+        insns.windows(SHAPE.len()).find_map(|w| {
+            if w.iter().zip(SHAPE).any(|(i, n)| i.name() != Some(n)) {
+                return None;
+            }
+            let Fields::Smem {
+                data: Some(Operand::Scalar { dwords: 2, .. }),
+                offset: 0x118,
+                ..
+            } = w[0].fields(wave64)
+            else {
+                return None;
+            };
+            let branch = &w[10];
+            let &[word] = branch.words.as_slice() else {
+                return None;
+            };
+            let rel = word & 0xffff;
+            if word >> 16 != 0xbf87 || rel == 0 || rel >= 0x8000 {
+                return None;
+            }
+            // s_cbranch_vccnz -> s_branch, same target.
+            Some((branch.offset, 0xbf82_0000 | rel))
+        })
+    }
+
+    /// `CS_(Indirect)ApplyDiffusionInScattering_HeatHaze`: lanes split into a no-haze `if`
+    /// and a haze `else` (6-sample noise behind the 1e-5 amplitude test). Every active lane
+    /// is sent down the `if`: the haze factor is 0, the sky's in-scattering after it runs.
+    fn scattering(code: &[u8]) -> Option<(usize, u32)> {
+        const THRESHOLD: u32 = 0x3727_c5ac; // 1e-5f
+        const NOP: u32 = 0xbf80_0000;
+        let insns = gfx10::decode(code).ok()?;
+        if !insns
+            .iter()
+            .any(|i| i.name() == Some("v_cmpx_lt_f32") && matches!(i.words.as_slice(), [_, THRESHOLD]))
+        {
+            return None;
+        }
+        insns.windows(6).find_map(|w| {
+            let [guard, skip_if, zero, wait, flip, skip_else] = w else {
+                return None;
+            };
+            if skip_if.name() != Some("s_cbranch_execz")
+                || skip_if.words.first().copied() != Some(0xbf88_0002)
+                || zero.name() != Some("v_mov_b32")
+                || !matches!(zero.words.as_slice(), &[z] if z & 0xfe01_ffff == 0x7e00_0280)
+                || wait.name() != Some("s_waitcnt")
+                || flip.name() != Some("s_andn2_b64")
+                || skip_else.name() != Some("s_cbranch_execz")
+            {
+                return None;
+            }
+            let &[else_w] = skip_else.words.as_slice() else {
+                return None;
+            };
+            let rel = else_w & 0xffff;
+            if else_w >> 16 != 0xbf88 || !(0x100..0x8000).contains(&rel) {
+                return None;
+            }
+            let &[gw] = guard.words.as_slice() else {
+                return None;
+            };
+            if guard.name() == Some("s_and_saveexec_b64") && gw & 0xff80_ffff == 0xbe80_246a {
+                // s_mov_b64 s[d:d+1], exec: vcc kept, every active lane in the `if`.
+                return Some((guard.offset, 0xbe80_047e | (((gw >> 16) & 0x7f) << 16)));
+            }
+            if guard.name() == Some("v_cmpx_eq_u32") && gw & 0xfffe_00ff == 0x7da4_0080 {
+                // exec already holds the saved mask.
+                return Some((guard.offset, NOP));
+            }
+            None
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn other_programs_are_left_alone() {
+            // s_nop; s_endpgm
+            let code: Vec<u8> = [0xbf80_0000u32, 0xbf81_0000].iter().flat_map(|w| w.to_le_bytes()).collect();
+            assert_eq!(patch(&code, HwStage::Ps, false), None);
+            assert_eq!(patch(&code, HwStage::Cs, false), None);
+            assert_eq!(patch(&code, HwStage::Vs, false), None);
+        }
+    }
 }

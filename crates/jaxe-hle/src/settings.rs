@@ -730,6 +730,9 @@ pub fn load(path: PathBuf) {
         }
     }
     launcher_colour::settle(&path, &mut file, &mut opts);
+    // F10 > Pad keeps its choices in pad.ini beside this file; nothing read it back, so vibration, layout, dead zone
+    // and binds were back at the defaults every start (Fluxer 12-18).
+    crate::modules::gameinput::padcfg::load(&path);
     for o in &mut opts {
         // A value the environment only suggests (the monitor's render size)
         // gives way to the file's pick; one a variable fixes stays.

@@ -60,7 +60,7 @@ const S_NOP: u32 = 0xBF80_0000;
 
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
-fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
+pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     code_rules_for(code.len(), code_key(code))
 }
 
@@ -578,6 +578,13 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let program = super::translated_program(&c).ok();
     if let Some(program) = program {
         any |= feed_code(&mut f, program.code.len(), code_key(&program.code));
+        // Heat haze off: only the programs it patches key apart ([`crate::native::heathaze`]).
+        if let Some((at, word)) = program.heat_haze_patch() {
+            f.u64(9);
+            f.usize(at);
+            f.u32(word);
+            any = true;
+        }
     }
     // [`TABLE`], by the code's key
     let r = rules(&c);

@@ -160,6 +160,27 @@ $GameExeName = ''
 $DataRoot = Join-Path $env:LOCALAPPDATA 'jaxe\data'
 $BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
 
+# Enumerate save directories manually so Windows PowerShell 5.1 also follows junctions
+# and directory symlinks. Bound traversal depth and deduplicate normalized paths so
+# malformed or cyclic reparse-point trees cannot recurse forever.
+function Get-SaveDirectories($Path) {
+    $pending = New-Object 'System.Collections.Generic.Stack[object]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $pending.Push([pscustomobject]@{ Path = [IO.Path]::GetFullPath($Path); Depth = 0 })
+    while ($pending.Count) {
+        $current = $pending.Pop()
+        # A junction loop makes a new path at every level: cap the folders visited too, not only the depth.
+        if ($current.Depth -ge 64 -or $seen.Count -ge 20000 -or !$seen.Add($current.Path)) { continue }
+        foreach ($dir in Get-ChildItem -LiteralPath $current.Path -Directory -Force -ErrorAction Stop) {
+            $dir
+            $child = [IO.Path]::GetFullPath($dir.FullName)
+            if (!$seen.Contains($child)) {
+                $pending.Push([pscustomobject]@{ Path = $child; Depth = $current.Depth + 1 })
+            }
+        }
+    }
+}
+
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
     # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
@@ -280,7 +301,7 @@ $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -1335,6 +1356,8 @@ function Get-Launch($hw, $s) {
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
     # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
     if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
+    # Heat haze (ported from VODKA, skuza, GPL-3.0): off by default (fps); Off takes the game's own no-haze path (JAXE_HEAT_HAZE=0).
+    if ($s.HeatHaze -eq 'Off') { $e.JAXE_HEAT_HAZE = '0' }
     # Dynamic weather & season fix (VODKA / sov87/larp-weather-fix, GPL-3.0-or-later): on by default; Off sets 0.
     $e.JAXE_WEATHER_FIX = $(if ($s.WeatherFix -eq 'Off') { '0' } else { '1' })
     # Free-roam rain fix (ported from skuza-oss/vodka, GPL-3.0-or-later): on by default; Off sets 0.
@@ -1380,7 +1403,8 @@ function Get-Launch($hw, $s) {
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     # Allow for the extra 1.3 GB measured on the RX 9070 XT.
     $lightingAvailable = $hw.IsAMD -and !$oldEngine -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_SHADER_REPLACE')
-    $lightingDefault = $lightingAvailable -and $hw.Gen -in 'RDNA3','RDNA4' -and $hw.VramGB -ge 16
+    # 2026-12-18: off by default on every card (it costs frames and VRAM); Fixes > Lighting turns it on.
+    $lightingDefault = $false
     $wanted = if ($extra.Contains('JAXE_RADEON_LIGHTING')) { $extra.JAXE_RADEON_LIGHTING -eq '1' } else { $lightingDefault }
     $extra.Remove('JAXE_RADEON_LIGHTING')
     $lightingConflicts = @()
@@ -2876,7 +2900,7 @@ function Get-Radio {
 $BenchPreset = [ordered]@{
     Profile = 'High end'; Console = 'Series X'; Resolution = '1080p'; Upscaler = 'FSR'; UpscaleQuality = 'Native'; FsrVersion = '4.1 (FSR 4)'; Taa = 'Default'
     FrameRate = '60'; FrameGen = 'Off'; AntiLag = 'Off'; Hdr = 'Off'; Ultrawide = 'Off'; Window = 'Borderless'; RayTracing = 'Profile'
-    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
+    MemoryManagement = 'Auto'; StreamBudget = 'Auto'; Vignette = 'Off'; DepthOfField = 'Off'; HeatHaze = 'Off'; ModMenu = 'Off'; Kerosene = 'Off'; Multiplayer = 'Off'; Overlay = 'Off'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'
     D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'
     D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'
@@ -3067,9 +3091,16 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         }
         # The suite ships no network weights (only deltas): AMDNR-Launcher.exe makes them once per PC. Without them the
         # overlay says "No neural runtime found" and NR does nothing (Fluxer reports 12-16), so say it here.
-        if ($l.AmdNr -and $l.AmdNr.Runtime -ne 'Off' -and -not (Test-AmdNrWeights)) { [void](Import-AmdNrWeights) }
-        if ($l.AmdNr -and $l.AmdNr.Runtime -ne 'Off' -and -not (Test-AmdNrWeights)) {
-            Show-Msg "Neural rendering is on, but its network files are not made on this PC yet, so NR does nothing this time (frame generation and upscaling still work).`n`nOne time: open amdnr\AMDNR-Launcher.exe in the jaxe folder and let it prepare the runtime / import the models, then start again." 'OK' 'Information' | Out-Null
+        # Only a picked runtime needs the weights: the frame-generation-only object has no Runtime ($null -ne 'Off' was
+        # true, so XeFG 5x/6x players saw this on every start). Shown once per launcher session, then NR runs Off.
+        $nrNeedsWeights = $l.AmdNr -and ([string]$l.AmdNr.Runtime) -notin '', 'Off'
+        if ($nrNeedsWeights -and -not (Test-AmdNrWeights)) { [void](Import-AmdNrWeights) }
+        if ($nrNeedsWeights -and -not (Test-AmdNrWeights)) {
+            if (-not $script:nrWeightsShown) {
+                $script:nrWeightsShown = $true
+                Show-Msg "Neural rendering is on, but its network files are not made on this PC yet, so NR does nothing this time (frame generation and upscaling still work).`n`nOne time: open amdnr\AMDNR-Launcher.exe in the jaxe folder and let it prepare the runtime / import the models, then start again.`n`nTo stop this message: set Neural runtime to Off on the Neural Rendering tab." 'OK' 'Information' | Out-Null
+            }
+            $l.AmdNr.Runtime = 'Off'
         }
         if (-not $l.AmdNr -and $l.Env.Contains('JAXE_XESS_FG') -and [int]$l.Env.JAXE_XESS_FG -gt 4) {
             $l.Env.Remove('JAXE_XESS_FG'); $l.Env.Remove('JAXE_XESS_FG_UNCAPPED')
@@ -3275,12 +3306,10 @@ function Get-LauncherRoots {
     foreach ($parent in @($portable, $env:LOCALAPPDATA, $env:APPDATA, $low)) {
         if (!$parent) { continue }
         foreach ($app in Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue) {
-            if ($app.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($app.Name -in 'Temp','Microsoft','Packages','Windows','CrashDumps' -or $app.Name -like '*blyatware*') { continue }
             $app.FullName
             if ($parent -eq $portable) { continue }
             foreach ($build in Get-ChildItem -LiteralPath $app.FullName -Directory -Force -ErrorAction SilentlyContinue) {
-                if ($build.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
                 if ($build.Name -in 'cache','logs','backups','temp','saves','webview','GPUCache','node_modules') { continue }
                 $build.FullName
             }
@@ -3423,7 +3452,7 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
             [void][IO.Directory]::CreateDirectory($slot)
             foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName -Destination $slot -Recurse -Force }
             if (!$storage) {
-                $storage = (Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
+                $storage = (Get-SaveDirectories $src | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
             }
         }
         $slots = @(Get-SaveSlots "$stage\saves\$account")
@@ -3692,8 +3721,11 @@ function Install-Update($r) {
         [void][IO.Directory]::CreateDirectory($tmp)
         $zip = Join-Path $tmp $asset.name
         $out = Join-Path $tmp 'x'
+        # GitHub gives each asset a sha256 digest; git.gtahub.st (the fallback) does not, so its download went
+        # unchecked (Fluxer 12-18). There the release's SHA256SUMS.txt names the zip's hash instead.
+        $sumsUrl = [string](@($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1).browser_download_url
         $got = Invoke-Background {
-            param($Url, $Size, $Digest, $Zip, $Out)
+            param($Url, $Size, $Digest, $Zip, $Out, $SumsUrl)
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
             try {
@@ -3701,14 +3733,23 @@ function Install-Update($r) {
                 Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
                 $len = (Get-Item -LiteralPath $Zip).Length
                 if ($Size -gt 0 -and $len -ne $Size) { return "Incomplete download ($len of $Size bytes)." }
-                if ($Digest -and "sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest) {
+                if (-not $Digest -and $SumsUrl) {
+                    $name = [IO.Path]::GetFileName($Zip)
+                    $sums = (Invoke-WebRequest $SumsUrl -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 30).Content
+                    if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
+                    foreach ($line in ($sums -split "`r?`n")) {
+                        if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$' -and $Matches[2] -eq $name) { $Digest = 'sha256:' + $Matches[1].ToUpperInvariant() }
+                    }
+                }
+                if (-not $Digest) { return 'The download has no SHA-256 checksum to verify it against; get the update from the release page.' }
+                if ("sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest.ToUpperInvariant().Replace('SHA256:', 'sha256:')) {
                     return 'The download failed SHA-256 verification.'
                 }
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
             } catch { "$($_.Exception.Message)" }
-        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out) 900
+        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out, $sumsUrl) 900
         if ($script:closing) { return }
         if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
@@ -7881,6 +7922,7 @@ $help = @{
     WaveWidth      = "Advanced. How many lanes each shader wave uses on your card (Radeon runs 32 or 64, NVIDIA and Intel only 32).`nAuto: the widest your card runs (64 on Radeon), what every build has used so far. 32: shaders translated for 32-lane waves; on some Radeon cards and drivers this changes speed or fixes shader glitches (flicker, blocky reflections), on others it is slower.`nWARNING: changing this rebuilds every shader once (the first start after it takes as long as a fresh install), and again when you change it back. Leave it on Auto unless you are testing a shader problem."
     Multiplayer    = "FasterMP online multiplayer (formerly sixm; jaxe's own build with story-mode traffic, people and police shared; GPL-3.0; downloaded from the jaxe release). On: in free roam its server browser opens by itself, or press F7 (controller: RB + d-pad up). Up/Down choose, Enter joins, R refreshes. F8 opens its console (it also toggles the car camera's auto-center). Story missions are off while it is on (console: story on). The mod menu (VISE) is not loaded while it is on (the two together crash at start).`nTools > Update Multiplayer gets its newest version. Needs System > Mods On. Off: not loaded."
     DepthOfField   = "The game's depth of field (the background or foreground blurred around what is in focus, in aiming, cutscenes and the phone camera). Off by default: everything sharp. Changing it rebuilds a few shaders once (seconds)."
+    HeatHaze       = "The shimmer over hot roads and engines (heat haze). On by default, as the game has it. Off takes the game's own no-haze path: the picture and the sky stay as they were, without the wobble. Changing it rebuilds a few shaders once (seconds). Ported from VODKA (skuza)."
     Window         = "Borderless: fills the screen without changing the display mode (best with Alt+Tab). Fullscreen: takes the display. Windowed: a normal window.`nBorderless (No Signal fix): only for 240Hz+ monitors that go black ('No Signal') in the game: keeps Windows composing the picture (a little less smooth)."
     Controls       = "Auto: mouse and keyboard with 1:1 aim until a controller is used. Mouse and keyboard: always. Controller only: mouse and keyboard off. Steam Controller Support: reads the controller through Steam Input (Steam Controller, Steam Deck, any pad Steam knows; Steam must be running; Steam shows you as playing Spacewar). Falls back to the normal controller support if Steam Input is not there; not on the RX 6000 engine.`nF10 > Controls rebinds keys in the game."
     Overlay        = "Shows the F9 performance overlay from the start (frame rate, upscaler, frame generation, RT, Anti-Lag, memory). F9 toggles it in the game either way."
@@ -11507,6 +11549,7 @@ $sec = New-UiSection $pDe 'Camera and picture'
 Add-Choice $sec 'Motion blur' 'D_motion_blur' @('Profile', 'off', 'on')
 Add-Choice $sec 'Vignette' 'Vignette' @('Off', 'On')
 Add-Choice $sec 'Depth of field' 'DepthOfField' @('Off', 'On')
+Add-Choice $sec 'Heat haze' 'HeatHaze' @('On', 'Off')
 Add-Slider $sec 'Sharpening' 'D_upscaler_sharpening' @('Profile', 'off', '0.1', '0.2', '0.3', '0.4', '0.5', '0.6', '0.7', '0.8', '0.9', '1.0')
 Add-Slider $sec 'Exposure (brightness)' 'D_exposure' @('Profile', '-1.0', '-0.75', '-0.5', '-0.25', '0.0', '+0.25', '+0.5', '+0.75', '+1.0')
 

@@ -55,7 +55,12 @@ mod off {
     }
     pub(crate) fn started(_: Stamp) {}
     pub(crate) fn finished(_: &super::super::Request, _: Served) {}
-    pub(crate) fn status_written(_: Stamp) {}
+    /// Release builds too: how late the title's reads finish (Submit to status), the texture pop-in
+    /// measure the benchmark scores (`storage waits` line every 5 s: late reads are what shows as blurry
+    /// roads and buildings sharpening late).
+    pub(crate) fn status_written(submitted: Stamp) {
+        super::late::note(submitted.elapsed());
+    }
     pub(crate) fn depth(_: usize) {}
     pub(crate) fn refused() {}
 }
@@ -178,6 +183,7 @@ mod on {
 
     pub(crate) fn status_written(submitted: Stamp) {
         push(&STATUS_US, submitted.elapsed().as_micros());
+        super::late::note(submitted.elapsed());
     }
 
     /// Requests waiting for a worker after a submission.
@@ -302,5 +308,60 @@ mod on {
             take(&REFUSED)
         );
         store::report();
+    }
+}
+
+/// The title's reads, Submit to status, in every build: a summary line every 5 s
+/// (`storage waits`). A read finishing late is a texture shown blurry until it lands,
+/// so `over 100 ms` / `over 250 ms` are the benchmark's pop-in measure.
+mod late {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Duration;
+
+    static N: AtomicU64 = AtomicU64::new(0);
+    static SUM_US: AtomicU64 = AtomicU64::new(0);
+    static MAX_US: AtomicU64 = AtomicU64::new(0);
+    static OVER_100: AtomicU64 = AtomicU64::new(0);
+    static OVER_250: AtomicU64 = AtomicU64::new(0);
+    /// Milliseconds since [`start`] of the last summary.
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+    fn start() -> std::time::Instant {
+        static T: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        *T.get_or_init(std::time::Instant::now)
+    }
+
+    pub(super) fn note(waited: Duration) {
+        let us = waited.as_micros().min(u64::MAX as u128) as u64;
+        N.fetch_add(1, Relaxed);
+        SUM_US.fetch_add(us, Relaxed);
+        MAX_US.fetch_max(us, Relaxed);
+        if us > 100_000 {
+            OVER_100.fetch_add(1, Relaxed);
+        }
+        if us > 250_000 {
+            OVER_250.fetch_add(1, Relaxed);
+        }
+        let now = start().elapsed().as_millis() as u64;
+        let last = LAST_MS.load(Relaxed);
+        if now >= last + 5_000 && LAST_MS.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            let n = N.swap(0, Relaxed);
+            let sum = SUM_US.swap(0, Relaxed);
+            tracing::info!(
+                reads = n,
+                avg_ms = format_args!("{:.1}", sum as f64 / n.max(1) as f64 / 1000.0),
+                max_ms = MAX_US.swap(0, Relaxed) / 1000,
+                over_100ms = OVER_100.swap(0, Relaxed),
+                over_250ms = OVER_250.swap(0, Relaxed),
+                "storage waits"
+            );
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn counts_late_reads() {
+        note(Duration::from_millis(300));
+        assert!(OVER_250.load(Relaxed) + N.load(Relaxed) > 0);
     }
 }
