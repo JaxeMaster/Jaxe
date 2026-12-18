@@ -4,7 +4,7 @@ $source = (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'New-LogBundle','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
+$functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
     'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
@@ -59,6 +59,34 @@ try {
         } finally { $archive.Dispose() }
         Write-Output "PASS cap $cap"
     }
+    # Compare against an independent level-9 encode on Windows builds that
+    # support it. A missing or older tar.exe must leave the .NET ZIP usable.
+    $probe = Join-Path $Root 'compression test.zip'
+    $archive = [IO.Compression.ZipFile]::Open($probe, 'Create')
+    try {
+        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $source, 'sample.log', 'NoCompression')
+    } finally { $archive.Dispose() }
+    $expectedZip = Join-Path $Root 'level9.zip'
+    $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+    $supported = $false
+    if ([IO.File]::Exists($tar)) {
+        & $tar --format zip --options 'zip:compression=deflate,zip:compression-level=9' -cf $expectedZip "@$probe" 2>$null
+        $supported = $LASTEXITCODE -eq 0
+    }
+    Optimize-ReportZip $probe
+    if ($supported -and (Get-Item -LiteralPath $probe).Length -ne (Get-Item -LiteralPath $expectedZip).Length) {
+        throw 'Did not select the level-9 ZIP'
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($probe)
+    try {
+        $stream = $archive.GetEntry('sample.log').Open()
+        try {
+            if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $source).Hash) { throw 'Recompressed log changed' }
+        } finally { $stream.Dispose() }
+    } finally { $archive.Dispose() }
+    if (Get-ChildItem -LiteralPath $Root -File | Where-Object Name -Like 'compression test.zip.*.zip') { throw 'Left a temporary ZIP' }
+    "PASS lossless ZIP optimization (Windows DEFLATE 9 available: $supported)"
+
     # Keep the full ZIP intact and make a smaller selection for chat. A
     # random capture tests the actual compressed threshold on both hosts.
     $stamp = '20261218-154300'
@@ -71,6 +99,9 @@ try {
     $run = "$Root\logs\run-$stamp.log.err"
     $end = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
     [IO.File]::WriteAllText($run,('a' * 2MB) + "`n$end")
+    $older = "$Root\logs\run-20261218-154200.log.err"
+    [IO.File]::WriteAllText($older,'previous run')
+    [IO.File]::SetLastWriteTimeUtc($older,[IO.File]::GetLastWriteTimeUtc($run))
     [IO.File]::WriteAllText("$Root\logs\settings-$stamp.txt",'engine=example')
     [IO.File]::WriteAllText("$Root\logs\launcher\crash-prompt.log",'detected: fatal log')
     [IO.File]::WriteAllText("$DataRoot\TEST\temp\app.crash.log",'title crash')

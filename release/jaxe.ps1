@@ -3942,6 +3942,53 @@ function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
     } finally { $reader.Dispose() }
 }
 
+# Windows PowerShell 5.1 lacks CompressionLevel.SmallestSize. Windows bsdtar
+# supports DEFLATE 9 and can also beat .NET's SmallestSize on newer hosts.
+# It sees only the files already chosen and sanitized for this bundle.
+function Optimize-ReportZip([string]$Path, [int]$TimeoutMs = 600000) {
+    if (![Environment]::SystemDirectory) { return }
+    $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+    if (![IO.File]::Exists($tar)) { return }
+    $candidate = "$Path.$([Guid]::NewGuid().ToString('N')).zip"
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $tar
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.Arguments = '--format zip --options zip:compression=deflate,zip:compression-level=9 -cf "{0}" "@{1}"' -f $candidate, $Path
+    try {
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            if (!$process.WaitForExit($TimeoutMs)) { $process.Kill(); $process.WaitForExit(); return }
+            if ($process.ExitCode -ne 0) { return }
+        } finally { $process.Dispose() }
+
+        # Extra ZIP metadata can outweigh the savings on small reports. Never
+        # replace the original unless all names and extracted bytes match.
+        if ([IO.FileInfo]::new($candidate).Length -ge [IO.FileInfo]::new($Path).Length) { return }
+        $digest = {
+            param($entry)
+            $stream = $entry.Open()
+            $sha = [Security.Cryptography.SHA256]::Create()
+            try { [Convert]::ToBase64String($sha.ComputeHash($stream)) }
+            finally { $sha.Dispose(); $stream.Dispose() }
+        }
+        $original = [IO.Compression.ZipFile]::OpenRead($Path)
+        try {
+            $smaller = [IO.Compression.ZipFile]::OpenRead($candidate)
+            try {
+                if ($original.Entries.Count -ne $smaller.Entries.Count) { return }
+                for ($i = 0; $i -lt $original.Entries.Count; $i++) {
+                    $a = $original.Entries[$i]; $b = $smaller.Entries[$i]
+                    if ($a.FullName -cne $b.FullName -or $a.Length -ne $b.Length -or
+                        (& $digest $a) -cne (& $digest $b)) { return }
+                }
+            } finally { $smaller.Dispose() }
+        } finally { $original.Dispose() }
+        [IO.File]::Replace($candidate, $Path, [NullString]::Value)
+    } catch { Write-Verbose $_ }
+    finally { if ([IO.File]::Exists($candidate)) { Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue } }
+}
+
 # The newest run logs and settings, plus the crash records: jaxe's crashes.log and the game's own crash report
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
@@ -3956,7 +4003,7 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
     if ($Compact) {
         if ($TailChars -le 0) { $TailChars = 1MB }
         $runs = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 2
+            Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 2
         $files = @(foreach ($run in $runs) {
             $stamp = $run.Name.Split('.')[0].Substring(4)
             $run
@@ -3966,13 +4013,14 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
         $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
             if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
             else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
-        } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+        } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
     }
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
     if ($TailChars -eq 0) {
-        $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        # Restored logs can share a timestamp. The run stamp in the name breaks the tie.
+        $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
         if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
             $stamp = $Matches[1]
             $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
@@ -4003,10 +4051,8 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
         if ($decision) { $files += $decision }
     }
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    $level = [IO.Compression.CompressionLevel]::Optimal
-    if ([Enum]::GetNames([IO.Compression.CompressionLevel]) -contains 'SmallestSize') {
-        $level = [IO.Compression.CompressionLevel]::SmallestSize
-    }
+    $nativeMax = [Enum]::GetNames([IO.Compression.CompressionLevel]) -contains 'SmallestSize'
+    $level = if ($nativeMax) { [IO.Compression.CompressionLevel]::SmallestSize } else { [IO.Compression.CompressionLevel]::Optimal }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$(Get-Random).zip"
     $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
     $complete = $false
@@ -4037,6 +4083,9 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
                 finally { $writer.Dispose() }
             }
         } finally { $archive.Dispose() }
+        # Desktop exports are background work. Limit the wait for uploads.
+        if ($TailChars -eq 0 -or $Compact) { Optimize-ReportZip $zip }
+        elseif (!$nativeMax) { Optimize-ReportZip $zip 10000 }
         $complete = $true
         $zip
     } finally {
@@ -4080,7 +4129,7 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
     # The existing download worker keeps the window responsive. Only pass
     # the allowlisted choices used to build the fallback settings snapshot.
     $definitions = @{}
-    foreach ($name in 'Export-LogFiles','New-LogBundle','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
+    foreach ($name in 'Export-LogFiles','New-LogBundle','Optimize-ReportZip','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
         $definitions[$name] = (Get-Item "Function:\$name").Definition
     }
     $picked = @{}
@@ -4130,7 +4179,7 @@ function Protect-ReportText([string]$text) {
 function Get-CrashHeadline {
     $line = ''
     $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked|host abort \(|(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping|title: (?:aborts|calls terminate|passed an invalid parameter)\b)[^\r\n]*')
-    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
     if ($err) {
         $text = Read-ReportTail $err.FullName 400000
         # Prefer the terminal line over earlier tracing and driver diagnostics.
@@ -13120,7 +13169,7 @@ function Invoke-CrashCheck($check) {
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     }
     $run = if ($check.Path) { Get-Item -LiteralPath $check.Path -ErrorAction SilentlyContinue }
-        else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 }
+        else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1 }
     $seen = 0L
     [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
     $code = if ($null -ne $check.Code) { '0x{0:X8}' -f [int]$check.Code } else { 'unknown' }
