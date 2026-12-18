@@ -9,7 +9,7 @@ foreach ($fn in $ast.FindAll({
     param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','Set-RebarStatus',
-            'Get-RebarSystem','Get-RebarDetails','Get-Hardware','New-RebarButton','New-RebarDialog',
+            'Get-RebarSystem','Get-RebarDetails','Get-RebarDriver','Get-Hardware','New-RebarButton','New-RebarDialog',
             'Get-UiOwner','New-UiDialog','Add-DialogButton','TL'
 }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
 
@@ -66,6 +66,51 @@ $info = Get-RebarDetails $limited $current
 if ($info.Tip -like '*32.0.1.2*' -or $info.Firmware -notlike '*UEFI*Above 4G*') { throw 'Wrong adapter or boot guidance' }
 if ((Get-RebarDetails $limited @{Boot='Legacy BIOS'}).Firmware -notlike '*legacy*prevent Windows*') { throw 'Legacy boot warning' }
 if ((Get-RebarDetails $limited @{}).Firmware -notlike '*msinfo32*') { throw 'Missing boot mode' }
+
+# The launcher's profile and the engine's active GPU can be different.
+$igpu = @{ Name='Intel UHD'; PNPDeviceID='PCI\VEN_8086&DEV_1234&SUBSYS_0000'; DriverVersion='31.0.1.2'; DriverDate=[datetime]::Today }
+$card = @{ Name='NVIDIA GeForce'; PNPDeviceID='PCI\VEN_10DE&DEV_2684&SUBSYS_0000'; DriverVersion='32.0.15.6789'; DriverDate=[datetime]::Today.AddDays(-181) }
+$hw = @{ Gpu=$igpu.Name; VideoControllers=@($igpu,$card) }
+$dx = "JAXE_DXGI`tdiscrete`t10DE:2684`t24576`tyes`tNVIDIA GeForce`r`n"
+$vk = "JAXE_VK`tdiscrete`t1.4.333`tNVIDIA 567.89`r`n"
+$active = ConvertFrom-GpuProbe "${dx}${vk}JAXE_GPU`tfull`t24576`t24576`tyes`tNVIDIA GeForce"
+$info = Get-RebarDetails $active $current
+if (!$info.OldDriver -or $info.Tip -notlike '*Dedicated GPU*1.4.333*NVIDIA 567.89*32.0.15.6789*181 days old*Intel UHD*' -or
+    $info.Tip -like '*31.0.1.2*' -or $info.Tip -like '*SUBSYS*' -or $info.Color -ne 'GoodBrush') { throw 'Hybrid GPU or old driver diagnosis' }
+$integrated = ConvertFrom-GpuProbe ("JAXE_DXGI`tuma`t8086:1234`t128`tyes`tIntel UHD`n" +
+    "JAXE_VK`tintegrated`t1.3.200`tIntel`nJAXE_GPU`tshared`t0`t128`tyes`tIntel UHD")
+$info = Get-RebarDetails $integrated $current
+if ($info.Label -notlike '*Integrated GPU*' -or $info.Firmware -or $info.OldDriver -or
+    $info.Tip -notlike '*iGPU*31.0.1.2*High performance*' -or $info.Tip -like '*32.0.15.6789*') { throw 'iGPU diagnosed as dedicated' }
+foreach ($kind in 'uma','software','remote','unknown') {
+    $result = ConvertFrom-GpuProbe "JAXE_DXGI`t$kind`t8086:1234`t128`tyes`tIntel UHD" 'Timed out'
+    if ($result.State -eq 'likely' -or $result.Tip -notlike '*Timed out*') { throw "Assumed ReBAR for $kind" }
+}
+$missing = ConvertFrom-GpuProbe ("${dx}JAXE_VK_ERROR`tCannot load vulkan-1.dll.`n" +
+    "JAXE_GPU`tunknown`t0`t24576`tyes`tNVIDIA GeForce")
+if ($missing.State -ne 'likely' -or $missing.Tip -notlike '*24576 MiB*vulkan-1.dll*' -or
+    $missing.Tip -like '*Vulkan estimate*' -or (Get-RebarDetails $missing $current).Firmware) { throw 'DirectX fallback' }
+$interrupted = ConvertFrom-GpuProbe $dx 'The GPU check exited with code 7.'
+if ($interrupted.State -ne 'likely' -or $interrupted.Tip -notlike '*NVIDIA GeForce*code 7*') { throw 'Lost DXGI report on exit' }
+$noUpload = $dx.Replace("`tyes`t","`tno`t")
+$unmatched = ConvertFrom-GpuProbe ("${noUpload}JAXE_VK_ERROR`tNo LUID match.`n" +
+    "JAXE_GPU`tunknown`t0`t24576`tno`tNVIDIA GeForce")
+if ($unmatched.State -ne 'unknown' -or $unmatched.Label -eq 'ReBAR: Unknown' -or
+    $unmatched.Tip -notlike '*No LUID match*' -or (Get-RebarDetails $unmatched $current).Firmware) { throw 'Unmatched Vulkan adapter' }
+$noHeap = ConvertFrom-GpuProbe "${noUpload}${vk}JAXE_GPU`tunknown`t0`t24576`tno`tNVIDIA GeForce"
+if ($noHeap.Tip -notlike '*no CPU-visible local VRAM*') { throw 'Missing heap diagnosis' }
+$duplicate = Get-RebarDriver $active @{VideoControllers=@($card,$card)}
+if ($duplicate.Text -notlike '*multiple matching*' -or $duplicate.Old) { throw 'Ambiguous driver' }
+$sample = $card.Clone()
+$fixture = @{VideoControllers=@($sample)}
+$today = [datetime]::new(2026,12,19)
+foreach ($days in -1,0,1,180,181) {
+    $sample.DriverDate = $today.AddDays(-$days)
+    $driver = Get-RebarDriver $active $fixture $today
+    if ($driver.Old -ne ($days -gt 180) -or ($days -lt 0 -and $driver.Text -notlike '*future*')) { throw "Driver age $days" }
+}
+$sample.DriverDate = $null
+if ((Get-RebarDriver $active $fixture).Text -notlike '*date unavailable*') { throw 'Missing driver date' }
 if ($TestUi -or $ProbeExe) {
     $s = @{ Theme='Purple'; Language='English' }
     $script:i18n = @{ English=@{} }
@@ -101,6 +146,15 @@ if ($TestUi -or $ProbeExe) {
         if ($state -in 'shared','unknown' -and $barChip.Tag.Firmware) { throw "Firmware advice for $state" }
         $dlg.Win.Close()
     }
+    Set-RebarStatus $active $current
+    if ($barChip.Notice.Visibility -ne 'Visible' -or
+        $barChip.Notice.Text -notlike '*Jaxe uses NVIDIA GeForce*Check for driver updates*') { throw 'Missing GPU or driver notice' }
+    $dlg = New-RebarDialog $barChip.Tag
+    $row = $dlg.Body.Children[0].Content.Children | Where-Object { $_ -is [Windows.Controls.Grid] }
+    if (([uri]$row.Children[1].Tag).Host -ne 'www.nvidia.com') { throw 'Driver link for selected card' }
+    $dlg.Win.Close()
+    Set-RebarStatus $integrated $current
+    if ($barChip.Notice.Visibility -ne 'Collapsed' -or $barChip.Tag.Firmware) { throw 'Stale warning on iGPU' }
     Set-RebarStatus $unavailable $old
     if ($barChip.Label.Foreground -ne (Sty 'GoodBrush') -or $barChip.Uploads.Foreground -ne (Sty 'WarnBrush') -or
         $barChip.Uploads.Text -notlike '*newer Windows*') { throw 'Windows 10 status row' }
@@ -112,7 +166,7 @@ if ($TestUi -or $ProbeExe) {
     $dlg.Win.Close()
     $ExeMain = Join-Path $PSScriptRoot 'missing-engine.exe'
     Start-RebarProbe
-    if (!$barChip.IsEnabled -or $barChip.Tag.State -ne 'unknown' -or
+    if (!$barChip.IsEnabled -or $barChip.Tag.State -ne 'unknown' -or $barChip.ToolTip -notlike '*missing*selection unverified*' -or
         $barChip.Uploads.Text -notlike '*unverified') { throw 'Failed probe should still offer help' }
     $dlg = New-RebarDialog $barChip.Tag
     if (!$dlg.Foot.Children[0].Tag) { throw 'Missing help without an adapter name' }
@@ -125,11 +179,11 @@ if ($ProbeExe) {
     $script:barChip = New-RebarButton
     Start-RebarProbe
     $timeout = [Diagnostics.Stopwatch]::StartNew()
-    while ($script:barTimer.IsEnabled -and $timeout.ElapsedMilliseconds -lt 10000) {
+    while ($script:barTimer.IsEnabled -and $timeout.ElapsedMilliseconds -lt 33000) {
         [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::Background)
         Start-Sleep -Milliseconds 30
     }
-    if (!$barChip.IsEnabled -or !$barChip.Tag.Gpu) { throw 'No live probe result' }
+    if (!$barChip.IsEnabled -or $barChip.ToolTip -notlike '*Jaxe GPU:*') { throw "No live probe result. $($barChip.ToolTip)" }
     $script:barChip.Label.Text
     $script:barChip.ToolTip
 }

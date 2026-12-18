@@ -1,16 +1,28 @@
 # Resizable BAR and GPU uploads
 
-On Play, hover over the ReBAR chip under This PC. Copy Launch Info includes the same measurements. The launcher runs the main engine's `gpu-probe` command once in a background process with a 30-second timeout (the first start after an update can take 10-20 s). Drivers, firmware and Windows can all affect the result. The launcher never changes firmware.
+On **Play > This PC**, open **ReBAR > Details**. **Copy** includes the selected GPU, driver, Windows build, upload support, measurements and any probe errors. **Copy Launch Info** includes the same report. The main engine runs `gpu-probe` once in the background with a 30-second timeout. The first start after an update can take 10-20 seconds. The check never changes GPU preferences, drivers or firmware.
 
 | Status | Meaning |
 | --- | --- |
 | Full | The largest CPU-visible local Vulkan heap covers at least 90% of dedicated VRAM and exceeds 256 MiB. |
 | Partial | The window exceeds 256 MiB but covers less than 90%. |
 | Limited | At most 256 MiB is visible. Check firmware support for Resizable BAR or Smart Access Memory. |
-| Shared memory | D3D12 reports unified memory. |
-| Unknown | No reliable measurement. This includes a missing or pre-1.1 Vulkan loader or ambiguous adapter match. |
+| Likely active (DirectX) | D3D12 supports direct uploads on a dedicated GPU but the probe couldn't verify the VRAM window. This is an inference from [Microsoft's GPU upload heap specification](https://microsoft.github.io/DirectX-Specs/d3d/D3D12GPUUploadHeaps.html#how-do-we-detect-if-gpu-upload-heaps-are-supported). |
+| Integrated GPU or Shared memory | Vulkan identifies an iGPU or D3D12 reports unified memory. The dedicated VRAM comparison does not apply. |
+| Software, remote or virtual adapter | The selected adapter cannot establish ReBAR status for a local graphics card. |
+| Vulkan check failed, missing VRAM reading or check failed | Open Details for the reason. Missing data cannot establish that ReBAR is disabled. Older engines may report Unknown without a reason. |
 
-The probe matches Vulkan to the D3D12 adapter by LUID. It reports D3D12 OPTIONS16 GPU upload support separately. A large window alone cannot guarantee successful D3D12 allocations. The renderer makes its own decision for each buffer. With `JAXE_LOG=info`, look for `graphics heap upload path` in the engine log to see whether a direct graphics heap was actually mapped.
+## Checking the GPU and driver
+
+**Jaxe GPU** uses the main engine's D3D12 selection rules. On a PC with multiple GPUs, the launcher's profile may name a different adapter. If the engine selects integrated graphics and you have a dedicated card, check its driver and select **High performance** for `jaxe.exe` under **Windows Settings > System > Display > Graphics**. Restart the launcher and check the selected GPU again.
+
+The launcher matches the [Windows display driver](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-videocontroller) by PCI vendor and device ID, or by name for older engines. It skips ambiguous matches. The age comes from the driver package date. A package older than 180 days triggers a reminder. This offline check cannot confirm the latest release. **Driver downloads** opens the selected manufacturer's site. The Windows version number can differ from the vendor's package version shown under Vulkan driver.
+
+The probe saves DirectX results before starting Vulkan. It matches Vulkan 1.1 or later to the selected [Windows adapter and node](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceIDProperties.html). Duplicate matches must agree on GPU type and visible memory. With Vulkan 1.2 or later it also reads the [driver name and details](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceDriverProperties.html) when available.
+
+For a second opinion, run `vulkaninfo --summary` in a terminal if installed. Compare the GPU names, types, API versions and drivers with the report. [The summary lists Vulkan devices](https://github.com/KhronosGroup/Vulkan-Tools/blob/main/vulkaninfo/vulkaninfo.md). GPU 0 can differ from the adapter Jaxe selects, and the summary omits the memory heaps used to estimate ReBAR. Jaxe queries Vulkan directly and works without this utility.
+
+The probe reports D3D12 OPTIONS16 GPU upload support separately. A large window alone cannot guarantee successful D3D12 allocations. The renderer makes its own decision for each buffer. With `JAXE_LOG=info`, look for `graphics heap upload path` in the engine log to see whether a direct graphics heap was actually mapped.
 
 ## Comparing upload paths
 
@@ -30,4 +42,4 @@ Without the launcher, leaving `JAXE_FEED_DIRECT` unset or setting it to `auto` r
 
 ## Checks
 
-Run `cargo test -p jaxe-gpu --lib -- rebar:: heapfeed:: bufobj:: pieces::` and `tools/test_rebar_launcher.ps1`. For a live launcher chip check, pass `-ProbeExe` with the path to the built jaxe.exe and its matching D3D12 Agility runtime beside it in D3D12.
+Run `cargo test -p jaxe-gpu --lib -- rebar:: heapfeed:: bufobj:: pieces::` and `tools/test_rebar_launcher.ps1`. Use `-TestUi` in an STA PowerShell session to test the controls. For a live check, pass `-ProbeExe` with the path to the built jaxe.exe and its matching D3D12 Agility runtime beside it in D3D12.

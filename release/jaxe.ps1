@@ -269,8 +269,9 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Form
 function Remove-Star($v) { ([string]$v) -replace ('^' + [char]0x2605 + '\s*'), '' }
 
 function Get-Hardware {
-    $gpus = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
-    if (-not $gpus) { $gpus = @(Get-CimInstance Win32_VideoController) }
+    $controllers = @(Get-CimInstance Win32_VideoController)
+    $gpus = @($controllers | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
+    if (-not $gpus) { $gpus = $controllers }
     $gpu = $gpus | Select-Object -First 1
     $name = $gpu.Name
     # Real VRAM size: Win32_VideoController caps at 4 GB, the driver key has the 64-bit value.
@@ -287,6 +288,7 @@ function Get-Hardware {
     [pscustomobject]@{
         Gpu = $name; Gen = $gen; IsAMD = ($name -match 'AMD|Radeon')
         DriverVersion = $gpu.DriverVersion
+        VideoControllers = @($controllers | Select-Object Name, PNPDeviceID, DriverVersion, DriverDate)
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = [Environment]::ProcessorCount
@@ -746,23 +748,72 @@ function Set-UploadPolicy($settings, $envMap) {
     }
 }
 
-function ConvertFrom-GpuProbe([string]$text) {
-    $record = [regex]::Match($text, '(?m)^JAXE_GPU\t(full|partial|limited|shared|unknown)\t(\d+)\t(\d+)\t(yes|no|unknown)\t([^\r\n]+)')
-    if (!$record.Success) { return }
-    $g = $record.Groups
-    $state = $g[1].Value
-    $label = @{ full='Full access'; partial='Partial access'; limited='Limited access'; shared='Shared memory'; unknown='Unknown' }[$state]
-    $tip = @("GPU: $($g[5].Value)", "D3D12 GPU upload support: $($g[4].Value)")
-    if ($state -in 'limited','partial','full') {
-        $tip += "CPU-visible VRAM (Vulkan estimate): $($g[2].Value) MiB"
-        $tip += "Dedicated VRAM (DXGI): $($g[3].Value) MiB"
+function ConvertFrom-GpuProbe([string]$text, [string]$failure) {
+    # Older engines only print JAXE_GPU. New ones print DXGI before loading Vulkan.
+    $dx = [regex]::Match($text, '(?m)^JAXE_DXGI\t(discrete|uma|software|remote|unknown)\t([0-9A-F]{4}:[0-9A-F]{4})\t(\d+)\t(yes|no|unknown)\t([^\t\r\n]+)')
+    $record = [regex]::Match($text, '(?m)^JAXE_GPU\t(full|partial|limited|shared|unknown)\t(\d+)\t(\d+)\t(yes|no|unknown)\t([^\t\r\n]+)')
+    $vk = [regex]::Match($text, '(?m)^JAXE_VK\t(discrete|integrated|virtual|cpu|other)\t(\d+\.\d+\.\d+)\t([^\t\r\n]*)')
+    $reason = [regex]::Match($text, '(?m)^JAXE_VK_ERROR\t([^\r\n]+)').Groups[1].Value
+    $kind = $dx.Groups[1].Value
+    $pci = $dx.Groups[2].Value
+    $vkKind = $vk.Groups[1].Value
+    if ($record.Success) {
+        $g = $record.Groups
+        $state = $g[1].Value
+        $mapped = $g[2].Value
+    } elseif ($dx.Success) {
+        $g = $dx.Groups
+        $state = 'unknown'
+        $mapped = $null
+        $reason = "Vulkan did not finish. $failure".Trim()
+    } else { return }
+    $total = $g[3].Value; $upload = $g[4].Value; $gpu = $g[5].Value
+    if ($kind -in 'software','remote' -or $vkKind -in 'virtual','cpu') {
+        $state = 'nonlocal'
+        $type = if ($kind -eq 'remote' -or $vkKind -eq 'virtual') { 'Remote or virtual adapter' } else { 'Software renderer' }
+    } elseif ($kind -eq 'uma' -or $vkKind -eq 'integrated' -or $state -eq 'shared') {
+        $state = 'shared'
+        $type = if ($vkKind -eq 'integrated') { 'iGPU' } else { 'shared memory, usually integrated' }
+    } elseif ($kind -eq 'discrete' -or $vkKind -eq 'discrete' -or $state -in 'full','partial','limited') {
+        $type = 'Dedicated GPU'
+    } else { $type = 'GPU type unverified' }
+
+    $tip = @("Jaxe GPU: $gpu ($type)", "D3D12 GPU upload support: $upload")
+    if ($vk.Success) {
+        $tip += "Vulkan $($vk.Groups[2].Value) ($vkKind)"
+        if ($vk.Groups[3].Value) { $tip += "Vulkan driver: $($vk.Groups[3].Value)" }
+    }
+    if ($mapped -and $mapped -ne '0') { $tip += "CPU-visible VRAM (Vulkan estimate): $mapped MiB" }
+    if ($total -ne '0') { $tip += "Dedicated VRAM (DXGI): $total MiB" }
+    if ($state -eq 'unknown') {
+        if (!$reason) {
+            $reason = if ($total -eq '0') { 'DXGI did not report a dedicated VRAM size.' }
+                elseif ($vkKind -eq 'discrete') { 'Vulkan reported no CPU-visible local VRAM heap.' }
+                elseif ($vkKind) { 'Vulkan could not identify a dedicated GPU.' }
+                else { 'This engine returned no Vulkan measurement. Check for a Jaxe or GPU driver update.' }
+        }
+        # On discrete hardware GPU upload support implies CPU-accessible VRAM.
+        # It cannot tell us a size, and UMA GPUs can support uploads too.
+        if ($kind -eq 'discrete' -and $upload -eq 'yes' -and (!$vkKind -or $vkKind -eq 'discrete')) {
+            $state = 'likely'
+            $tip += 'DirectX reports CPU access to dedicated VRAM. The size is unverified.'
+        }
+    }
+    if ($reason) { $tip += $reason }
+    $label = @{ full='Full access'; partial='Partial access'; limited='Limited access'; shared='Shared memory'
+        nonlocal=$type; likely='Likely active (DirectX)'; unknown='Unknown' }[$state]
+    if ($state -eq 'shared' -and $vkKind -eq 'integrated') { $label = 'Integrated GPU' }
+    if ($state -eq 'unknown' -and $dx.Success) {
+        $label = if (!$record.Success -or !$vk.Success) { 'Vulkan check failed' }
+            elseif ($total -eq '0') { 'VRAM size missing' }
+            else { 'No VRAM reading' }
     }
     # A missing DirectX feature says nothing about the measured VRAM window.
     $color = if ($state -eq 'full') { 'GoodBrush' }
-        elseif ($state -in 'limited','partial') { 'WarnBrush' } else { 'TextBrush' }
+        elseif ($state -in 'limited','partial','shared','nonlocal') { 'WarnBrush' } else { 'TextBrush' }
     [pscustomobject]@{
         Label="ReBAR: $label"; Tip=($tip -join [Environment]::NewLine); Color=$color
-        State=$state; Gpu=$g[5].Value; Upload=$g[4].Value
+        State=$state; Gpu=$gpu; Upload=$upload; Pci=$pci
     }
 }
 
@@ -786,11 +837,57 @@ function Get-RebarSystem {
     [pscustomobject]@{ Build=$build; Windows=$windows; Boot=$boot }
 }
 
+function Get-RebarDriver($result, $hardware, [datetime]$today = [datetime]::Today) {
+    # Match the selected adapter even if the launcher profiled a different one.
+    # A PCI vendor/device pair can be shared by two cards of the same model.
+    if ($result.Pci) {
+        $vendor, $device = $result.Pci -split ':'
+        $drivers = @($hardware.VideoControllers | Where-Object { $_.PNPDeviceID -like "PCI\VEN_$vendor&DEV_$device&*" })
+    } else {
+        $drivers = @($hardware.VideoControllers | Where-Object { $_.Name -and $_.Name -eq $result.Gpu })
+    }
+    if ($drivers.Count -eq 1) {
+        $driver = $drivers[0]
+    } elseif (!$hardware.VideoControllers -and !$result.Pci -and $hardware.Gpu -eq $result.Gpu) {
+        $driver = $hardware
+    } else {
+        $why = if ($drivers.Count -gt 1) { 'multiple matching adapters' } else { 'no matching Windows adapter' }
+        return [pscustomobject]@{ Text="Display driver unavailable ($why)"; Old=$false }
+    }
+    $version = if ($driver.DriverVersion) { $driver.DriverVersion } else { 'version unavailable' }
+    $date = $driver.DriverDate -as [datetime]
+    $old = $false
+    $age = 'date unavailable'
+    if ($date -and $date.Year -ge 1990) {
+        $days = ($today.Date - $date.Date).Days
+        $stamp = $date.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+        $old = $days -gt 180
+        $age = if ($days -lt 0) { "$stamp (future date, check the PC clock)" }
+            elseif ($old) { "$stamp ($days days old, check for updates)" }
+            elseif ($days -eq 0) { "$stamp (today)" }
+            elseif ($days -eq 1) { "$stamp (1 day old)" }
+            else { "$stamp ($days days old)" }
+    }
+    [pscustomobject]@{ Text="Display driver: $version, $age"; Old=$old; Name=$driver.Name }
+}
+
 function Get-RebarDetails($result, $system) {
     $os = if ($system.Build -gt 0) { "$($system.Windows) (build $($system.Build))" } else { 'Windows build unknown' }
     $tip = @($result.Tip, $os, "Windows boot mode: $($system.Boot)")
-    # On a hybrid PC, the launcher's first adapter may differ from the D3D12 device.
-    if ($hw.DriverVersion -and $hw.Gpu -eq $result.Gpu) { $tip += "Display driver: $($hw.DriverVersion)" }
+    $driver = Get-RebarDriver $result $hw
+    $tip += $driver.Text
+    $notice = @()
+    if ($hw.Gpu -and $result.Gpu -and $hw.Gpu -ne $result.Gpu -and $hw.Gpu -ne $driver.Name) {
+        $notice += "Jaxe uses $($result.Gpu)"
+        $tip += "Launcher profile GPU: $($hw.Gpu). DirectX selected a different adapter."
+    } elseif ($hw.VideoControllers.Count -gt 1) {
+        $others = $hw.VideoControllers | Where-Object { $_.Name -notin $result.Gpu,$driver.Name } | ForEach-Object { $_.Name }
+        if ($others) { $tip += 'Also detected by Windows: ' + ($others -join ', ') }
+    }
+    if ($driver.Old) { $notice += 'Check for driver updates' }
+    if ($result.State -in 'shared','nonlocal') {
+        $tip += 'If you have a dedicated card, check its driver. In Windows Settings > System > Display > Graphics, set jaxe.exe to High performance and restart the launcher.'
+    }
     $firmware = ''
     if ($result.State -in 'limited','partial') {
         $firmware = switch ($system.Boot) {
@@ -817,22 +914,28 @@ function Get-RebarDetails($result, $system) {
         } elseif ($system.Build -lt $minBuild) {
             $summary = 'Direct uploads need newer Windows'
             $action = "You have $os. DirectX 12 needs build $minBuild or later for direct uploads. A BIOS or driver change alone cannot add them. For this optional feature, use Windows 11 24H2 or newer with a compatible driver."
+        } elseif ($result.State -in 'shared','nonlocal') {
+            $action = 'DirectX 12 reports no upload support on this adapter. Jaxe can use regular copies.'
         } elseif ($result.State -in 'limited','partial') {
             $action = 'Windows meets the build requirement. Direct uploads on a dedicated graphics card also need ReBAR. Verify it first, then check the graphics driver.'
         } else {
-            $action = 'Windows meets the build requirement. DirectX 12 reports no support on this GPU without giving a specific reason. Check for a driver update for the GPU below, then restart Jaxe.'
+            $action = 'Windows meets the build requirement. DirectX 12 reports no support on this GPU without giving a specific reason. Check for a driver update, then restart Jaxe.'
         }
     }
     [pscustomobject]@{
         Label=$result.Label; Color=$result.Color; State=$result.State; Gpu=$result.Gpu
         Tip=($tip -join [Environment]::NewLine); Firmware=$firmware
+        OldDriver=$driver.Old; Notice=($notice -join [Environment]::NewLine)
         UploadText=$summary; UploadColor=$color; Action=$action
     }
 }
 
 function Start-RebarProbe {
     # Driver initialization is isolated. Never delay Play or change settings from a probe.
-    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) { Set-RebarStatus $null; return }
+    if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) {
+        Set-RebarStatus $null -Failure 'The main jaxe.exe is missing. Restore the engine files and restart the launcher.'
+        return
+    }
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $ExeMain
     $info.Arguments = 'gpu-probe'
@@ -842,27 +945,45 @@ function Start-RebarProbe {
     $info.RedirectStandardOutput = $true
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.EnvironmentVariables['VK_LOADER_LAYERS_DISABLE'] = '~implicit~'
-    $script:barProcess = [Diagnostics.Process]::Start($info)
+    try { $script:barProcess = [Diagnostics.Process]::Start($info) }
+    catch {
+        Set-RebarStatus $null -Failure "Could not start the GPU check. $($_.Exception.Message)"
+        return
+    }
     $script:barPid = $script:barProcess.Id
     $script:barRead = $script:barProcess.StandardOutput.ReadToEndAsync()
     $script:barClock = [Diagnostics.Stopwatch]::StartNew()
+    $script:barTimedOut = $false
     $script:barTimer = New-Object Windows.Threading.DispatcherTimer
     $script:barTimer.Interval = [TimeSpan]::FromMilliseconds(150)
     $script:barTimer.Add_Tick({
         # 30 s: the first start after an update (new exe, cold driver) took 10-20 s here; warm runs take ~1 s.
-        if ($script:barClock.ElapsedMilliseconds -lt 30000 -and
-            (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted)) { return }
-        $script:barTimer.Stop()
         $result = $null
+        $failure = 'The GPU report is incomplete. Check that the launcher and jaxe.exe are from the same release.'
         try {
-            if (!$script:barProcess.HasExited) { $script:barProcess.Kill(); return }
-            if ($script:barProcess.ExitCode -ne 0 -or !$script:barRead.IsCompleted) { return }
-            $result = ConvertFrom-GpuProbe $script:barRead.Result
-        } catch { Write-Verbose $_ } finally {
-            $script:barPid = $null
-            $script:barProcess.Dispose()
-            Set-RebarStatus $result
-        }
+            if (!$script:barProcess.HasExited -or !$script:barRead.IsCompleted) {
+                if ($script:barClock.ElapsedMilliseconds -lt 30000) { return }
+                if (!$script:barTimedOut) {
+                    $script:barTimedOut = $true
+                    if (!$script:barProcess.HasExited) { $script:barProcess.Kill() }
+                    # Let the async reader drain any DXGI record without blocking the UI.
+                    return
+                }
+                if ($script:barClock.ElapsedMilliseconds -lt 31000) { return }
+            }
+            if ($script:barTimedOut) { $failure = 'The GPU check timed out after 30 seconds. Restart the launcher to retry.' }
+            elseif ($script:barProcess.ExitCode -ne 0) { $failure = "The GPU check exited with code $($script:barProcess.ExitCode)." }
+            if ($script:barRead.IsCompleted) {
+                $text = $script:barRead.Result
+                $problem = [regex]::Match($text, '(?m)^JAXE_GPU_ERROR\t([^\r\n]+)')
+                if ($problem.Success) { $failure = "DirectX could not select a compatible GPU. $($problem.Groups[1].Value)" }
+                $result = ConvertFrom-GpuProbe $text $failure
+            }
+        } catch { $failure = "The GPU check failed. $($_.Exception.Message)" }
+        $script:barTimer.Stop()
+        $script:barPid = $null
+        $script:barProcess.Dispose()
+        Set-RebarStatus $result -Failure $failure
     })
     $script:barTimer.Start()
     if ($script:uiWin) {
@@ -9803,13 +9924,15 @@ function New-RebarButton {
     $label = New-Tb 'ReBAR: Checking...' 14 'TextBrush' 'SemiBold' -Wrap
     $uploads = New-Tb 'Checking direct GPU uploads' 12 'MutedBrush' -Wrap
     $uploads.Margin = '0,2,0,0'
-    [void](Add-Kids $text @($label, $uploads))
+    $notice = New-Tb '' 12 'WarnBrush' -Wrap
+    $notice.Visibility = 'Collapsed'
+    [void](Add-Kids $text @($label, $uploads, $notice))
     $more = New-Stack 'Horizontal'; $more.VerticalAlignment = 'Center'; $more.Margin = '8,0,0,0'
     $arrow = New-Glyph 'E76C' 10 'TextBrush'; $arrow.Margin = '6,0,0,0'
     [void](Add-Kids $more @((New-Tb (TL 'rebar.details' 'Details') 12 'TextBrush' 'SemiBold'), $arrow))
     [void](Add-Kids $row @($icon, (Set-Cell $text 1), (Set-Cell $more 2)))
     $button.Content = $row
-    $button | Add-Member -NotePropertyMembers @{ Label=$label; Uploads=$uploads; Icon=$icon }
+    $button | Add-Member -NotePropertyMembers @{ Label=$label; Uploads=$uploads; Icon=$icon; Notice=$notice }
     $button.IsEnabled = $false
     $button.Add_Click({
         $dlg = New-RebarDialog $this.Tag
@@ -9818,11 +9941,13 @@ function New-RebarButton {
     $button
 }
 
-function Set-RebarStatus($result, $system = (Get-RebarSystem)) {
+function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure = 'The GPU check did not return a result.') {
     # A missing engine, timeout or failed driver query cannot establish that ReBAR is off.
     if (!$result) {
+        $tip = $Failure
+        if ($hw.Gpu) { $tip += [Environment]::NewLine + "Launcher GPU: $($hw.Gpu) (DirectX selection unverified)" }
         $result = [pscustomobject]@{
-            Label='ReBAR: Unknown'; Tip='The GPU check did not return a result.'; Color='TextBrush'
+            Label='ReBAR: Check failed'; Tip=$tip; Color='TextBrush'
             State='unknown'; Gpu=$hw.Gpu; Upload='unknown'
         }
     }
@@ -9831,6 +9956,8 @@ function Set-RebarStatus($result, $system = (Get-RebarSystem)) {
     $button.Tag = $result
     $button.Label.Text = $result.Label
     $button.Uploads.Text = $result.UploadText
+    $button.Notice.Text = $result.Notice
+    $button.Notice.Visibility = if ($result.Notice) { 'Visible' } else { 'Collapsed' }
     Res $button.Uploads 'Foreground' $result.UploadColor
     $tone = switch ($result.Color) {
         'GoodBrush' { @('GoodBrush','GoodSoftBrush','E73E') }
@@ -9843,7 +9970,8 @@ function Set-RebarStatus($result, $system = (Get-RebarSystem)) {
     Res $button 'BorderBrush' $tone[0]
     Res $button 'Background' $tone[1]
     $button.ToolTip = $result.Tip
-    [Windows.Automation.AutomationProperties]::SetName($button, "$($result.Label). $($button.Uploads.Text). Open Resizable BAR details.")
+    $alert = if ($result.Notice) { " $($result.Notice)." } else { '' }
+    [Windows.Automation.AutomationProperties]::SetName($button, "$($result.Label). $($button.Uploads.Text).$alert Open Resizable BAR details.")
     $button.IsEnabled = $true
 }
 
@@ -9853,21 +9981,24 @@ function New-RebarDialog($result) {
     $dlg.Win.MaxHeight = [Windows.SystemParameters]::WorkArea.Height * 0.9
     $stack = New-Stack
     $status = New-Tb $result.Label 19 $result.Color 'SemiBold' -Wrap
-    # Keep verification steps offline. Only the guide button opens an external page.
-    $guide, $url, $verify = switch -Regex ([string]$result.Gpu) {
+    # Keep verification offline. Only explicit clicks open vendor pages.
+    $guide, $url, $verify, $drivers = switch -Regex ([string]$result.Gpu) {
         'AMD|Radeon' {
             'AMD guide'; 'https://www.amd.com/en/resources/support-articles/faqs/DH3-020.html'
             'In AMD Software, look for Smart Access Memory (SAM) under Performance > Tuning.'
+            'https://www.amd.com/en/support/download/drivers.html'
             break
         }
         'NVIDIA|GeForce' {
             'NVIDIA guide'; 'https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/'
             'In NVIDIA Control Panel, open System Information and look for Resizable BAR.'
+            'https://www.nvidia.com/en-us/drivers/'
             break
         }
         'Intel' {
             'Intel guide'; 'https://www.intel.com/content/www/us/en/support/articles/000090831/graphics.html'
             'Use Intel Driver & Support Assistant to check whether Resizable BAR is enabled.'
+            'https://www.intel.com/content/www/us/en/support/detect.html'
             break
         }
         default {
@@ -9880,7 +10011,9 @@ function New-RebarDialog($result) {
         'partial' { "The CPU can access part of your graphics memory at once. $verify" }
         'limited' { "The CPU can access only a small portion of your graphics memory at once. $verify" }
         'shared'  { 'The CPU and GPU share memory. The usual ReBAR comparison for a dedicated graphics card does not apply.' }
-        'unknown' { "Jaxe could not measure CPU access to graphics memory. ReBAR may still be enabled. $verify" }
+        'nonlocal' { 'Jaxe selected a software, virtual or remote adapter. Check the graphics card on the local PC.' }
+        'likely'  { "DirectX supports direct uploads to this dedicated GPU. That suggests ReBAR is active. $verify" }
+        'unknown' { "Jaxe could not measure ReBAR. It may still be enabled. $verify" }
     }
     $description = New-Tb $meaning 14 'TextBrush' -Wrap
     $description.Margin = '0,5,0,0'
@@ -9895,8 +10028,8 @@ function New-RebarDialog($result) {
     $action = New-Tb $result.Action 14 'TextBrush' -Wrap
     $about = New-Tb 'What does this mean for my game?' 14 'TextBrush' 'SemiBold' -Wrap
     $about.Margin = '0,16,0,5'
-    $rebar = New-Tb 'Resizable BAR (ReBAR, or Smart Access Memory on AMD) lets your processor access more graphics memory at once. Jaxe estimates this from the driver. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
-    $explain = New-Tb 'An upload moves game data to your graphics card, all inside your PC. Textures are the images that give surfaces their detail. Direct uploads can skip an extra copy for some data. You can play with regular uploads. This check alone cannot explain an FPS drop.' 13 'MutedBrush' -Wrap
+    $rebar = New-Tb 'Resizable BAR (Smart Access Memory on AMD) lets your CPU access more VRAM at once. Vulkan and Windows can report slightly different sizes.' 13 'MutedBrush' -Wrap
+    $explain = New-Tb 'Direct uploads can skip a copy when moving data to the GPU. Regular uploads still work. This check alone cannot explain an FPS drop.' 13 'MutedBrush' -Wrap
     $explain.Margin = '0,6,0,0'
     $readings = New-Card '14,12'
     $readings.Margin = '0,16,0,0'
@@ -9911,14 +10044,28 @@ function New-RebarDialog($result) {
         catch { Show-Msg 'Could not copy the diagnostics.' 'OK' 'Warning' | Out-Null }
     })
     $readings.Child = Add-Kids (New-Grid @('*','Auto')) @($values,(Set-Cell $copy 1))
-    [void](Add-Kids $stack @($uploads,$action,$about,$rebar,$explain,$readings))
-    $scroll = New-Object Windows.Controls.ScrollViewer
-    $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Content = $stack
-    [void]$dlg.Body.Children.Add($scroll)
+    [void]$stack.Children.Add($readings)
     $openGuide = {
         try { Start-Process -FilePath $this.Tag -ErrorAction Stop }
         catch { Show-Msg "Could not open the guide. $($this.Tag)" 'OK' 'Warning' | Out-Null }
     }
+    if ($drivers) {
+        $driverRow = New-Grid @('*','Auto')
+        $driverRow.Margin = '0,10,0,0'
+        $check = if ($result.OldDriver) {
+            New-Tb 'This driver is over 180 days old. Check for a newer version for your GPU.' 13 'WarnBrush' -Wrap
+        } else {
+            New-Tb 'Jaxe checks the driver date offline. Compare your version with the latest release from the manufacturer.' 13 'MutedBrush' -Wrap
+        }
+        $link = New-Btn 'Driver downloads' 'Btn' 'E8A7'
+        $link.Margin = '10,0,0,0'; $link.VerticalAlignment = 'Center'
+        $link.Tag = $drivers; $link.ToolTip = $drivers; $link.Add_Click($openGuide)
+        [void]$stack.Children.Add((Add-Kids $driverRow @($check,(Set-Cell $link 1))))
+    }
+    [void](Add-Kids $stack @($uploads,$action,$about,$rebar,$explain))
+    $scroll = New-Object Windows.Controls.ScrollViewer
+    $scroll.VerticalScrollBarVisibility = 'Auto'; $scroll.Content = $stack
+    [void]$dlg.Body.Children.Add($scroll)
     $link = Add-DialogButton $dlg $guide 'Btn' $openGuide 'E8A7'
     $link.Tag = $url; $link.ToolTip = $url
     $requirements = Add-DialogButton $dlg 'Windows requirements' 'Btn' $openGuide 'E8A7'
