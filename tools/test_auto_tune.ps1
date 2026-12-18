@@ -8,7 +8,7 @@ $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-
     'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
-    'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings'
+    'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets'
 foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true)) {
     . ([scriptblock]::Create($fn.Extent.Text))
 }
@@ -143,6 +143,28 @@ try {
     if ('JAXE_MEMORY_AUTO=1' -notin $runs[-1] -or ($runs[-1] -match '^JAXE_STREAM_AUTO=')) {
         throw 'Prior manual settings leaked into Auto'
     }
+
+    # Play before a timer tick must poll the previous process before it writes a new log.
+    $script:gameTimer = $true
+    $script:playProcess = [pscustomobject]@{HasExited=$true}
+    function Update-GameRunning {
+        $script:polled = @(Get-ChildItem "$Root\logs\settings-*.txt").Count
+        $script:playProcess = $null
+    }
+    $runCount = @(Get-ChildItem "$Root\logs\settings-*.txt").Count
+    $previous = $xt.Text
+    $xt.Text += ';JAXE_TEST_TOKEN=12345;JAXE_TEST_CUSTOM=synthetic-example-only;JAXE_SHADER_REPLACE=synthetic-example-only'
+    Read-Form
+    Start-Game $s $hw | Out-Null
+    if ($script:polled -ne $runCount -or @(Get-ChildItem "$Root\logs\settings-*.txt").Count -ne ($runCount + 1)) {
+        throw 'Play replaced an uncollected process or overwrote an existing log'
+    }
+    $script:gameTimer = $null
+    if ($env:JAXE_TEST_TOKEN -ne '12345' -or $env:JAXE_TEST_CUSTOM -ne 'synthetic-example-only') { throw 'Redaction changed the game environment' }
+    if ('JAXE_TEST_TOKEN=<redacted>' -notin $runs[-1] -or 'JAXE_TEST_CUSTOM=<redacted>' -notin $runs[-1] -or
+        ($runs[-1] -match 'synthetic-example-only')) { throw 'Advanced values in launch diagnostics' }
+    $xt.Text = $previous
+    Read-Form
 
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null

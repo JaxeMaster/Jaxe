@@ -39,6 +39,7 @@ function Send-Report($kind) {
     $script:seenAtSend = $s.CrashSeen
     $script:exitSummary = $script:crashExitSummary
     $script:withoutLogs = $script:crashWithoutLogs
+    $script:sentSession = $script:deferredCrash
     $script:sends++
     $code = $results.Dequeue()
     [pscustomobject]@{Ok = !$code; Error = $code}
@@ -53,7 +54,8 @@ function Reset-Case([string[]]$buttons = @(), [string[]]$replies = @()) {
     $script:sends = 0
     $script:gameRunning = $false
     $script:playProcess = $null
-    $script:pendingCrash = $null
+    $script:crashChecks = [Collections.Queue]::new()
+    $script:sentSession = $null
     $script:restartPids = @()
     $script:gameStart = $null
     $script:failOpen = $false
@@ -216,7 +218,7 @@ try {
     try {
         $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=0;JaxeRunLog=$log}
         Update-GameRunning
-        if ($dialogs.Count -or !$script:pendingCrash -or $s.CrashSeen) { throw 'Did not wait for locked run' }
+        if ($dialogs.Count -or !$script:crashChecks.Count -or $s.CrashSeen) { throw 'Did not wait for locked run' }
     } finally { $handle.Dispose() }
     Update-GameRunning
     Update-GameRunning
@@ -230,7 +232,7 @@ try {
     Reset-Case @('Cancel')
     $script:failOpen = $true
     Ask-CrashUpload
-    if ($s.CrashSeen -or !$script:pendingCrash) { throw 'Failed dialog consumed report' }
+    if ($s.CrashSeen -or !$script:crashChecks.Count) { throw 'Failed dialog consumed report' }
     $script:reenter = $true
     Update-GameRunning
     if ($script:seenAtPrompt -or !$s.CrashSeen) { throw 'CrashSeen changed at the wrong time' }
@@ -267,6 +269,47 @@ try {
     if (!$script:withoutLogs -or $script:exitSummary -notmatch '0x00000003' -or $script:seenAtSend) { throw 'Incorrect exit-only report' }
     Check-Case '' 1 0
 
+    # Relaunch during a retry. The old exit still prompts once, after the
+    # second game closes, and the second game's clean log does not suppress it.
+    Reset-Case @('Cancel')
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=3;JaxeRunLog="$log.missing"}
+    Update-GameRunning
+    $script:playProcess = [pscustomobject]@{HasExited=$false;StartTime=(Get-Date);ExitCode=0;JaxeRunLog=$log}
+    Update-GameRunning
+    if ($dialogs.Count -or $script:crashChecks.Count -ne 1) { throw 'Relaunch lost or interrupted a pending report' }
+    [IO.File]::WriteAllText($log,'title: suspending (quit)')
+    $script:playProcess.HasExited = $true
+    1..5 | ForEach-Object { Update-GameRunning }
+    if ($script:crashChecks.Count -or $script:lastText -notmatch '0x00000003') { throw 'Missing deferred exit' }
+    Check-Case 'YesNoCancel' 0 0
+
+    # Both games crash. The second title record must not become the first
+    # exit's evidence, even if a background job held the checks until now.
+    Reset-Case @('Yes','OK','Cancel') @('')
+    $script:bgBusy = $true
+    [IO.File]::WriteAllText($log,$failure)
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=3;JaxeRunLog=$log}
+    $second = "$Root\logs\run-20261217-205433.log.err"
+    $script:observed = 'jaxe.exe run game.exe --execute'
+    Update-GameRunning
+    $nextStart = $script:gameStart
+    [IO.File]::WriteAllText($second,'jaxe: unhandled exception')
+    [IO.File]::WriteAllText($game,'second crash')
+    [IO.File]::SetLastWriteTimeUtc($game,$nextStart.ToUniversalTime().AddSeconds(1))
+    $script:observed = $null
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=5;JaxeRunLog=$second}
+    Update-GameRunning
+    if ($script:crashChecks.Count -ne 2 -or $dialogs.Count) { throw 'Missing queued exit' }
+    $script:bgBusy = $false
+    Update-GameRunning
+    if ($script:sentSession.Path -ne $log -or $script:sentSession.BeforeUtc -ne $nextStart.ToUniversalTime() -or
+        $script:deferredCrash -or $s.CrashSeen -ne [IO.File]::GetLastWriteTimeUtc($log).Ticks.ToString()) { throw 'Mixed sessions' }
+    Update-GameRunning
+    Update-GameRunning
+    if ($script:crashChecks.Count -or $script:lastText -notmatch '0x00000005') { throw 'Lost second crash' }
+    Check-Case 'YesNoCancel,OK,YesNoCancel' 1 0
+    Remove-Item -LiteralPath $game,$second
+
     Reset-Case @('Yes') @('daily_limit')
     $s.CrashReports = 'Always'
     Ask-CrashUpload
@@ -278,7 +321,7 @@ try {
     1..5 | ForEach-Object { Update-GameRunning }
     Check-Case '' 0 0
     $history = [IO.File]::ReadAllText($diag)
-    if ($script:pendingCrash -or $history -notmatch 'skip: no crash evidence' -or $history -notmatch 'retry 1' -or
+    if ($script:crashChecks.Count -or $history -notmatch 'skip: no crash evidence' -or $history -notmatch 'retry 1' -or
         $history -notmatch 'delivery failed: daily_limit' -or $history.Contains($Root)) { throw 'Incorrect diagnostic history' }
     'PASS crash detection, exit, startup, settings, retry and local fallback'
 } finally {

@@ -3045,6 +3045,12 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         throw 'Mesh diagnostics need the current engine. The launcher selected the legacy executable.'
     }
     if (-not (Test-Ready $s)) { return }
+    # Play can beat the next timer tick. Collect the old process before
+    # creating another run log or replacing its handle, including on restart.
+    if ($script:gameTimer -and (($script:playProcess -and $script:playProcess.HasExited) -or $script:crashChecks.Count)) {
+        Update-GameRunning
+        if ($script:closing) { return }
+    }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
     Remove-OldMods
@@ -3193,19 +3199,31 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $env:JAXE_FSR_PATH = "$Bin\fsr"; $env:JAXE_DLSS_PATH = "$Bin\dlss"; $env:JAXE_XESS_PATH = "$Bin\xess"
     foreach ($k in $l.Env.Keys) { Set-Item "env:$k" ([string]$l.Env[$k]) }
     New-Item -ItemType Directory -Force "$Root\logs", $DataRoot | Out-Null
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    # Two short runs can start in one second. Never truncate a pending
+    # report's files, and keep the existing date format used by the tools.
+    $stampTime = Get-Date
+    do {
+        $stamp = $stampTime.ToString('yyyyMMdd-HHmmss')
+        $stampTime = $stampTime.AddSeconds(1)
+    } while ([IO.File]::Exists("$Root\logs\settings-$stamp.txt") -or [IO.File]::Exists("$Root\logs\run-$stamp.log.err"))
     $log = "$Root\logs\run-$stamp.log"
     if ($s.DebugMode -eq 'On' -or $s.CrashData -eq 'On') {
         if (!$env:JAXE_CULL_TRACE) { $env:JAXE_CULL_TRACE = "$Root\logs\cull-$stamp.bin" }
         if (!$env:JAXE_UPLOAD_JOURNAL) { $env:JAXE_UPLOAD_JOURNAL = "$Root\logs\journal-$stamp.bin" }
     }
     $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
-    $shaderPath = if ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
+    $shaderPath = if ($s.Extra -match '(?:^|;)\s*JAXE_SHADER_REPLACE=') { '<custom>' }
+        elseif ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
     $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
         "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
-        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) +
+        (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object {
+            # Keep the actual launch environment intact. Only log diagnostic values.
+            if ($_.Value -match '[\r\n]') { "$($_.Name)=<redacted>" }
+            elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
+            else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
+        }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
         Set-Content "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
@@ -3876,13 +3894,34 @@ function Write-LauncherSettings($settings, [string]$path) {
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
 }
 
+# Apply this before any username replacement or tail clipping, including
+# to older settings files and switches echoed by the engine or pasted in feedback.
+function Protect-ReportSecrets([string]$text) {
+    if ($text.IndexOf('jxt_', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $text = $text -replace '\bjxt_[a-z0-9_-]{16,}', '<redacted>'
+    }
+    if ($text.IndexOfAny([char[]]'=:') -lt 0) { return $text }
+    # Free-form Advanced switches can carry arbitrary values. Only retain
+    # simple diagnostic values, and never retain even a numeric credential.
+    if (!$script:reportPrivateFields) {
+        $sensitive = 'TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE|KEY|WEBHOOK|URL|URI|SESSION|COOP_(?:PEER|BIND|NAME)'
+        $scalar = '[-+]?\d{1,10}(?:\.\d{1,8})?|on|off|auto|true|false|yes|no|default|exact|native|low|medium|high|ultra|fsr|xess|dlss|info|debug|warn|error|trace'
+        $fields = 'shaderDirectory|TesterKey|X-Jaxe-Tester|Authorization|(?:api|access|private)[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|client[_-]?secret'
+        $private = "(?:JAXE_\w*(?:$sensitive)\w*|$fields)[\x22']?[ \t]*[=:]"
+        $custom = "JAXE_\w+[\x22']?[ \t]*=(?![ \t]*(?:$scalar)[ \t]*(?:[;\r\n]|$))"
+        $script:reportPrivateFields = [regex]::new("(\b(?:$private|$custom))[^\r\n]*", 'IgnoreCase, CultureInvariant, Compiled')
+    }
+    $script:reportPrivateFields.Replace($text, '$1<redacted>')
+}
+
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
 # Keep one extra block for redaction across the eventual cut.
 function Read-ReportTail([string]$path, [int]$limit) {
     $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
-        $buffer = [char[]]::new($limit + 4096)
+        # Leave room for an entire Windows environment assignment before the cut.
+        $buffer = [char[]]::new($limit + 65536)
         $last = ''; $previous = ''; $total = 0L
         # Leave ample decoding and masking context ahead of the cut even
         # for UTF-32. Do not scan gigabytes a second time for the chat copy.
@@ -3900,18 +3939,25 @@ function Read-ReportTail([string]$path, [int]$limit) {
         }
         $text = $previous + $last
         $skipped = $total - $text.Length
+        # Skip a partial first assignment before redaction. Cutting a fixed
+        # prefix afterwards can lose the crash if many values were masked.
+        $partial = 0
+        if ($skipped) {
+            $newline = $text.IndexOfAny([char[]]"`r`n")
+            if ($newline -ge 0 -and $newline -lt 65536) { $text = $text.Substring($newline + 1) }
+            else { $partial = 65536 }
+        }
         $text = Protect-ReportText $text
-        # Discard the leading context too if masking shortened the retained blocks.
         $cut = [Math]::Max([int]($text.Length - $limit), 0)
-        if ($skipped) { $cut = [Math]::Max($cut, [Math]::Min(1024, $text.Length)) }
+        if ($partial) { $cut = [Math]::Max($cut, [Math]::Min($partial, $text.Length)) }
         if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
         if ($skipped + $cut -gt 0) { return "[... earlier text left out ...]`r`n" + $text.Substring($cut) }
         return $text
     } finally { $reader.Dispose() }
 }
 
-# Local exports keep the complete log. Hold back enough characters to match a
-# username spanning two reads, including in files without line breaks.
+# Redact complete lines in batches. For very long unbroken lines keep bounded
+# overlap so a switch name or username crossing the read boundary still matches.
 function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
     $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
@@ -3921,12 +3967,35 @@ function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
             $pattern = [regex]::new([regex]::Escape([string]$name), 'IgnoreCase')
             $buffer = [char[]]::new(65536)
             $pending = ''
+            $discardValue = $false
             while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
                 $block = $pending + [string]::new($buffer, 0, $n)
-                if (!$name) { $writer.Write($block); continue }
-                $end = [Math]::Max(0, $block.Length - $name.Length + 1)
+                if ($discardValue) {
+                    $break = $block.IndexOfAny([char[]]"`r`n")
+                    if ($break -lt 0) { continue }
+                    $block = $block.Substring($break)
+                    $discardValue = $false
+                }
+                $end = $block.LastIndexOfAny([char[]]"`r`n") + 1
+                if ($end) {
+                    $safe = Protect-ReportSecrets $block.Substring(0, $end)
+                    if ($name) { $safe = $pattern.Replace($safe, 'user') }
+                    $writer.Write($safe)
+                    $pending = $block.Substring($end)
+                    continue
+                }
+                if ($block.Length -le $buffer.Length) { $pending = $block; continue }
+                $safe = Protect-ReportSecrets $block
+                if ($safe -cne $block) {
+                    if ($name) { $safe = $pattern.Replace($safe, 'user') }
+                    $writer.Write($safe)
+                    $pending = ''
+                    $discardValue = $true
+                    continue
+                }
+                $end = $block.Length - $buffer.Length
                 $match = $pattern.Match($block, [Math]::Max(0, $end - $name.Length + 1))
-                if ($match.Success -and $match.Index -lt $end) {
+                if ($name -and $match.Success -and $match.Index -lt $end) {
                     # Resolve overlapping names in the same order as Replace.
                     $match = $pattern.Match($block)
                     while ($match.Success -and $match.Index -lt $end) {
@@ -3934,10 +4003,14 @@ function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
                         $match = $match.NextMatch()
                     }
                 }
-                $writer.Write($pattern.Replace($block.Substring(0, $end), 'user'))
+                $safe = $block.Substring(0, $end)
+                if ($name) { $safe = $pattern.Replace($safe, 'user') }
+                $writer.Write($safe)
                 $pending = $block.Substring($end)
             }
-            $writer.Write($pending)
+            $safe = Protect-ReportSecrets $pending
+            if ($name) { $safe = $pattern.Replace($safe, 'user') }
+            $writer.Write($safe)
         } finally { $writer.Dispose() }
     } finally { $reader.Dispose() }
 }
@@ -3993,15 +4066,26 @@ function Optimize-ReportZip([string]$Path, [int]$TimeoutMs = 600000) {
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
-function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
+function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
     $logs = Join-Path $Root 'logs'
     # Match ZIP_ENTRY_NAME in tools/report-relay/src/worker.js. One unsupported
     # entry rejects the whole upload. Filter before choosing the newest logs.
     $relayName = '^[A-Za-z0-9_ .()+-]{1,120}\.(?i:log|err|txt|ini)$'
-    # A second desktop zip for chat. Pair the latest two runs with their own
-    # settings even if performance files would have displaced them in the top six.
-    if ($Compact) {
-        if ($TailChars -le 0) { $TailChars = 1MB }
+    if ($Compact -and $TailChars -le 0) { $TailChars = 1MB }
+    if ($Session) {
+        # A newer session has already run. Use the original stderr and its
+        # paired files even if they have fallen out of the newest six.
+        $files = @()
+        $run = if ($Session.Path) { Get-Item -LiteralPath $Session.Path -ErrorAction SilentlyContinue }
+        if ($run -and $run.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
+            $stamp = $Matches[1]
+            $files += $run
+            $files += @(Get-Item -LiteralPath "$logs\run-$stamp.log", "$logs\settings-$stamp.txt" -ErrorAction SilentlyContinue)
+            if ($Compact) { $files += @(Get-Item -LiteralPath "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue) }
+        }
+    } elseif ($Compact) {
+        # Pair the latest two runs with their settings even if performance
+        # files would have displaced them in the top six.
         $runs = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue |
             Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 2
         $files = @(foreach ($run in $runs) {
@@ -4020,7 +4104,9 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
     $captures = @()
     if ($TailChars -eq 0) {
         # Restored logs can share a timestamp. The run stamp in the name breaks the tie.
-        $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
+        if (!$Session) {
+            $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
+        }
         if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
             $stamp = $Matches[1]
             $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
@@ -4028,14 +4114,16 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
     }
     if ($TitleId) {
         $data = Join-Path $DataRoot "$TitleId"
+        $inSession = { !$Session -or ($_.LastWriteTimeUtc -lt $Session.BeforeUtc -and
+            (!$Session.Started -or $_.LastWriteTimeUtc -ge $Session.Started.ToUniversalTime().AddSeconds(-2))) }
         $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue |
-            Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
-        $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
+            Where-Object $inSession | Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
+        $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue | Where-Object $inSession)
     }
-    if (-not $files -or ($Compact -and !($files.Name -match '\.(err|log)$'))) { return $null }
+    if (!$files -and !$Session) { return $null }
+    if ($Compact -and !($files.Name -match '\.(err|log)$')) { return $null }
     # Stream entries straight to the compressed archive. No multi-GB staging
     # copies, and binary captures remain byte-for-byte identical when extracted.
-    $raw = @($captures)
     $hasSnapshot = $false
     if ($TailChars -eq 0) {
         $stamps = foreach ($f in $files) {
@@ -4043,13 +4131,14 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
         }
         foreach ($stamp in ($stamps | Sort-Object -Unique)) {
             $snapshot = Get-Item -LiteralPath "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
-            if ($snapshot) { $raw += $snapshot; $hasSnapshot = $true }
+            if ($snapshot) { $files += $snapshot; $hasSnapshot = $true }
         }
     }
     if ($TailChars -eq 0 -or $Compact) {
         $decision = Get-Item -LiteralPath "$logs\launcher\crash-prompt.log" -ErrorAction SilentlyContinue
         if ($decision) { $files += $decision }
     }
+    if (!$files) { return $null }
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $nativeMax = [Enum]::GetNames([IO.Compression.CompressionLevel]) -contains 'SmallestSize'
     $level = if ($nativeMax) { [IO.Compression.CompressionLevel]::SmallestSize } else { [IO.Compression.CompressionLevel]::Optimal }
@@ -4058,7 +4147,7 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
     $complete = $false
     try {
         try {
-            foreach ($item in $raw) {
+            foreach ($item in $captures) {
                 $inputFile = [IO.File]::Open($item.FullName, 'Open', 'Read', 'ReadWrite')
                 try {
                     $output = $archive.CreateEntry($item.Name, $level).Open()
@@ -4077,7 +4166,7 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
                     } else { Copy-LocalReportLog $f.FullName $stream }
                 } finally { $stream.Dispose() }
             }
-            if ($TailChars -eq 0 -and $choices -and !$hasSnapshot) {
+            if ($TailChars -eq 0 -and $choices -and !$hasSnapshot -and !$Session) {
                 $writer = [IO.StreamWriter]::new($archive.CreateEntry('current.jaxe.ini', $level).Open())
                 try { Write-LauncherSettings $s | ForEach-Object { $writer.WriteLine($_) } }
                 finally { $writer.Dispose() }
@@ -4095,8 +4184,8 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
 
 # The desktop always keeps the complete report. Give players one small file
 # to attach if the full ZIP is large. Never send either desktop archive.
-function Export-LogFiles([string]$Desktop) {
-    $zip = New-LogBundle
+function Export-LogFiles([string]$Desktop, $Session) {
+    $zip = New-LogBundle -Session $Session
     if (!$zip) { return @{Empty=$true} }
     $dest = Join-Path $Desktop (Split-Path $zip -Leaf)
     if ($dest -ne $zip) {
@@ -4109,7 +4198,7 @@ function Export-LogFiles([string]$Desktop) {
         foreach ($cap in 1MB, 120000) {
             $small = $null
             try {
-                $small = New-LogBundle $cap -Compact
+                $small = New-LogBundle $cap -Compact -Session $Session
                 if (!$small) { break }
                 $size = (Get-Item -LiteralPath $small).Length
                 if ($size -gt 8MB) { continue }
@@ -4129,7 +4218,7 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
     # The existing download worker keeps the window responsive. Only pass
     # the allowlisted choices used to build the fallback settings snapshot.
     $definitions = @{}
-    foreach ($name in 'Export-LogFiles','New-LogBundle','Optimize-ReportZip','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
+    foreach ($name in 'Export-LogFiles','New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
         $definitions[$name] = (Get-Item "Function:\$name").Definition
     }
     $picked = @{}
@@ -4138,12 +4227,12 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
     try {
         Update-UiNow
         $result = Invoke-Background {
-            param($definitions, $Root, $DataRoot, $TitleId, $s, $desktop)
+            param($definitions, $Root, $DataRoot, $TitleId, $s, $desktop, $session)
             $ErrorActionPreference = 'Stop'
             $choices = $s
             foreach ($name in $definitions.Keys) { Set-Item "Function:\$name" ([scriptblock]::Create($definitions[$name])) }
-            Export-LogFiles $desktop
-        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop) 900
+            Export-LogFiles $desktop $session
+        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop, $script:deferredCrash) 900
     } finally { Set-UiBusy $false }
     if ($script:closing) { return }
     if (!$result) { Show-Msg 'Could not save logs. Check free disk space and desktop access, then try Tools > Save Logs again.' 'OK' 'Warning' | Out-Null; return }
@@ -4166,6 +4255,7 @@ function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
 # ---- reports (only with $ReportUrl set) ----
 # Text that leaves the PC: the user name, the PC's name and network addresses (multiplayer peers) are taken out.
 function Protect-ReportText([string]$text) {
+    $text = Protect-ReportSecrets $text
     if ($env:USERNAME -and $env:USERNAME.Length -ge 2) { $text = $text -replace [regex]::Escape($env:USERNAME), 'user' }
     if ($env:COMPUTERNAME -and $env:COMPUTERNAME.Length -ge 3) { $text = $text -replace [regex]::Escape($env:COMPUTERNAME), 'pc' }
     $prof = Split-Path -Leaf ([Environment]::GetFolderPath('UserProfile'))
@@ -4176,10 +4266,12 @@ function Protect-ReportText([string]$text) {
 }
 # The line that names the last crash (from the newest run's error log, else jaxe's crashes.log) and a short
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
-function Get-CrashHeadline {
+function Get-CrashHeadline($Session) {
     $line = ''
     $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked|host abort \(|(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping|title: (?:aborts|calls terminate|passed an invalid parameter)\b)[^\r\n]*')
-    $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
+    $err = if ($Session) {
+        if ($Session.Path) { Get-Item -LiteralPath $Session.Path -ErrorAction SilentlyContinue }
+    } else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1 }
     if ($err) {
         $text = Read-ReportTail $err.FullName 400000
         # Prefer the terminal line over earlier tracing and driver diagnostics.
@@ -4188,7 +4280,9 @@ function Get-CrashHeadline {
     }
     if (-not $line -and $TitleId) {
         $history = Join-Path $DataRoot "$TitleId\crashes.log"
-        if (Test-Path -LiteralPath $history) {
+        $record = Get-Item -LiteralPath $history -ErrorAction SilentlyContinue
+        if ($record -and (!$Session -or ($record.LastWriteTimeUtc -lt $Session.BeforeUtc -and
+            (!$Session.Started -or $record.LastWriteTimeUtc -ge $Session.Started.ToUniversalTime().AddSeconds(-2))))) {
             $match = $pattern.Match((Read-ReportTail $history 400000))
             while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
         }
@@ -4223,11 +4317,12 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
     if (-not $ReportUrl) { $out.Error = 'off'; return $out }
     $zip = $null; $client = $null; $req = $null; $resp = $null
     try {
+        $session = if ($kind -eq 'crash') { $script:deferredCrash }
         $head = if ($kind -eq 'crash' -and $script:crashExitSummary) {
             # Do not label an exit-code-only report with a previous crash.
             if ($script:crashWithoutLogs) { $withLogs = $false }
             [pscustomobject]@{ Summary = $script:crashExitSummary; Signature = '' }
-        } elseif ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        } elseif ($kind -eq 'crash') { Get-CrashHeadline $session } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
         $meta = [ordered]@{
             kind = $kind; version = [string]$Version; gpu = [string]$hw.Gpu; cpu = [string]$hw.Cpu; vram_gb = [int]$hw.VramGB; ram_gb = [int]$hw.RamGB
             os = [Environment]::OSVersion.Version.ToString(); profile = [string]$s.Profile; lang = [string]$s.Language
@@ -4235,7 +4330,7 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         }
         if ($withLogs) {
             foreach ($cap in 400000, 120000, 30000) {
-                $zip = New-LogBundle $cap
+                $zip = New-LogBundle $cap -Session $session
                 if (-not $zip -or (Get-Item -LiteralPath $zip).Length -le 1900KB) { break }
                 Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue; $zip = $null
             }
@@ -12233,7 +12328,7 @@ Add-Tool 'Settings' 'E8C8' 'Copy Launch Info' "Copies your detected GPU/VRAM, ac
         [void]$liRows.Add('JAXE_* switches:')
         foreach ($liE in $liL.Env.GetEnumerator()) { if ([string]$liE.Key -like 'JAXE_*') { [void]$liRows.Add('  ' + [string]$liE.Key + '=' + [string]$liE.Value) } }
         if ([string]$s.Extra) { [void]$liRows.Add('Advanced switches: ' + [string]$s.Extra) }
-        [Windows.Clipboard]::SetText(($liRows -join "`r`n"))
+        [Windows.Clipboard]::SetText((Protect-ReportSecrets ($liRows -join "`r`n")))
         Show-Toast (T 'msg.launchInfoCopied') 'E8C8'
     } catch { Show-Msg ('Could not copy launch info: ' + $_.Exception.Message) 'OK' 'Warning' | Out-Null }
 }
@@ -12760,6 +12855,7 @@ $uiDockIcon.Add_MouseLeftButtonUp({ Select-Page 0 })
 # ---- while the game runs: the launch bar, PLAY, the Play page's card and the window's title say so ----
 # (PLAY still works: it asks to end the game and start it again, as before.) Checked every 2 s and on activation.
 $script:gameRunning = $false; $script:gameStart = $null
+$script:crashChecks = [Collections.Queue]::new()
 # A control's text back to what Reg-T gives it (the language's text for its key).
 function Reset-RegText($ctl) {
     foreach ($e in @($script:trList)) {
@@ -12820,33 +12916,51 @@ function Update-GameRunning {
         }
     }
     $on = [bool]$p
-    if ($on -and -not $script:gameStart) { $script:gameStart = try { $p.StartTime } catch { Get-Date } }
     $changed = ($on -ne $script:gameRunning)
     $script:gameRunning = $on
-    if ($on) { $script:pendingCrash = $null }
-    if (!$on -and ($changed -or $ended)) {
+    # An immediate replay must neither drop an unfinished check nor give
+    # that check a new game's crash record. Keep the oldest check first.
+    if ($ended -or (!$on -and $changed)) {
+        $started = $script:gameStart
+        if (!$started -and $ended) { try { $started = $ended.StartTime } catch { Write-Verbose $_ } }
+        if ($script:crashChecks.Count) {
+            # A second game can exit before it is ever seen running.
+            foreach ($prior in $script:crashChecks) {
+                if (!$prior.BeforeUtc) { $prior.BeforeUtc = if ($started) { $started.ToUniversalTime() } else { [DateTime]::UtcNow } }
+            }
+        }
         $code = try { $ended.ExitCode } catch { $null }
         if ($ended -and $script:restartPids -contains $ended.Id) {
             Write-CrashDecision 'skip: launcher restart'
         } else {
-            $script:pendingCrash = [pscustomobject]@{
-                Path = $ended.JaxeRunLog; Code = $code; Started = $script:gameStart; Attempts = 0
-                Startup = $false; Handled = $false; Sending = $false
+            $script:crashChecks.Enqueue([pscustomobject]@{
+                Path = $ended.JaxeRunLog; Code = $code; Started = $started; BeforeUtc = $null
+                Attempts = 0; Startup = $false; Handled = $false; Sending = $false; Retry = $false
+            })
+        }
+        $script:gameStart = $null
+    }
+    if ($on -and !$script:gameStart) {
+        $script:gameStart = try { $p.StartTime } catch { $null }
+        if (!$script:gameStart) { $script:gameStart = Get-Date }
+        foreach ($prior in $script:crashChecks) {
+            if (!$prior.BeforeUtc) {
+                $prior.BeforeUtc = $script:gameStart.ToUniversalTime()
+                Write-CrashDecision 'defer: next game started'
             }
         }
     }
-    if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { try { Set-GameRunningLook $on } catch { Write-Verbose $_ } }
     if ($changed -and $on) { Update-PlayState }
     # Check before the potentially long last-session scan. A busy file gets
     # another chance on the existing two-second timer without blocking the UI.
-    if (!$on -and $script:pendingCrash -and !$script:bgBusy) { Ask-CrashUpload }
+    if (!$on -and $script:crashChecks.Count -and !$script:bgBusy) { Ask-CrashUpload }
     if (-not $on -and ($changed -or $ended)) {
         try { Update-Folder } catch { Write-Verbose $_ }
         $script:refreshLastSession = $true
     }
-    if (!$on -and $script:refreshLastSession -and !$script:pendingCrash -and !$script:crashChecking) {
+    if (!$on -and $script:refreshLastSession -and !$script:crashChecks.Count -and !$script:crashChecking) {
         $script:refreshLastSession = $false
         try { Update-LastSession } catch { Write-Verbose $_ }
     }
@@ -13141,9 +13255,14 @@ function Send-CrashReport([bool]$automatic) {
 function Ask-CrashUpload {
     if ($script:crashChecking) { return }
     if ($script:gameRunning -or $script:closing -or $NoGui) { Write-CrashDecision 'defer: game running, closing or no GUI'; return }
-    $check = $script:pendingCrash
-    if (!$check) { $check = [pscustomobject]@{ Path=$null; Code=$null; Started=$null; Attempts=0; Startup=$true; Handled=$false; Sending=$false } }
-    $script:pendingCrash = $null
+    if (!$script:crashChecks.Count) {
+        $script:crashChecks.Enqueue([pscustomobject]@{
+            Path=$null; Code=$null; Started=$null; BeforeUtc=$null
+            Attempts=0; Startup=$true; Handled=$false; Sending=$false; Retry=$false
+        })
+    }
+    $check = $script:crashChecks.Peek()
+    $check.Retry = $false
     $script:crashChecking = $true
     try {
         $check.Attempts++
@@ -13151,10 +13270,12 @@ function Ask-CrashUpload {
     } catch {
         Write-CrashDecision "check failed: $($_.Exception.GetType().Name) at line $($_.InvocationInfo.ScriptLineNumber)"
         # A dialog that failed to open can be offered again. Never replay a send.
-        if ($check.Attempts -lt 3 -and !$check.Handled -and !$check.Sending) { $script:pendingCrash = $check }
+        $check.Retry = $check.Attempts -lt 3 -and !$check.Handled -and !$check.Sending
         Write-Verbose $_
     } finally {
+        if (!$check.Retry) { [void]$script:crashChecks.Dequeue() }
         $script:crashChecking = $false
+        $script:deferredCrash = $null
         $script:crashExitSummary = $null
         $script:crashWithoutLogs = $false
     }
@@ -13166,10 +13287,13 @@ function Invoke-CrashCheck($check) {
         $data = Join-Path $DataRoot "$TitleId"
         $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
             @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
+            Where-Object { !$check.BeforeUtc -or $_.LastWriteTimeUtc -lt $check.BeforeUtc } |
             Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     }
     $run = if ($check.Path) { Get-Item -LiteralPath $check.Path -ErrorAction SilentlyContinue }
-        else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1 }
+        else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue |
+            Where-Object { !$check.BeforeUtc -or $_.LastWriteTimeUtc -lt $check.BeforeUtc } |
+            Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1 }
     $seen = 0L
     [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
     $code = if ($null -ne $check.Code) { '0x{0:X8}' -f [int]$check.Code } else { 'unknown' }
@@ -13199,7 +13323,7 @@ function Invoke-CrashCheck($check) {
     $waiting = ($run -and $null -eq $tail) -or (!$check.Startup -and !$fatal -and !$last -and (!$tail -or !$abnormal))
     if ($check.Attempts -lt 3 -and $waiting) {
         Write-CrashDecision "retry $($check.Attempts): waiting for logs, exit $code"
-        $script:pendingCrash = $check
+        $check.Retry = $true
         return
     }
     if (!$fatal -and !$last -and !$abnormal) {
@@ -13216,6 +13340,9 @@ function Invoke-CrashCheck($check) {
         $script:crashExitSummary = "Game exited unexpectedly ($code)"
         $script:crashWithoutLogs = !$run -or $null -eq $tail
     }
+    if ($check.BeforeUtc) {
+        $script:deferredCrash = [pscustomobject]@{ Path=$run.FullName; BeforeUtc=$check.BeforeUtc; Started=$check.Started }
+    }
     if ($boxes -and $boxes.Contains('CrashReports')) { $s.CrashReports = Get-Val $boxes['CrashReports'] }
     $reason = if ($fatal) { 'fatal log' } elseif ($last) { 'crash record' } else { 'abnormal exit' }
     Write-CrashDecision "detected: $reason, exit $code, attempt $($check.Attempts)"
@@ -13226,6 +13353,7 @@ function Invoke-CrashCheck($check) {
         if ($script:closing) { return }
     } elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
         $text = TL 'msg.crashSend' "The game closed unexpectedly.`n`nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed."
+        if ($check.BeforeUtc) { $text = "An earlier game session closed unexpectedly.`n`n" + ($text -split "`n`n", 2)[-1] }
         if ($abnormal) { $text += "`n`nExit code $code" }
         $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') }
         if ($a -notin 'Yes','No','Cancel') { throw 'Crash dialog returned no answer' }

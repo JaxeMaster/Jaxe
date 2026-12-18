@@ -4,7 +4,7 @@ $source = (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
+$functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
     'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
@@ -17,6 +17,31 @@ New-Item -ItemType Directory "$Root\logs" | Out-Null
 try {
     $env:TEMP = $Root
     $env:USERNAME = 'ExampleTester'
+    $credentials = @(
+        'JAXE_TEST_TOKEN=synthetic-secret', 'jaxe_private_key = "synthetic-secret with spaces"',
+        'JAXE_REPORT_URL=https://example.invalid/synthetic-secret', 'JAXE_COOP_NAME=synthetic-secret',
+        'JAXE_TEST_CUSTOM=synthetic-secret', 'TesterKey=synthetic-secret',
+        'Authorization: Bearer synthetic-secret', 'clipboard jxt_synthetic-secretabcdef',
+        'Advanced switches: JAXE_DS_TRIGGERS=0;JAXE_PASSWORD=synthetic-secret'
+    )
+    foreach ($line in $credentials) {
+        if ((Protect-ReportText $line) -match 'synthetic-secret') { throw 'Private value survived text redaction' }
+    }
+    if ((Protect-ReportSecrets 'JAXE_API_KEY=12345') -match '12345') { throw 'Numeric key survived' }
+    if ((Protect-ReportSecrets 'JAXE_MESH_COUNTS=exact') -ne 'JAXE_MESH_COUNTS=exact') { throw 'Diagnostic switch lost' }
+    $legacy = "$Root\legacy.txt"
+    [IO.File]::WriteAllText($legacy, ('a' * 65530) + "`nJAXE_TEST_TOKEN=" + ('synthetic-secret' * 2000) + "`njaxe: host abort")
+    $memory = [IO.MemoryStream]::new()
+    try {
+        Copy-LocalReportLog $legacy $memory
+        $local = [Text.Encoding]::UTF8.GetString($memory.ToArray())
+    } finally { $memory.Dispose() }
+    foreach ($redacted in $local, (Read-ReportTail $legacy 30000)) {
+        if ($redacted -match 'synthetic-secret' -or $redacted -notlike '*<redacted>*jaxe: host abort') { throw 'Split assignment leaked or lost evidence' }
+    }
+    [IO.File]::WriteAllText($legacy, (("JAXE_TEST_TOKEN=" + ('synthetic-secret' * 2000) + "`n") * 20) + 'jaxe: host abort')
+    $redacted = Read-ReportTail $legacy 30000
+    if ($redacted -match 'synthetic-secret' -or $redacted -notlike '*jaxe: host abort') { throw 'Dense redaction lost the crash' }
     $path = "$Root\logs\run-test.log.err"
     $tail = " device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
     [IO.File]::WriteAllText($path, $tail, [Text.Encoding]::Unicode)
@@ -102,7 +127,7 @@ try {
     $older = "$Root\logs\run-20261218-154200.log.err"
     [IO.File]::WriteAllText($older,'previous run')
     [IO.File]::SetLastWriteTimeUtc($older,[IO.File]::GetLastWriteTimeUtc($run))
-    [IO.File]::WriteAllText("$Root\logs\settings-$stamp.txt",'engine=example')
+    [IO.File]::WriteAllLines("$Root\logs\settings-$stamp.txt", [string[]](@('engine=example','JAXE_MEMORY_AUTO=1') + $credentials))
     [IO.File]::WriteAllText("$Root\logs\launcher\crash-prompt.log",'detected: fatal log')
     [IO.File]::WriteAllText("$DataRoot\TEST\temp\app.crash.log",'title crash')
     [IO.File]::WriteAllText("$DataRoot\TEST\crashes.log",'engine crash')
@@ -150,6 +175,16 @@ try {
     try {
         if ($archive.Entries.Name -match 'launcher-|crash-prompt|\.bin$|\.json$') { throw 'Desktop-only files in relay' }
     } finally { $archive.Dispose() }
+    foreach ($zip in $simple.Full,$large.Full,$large.Share,$relay) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $reader = [IO.StreamReader]::new($archive.GetEntry("settings-$stamp.txt").Open())
+            try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            if ($text -match 'synthetic-secret' -or $text -notmatch 'JAXE_MEMORY_AUTO=1' -or $text -notmatch '<redacted>') {
+                throw 'Private value or missing diagnostic in bundled settings'
+            }
+        } finally { $archive.Dispose() }
+    }
     # Exercise the actual worker. Only UI functions and Explorer are fakes.
     Add-Type -AssemblyName System.Windows.Forms
     function Set-UiBusy($on) { $script:busy = $on }
@@ -159,6 +194,22 @@ try {
     Save-Logs $desktop
     if ($busy -or $script:bgBusy -or $opened -notlike '*jaxe-share-*.zip*' -or $message -notlike '*jaxe-share-*jaxe-logs-*') {
         throw "Export worker or desktop selection failed: $message"
+    }
+    # After an immediate relaunch, report only the earlier run, even if a
+    # later game has written new title records or a different crash headline.
+    $priorStamp = '20261218-154200'
+    $session = [pscustomobject]@{ Path=$older; BeforeUtc=[datetime]::UtcNow.AddMinutes(-1); Started=(Get-Date).AddMinutes(-4) }
+    [IO.File]::WriteAllText($older,"jaxe: unhandled exception earlier JAXE_TOKEN=synthetic-secret")
+    [IO.File]::WriteAllText("$Root\logs\settings-$priorStamp.txt",'JAXE_DS_TRIGGERS=0')
+    [IO.File]::SetLastWriteTimeUtc($older,$session.BeforeUtc.AddSeconds(-10))
+    $headline = Get-CrashHeadline $session
+    if ($headline.Summary -notlike '*exception earlier*' -or $headline.Summary -match 'synthetic-secret') { throw 'Wrong deferred summary' }
+    foreach ($zip in (New-LogBundle -Session $session),(New-LogBundle -Compact -Session $session),(New-LogBundle 30000 -Session $session)) {
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            if (!$archive.GetEntry("run-$priorStamp.log.err") -or !$archive.GetEntry("settings-$priorStamp.txt") -or
+                ($archive.Entries.Name -match "$stamp|app\.crash\.log|crashes\.log|current\.jaxe\.ini")) { throw 'Mixed deferred log bundles' }
+        } finally { $archive.Dispose() }
     }
     # One crash can have a different timestamp and queue depth on every run.
     # The driver error and pipeline are often well past the summary cut.
