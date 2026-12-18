@@ -1,8 +1,9 @@
 # Reuse retired GPU copy slots
 
-`JAXE_COPY_SLAB_REUSE=1` enables the experiment. `0` or an unset variable
-keeps the existing allocation policy. This switch is independent of
-`JAXE_OWNED_SLAB`, which uses a one-way allocator.
+Copy slot reuse is **on by default** for eligible buffers. To restore the
+previous allocator, set `JAXE_COPY_SLAB_REUSE=0` in Extra and restart.
+Remove the override or set it to `1` to re-enable reuse. This switch is
+independent of `JAXE_OWNED_SLAB`, which uses a one-way allocator.
 
 ## Why this path exists
 
@@ -44,13 +45,18 @@ and fail on device loss or Direct3D errors.
 ```powershell
 $env:JAXE_D3D12_DEBUG = '1'
 $env:JAXE_D3D12_GBV = '1'
-$env:JAXE_COPY_SLAB_REUSE = '1'
+Remove-Item -LiteralPath Env:JAXE_COPY_SLAB_REUSE -ErrorAction SilentlyContinue
 cargo test --locked -p jaxe-gpu --lib heaps::copies::tests::cleared_slots_on_device -- --ignored --exact --nocapture
 $env:JAXE_PACK_COPIES = '1'
-foreach ($mode in '0','1') {
-    $env:JAXE_COPY_SLAB_REUSE = $mode
+foreach ($mode in 'default','0','1') {
+    if ($mode -eq 'default') {
+        Remove-Item -LiteralPath Env:JAXE_COPY_SLAB_REUSE -ErrorAction SilentlyContinue
+    } else {
+        $env:JAXE_COPY_SLAB_REUSE = $mode
+    }
     cargo test --locked -p jaxe-gpu --lib heaps::copies::tests::fragmented_copies_on_device -- --ignored --exact --nocapture
 }
+Remove-Item -LiteralPath Env:JAXE_COPY_SLAB_REUSE
 ```
 
 The readback test holds a second reference, cancels and retries a clear,
@@ -130,5 +136,5 @@ samples. Normal-policy FPS was essentially unchanged.
 All eight scored laps finished without a respawn or device removal.
 The four reuse runs reported no placement fallback or clear retry.
 Tests on physical 8 GB hardware, longer runs and visual comparisons
-remain outstanding. Keep reuse opt-in while collecting
-results on those workloads.
+remain outstanding. For a comparison, repeat the same route with the
+default and with `JAXE_COPY_SLAB_REUSE=0` in a fresh process.

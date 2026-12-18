@@ -1,4 +1,4 @@
-//! Opt-in copy packing, adapted from skuza-oss/vodka f6426ea and 41441a0
+//! Reusable copy packing, adapted from skuza-oss/vodka f6426ea and 41441a0
 //! (GPL-3.0-or-later, adwen-007 #1441 and Antoniazog493's clearing design).
 //!
 //! The parent allocator already picks the fullest fitting heap and joins
@@ -21,9 +21,18 @@ use windows::core::Interface;
 const LARGEST: u64 = 1 << 20;
 const KINDS: [Kind; 2] = [Kind::OwnedCopy, Kind::UploadedCopy];
 
+fn reuse_enabled(setting: Option<&str>) -> bool {
+    !setting.is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "no"
+        )
+    })
+}
+
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_COPY_SLAB_REUSE").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| reuse_enabled(std::env::var("JAXE_COPY_SLAB_REUSE").ok().as_deref()))
 }
 
 fn size_for(budget: u64) -> u64 {
@@ -36,7 +45,7 @@ pub(super) fn capacity() -> u64 {
         let bytes = crate::cardmem::figures().map_or(4 << 20, |f| size_for(f.budget));
         tracing::info!(
             heap_mib = bytes >> 20,
-            "experimental copy slot reuse (JAXE_COPY_SLAB_REUSE)"
+            "copy slot reuse active (JAXE_COPY_SLAB_REUSE=0 to disable)"
         );
         bytes
     })
@@ -295,6 +304,15 @@ mod tests {
     }
 
     #[test]
+    fn reuse_defaults_on_and_respects_opt_out() {
+        assert!(reuse_enabled(None));
+        assert!(reuse_enabled(Some("1")));
+        for value in ["0", " off ", "FALSE", "no"] {
+            assert!(!reuse_enabled(Some(value)));
+        }
+    }
+
+    #[test]
     fn budget_uses_the_ten_gib_boundary_for_both_producers() {
         assert_eq!(size_for((10 << 30) - 1), 4 << 20);
         assert_eq!(size_for(10 << 30), 8 << 20);
@@ -347,7 +365,7 @@ mod tests {
     /// per 256 KiB heap, then replace the other three. This is a stress
     /// case for fragmentation, not a model of title lifetimes or FPS.
     #[test]
-    #[ignore = "isolated D3D12 host with JAXE_PACK_COPIES=1, compare JAXE_COPY_SLAB_REUSE=0 and 1"]
+    #[ignore = "isolated D3D12 host with JAXE_PACK_COPIES=1, compare default reuse and opt-out"]
     fn fragmented_copies_on_device() {
         jaxe_core::logging::init();
         crate::cardmem::ask(Some(7 << 30));
@@ -407,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "isolated D3D12 host with JAXE_COPY_SLAB_REUSE=1"]
+    #[ignore = "isolated D3D12 host with default copy slot reuse"]
     fn cleared_slots_on_device() {
         assert!(enabled());
         jaxe_core::logging::init();

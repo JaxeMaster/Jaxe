@@ -2494,8 +2494,8 @@ impl Shadow {
             }
             buffer
         });
-        // Alias placements keep priority. Reusable slots are opt-in and
-        // retain the old paths as fallbacks, including the legacy slab.
+        // Alias placements keep priority. Failed or disabled reuse falls
+        // back to the existing paths, including the legacy slab.
         let pooled = pooled
             .or_else(|| crate::heaps::copies::buffer(crate::heaps::Kind::OwnedCopy, len));
         let mut slab = None;
