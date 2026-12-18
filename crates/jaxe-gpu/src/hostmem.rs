@@ -508,6 +508,7 @@ pub(crate) fn second() {
 fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) -> String {
     let mb = |b: u64| b >> 20;
     let a = now();
+    crate::heaps::copies::log(a.pools[Pool::Copies as usize][Place::Card as usize]);
     let kept = crate::mips::kept_bytes();
     let list = |place: Place| {
         a.largest(place)

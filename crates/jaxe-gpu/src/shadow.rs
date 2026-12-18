@@ -2494,8 +2494,10 @@ impl Shadow {
             }
             buffer
         });
-        // Else placed with other copies of 1 MiB or less (`crate::ownedslab`),
-        // in a range never placed before, so still zeroed.
+        // Alias placements keep priority. Reusable slots are opt-in and
+        // retain the old paths as fallbacks, including the legacy slab.
+        let pooled = pooled
+            .or_else(|| crate::heaps::copies::buffer(crate::heaps::Kind::OwnedCopy, len));
         let mut slab = None;
         let pooled = pooled.or_else(|| {
             let (heap, offset, placed) = crate::ownedslab::place(size)?;
@@ -2749,11 +2751,13 @@ impl Shadow {
         let (buffer, object_direct) = match direct {
             Some((buffer, map)) => (buffer, Some(Box::new(objdirect::Direct::new(map)))),
             None => {
-                // Packed with other small copies where `crate::copyheaps` takes it, else on its own.
-                let buffer = crate::copyheaps::buffer(size, |heap, offset| {
-                    host()?.uav_buffer_from(heap, offset, size)
-                })
-                .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
+                let buffer = crate::heaps::copies::buffer(crate::heaps::Kind::UploadedCopy, len)
+                    .or_else(|| {
+                        crate::copyheaps::buffer(size, |heap, offset| {
+                            host()?.uav_buffer_from(heap, offset, size)
+                        })
+                    })
+                    .or_else(|| host()?.uav_buffer(crate::hostmem::Pool::Copies, size))?;
                 (buffer, None)
             }
         };

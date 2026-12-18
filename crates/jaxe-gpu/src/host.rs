@@ -2934,6 +2934,9 @@ fn create() -> windows::core::Result<Host> {
         let messages = debug
             .then(|| device.cast::<ID3D12InfoQueue>().ok())
             .flatten();
+        if messages.is_some() {
+            tracing::info!("D3D12 debug layer active (ID3D12InfoQueue)");
+        }
         let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
             Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
             ..Default::default()
@@ -13293,6 +13296,20 @@ impl Host {
         let (card, card_order) = self.card_before(runs, flown);
         if let Some(check) = card.as_ref().and_then(|c| c.check.clone()) {
             lists.push(Some(check));
+        }
+        // Clear only retired copy ranges. The submission's own final fence
+        // protects them, including on an independent compute queue.
+        if crate::heaps::copies::waiting() && !runs.is_empty() {
+            let kind = crate::queues::allocator_kind(queue);
+            if let Some((lease, list)) = self.small_list_of(kind) {
+                let clears = crate::heaps::copies::record(self, &list);
+                // SAFETY: this thread owns the open list and its lease.
+                if let Ok(cmd) = unsafe { list.Close() }.and_then(|()| list.cast()) {
+                    lists.push(Some(cmd));
+                    clears.submitted();
+                    keep_small_of(kind, this_submission, (lease, list), Vec::new());
+                }
+            }
         }
         // Layer uploads precede every title list in the same queue order.
         let (layer_lists, layer_batches, only_uploads) = Self::take_layer_lists();

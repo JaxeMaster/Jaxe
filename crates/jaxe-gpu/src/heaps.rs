@@ -20,9 +20,8 @@
 //! memory the CPU fills, read-back buffers a copy fills, ray tracing's
 //! structures, scratch, decoded inputs, instance arrays and compacted sizes
 //! (zeroed by their maker), and a list's indirect arguments. Host copies of
-//! title memory, which are read where nothing was written, stay committed
-//! (the fed graphics heap's is placed over a heap of its own, new and
-//! zeroed: `Host::uav_buffer_in_heap`).
+//! title memory can read unwritten padding. Only the dedicated pools in
+//! [`copies`] accept those, with a clear before a range becomes free again.
 //!
 //! A piece may also be taken with no buffer in it ([`Tiles`]): the memory
 //! that tiles of a reserved buffer are mapped to, ray tracing's structure
@@ -57,6 +56,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 use windows::core::{GUID, HRESULT, IUnknown, Interface};
+
+pub(crate) mod copies;
 
 /// A heap's size, and the largest buffer cut from one (larger ones are
 /// committed, as before).
@@ -129,6 +130,7 @@ fn configured_card_heap() -> Option<u64> {
 fn selected_heap_size(kind: Kind, compact: bool, card_override: Option<u64>) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
+        Kind::OwnedCopy | Kind::UploadedCopy => copies::capacity(),
         Kind::Card => card_override.unwrap_or(if compact { 32 << 20 } else { HEAP }),
         Kind::Upload | Kind::ReadBack | Kind::Shared => HEAP,
     }
@@ -157,7 +159,10 @@ fn tile_kind(
 }
 
 fn is_card_kind(kind: usize) -> bool {
-    kind == Kind::Card as usize || kind == Kind::CardTilesFixed as usize
+    kind == Kind::Card as usize
+        || kind == Kind::CardTilesFixed as usize
+        || kind == Kind::OwnedCopy as usize
+        || kind == Kind::UploadedCopy as usize
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -176,14 +181,17 @@ pub(crate) enum Kind {
     /// Card memory for immovable [`Tiles`] (RT structures and positions pool)
     /// in [`FIXED_TILE_HEAP`] heaps when compact heaps are enabled.
     CardTilesFixed = 4,
+    /// Keep long-lived GPU-owned copies apart from uploaded buffer objects.
+    OwnedCopy = 5,
+    UploadedCopy = 6,
 }
 
-const KINDS: usize = 5;
+const KINDS: usize = 7;
 
 impl Kind {
     /// Whether its heaps are in the card's own memory.
     fn on_card(self) -> bool {
-        matches!(self, Kind::Card | Kind::CardTilesFixed)
+        is_card_kind(self as usize)
     }
 
     /// Where its heaps lie, for `crate::hostmem`.
@@ -289,13 +297,19 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
         }
     }
     let heap_bytes = heap_size_of(kind);
+    let copy_heap = matches!(kind, Kind::OwnedCopy | Kind::UploadedCopy);
+    if copy_heap && !copies::may_expand(len, heap_bytes) {
+        return None;
+    }
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: heap_bytes,
         Properties: match kind {
-            Kind::Card | Kind::CardTilesFixed => D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_DEFAULT,
-                ..Default::default()
-            },
+            Kind::Card | Kind::CardTilesFixed | Kind::OwnedCopy | Kind::UploadedCopy => {
+                D3D12_HEAP_PROPERTIES {
+                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    ..Default::default()
+                }
+            }
             Kind::Upload => D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_UPLOAD,
                 ..Default::default()
@@ -334,7 +348,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     crate::residency::set_heap(
         device,
         &heap,
-        if kind.on_card() {
+        if copy_heap {
+            crate::residency::Priority::Elevated
+        } else if kind.on_card() {
             crate::residency::Priority::Critical
         } else {
             crate::residency::Priority::Low
