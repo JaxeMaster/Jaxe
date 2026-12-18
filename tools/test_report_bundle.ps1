@@ -29,10 +29,16 @@ try {
         $stream.Write($bytes, 0, $bytes.Length)
     } finally { $stream.Dispose() }
     if ((Get-CrashHeadline).Summary -notlike 'device removed user <ip> pc*') { throw 'Headline failed' }
+    # Unsupported zip entries cause the relay to reject the whole report.
+    [IO.File]::WriteAllText("$Root\logs\extra.json", '{}')
+    [IO.File]::WriteAllText("$Root\logs\run-[copy].log", 'extra')
     foreach ($cap in 0,400000,120000,30000) {
         $zip = New-LogBundle $cap
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
+            foreach ($name in 'extra.json','run-[copy].log') {
+                if ([bool]$archive.GetEntry($name) -ne ($cap -eq 0)) { throw "Wrong bundle for $name at cap $cap" }
+            }
             $entry = $archive.GetEntry('run-test.log.err')
             $reader = [IO.StreamReader]::new($entry.Open())
             try {

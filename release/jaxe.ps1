@@ -3845,7 +3845,13 @@ function Copy-LocalReportLog([string]$path, [string]$destination) {
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
 function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
-    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    # Match ZIP_ENTRY_NAME in tools/report-relay/src/worker.js. One unsupported
+    # entry rejects the whole upload. Filter before choosing the newest logs.
+    $relayName = '^[A-Za-z0-9_ .()+-]{1,120}\.(?i:log|err|txt|ini)$'
+    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
+        if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
+        else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
+    } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
@@ -3858,7 +3864,8 @@ function New-LogBundle([int]$TailChars = 0) {
     }
     if ($TitleId) {
         $data = Join-Path $DataRoot "$TitleId"
-        $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
+        $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue |
+            Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
     }
     if (-not $files) { return $null }
@@ -3918,7 +3925,7 @@ function Protect-ReportText([string]$text) {
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
 function Get-CrashHeadline {
     $line = ''
-    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:device removed|unhandled exception|panicked)[^\r\n]*')
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked)[^\r\n]*')
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
@@ -3940,9 +3947,9 @@ function Get-CrashHeadline {
 # words and (with $withLogs) the newest logs and settings as a zip under 2 MB. Returns Ok and, when the relay
 # answered, its error word; it never throws and gives up after 25 seconds.
 function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $true) {
-    $out = [pscustomobject]@{ Ok = $false; Error = 'offline' }
+    $out = [pscustomobject]@{ Ok = $false; Error = 'prepare' }
     if (-not $ReportUrl) { $out.Error = 'off'; return $out }
-    $zip = $null; $client = $null
+    $zip = $null; $client = $null; $req = $null; $resp = $null
     try {
         $head = if ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
         $meta = [ordered]@{
@@ -3981,14 +3988,20 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         if ($s.TesterKey -and $ReportUrl -eq $BuiltinReportUrl) { [void]$req.Headers.TryAddWithoutValidation('X-Jaxe-Tester', ([string]$s.TesterKey).Trim()) }
         $req.Headers.ExpectContinue = $false
         $req.Content = $form
-        $resp =$client.SendAsync($req).GetAwaiter().GetResult()
+        $out.Error = 'offline'
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
         $body = $null
         try { $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
         if ($resp.IsSuccessStatusCode -and $body -and $body.ok) { $out.Ok = $true; $out.Error = '' }
         elseif ($body -and $body.error) { $out.Error = [string]$body.error }
         else { $out.Error = "http $([int]$resp.StatusCode)" }
-    } catch { }
-    finally {
+    } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) { $out.Error = 'timeout' }
+        Write-Verbose "Report failed ($($out.Error)) $($cause.GetType().Name)"
+    } finally {
+        if ($resp) { $resp.Dispose() }
+        if ($req) { $req.Dispose() }
         if ($client) { $client.Dispose() }
         if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
     }
@@ -3998,10 +4011,12 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
 function Get-ReportResultText($r) {
     if ($r.Ok) { return (TL 'msg.reportSent' 'Sent. Thank you!') }
     switch ($r.Error) {
+        'prepare' { TL 'msg.reportPrepare' 'Could not prepare the report. Check that the log files are readable and there is space in the temporary folder.' }
+        'timeout' { TL 'msg.reportTimeout' 'The report service did not confirm delivery within 25 seconds.' }
         'rate_limited' { TL 'msg.reportRate' 'Not sent: too many reports from this connection. Try again in an hour.' }
         'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
         'daily_limit' { TL 'msg.reportBusy' 'Not sent: the developers got very many reports today. Try again tomorrow.' }
-        default { (TL 'msg.reportFail' 'Not sent: the report service could not be reached ({0}). Tools > Save Logs puts the logs on your desktop instead.') -f $r.Error }
+        default { (TL 'msg.reportFail' 'Delivery could not be confirmed ({0}). Tools > Save Logs saves the logs to your desktop.') -f $r.Error }
     }
 }
 
@@ -7363,7 +7378,7 @@ help.AmdNrTemporal|N\u00f6ral \u0130\u015fleme i\u00e7in zamansal kararl\u0131l\
 help.AmdNrWorkingScale|N\u00f6ral \u0130\u015fleme i\u00e7in i\u00e7 \u00e7al\u0131\u015fma \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi (\u00f6r. %75 veya %67 merkez netli\u011fini koruyarak ciddi FPS art\u0131\u015f\u0131 sa\u011flar).
 help.Anisotropy|Anizotropik filtreleme: e\u011fik a\u00e7\u0131dan bak\u0131ld\u0131\u011f\u0131nda zemini, yollar\u0131 ve duvarlar\u0131 keskin tutar. Oyun: oyunun kendi ayar\u0131 (2x-8x). 16x (t\u00fcm dokular): oyunun yaln\u0131zca \u00fc\u00e7 do\u011frusal filtreledi\u011fi dokular\u0131 da s\u00fcr\u00fcc\u00fc zorlamas\u0131 gibi 16x yapar. Herhangi bir RX kartta neredeyse hi\u00e7 maliyeti yoktur.
 help.BackgroundFps|Ba\u015fka bir program odaktayken kare h\u0131z\u0131 (Alt+Tab veya di\u011fer ekrandaki taray\u0131c\u0131): ekran kart\u0131 ve i\u015flemci dinlenir. Oyun \u00e7al\u0131\u015fmaya devam eder, yaln\u0131zca daha yava\u015f. Kapal\u0131: her zaman tam h\u0131z.
-help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderebilir: en yeni g\u00fcnl\u00fckler ve ayarlar (ne yapt\u0131\u011f\u0131n, neden \u00e7\u00f6kt\u00fc\u011f\u00fc, bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi); kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\nSor: \u00e7\u00f6kmeden sonraki a\u00e7\u0131l\u0131\u015fta sorar. Her zaman: sormadan g\u00f6nderir. Asla: g\u00f6ndermez; ba\u015flat\u0131c\u0131 yaln\u0131zca g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmeyi \u00f6nerir.
+help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderebilir: en yeni g\u00fcnl\u00fckler ve ayarlar (ne yapt\u0131\u011f\u0131n, neden \u00e7\u00f6kt\u00fc\u011f\u00fc, bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi); kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\nSor: oyun \u00e7\u00f6kt\u00fc\u011f\u00fcnde veya ba\u015flat\u0131c\u0131 kapal\u0131ysa bir sonraki a\u00e7\u0131l\u0131\u015fta sorar. Her zaman: sormadan g\u00f6nderir. Asla: g\u00f6ndermez; ba\u015flat\u0131c\u0131 yaln\u0131zca g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmeyi \u00f6nerir.
 help.CrowdDensity|Sokaklarda ne kadar yaya g\u00f6r\u00fcnece\u011fi (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek kalabal\u0131k b\u00f6lgelerde i\u015flemci ve ekran kart\u0131 y\u00fck\u00fcn\u00fc azalt\u0131r.
 help.DebugMode|Yeni bir sorun bildirmek i\u00e7in (\u00e7\u00f6kme olsun ya da olmas\u0131n): oyun g\u00fcnl\u00fc\u011fe yazabildi\u011fi her \u015feyi yazar (karenin her par\u00e7as\u0131n\u0131n GPU s\u00fcresi, pipeline'lar, bellek, atlanan \u00e7izimler, \u00e7\u00f6kme verileri, 2, 10 ve 30. dakikalarda t\u00fcm i\u015f par\u00e7ac\u0131klar\u0131). Daha yava\u015f ve b\u00fcy\u00fck g\u00fcnl\u00fckler \u00fcretir: a\u00e7, sorun g\u00f6r\u00fcnene kadar oyna, oyunu kapat ve g\u00fcnl\u00fckleri g\u00f6nder (Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet). Normal oyunda kapal\u0131 tut.
 help.DrawDistance|Binalar\u0131n, nesnelerin ve arazinin ne kadar uza\u011fa kadar g\u00f6r\u00fcn\u00fcr kalaca\u011f\u0131n\u0131 \u00f6l\u00e7ekler (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek GPU s\u00fcresi ve bellek tasarrufu sa\u011flar.
@@ -7453,10 +7468,14 @@ lbl.TrafficDensity|Trafik yo\u011funlu\u011fu
 lbl.VSync|V-Sync
 lbl.WaveWidth|Shader dalga geni\u015fli\u011fi
 lbl.WeatherFix|Dinamik Hava D\u00fczeltmesi (Deneysel)
-msg.crashSend|Oyun son seferinde \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
+msg.crashSend|Oyun \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
 msg.reportBadKey|G\u00f6nderilmedi: test anahtar\u0131 (Ara\u00e7lar > Test Anahtar\u0131) ge\u00e7erli de\u011fil. Kontrol et ya da herkes gibi g\u00f6ndermek i\u00e7in temizle.
+msg.crashRetry|Yeniden denemek i\u00e7in Evet, g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmek i\u00e7in Hay\u0131r veya durmak i\u00e7in \u0130ptal se\u00e7in.
+msg.crashSaveFailed|G\u00fcnl\u00fckler masa\u00fcst\u00fcne kaydedilsin mi?
+msg.reportPrepare|Rapor haz\u0131rlanamad\u0131. G\u00fcnl\u00fcklerin okunabildi\u011fini ve ge\u00e7ici klas\u00f6rde yer oldu\u011funu kontrol edin.
+msg.reportTimeout|Rapor hizmeti 25 saniye i\u00e7inde teslimi onaylamad\u0131.
 msg.reportBusy|G\u00f6nderilmedi: geli\u015ftiriciler bug\u00fcn \u00e7ok fazla rapor ald\u0131. Yar\u0131n tekrar dene.
-msg.reportFail|G\u00f6nderilmedi: rapor hizmetine ula\u015f\u0131lamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
+msg.reportFail|Teslim onaylanamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
 msg.reportRate|G\u00f6nderilmedi: bu ba\u011flant\u0131dan \u00e7ok fazla rapor g\u00f6nderildi. Bir saat sonra tekrar dene.
 msg.reportSent|G\u00f6nderildi. Te\u015fekk\u00fcrler!
 nav.Controls|Kontroller
@@ -7881,7 +7900,7 @@ $help = @{
     D_upscaler_sharpening = "Sharpening after FSR or XeSS. Drag the slider in 10% steps: 0% is off, 100% the strongest. Profile: the profile's own."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
-    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk: asks at the next start after a crash. Always: sends without asking. Never: does not send; the launcher only offers to save the logs to your desktop."
+    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     HdrPaperWhite  = "With HDR on: how bright menus, the HUD and white paper-like surfaces are, in nits. Raise it if the picture looks dim next to Windows; lower it in a dark room."
     BackgroundFps  = "Frame rate while another program has the focus (alt-tab, a browser on the other screen): the card and processor rest. The game keeps running, only slower. Off: full speed always."
@@ -12467,8 +12486,12 @@ function Update-GameRunning {
     # launcher started is left out by its pid). Without the command line a
     # compile started elsewhere (a console, a script) would be taken for the
     # game, and the launcher would say "game running" with no game.
-    $p = $null
+    # Even a run that ended before the first timer tick needs an exit check.
+    $ended = $script:playProcess -and $script:playProcess.HasExited
+    if ($ended) { $script:playProcess = $null }
+    $p = $script:playProcess
     foreach ($proc in @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) {
+        if ($p) { break }
         if ($proc.Id -eq $script:compilePid) { continue }
         $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
         if (-not $cmd) { continue }
@@ -12486,7 +12509,12 @@ function Update-GameRunning {
     if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { Set-GameRunningLook $on }
-    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder; try { Update-LastSession } catch { } } }
+    if ($changed -and $on) { Update-PlayState }
+    if (-not $on -and ($changed -or $ended)) {
+        try { Update-Folder } catch { Write-Verbose $_ }
+        try { Update-LastSession } catch { Write-Verbose $_ }
+        Ask-CrashUpload
+    }
 }
 $script:gameTimer = New-Object Windows.Threading.DispatcherTimer
 $script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
@@ -12619,8 +12647,9 @@ $uiPlayBtn.Add_Click({
         $s.ShaderOptSeen = $opt; Save-Settings $s
         if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
-    Start-Game $s $hw | Out-Null
-    try { Update-GameRunning } catch { }
+    $started = Start-Game $s $hw | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
+    if ($started) { $script:playProcess = $started }
+    try { Update-GameRunning } catch { Write-Verbose $_ }
 })
 
 # =============================== keyboard ===============================
@@ -12713,42 +12742,85 @@ $script:padTimer.Interval = [TimeSpan]::FromMilliseconds(40)
 $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 
 # =============================== start ===============================
-# After a crash (jaxe's crashes.log or the game's own crash report newer than the last one asked about), the
-# launcher offers to send or save the logs at its next start: players rarely find a logs button.
+# Check the end of the newest run without scanning a multi-GB debug log on exit.
+function Read-CrashRunTail($run) {
+    if (-not $run) { return '' }
+    try {
+        $reader = [IO.StreamReader]::new($run.FullName)
+        try {
+            if ($reader.BaseStream.Length -gt 1MB) {
+                [void]$reader.Peek() # Detect a BOM before seeking.
+                [void]$reader.BaseStream.Seek(-1MB, [IO.SeekOrigin]::End)
+                $reader.DiscardBufferedData()
+            }
+            $reader.ReadToEnd()
+        } finally { $reader.Dispose() }
+    } catch [IO.IOException], [UnauthorizedAccessException] { return '' }
+}
+
+function Send-CrashReport([bool]$automatic) {
+    do {
+        Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''
+        try {
+            Update-UiNow
+            $r = Send-Report 'crash'
+        } finally { Set-UiBusy $false }
+        if ($r.Ok) {
+            if (-not $automatic) { Show-Msg (Get-ReportResultText $r) | Out-Null }
+            return
+        }
+        $why = Get-ReportResultText $r
+        # A timeout may already have reached the relay. Only the player can retry.
+        if ($r.Error -in 'rate_limited','daily_limit','bad_tester_key') {
+            $save = TL 'msg.crashSaveFailed' 'Save the logs to your desktop instead?'
+            if ((Show-Msg "$why`n`n$save" 'YesNo' 'Warning') -eq 'Yes') { Save-Logs }
+            return
+        }
+        $options = TL 'msg.crashRetry' 'Choose Yes to retry, No to save logs to your desktop, or Cancel to stop.'
+        $answer = Show-Msg "$why`n`n$options" 'YesNoCancel' 'Warning'
+        if ($answer -eq 'No') { Save-Logs }
+        $automatic = $false
+    } while ($answer -eq 'Yes')
+}
+
+# Called on game exit and once at startup if the launcher missed the exit.
 function Ask-CrashUpload {
-    if (-not $TitleId) { return }
+    if (-not $TitleId -or $script:gameRunning -or $script:closing -or $NoGui) { return }
     $data = Join-Path $DataRoot "$TitleId"
     $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
         @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $last) { return }
-    $stamp = $last.LastWriteTimeUtc.Ticks.ToString()
-    if ($s.CrashSeen -eq $stamp) { return }
-    $first = -not $s.CrashSeen
-    $s.CrashSeen = $stamp; Save-Settings $s
-    if ($first -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
-    # A normal close or quit is no crash: the newest run log says how it ended.
     $run = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
-        (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
-        -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
+    $seen = 0L
+    [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
+    if ((!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) -and (!$run -or $run.LastWriteTimeUtc.Ticks -le $seen)) { return }
+    $tail = Read-CrashRunTail $run
+    # The engine prints the failure before appending crashes.log. A warning,
+    # first-chance exception or ordinary window close is not enough on its own.
+    $fatal = $tail -match '(?im)^jaxe: (host GPU failure:|unhandled exception\b|panic on thread\b)'
+    if ($fatal -and (!$last -or $run.LastWriteTimeUtc -gt $last.LastWriteTimeUtc)) { $last = $run }
+    if (!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) { return }
+    # Record one timestamp for both files before opening the dialog. Activation
+    # can call Update-GameRunning again while a modal window is open.
+    $s.CrashSeen = $last.LastWriteTimeUtc.Ticks.ToString()
+    if ($boxes -and $boxes.Contains('CrashReports')) { $s.CrashReports = Get-Val $boxes['CrashReports'] }
+    try { Save-Settings $s } catch { Write-Verbose $_ }
+    if (!$seen -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
+    if (!$fatal -and $run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
+        $tail -match 'title: suspending \((window closed|quit)' -and
+        $tail -notmatch 'device removed|unhandled exception|panicked') { return }
     if ($ReportUrl -and $s.CrashReports -eq 'Always') {
-        [void](Send-Report 'crash')
+        Send-CrashReport $true
     }
     elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
-        $a = Show-Msg (TL 'msg.crashSend' "The game crashed last time.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
-        if ($a -eq 'Yes') {
-            Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''; Update-UiNow
-            try { $r = Send-Report 'crash' } finally { Set-UiBusy $false }
-            Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
-        }
+        $a = Show-Msg (TL 'msg.crashSend' "The game crashed.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
+        if ($a -eq 'Yes') { Send-CrashReport $false }
         elseif ($a -eq 'No') { Save-Logs }
     }
-    elseif ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    elseif ((Show-Msg "The game crashed.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
     # A 'device removed' crash with the AMD crash fix off on this card: offer it.
-    if ($s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
-        $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($err -and (Select-String -LiteralPath $err.FullName -Pattern 'device removed' -SimpleMatch -Quiet)) {
+    if ($hw.IsAMD -and $s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
+        if ($tail -match 'device removed') {
             if ((Show-Msg "The crash was the graphics driver stopping the game ('device removed').`n`nTurn on the AMD crash fix for this card? It often stops these crashes; it can make some shadows flicker, and the next start builds the shaders again once (a few minutes). (Graphics > AMD crash fix: set it back to Auto to undo.)" 'YesNo' 'Question') -eq 'Yes') {
                 $s.CrashFix = 'On (all AMD cards)'; Save-Settings $s
                 if ($boxes -and $boxes.Contains('CrashFix')) { Set-Val 'CrashFix' }
@@ -12800,7 +12872,7 @@ $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
     try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
-    if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
+    try { Ask-CrashUpload } catch { Write-Verbose $_ }
 })
 $script:uiApp.Add_DispatcherUnhandledException({
     param($snd, $ev)
