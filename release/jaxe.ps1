@@ -2058,6 +2058,19 @@ function Update-Sixm {
     if ($s.Multiplayer -eq 'On') { [void](Set-Sixm $true) }
     Show-Msg "Multiplayer (sixm) updated to $v." | Out-Null
 }
+# The official sixm/FasterMP from before jaxe shipped its own build (cached tag is upstream's, e.g. p11.197, not a jaxe
+# release's v20xx...) can't join servers running jaxe's build: removed at the first start after updating. Only its DLLs
+# and the download cache go; its settings and logs stay. Get-Sixm fetches jaxe's build on the next Play.
+function Remove-OldSixm {
+    $tag = "$(Get-Content -LiteralPath (Join-Path $SixmDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
+    $live = Join-Path $Root 'mods\sixm\sixm.dll'
+    if ($tag -match '^v\d{4}\.' -or (-not $tag -and -not (Test-Path -LiteralPath $live))) { return }
+    if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { return }
+    foreach ($p in (Join-Path $SixmDir 'mods'), (Join-Path $SixmDir 'version.txt'), $live, (Join-Path $Root 'mods\sixm_host.dll')) {
+        if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+try { Remove-OldSixm } catch { }
 
 # Kerosene (MIT; github.com/ACDevkit/Kerosene): a second mod menu (F12), Off by default. Its host ViceHook.dll and data come
 # from the pinned release (hash checked) into kerosene\; the menu itself is our rebuild (kerosene-patched\, the source
@@ -2412,6 +2425,33 @@ function Test-AmdNrWeights {
         foreach ($f in 'CC_SMALL_FP8.bin', 'CC_SILVER_AARDWOLD.bin', 'dlssnr-small.bin', 'dlssnr.bin') { if (Test-Path -LiteralPath (Join-Path $d $f)) { return $true } }
     }
     $false
+}
+# AMDNR-Launcher.exe makes the network files in whichever game folder it set up (its records in
+# %LOCALAPPDATA%\AMDNR\records name each one's ExeDirectory), not in jaxe: players had to copy CC_*.bin and the
+# CC_*_OPTIMIZED folders from there into bin\dlssnr-amd by hand (Fluxer 12-18). Copied into amdnr\dlssnr-amd here,
+# from which Set-AmdNr syncs bin\. Missing files only; true when something was copied.
+function Import-AmdNrWeights {
+    $records = Join-Path $env:LOCALAPPDATA 'AMDNR\records'
+    if (-not (Test-Path -LiteralPath $records)) { return $false }
+    $to = Join-Path $AmdNrDir 'dlssnr-amd'
+    $got = $false
+    foreach ($r in Get-ChildItem -LiteralPath $records -Filter '*.json' -File -ErrorAction SilentlyContinue) {
+        try { $exeDir = [string](Get-Content -LiteralPath $r.FullName -Raw | ConvertFrom-Json).ExeDirectory } catch { continue }
+        if (-not $exeDir) { continue }
+        $from = Join-Path $exeDir 'dlssnr-amd'
+        if (-not (Get-ChildItem -LiteralPath $from -Filter 'CC_*.bin' -File -ErrorAction SilentlyContinue | Select-Object -First 1)) { continue }
+        [void][IO.Directory]::CreateDirectory($to)
+        foreach ($e in @(Get-ChildItem -LiteralPath $from -Filter 'CC_*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'CC_*.bin' -or ($_.PSIsContainer -and $_.Name -like 'CC_*_OPTIMIZED*') })) {
+            $items = if ($e.PSIsContainer) { @(Get-ChildItem -LiteralPath $e.FullName -Recurse -File -ErrorAction SilentlyContinue) } else { @($e) }
+            foreach ($f in $items) {
+                $dest = Join-Path $to $f.FullName.Substring($from.Length + 1)
+                if (Test-Path -LiteralPath $dest) { continue }
+                [void][IO.Directory]::CreateDirectory((Split-Path $dest))
+                try { Copy-Item -LiteralPath $f.FullName $dest -Force; $got = $true } catch { }
+            }
+        }
+    }
+    $got
 }
 function Test-AmdNrLauncher {
     Test-Path -LiteralPath (Join-Path $AmdNrDir 'AMDNR-Launcher.exe')
@@ -3026,6 +3066,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         }
         # The suite ships no network weights (only deltas): AMDNR-Launcher.exe makes them once per PC. Without them the
         # overlay says "No neural runtime found" and NR does nothing (Fluxer reports 12-16), so say it here.
+        if ($l.AmdNr -and $l.AmdNr.Runtime -ne 'Off' -and -not (Test-AmdNrWeights)) { [void](Import-AmdNrWeights) }
         if ($l.AmdNr -and $l.AmdNr.Runtime -ne 'Off' -and -not (Test-AmdNrWeights)) {
             Show-Msg "Neural rendering is on, but its network files are not made on this PC yet, so NR does nothing this time (frame generation and upscaling still work).`n`nOne time: open amdnr\AMDNR-Launcher.exe in the jaxe folder and let it prepare the runtime / import the models, then start again." 'OK' 'Information' | Out-Null
         }
