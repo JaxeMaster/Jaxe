@@ -64,6 +64,11 @@ fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     code_rules_for(code.len(), code_key(code))
 }
 
+/// Whether a code rule applies to `code` on this host.
+pub(super) fn has_code_rule(code: &[u8]) -> bool {
+    code_rules(code).next().is_some()
+}
+
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
 
 fn fog_enabled() -> bool {
@@ -576,8 +581,15 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // [`CODE`], by the code of the program `translate` builds from
     // (`NativeProgram::patched_code`), on this host
     let program = super::translated_program(&c).ok();
-    if let Some(program) = program {
+    if let Some(program) = &program {
         any |= feed_code(&mut f, program.code.len(), code_key(&program.code));
+        // heat haze left out ([`super::heat_haze`]): the word it patches
+        if let Some((at, word)) = super::heat_haze::patch_for(container, program) {
+            f.u64(11);
+            f.usize(at);
+            f.u32(word);
+            any = true;
+        }
     }
     // [`TABLE`], by the code's key
     let r = rules(&c);
