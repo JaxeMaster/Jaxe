@@ -160,6 +160,26 @@ $GameExeName = ''
 $DataRoot = Join-Path $env:LOCALAPPDATA 'jaxe\data'
 $BackupRoot = Join-Path $env:LOCALAPPDATA 'jaxe\backups'
 
+# Enumerate save directories manually so Windows PowerShell 5.1 also follows junctions
+# and directory symlinks. Bound traversal depth and deduplicate normalized paths so
+# malformed or cyclic reparse-point trees cannot recurse forever.
+function Get-SaveDirectories($Path) {
+    $pending = New-Object 'System.Collections.Generic.Stack[object]'
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $pending.Push([pscustomobject]@{ Path = [IO.Path]::GetFullPath($Path); Depth = 0 })
+    while ($pending.Count) {
+        $current = $pending.Pop()
+        if ($current.Depth -ge 64 -or !$seen.Add($current.Path)) { continue }
+        foreach ($dir in Get-ChildItem -LiteralPath $current.Path -Directory -Force -ErrorAction Stop) {
+            $dir
+            $child = [IO.Path]::GetFullPath($dir.FullName)
+            if (!$seen.Contains($child)) {
+                $pending.Push([pscustomobject]@{ Path = $child; Depth = $current.Depth + 1 })
+            }
+        }
+    }
+}
+
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
     # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
@@ -3275,12 +3295,10 @@ function Get-LauncherRoots {
     foreach ($parent in @($portable, $env:LOCALAPPDATA, $env:APPDATA, $low)) {
         if (!$parent) { continue }
         foreach ($app in Get-ChildItem -LiteralPath $parent -Directory -Force -ErrorAction SilentlyContinue) {
-            if ($app.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($app.Name -in 'Temp','Microsoft','Packages','Windows','CrashDumps' -or $app.Name -like '*blyatware*') { continue }
             $app.FullName
             if ($parent -eq $portable) { continue }
             foreach ($build in Get-ChildItem -LiteralPath $app.FullName -Directory -Force -ErrorAction SilentlyContinue) {
-                if ($build.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
                 if ($build.Name -in 'cache','logs','backups','temp','saves','webview','GPUCache','node_modules') { continue }
                 $build.FullName
             }
@@ -3423,7 +3441,7 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
             [void][IO.Directory]::CreateDirectory($slot)
             foreach ($x in $dirs) { Copy-Item -LiteralPath $x.FullName -Destination $slot -Recurse -Force }
             if (!$storage) {
-                $storage = (Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
+                $storage = (Get-SaveDirectories $src | Where-Object Name -eq 'storage' | Select-Object -First 1).FullName
             }
         }
         $slots = @(Get-SaveSlots "$stage\saves\$account")
