@@ -295,6 +295,8 @@ pub(crate) struct Shader {
     pub flags: u64,
     /// Every UAV heap handle is rasterizer ordered (`by_hash::ORDERED_VIEWS`).
     pub ordered_views: bool,
+    /// Mark every dynamic heap index in the current program, including samplers.
+    force_nonuniform: bool,
     /// Every UAV globally coherent (`Lower`: a compute program that hands data between its
     /// threads through memory across group barriers).
     pub coherent_views: bool,
@@ -391,6 +393,7 @@ impl Shader {
             root_uavs: Vec::new(),
             flags: 0,
             ordered_views: false,
+            force_nonuniform: super::lower::heap_nonuniform_here(),
             coherent_views: false,
             threads: None,
             wave_size: None,
@@ -728,8 +731,7 @@ impl Shader {
         // RX 7800 XT while the pipelines were made.
         // Programs named in `heap_nonuniform_programs` (RDNA 2: two compute programs whose lanes
         // hold different indices without the mark) have every non-constant index marked.
-        let nonuniform =
-            nonuniform || (!matches!(index, V::Const(_)) && super::lower::heap_nonuniform_here());
+        let nonuniform = nonuniform || (self.force_nonuniform && !matches!(index, V::Const(_)));
         let index = if super::lower::heap_first_lane()
             && self.pixel
             && !nonuniform
@@ -893,8 +895,13 @@ impl Shader {
         // first-lane reads nothing reads; compute programs only, as measured:
         // in 3 of the 9 pixel programs the upstream build changed, the
         // driver's code ran fewer waves)
+        // The optional load pass can broadcast a descriptor table read before
+        // it reaches a non-uniform handle (#149). Keep the original loads for
+        // the two affected RDNA 2 programs, including after divergent joins.
+        let protect_loads = self.force_nonuniform && super::lower::rdna2_heap_program();
         if self.threads.is_some()
             && self.mesh.is_none()
+            && !protect_loads
             && super::uniform_loads()
             && self.m.first_lane_loads() > 0
         {
@@ -907,7 +914,7 @@ impl Shader {
         // marks are a driver workaround: the clean-up leaves them as the lowering made them.
         let amd_heap_forms = super::lower::heap_first_lane();
         self.m.set_keep_first_lane(amd_heap_forms && self.pixel);
-        self.m.set_keep_non_uniform(amd_heap_forms);
+        self.m.set_keep_non_uniform(amd_heap_forms || protect_loads);
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);

@@ -12,6 +12,8 @@ and confirm the install. Close the game first. The launcher checks the ZIP size 
 installs the selected build in place and restarts. Settings, saves and bindings stay in place.
 If an older launcher has no version picker, use **Check Updates** to return to the latest build.
 
+Tick **Check for updates** beside **Play** (off by default) to check for a newer published release before each launch. You can install it, play the installed version, or cancel. If the check fails, the launcher asks before continuing offline.
+
 No game files are included. Licensed under the GNU General Public License v3.0 or later (see LICENSE); a modified
 version of GPL-3.0 code. Bundled third-party parts keep their own licences (Intel XeSS, AMD FidelityFX, OptiScaler, the mod menu, VI-Ultrawide by PicaroDL in `crates/jaxe-ultrawide`, MIT).
 

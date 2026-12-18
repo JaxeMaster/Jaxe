@@ -280,7 +280,7 @@ $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -2052,7 +2052,7 @@ function Set-Sixm($on) {
 }
 function Update-Sixm {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update multiplayer.' 'OK' 'Warning' | Out-Null; return }
-    if (-not (Get-Sixm $true)) { Show-Msg 'sixm could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
+    if (-not (Get-Sixm $true)) { Show-Msg 'Multiplayer (FasterMP) could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null; return }
     $v = "$(Get-Content -LiteralPath (Join-Path $SixmDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
     $live = Join-Path $Root 'mods\sixm\sixm.dll'
     if (Test-Path -LiteralPath $live) { Copy-Item -LiteralPath (Join-Path $SixmDir 'mods\sixm\sixm.dll') $live -Force -ErrorAction SilentlyContinue }
@@ -3727,22 +3727,40 @@ function Install-Update($r) {
     catch { Show-Msg "Installed $build. Restart the launcher manually. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
     if ($f) { $f.Close() }
 }
-function Check-Update {
-    # Updates come from the GitHub releases (downloads from git.gtahub.st stalled just before their end, so the update
-    # never finished); git.gtahub.st only when GitHub can't be reached.
-    $h = @{ 'User-Agent' = 'jaxe-launcher' }
-    try { $r = Invoke-RestMethod "https://api.github.com/repos/$MirrorRepo/releases/latest" -Headers $h -TimeoutSec 10 }
-    catch {
-        try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 10 }
-        catch { Show-Msg "Could not check for updates: $($_.Exception.Message)" 'OK' 'Warning' | Out-Null; return }
+# With -BeforePlay only an explicit true allows this Play attempt to continue.
+function Check-Update([switch]$BeforePlay) {
+    $r = Invoke-Background {
+        param($mirror, $repo)
+        $ErrorActionPreference = 'Stop'
+        $h = @{ 'User-Agent' = 'jaxe-launcher' }
+        try { Invoke-RestMethod "https://api.github.com/repos/$mirror/releases/latest" -Headers $h -TimeoutSec 10 }
+        catch {
+            try { Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$repo/releases/latest" -Headers $h -TimeoutSec 10 }
+            catch { [pscustomobject]@{ Error = $_.Exception.Message } }
+        }
+    } @($MirrorRepo, $Repo) 22
+    if ($script:closing) { return }
+    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v.+\.zip$' } | Select-Object -First 1
+    $latest = if ($asset) { $asset.name -replace '^jaxe-v|\.zip$', '' }
+    $new = ConvertTo-Version $latest
+    $mine = ConvertTo-Version $Version
+    if (-not $new) {
+        $reason = if ($r.Error) { "Could not check for updates: $($r.Error)" }
+                  elseif (-not $r) { 'Could not reach the update server.' }
+                  else { 'No valid release of this build found.' }
+        if ($BeforePlay) { return ((Show-Msg "$reason`nPlay the installed version anyway?" 'YesNo' 'Warning') -eq 'Yes') }
+        Show-Msg $reason 'OK' 'Warning' | Out-Null
+        return
     }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
-    $latest = if ($asset -and $asset.name -match '^jaxe-v(.+)\.zip$') { $Matches[1] } else { $null }
-    if (-not $latest) { Show-Msg 'No release of this build yet.' | Out-Null; return }
-    $new = ConvertTo-Version $latest; $mine = ConvertTo-Version $Version
-    if (-not $mine -or ($new -and $new -gt $mine)) {
-        if ((Show-Msg "New version $latest (you have $(if ($Version) { $Version } else { 'an unknown version' })). Install it now?`nYour settings, saves, shader cache and logs stay." 'YesNo' 'Question') -eq 'Yes') { Install-Update $r }
-    } else { Show-Msg "You have the latest version ($Version)." | Out-Null }
+    if (-not $mine -or $new -gt $mine) {
+        $question = "New version $latest (you have $(if ($Version) { $Version } else { 'an unknown version' })). Install it now?`nYour settings, saves, shader cache and logs stay."
+        if ($BeforePlay) {
+            $answer = Show-Msg "$question`nChoose No to play the installed version or Cancel to stay in the launcher." 'YesNoCancel' 'Question'
+        } else { $answer = Show-Msg $question 'YesNo' 'Question' }
+        if ($answer -eq 'Yes') { Install-Update $r | Out-Null }
+        if ($BeforePlay) { return ($answer -eq 'No') }
+    } elseif ($BeforePlay) { return $true }
+    else { Show-Msg "You have the latest version ($Version)." | Out-Null }
 }
 
 # A desktop shortcut with jaxe's icon, made once (deleting it is respected unless $force is set from Tools).
@@ -3845,7 +3863,13 @@ function Copy-LocalReportLog([string]$path, [string]$destination) {
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
 function New-LogBundle([int]$TailChars = 0) {
     $logs = Join-Path $Root 'logs'
-    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    # Match ZIP_ENTRY_NAME in tools/report-relay/src/worker.js. One unsupported
+    # entry rejects the whole upload. Filter before choosing the newest logs.
+    $relayName = '^[A-Za-z0-9_ .()+-]{1,120}\.(?i:log|err|txt|ini)$'
+    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
+        if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
+        else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
+    } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
@@ -3858,7 +3882,8 @@ function New-LogBundle([int]$TailChars = 0) {
     }
     if ($TitleId) {
         $data = Join-Path $DataRoot "$TitleId"
-        $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
+        $files += @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue |
+            Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
     }
     if (-not $files) { return $null }
@@ -3918,7 +3943,7 @@ function Protect-ReportText([string]$text) {
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
 function Get-CrashHeadline {
     $line = ''
-    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:device removed|unhandled exception|panicked)[^\r\n]*')
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked)[^\r\n]*')
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
     if (-not $line -and $TitleId) {
@@ -3940,9 +3965,9 @@ function Get-CrashHeadline {
 # words and (with $withLogs) the newest logs and settings as a zip under 2 MB. Returns Ok and, when the relay
 # answered, its error word; it never throws and gives up after 25 seconds.
 function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $true) {
-    $out = [pscustomobject]@{ Ok = $false; Error = 'offline' }
+    $out = [pscustomobject]@{ Ok = $false; Error = 'prepare' }
     if (-not $ReportUrl) { $out.Error = 'off'; return $out }
-    $zip = $null; $client = $null
+    $zip = $null; $client = $null; $req = $null; $resp = $null
     try {
         $head = if ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
         $meta = [ordered]@{
@@ -3981,14 +4006,20 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         if ($s.TesterKey -and $ReportUrl -eq $BuiltinReportUrl) { [void]$req.Headers.TryAddWithoutValidation('X-Jaxe-Tester', ([string]$s.TesterKey).Trim()) }
         $req.Headers.ExpectContinue = $false
         $req.Content = $form
-        $resp =$client.SendAsync($req).GetAwaiter().GetResult()
+        $out.Error = 'offline'
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
         $body = $null
         try { $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
         if ($resp.IsSuccessStatusCode -and $body -and $body.ok) { $out.Ok = $true; $out.Error = '' }
         elseif ($body -and $body.error) { $out.Error = [string]$body.error }
         else { $out.Error = "http $([int]$resp.StatusCode)" }
-    } catch { }
-    finally {
+    } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) { $out.Error = 'timeout' }
+        Write-Verbose "Report failed ($($out.Error)) $($cause.GetType().Name)"
+    } finally {
+        if ($resp) { $resp.Dispose() }
+        if ($req) { $req.Dispose() }
         if ($client) { $client.Dispose() }
         if ($zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
     }
@@ -3998,10 +4029,12 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
 function Get-ReportResultText($r) {
     if ($r.Ok) { return (TL 'msg.reportSent' 'Sent. Thank you!') }
     switch ($r.Error) {
+        'prepare' { TL 'msg.reportPrepare' 'Could not prepare the report. Check that the log files are readable and there is space in the temporary folder.' }
+        'timeout' { TL 'msg.reportTimeout' 'The report service did not confirm delivery within 25 seconds.' }
         'rate_limited' { TL 'msg.reportRate' 'Not sent: too many reports from this connection. Try again in an hour.' }
         'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
         'daily_limit' { TL 'msg.reportBusy' 'Not sent: the developers got very many reports today. Try again tomorrow.' }
-        default { (TL 'msg.reportFail' 'Not sent: the report service could not be reached ({0}). Tools > Save Logs puts the logs on your desktop instead.') -f $r.Error }
+        default { (TL 'msg.reportFail' 'Delivery could not be confirmed ({0}). Tools > Save Logs saves the logs to your desktop.') -f $r.Error }
     }
 }
 
@@ -7363,7 +7396,7 @@ help.AmdNrTemporal|N\u00f6ral \u0130\u015fleme i\u00e7in zamansal kararl\u0131l\
 help.AmdNrWorkingScale|N\u00f6ral \u0130\u015fleme i\u00e7in i\u00e7 \u00e7al\u0131\u015fma \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fc \u00f6l\u00e7e\u011fi (\u00f6r. %75 veya %67 merkez netli\u011fini koruyarak ciddi FPS art\u0131\u015f\u0131 sa\u011flar).
 help.Anisotropy|Anizotropik filtreleme: e\u011fik a\u00e7\u0131dan bak\u0131ld\u0131\u011f\u0131nda zemini, yollar\u0131 ve duvarlar\u0131 keskin tutar. Oyun: oyunun kendi ayar\u0131 (2x-8x). 16x (t\u00fcm dokular): oyunun yaln\u0131zca \u00fc\u00e7 do\u011frusal filtreledi\u011fi dokular\u0131 da s\u00fcr\u00fcc\u00fc zorlamas\u0131 gibi 16x yapar. Herhangi bir RX kartta neredeyse hi\u00e7 maliyeti yoktur.
 help.BackgroundFps|Ba\u015fka bir program odaktayken kare h\u0131z\u0131 (Alt+Tab veya di\u011fer ekrandaki taray\u0131c\u0131): ekran kart\u0131 ve i\u015flemci dinlenir. Oyun \u00e7al\u0131\u015fmaya devam eder, yaln\u0131zca daha yava\u015f. Kapal\u0131: her zaman tam h\u0131z.
-help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderebilir: en yeni g\u00fcnl\u00fckler ve ayarlar (ne yapt\u0131\u011f\u0131n, neden \u00e7\u00f6kt\u00fc\u011f\u00fc, bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi); kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\nSor: \u00e7\u00f6kmeden sonraki a\u00e7\u0131l\u0131\u015fta sorar. Her zaman: sormadan g\u00f6nderir. Asla: g\u00f6ndermez; ba\u015flat\u0131c\u0131 yaln\u0131zca g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmeyi \u00f6nerir.
+help.CrashReports|Bir \u00e7\u00f6kmeden sonra ba\u015flat\u0131c\u0131, bu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderebilir: en yeni g\u00fcnl\u00fckler ve ayarlar (ne yapt\u0131\u011f\u0131n, neden \u00e7\u00f6kt\u00fc\u011f\u00fc, bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi); kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\nSor: oyun \u00e7\u00f6kt\u00fc\u011f\u00fcnde veya ba\u015flat\u0131c\u0131 kapal\u0131ysa bir sonraki a\u00e7\u0131l\u0131\u015fta sorar. Her zaman: sormadan g\u00f6nderir. Asla: g\u00f6ndermez; ba\u015flat\u0131c\u0131 yaln\u0131zca g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmeyi \u00f6nerir.
 help.CrowdDensity|Sokaklarda ne kadar yaya g\u00f6r\u00fcnece\u011fi (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek kalabal\u0131k b\u00f6lgelerde i\u015flemci ve ekran kart\u0131 y\u00fck\u00fcn\u00fc azalt\u0131r.
 help.DebugMode|Yeni bir sorun bildirmek i\u00e7in (\u00e7\u00f6kme olsun ya da olmas\u0131n): oyun g\u00fcnl\u00fc\u011fe yazabildi\u011fi her \u015feyi yazar (karenin her par\u00e7as\u0131n\u0131n GPU s\u00fcresi, pipeline'lar, bellek, atlanan \u00e7izimler, \u00e7\u00f6kme verileri, 2, 10 ve 30. dakikalarda t\u00fcm i\u015f par\u00e7ac\u0131klar\u0131). Daha yava\u015f ve b\u00fcy\u00fck g\u00fcnl\u00fckler \u00fcretir: a\u00e7, sorun g\u00f6r\u00fcnene kadar oyna, oyunu kapat ve g\u00fcnl\u00fckleri g\u00f6nder (Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet). Normal oyunda kapal\u0131 tut.
 help.DrawDistance|Binalar\u0131n, nesnelerin ve arazinin ne kadar uza\u011fa kadar g\u00f6r\u00fcn\u00fcr kalaca\u011f\u0131n\u0131 \u00f6l\u00e7ekler (%100 = varsay\u0131lan). D\u00fc\u015f\u00fcrmek GPU s\u00fcresi ve bellek tasarrufu sa\u011flar.
@@ -7381,7 +7414,7 @@ help.FwStrength|Bekleyen d\u00f6n\u00fc\u015f\u00fcn ne kadar\u0131n\u0131n g\u0
 help.FwWithFg|Kare \u00fcretimiyle (XeSS 2x-6x veya FSR 2x) frame warp'\u0131 a\u00e7\u0131k tutar. \u00dcretilen kareler b\u00fck\u00fclm\u00fc\u015f g\u00f6r\u00fcnt\u00fclerden olu\u015fturulur: Kapal\u0131 haliyle kar\u015f\u0131la\u015ft\u0131r.
 help.HdrPaperWhite|HDR a\u00e7\u0131kken men\u00fclerin, HUD'un ve beyaz ka\u011f\u0131t benzeri y\u00fczeylerin nit cinsinden parlakl\u0131\u011f\u0131. G\u00f6r\u00fcnt\u00fc Windows'a g\u00f6re s\u00f6n\u00fck g\u00f6r\u00fcn\u00fcyorsa art\u0131r; karanl\u0131k odada d\u00fc\u015f\u00fcr.
 help.Kerosene|Kerosene mod men\u00fcs\u00fc (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). F12 a\u00e7ar; kumandada a\u00e7\u0131ld\u0131ktan sonra gezinilir (kumanda k\u0131sayolu yoktur). Kendi ayarlar\u0131ndan tu\u015f se\u00e7medik\u00e7e h\u0131zl\u0131 eylemlerde tu\u015f atanmaz. Modlar > Modlar A\u00e7\u0131k gerektirir; \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131 kal\u0131r.
-help.Multiplayer|sixm \u00e7evrimi\u00e7i \u00e7ok oyunculu (\u00fc\u00e7\u00fcnc\u00fc taraf, GPL-3.0; bir kez indirilir). A\u00e7\u0131k: serbest dola\u015f\u0131mda sunucu taray\u0131c\u0131s\u0131 kendili\u011finden a\u00e7\u0131l\u0131r veya F7'ye bas (kumanda: RB + y\u00f6n yukar\u0131). Yukar\u0131/A\u015fa\u011f\u0131 se\u00e7er, Enter kat\u0131l\u0131r, R yeniler. F8 konsolunu a\u00e7ar (ara\u00e7 kameras\u0131 otomatik ortalamay\u0131 da a\u00e7\u0131p kapat\u0131r). A\u00e7\u0131kken hikaye g\u00f6revleri kapal\u0131d\u0131r (konsol: story on). Mod men\u00fcs\u00fc (VISE) bununla birlikte y\u00fcklenmez (ikisi birden a\u00e7\u0131l\u0131\u015fta \u00e7\u00f6ker).\nAra\u00e7lar > \u00c7ok Oyunculuyu G\u00fcncelle en yeni s\u00fcr\u00fcm\u00fc al\u0131r. Modlar > Modlar A\u00e7\u0131k gerektirir. Kapal\u0131: y\u00fcklenmez.
+help.Multiplayer|FasterMP \u00e7evrimi\u00e7i \u00e7ok oyunculu (\u00fc\u00e7\u00fcnc\u00fc taraf, GPL-3.0; bir kez indirilir). A\u00e7\u0131k: serbest dola\u015f\u0131mda sunucu taray\u0131c\u0131s\u0131 kendili\u011finden a\u00e7\u0131l\u0131r veya F7'ye bas (kumanda: RB + y\u00f6n yukar\u0131). Yukar\u0131/A\u015fa\u011f\u0131 se\u00e7er, Enter kat\u0131l\u0131r, R yeniler. F8 konsolunu a\u00e7ar (ara\u00e7 kameras\u0131 otomatik ortalamay\u0131 da a\u00e7\u0131p kapat\u0131r). A\u00e7\u0131kken hikaye g\u00f6revleri kapal\u0131d\u0131r (konsol: story on). Mod men\u00fcs\u00fc (VISE) bununla birlikte y\u00fcklenmez (ikisi birden a\u00e7\u0131l\u0131\u015fta \u00e7\u00f6ker).\nAra\u00e7lar > \u00c7ok Oyunculuyu G\u00fcncelle en yeni s\u00fcr\u00fcm\u00fc al\u0131r. Modlar > Modlar A\u00e7\u0131k gerektirir. Kapal\u0131: y\u00fcklenmez.
 help.OverlayCorner|F9 performans katman\u0131n\u0131n ekran\u0131n hangi k\u00f6\u015fesinde duraca\u011f\u0131.
 help.RainFix|1.0.2.1 s\u00fcr\u00fcm\u00fcnde serbest dola\u015f\u0131mda eksik olan ya\u011fmuru geri getirir. G\u00f6revler ve ara sahneler kendi hava durumunu korur (VODKA'dan uyarland\u0131). Varsay\u0131lan olarak a\u00e7\u0131k; oyunda F10 > G\u00f6r\u00fcnt\u00fc alt\u0131ndan canl\u0131 de\u011fi\u015ftirilebilir.
 help.Taa|Oyunun yerle\u015fik zamansal kenar yumu\u015fatmas\u0131 (TAA).\nVarsay\u0131lan: oyunun kendi ayar\u0131 (FSR veya XeSS ile \u00f6nerilir).\nYerel TAA (\u00f6l\u00e7ekleyici yok): FSR ve XeSS kapal\u0131yken (kare \u00fcretimi a\u00e7\u0131k de\u011filse) oyunun TAA's\u0131yla tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde \u00e7izer.\nA\u00e7\u0131k (TAA 1) / A\u00e7\u0131k (TAA 2): se\u00e7ili \u00f6l\u00e7ekleyicini koruyarak TAA 1 veya 2 modunu zorlar.\nKapal\u0131: yerel \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte TAA'y\u0131 kapat\u0131r (kare \u00fcretimi kapal\u0131yken FSR/XeSS'yi de kapat\u0131r; \u00e7\u00fcnk\u00fc FSR/XeSS titretilmi\u015f kareler ister).
@@ -7445,7 +7478,7 @@ lbl.FwStrength|G\u00fc\u00e7
 lbl.FwWithFg|Kare \u00fcretimi ile
 lbl.HdrPaperWhite|HDR ka\u011f\u0131t beyaz\u0131 (nit)
 lbl.Kerosene|Kerosene men\u00fcs\u00fc (F12)
-lbl.Multiplayer|\u00c7ok oyunculu (sixm, F7)
+lbl.Multiplayer|\u00c7ok oyunculu (FasterMP, F7)
 lbl.OverlayCorner|F9 katman konumu
 lbl.RainFix|Ya\u011fmur D\u00fczeltmesi (Deneysel)
 lbl.Taa|TAA kenar yumu\u015fatma
@@ -7453,10 +7486,14 @@ lbl.TrafficDensity|Trafik yo\u011funlu\u011fu
 lbl.VSync|V-Sync
 lbl.WaveWidth|Shader dalga geni\u015fli\u011fi
 lbl.WeatherFix|Dinamik Hava D\u00fczeltmesi (Deneysel)
-msg.crashSend|Oyun son seferinde \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
+msg.crashSend|Oyun \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
 msg.reportBadKey|G\u00f6nderilmedi: test anahtar\u0131 (Ara\u00e7lar > Test Anahtar\u0131) ge\u00e7erli de\u011fil. Kontrol et ya da herkes gibi g\u00f6ndermek i\u00e7in temizle.
+msg.crashRetry|Yeniden denemek i\u00e7in Evet, g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmek i\u00e7in Hay\u0131r veya durmak i\u00e7in \u0130ptal se\u00e7in.
+msg.crashSaveFailed|G\u00fcnl\u00fckler masa\u00fcst\u00fcne kaydedilsin mi?
+msg.reportPrepare|Rapor haz\u0131rlanamad\u0131. G\u00fcnl\u00fcklerin okunabildi\u011fini ve ge\u00e7ici klas\u00f6rde yer oldu\u011funu kontrol edin.
+msg.reportTimeout|Rapor hizmeti 25 saniye i\u00e7inde teslimi onaylamad\u0131.
 msg.reportBusy|G\u00f6nderilmedi: geli\u015ftiriciler bug\u00fcn \u00e7ok fazla rapor ald\u0131. Yar\u0131n tekrar dene.
-msg.reportFail|G\u00f6nderilmedi: rapor hizmetine ula\u015f\u0131lamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
+msg.reportFail|Teslim onaylanamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
 msg.reportRate|G\u00f6nderilmedi: bu ba\u011flant\u0131dan \u00e7ok fazla rapor g\u00f6nderildi. Bir saat sonra tekrar dene.
 msg.reportSent|G\u00f6nderildi. Te\u015fekk\u00fcrler!
 nav.Controls|Kontroller
@@ -7727,7 +7764,7 @@ tooldesc.Start Benchmark Preset|Derlemeleri ve PC'leri kar\u015f\u0131la\u015ft\
 tooldesc.Tester Key|Yaln\u0131zca geli\u015ftiricilerden test anahtar\u0131 alan test\u00e7iler, y\u00f6neticiler ve moderat\u00f6rler i\u00e7indir: bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve test\u00e7i ad\u0131yla g\u00f6nderebilir. Aksi halde bo\u015f b\u0131rak.
 tooldesc.Update DirectX|bin\\D3D12 i\u00e7indeki DirectX 12 Agility SDK'y\u0131 denetler ve onar\u0131r (her a\u00e7\u0131l\u0131\u015fta da denetlenir).
 tooldesc.Update Kerosene|Kerosene'i (Modlar > Kerosene men\u00fcs\u00fc) denetler ve onar\u0131r; yeni s\u00fcr\u00fcm \u00e7\u0131kt\u0131\u011f\u0131nda haber verir.
-tooldesc.Update Multiplayer|En yeni sixm s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
+tooldesc.Update Multiplayer|En yeni FasterMP s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
 tooldesc.Update VISE|En yeni VISE mod men\u00fcs\u00fcn\u00fc \u015fimdi denetler (Modlar > Mod men\u00fcs\u00fc) ve onar\u0131r. Ayr\u0131ca 6 saatte bir kendili\u011finden denetler; sorunlu oldu\u011fu bilinen s\u00fcr\u00fcmler atlan\u0131r.
 ui.apply|Uygula
 ui.benchBtn|K\u0131yaslamay\u0131 \u00e7al\u0131\u015ft\u0131r
@@ -7881,7 +7918,7 @@ $help = @{
     D_upscaler_sharpening = "Sharpening after FSR or XeSS. Drag the slider in 10% steps: 0% is off, 100% the strongest. Profile: the profile's own."
     RayTracing     = "The game's ray-traced lighting, reflections and shadows. Not a launcher choice: with it off the lighting turns black.`nOn: the game's own. Off: runs the Series S profile, the game's own mode without ray tracing (fastest, a little less detail).`nProfile: On with High end (Series X), Off with Low end (Series S)."
     DebugMode      = "For reporting a new problem (crash or not): the game writes everything it can into its log (what each part of the frame cost on the card, pipelines, memory, dropped draws, crash data, every thread's state at 2, 10 and 30 minutes). Slower and big logs: turn it on, play until the problem shows, close the game and send the logs (Tools > Save Logs). Turn it off for normal play."
-    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk: asks at the next start after a crash. Always: sends without asking. Never: does not send; the launcher only offers to save the logs to your desktop."
+    CrashReports   = "After a crash, the launcher can send a crash report to the developers of this jaxe build: the newest logs and settings (what you were doing, why it crashed, this PC's graphics card, processor and memory), with your user name, the PC's name and network addresses taken out.`nAsk prompts when the game crashes, or the next time you open the launcher if it was closed. Always sends without asking. Never only offers to save the logs to your desktop."
     CrashData      = "Only when the game crashes ('device removed'): the driver keeps what the card was doing, so the log names the shader that crashed. A little slower. Turn it on, play until it crashes, then Tools > Save Logs and send the zip."
     HdrPaperWhite  = "With HDR on: how bright menus, the HUD and white paper-like surfaces are, in nits. Raise it if the picture looks dim next to Windows; lower it in a dark room."
     BackgroundFps  = "Frame rate while another program has the focus (alt-tab, a browser on the other screen): the card and processor rest. The game keeps running, only slower. Off: full speed always."
@@ -10270,7 +10307,7 @@ $uiWinXaml = @'
     <!-- launch dock -->
     <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,16,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="8" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
           <TextBlock x:Name="DockGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{DynamicResource GoodBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -10283,7 +10320,10 @@ $uiWinXaml = @'
           </StackPanel>
           <TextBlock x:Name="DockSummary" Margin="0,5,0,0" TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" FontSize="13.5" Foreground="{DynamicResource MutedBrush}"/>
         </StackPanel>
-        <Button x:Name="PlayBtn" Grid.Column="2" Style="{StaticResource PlayBtn}">
+        <CheckBox x:Name="CheckOnPlay" Grid.Column="2" Style="{StaticResource Check}" Margin="0,0,20,0" VerticalAlignment="Center">
+          <TextBlock x:Name="CheckOnPlayLabel" Text="Check for updates" Foreground="{DynamicResource TextBrush}" FontSize="13" VerticalAlignment="Center"/>
+        </CheckBox>
+        <Button x:Name="PlayBtn" Grid.Column="3" Style="{StaticResource PlayBtn}">
           <StackPanel Orientation="Horizontal">
             <TextBlock x:Name="PlayGlyph" Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
             <TextBlock x:Name="PlayText" Text="PLAY" FontFamily="{StaticResource Display}" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -10302,7 +10342,7 @@ $uiWinXaml = @'
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
 foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
-    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'CheckOnPlay', 'CheckOnPlayLabel', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
 }
 $f = $script:uiWin
@@ -10352,6 +10392,12 @@ function Set-UiBusy([bool]$on, [string]$title = '', $sub = $null) {
 function Update-UiNow { try { $script:uiWin.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background) } catch { } }
 
 # Glow under Play in the accent colour.
+Reg-T $uiCheckOnPlayLabel 'tool.Check Updates' $null '' 'Text' { param($v) if ($v -eq 'Check Updates') { 'Check for updates' } else { $v } }
+Reg-T $uiCheckOnPlay 'ui.checkOnPlayTip' 'Check for a newer Jaxe release every time you press Play. Ask before installing.' '' 'ToolTip'
+$uiCheckOnPlay.Add_Click({
+    $s.CheckUpdatesOnPlay = if ($uiCheckOnPlay.IsChecked) { 'On' } else { 'Off' }
+    Save-Settings $s
+})
 Reg-T $uiPlayText 'btn.play' $null '' 'Text' { param($v) ($v -replace ('\s*[-' + [char]0x2013 + ']\s*F5\s*$'), '').Trim().ToUpper() }
 Reg-T $uiDockEyebrow 'footer.launchWith'
 Reg-T $uiSearchPh 'search.placeholder'
@@ -11918,7 +11964,7 @@ Add-Tool 'Mods and add-ons' 'E896' 'Get AMD-NR Launcher' "Download the optional 
 Add-Tool 'Mods and add-ons' 'E8B7' 'Open AMD-NR Folder' "Open the amdnr\ folder holding your downloaded AMD-NR Suite, Mochi runtime and model tools." { New-Item -ItemType Directory -Force $AmdNrDir | Out-Null; Start-Process $AmdNrDir }
 Add-Tool 'Mods and add-ons' 'E896' 'Get ANR FG' "Download and set up Apex Neural Rendering FG (V.B20) from its GitHub release into bin\OptiScaler\custom. Also happens by itself the first time ANR is picked." { if (Get-Anr) { Show-Msg "Apex ANR FG (V.B20) is set up in bin\OptiScaler\custom. Pick ANR 2x/3x/4x (OptiScaler) under Graphics > Frame generation." | Out-Null } else { Show-Msg "Apex ANR FG could not be downloaded (offline?). Try again later." 'OK' 'Warning' | Out-Null } }
 Add-Tool 'Mods and add-ons' 'EC05' 'Get Custom Radio' "Download Custom Radio Station (a community mod by kunaiss) from its GitHub release: your own music on a radio station (play, pause, next, volume, your station's name). Needs the mod menu on (System > Mod menu). Music goes in the music folder it opens; run it again to update (your music and settings stay)." { if (Get-Radio) { Show-Msg "Custom Radio Station is installed.`n`nPut your music in the folder that opens now, then start the game with the mod menu on (System > Mod menu)." | Out-Null; Start-Process (Join-Path $script:radioDir 'music') } else { Show-Msg 'Custom Radio Station could not be downloaded (offline, or the download changed). Try again later.' 'OK' 'Warning' | Out-Null } }
-Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest sixm (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
+Add-Tool 'Mods and add-ons' 'E716' 'Update Multiplayer' "Get the newest FasterMP (online multiplayer, System > Multiplayer). It also updates by itself at every launch." { Update-Sixm }
 Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod menu now (System > Mod menu) and repair it. It also checks by itself every 6 hours; a release known to break something is skipped." { Update-ViseNow }
 Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
@@ -12467,8 +12513,12 @@ function Update-GameRunning {
     # launcher started is left out by its pid). Without the command line a
     # compile started elsewhere (a console, a script) would be taken for the
     # game, and the launcher would say "game running" with no game.
-    $p = $null
+    # Even a run that ended before the first timer tick needs an exit check.
+    $ended = $script:playProcess -and $script:playProcess.HasExited
+    if ($ended) { $script:playProcess = $null }
+    $p = $script:playProcess
     foreach ($proc in @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) {
+        if ($p) { break }
         if ($proc.Id -eq $script:compilePid) { continue }
         $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.Id)" -ErrorAction SilentlyContinue).CommandLine
         if (-not $cmd) { continue }
@@ -12486,7 +12536,12 @@ function Update-GameRunning {
     if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
     if ($on -or $changed) { Set-GameRunningLook $on }
-    if ($changed) { if ($on) { Update-PlayState } else { Update-Folder; try { Update-LastSession } catch { } } }
+    if ($changed -and $on) { Update-PlayState }
+    if (-not $on -and ($changed -or $ended)) {
+        try { Update-Folder } catch { Write-Verbose $_ }
+        try { Update-LastSession } catch { Write-Verbose $_ }
+        Ask-CrashUpload
+    }
 }
 $script:gameTimer = New-Object Windows.Threading.DispatcherTimer
 $script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
@@ -12510,6 +12565,7 @@ function Set-DockSummary([string]$sum) {
 function Show-Tier {
     if (-not $script:ready) { return }
     Read-Form
+    $uiCheckOnPlay.IsChecked = ($s.CheckUpdatesOnPlay -eq 'On')
     Sync-AutoHideHelp
     Sync-UiScale
     $prof = Get-SeriesProfile $hw $s
@@ -12612,6 +12668,7 @@ function Apply-Language {
 # =============================== Play ===============================
 $uiPlayBtn.Add_Click({
     Read-Form; Save-Settings $s
+    if ($s.CheckUpdatesOnPlay -eq 'On' -and -not (Check-Update -BeforePlay)) { return }
     if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
     $opt = [string](Get-Launch $hw $s).Env.JAXE_SHADER_OPT
     $had = $s.ShaderOptSeen -or ((Test-Path -LiteralPath $Cache) -and (Get-ChildItem -LiteralPath $Cache -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1))
@@ -12619,8 +12676,9 @@ $uiPlayBtn.Add_Click({
         $s.ShaderOptSeen = $opt; Save-Settings $s
         if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
-    Start-Game $s $hw | Out-Null
-    try { Update-GameRunning } catch { }
+    $started = Start-Game $s $hw | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
+    if ($started) { $script:playProcess = $started }
+    try { Update-GameRunning } catch { Write-Verbose $_ }
 })
 
 # =============================== keyboard ===============================
@@ -12713,42 +12771,85 @@ $script:padTimer.Interval = [TimeSpan]::FromMilliseconds(40)
 $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 
 # =============================== start ===============================
-# After a crash (jaxe's crashes.log or the game's own crash report newer than the last one asked about), the
-# launcher offers to send or save the logs at its next start: players rarely find a logs button.
+# Check the end of the newest run without scanning a multi-GB debug log on exit.
+function Read-CrashRunTail($run) {
+    if (-not $run) { return '' }
+    try {
+        $reader = [IO.StreamReader]::new($run.FullName)
+        try {
+            if ($reader.BaseStream.Length -gt 1MB) {
+                [void]$reader.Peek() # Detect a BOM before seeking.
+                [void]$reader.BaseStream.Seek(-1MB, [IO.SeekOrigin]::End)
+                $reader.DiscardBufferedData()
+            }
+            $reader.ReadToEnd()
+        } finally { $reader.Dispose() }
+    } catch [IO.IOException], [UnauthorizedAccessException] { return '' }
+}
+
+function Send-CrashReport([bool]$automatic) {
+    do {
+        Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''
+        try {
+            Update-UiNow
+            $r = Send-Report 'crash'
+        } finally { Set-UiBusy $false }
+        if ($r.Ok) {
+            if (-not $automatic) { Show-Msg (Get-ReportResultText $r) | Out-Null }
+            return
+        }
+        $why = Get-ReportResultText $r
+        # A timeout may already have reached the relay. Only the player can retry.
+        if ($r.Error -in 'rate_limited','daily_limit','bad_tester_key') {
+            $save = TL 'msg.crashSaveFailed' 'Save the logs to your desktop instead?'
+            if ((Show-Msg "$why`n`n$save" 'YesNo' 'Warning') -eq 'Yes') { Save-Logs }
+            return
+        }
+        $options = TL 'msg.crashRetry' 'Choose Yes to retry, No to save logs to your desktop, or Cancel to stop.'
+        $answer = Show-Msg "$why`n`n$options" 'YesNoCancel' 'Warning'
+        if ($answer -eq 'No') { Save-Logs }
+        $automatic = $false
+    } while ($answer -eq 'Yes')
+}
+
+# Called on game exit and once at startup if the launcher missed the exit.
 function Ask-CrashUpload {
-    if (-not $TitleId) { return }
+    if (-not $TitleId -or $script:gameRunning -or $script:closing -or $NoGui) { return }
     $data = Join-Path $DataRoot "$TitleId"
     $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
         @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $last) { return }
-    $stamp = $last.LastWriteTimeUtc.Ticks.ToString()
-    if ($s.CrashSeen -eq $stamp) { return }
-    $first = -not $s.CrashSeen
-    $s.CrashSeen = $stamp; Save-Settings $s
-    if ($first -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
-    # A normal close or quit is no crash: the newest run log says how it ended.
     $run = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
-        (Select-String -LiteralPath $run.FullName -Pattern 'title: suspending \((window closed|quit)' -Quiet) -and
-        -not (Select-String -LiteralPath $run.FullName -Pattern 'device removed|unhandled exception|panicked' -Quiet)) { return }
+    $seen = 0L
+    [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
+    if ((!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) -and (!$run -or $run.LastWriteTimeUtc.Ticks -le $seen)) { return }
+    $tail = Read-CrashRunTail $run
+    # The engine prints the failure before appending crashes.log. A warning,
+    # first-chance exception or ordinary window close is not enough on its own.
+    $fatal = $tail -match '(?im)^jaxe: (host GPU failure:|unhandled exception\b|panic on thread\b)'
+    if ($fatal -and (!$last -or $run.LastWriteTimeUtc -gt $last.LastWriteTimeUtc)) { $last = $run }
+    if (!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) { return }
+    # Record one timestamp for both files before opening the dialog. Activation
+    # can call Update-GameRunning again while a modal window is open.
+    $s.CrashSeen = $last.LastWriteTimeUtc.Ticks.ToString()
+    if ($boxes -and $boxes.Contains('CrashReports')) { $s.CrashReports = Get-Val $boxes['CrashReports'] }
+    try { Save-Settings $s } catch { Write-Verbose $_ }
+    if (!$seen -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
+    if (!$fatal -and $run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
+        $tail -match 'title: suspending \((window closed|quit)' -and
+        $tail -notmatch 'device removed|unhandled exception|panicked') { return }
     if ($ReportUrl -and $s.CrashReports -eq 'Always') {
-        [void](Send-Report 'crash')
+        Send-CrashReport $true
     }
     elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
-        $a = Show-Msg (TL 'msg.crashSend' "The game crashed last time.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
-        if ($a -eq 'Yes') {
-            Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''; Update-UiNow
-            try { $r = Send-Report 'crash' } finally { Set-UiBusy $false }
-            Show-Msg (Get-ReportResultText $r) 'OK' $(if ($r.Ok) { 'Information' } else { 'Warning' }) | Out-Null
-        }
+        $a = Show-Msg (TL 'msg.crashSend' "The game crashed.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
+        if ($a -eq 'Yes') { Send-CrashReport $false }
         elseif ($a -eq 'No') { Save-Logs }
     }
-    elseif ((Show-Msg "The game crashed last time.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    elseif ((Show-Msg "The game crashed.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
     # A 'device removed' crash with the AMD crash fix off on this card: offer it.
-    if ($s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
-        $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-        if ($err -and (Select-String -LiteralPath $err.FullName -Pattern 'device removed' -SimpleMatch -Quiet)) {
+    if ($hw.IsAMD -and $s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
+        if ($tail -match 'device removed') {
             if ((Show-Msg "The crash was the graphics driver stopping the game ('device removed').`n`nTurn on the AMD crash fix for this card? It often stops these crashes; it can make some shadows flicker, and the next start builds the shaders again once (a few minutes). (Graphics > AMD crash fix: set it back to Auto to undo.)" 'YesNo' 'Question') -eq 'Yes') {
                 $s.CrashFix = 'On (all AMD cards)'; Save-Settings $s
                 if ($boxes -and $boxes.Contains('CrashFix')) { Set-Val 'CrashFix' }
@@ -12800,7 +12901,7 @@ $script:uiWin.Add_ContentRendered({
     if (-not $script:uiFirstShow) { return }
     $script:uiFirstShow = $false
     try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
-    if (-not $NoGui) { try { Ask-CrashUpload } catch { } }
+    try { Ask-CrashUpload } catch { Write-Verbose $_ }
 })
 $script:uiApp.Add_DispatcherUnhandledException({
     param($snd, $ev)

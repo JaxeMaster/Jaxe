@@ -6,7 +6,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launche
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Get-LauncherReleases','Get-LauncherReleasePage','Install-LauncherFiles','Install-Update','Assert-LauncherIdle'
+    $n.Name -in 'Get-LauncherReleases','Get-LauncherReleasePage','Install-LauncherFiles','Install-Update','Assert-LauncherIdle','Check-Update','ConvertTo-Version'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 $MirrorRepo = 'JaxeMaster/Jaxe'
@@ -26,6 +26,28 @@ function Assert-Text($name, $value) {
     if ([IO.File]::ReadAllText("$Root\$name") -ne $value) { throw "Unexpected content in $name. $script:message" }
 }
 function Invoke-Background($work, $workArgs, $seconds) { & $work @workArgs }
+# Exercise the Play gate without downloading or installing anything.
+& {
+    $Version = '2026.12.17.1'
+    $release = New-Release $Version
+    $state = @{ installs = 0; prompts = 0 }
+    function Invoke-RestMethod { if (!$release) { throw 'Offline' }; $release }
+    function Show-Msg { $state.prompts++; $reply }
+    function Install-Update { $state.installs++ }
+    if (!(Check-Update -BeforePlay) -or $state.prompts) { throw 'Current build should play silently' }
+    $release = New-Release '2026.12.17.2'
+    $reply = 'No'
+    if (!(Check-Update -BeforePlay)) { throw 'Declining should allow Play' }
+    $reply = 'Cancel'
+    if (Check-Update -BeforePlay) { throw 'Cancel should stop Play' }
+    $reply = 'Yes'
+    if ((Check-Update -BeforePlay) -or $state.installs -ne 1) { throw 'Install must stop Play' }
+    $release = $null
+    if (!(Check-Update -BeforePlay)) { throw 'Offline Play should be possible' }
+    $reply = 'No'
+    if (Check-Update -BeforePlay) { throw 'Offline Play requires confirmation' }
+}
+
 function Invoke-RestMethod($url, $Headers, $TimeoutSec) {
     if ($url -ne "https://api.github.com/repos/$MirrorRepo/releases?per_page=100&page=2") { throw "Wrong page $url" }
     $script:rows

@@ -920,6 +920,8 @@ pub struct HeapEvents {
     /// waiters, so at the function's return those lists are final. It ends
     /// in a jump to another function, whose return is its own.
     pub view_finish: Function,
+    /// Start of the instance probe inside the view job's per-object lookup.
+    pub view_probe: usize,
     pub view_items: ViewItems,
     pub frame_heaps: FrameHeapGlobals,
     pub transient: TransientPages,
@@ -2157,6 +2159,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
             rip_relative: &[],
         },
+        view_probe: 0x50E_B7FB,
         view_items: ViewItems {
             view_at: 0x184,
             lists: 0x856_3F08,
