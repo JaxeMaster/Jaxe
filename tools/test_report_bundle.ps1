@@ -4,7 +4,8 @@ $source = (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'New-LogBundle','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline'
+$functions = 'New-LogBundle','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Get-CrashHeadline',
+    'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
 $Root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
@@ -58,6 +59,94 @@ try {
         } finally { $archive.Dispose() }
         Write-Output "PASS cap $cap"
     }
+    # Keep the full ZIP intact and make a smaller selection for chat. A
+    # random capture tests the actual compressed threshold on both hosts.
+    $stamp = '20261218-154300'
+    $desktop = "$Root\desktop"
+    $DataRoot = "$Root\data"
+    $TitleId = 'TEST'
+    New-Item -ItemType Directory $desktop,"$Root\logs\launcher","$DataRoot\TEST\temp" | Out-Null
+    $choices = @{Profile='test';CrashReports='test'}
+    $s = @{Profile='RX 6000';CrashReports='Always';TesterKey='secret'}
+    $run = "$Root\logs\run-$stamp.log.err"
+    $end = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
+    [IO.File]::WriteAllText($run,('a' * 2MB) + "`n$end")
+    [IO.File]::WriteAllText("$Root\logs\settings-$stamp.txt",'engine=example')
+    [IO.File]::WriteAllText("$Root\logs\launcher\crash-prompt.log",'detected: fatal log')
+    [IO.File]::WriteAllText("$DataRoot\TEST\temp\app.crash.log",'title crash')
+    [IO.File]::WriteAllText("$DataRoot\TEST\crashes.log",'engine crash')
+    $simple = Export-LogFiles $desktop
+    if (!$simple.Full -or $simple.Share) { throw 'Small report should need one ZIP' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($simple.Full)
+    try {
+        $reader = [IO.StreamReader]::new($archive.GetEntry('current.jaxe.ini').Open())
+        try { if ($reader.ReadToEnd().Trim() -ne 'Profile=RX 6000') { throw 'Unsafe current settings' } }
+        finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
+    $capture = [byte[]]::new(9MB)
+    [Random]::new(7).NextBytes($capture)
+    [IO.File]::WriteAllBytes("$Root\logs\journal-$stamp.bin",$capture)
+    $large = Export-LogFiles $desktop
+    if ($large.FullBytes -le 8MB -or !$large.Share -or $large.ShareBytes -gt 8MB) { throw 'Missing compact ZIP' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($large.Full)
+    try {
+        $stream = $archive.GetEntry("journal-$stamp.bin").Open()
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try {
+            if ([BitConverter]::ToString($hash.ComputeHash($stream)) -ne [BitConverter]::ToString($hash.ComputeHash($capture))) {
+                throw 'Full capture changed'
+            }
+        } finally { $stream.Dispose(); $hash.Dispose() }
+        if ($archive.GetEntry("run-$stamp.log.err").Length -lt 2MB) { throw 'Full log truncated' }
+    } finally { $archive.Dispose() }
+    $archive = [IO.Compression.ZipFile]::OpenRead($large.Share)
+    try {
+        foreach ($name in "run-$stamp.log.err","launcher-$stamp.jaxe.ini","settings-$stamp.txt",'app.crash.log','crashes.log','crash-prompt.log') {
+            if (!$archive.GetEntry($name)) { throw "Missing $name in compact ZIP" }
+        }
+        if ($archive.Entries.Name -match '\.bin$|\.json$|run-test') { throw 'Unexpected compact file' }
+        $reader = [IO.StreamReader]::new($archive.GetEntry("run-$stamp.log.err").Open())
+        try {
+            $text = $reader.ReadToEnd()
+            if ($text.Length -gt 1MB + 64 -or $text -notlike '*earlier text left out*device removed user <ip> pc') {
+                throw 'Missing or unredacted crash detail'
+            }
+        } finally { $reader.Dispose() }
+    } finally { $archive.Dispose() }
+    $relay = New-LogBundle 400000
+    $archive = [IO.Compression.ZipFile]::OpenRead($relay)
+    try {
+        if ($archive.Entries.Name -match 'launcher-|crash-prompt|\.bin$|\.json$') { throw 'Desktop-only files in relay' }
+    } finally { $archive.Dispose() }
+    # Exercise the actual worker. Only UI functions and Explorer are fakes.
+    Add-Type -AssemblyName System.Windows.Forms
+    function Set-UiBusy($on) { $script:busy = $on }
+    function Update-UiNow {}
+    function Show-Msg($text) { $script:message = $text }
+    function Start-Process($file, $argument) { $script:opened = $argument }
+    Save-Logs $desktop
+    if ($busy -or $script:bgBusy -or $opened -notlike '*jaxe-share-*.zip*' -or $message -notlike '*jaxe-share-*jaxe-logs-*') {
+        throw "Export worker or desktop selection failed: $message"
+    }
+    # One crash can have a different timestamp and queue depth on every run.
+    # The driver error and pipeline are often well past the summary cut.
+    $Version = '2026.12.18.9'
+    $hw = @{Gpu='RX 6700 XT'}
+    function Get-TestSignature($n, $reason, $shader) {
+        $trace = "2026-12-18T01:53:$n.001Z ERROR jaxe_gpu::host: host GPU device removed after $n submissions"
+        $failure = "jaxe: host GPU failure: host GPU device removed after $n submissions sent ahead of $n lists; "
+        $context = 'stopped at command 0 of 24 (op 46), its pipelines {"[compute ' + $shader + ']"}'
+        [IO.File]::WriteAllText($run, "$trace`n$failure" + ('x' * 400) + " $context; device removed: GPU error ($reason)")
+        $head = Get-CrashHeadline
+        if ($head.Summary -notlike 'jaxe: host GPU failure:*' -or $head.Summary.Length -gt 300) { throw 'Wrong headline' }
+        $head.Signature
+    }
+    $signature = Get-TestSignature 12 '0x887A0006' 'e30970f1727063fd'
+    if ($signature -ne (Get-TestSignature 18 '0x887A0006' 'e30970f1727063fd') -or
+        $signature -eq (Get-TestSignature 18 '0x887A0007' 'e30970f1727063fd') -or
+        $signature -eq (Get-TestSignature 18 '0x887A0006' 'a1f6cdf8874960a9')) { throw 'Crash grouping failed' }
+    'PASS small and large desktop ZIPs, binary fidelity, sharing, worker and relay isolation'
 } finally {
     $env:USERNAME = $oldName
     $env:TEMP = $oldTemp

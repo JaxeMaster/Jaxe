@@ -5,7 +5,7 @@ $source = (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$names = 'Ask-CrashUpload','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
+$names = 'Ask-CrashUpload','Invoke-CrashCheck','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -23,12 +23,22 @@ function Get-Val($box) { $box }
 function Save-Logs { $script:saves++ }
 function Show-Msg($text,$buttons='OK') {
     if ($script:busy) { throw 'Dialog opened while busy' }
+    if ($script:failOpen) { $script:failOpen = $false; throw 'Simulated dialog failure' }
+    if ($script:reenter) {
+        $script:reenter = $false
+        $script:seenAtPrompt = $s.CrashSeen
+        Ask-CrashUpload
+    }
+    $script:lastText = $text
     $script:dialogs += $buttons
     if (!$answers.Count) { throw "Unexpected dialog $text" }
     $answers.Dequeue()
 }
 function Send-Report($kind) {
     if ($kind -ne 'crash' -or !$results.Count) { throw 'Unexpected upload' }
+    $script:seenAtSend = $s.CrashSeen
+    $script:exitSummary = $script:crashExitSummary
+    $script:withoutLogs = $script:crashWithoutLogs
     $script:sends++
     $code = $results.Dequeue()
     [pscustomobject]@{Ok = !$code; Error = $code}
@@ -43,6 +53,11 @@ function Reset-Case([string[]]$buttons = @(), [string[]]$replies = @()) {
     $script:sends = 0
     $script:gameRunning = $false
     $script:playProcess = $null
+    $script:pendingCrash = $null
+    $script:restartPids = @()
+    $script:gameStart = $null
+    $script:failOpen = $false
+    $script:reenter = $false
     $script:observed = $null
     $script:ReportUrl = 'https://example.invalid'
 }
@@ -165,6 +180,106 @@ try {
     [IO.File]::SetLastWriteTimeUtc($log,[DateTime]::UtcNow.AddSeconds(2))
     Ask-CrashUpload
     Check-Case 'YesNoCancel,YesNoCancel' 0 0
+    Remove-Item -LiteralPath $game
+    $diag = "$Root\logs\launcher\crash-prompt.log"
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log,'ERROR jaxe::copyback: copies back: no readback buffer; stopping')
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+
+    # Keep a process handle alive the way the launcher must on Windows PowerShell.
+    Reset-Case @('Cancel')
+    $code = "[Console]::Error.WriteLine('jaxe: first-chance exception 0xc0000005'); [Environment]::Exit(-1073741819)"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    $child = Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -WindowStyle Hidden -ArgumentList "-NoProfile -EncodedCommand $encoded" -RedirectStandardError $log -PassThru
+    [void]$child.Handle
+    $child | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue $log
+    $script:playProcess = $child
+    if (!$child.WaitForExit(20000)) { throw 'Test child did not exit' }
+    Update-GameRunning
+    $child.Dispose()
+    if ($script:lastText -notmatch '0xC0000005') { throw 'Missing exit code' }
+    Update-GameRunning
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+
+    Reset-Case
+    $script:restartPids = @(17)
+    $script:playProcess = [pscustomobject]@{Id=17;HasExited=$true;ExitCode=-1}
+    Update-GameRunning
+    Check-Case '' 0 0
+    if ($s.CrashSeen) { throw 'Forced restart consumed a report' }
+
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log,$failure)
+    $handle = [IO.File]::Open($log,'Open','ReadWrite','None')
+    try {
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=0;JaxeRunLog=$log}
+        Update-GameRunning
+        if ($dialogs.Count -or !$script:pendingCrash -or $s.CrashSeen) { throw 'Did not wait for locked run' }
+    } finally { $handle.Dispose() }
+    Update-GameRunning
+    Update-GameRunning
+    Check-Case 'YesNoCancel' 0 0
+
+    Reset-Case @('Cancel')
+    $handle = [IO.File]::Open($log,'Open','ReadWrite','ReadWrite')
+    try { Ask-CrashUpload } finally { $handle.Dispose() }
+    Check-Case 'YesNoCancel' 0 0
+
+    Reset-Case @('Cancel')
+    $script:failOpen = $true
+    Ask-CrashUpload
+    if ($s.CrashSeen -or !$script:pendingCrash) { throw 'Failed dialog consumed report' }
+    $script:reenter = $true
+    Update-GameRunning
+    if ($script:seenAtPrompt -or !$s.CrashSeen) { throw 'CrashSeen changed at the wrong time' }
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log, 'title: suspending (window closed)')
+    [IO.File]::SetLastWriteTimeUtc($log,[DateTime]::UtcNow.AddSeconds(-90))
+    [IO.File]::WriteAllText($game,'fresh title crash')
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+    Reset-Case @('Cancel')
+    $script:gameStart = (Get-Date).AddSeconds(-30)
+    [IO.File]::SetLastWriteTimeUtc($log,[DateTime]::UtcNow.AddSeconds(1))
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=0;JaxeRunLog=$log}
+    Update-GameRunning
+    Check-Case 'YesNoCancel' 0 0
+    Remove-Item -LiteralPath $game
+
+    Reset-Case @('Cancel')
+    Remove-Item -LiteralPath $log
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=0;JaxeRunLog=$log}
+    Update-GameRunning
+    [IO.File]::WriteAllText($log,$failure)
+    Update-GameRunning
+    Check-Case 'YesNoCancel' 0 0
+
+    # An abnormal exit that never produced a log must not attach an older run.
+    Reset-Case @() @('')
+    $s.CrashReports = 'Always'
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=3;JaxeRunLog="$log.missing"}
+    1..5 | ForEach-Object { Update-GameRunning }
+    if (!$script:withoutLogs -or $script:exitSummary -notmatch '0x00000003' -or $script:seenAtSend) { throw 'Incorrect exit-only report' }
+    Check-Case '' 1 0
+
+    Reset-Case @('Yes') @('daily_limit')
+    $s.CrashReports = 'Always'
+    Ask-CrashUpload
+    if ($script:lastText -notmatch '00:00 UTC' -or $script:seenAtSend -or !$s.CrashSeen) { throw 'Daily limit failed' }
+    Check-Case 'YesNo' 1 1
+    Reset-Case
+    [IO.File]::WriteAllText($log, 'ordinary log with no fatal marker')
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=0;JaxeRunLog=$log}
+    1..5 | ForEach-Object { Update-GameRunning }
+    Check-Case '' 0 0
+    $history = [IO.File]::ReadAllText($diag)
+    if ($script:pendingCrash -or $history -notmatch 'skip: no crash evidence' -or $history -notmatch 'retry 1' -or
+        $history -notmatch 'delivery failed: daily_limit' -or $history.Contains($Root)) { throw 'Incorrect diagnostic history' }
     'PASS crash detection, exit, startup, settings, retry and local fallback'
 } finally {
     if ((Resolve-Path $Root).Path -eq $Root -and (Split-Path $Root -Leaf) -match '^[0-9a-f-]{36}$') {

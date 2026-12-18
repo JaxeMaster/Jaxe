@@ -1652,6 +1652,8 @@ function Test-Ready($s) {
         Where-Object { $_.Id -ne $script:barPid })
     if ($running) {
         if ((Show-Msg "The game is already running (it may still be starting, or be stuck with no window).`n`nEnd it and start again?" 'YesNo' 'Question') -ne 'Yes') { return $false }
+        # A forced restart is intentional, including when a UI event runs during the wait.
+        $script:restartPids = @($running.Id)
         $running | Stop-Process -Force -ErrorAction SilentlyContinue
         $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
     }
@@ -3219,7 +3221,11 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         try { Backup-LaunchSave } catch { Write-Warning "Save backup failed: $_" }
     }
     # The log is the engine's output (stdout and stderr), as the reference launcher kept it.
-    Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+    $gameProcess = Start-Process -FilePath $Exe -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru
+    # Windows PowerShell 5.1 can lose ExitCode if the handle is first requested after exit.
+    try { [void]$gameProcess.Handle } catch { Write-Verbose $_ }
+    $gameProcess | Add-Member -NotePropertyName JaxeRunLog -NotePropertyValue "$log.err"
+    $gameProcess
 }
 
 function Reset-Shaders {
@@ -3865,18 +3871,28 @@ function Reset-GameSettings {
 }
 # Share the Export Settings allowlist. Never copy jaxe.ini (tester key, paths and Advanced switches).
 function Write-LauncherSettings($settings, [string]$path) {
-    $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
-        ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $path -Encoding UTF8
+    $lines = $settings.GetEnumerator() | Where-Object { $choices.Contains($_.Key) -and $_.Key -ne 'CrashReports' } |
+        ForEach-Object { "$($_.Key)=$($_.Value)" }
+    if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
 }
 
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
 # Keep one extra block for redaction across the eventual cut.
 function Read-ReportTail([string]$path, [int]$limit) {
-    $reader = [IO.StreamReader]::new($path)
+    $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
         $buffer = [char[]]::new($limit + 4096)
         $last = ''; $previous = ''; $total = 0L
+        # Leave ample decoding and masking context ahead of the cut even
+        # for UTF-32. Do not scan gigabytes a second time for the chat copy.
+        $window = 4L * $buffer.Length
+        if ($reader.BaseStream.Length -gt $window) {
+            [void]$reader.Peek()
+            [void]$reader.BaseStream.Seek(-$window, [IO.SeekOrigin]::End)
+            $reader.DiscardBufferedData()
+            $total = 1L
+        }
         while (($n = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
             $previous = $last
             $last = [string]::new($buffer, 0, $n)
@@ -3896,10 +3912,10 @@ function Read-ReportTail([string]$path, [int]$limit) {
 
 # Local exports keep the complete log. Hold back enough characters to match a
 # username spanning two reads, including in files without line breaks.
-function Copy-LocalReportLog([string]$path, [string]$destination) {
-    $reader = [IO.StreamReader]::new($path)
+function Copy-LocalReportLog([string]$path, [IO.Stream]$destination) {
+    $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
-        $writer = [IO.StreamWriter]::new($destination, $false, [Text.UTF8Encoding]::new($false))
+        $writer = [IO.StreamWriter]::new($destination, [Text.UTF8Encoding]::new($false), 65536, $true)
         try {
             $name = $env:USERNAME
             $pattern = [regex]::new([regex]::Escape([string]$name), 'IgnoreCase')
@@ -3930,15 +3946,28 @@ function Copy-LocalReportLog([string]$path, [string]$destination) {
 # (data\<title>\temp\*.crash.log: the mission and its stage, the player's place and vehicle, the scripts running
 # when it went down). The user name in paths is replaced. Returns the zip's path (in TEMP) or $null.
 # For sending ($TailChars > 0) the PC's name and network addresses go too, and each file keeps only its end.
-function New-LogBundle([int]$TailChars = 0) {
+function New-LogBundle([int]$TailChars = 0, [switch]$Compact) {
     $logs = Join-Path $Root 'logs'
     # Match ZIP_ENTRY_NAME in tools/report-relay/src/worker.js. One unsupported
     # entry rejects the whole upload. Filter before choosing the newest logs.
     $relayName = '^[A-Za-z0-9_ .()+-]{1,120}\.(?i:log|err|txt|ini)$'
-    $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
-        if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
-        else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
-    } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    # A second desktop zip for chat. Pair the latest two runs with their own
+    # settings even if performance files would have displaced them in the top six.
+    if ($Compact) {
+        if ($TailChars -le 0) { $TailChars = 1MB }
+        $runs = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Sort-Object LastWriteTime -Descending | Select-Object -First 2
+        $files = @(foreach ($run in $runs) {
+            $stamp = $run.Name.Split('.')[0].Substring(4)
+            $run
+            Get-Item -LiteralPath "$logs\run-$stamp.log", "$logs\settings-$stamp.txt", "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
+        })
+    } else {
+        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
+            if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
+            else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
+        } | Sort-Object LastWriteTime -Descending | Select-Object -First 6)
+    }
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
@@ -3955,46 +3984,134 @@ function New-LogBundle([int]$TailChars = 0) {
             Where-Object { $TailChars -eq 0 -or $_.Name -cmatch $relayName } | Sort-Object LastWriteTime -Descending | Select-Object -First 3)
         $files += @(Get-Item -LiteralPath (Join-Path $data 'crashes.log'), (Join-Path $data 'settings.ini') -ErrorAction SilentlyContinue)
     }
-    if (-not $files) { return $null }
-    $tmp = Join-Path $env:TEMP "jaxe-logs-$(Get-Random)"
-    New-Item -ItemType Directory -Force $tmp | Out-Null
-    foreach ($capture in $captures) { Copy-Item -LiteralPath $capture.FullName -Destination $tmp }
-    foreach ($f in $files) {
-        $destination = Join-Path $tmp $f.Name
-        if ($TailChars -gt 0) {
-            [IO.File]::WriteAllText($destination, (Read-ReportTail $f.FullName $TailChars))
-        } else {
-            Copy-LocalReportLog $f.FullName $destination
-        }
-    }
+    if (-not $files -or ($Compact -and !($files.Name -match '\.(err|log)$'))) { return $null }
+    # Stream entries straight to the compressed archive. No multi-GB staging
+    # copies, and binary captures remain byte-for-byte identical when extracted.
+    $raw = @($captures)
+    $hasSnapshot = $false
     if ($TailChars -eq 0) {
-        # Pair each included run with its launch-time choices, even after a restart or a profile change.
         $stamps = foreach ($f in $files) {
             if ($f.Name -match '^(?:run|settings)-(\d{8}-\d{6})\.(?:log(?:\.err)?|txt)$') { $Matches[1] }
         }
         foreach ($stamp in ($stamps | Sort-Object -Unique)) {
-            $snapshot = Join-Path $logs "launcher\launcher-$stamp.jaxe.ini"
-            if (Test-Path -LiteralPath $snapshot -PathType Leaf) { Copy-Item -LiteralPath $snapshot -Destination $tmp }
-        }
-        # Older runs have no snapshot. Label the current choices separately so they cannot be mistaken for a run.
-        if ($choices -and -not (Get-ChildItem -LiteralPath $tmp -Filter 'launcher-*.jaxe.ini')) {
-            Write-LauncherSettings $s (Join-Path $tmp 'current.jaxe.ini')
+            $snapshot = Get-Item -LiteralPath "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
+            if ($snapshot) { $raw += $snapshot; $hasSnapshot = $true }
         }
     }
+    if ($TailChars -eq 0 -or $Compact) {
+        $decision = Get-Item -LiteralPath "$logs\launcher\crash-prompt.log" -ErrorAction SilentlyContinue
+        if ($decision) { $files += $decision }
+    }
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $level = [IO.Compression.CompressionLevel]::Optimal
+    if ([Enum]::GetNames([IO.Compression.CompressionLevel]) -contains 'SmallestSize') {
+        $level = [IO.Compression.CompressionLevel]::SmallestSize
+    }
     $zip = Join-Path $env:TEMP "jaxe-logs-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$(Get-Random).zip"
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($tmp, $zip)
-    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    $zip
+    $archive = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    $complete = $false
+    try {
+        try {
+            foreach ($item in $raw) {
+                $inputFile = [IO.File]::Open($item.FullName, 'Open', 'Read', 'ReadWrite')
+                try {
+                    $output = $archive.CreateEntry($item.Name, $level).Open()
+                    try { $inputFile.CopyTo($output) } finally { $output.Dispose() }
+                } finally { $inputFile.Dispose() }
+            }
+            foreach ($f in $files) {
+                $entry = $archive.CreateEntry($f.Name, $level)
+                $stream = $entry.Open()
+                try {
+                    if ($TailChars -gt 0) {
+                        $text = Read-ReportTail $f.FullName $TailChars
+                        if ($Compact) { $text = $text -replace '\x1b\[[0-9;]*m', '' }
+                        $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
+                        $stream.Write($bytes, 0, $bytes.Length)
+                    } else { Copy-LocalReportLog $f.FullName $stream }
+                } finally { $stream.Dispose() }
+            }
+            if ($TailChars -eq 0 -and $choices -and !$hasSnapshot) {
+                $writer = [IO.StreamWriter]::new($archive.CreateEntry('current.jaxe.ini', $level).Open())
+                try { Write-LauncherSettings $s | ForEach-Object { $writer.WriteLine($_) } }
+                finally { $writer.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+        $complete = $true
+        $zip
+    } finally {
+        if (!$complete) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue }
+    }
 }
 
-function Save-Logs {
+# The desktop always keeps the complete report. Give players one small file
+# to attach if the full ZIP is large. Never send either desktop archive.
+function Export-LogFiles([string]$Desktop) {
     $zip = New-LogBundle
-    if (-not $zip) { Show-Msg 'There are no logs yet: play once first.' | Out-Null; return }
-    $dest = Join-Path ([Environment]::GetFolderPath('Desktop')) (Split-Path $zip -Leaf)
-    Move-Item -LiteralPath $zip $dest -Force
-    Show-Msg "Logs saved to your desktop:`n$dest`nAttach that zip to your report." | Out-Null
-    Start-Process explorer.exe "/select,`"$dest`""
+    if (!$zip) { return @{Empty=$true} }
+    $dest = Join-Path $Desktop (Split-Path $zip -Leaf)
+    if ($dest -ne $zip) {
+        try { Move-Item -LiteralPath $zip -Destination $dest }
+        finally { if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue } }
+    }
+    $result = @{ Full=$dest; FullBytes=(Get-Item -LiteralPath $dest).Length }
+    if ($result.FullBytes -gt 8MB) {
+        $share = Join-Path $Desktop ((Split-Path $dest -Leaf) -replace '^jaxe-logs-', 'jaxe-share-')
+        foreach ($cap in 1MB, 120000) {
+            $small = $null
+            try {
+                $small = New-LogBundle $cap -Compact
+                if (!$small) { break }
+                $size = (Get-Item -LiteralPath $small).Length
+                if ($size -gt 8MB) { continue }
+                Move-Item -LiteralPath $small -Destination $share
+                $result.Share = $share
+                $result.ShareBytes = $size
+                break
+            } catch { Write-Verbose $_; break }
+            finally { if ($small) { Remove-Item -LiteralPath $small -Force -ErrorAction SilentlyContinue } }
+        }
+    }
+    $result
+}
+
+function Save-Logs([string]$Desktop = [Environment]::GetFolderPath('Desktop')) {
+    if ($script:bgBusy) { return }
+    # The existing download worker keeps the window responsive. Only pass
+    # the allowlisted choices used to build the fallback settings snapshot.
+    $definitions = @{}
+    foreach ($name in 'Export-LogFiles','New-LogBundle','Protect-ReportText','Read-ReportTail','Copy-LocalReportLog','Write-LauncherSettings') {
+        $definitions[$name] = (Get-Item "Function:\$name").Definition
+    }
+    $picked = @{}
+    foreach ($key in $choices.Keys) { if ($key -ne 'CrashReports') { $picked[$key] = $s[$key] } }
+    Set-UiBusy $true 'Compressing logs...' 'Preparing your desktop ZIP. Large debug logs can take a moment.'
+    try {
+        Update-UiNow
+        $result = Invoke-Background {
+            param($definitions, $Root, $DataRoot, $TitleId, $s, $desktop)
+            $ErrorActionPreference = 'Stop'
+            $choices = $s
+            foreach ($name in $definitions.Keys) { Set-Item "Function:\$name" ([scriptblock]::Create($definitions[$name])) }
+            Export-LogFiles $desktop
+        } @($definitions, $Root, $DataRoot, $TitleId, $picked, $Desktop) 900
+    } finally { Set-UiBusy $false }
+    if ($script:closing) { return }
+    if (!$result) { Show-Msg 'Could not save logs. Check free disk space and desktop access, then try Tools > Save Logs again.' 'OK' 'Warning' | Out-Null; return }
+    if ($result.Empty) { Show-Msg 'There are no logs yet. Play once first.' | Out-Null; return }
+    $select = $result.Full
+    $full = Split-Path $result.Full -Leaf
+    if ($result.Share) {
+        $select = $result.Share
+        $size = [Math]::Max(1, [Math]::Ceiling($result.ShareBytes / 1KB))
+        $message = "Attach this ZIP to your bug report ($size KB)`n$(Split-Path $select -Leaf)`n`nIt contains recent log excerpts and settings. Keep the full desktop ZIP with any GPU captures in case the developers ask for it.`n$full"
+    } elseif ($result.FullBytes -gt 8MB) {
+        $message = "Full logs saved to your desktop.`n$full`n`nCould not create a smaller ZIP for sharing."
+    } else {
+        $message = "Logs saved to your desktop. Attach this ZIP to your report.`n$full"
+    }
+    Show-Msg $message | Out-Null
+    Start-Process explorer.exe "/select,`"$select`""
 }
 
 # ---- reports (only with $ReportUrl set) ----
@@ -4012,9 +4129,14 @@ function Protect-ReportText([string]$text) {
 # signature of it, the same for every player who hits that crash: the relay counts repeats by it.
 function Get-CrashHeadline {
     $line = ''
-    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked)[^\r\n]*')
+    $pattern = [regex]::new('(?im)^[^\r\n]*?(?:host GPU failure:|device removed|unhandled exception|panic on thread|panicked|host abort \(|(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping|title: (?:aborts|calls terminate|passed an invalid parameter)\b)[^\r\n]*')
     $err = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($err) { $line = $pattern.Match((Read-ReportTail $err.FullName 400000)).Value }
+    if ($err) {
+        $text = Read-ReportTail $err.FullName 400000
+        # Prefer the terminal line over earlier tracing and driver diagnostics.
+        $line = [regex]::Match($text, '(?im)^jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)[^\r\n]*').Value
+        if (!$line) { $line = $pattern.Match($text).Value }
+    }
     if (-not $line -and $TitleId) {
         $history = Join-Path $DataRoot "$TitleId\crashes.log"
         if (Test-Path -LiteralPath $history) {
@@ -4022,12 +4144,26 @@ function Get-CrashHeadline {
             while ($match.Success) { $line = $match.Value; $match = $match.NextMatch() }
         }
     }
-    $line = ([string]$line).Trim()
-    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    $line = ([string]$line).Trim() -replace '\x1b\[[0-9;]*m', ''
+    $line = $line -replace '^\d{4}-\d\d-\d\dT\S+Z\s+\w+\s+', ''
     if (-not $line) { return [pscustomobject]@{ Summary = ''; Signature = '' } }
-    # Without what differs from one PC or run to the next: the detail in brackets and pointers.
-    $key = (($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#').ToLowerInvariant()
-    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($key))
+    # Queue depths and submission counts change on every run. Compare device
+    # removals within a build and card, retaining the reason and first stopped
+    # pipeline context before shortening the human-readable summary.
+    if ($line -match 'host GPU device removed after \d+ submissions') {
+        $reason = [regex]::Match($line, '(?i)device removed:[^;]*?(0x887a[0-9a-f]{4})').Groups[1].Value
+        if (!$reason) { $reason = [regex]::Match($line, '(?i)0x887a[0-9a-f]{4}').Value }
+        $op = [regex]::Match($line, 'stopped at command \d+ of \d+ \(op (\d+)\)').Groups[1].Value
+        $pipeline = [regex]::Match($line, '(?i)its pipelines \{"\[((?:compute|mesh|vertex|pixel) [a-f0-9]{16})\b').Groups[1].Value
+        $fault = $line -match 'page fault'
+        $key = "gpu removed|$Version|$($hw.Gpu)|$reason|$op|$pipeline|$fault"
+    } else {
+        $key = ($line -replace '\s*\(.*$', '') -replace '0x[0-9a-fA-F]{9,}', '0x#'
+    }
+    if ($line.Length -gt 300) { $line = $line.Substring(0, 300) }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key.ToLowerInvariant())) }
+    finally { $sha.Dispose() }
     [pscustomobject]@{ Summary = $line; Signature = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })) }
 }
 # Sends a crash report or feedback to the relay: this PC's parts, jaxe's version, the crash's headline, the user's
@@ -4038,7 +4174,11 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
     if (-not $ReportUrl) { $out.Error = 'off'; return $out }
     $zip = $null; $client = $null; $req = $null; $resp = $null
     try {
-        $head = if ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
+        $head = if ($kind -eq 'crash' -and $script:crashExitSummary) {
+            # Do not label an exit-code-only report with a previous crash.
+            if ($script:crashWithoutLogs) { $withLogs = $false }
+            [pscustomobject]@{ Summary = $script:crashExitSummary; Signature = '' }
+        } elseif ($kind -eq 'crash') { Get-CrashHeadline } else { [pscustomobject]@{ Summary = ''; Signature = '' } }
         $meta = [ordered]@{
             kind = $kind; version = [string]$Version; gpu = [string]$hw.Gpu; cpu = [string]$hw.Cpu; vram_gb = [int]$hw.VramGB; ram_gb = [int]$hw.RamGB
             os = [Environment]::OSVersion.Version.ToString(); profile = [string]$s.Profile; lang = [string]$s.Language
@@ -4076,10 +4216,22 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
         $req.Headers.ExpectContinue = $false
         $req.Content = $form
         $out.Error = 'offline'
-        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $sending = $client.SendAsync($req)
+        if ($kind -eq 'crash' -and $script:uiReadyForMsg) {
+            # Keep the sending overlay responsive even on a slow connection.
+            while (!$sending.IsCompleted -and !$script:closing) {
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 30
+            }
+            if ($script:closing) { $client.CancelPendingRequests() }
+        }
+        $resp = $sending.GetAwaiter().GetResult()
         $body = $null
         try { $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
-        if ($resp.IsSuccessStatusCode -and $body -and $body.ok) { $out.Ok = $true; $out.Error = '' }
+        if ($resp.IsSuccessStatusCode -and $body -and $body.ok) {
+            $out.Ok = $true; $out.Error = ''
+            if ($body.duplicate) { $out | Add-Member -NotePropertyName Duplicate -NotePropertyValue $true }
+        }
         elseif ($body -and $body.error) { $out.Error = [string]$body.error }
         else { $out.Error = "http $([int]$resp.StatusCode)" }
     } catch {
@@ -4096,13 +4248,17 @@ function Send-Report([string]$kind, [string]$message = '', [bool]$withLogs = $tr
 }
 # What to tell the user after Send-Report.
 function Get-ReportResultText($r) {
+    if ($r.Ok -and $r.Duplicate) { return 'This crash has already been reported. Your occurrence was counted. No need to resend.' }
     if ($r.Ok) { return (TL 'msg.reportSent' 'Sent. Thank you!') }
     switch ($r.Error) {
         'prepare' { TL 'msg.reportPrepare' 'Could not prepare the report. Check that the log files are readable and there is space in the temporary folder.' }
         'timeout' { TL 'msg.reportTimeout' 'The report service did not confirm delivery within 25 seconds.' }
-        'rate_limited' { TL 'msg.reportRate' 'Not sent: too many reports from this connection. Try again in an hour.' }
+        'rate_limited' { TL 'msg.reportRate' 'Not sent. This connection or tester key has reached its hourly or daily report limit.' }
         'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
-        'daily_limit' { TL 'msg.reportBusy' 'Not sent: the developers got very many reports today. Try again tomorrow.' }
+        'daily_limit' {
+            $reset = [DateTime]::UtcNow.Date.AddDays(1).ToLocalTime().ToString('g')
+            (TL 'msg.reportBusy' 'Not sent. The shared daily report limit has been reached. It resets at 00:00 UTC.') + "`n" + ((TL 'msg.reportReset' 'Your local reset time is {0}.') -f $reset)
+        }
         default { (TL 'msg.reportFail' 'Delivery could not be confirmed ({0}). Tools > Save Logs saves the logs to your desktop.') -f $r.Error }
     }
 }
@@ -7555,15 +7711,18 @@ lbl.TrafficDensity|Trafik yo\u011funlu\u011fu
 lbl.VSync|V-Sync
 lbl.WaveWidth|Shader dalga geni\u015fli\u011fi
 lbl.WeatherFix|Dinamik Hava D\u00fczeltmesi (Deneysel)
-msg.crashSend|Oyun \u00e7\u00f6kt\u00fc.\n\nBu jaxe derlemesinin geli\u015ftiricilerine \u00e7\u00f6kme raporu g\u00f6nderilsin mi?\n\nEn yeni g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir: ne yapt\u0131\u011f\u0131n (g\u00f6rev, yer), neden \u00e7\u00f6kt\u00fc\u011f\u00fc ve bu PC'nin ekran kart\u0131, i\u015flemcisi ve belle\u011fi. Kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r.\n\nEvet: g\u00f6nder.\nHay\u0131r: bunun yerine g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydet.\n\u0130ptal: hi\u00e7bir \u015fey yapma.\n\n(Sistem > \u00c7\u00f6kme raporlar\u0131: Her zaman sormadan g\u00f6nderir, Asla g\u00f6ndermez.)
+msg.crashSend|Oyun beklenmedik bi\u00e7imde kapand\u0131.\n\nGeli\u015ftiricilere bir \u00e7\u00f6kme raporu g\u00f6nderilsin mi? Rapor, bilgisayar bilgilerini ve varsa son g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir. G\u00f6rev ve konum g\u00f6r\u00fcnebilir. Kullan\u0131c\u0131 ad\u0131, bilgisayar ad\u0131 ve a\u011f adresleri kald\u0131r\u0131l\u0131r.
+ui.btn.sendReport|Rapor g\u00f6nder
+ui.btn.saveLogs|G\u00fcnl\u00fc\u011f\u00fc kaydet
 msg.reportBadKey|G\u00f6nderilmedi: test anahtar\u0131 (Ara\u00e7lar > Test Anahtar\u0131) ge\u00e7erli de\u011fil. Kontrol et ya da herkes gibi g\u00f6ndermek i\u00e7in temizle.
-msg.crashRetry|Yeniden denemek i\u00e7in Evet, g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydetmek i\u00e7in Hay\u0131r veya durmak i\u00e7in \u0130ptal se\u00e7in.
+msg.crashRetry|Yeniden deneyebilir veya g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydedebilirsin.
 msg.crashSaveFailed|G\u00fcnl\u00fckler masa\u00fcst\u00fcne kaydedilsin mi?
 msg.reportPrepare|Rapor haz\u0131rlanamad\u0131. G\u00fcnl\u00fcklerin okunabildi\u011fini ve ge\u00e7ici klas\u00f6rde yer oldu\u011funu kontrol edin.
 msg.reportTimeout|Rapor hizmeti 25 saniye i\u00e7inde teslimi onaylamad\u0131.
-msg.reportBusy|G\u00f6nderilmedi: geli\u015ftiriciler bug\u00fcn \u00e7ok fazla rapor ald\u0131. Yar\u0131n tekrar dene.
+msg.reportReset|Yerel saatle s\u0131f\u0131rlanma zaman\u0131 {0}.
+msg.reportBusy|G\u00f6nderilmedi. Ortak g\u00fcnl\u00fck rapor s\u0131n\u0131r\u0131na ula\u015f\u0131ld\u0131. S\u0131n\u0131r 00:00 UTC'de s\u0131f\u0131rlan\u0131r.
 msg.reportFail|Teslim onaylanamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
-msg.reportRate|G\u00f6nderilmedi: bu ba\u011flant\u0131dan \u00e7ok fazla rapor g\u00f6nderildi. Bir saat sonra tekrar dene.
+msg.reportRate|G\u00f6nderilmedi. Bu ba\u011flant\u0131 veya test anahtar\u0131 saatlik ya da g\u00fcnl\u00fck rapor s\u0131n\u0131r\u0131na ula\u015ft\u0131.
 msg.reportSent|G\u00f6nderildi. Te\u015fekk\u00fcrler!
 nav.Controls|Kontroller
 nav.Fixes|D\u00fczeltmeler
@@ -9732,8 +9891,10 @@ function Add-DialogButton($dlg, [string]$text, [string]$style = 'Btn', [scriptbl
 
 # Message boxes: the logic's own Show-Msg calls, in the window's look. Returns the same answers as Windows'
 # MessageBox ('OK', 'Yes', 'No', 'Cancel'). Before the window exists it is Windows' own box.
-function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
-    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show([string]$text, 'jaxe', $buttons, $icon) }
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null) {
+    $fallbackText = [string]$text
+    if ($buttonText) { $fallbackText += "`n`nYes = $($buttonText.Yes)    No = $($buttonText.No)" }
+    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon) }
     $set = @{ 'OK' = @('OK'); 'OKCancel' = @('OK', 'Cancel'); 'YesNo' = @('Yes', 'No'); 'YesNoCancel' = @('Yes', 'No', 'Cancel'); 'RetryCancel' = @('Retry', 'Cancel'); 'AbortRetryIgnore' = @('Abort', 'Retry', 'Ignore') }["$buttons"]
     if (-not $set) { $set = @('OK') }
     $look = @{ Information = @('E946', 'AccentBrush', 'AccentSoftBrush'); Question = @('E9CE', 'AccentBrush', 'AccentSoftBrush'); Warning = @('E7BA', 'WarnBrush', 'WarnSoftBrush'); Error = @('EA39', 'BadBrush', 'BadSoftBrush') }["$icon"]
@@ -9750,7 +9911,8 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
     [void]$dlg.Body.Children.Add($row)
     $first = $true
     foreach ($bn in $set) {
-        $b = Add-DialogButton $dlg (TL ('ui.btn.' + $bn) $bn) $(if ($first) { 'BtnAccent' } else { 'Btn' }) { $w = [Windows.Window]::GetWindow($this); $w.Tag = [string]$this.Tag; $w.Close() }
+        $caption = if ($buttonText -and $buttonText[$bn]) { $buttonText[$bn] } else { TL ('ui.btn.' + $bn) $bn }
+        $b = Add-DialogButton $dlg $caption $(if ($first) { 'BtnAccent' } else { 'Btn' }) { $w = [Windows.Window]::GetWindow($this); $w.Tag = [string]$this.Tag; $w.Close() }
         $b.Tag = $bn
         if ($first) { $b.IsDefault = $true; $fb = $b }
         $first = $false
@@ -9765,7 +9927,7 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') {
     catch [ComponentModel.Win32Exception] {
         if (-not $dlg.Win.Tag) {
             try { $dlg.Win.Close() } catch { }
-            return [Windows.Forms.MessageBox]::Show([string]$text, 'jaxe', $buttons, $icon)
+            return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon)
         }
     }
     finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
@@ -12040,7 +12202,7 @@ Add-Tool 'Mods and add-ons' 'E777' 'Update VISE' "Check for the newest VISE mod 
 Add-Tool 'Mods and add-ons' 'E777' 'Update Kerosene' "Check and repair Kerosene (System > Kerosene menu); tells you when a newer one is out." { Update-Kerosene }
 Add-Tool 'Mods and add-ons' 'E7F8' 'Update DirectX' "Check and repair the DirectX 12 Agility SDK in bin\D3D12 (it is also checked at every start)." { Update-Agility }
 Add-Tool 'Mods and add-ons' 'E7FC' 'AMD Fluid Motion Frames' "AMD Fluid Motion Frames is the graphics driver's own frame generation: only AMD Software (Adrenalin) turns it on (Gaming > Graphics > AMD Fluid Motion Frames). This opens AMD Software. Set Frame generation Off here while it is on (two generators at once smear)." { $a = @("$env:ProgramFiles\AMD\CNext\CNext\RadeonSoftware.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1; if ($a) { Start-Process $a } else { Show-Msg 'AMD Software (Adrenalin) was not found. Install it from amd.com to use AMD Fluid Motion Frames.' 'OK' 'Information' | Out-Null } }
-Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Put the newest logs and settings into one zip on your desktop, for a bug report." { Save-Logs }
+Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Save the full logs and settings to your desktop. Large reports also get a smaller ZIP for sharing." { Save-Logs }
 Add-Tool 'Diagnostics and support' 'E8A5' 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
 if ($ReportUrl) {
     Add-Tool 'Diagnostics and support' 'ED15' 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog }
@@ -12585,8 +12747,11 @@ function Update-GameRunning {
     # compile started elsewhere (a console, a script) would be taken for the
     # game, and the launcher would say "game running" with no game.
     # Even a run that ended before the first timer tick needs an exit check.
-    $ended = $script:playProcess -and $script:playProcess.HasExited
-    if ($ended) { $script:playProcess = $null }
+    $ended = $null
+    if ($script:playProcess -and $script:playProcess.HasExited) {
+        $ended = $script:playProcess
+        $script:playProcess = $null
+    }
     $p = $script:playProcess
     foreach ($proc in @(Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue)) {
         if ($p) { break }
@@ -12597,6 +12762,11 @@ function Update-GameRunning {
         # shader compile, and anything else is neither.
         if (($cmd -match '(?i)(^|\s)run(\s|$)') -and ($cmd -notmatch '(?i)(^|\s)precompile(\s|$)')) {
             $p = $proc
+            # Keep an already running game across polls too. CIM may no longer
+            # have the command line by the time the process exits.
+            if ($proc -is [Diagnostics.Process]) {
+                try { [void]$proc.Handle; $script:playProcess = $proc } catch { Write-Verbose $_ }
+            }
             break
         }
     }
@@ -12604,19 +12774,37 @@ function Update-GameRunning {
     if ($on -and -not $script:gameStart) { $script:gameStart = try { $p.StartTime } catch { Get-Date } }
     $changed = ($on -ne $script:gameRunning)
     $script:gameRunning = $on
+    if ($on) { $script:pendingCrash = $null }
+    if (!$on -and ($changed -or $ended)) {
+        $code = try { $ended.ExitCode } catch { $null }
+        if ($ended -and $script:restartPids -contains $ended.Id) {
+            Write-CrashDecision 'skip: launcher restart'
+        } else {
+            $script:pendingCrash = [pscustomobject]@{
+                Path = $ended.JaxeRunLog; Code = $code; Started = $script:gameStart; Attempts = 0
+                Startup = $false; Handled = $false; Sending = $false
+            }
+        }
+    }
     if (-not $on) { $script:gameStart = $null }
     # The running time ticks on; the rest changes only when the game starts or ends.
-    if ($on -or $changed) { Set-GameRunningLook $on }
+    if ($on -or $changed) { try { Set-GameRunningLook $on } catch { Write-Verbose $_ } }
     if ($changed -and $on) { Update-PlayState }
+    # Check before the potentially long last-session scan. A busy file gets
+    # another chance on the existing two-second timer without blocking the UI.
+    if (!$on -and $script:pendingCrash -and !$script:bgBusy) { Ask-CrashUpload }
     if (-not $on -and ($changed -or $ended)) {
         try { Update-Folder } catch { Write-Verbose $_ }
+        $script:refreshLastSession = $true
+    }
+    if (!$on -and $script:refreshLastSession -and !$script:pendingCrash -and !$script:crashChecking) {
+        $script:refreshLastSession = $false
         try { Update-LastSession } catch { Write-Verbose $_ }
-        Ask-CrashUpload
     }
 }
 $script:gameTimer = New-Object Windows.Threading.DispatcherTimer
 $script:gameTimer.Interval = [TimeSpan]::FromSeconds(2)
-$script:gameTimer.Add_Tick({ try { Update-GameRunning } catch { } })
+$script:gameTimer.Add_Tick({ try { Update-GameRunning } catch { Write-CrashDecision "poll failed: $($_.Exception.GetType().Name)" } })
 $uiTweakChip.Add_MouseLeftButtonUp({
     # The first page with changes.
     foreach ($pg in $script:uiPages) { if ($pg.Settings -and $pg.Badge.Visibility -eq 'Visible') { Select-Page $pg.Index; return } }
@@ -12748,7 +12936,7 @@ $uiPlayBtn.Add_Click({
         if ($had -and (Show-Msg "This update changes how shaders are built, so they are built once again.`nCompile them now, before playing (a few minutes on all CPU cores)?`nNo: the game builds them while you play and stutters until it is done." 'YesNo' 'Question') -eq 'Yes') { Start-Compile }
     }
     $started = Start-Game $s $hw | Where-Object { $_ -is [Diagnostics.Process] } | Select-Object -Last 1
-    if ($started) { $script:playProcess = $started }
+    if ($started) { $script:playProcess = $started; $script:restartPids = @() }
     try { Update-GameRunning } catch { Write-Verbose $_ }
 })
 
@@ -12846,7 +13034,8 @@ $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 function Read-CrashRunTail($run) {
     if (-not $run) { return '' }
     try {
-        $reader = [IO.StreamReader]::new($run.FullName)
+        $stream = [IO.File]::Open($run.FullName, 'Open', 'Read', [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        $reader = [IO.StreamReader]::new($stream)
         try {
             if ($reader.BaseStream.Length -gt 1MB) {
                 [void]$reader.Peek() # Detect a BOM before seeking.
@@ -12855,16 +13044,31 @@ function Read-CrashRunTail($run) {
             }
             $reader.ReadToEnd()
         } finally { $reader.Dispose() }
-    } catch [IO.IOException], [UnauthorizedAccessException] { return '' }
+    } catch [IO.IOException], [UnauthorizedAccessException] { return $null }
+}
+
+# Keep only decisions and codes here. No user paths, log contents or credentials.
+function Write-CrashDecision([string]$reason) {
+    try {
+        $dir = Join-Path $Root 'logs\launcher'
+        [void][IO.Directory]::CreateDirectory($dir)
+        $file = Join-Path $dir 'crash-prompt.log'
+        if ([IO.File]::Exists($file) -and [IO.FileInfo]::new($file).Length -gt 64KB) { [IO.File]::WriteAllText($file, '') }
+        [IO.File]::AppendAllText($file, "$([DateTime]::UtcNow.ToString('o')) $reason`r`n")
+    } catch { Write-Verbose $_ }
 }
 
 function Send-CrashReport([bool]$automatic) {
     do {
         Set-UiBusy $true (TL 'ui.sending' 'Sending the crash report...') ''
+        $script:bgBusy = $true
         try {
             Update-UiNow
             $r = Send-Report 'crash'
-        } finally { Set-UiBusy $false }
+        } finally { $script:bgBusy = $false; Set-UiBusy $false }
+        if ($script:closing) { return }
+        if ($r.Ok) { Write-CrashDecision 'delivery accepted' }
+        elseif ($r.Error -match '^[a-z_]{1,32}$|^http \d{3}$') { Write-CrashDecision "delivery failed: $($r.Error)" }
         if ($r.Ok) {
             if (-not $automatic) { Show-Msg (Get-ReportResultText $r) | Out-Null }
             return
@@ -12873,51 +13077,122 @@ function Send-CrashReport([bool]$automatic) {
         # A timeout may already have reached the relay. Only the player can retry.
         if ($r.Error -in 'rate_limited','daily_limit','bad_tester_key') {
             $save = TL 'msg.crashSaveFailed' 'Save the logs to your desktop instead?'
-            if ((Show-Msg "$why`n`n$save" 'YesNo' 'Warning') -eq 'Yes') { Save-Logs }
+            if ((Show-Msg "$why`n`n$save" 'YesNo' 'Warning' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')}) -eq 'Yes') { Save-Logs }
             return
         }
-        $options = TL 'msg.crashRetry' 'Choose Yes to retry, No to save logs to your desktop, or Cancel to stop.'
-        $answer = Show-Msg "$why`n`n$options" 'YesNoCancel' 'Warning'
+        $options = TL 'msg.crashRetry' 'You can retry or save the logs to your desktop.'
+        $answer = Show-Msg "$why`n`n$options" 'YesNoCancel' 'Warning' @{Yes=(TL 'ui.btn.Retry' 'Retry');No=(TL 'ui.btn.saveLogs' 'Save logs')}
         if ($answer -eq 'No') { Save-Logs }
         $automatic = $false
     } while ($answer -eq 'Yes')
 }
 
-# Called on game exit and once at startup if the launcher missed the exit.
+# Run once at startup and on exit. A modal dialog pumps WPF events, so the
+# in-memory guard covers re-entry while CrashSeen still holds the previous run.
 function Ask-CrashUpload {
-    if (-not $TitleId -or $script:gameRunning -or $script:closing -or $NoGui) { return }
-    $data = Join-Path $DataRoot "$TitleId"
-    $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
-        @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    $run = Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($script:crashChecking) { return }
+    if ($script:gameRunning -or $script:closing -or $NoGui) { Write-CrashDecision 'defer: game running, closing or no GUI'; return }
+    $check = $script:pendingCrash
+    if (!$check) { $check = [pscustomobject]@{ Path=$null; Code=$null; Started=$null; Attempts=0; Startup=$true; Handled=$false; Sending=$false } }
+    $script:pendingCrash = $null
+    $script:crashChecking = $true
+    try {
+        $check.Attempts++
+        Invoke-CrashCheck $check
+    } catch {
+        Write-CrashDecision "check failed: $($_.Exception.GetType().Name) at line $($_.InvocationInfo.ScriptLineNumber)"
+        # A dialog that failed to open can be offered again. Never replay a send.
+        if ($check.Attempts -lt 3 -and !$check.Handled -and !$check.Sending) { $script:pendingCrash = $check }
+        Write-Verbose $_
+    } finally {
+        $script:crashChecking = $false
+        $script:crashExitSummary = $null
+        $script:crashWithoutLogs = $false
+    }
+}
+
+function Invoke-CrashCheck($check) {
+    $last = $null
+    if ($TitleId) {
+        $data = Join-Path $DataRoot "$TitleId"
+        $last = @(Get-Item -LiteralPath (Join-Path $data 'crashes.log') -ErrorAction SilentlyContinue) +
+            @(Get-ChildItem -LiteralPath (Join-Path $data 'temp') -Filter '*.crash.log' -File -ErrorAction SilentlyContinue) |
+            Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    }
+    $run = if ($check.Path) { Get-Item -LiteralPath $check.Path -ErrorAction SilentlyContinue }
+        else { Get-ChildItem -LiteralPath (Join-Path $Root 'logs') -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1 }
     $seen = 0L
     [void][long]::TryParse([string]$s.CrashSeen, [ref]$seen)
-    if ((!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) -and (!$run -or $run.LastWriteTimeUtc.Ticks -le $seen)) { return }
+    $code = if ($null -ne $check.Code) { '0x{0:X8}' -f [int]$check.Code } else { 'unknown' }
+    $abnormal = $null -ne $check.Code -and $check.Code -ne 0
+    # Ignore older sessions when we observed this game's start. File times on
+    # some volumes have two-second granularity.
+    if ($check.Started) {
+        $since = $check.Started.ToUniversalTime().AddSeconds(-2)
+        if ($last -and $last.LastWriteTimeUtc -lt $since) { $last = $null }
+        if (!$check.Path -and $run -and $run.LastWriteTimeUtc -lt $since) { $run = $null }
+    }
+    if ($last -and $last.LastWriteTimeUtc.Ticks -le $seen) { $last = $null }
+    if (!$abnormal -and !$last -and $run -and $run.LastWriteTimeUtc.Ticks -le $seen) {
+        Write-CrashDecision "skip: already handled, exit $code"; return
+    }
     $tail = Read-CrashRunTail $run
-    # The engine prints the failure before appending crashes.log. A warning,
-    # first-chance exception or ordinary window close is not enough on its own.
-    $fatal = $tail -match '(?im)^jaxe: (host GPU failure:|unhandled exception\b|panic on thread\b)'
-    if ($fatal -and (!$last -or $run.LastWriteTimeUtc -gt $last.LastWriteTimeUtc)) { $last = $run }
-    if (!$last -or $last.LastWriteTimeUtc.Ticks -le $seen) { return }
-    # Record one timestamp for both files before opening the dialog. Activation
-    # can call Update-GameRunning again while a modal window is open.
-    $s.CrashSeen = $last.LastWriteTimeUtc.Ticks.ToString()
+    # Only terminal messages count on their own. First-chance exceptions,
+    # temporary GPU stalls and the ordinary device-removal diagnostics do not.
+    $fatal = $tail -match '(?im)^(?:jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)|host abort \(the process exits with code 3\)|thread .+ panicked at )' -or
+        $tail -match '(?im)(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping\s*$|title: (?:aborts|calls terminate|passed an invalid parameter)\b|host GPU device removed (?:after|while)\b'
+    $clean = $tail -match 'title: suspending \((window closed|quit)'
+    $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
+    if (!$fatal -and !$freshTitleCrash -and $clean -and (!$last -or $last.LastWriteTimeUtc -le $run.LastWriteTimeUtc) -and
+        (!$abnormal -or $check.Code -in -1,1,-1073741510)) {
+        Write-CrashDecision "skip: normal quit, exit $code"; return
+    }
+    $waiting = ($run -and $null -eq $tail) -or (!$check.Startup -and !$fatal -and !$last -and (!$tail -or !$abnormal))
+    if ($check.Attempts -lt 3 -and $waiting) {
+        Write-CrashDecision "retry $($check.Attempts): waiting for logs, exit $code"
+        $script:pendingCrash = $check
+        return
+    }
+    if (!$fatal -and !$last -and !$abnormal) {
+        $reason = if ($run -and $null -eq $tail) { 'unreadable log' } else { 'no crash evidence' }
+        Write-CrashDecision "skip: $reason, exit $code"; return
+    }
+    $ticks = if ($last) { $last.LastWriteTimeUtc.Ticks } else { 0L }
+    if (($fatal -or $abnormal) -and $run) { $ticks = [Math]::Max($ticks, $run.LastWriteTimeUtc.Ticks) }
+    if (!$abnormal -and $ticks -le $seen) { Write-CrashDecision 'skip: already handled'; return }
+    if ($check.Startup -and !$seen -and $ticks -lt [DateTime]::UtcNow.AddDays(-1).Ticks) {
+        Write-CrashDecision 'skip: old crash on first start'; return
+    }
+    if ($abnormal -and !$fatal -and !$last) {
+        $script:crashExitSummary = "Game exited unexpectedly ($code)"
+        $script:crashWithoutLogs = !$run -or $null -eq $tail
+    }
     if ($boxes -and $boxes.Contains('CrashReports')) { $s.CrashReports = Get-Val $boxes['CrashReports'] }
-    try { Save-Settings $s } catch { Write-Verbose $_ }
-    if (!$seen -and $last.LastWriteTime -lt (Get-Date).AddDays(-1)) { return }
-    if (!$fatal -and $run -and $run.LastWriteTime -ge $last.LastWriteTime.AddMinutes(-2) -and
-        $tail -match 'title: suspending \((window closed|quit)' -and
-        $tail -notmatch 'device removed|unhandled exception|panicked') { return }
+    $reason = if ($fatal) { 'fatal log' } elseif ($last) { 'crash record' } else { 'abnormal exit' }
+    Write-CrashDecision "detected: $reason, exit $code, attempt $($check.Attempts)"
+    $a = $null
     if ($ReportUrl -and $s.CrashReports -eq 'Always') {
+        $check.Sending = $true
         Send-CrashReport $true
+        if ($script:closing) { return }
+    } elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
+        $text = TL 'msg.crashSend' "The game closed unexpectedly.`n`nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed."
+        if ($abnormal) { $text += "`n`nExit code $code" }
+        $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') }
+        if ($a -notin 'Yes','No','Cancel') { throw 'Crash dialog returned no answer' }
+    } else {
+        $save = Show-Msg "The game closed unexpectedly.`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')}
+        if ($save -notin 'Yes','No') { throw 'Save dialog returned no answer' }
+        $a = if ($save -eq 'Yes') { 'Save' } else { 'Cancel' }
     }
-    elseif ($ReportUrl -and $s.CrashReports -ne 'Never') {
-        $a = Show-Msg (TL 'msg.crashSend' "The game crashed.`n`nSend a crash report to the developers of this jaxe build?`n`nIt holds the newest logs and settings: what you were doing (mission, place), why it crashed, and this PC's graphics card, processor and memory. Your user name, the PC's name and network addresses are taken out.`n`nYes: send it.`nNo: save the logs to your desktop instead.`nCancel: do nothing.`n`n(System > Crash reports: Always sends without asking, Never does not send.)") 'YesNoCancel' 'Question'
-        if ($a -eq 'Yes') { Send-CrashReport $false }
-        elseif ($a -eq 'No') { Save-Logs }
+    $check.Handled = $true
+    if ($ticks -gt $seen) {
+        $s.CrashSeen = $ticks.ToString()
+        try { Save-Settings $s } catch { Write-CrashDecision 'could not persist CrashSeen' }
     }
-    elseif ((Show-Msg "The game crashed.`n`nSave the logs to your desktop for a bug report? They show what you were doing (mission, place) and why it crashed." 'YesNo' 'Question') -eq 'Yes') { Save-Logs }
+    if ($a -eq 'Yes') { Send-CrashReport $false }
+    elseif ($a -in 'No','Save') { Write-CrashDecision 'local save selected'; Save-Logs }
+    elseif ($a -eq 'Cancel') { Write-CrashDecision 'dismissed' }
     # A 'device removed' crash with the AMD crash fix off on this card: offer it.
     if ($hw.IsAMD -and $s.CrashFix -eq 'Auto' -and $hw.Gen -ne 'RDNA2') {
         if ($tail -match 'device removed') {
