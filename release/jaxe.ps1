@@ -280,7 +280,7 @@ $Defaults = [ordered]@{
     GameDir = ''; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'On'; Window = 'Borderless'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = '16x (all textures)'; HdrPaperWhite = '200'; BackgroundFps = '15'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Purple'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; DepthOfField = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -3727,22 +3727,40 @@ function Install-Update($r) {
     catch { Show-Msg "Installed $build. Restart the launcher manually. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null }
     if ($f) { $f.Close() }
 }
-function Check-Update {
-    # Updates come from the GitHub releases (downloads from git.gtahub.st stalled just before their end, so the update
-    # never finished); git.gtahub.st only when GitHub can't be reached.
-    $h = @{ 'User-Agent' = 'jaxe-launcher' }
-    try { $r = Invoke-RestMethod "https://api.github.com/repos/$MirrorRepo/releases/latest" -Headers $h -TimeoutSec 10 }
-    catch {
-        try { $r = Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$Repo/releases/latest" -Headers $h -TimeoutSec 10 }
-        catch { Show-Msg "Could not check for updates: $($_.Exception.Message)" 'OK' 'Warning' | Out-Null; return }
+# With -BeforePlay only an explicit true allows this Play attempt to continue.
+function Check-Update([switch]$BeforePlay) {
+    $r = Invoke-Background {
+        param($mirror, $repo)
+        $ErrorActionPreference = 'Stop'
+        $h = @{ 'User-Agent' = 'jaxe-launcher' }
+        try { Invoke-RestMethod "https://api.github.com/repos/$mirror/releases/latest" -Headers $h -TimeoutSec 10 }
+        catch {
+            try { Invoke-RestMethod "https://git.gtahub.st/api/v1/repos/$repo/releases/latest" -Headers $h -TimeoutSec 10 }
+            catch { [pscustomobject]@{ Error = $_.Exception.Message } }
+        }
+    } @($MirrorRepo, $Repo) 22
+    if ($script:closing) { return }
+    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v.+\.zip$' } | Select-Object -First 1
+    $latest = if ($asset) { $asset.name -replace '^jaxe-v|\.zip$', '' }
+    $new = ConvertTo-Version $latest
+    $mine = ConvertTo-Version $Version
+    if (-not $new) {
+        $reason = if ($r.Error) { "Could not check for updates: $($r.Error)" }
+                  elseif (-not $r) { 'Could not reach the update server.' }
+                  else { 'No valid release of this build found.' }
+        if ($BeforePlay) { return ((Show-Msg "$reason`nPlay the installed version anyway?" 'YesNo' 'Warning') -eq 'Yes') }
+        Show-Msg $reason 'OK' 'Warning' | Out-Null
+        return
     }
-    $asset = @($r.assets | Where-Object { $_.name -like 'jaxe-v*.zip' }) | Select-Object -First 1
-    $latest = if ($asset -and $asset.name -match '^jaxe-v(.+)\.zip$') { $Matches[1] } else { $null }
-    if (-not $latest) { Show-Msg 'No release of this build yet.' | Out-Null; return }
-    $new = ConvertTo-Version $latest; $mine = ConvertTo-Version $Version
-    if (-not $mine -or ($new -and $new -gt $mine)) {
-        if ((Show-Msg "New version $latest (you have $(if ($Version) { $Version } else { 'an unknown version' })). Install it now?`nYour settings, saves, shader cache and logs stay." 'YesNo' 'Question') -eq 'Yes') { Install-Update $r }
-    } else { Show-Msg "You have the latest version ($Version)." | Out-Null }
+    if (-not $mine -or $new -gt $mine) {
+        $question = "New version $latest (you have $(if ($Version) { $Version } else { 'an unknown version' })). Install it now?`nYour settings, saves, shader cache and logs stay."
+        if ($BeforePlay) {
+            $answer = Show-Msg "$question`nChoose No to play the installed version or Cancel to stay in the launcher." 'YesNoCancel' 'Question'
+        } else { $answer = Show-Msg $question 'YesNo' 'Question' }
+        if ($answer -eq 'Yes') { Install-Update $r | Out-Null }
+        if ($BeforePlay) { return ($answer -eq 'No') }
+    } elseif ($BeforePlay) { return $true }
+    else { Show-Msg "You have the latest version ($Version)." | Out-Null }
 }
 
 # A desktop shortcut with jaxe's icon, made once (deleting it is respected unless $force is set from Tools).
@@ -10270,7 +10288,7 @@ $uiWinXaml = @'
     <!-- launch dock -->
     <Border x:Name="Dock" Grid.Column="1" Grid.Row="2" Margin="26,16,26,22" CornerRadius="20" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" Padding="18,12,12,12">
       <Grid>
-        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <Border x:Name="DockIcon" Width="46" Height="46" CornerRadius="8" VerticalAlignment="Center" Background="{DynamicResource GoodSoftBrush}" Cursor="Hand">
           <TextBlock x:Name="DockGlyph" Text="&#xE73E;" FontFamily="{StaticResource Icons}" FontSize="18" Foreground="{DynamicResource GoodBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
@@ -10283,7 +10301,10 @@ $uiWinXaml = @'
           </StackPanel>
           <TextBlock x:Name="DockSummary" Margin="0,5,0,0" TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" FontSize="13.5" Foreground="{DynamicResource MutedBrush}"/>
         </StackPanel>
-        <Button x:Name="PlayBtn" Grid.Column="2" Style="{StaticResource PlayBtn}">
+        <CheckBox x:Name="CheckOnPlay" Grid.Column="2" Style="{StaticResource Check}" Margin="0,0,20,0" VerticalAlignment="Center">
+          <TextBlock x:Name="CheckOnPlayLabel" Text="Check for updates" Foreground="{DynamicResource TextBrush}" FontSize="13" VerticalAlignment="Center"/>
+        </CheckBox>
+        <Button x:Name="PlayBtn" Grid.Column="3" Style="{StaticResource PlayBtn}">
           <StackPanel Orientation="Horizontal">
             <TextBlock x:Name="PlayGlyph" Text="&#xE768;" FontFamily="{StaticResource Icons}" FontSize="17" VerticalAlignment="Center" Margin="0,1,14,0"/>
             <TextBlock x:Name="PlayText" Text="PLAY" FontFamily="{StaticResource Display}" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -10302,7 +10323,7 @@ $uiWinXaml = @'
 $script:uiWin = [Windows.Markup.XamlReader]::Parse($uiWinXaml)
 foreach ($nm in 'Frame', 'Root', 'NavHost', 'VerLabel', 'VerText', 'VersionsBtn', 'UpdBtn', 'SearchBox', 'SearchPh', 'SearchText', 'SearchKey', 'SearchClear', 'BtnMin', 'BtnMax', 'BtnClose',
     'Body', 'InspCol', 'Scroll', 'PagesHost', 'Insp', 'InspBody', 'Toast', 'ToastGlyph', 'ToastText', 'Busy', 'SpinRot', 'BusyTitle', 'BusySub',
-    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
+    'Dock', 'DockIcon', 'DockGlyph', 'DockEyebrow', 'TweakChip', 'TweakText', 'DockSummary', 'CheckOnPlay', 'CheckOnPlayLabel', 'PlayBtn', 'PlayGlyph', 'PlayText', 'PlayKey') {
     Set-Variable -Name ('ui' + $nm) -Scope Script -Value $script:uiWin.FindName($nm)
 }
 $f = $script:uiWin
@@ -10352,6 +10373,12 @@ function Set-UiBusy([bool]$on, [string]$title = '', $sub = $null) {
 function Update-UiNow { try { $script:uiWin.Dispatcher.Invoke([Action] { }, [Windows.Threading.DispatcherPriority]::Background) } catch { } }
 
 # Glow under Play in the accent colour.
+Reg-T $uiCheckOnPlayLabel 'tool.Check Updates' $null '' 'Text' { param($v) if ($v -eq 'Check Updates') { 'Check for updates' } else { $v } }
+Reg-T $uiCheckOnPlay 'ui.checkOnPlayTip' 'Check for a newer Jaxe release every time you press Play. Ask before installing.' '' 'ToolTip'
+$uiCheckOnPlay.Add_Click({
+    $s.CheckUpdatesOnPlay = if ($uiCheckOnPlay.IsChecked) { 'On' } else { 'Off' }
+    Save-Settings $s
+})
 Reg-T $uiPlayText 'btn.play' $null '' 'Text' { param($v) ($v -replace ('\s*[-' + [char]0x2013 + ']\s*F5\s*$'), '').Trim().ToUpper() }
 Reg-T $uiDockEyebrow 'footer.launchWith'
 Reg-T $uiSearchPh 'search.placeholder'
@@ -12510,6 +12537,7 @@ function Set-DockSummary([string]$sum) {
 function Show-Tier {
     if (-not $script:ready) { return }
     Read-Form
+    $uiCheckOnPlay.IsChecked = ($s.CheckUpdatesOnPlay -eq 'On')
     Sync-AutoHideHelp
     Sync-UiScale
     $prof = Get-SeriesProfile $hw $s
@@ -12612,6 +12640,7 @@ function Apply-Language {
 # =============================== Play ===============================
 $uiPlayBtn.Add_Click({
     Read-Form; Save-Settings $s
+    if ($s.CheckUpdatesOnPlay -eq 'On' -and -not (Check-Update -BeforePlay)) { return }
     if (-not (Read-TitleInfo $s.GameDir)) { Select-Page 0 }
     $opt = [string](Get-Launch $hw $s).Env.JAXE_SHADER_OPT
     $had = $s.ShaderOptSeen -or ((Test-Path -LiteralPath $Cache) -and (Get-ChildItem -LiteralPath $Cache -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1))
