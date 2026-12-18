@@ -1966,7 +1966,9 @@ function Get-ViseInfo {
 # the old built-in co-op. Fetched on first use into sixm\, not shipped: its standalone package's mods tree (a host DLL
 # the mods folder loader loads, which loads mods\sixm\*.dll), with sixm.dll from its newest release. In mods\ only
 # while the option is on. sixm updates itself in game (F8, update now); Tools > Update Multiplayer fetches the newest.
-$SixmRepo = 'traidy2222/sixm'
+# jaxe ships its own FasterMP (sixm's new name) build: story mode players near each other share traffic, people and
+# police. Its sixm.dll and sixm_host.dll ride on every jaxe release; the in-game self-update is off in that build.
+$SixmRepo = 'JaxeMaster/Jaxe'
 $SixmDir = Join-Path $Root 'sixm'
 $SixmNeed = @('sixm_host.dll', 'sixm\sixm.dll')
 function Get-Sixm([bool]$fresh = $false) {
