@@ -6,6 +6,25 @@ An Xbox Series compatibility layer for Windows, tuned for AMD Radeon cards (RX 6
 `jaxe Launcher.cmd`, pick your own copy's folder, choose your graphics card's profile (yours is marked) and press Play. The first start compiles
 shaders once (a progress bar shows it).
 
+**Check the installation** if the game or Compile Shaders exits immediately. Keep
+`jaxe Launcher.cmd` and `jaxe.ps1` beside the `bin` directory. Extract the full ZIP to
+a new folder so `bin/jaxe.exe`, `bin/D3D12` and `bin/shader-replace` come from the same
+release. A source build produces `target/release/jaxe.exe`. A script looking for
+`victory.exe` targets a different executable. If you have set `JAXE_SHADER_REPLACE`,
+check that it points to the matching replacement shader directory.
+
+**Report shader compilation errors** using **Tools > Save Logs** after a failed
+compile. The manual ZIP includes the latest completed attempt's output and exit
+code. Review it before sharing. Automatic game reports exclude these compiler logs.
+
+**Multiplayer** is on the **Mods** page. Enable **Mods (mods folder)** and
+**Multiplayer (FasterMP, F7)**, then use **F7** in free roam to open the server browser.
+
+**DualSense** adaptive triggers are enabled automatically with the native PlayStation
+controller path. Connect the controller before starting the game so the launcher
+can select that path. Set `JAXE_DS_TRIGGER_STRENGTH` to `strong`, `medium`, `weak`
+or `off` to adjust the resistance. Use USB for the controller's audio haptics.
+
 **Switch versions** by clicking the version number in the sidebar or opening
 **Tools → Switch Version**. Pick a stable [GitHub release](https://github.com/JaxeMaster/Jaxe/releases)
 and confirm the install. Close the game first. The launcher checks the ZIP size and SHA-256,
