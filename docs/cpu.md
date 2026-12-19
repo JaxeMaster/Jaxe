@@ -53,8 +53,9 @@ processors. Above 16 it requests eight workers. Direct launches above 16
 retain the RAM-based limit. The older RX 6000 package keeps its launcher
 request of eight above 12. An explicit storage count always wins.
 
-The optional `JAXE_CPU_BALANCED=1` preset in the launcher's Advanced
-switches applies to the current engine on 8–16 logical processors. It keeps
+On the current engine the launcher automatically enables balancing for
+Ryzen desktops and laptops with 8–16 logical processors. It reads the CPU
+name from Windows independently of the graphics card. The preset keeps
 the five native recording contexts, assigns one shader and pipeline worker
 per three processors and moves Opus decoding to one worker per four
 processors, rounding down. Jaxe records graphics commands on the title's
@@ -67,14 +68,31 @@ leaves XMA, DSP, storage priority and Radeon driver limits alone.
 | 12 | 3 | 5 | 4 | 3 |
 | 16 | 4 | 5 | 5 | 4 |
 
-An explicit Compile Threads selection or individual Advanced switch takes
-precedence over the preset. When launching the executable directly, set
-`JAXE_SUBRENDER_WORKERS`, `JAXE_PRELOAD_THREADS` and `JAXE_APU_WORKERS`
-individually to reproduce the table. Remove the preset to return to the
-usual recording, compilation and audio settings.
+Explicit shader build settings and individual Advanced switches take
+precedence. `JAXE_CPU_BALANCED=0` disables the preset. `JAXE_CPU_BALANCED=1`
+enables it on any CPU with 8–16 threads on the current engine. Direct
+launches can reproduce the table by setting `JAXE_SUBRENDER_WORKERS`,
+`JAXE_PRELOAD_THREADS` and `JAXE_APU_WORKERS` individually.
 
-On 16 threads compare `JAXE_DSTORAGE_WORKERS=4` with `8` before testing
-the preset. On 12 threads compare `3` with `4` if textures arrive late.
+### Checking the preset on your PC
+
+Balancing starts on for eligible Ryzen PCs. No extra game starts are
+scheduled. With **Shader build threads** on Auto, empty Advanced switches
+and the same power mode, choose **Run benchmark** twice. The first complete
+lap measures balancing and the second measures the original recording,
+shader and audio settings. Both use the same storage budget and placement.
+The comparison skips failed runs, respawns and custom benchmark overrides.
+
+The launcher keeps balancing on if average FPS improves by at least 2%
+and the 1% low holds or improves. Otherwise it switches off. The 2% margin
+is a heuristic for run-to-run variation. Two runs can still be affected by
+cache warm-up, background load and the benchmark's 60 FPS cap. The result
+applies to the same launcher version, CPU, thread count, RAM, GPU, driver
+and shader wave width. Delete `logs\cpu-balance.json` to repeat the pair.
+
+For a separate storage test, set `JAXE_CPU_BALANCED=0` and compare
+`JAXE_DSTORAGE_WORKERS=4` with `8` on 16 threads.
+On 12 threads compare `3` with `4` if textures arrive late.
 Keep storage priority fixed. Record p95 and p99 frame times, frames over
 50 ms per minute, late textures, audio gaps and startup time. Fewer
 workers may reduce competition while driving but also delay texture

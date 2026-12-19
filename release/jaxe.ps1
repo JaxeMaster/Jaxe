@@ -292,7 +292,7 @@ function Get-Hardware {
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
         Threads = [Environment]::ProcessorCount
-        Cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name.Trim()
+        Cpu = ([string](Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name)).Trim()
     }
 }
 
@@ -1068,6 +1068,31 @@ function Set-LensEffects($hw, $s, $envMap) {
     if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
 }
 
+# Try balancing immediately. Two ordinary benchmark runs can override the
+# hardware default. Never start another game or use unrelated play sessions.
+function Get-RyzenBalance($hw, $s) {
+    $key = @($Version, $hw.Cpu, $hw.Threads, $hw.RamGB, $hw.Gpu, $hw.DriverVersion, $s.WaveWidth) -join '|'
+    $path = Join-Path $Root 'logs\cpu-balance.json'
+    $saved = $null
+    if ([IO.File]::Exists($path)) {
+        try { $saved = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop }
+        catch { $saved = $null }
+    }
+    if ($saved.Key -ne $key) { $saved = $null }
+    if ($saved.Enabled -is [bool]) { return @{ Enabled = $saved.Enabled } }
+    # Only compare the standard route. Ignore custom measurements and overrides.
+    if ($s._Bench -eq '1' -and !$s.Extra -and $s.CompileThreads -eq 'Auto' -and
+        !(Test-Path -LiteralPath (Join-Path $Root 'bench\card-times'))) {
+        $trial = @{ Key = $key }
+        if ($saved.Fps -is [ValueType] -and $saved.Low -is [ValueType] -and $saved.Fps -gt 0 -and $saved.Low -gt 0) {
+            $trial.Fps = $saved.Fps
+            $trial.Low = $saved.Low
+        }
+        return @{ Enabled = !$trial.Fps; Trial = $trial }
+    }
+    return @{ Enabled = $true }
+}
+
 function Get-Launch($hw, $s, [switch]$ForGame) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -1466,7 +1491,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     $e.JAXE_RAIN_FIX = $(if ($s.RainFix -eq 'Off') { '0' } else { '1' })
     # HDR10 output (needs Windows HDR on for the monitor; else the picture stays SDR). SDR menus/HUD at 200 nits.
     if ($s.Hdr -eq 'On' -or ($s.Hdr -eq 'Auto' -and (Test-WindowsHdr))) { $e.JAXE_HDR = 1; $e.JAXE_HDR_PAPER_WHITE = $(if ("$($s.HdrPaperWhite)" -match '^\d+$') { [int]$s.HdrPaperWhite } else { 200 }) }
-    # Auto compile threads: 3/4 of the CPU on every PC (the Low-end cut to 'medium' made first starts much slower; 15.2 reports).
+    # Auto uses the engine budget unless the CPU preset below reserves more threads for play.
     # Shader build threads picked by hand (System tab): a crash while the shaders are built (amdxc64 in the log) on
     # some drivers goes away with fewer at once.
     # On an AMD card the driver's own shader compiler (amdxc64) does not survive a heavy parallel load: the
@@ -1501,10 +1526,18 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # The RX 6000 shader set owns its variants: the lighting fix must not replace them.
     if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
-    # Optional launcher preset for shared CPUs. Keep the five native recording
-    # contexts, limit shader translation and move Opus decoding off the title
-    # threads. The compile selector and individual Extra switches win.
-    if (!$oldEngine -and $extra.JAXE_CPU_BALANCED -eq '1' -and $hw.Threads -ge 8 -and $hw.Threads -le 16) {
+    # IsAMD identifies the GPU. Use the processor name for Ryzen desktops and laptops.
+    $canBalance = !$oldEngine -and $hw.Threads -ge 8 -and $hw.Threads -le 16
+    $balance = $extra.JAXE_CPU_BALANCED -eq '1'
+    $cpuTrial = $null
+    if ($canBalance -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_CPU_BALANCED') -and $hw.Cpu -match '\bRyzen\b') {
+        $choice = Get-RyzenBalance $hw $s
+        $balance = $choice.Enabled
+        $cpuTrial = $choice.Trial
+    }
+    # Keep the five native recording contexts. Explicit worker settings win.
+    if ($canBalance -and $balance) {
+        $e.JAXE_CPU_BALANCED = '1'
         $e.JAXE_SUBRENDER_WORKERS = 5
         if (!$e.Contains('JAXE_PRELOAD_THREADS') -and !$extra.Contains('JAXE_PRELOAD_CPU')) {
             $e.JAXE_PRELOAD_THREADS = [int][Math]::Floor($hw.Threads / 3)
@@ -1601,6 +1634,9 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
             New-Item -ItemType Directory -Force (Join-Path $bd "$TitleId\saves") | Out-Null
             Copy-Item -Path (Join-Path $benchSave '*') -Destination (Join-Path $bd "$TitleId\saves") -Recurse -Force
             $e.JAXE_DATA_DIR = $bd
+        }
+        if ($cpuTrial) {
+            $cpuTrial | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $script:benchDir 'cpu-trial.json') -Encoding UTF8
         }
         $sum += ', BENCHMARK RUN'
     }
@@ -3220,6 +3256,8 @@ function Start-Benchmark($s, $hw) {
     $b = [ordered]@{ _Bench = '1' }; foreach ($k in $s.Keys) { $b[$k] = $s[$k] }
     foreach ($k in $BenchPreset.Keys) { if ($b.Contains($k)) { $b[$k] = $BenchPreset[$k] } }
     # Test runs only: JAXE_BENCH_SET='D_x=v;D_y=w' measures one setting against the preset (the preset is unchanged).
+    # Start-Game clears JAXE_* before Get-Launch. Mark custom runs here.
+    if ($env:JAXE_BENCH_SET) { $b._Bench = 'custom' }
     foreach ($kv in "$env:JAXE_BENCH_SET" -split ';') { if ($kv -match '^\s*(\w+)=(.*)$' -and $b.Contains($Matches[1])) { $b[$Matches[1]] = $Matches[2].Trim() } }
     $script:benchDir = $null
     $r = Start-Game $b $hw
@@ -10658,7 +10696,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Turns off the RX 9000 weapon reticle fix (alternate reticle rendering, credit Guru#3934). On by default on RX 9000.')
         ,@('JAXE_CORES', 'free', 'Leave unset for automatic CPU placement. Try free for Windows scheduling, split_l3 for separate task and recording pools, fast for preferred cores or title for the game core mapping.')
         ,@('JAXE_DSTORAGE_WORKERS', '4', 'Storage decompression workers. The current engine uses 3 on 12 threads and 4 on 16. Compare 4 with 8 on a 16-thread CPU. Watch for late textures.')
-        ,@('JAXE_CPU_BALANCED', '1', 'Test on 8-16 CPU threads. Keep 5 recording threads, limit automatic shader workers and offload Opus audio. Individual worker settings take precedence.')
+        ,@('JAXE_CPU_BALANCED', '0', 'Automatic on Ryzen with 8-16 threads. Two standard benchmark runs check FPS and 1% lows. Set 0 to disable or 1 to force on 8-16 threads. Individual worker settings win.')
         ,@('JAXE_APU_WORKERS', '1', 'Sound: Opus decoding on our own time-critical thread instead of the game''s (0-4 workers, 0 = off). For crackling sound.')
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')

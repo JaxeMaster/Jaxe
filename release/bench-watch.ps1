@@ -2,6 +2,29 @@
 # then scores the lap window of the newest logs\perf-*.csv and writes result.txt beside tp-log.txt.
 param([Parameter(Mandatory)][string]$Dir, [string]$Root, [int]$MaxMin = 25, [switch]$Quiet)
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
+# Compare complete, death-free laps only. Reading the trial from this run's
+# directory prevents a failed or unrelated benchmark from changing the choice.
+function Save-CpuTrial($Dir, $Root, $Fps, $Low) {
+    $path = Join-Path $Dir 'cpu-trial.json'
+    if (![IO.File]::Exists($path)) { return }
+    try {
+        $trial = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+        if (!$trial.Key -or $Fps -le 0 -or $Low -le 0) { return }
+        if (!$trial.Fps) {
+            $result = @{ Key = $trial.Key; Fps = $Fps; Low = $Low }
+            $message = 'Ryzen balancing was on. Run the benchmark again to compare it with the original worker settings.'
+        } else {
+            # Allow for run-to-run noise and reject a drop in 1% lows.
+            $keep = $trial.Fps -ge (1.02 * $Fps) -and $trial.Low -ge $Low
+            $result = @{ Key = $trial.Key; Enabled = $keep }
+            $state = if ($keep) { 'on' } else { 'off' }
+            $message = 'Ryzen balancing set to {0}. Balanced {1:N1} FPS (1% low {2:N1}), original {3:N1} FPS (1% low {4:N1}).' -f $state, $trial.Fps, $trial.Low, $Fps, $Low
+        }
+        $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Root 'logs\cpu-balance.json') -Encoding UTF8 -ErrorAction Stop
+        $message
+    } catch { 'Could not save the Ryzen benchmark comparison.' }
+}
+
 $done = Join-Path $Dir 'done.txt'
 $until = (Get-Date).AddMinutes($MaxMin)
 while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $until) {
@@ -38,6 +61,11 @@ else {
         $prep = ($rows | ForEach-Object { [double]$_.preparing_ms } | Measure-Object -Average).Average
         $gw = ($rows | ForEach-Object { [double]$_.gpu_wait_ms } | Measure-Object -Average).Average
         $out += ('host: preparing {0:N1} ms, waiting for card {1:N1} ms, process CPU {2:N0}%' -f $prep, $gw, $cpu)
+        if (!$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
+            !($lines -match '(stopped|failed).*unix=')) {
+            $comparison = Save-CpuTrial $Dir $Root $avg $low1
+            if ($comparison) { $out += $comparison }
+        }
     }
 }
 $out += "perf log: $($csv.FullName)"
