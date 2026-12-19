@@ -5619,6 +5619,14 @@ function Start-Compile {
         # A read-only log folder should still allow compilation in the console.
         Show-Msg 'Unable to save the compiler log. Progress will appear in a separate window.' 'OK' 'Warning' | Out-Null
     }
+    # Save the identity of this attempt, even if the player updates before exporting logs.
+    $compileStarted = [DateTime]::UtcNow.ToString('o')
+    $compileVersion = if ($Version -match '^\d+(?:\.\d+){1,3}\z') { $Version } else { 'unknown' }
+    $compileHash = 'unknown'
+    if ($redirect.Count) {
+        try { $compileHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash }
+        catch { Write-Verbose 'Compiler hash unavailable' }
+    }
     try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru @redirect }
     catch {
         Show-Msg "Could not start the shader compiler. Check access to the engine and logs\compile folder. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null
@@ -5653,7 +5661,12 @@ function Start-Compile {
         $p.WaitForExit()
         $exit = $p.ExitCode
         if ($redirect.Count) {
-            try { [IO.File]::WriteAllText("$prefix.txt", "exit_code=$exit") }
+            try {
+                [IO.File]::WriteAllLines("$prefix.txt", [string[]]@(
+                    "exit_code=$exit", "started_utc=$compileStarted",
+                    "launcher_version=$compileVersion", "engine_sha256=$compileHash"
+                ))
+            }
             catch { Write-Verbose $_ }
         }
     } finally {

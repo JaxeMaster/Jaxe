@@ -72,6 +72,8 @@ try {
     if ($message -notmatch '60 seconds' -or $message -notmatch 'Compile Shaders' -or
         $message -notmatch 'Save Logs' -or $script:busy -or $script:bgBusy) { throw "No stall recovery prompt - $message" }
     if (Get-LaunchDiagnosis 'unrelated precompile stalled during a previous run') { throw 'Unrelated stall text matched' }
+    $Version = '2026.12.18.17'
+    $expectedHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256).Hash
     foreach ($exitCode in 3, 0, 1) {
         Start-Compile
         if ($script:busy -or $script:bgBusy) { throw 'Busy state stuck' }
@@ -79,6 +81,8 @@ try {
         if ($script:message -notmatch $expected[$exitCode]) { throw "Wrong outcome for $exitCode - $message" }
     }
     if ($message -notmatch 'shader-replace') { throw 'Missing setup diagnosis for compiler' }
+    # A launcher update between Compile and Save Logs must not relabel an old failure.
+    $Version = '2026.12.18.18'
     # Ordinary gameplay logs cannot push the failed compile out of the manual export.
     [void][IO.Directory]::CreateDirectory("$Root\logs")
     foreach ($i in 1..8) { [IO.File]::WriteAllText("$Root\logs\other-$i.log", "ordinary") }
@@ -96,6 +100,10 @@ try {
             $text = $lines -join ' '
             if ($text -notmatch 'job 2/4' -or $text -notmatch 'diagnostic for attempt 1' -or
                 $text -notmatch 'exit_code=1' -or $text -match 'attempt [03]|synthetic-secret') { throw 'Mismatched or unredacted compile output' }
+            if (!$text.Contains('launcher_version=2026.12.18.17') -or !$text.Contains("engine_sha256=$expectedHash") -or
+                $text -notmatch 'started_utc=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z' -or $text.Contains($Exe)) {
+                throw 'Missing or incorrect build identity or timestamp in the compile record'
+            }
         } finally { $zip.Dispose() }
     }
     $game = Join-Path $Root 'logs\run-20261217-123456.log.err'
@@ -106,7 +114,16 @@ try {
             if ($zip.Entries.Name -match '^precompile-') { throw 'Unrelated compiler logs in game report' }
         } finally { $zip.Dispose() }
     }
-    'PASS missing engine, precompile success, empty list, failure, local exports and game report isolation'
+    # Metadata failures must never block the compile or copy arbitrary text from version.txt.
+    function Get-FileHash { throw 'Read denied' }
+    $Version = 'untrusted-version-text'
+    $exitCode = 0
+    Start-Compile
+    $result = Get-ChildItem -LiteralPath "$Root\logs\compile" -Filter '*.txt' | Sort-Object Name -Descending | Select-Object -First 1
+    $status = [IO.File]::ReadAllText($result.FullName)
+    if (!$status.Contains('exit_code=0') -or !$status.Contains('engine_sha256=unknown') -or
+        !$status.Contains('launcher_version=unknown') -or $status.Contains($Version)) { throw 'Invalid metadata fallback' }
+    'PASS missing engine, precompile success, empty list, failure, local exports, build identity and game report isolation'
 } finally {
     $env:TEMP = $oldTemp
     Remove-Item Env:JAXE_* -ErrorAction SilentlyContinue
