@@ -13,7 +13,7 @@ foreach ($node in $ast.FindAll({param($n)
 Add-Type -AssemblyName System.Windows.Forms
 function Use-Engine {}
 function TL($key,$fallback) { $fallback }
-function Get-Process {}
+function Get-Process { $script:processes }
 function Initialize-Cache {}
 function Get-Launch { @{ Env=@{} } }
 function Show-Msg($text) { $script:message = $text }
@@ -50,7 +50,23 @@ try {
     $Exe = Join-Path $Root 'missing.exe'
     Start-Compile
     if ($message -notmatch 'missing') { throw 'No message for missing executable' }
+    $script:barPid = 21
+    $script:processes = @([pscustomobject]@{Id=21},[pscustomobject]@{Id=22})
+    Start-Compile
+    if ($message -notmatch 'Close the game') { throw 'Real game should still block the compiler' }
+    $script:processes = $script:processes[0]
+    $ExeMain = $Exe
+    [IO.File]::WriteAllText($Exe, 'current')
+    [IO.File]::WriteAllText("$Exe.new", 'pending')
+    Start-Compile
+    if ($message -notmatch 'GPU check' -or [IO.File]::ReadAllText($Exe) -ne 'current' -or
+        ![IO.File]::Exists("$Exe.new")) { throw 'Tried to replace the running probe executable' }
     $Exe = $engine
+    $exitCode = 0
+    Start-Compile
+    if ($message -notmatch 'Shaders compiled|Shader cache prepared') { throw "Probe blocked compilation - $message" }
+    $script:barPid = $null
+    $script:processes = $null
     $exitCode = 2
     Start-Compile
     if ($message -notmatch '60 seconds' -or $message -notmatch 'Compile Shaders' -or
