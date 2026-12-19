@@ -1379,11 +1379,11 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # Every card (2026-12-16): a Win10 RX 6000/7000 player with more than 10 GB kept a 4K swap chain (small, scaled window)
     # until JAXE_PRESENT_CAP=1; the cap only makes the presented buffers the monitor's size. JAXE_PRESENT_CAP=0 in Extra turns it off.
     if (-not $e.Contains('JAXE_PRESENT_CAP')) { $e.JAXE_PRESENT_CAP = 1 }
-    # Keep the existing wait policy at 12+ threads. Leave storage sizing to the runtime
-    # through 12 logical processors so a 6C/12T CPU has three unpack workers.
+    # Let the current engine budget storage through 16 logical processors.
+    # Preserve the rollback engine's existing request above 12.
     $e.JAXE_MEMORY_ORPHANS = 1
     if ($hw.Threads -ge 12) { $e.JAXE_WAIT_SPIN_US = 50; $e.JAXE_JOIN_WAKE = 1 }
-    if ($hw.Threads -gt 12) { $e.JAXE_DSTORAGE_WORKERS = 8 }
+    if ($hw.Threads -gt 16 -or ($oldEngine -and $hw.Threads -gt 12)) { $e.JAXE_DSTORAGE_WORKERS = 8 }
     # 24 GB RAM or more: every compute pipeline is made while loading, none at its first use in play (players' 2-10 s
     # freezes since 2026.12.10.2 went with JAXE_LAZY_COMPUTE=0; it costs RAM, so 16 GB PCs keep the lazy preload).
     if ($hw.RamGB -ge 23) { $e.JAXE_LAZY_COMPUTE = 0 }
@@ -1501,6 +1501,16 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # The RX 6000 shader set owns its variants: the lighting fix must not replace them.
     if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    # Optional launcher preset for shared CPUs. Keep the five native recording
+    # contexts, limit shader translation and move Opus decoding off the title
+    # threads. The compile selector and individual Extra switches win.
+    if (!$oldEngine -and $extra.JAXE_CPU_BALANCED -eq '1' -and $hw.Threads -ge 8 -and $hw.Threads -le 16) {
+        $e.JAXE_SUBRENDER_WORKERS = 5
+        if (!$e.Contains('JAXE_PRELOAD_THREADS') -and !$extra.Contains('JAXE_PRELOAD_CPU')) {
+            $e.JAXE_PRELOAD_THREADS = [int][Math]::Floor($hw.Threads / 3)
+        }
+        $e.JAXE_APU_WORKERS = [int][Math]::Floor($hw.Threads / 4)
+    }
     # Only RX 9000 on the current engine has gameplay evidence. A custom shader
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     # Allow for the extra 1.3 GB measured on the RX 9070 XT.
@@ -10646,6 +10656,9 @@ function Show-SwitchesGuide {
         ,@('JAXE_RT_NO_UPDATE', '1', 'Testing: ray tracing structures rebuilt in full instead of updated.')
         ,@('JAXE_RT_FAST_BUILD', '1', 'Testing: ray tracing structures built faster but traced slower.')
         ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Turns off the RX 9000 weapon reticle fix (alternate reticle rendering, credit Guru#3934). On by default on RX 9000.')
+        ,@('JAXE_CORES', 'free', 'Leave unset for automatic CPU placement. Try free for Windows scheduling, split_l3 for separate task and recording pools, fast for preferred cores or title for the game core mapping.')
+        ,@('JAXE_DSTORAGE_WORKERS', '4', 'Storage decompression workers. The current engine uses 3 on 12 threads and 4 on 16. Compare 4 with 8 on a 16-thread CPU. Watch for late textures.')
+        ,@('JAXE_CPU_BALANCED', '1', 'Test on 8-16 CPU threads. Keep 5 recording threads, limit automatic shader workers and offload Opus audio. Individual worker settings take precedence.')
         ,@('JAXE_APU_WORKERS', '1', 'Sound: Opus decoding on our own time-critical thread instead of the game''s (0-4 workers, 0 = off). For crackling sound.')
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')

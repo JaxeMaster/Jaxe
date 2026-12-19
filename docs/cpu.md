@@ -15,11 +15,71 @@ frame cap and shader cache. Compare frame times and stutters over several runs.
 | `JAXE_DSP_FMA` | Use AVX2 and FMA for mono convolution when both are available. Fused operations can change the last bits of the audio samples. | Set `0` to use the scalar calculation. |
 | `JAXE_DSTORAGE_WORKERS` | Size the decompression pool using logical processors and RAM, with the launcher defaults below. | Use a positive number up to 64, or `auto` for a quarter of the logical processors, rounded down and limited to 2–8 workers or one on a single processor. |
 
-The launcher leaves storage sizing to Jaxe through 12 logical processors. A 4C/8T machine
-gets two workers and a 6C/12T machine gets three. This leaves CPU time for rendering and
-shader compilation, with a possible cost to streaming throughput. Above 12 logical processors
-the launcher continues to request eight workers. Direct launches above 12 keep the previous
-RAM-based limit. Explicit worker counts take precedence.
+## CPU placement
+
+Leave `JAXE_CORES` unset to select placement at startup. The log shows the
+process mask, physical and logical counts, fastest processors, L3 sizes in
+bytes with their processor masks, the selected mode and the reason.
+
+- Two L3 domains can split task and recording work when they have equal
+  nonzero capacity, equal numbers of logical processors and a uniform core
+  class and SMT layout. Each domain must be whole and the two must cover
+  the process mask without overlap. This includes equal 32+32 MiB and
+  96+96 MiB pairs.
+- With unequal L3 sizes, such as a 96+32 MiB Ryzen 9 X3D layout, the OS
+  places the workers. Changing the order of the records cannot swap the
+  jobs between the larger and smaller cache.
+- Mixed core classes, including mobile Zen 5 and 5c, never trigger the
+  automatic split. The fastest class needs at least 14 available logical
+  processors and consistent L3 coverage for automatic binding. Smaller
+  classes, clipped cores and unsupported processor groups stay unbound.
+
+For comparison use `JAXE_CORES=free` to leave placement to the OS,
+`fast` to request the fastest class and largest cache, `split_l3` to try
+the two worker pools explicitly or `title` to use the title's core mapping.
+Manual `split_l3` still requires two disjoint masks of equal width covering
+the available processors, with at least four logical processors in each.
+It can split unequal cache sizes. Manual `fast` retains its 12-processor
+minimum. `JAXE_CCD_SINGLE=1` with `fast` requests one sufficiently large
+domain on a symmetric CPU.
+
+To inspect the host without launching a game, run
+`cargo test -p jaxe-hle inspect_host_topology -- --ignored --nocapture`.
+
+## Worker budgets
+
+The launcher leaves storage sizing to the current engine through 16 logical
+processors. Above 16 it requests eight workers. Direct launches above 16
+retain the RAM-based limit. The older RX 6000 package keeps its launcher
+request of eight above 12. An explicit storage count always wins.
+
+The optional `JAXE_CPU_BALANCED=1` preset in the launcher's Advanced
+switches applies to the current engine on 8–16 logical processors. It keeps
+the five native recording contexts, assigns one shader and pipeline worker
+per three processors and moves Opus decoding to one worker per four
+processors, rounding down. Jaxe records graphics commands on the title's
+recording threads. The shader count controls a separate pool. The preset
+leaves XMA, DSP, storage priority and Radeon driver limits alone.
+
+| Logical processors | Default storage workers | Preset recording | Preset shader and pipeline | Preset Opus |
+| --- | --- | --- | --- | --- |
+| 8 | 2 | 5 | 2 | 2 |
+| 12 | 3 | 5 | 4 | 3 |
+| 16 | 4 | 5 | 5 | 4 |
+
+An explicit Compile Threads selection or individual Advanced switch takes
+precedence over the preset. When launching the executable directly, set
+`JAXE_SUBRENDER_WORKERS`, `JAXE_PRELOAD_THREADS` and `JAXE_APU_WORKERS`
+individually to reproduce the table. Remove the preset to return to the
+usual recording, compilation and audio settings.
+
+On 16 threads compare `JAXE_DSTORAGE_WORKERS=4` with `8` before testing
+the preset. On 12 threads compare `3` with `4` if textures arrive late.
+Keep storage priority fixed. Record p95 and p99 frame times, frames over
+50 ms per minute, late textures, audio gaps and startup time. Fewer
+workers may reduce competition while driving but also delay texture
+delivery or shader compilation. On laptops keep the same power mode and
+graphics adapter.
 
 ## DirectStorage while driving
 

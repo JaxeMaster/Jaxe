@@ -10,9 +10,11 @@
 //! cores of a faster class.
 //!
 //! `JAXE_CORES` says what is done:
+//! - Unset: split only matched, whole L3 domains on uniform cores.
+//!   Let the OS place workers on asymmetric or incomplete layouts.
 //! - `split_l3`: assign the title's task and recording pools to
 //!   separate L3 domains. Leave mixed masks and other threads unrestricted.
-//! - `fast`, the default: the threads that run the title are bound to the
+//! - `fast`: the threads that run the title are bound to the
 //!   host's better cores ([`better`]), with the layer's threads that do a
 //!   frame's work beside them, and the title's masks are not passed on: the
 //!   host's scheduler spreads those threads over those cores. Every other
@@ -64,6 +66,9 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::modules::files::host;
 use crate::{HleModule, hle_export};
+
+mod topology;
+use topology::Topology;
 
 /// `GROUP_AFFINITY`.
 #[repr(C)]
@@ -151,7 +156,7 @@ fn described(relation: u32) -> Option<Vec<Vec<u8>>> {
         }
         at += size;
     }
-    Some(entries)
+    (at == bytes.len()).then_some(entries)
 }
 
 /// The `n` bytes of `bytes` at `at` as a number.
@@ -230,43 +235,18 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64, pin_single: bool) -> u64
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where the
-/// sizes of those caches differ (a processor with the stacked cache on one
-/// half of its cores), or one console-sized L3 domain when `JAXE_CCD_SINGLE=1`
-/// is set on symmetric multi-CCD CPUs; else all of that class. `None` where
-/// the host does not describe its cores or has several processor groups.
-fn better() -> Option<u64> {
-    /// A cache's entry: its level at 8, its size at 12, its processors'
-    /// mask at 40 and their group at 48.
-    const ENTRY: usize = 56;
-    let cores = classed_cores().ok()?;
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    let fast = cores
-        .iter()
-        .filter(|core| core.0 == fastest)
-        .fold(0, |all, core| all | core.1);
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
-        .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
-        .collect();
-    let under = largest_cache_mask(&caches, fast, single_ccd_on());
-    Some(if under & fast != 0 {
-        under & fast
-    } else {
-        fast
-    })
+/// Preferred processors in `fast` mode. Only consider cores the process can use.
+fn better(host: &Topology) -> u64 {
+    let fast = host.fastest();
+    let under = largest_cache_mask(&host.caches, fast, single_ccd_on());
+    if under == 0 { fast } else { under }
 }
 
 /// Fewest processors the title's threads are bound to (`fast`); fewer better ones bind nothing.
 const MIN_BOUND: u32 = 12;
 
 /// What `JAXE_CORES` asks for (the module's text).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     SplitL3,
     Fast,
@@ -274,29 +254,53 @@ enum Mode {
     Free,
 }
 
-/// The mode, read when first asked ([`start`]).
+fn topology() -> Option<&'static Topology> {
+    static HOST: OnceLock<Option<Topology>> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
+        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
+        let (mut allowed, mut system) = (0usize, 0usize);
+        if get(process, &mut allowed, &mut system) == 0 || allowed == 0 {
+            return None;
+        }
+        let cores = classed_cores().ok()?;
+        let caches = described(CACHE).unwrap_or_default();
+        Topology::from_records(allowed as u64, cores, &caches)
+    }).as_ref()
+}
+
+/// The mode, read when first asked (by [`start`]).
 fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("JAXE_CORES").as_deref().map(str::trim) {
-            Ok("split_l3") => Mode::SplitL3,
-            Ok("title") => Mode::Title,
-            Ok("free") => Mode::Free,
-            Ok("fast") => Mode::Fast,
-            // Not asked: split_l3 where the CPU has two equal L3 domains (dual-CCD Ryzen: 7950X, 9950X, 5950X...), so
-            // the title's task and recording pools each keep one L3; everything else as before (fast).
-            Err(_) if split_l3_pools().is_some() => {
-                tracing::info!("thread placement: two L3 domains found; split_l3 by default (JAXE_CORES=fast turns it off)");
-                Mode::SplitL3
-            }
-            Err(_) => Mode::Fast,
-            Ok(other) => {
+        let host = topology();
+        let asked = std::env::var("JAXE_CORES").ok();
+        let (mode, reason) = match asked.as_deref().map(str::trim) {
+            Some("split_l3") => (Mode::SplitL3, "explicit"),
+            Some("title") => (Mode::Title, "explicit"),
+            Some("free") => (Mode::Free, "explicit"),
+            Some("fast") => (Mode::Fast, "explicit"),
+            None => match host {
+                Some(h) if h.caches.len() > 2 && single_ccd_on() => {
+                    (Mode::Fast, "single CCD requested")
+                }
+                Some(h) => h.automatic(),
+                None => (Mode::Free, "unknown or multi-group topology"),
+            },
+            Some(other) => {
                 tracing::warn!("thread placement: unknown JAXE_CORES={other}; fast is used");
-                Mode::Fast
+                (Mode::Fast, "unrecognized setting")
             }
         };
-        if mode == Mode::Free {
-            tracing::info!("thread placement: JAXE_CORES=free; nothing is bound");
+        if let Some(h) = host {
+            tracing::info!(
+                ?mode, reason, allowed = listed(h.allowed), physical = h.cores.len(),
+                logical = h.allowed.count_ones(), fastest = listed(h.fastest()),
+                l3_bytes_and_masks = ?h.caches,
+                "thread placement: CPU topology"
+            );
+        } else {
+            tracing::info!(?mode, reason, "thread placement: single-group CPU topology unavailable");
         }
         mode
     })
@@ -328,26 +332,12 @@ fn bound_to() -> Option<usize> {
 }
 
 fn chosen() -> Option<usize> {
-    let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
-    let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
-    let (mut allowed, mut system) = (0usize, 0usize);
-    if get(process, &mut allowed, &mut system) == 0 {
-        tracing::warn!(
-            "thread placement: the host would not say the process's processors; nothing is bound"
-        );
-        return None;
-    }
-    let Some(better) = better() else {
+    let host = topology()?;
+    let allowed = host.allowed;
+    let wanted = better(host);
+    if wanted == 0 || wanted == allowed {
         tracing::info!(
-            "thread placement: the host does not describe its cores in one group; nothing is bound"
-        );
-        return None;
-    };
-    // (Inside what the process was started with.)
-    let wanted = better & allowed as u64;
-    if wanted == 0 || wanted == allowed as u64 {
-        tracing::info!(
-            processors = listed(allowed as u64),
+            processors = listed(allowed),
             "thread placement: the host's cores are all alike to the process; nothing is bound"
         );
         return None;
@@ -363,7 +353,7 @@ fn chosen() -> Option<usize> {
     }
     tracing::info!(
         bound = listed(wanted),
-        free = listed(allowed as u64),
+        free = listed(allowed),
         "thread placement: the title's threads and the layer's frame threads are bound to the host's better cores \
          as each starts; every other thread (pipeline compiles, the layer's writers, storage and XMA, the host \
          libraries' threads) runs on all of the process's processors"
@@ -708,21 +698,7 @@ const RECORDING_PROCESSORS: u64 = 0x1F00;
 fn split_l3_pools() -> Option<[u64; 2]> {
     static POOLS: OnceLock<Option<[u64; 2]>> = OnceLock::new();
     *POOLS.get_or_init(|| {
-        let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
-        let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
-        let (mut allowed, mut system) = (0usize, 0usize);
-        if get(process, &mut allowed, &mut system) == 0 || allowed == 0 {
-            return None;
-        }
-        let caches = described(CACHE)?;
-        let mut masks = caches.iter()
-            .filter(|c| c.len() >= 56 && c[8] == 3 && word(c, 48, 2) == 0)
-            .map(|c| word(c, 40, 8) & allowed as u64)
-            .filter(|m| m.count_ones() >= 4);
-        let (a, b) = (masks.next()?, masks.next()?);
-        if a & b != 0 || (a | b) != allowed as u64 || a.count_ones() != b.count_ones() || masks.next().is_some() {
-            return None;
-        }
+        let [a, b] = topology()?.split_masks()?;
         tracing::info!(tasks = listed(a), recording = listed(b), "Split L3 thread pools");
         Some([a, b])
     })
@@ -740,11 +716,11 @@ fn split_l3_present_core() -> u64 {
         let Some([tasks, _]) = split_l3_pools() else {
             return 0;
         };
-        let Ok(cores) = classed_cores() else { return 0 };
-        cores
-            .into_iter()
+        let Some(host) = topology() else { return 0 };
+        host.cores
+            .iter()
             .rev()
-            .map(|(_, m)| m)
+            .map(|&(_, m)| m)
             .find(|&m| m.count_ones() == 2 && m & tasks == m)
             .unwrap_or(0)
     })
@@ -860,10 +836,10 @@ fn local_worker(thread: *mut c_void, mask: usize) -> Option<(u64, u32)> {
         }
         let [tasks, recording] = split_l3_pools()?;
         let tasks = tasks & !split_l3_present_core();
-        let cores = classed_cores().ok()?;
+        let cores = &topology()?.cores;
         Some([
-            (tasks, preferred_order(tasks, &cores)?),
-            (recording, preferred_order(recording, &cores)?),
+            (tasks, preferred_order(tasks, cores)?),
+            (recording, preferred_order(recording, cores)?),
         ])
     }).as_ref()?;
     let (domain, order) = &layout[pool];
@@ -902,7 +878,7 @@ fn burst_worker(thread: *mut c_void, mask: usize) -> Option<(u64, u32)> {
             if std::env::var("JAXE_L3_BURST").as_deref() != Ok("1") {
                 return None;
             }
-            BurstPlan::new(split_l3_pools()?, split_l3_present_core(), &classed_cores().ok()?)
+            BurstPlan::new(split_l3_pools()?, split_l3_present_core(), &topology()?.cores)
         })
         .as_ref()?;
     let tid = host!("kernel32.dll", "GetThreadId": extern "system" fn(*mut c_void) -> u32)(thread);

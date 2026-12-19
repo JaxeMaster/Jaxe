@@ -39,6 +39,35 @@ $Defaults.Extra = 'JAXE_PRELOAD_THREADS=24'
 if ((Get-Launch $hw $Defaults).Env.JAXE_PRELOAD_THREADS -ne '24') {
     throw 'Max overrode the explicit worker request'
 }
+# Check the actual environment without launching the game.
+$Defaults.CompileThreads = 'Auto'
+$Defaults.Engine = 'Newest'
+foreach ($case in @(@(4,0,0), @(8,2,2), @(12,4,3), @(13,4,3), @(15,5,3), @(16,5,4), @(17,0,0), @(24,0,0))) {
+    $hw.Threads = $case[0]
+    $Defaults.Extra = ''
+    $map = (Get-Launch $hw $Defaults).Env
+    if ($hw.Threads -le 16) {
+        if ($map.Contains('JAXE_DSTORAGE_WORKERS')) { throw "Storage budget bypassed on $($hw.Threads) threads" }
+    } elseif ($map.JAXE_DSTORAGE_WORKERS -ne 8) { throw 'Large CPU storage policy changed' }
+    if ($map.Contains('JAXE_APU_WORKERS') -or $map.Contains('JAXE_SUBRENDER_WORKERS') -or
+        $map.Contains('JAXE_PRELOAD_THREADS')) { throw 'Balanced preset enabled by default' }
+    $Defaults.Extra = 'JAXE_CPU_BALANCED=1'
+    $map = (Get-Launch $hw $Defaults).Env
+    if ($case[1]) {
+        if ($map.JAXE_PRELOAD_THREADS -ne $case[1] -or $map.JAXE_APU_WORKERS -ne $case[2] -or
+            $map.JAXE_SUBRENDER_WORKERS -ne 5) { throw "Unexpected preset on $($hw.Threads) threads" }
+    } elseif ($map.Contains('JAXE_APU_WORKERS') -or $map.Contains('JAXE_SUBRENDER_WORKERS') -or
+        $map.Contains('JAXE_PRELOAD_THREADS')) { throw 'Preset applied outside 8-16 threads' }
+}
+$hw.Threads = 16
+$Defaults.Extra = 'JAXE_CPU_BALANCED=1;APU_WORKERS=0;JAXE_SUBRENDER_WORKERS=7;JAXE_DSTORAGE_WORKERS=8;JAXE_PRELOAD_CPU=6'
+$map = (Get-Launch $hw $Defaults).Env
+if ($map.JAXE_APU_WORKERS -ne '0' -or $map.JAXE_SUBRENDER_WORKERS -ne '7' -or
+    $map.JAXE_DSTORAGE_WORKERS -ne '8' -or $map.Contains('JAXE_PRELOAD_THREADS') -or
+    $map.JAXE_PRELOAD_CPU -ne '6') { throw 'Explicit worker settings lost precedence' }
+$Defaults.CompileThreads = 'Max'
+$Defaults.Extra = 'JAXE_CPU_BALANCED=1'
+if ((Get-Launch $hw $Defaults).Env.JAXE_PRELOAD_THREADS -ne 'max') { throw 'Balanced preset overrode Max' }
 $hw.Gen = 'RDNA2'
 $hw.Gpu = 'AMD Radeon RX 6700 XT'
 $hw.VramGB = 12
@@ -51,4 +80,8 @@ $Defaults.Engine = 'RX 6000 build'
 if ((Get-Launch $hw $Defaults).Env.JAXE_PRELOAD_THREADS -ne 'max') {
     throw 'The RX 6000 rollback engine must retain its own Max policy'
 }
-Write-Output 'Shader worker presets, Extra precedence and RX 6000 rollback passed.'
+$Defaults.Extra = 'JAXE_CPU_BALANCED=1'
+$map = (Get-Launch $hw $Defaults).Env
+if ($map.JAXE_DSTORAGE_WORKERS -ne 8 -or $map.Contains('JAXE_APU_WORKERS') -or
+    $map.Contains('JAXE_SUBRENDER_WORKERS')) { throw 'RX 6000 rollback worker defaults changed' }
+Write-Output 'CPU and shader worker presets, Extra precedence and RX 6000 rollback passed.'

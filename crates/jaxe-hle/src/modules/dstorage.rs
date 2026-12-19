@@ -685,8 +685,10 @@ fn memory_cap(ram_gib: Option<u64>) -> usize {
 
 /// On small CPUs the storage workers share processors with recording and
 /// shader compilation. Leave the majority available for those tasks.
+/// Through 16 logical processors keep the shared budget, even with ample
+/// RAM. Larger hosts keep their existing RAM tiers.
 fn dstorage_workers_for(ram_gib: Option<u64>, parallelism: usize) -> usize {
-    let budget = if parallelism <= 12 {
+    let budget = if parallelism <= 16 {
         shared_workers(parallelism)
     } else {
         parallelism
@@ -1829,13 +1831,23 @@ mod queue_tests {
 
     #[test]
     fn storage_worker_budget_reserves_small_cpu_capacity_and_honors_overrides() {
-        for (threads, expected) in [(1, 1), (4, 2), (8, 2), (12, 3), (16, 16), (24, 16)] {
+        for (threads, expected) in [
+            (1, 1), (4, 2), (8, 2), (11, 2), (12, 3), (13, 3), (15, 3),
+            (16, 4), (17, 16), (24, 16),
+        ] {
             let baseline = dstorage_workers_for(Some(64), threads);
             assert_eq!(workers_from(None, threads, baseline), expected);
             assert_eq!(workers_from(Some("0"), threads, baseline), expected);
             assert_eq!(workers_from(Some("8"), threads, baseline), 8);
         }
+        for ram in [None, Some(16), Some(24), Some(32), Some(64), Some(128)] {
+            assert_eq!(dstorage_workers_for(ram, 12), 3);
+            assert_eq!(dstorage_workers_for(ram, 16), 4);
+        }
         assert_eq!(dstorage_workers_for(Some(16), 24), 4);
+        assert_eq!(workers_from(Some("auto"), 16, 8), 4);
+        assert_eq!(workers_from(Some(" 9 "), 16, 4), 9);
+        assert_eq!(workers_from(Some("99"), 16, 4), 64);
         assert_eq!(workers_from(Some("auto"), 12, 8), 3);
         assert_eq!(workers_from(Some("auto"), 32, 16), 8);
     }
