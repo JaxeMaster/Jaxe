@@ -1,0 +1,42 @@
+"""Check a local Jaxe release ZIP before publishing it. Never run its contents."""
+
+import argparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import BadZipFile, ZipFile
+
+
+def check_release(path):
+    with ZipFile(path) as archive, TemporaryDirectory() as temp:
+        # ZipInfo.filename silently replaces backslashes on Windows.
+        names = [entry.orig_filename for entry in archive.infolist()]
+        bad = [name for name in names if "\\" in name]
+        if bad:
+            raise ValueError(f"{len(bad)} entries use backslashes, including {bad[0]!r}")
+        for name in names:
+            if (not name or ":" in name or "\0" in name
+                    or any(part in ("", ".", "..") for part in name.removesuffix("/").split("/"))):
+                raise ValueError(f"invalid archive path {name!r}")
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate archive paths")
+        # Use the platform extractor on a disposable directory. This also
+        # checks decompression and CRCs, including files outside bin/.
+        archive.extractall(temp)
+        root = Path(temp)
+        for required in ("jaxe Launcher.cmd", "jaxe.ps1", "bin/jaxe.exe", "bin/D3D12/D3D12Core.dll"):
+            if required not in names or not (root / required).is_file():
+                raise ValueError(f"missing extracted file {required}")
+        if not any((root / "bin/shader-replace").glob("*.dxil")):
+            raise ValueError("missing extracted bin/shader-replace shaders")
+        return len(names)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    args = parser.parse_args()
+    try:
+        count = check_release(args.archive)
+    except (ValueError, BadZipFile, OSError) as exc:
+        parser.exit(1, f"FAIL {exc}\n")
+    print(f"PASS {count} entries extracted from {args.archive.name}")

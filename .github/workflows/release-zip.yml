@@ -1,0 +1,32 @@
+name: Check release ZIP on Linux
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published release tag to check
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -B tools/test_release_zip.py
+      - name: Download and extract the published package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
+          gh release download "$TAG" --pattern "jaxe-$TAG.zip" --dir "$RUNNER_TEMP"
+          python3 -B tools/check_release_zip.py "$RUNNER_TEMP/jaxe-$TAG.zip"
