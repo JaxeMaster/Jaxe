@@ -39,7 +39,11 @@ pub fn run(
     // Our replacement shaders, before the title starts.
     jaxe_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
-    jaxe_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
+    let decoded = cfg.cache_subdir("dstorage")?;
+    if execute {
+        jaxe_gpu::overlay::probe_drives(exe, &decoded);
+    }
+    jaxe_hle::modules::dstorage::use_cache(decoded);
     // Co-op (JAXE_COOP, launcher Multiplayer): its settings read before the title runs; off, nothing of it runs.
     jaxe_coop_shell::start();
     let image = jaxe_loader::load(&prepared, &images)?;

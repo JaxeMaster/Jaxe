@@ -7,7 +7,9 @@
 //! (in the queue before a worker takes the request; from the title's
 //! Submit to the status entry it polls), the queue's depth, the staging
 //! refusals and the decoded-result store's counts. A release build keeps
-//! the same calls, which do nothing.
+//! a bounded sample of slow requests alongside the existing status totals.
+
+pub(super) mod slow;
 
 /// Where a worker's time goes while it runs a request.
 #[derive(Clone, Copy)]
@@ -46,11 +48,15 @@ pub(super) use on::*;
 #[cfg(not(feature = "diagnostics"))]
 pub(super) use off::*;
 
+pub(super) fn timed<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
+    slow::timed(phase, || measure(phase, f))
+}
+
 #[cfg(not(feature = "diagnostics"))]
 mod off {
     use super::{Phase, Served, Stamp};
 
-    pub(crate) fn timed<T>(_: Phase, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn measure<T>(_: Phase, f: impl FnOnce() -> T) -> T {
         f()
     }
     pub(crate) fn started(_: Stamp) {}
@@ -124,7 +130,7 @@ mod on {
     }
 
     /// Runs `f` in `phase`; a phase inside it takes its own stretch.
-    pub(crate) fn timed<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
+    pub(crate) fn measure<T>(phase: Phase, f: impl FnOnce() -> T) -> T {
         let outer = boundary(Some(phase));
         let result = f();
         boundary(outer);
@@ -355,6 +361,7 @@ mod late {
                 over_250ms = OVER_250.swap(0, Relaxed),
                 "storage waits"
             );
+            super::slow::report();
         }
     }
 

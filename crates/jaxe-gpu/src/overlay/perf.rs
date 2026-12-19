@@ -231,6 +231,7 @@ pub(crate) fn second(busy_percent: f64, frame_ms: f64) {
     GPU_MS.store(gpu_ms.to_bits(), Ordering::Relaxed);
 }
 
+pub(super) use sampler::cpu_name;
 pub(crate) use sampler::frame;
 
 mod sampler {
@@ -480,7 +481,7 @@ mod sampler {
     }
 
     /// The CPU's brand name (CPUID), trimmed of core counts.
-    fn cpu_name() -> &'static str {
+    pub(crate) fn cpu_name() -> &'static str {
         static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         NAME.get_or_init(|| {
             let mut raw = [0u8; 48];

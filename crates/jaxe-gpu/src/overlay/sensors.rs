@@ -17,6 +17,7 @@ pub(super) struct Gpu {
 pub(super) struct Readings {
     pub cpu_ghz: Option<f64>,
     pub cpu_temp: Option<f32>,
+    pub thermal_limit: Option<bool>,
     pub gpu: Gpu,
     pub available: Option<u64>,
     pub total: u64,
@@ -24,6 +25,7 @@ pub(super) struct Readings {
     pub vram: Option<[[u64; 4]; 2]>,
     pub disk_read_mbps: Option<f64>,
     pub disk_read_ms: Option<f64>,
+    pub extra: ExtraReadings,
 }
 
 pub(super) struct Counters {
@@ -32,10 +34,15 @@ pub(super) struct Counters {
     reads: PDH_HCOUNTER,
     latency: PDH_HCOUNTER,
     nominal: Option<f64>,
+    extra: Option<ExtraCounters>,
 }
 
 impl Counters {
     pub(super) fn open() -> Option<Self> {
+        Self::open_with(super::hardware_log())
+    }
+
+    fn open_with(extra: bool) -> Option<Self> {
         if crate::host::on_wine() {
             return None;
         }
@@ -61,6 +68,17 @@ impl Counters {
             reads: add(w!("\\PhysicalDisk(_Total)\\Disk Read Bytes/sec")),
             latency: add(w!("\\PhysicalDisk(_Total)\\Avg. Disk sec/Read")),
             nominal: nominal_ghz(),
+            extra: extra.then(|| ExtraCounters {
+                load: add(w!("\\Processor(_Total)\\% Processor Time")),
+                limit: add(w!("\\Processor Information(_Total)\\% Performance Limit")),
+                flags: add(w!(
+                    "\\Processor Information(_Total)\\Performance Limit Flags"
+                )),
+                page_reads: add(w!("\\Memory\\Page Reads/sec")),
+                disk_reads: add(w!("\\PhysicalDisk(*)\\Disk Read Bytes/sec")),
+                disk_latency: add(w!("\\PhysicalDisk(*)\\Avg. Disk sec/Read")),
+                disk_queue: add(w!("\\PhysicalDisk(*)\\Avg. Disk Read Queue Length")),
+            }),
         };
         // Rate counters require two samples.
         // SAFETY: the query belongs to this thread.
@@ -69,7 +87,7 @@ impl Counters {
     }
 
     fn collect(&self, out: &mut Readings) {
-        // SAFETY: all three counters belong to this query on the sampler thread.
+        // SAFETY: all counters belong to this query on the sampler thread.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
             return;
         }
@@ -98,7 +116,126 @@ impl Counters {
             .filter(|&ghz| (0.05..10.0).contains(&ghz));
         out.disk_read_mbps = value(self.reads).map(|v| v / 1e6);
         out.disk_read_ms = value(self.latency).map(|v| v * 1000.0);
+        if let Some(extra) = &self.extra {
+            out.extra = ExtraReadings {
+                system_load: value(extra.load),
+                cpu_limit: value(extra.limit),
+                cpu_limit_flags: value(extra.flags).map(|n| n as u32),
+                page_reads: value(extra.page_reads),
+                ..Default::default()
+            };
+            if let Some(disks) = super::drives::DISKS.get() {
+                let read = disk_values(extra.disk_reads, disks);
+                let latency = disk_values(extra.disk_latency, disks);
+                let queue = disk_values(extra.disk_queue, disks);
+                for (i, d) in out.extra.drives.iter_mut().enumerate() {
+                    d.mbps = read[i].map(|n| n / 1e6);
+                    d.ms = latency[i]
+                        .filter(|_| read[i].is_some_and(|v| v > 0.0))
+                        .map(|n| n * 1e3);
+                    d.queue = queue[i];
+                }
+            }
+        }
     }
+}
+
+struct ExtraCounters {
+    load: PDH_HCOUNTER,
+    limit: PDH_HCOUNTER,
+    flags: PDH_HCOUNTER,
+    page_reads: PDH_HCOUNTER,
+    disk_reads: PDH_HCOUNTER,
+    disk_latency: PDH_HCOUNTER,
+    disk_queue: PDH_HCOUNTER,
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct ExtraReadings {
+    pub system_load: Option<f64>,
+    pub cpu_limit: Option<f64>,
+    pub cpu_limit_flags: Option<u32>,
+    pub page_reads: Option<f64>,
+    pub drives: [DiskReadings; 2],
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct DiskReadings {
+    pub mbps: Option<f64>,
+    pub ms: Option<f64>,
+    pub queue: Option<f64>,
+}
+
+// Windows names a PhysicalDisk instance with the decimal disk number followed
+// by zero or more mount points. Never print the instance string.
+fn instance_number(name: &[u16]) -> Option<u32> {
+    let end = name.iter().position(|&w| matches!(w, 0 | 32))?;
+    if end == 0 {
+        return None;
+    }
+    name[..end].iter().try_fold(0u32, |n, &w| {
+        let digit = u32::from(w).checked_sub(48).filter(|&v| v < 10)?;
+        n.checked_mul(10)?.checked_add(digit)
+    })
+}
+
+fn disk_values(counter: PDH_HCOUNTER, disks: &[Option<u32>; 2]) -> [Option<f64>; 2] {
+    let mut out = [None; 2];
+    let (mut bytes, mut count) = (0u32, 0u32);
+    if counter.is_null() || disks == &[None, None] {
+        return out;
+    }
+    // SAFETY: null size query on the sampler's live handle.
+    if unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, null_mut())
+    } != PDH_MORE_DATA
+        || !(1..=65536).contains(&bytes)
+    {
+        return out;
+    }
+    // PDH writes an aligned array followed by NUL-terminated instance names.
+    // Allocate the entire region as words, including space for the names.
+    let mut buf = vec![0u64; (bytes as usize).div_ceil(8)];
+    let items = buf.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+    // SAFETY: aligned output of at least the advertised size. If the device
+    // list changes between calls, drop this sample and retry on the next tick.
+    if unsafe {
+        PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut bytes, &mut count, items)
+    } != 0
+        || count as usize > buf.len() * 8 / size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>()
+    {
+        return out;
+    }
+    let start = buf.as_ptr() as usize;
+    let end = start + buf.len() * 8;
+    // SAFETY: successful PDH call and checked count. The backing buffer is alive.
+    for item in unsafe { std::slice::from_raw_parts(items, count as usize) } {
+        let addr = item.szName as usize;
+        if !(start..end).contains(&addr)
+            || addr % 2 != 0
+            || !matches!(
+                item.FmtValue.CStatus,
+                PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA
+            )
+        {
+            continue;
+        }
+        // SAFETY: aligned and bounded to the live array. Only need the number prefix.
+        let name = unsafe { std::slice::from_raw_parts(item.szName, ((end - addr) / 2).min(11)) };
+        let Some(n) = instance_number(name) else {
+            continue;
+        };
+        // SAFETY: requested PDH_FMT_DOUBLE and checked this item's status.
+        let value = unsafe { item.FmtValue.Anonymous.doubleValue };
+        if value.is_finite() && value >= 0.0 {
+            for i in 0..2 {
+                if disks[i] == Some(n) {
+                    out[i] = Some(value);
+                }
+            }
+        }
+    }
+    out
 }
 
 impl Drop for Counters {
@@ -151,8 +288,11 @@ pub(super) fn sample(counters: Option<&Counters>, mask: u32) -> Readings {
     if mask & (VRAM | VRAM_BAR | SYSTEM | POOLS) != 0 {
         out.vram = crate::host::host().and_then(|h| h.video_memory_groups());
     }
-    if mask & CPU_TEMP != 0 {
-        out.cpu_temp = super::temperature::cpu();
+    if mask & CPU_TEMP != 0
+        && let Some(t) = super::temperature::sample()
+    {
+        out.cpu_temp = t.cpu;
+        out.thermal_limit = t.limited;
     }
     let clock = mask & (GPU | CLOCKS) == (GPU | CLOCKS);
     let heat = mask & GPU_TEMP != 0;
@@ -278,6 +418,33 @@ fn gpu(clock: bool, heat: bool) -> Option<Gpu> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counter_names_match_exact_disk_numbers() {
+        let number = |s: &str| instance_number(&s.encode_utf16().chain([0]).collect::<Vec<_>>());
+        assert_eq!(number("1 C:"), Some(1));
+        assert_eq!(number("10 D: E:"), Some(10));
+        assert_eq!(number("0"), Some(0));
+        assert_eq!(number("_Total"), None);
+        assert_eq!(number("12junk"), None);
+        assert_eq!(number("4294967296"), None);
+    }
+
+    #[test]
+    #[ignore = "requires local Windows disk and memory counters"]
+    fn storage_roles_use_only_their_own_device_counters() {
+        let disk = super::super::drives::volume_disk(&std::env::current_dir().unwrap()).unwrap();
+        let _ = super::super::drives::DISKS.set([Some(disk), None]);
+        let c = Counters::open_with(true).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let reading = sample(Some(&c), super::super::perf::ALL_ITEMS);
+        eprintln!("{:?}", reading.extra);
+        assert!(reading.extra.drives[0].mbps.is_some());
+        assert!(reading.extra.drives[0].queue.is_some());
+        assert!(reading.extra.drives[1].mbps.is_none());
+        assert!(reading.extra.page_reads.is_some());
+        assert!(Counters::open_with(false).unwrap().extra.is_none());
+    }
 
     #[test]
     fn unavailable_counters_are_optional() {

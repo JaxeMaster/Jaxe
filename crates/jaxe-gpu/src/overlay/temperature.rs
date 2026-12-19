@@ -3,11 +3,23 @@
 
 use std::time::UNIX_EPOCH;
 
-pub(super) fn cpu() -> Option<f32> {
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub(super) struct Thermal {
+    pub cpu: Option<f32>,
+    // HWiNFO can cover several adapters. Do not attribute a reported limit to
+    // the active renderer, or infer a limit from a temperature or clock alone.
+    pub limited: Option<bool>,
+}
+
+pub(super) fn sample() -> Option<Thermal> {
     let now = UNIX_EPOCH.elapsed().ok()?.as_secs();
-    snapshot(r"Global\HWiNFO_SENS_SM2")
+    let mut result = snapshot(r"Global\HWiNFO_SENS_SM2")
         .and_then(|data| hwinfo(&data, now))
-        .or_else(|| snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now)))
+        .unwrap_or_default();
+    if result.cpu.is_none() {
+        result.cpu = snapshot("MAHMSharedMemory").and_then(|data| afterburner(&data, now));
+    }
+    Some(result)
 }
 
 fn snapshot(name: &str) -> Option<Vec<u8>> {
@@ -82,7 +94,7 @@ fn celsius(value: f32, unit: &[u8]) -> Option<f32> {
 
 /// HWiNFO Shared Memory v2, packed header and reading records. Use the
 /// original English label. Newer revisions append localized strings.
-fn hwinfo(data: &[u8], now: u64) -> Option<f32> {
+fn hwinfo(data: &[u8], now: u64) -> Option<Thermal> {
     if !matches!(data.get(..4)?, b"SiWH" | b"HWiS")
         || now.abs_diff(u64::from_le_bytes(read(data, 12)?)) > 15
     {
@@ -95,12 +107,25 @@ fn hwinfo(data: &[u8], now: u64) -> Option<f32> {
         word(data, 40)? as usize,
         316,
     )?;
-    let mut hottest: Option<f32> = None;
+    let mut result = Thermal::default();
     for r in readings {
+        let label = r[12..140].split(|&v| v == 0).next()?;
         if word(r, 0)? != 1 {
+            // Fixed original flag names and binary current readings only.
+            if matches!(
+                label,
+                b"Core Thermal Throttling"
+                    | b"Package/Ring Thermal Throttling"
+                    | b"Thermal Throttling (HTC)"
+                    | b"Performance Limit - Thermal"
+            ) {
+                let v = f64::from_le_bytes(read(r, 284)?);
+                if matches!(v, 0.0 | 1.0) {
+                    result.limited = Some(result.limited.unwrap_or(false) || v == 1.0);
+                }
+            }
             continue;
         }
-        let label = r[12..140].split(|&v| v == 0).next()?;
         if !matches!(
             label,
             b"CPU Package" | b"CPU (Tctl/Tdie)" | b"CPU Die (average)" | b"CPU (Tdie)"
@@ -108,10 +133,10 @@ fn hwinfo(data: &[u8], now: u64) -> Option<f32> {
             continue;
         }
         if let Some(t) = celsius(f64::from_le_bytes(read(r, 284)?) as f32, &r[268..284]) {
-            hottest = Some(hottest.map_or(t, |old| old.max(t)));
+            result.cpu = Some(result.cpu.map_or(t, |old| old.max(t)));
         }
     }
-    hottest
+    Some(result)
 }
 
 /// MSI Afterburner MAHM_SHARED_MEMORY_HEADER / ENTRY. The aggregate CPU
@@ -183,11 +208,36 @@ mod tests {
             r[268..270].copy_from_slice(b"\xb0C");
             r[284..292].copy_from_slice(&(90.0 - i as f64 * 20.0).to_le_bytes());
         }
-        assert_eq!(hwinfo(&data, 101), Some(70.0));
+        let sample = hwinfo(&data, 101).unwrap();
+        assert_eq!(sample.cpu, Some(70.0));
+        assert_eq!(sample.limited, None);
         assert_eq!(hwinfo(&data, 120), None);
         assert_eq!(hwinfo(&data[..data.len() - 1], 101), None);
         data[36..44].fill(0xff);
         assert_eq!(hwinfo(&data, 101), None);
+    }
+
+    #[test]
+    fn thermal_flags_require_a_current_binary_sensor_and_do_not_infer_a_cause() {
+        let mut data = vec![0u8; 64 + 316 * 2];
+        for (at, v) in [(0, 0x4857_6953u32), (12, 100), (32, 64), (36, 316), (40, 2)] {
+            data[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (i, label) in ["Core Thermal Throttling", "Performance Limit - Thermal"]
+            .iter()
+            .enumerate()
+        {
+            let r = &mut data[64 + 316 * i..];
+            r[0] = 8;
+            r[12..12 + label.len()].copy_from_slice(label.as_bytes());
+            r[284..292].copy_from_slice(&(1.0 - i as f64).to_le_bytes());
+        }
+        assert_eq!(hwinfo(&data, 101).unwrap().limited, Some(true));
+        data[348..356].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert_eq!(hwinfo(&data, 101).unwrap().limited, Some(false));
+        data[64 + 316 + 12] = 0;
+        assert_eq!(hwinfo(&data, 101).unwrap().limited, None);
+        assert_eq!(hwinfo(&data, 120), None);
     }
 
     #[test]

@@ -123,7 +123,15 @@ try {
     $s = @{Profile='RX 6000';CrashReports='Always';TesterKey='secret'}
     $run = "$Root\logs\run-$stamp.log.err"
     $end = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
-    [IO.File]::WriteAllText($run,('a' * 2MB) + "`n$end")
+    $startup = @(
+        '2026-12-19T15:00:00.001Z  INFO jaxe::advisor: memory configuration dimms=2 configured_min_mts=Some(3200) firmware_max_at_min_mts=Some(3600)'
+        '2026-12-19T15:00:00.002Z  INFO jaxe_gpu::overlay::drives: storage device role="game" info=bus=SATA media_hint=SSD model="Example SSD"'
+        '2026-12-19T15:00:00.003Z  INFO jaxe_gpu::overlay::drives: storage device role="decoded_cache" same_disk_as_game=true'
+        '2026-12-19T15:00:00.004Z  INFO jaxe_gpu::overlay::threads: host processor cpu="Example CPU" logical_threads=Some(12)'
+    )
+    $sample = 'hardware sample process_cpu_pct=45 process_private_mib=7500 game_disk_ms_per_read=0.45'
+    $head = ($startup -join "`n") + "`nPrivate startup note`n"
+    [IO.File]::WriteAllText($run, $head + ('a' * 2MB) + "`n$sample`n$end")
     $older = "$Root\logs\run-20261218-154200.log.err"
     [IO.File]::WriteAllText($older,'previous run')
     [IO.File]::SetLastWriteTimeUtc($older,[IO.File]::GetLastWriteTimeUtc($run))
@@ -168,6 +176,10 @@ try {
             if ($text.Length -gt 1MB + 64 -or $text -notlike '*earlier text left out*device removed user <ip> pc') {
                 throw 'Missing or unredacted crash detail'
             }
+            foreach ($line in ($startup + $sample)) {
+                if (!$text.Contains($line)) { throw "Compact ZIP lost $line" }
+            }
+            if ($text.Contains('Private startup note')) { throw 'Unrelated startup text in compact ZIP' }
         } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     $relay = New-LogBundle 400000

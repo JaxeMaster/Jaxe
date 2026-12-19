@@ -4985,7 +4985,7 @@ function Protect-ReportSecrets([string]$text) {
 # The newest logs and settings in one zip on the desktop, for a bug report (the user name is taken out of paths).
 # Decode in blocks so BOMs and multi-byte characters survive, even in a single huge line.
 # Keep one extra block for redaction across the eventual cut.
-function Read-ReportTail([string]$path, [int]$limit) {
+function Read-ReportTail([string]$path, [int]$limit, [switch]$KeepHardware) {
     $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'ReadWrite'))
     try {
         # Leave room for an entire Windows environment assignment before the cut.
@@ -5019,7 +5019,35 @@ function Read-ReportTail([string]$path, [int]$limit) {
         $cut = [Math]::Max([int]($text.Length - $limit), 0)
         if ($partial) { $cut = [Math]::Max($cut, [Math]::Min($partial, $text.Length)) }
         if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
-        if ($skipped + $cut -gt 0) { return "[... earlier text left out ...]`r`n" + $text.Substring($cut) }
+        if ($skipped + $cut -gt 0) {
+            $header = ''
+            # For manual compact exports only, preserve up to four known startup
+            # records. Bound both the extra read and the space taken from the tail.
+            if ($KeepHardware -and $limit -ge 8192) {
+                $reader.DiscardBufferedData()
+                [void]$reader.BaseStream.Seek(0, [IO.SeekOrigin]::Begin)
+                $n = $reader.ReadBlock($buffer, 0, [Math]::Min(262144, $buffer.Length))
+                $head = [string]::new($buffer, 0, $n) -replace '\x1b\[[0-9;]*m', ''
+                $head = $head.TrimStart([char]0xfeff)
+                $fields = @(
+                    'jaxe::advisor: memory configuration dimms=\d+ configured_min_mts=(?:Some\(\d+\)|None) firmware_max_at_min_mts=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::threads: host processor cpu="[A-Za-z0-9 .()+_@/-]{1,64}" logical_threads=(?:Some\(\d+\)|None)'
+                    'jaxe_gpu::overlay::drives: storage device role="(?:game|decoded_cache)" (?:same_disk_as_game=true|info=bus=\w+ media_hint=\w+ model="[^"\\:\r\n]{1,80}"(?: pcie_current=Gen\d+x\d+)?(?: temperature_c=-?\d+)?)'
+                ) -join '|'
+                $pattern = '(?m)^[0-9T:.-]+Z +INFO (?:' + $fields + ')(?=\r?\n)'
+                $count = 0
+                $tail = $text.Substring($cut) -replace '\x1b\[[0-9;]*m', ''
+                foreach ($match in [regex]::Matches($head, $pattern)) {
+                    $line = Protect-ReportText $match.Value
+                    if ($header.Length + $line.Length + 2 -gt 1024) { break }
+                    if (!$tail.Contains($line)) { $header += $line + "`r`n" }
+                    if (++$count -ge 4) { break }
+                }
+                $cut = [Math]::Max($cut, $text.Length - $limit + $header.Length)
+                if ($cut -lt $text.Length -and [char]::IsLowSurrogate($text[$cut])) { $cut++ }
+            }
+            return $header + "[... earlier text left out ...]`r`n" + $text.Substring($cut)
+        }
         return $text
     } finally { $reader.Dispose() }
 }
@@ -5239,7 +5267,8 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
                 $stream = $entry.Open()
                 try {
                     if ($TailChars -gt 0) {
-                        $text = Read-ReportTail $f.FullName $TailChars
+                        $keepHardware = $Compact -and $f.Name -match '^run-\d{8}-\d{6}\.log\.err$'
+                        $text = Read-ReportTail $f.FullName $TailChars -KeepHardware:$keepHardware
                         if ($Compact) { $text = $text -replace '\x1b\[[0-9;]*m', '' }
                         $bytes = [Text.Encoding]::UTF8.GetBytes([string]$text)
                         $stream.Write($bytes, 0, $bytes.Length)

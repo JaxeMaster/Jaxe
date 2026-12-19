@@ -3,7 +3,7 @@
 //! Checks (read-only, sub-millisecond, no admin required):
 //! 1. Whether an NVIDIA GPU still has the default 512 MiB shader heap (`0x001ABC0F`),
 //!    which can cause `0x887A0005` Device Lost crashes.
-//! 2. Whether desktop RAM is running below its SMBIOS rated speed (XMP/EXPO off).
+//! 2. Configured and maximum memory speeds reported by firmware.
 //!
 //! Set `JAXE_NO_ADVISOR=1` to silence.
 
@@ -25,7 +25,7 @@ pub fn check() {
         }
     }
 
-    // 2. SMBIOS Type 17 RAM speed vs rated speed check (XMP/EXPO off detection)
+    // 2. Firmware alone cannot establish whether a memory profile is enabled.
     if let Some((configured, rated)) = check_ram_below_rated() {
         eprintln!(
             "{}",
@@ -56,15 +56,32 @@ fn check_ram_below_rated() -> Option<(u16, u16)> {
         return None;
     }
     // RawSMBIOSData header is 8 bytes; table data starts at offset 8.
-    parse_smbios_ram_below_rated(&buf[8..got as usize])
+    let ram = parse_ram(&buf[8..got as usize]);
+    if jaxe_gpu::overlay::hardware_log() {
+        tracing::info!(
+            dimms = ram.populated,
+            configured_min_mts = ?ram.configured,
+            firmware_max_at_min_mts = ?ram.maximum,
+            "memory configuration"
+        );
+    }
+    ram.below
+}
+
+#[derive(Default)]
+struct RamSpeeds {
+    populated: usize,
+    configured: Option<u16>,
+    maximum: Option<u16>,
+    below: Option<(u16, u16)>,
 }
 
 /// Parses raw SMBIOS table bytes (after the 8-byte `RawSMBIOSData` header)
 /// for Type 17 (Memory Device) entries running meaningfully below their rated
 /// speed.
-fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
+fn parse_ram(data: &[u8]) -> RamSpeeds {
     let mut i = 0usize;
-    let mut worst: Option<(u16, u16)> = None;
+    let mut ram = RamSpeeds::default();
     while i + 4 <= data.len() {
         let kind = data[i];
         let len = data[i + 1] as usize;
@@ -79,16 +96,22 @@ fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
             let mem_size = u16::from_le_bytes([data[i + 0x0C], data[i + 0x0D]]);
             let rated = u16::from_le_bytes([data[i + 0x15], data[i + 0x16]]);
             let configured = u16::from_le_bytes([data[i + 0x20], data[i + 0x21]]);
-            if mem_size != 0
-                && mem_size != 0xFFFF
-                && (2400..20000).contains(&rated)
-                && configured >= 1600
-                && configured + 200 < rated
-            {
-                worst = Some(match worst {
-                    Some((c, r)) if c <= configured => (c, r),
-                    _ => (configured, rated),
-                });
+            if !matches!(mem_size, 0 | 0xffff) {
+                ram.populated += 1;
+                // Zero and ffff are not speeds. Never pair speeds from different DIMMs.
+                if (1..20000).contains(&configured)
+                    && ram.configured.is_none_or(|old| configured < old)
+                {
+                    ram.configured = Some(configured);
+                    ram.maximum = (1..20000).contains(&rated).then_some(rated);
+                }
+                if (2400..20000).contains(&rated)
+                    && configured >= 1600
+                    && rated.saturating_sub(configured) > 200
+                    && ram.below.is_none_or(|(old, _)| configured < old)
+                {
+                    ram.below = Some((configured, rated));
+                }
             }
         }
         // Advance past formatted area + double-NUL string section.
@@ -107,12 +130,27 @@ fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
         }
         i = j;
     }
-    worst
+    ram
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_smbios_ram_below_rated;
+    fn parse_smbios_ram_below_rated(data: &[u8]) -> Option<(u16, u16)> {
+        super::parse_ram(data).below
+    }
+
+    #[test]
+    fn slowest_known_speed_keeps_its_own_firmware_maximum() {
+        let mut table = type17(8192, 6000, 4800, &[]);
+        table.extend(type17(16384, 0xffff, 3200, &[]));
+        table.extend(type17(0, 3600, 2133, &[]));
+        let ram = super::parse_ram(&table);
+        assert_eq!(
+            (ram.populated, ram.configured, ram.maximum),
+            (2, Some(3200), None)
+        );
+        assert_eq!(ram.below, Some((4800, 6000)));
+    }
 
     fn type17(mem_size: u16, rated: u16, configured: u16, strings: &[u8]) -> Vec<u8> {
         let mut t = vec![0u8; 0x28];
@@ -144,6 +182,12 @@ mod tests {
         table.extend_from_slice(&type17(16384, 3600, 2666, b"DIMM_A2\0"));
         table.extend_from_slice(&type17(16384, 3200, 2133, b"DIMM_B2\0"));
         assert_eq!(parse_smbios_ram_below_rated(&table), Some((2133, 3200)));
+    }
+
+    #[test]
+    fn unknown_configured_speed_does_not_trigger_a_ram_warning() {
+        let dimm = type17(16384, 3200, u16::MAX, &[]);
+        assert_eq!(parse_smbios_ram_below_rated(&dimm), None);
     }
 
     #[test]

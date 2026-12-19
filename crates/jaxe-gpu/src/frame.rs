@@ -198,6 +198,16 @@ fn background_fps() -> Option<Duration> {
     })
 }
 
+pub(crate) fn foreground() -> bool {
+    // SAFETY: plain queries of the desktop's foreground window and its owning process.
+    unsafe {
+        let w = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        let mut pid = 0u32;
+        windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(w, Some(&mut pid));
+        pid == std::process::id()
+    }
+}
+
 /// Whether a window of this process has the focus (checked at most every quarter second).
 fn focused() -> bool {
     use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -207,13 +217,7 @@ fn focused() -> bool {
     let now = T0.get_or_init(Instant::now).elapsed().as_millis() as u64;
     if now.saturating_sub(AT.load(Ordering::Relaxed)) >= 250 {
         AT.store(now, Ordering::Relaxed);
-        // SAFETY: plain queries of the desktop's foreground window and its owning process.
-        let mine = unsafe {
-            let w = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
-            let mut pid = 0u32;
-            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(w, Some(&mut pid));
-            pid == std::process::id()
-        };
+        let mine = foreground();
         ON.store(mine, Ordering::Relaxed);
     }
     ON.load(Ordering::Relaxed)

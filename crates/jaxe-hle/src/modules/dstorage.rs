@@ -766,6 +766,7 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         1
     };
     set_priority(base);
+    let sample = jaxe_gpu::overlay::hardware_log();
     let mut lanes = scheduler.lock();
     loop {
         let Some(mut job) = lanes.start() else {
@@ -779,12 +780,16 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         };
         drop(lanes);
         stats::started(job.queued);
+        let queued = job.queued.elapsed();
+        if sample {
+            stats::slow::begin();
+        }
         let active = read_priority(
             base,
             adaptive && reader < leaders,
             job.class,
             job.backlog,
-            job.queued.elapsed(),
+            queued,
         );
         if active != base {
             set_priority(active);
@@ -802,7 +807,11 @@ fn work(scheduler: &'static Scheduler, reader: usize) {
         if let Some(into) = job.into.take() {
             jaxe_gpu::mips::landed(into, result.is_ok());
         }
-        stats::finished(&job.request, *result.as_ref().unwrap_or(&Served::Failed));
+        let served = *result.as_ref().unwrap_or(&Served::Failed);
+        if sample {
+            stats::slow::finish(&job, queued, served);
+        }
+        stats::finished(&job.request, served);
         // Release the file handle before taking the scheduler lock and before
         // `Lanes::finish` publishes status completion.
         job.request.release_file();

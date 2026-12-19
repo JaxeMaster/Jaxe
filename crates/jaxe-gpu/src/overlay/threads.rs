@@ -100,10 +100,22 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     let mut sampler = Sampler::default();
     let counters = sensors::Counters::open();
+    let log = super::hardware_log();
+    if log {
+        tracing::info!(
+            cpu = super::perf::cpu_name(),
+            logical_threads = ?std::thread::available_parallelism().ok(),
+            "host processor"
+        );
+    }
+    let mut last_report = None;
     for hitch in rx {
         let at = Instant::now();
         let figures = sampler.sample();
-        let mask = if hitch.is_some() {
+        let snapshot = log
+            && (hitch.is_some()
+                || last_report.is_none_or(|t| at.duration_since(t) >= Duration::from_secs(5)));
+        let mask = if hitch.is_some() || snapshot {
             super::perf::ALL_ITEMS
         } else if matches!(super::perf::state(), 1 | 2) {
             super::perf::items()
@@ -111,11 +123,125 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             0
         };
         let readings = sensors::sample(counters.as_ref(), mask);
+        if snapshot {
+            last_report = Some(at);
+            let line = hardware_sample(figures.as_ref(), &readings, commit_mib());
+            tracing::info!(
+                foreground = crate::frame::foreground(),
+                "hardware sample {line}"
+            );
+        }
         if let Some(h) = hitch {
             report(h, figures.as_ref(), readings);
         }
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, figures, readings));
     }
+}
+
+fn commit_mib() -> Option<(usize, usize)> {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let mut info = PERFORMANCE_INFORMATION::default();
+    let size = size_of_val(&info) as u32;
+    // SAFETY: the sized local output is alive for the call.
+    if unsafe { GetPerformanceInfo(&mut info, size) } == 0 {
+        return None;
+    }
+    Some((
+        info.CommitTotal.checked_mul(info.PageSize)? >> 20,
+        info.CommitLimit.checked_mul(info.PageSize)? >> 20,
+    ))
+}
+
+// A contemporaneous sample, not the cause of the preceding frame. Keep the
+// existing frame-spike and storage-wait lines compatible with log readers.
+fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, usize)>) -> String {
+    use std::fmt::Write;
+    let mut line = String::new();
+    let extra = &s.extra;
+    if let Some(v) = cpu {
+        // The share ZIP redacts the rest of a line starting with a JAXE_ assignment.
+        let _ = write!(line, "process_cpu_pct={:.0} ", v.process);
+    }
+    if let Some(v) = extra.system_load {
+        let _ = write!(line, "system_cpu_pct={v:.0} ");
+    }
+    if let Some(v) = s.cpu_ghz {
+        let _ = write!(line, "cpu_est_ghz={v:.2} ");
+    }
+    if let Some(v) = extra.cpu_limit {
+        let _ = write!(line, "cpu_limit_pct={v:.0} ");
+    }
+    if let Some(v) = extra.cpu_limit_flags {
+        let _ = write!(line, "cpu_limit_flags={v:#x} ");
+    }
+    if let Some(v) = s.cpu_temp {
+        let _ = write!(line, "cpu_c={v:.0} ");
+    }
+    if let Some(v) = s.thermal_limit {
+        let _ = write!(line, "hwinfo_thermal_limit={v} ");
+    }
+    if let Some(v) = s.gpu.ghz {
+        let _ = write!(line, "gpu_ghz={v:.2} ");
+    }
+    if let Some(v) = s.gpu.temp {
+        let _ = write!(line, "gpu_c={v:.0} ");
+    }
+    if s.gpu.rpm > 0 {
+        let _ = write!(line, "gpu_fan_rpm={} ", s.gpu.rpm);
+    }
+    if let Some(v) = s.available {
+        let _ = write!(
+            line,
+            "available_mib={} total_mib={} ",
+            v >> 20,
+            s.total >> 20
+        );
+    }
+    if let Some(v) = s.resident {
+        let _ = write!(line, "process_private_mib={} ", v >> 20);
+    }
+    if let Some((used, limit)) = commit {
+        let _ = write!(line, "commit_mib={used} commit_limit_mib={limit} ");
+    }
+    if let Some(v) = extra.page_reads {
+        let _ = write!(line, "page_reads_per_s={v:.1} ");
+    }
+    for (role, d) in ["game", "cache"].into_iter().zip(extra.drives) {
+        if let Some(v) = d.mbps {
+            let _ = write!(line, "{role}_disk_read_MBps={v:.2} ");
+        }
+        if let Some(v) = d.ms {
+            let _ = write!(line, "{role}_disk_ms_per_read={v:.2} ");
+        }
+        if let Some(v) = d.queue {
+            let _ = write!(line, "{role}_disk_read_queue={v:.2} ");
+        }
+    }
+    line
+}
+
+#[test]
+fn hardware_sample_separates_process_pressure_from_other_activity() {
+    let mut s = Readings::default();
+    assert!(hardware_sample(None, &s, None).is_empty());
+    s.available = Some(512 << 20);
+    s.total = 16384 << 20;
+    s.resident = Some(4096 << 20);
+    s.extra.page_reads = Some(42.0);
+    s.extra.drives[1].ms = Some(2.5);
+    let cpu = Figures {
+        process: 42.0,
+        ..Default::default()
+    };
+    let text = hardware_sample(Some(&cpu), &s, Some((24000, 24576)));
+    assert!(text.contains("process_cpu_pct=42"));
+    assert!(text.contains("process_private_mib=4096"));
+    assert!(!text.to_ascii_lowercase().contains("jaxe_"));
+    assert!(text.contains("available_mib=512 total_mib=16384"));
+    assert!(text.contains("commit_mib=24000 commit_limit_mib=24576"));
+    assert!(text.contains("page_reads_per_s=42.0"));
+    assert!(text.contains("cache_disk_ms_per_read=2.50"));
+    assert!(!text.contains("game_disk") && !text.contains("cpu_c="));
 }
 
 fn report(h: Hitch, cpu: Option<&Figures>, s: Readings) {
@@ -388,6 +514,82 @@ pub(crate) fn name_of(thread: u32) -> String {
         }
         CloseHandle(handle);
         name
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Windows integration check with actual storage and performance counters"]
+fn local_hardware_report() {
+    // Use child processes to give each setting a clean logger and OnceLocks.
+    const CHILD: &str = "JAXE_TEST_HARDWARE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        jaxe_core::logging::init();
+        let same = std::env::current_dir().unwrap();
+        super::probe_drives(&same, &same);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sampler = std::thread::spawn(move || run(rx));
+        tx.send(None).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        tx.send(Some(Hitch {
+            frame: 99,
+            interval_us: 200_000,
+            median_us: 16000,
+            gpu_wait_us: 0,
+            pipeline_max_us: 0,
+        }))
+        .unwrap();
+        drop(tx);
+        sampler.join().unwrap();
+        return;
+    }
+    for enabled in [false, true] {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--nocapture",
+                "--exact",
+                "overlay::threads::local_hardware_report",
+            ])
+            .env(CHILD, "1")
+            .env("JAXE_HARDWARE_LOG", if enabled { "1" } else { "0" })
+            .env("JAXE_LOG", "info")
+            .output()
+            .unwrap();
+        assert!(run.status.success());
+        let err = String::from_utf8_lossy(&run.stderr);
+        assert!(err.contains("frame spike"));
+        for field in [
+            "hardware sample",
+            "host processor",
+            "storage device",
+            "same_disk_as_game",
+            "model=",
+            "commit_limit_mib=",
+            "game_disk_read_MBps=",
+            "cache_disk_read_MBps=",
+        ] {
+            assert_eq!(
+                err.contains(field),
+                enabled,
+                "unexpected presence of {field}"
+            );
+        }
+        for line in err
+            .lines()
+            .filter(|l| l.contains("hardware sample") || l.contains("storage device"))
+        {
+            for forbidden in [
+                "SerialNumber",
+                "PhysicalDrive",
+                "Volume{",
+                r":\",
+                "thread name",
+                "InstanceId",
+            ] {
+                assert!(!line.contains(forbidden));
+            }
+        }
     }
 }
 
