@@ -10,6 +10,7 @@ foreach ($node in $ast.FindAll({param($n)
 
 function Get-Process { if ($script:gameRunning) { [pscustomobject]@{Id=42} } }
 function Show-Msg($text,$buttons,$icon) { $script:message = $text }
+function TL($key,$fallback) { $fallback }
 function New-TestJunction($link,$target) {
     [void][IO.Directory]::CreateDirectory((Split-Path $link))
     $output = & cmd.exe /d /c mklink /J $link $target 2>&1
@@ -22,11 +23,11 @@ function Write-Fixture($path,$value) {
     [void][IO.Directory]::CreateDirectory((Split-Path $path))
     [IO.File]::WriteAllText($path,$value)
 }
-function Write-Story($dir,$value) {
-    Write-Fixture "$dir\$slot" $value
-    $writer = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path (Split-Path "$dir\$slot") 'manifest')))
+function Write-Story($dir,$value,$path=$slot,$name='SARC0001') {
+    Write-Fixture "$dir\$path" $value
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path (Split-Path "$dir\$path") 'manifest')))
     try {
-        foreach ($text in 'SARC0001','SARC0001','Save Game Data') {
+        foreach ($text in $name,$name,'Save Game Data') {
             $bytes = [Text.Encoding]::UTF8.GetBytes($text)
             $writer.Write([int]$bytes.Length)
             $writer.Write($bytes)
@@ -196,6 +197,43 @@ try {
     if ($linkedSlots.Count -ne 1) { throw "Junction traversal returned $($linkedSlots.Count) slots" }
     Import-SaveFrom $linkedSource $false
     Assert-File "$here\$slot" 'junction-save'
+
+    # A partially copied later version of one manual slot must not hide
+    # the complete slot or the autosave when selecting either folder.
+    $set = "$tempRoot\other-launcher"
+    $auto = "saves\$account\SARC0015~f3ad35e1a05a7da0\v2\0"
+    Write-Story $set 'autosave' $auto 'SARC0015'
+    Write-Story $set 'manual'
+    $manual = Split-Path (Split-Path "$set\$slot")
+    $good = "$manual\v6\manifest"
+    [IO.File]::SetLastWriteTimeUtc($good,[DateTime]::UtcNow.AddDays(-1))
+    Write-Fixture "$manual\v7\manifest" 'broken'
+    Write-Fixture "$manual\v8\manifest" 'partial'
+    [IO.File]::Copy($good,"$manual\v8\manifest",$true)
+    Write-Fixture "$manual\v10.new\0" 'unfinished'
+    foreach ($folder in "$set\saves","$set\saves\$account") {
+        Import-SaveFrom $folder $false
+        if ($message -notlike 'Save imported*SARC0001*v6*') { throw "Recovery not reported: $message" }
+        Assert-File "$here\$auto" 'autosave'
+        Assert-File "$here\$slot" 'manual'
+        $slots = @(Get-SaveSlots "$here\saves\$account")
+        if ($slots.Count -ne 2 -or ($slots | Where-Object Name -eq 'SARC0001').Date -ne (Get-Item $good).LastWriteTime) {
+            throw 'Imported slots or recovered date changed'
+        }
+        Assert-File "$manual\v7\manifest" 'broken'
+    }
+    $lock = [IO.File]::Open("$manual\v8\manifest",'Open','Read','None')
+    try {
+        $failed = $false
+        try { Get-SaveSlots "$set\saves\$account" | Out-Null } catch { $failed = $true }
+        if (!$failed) { throw 'Rolled back on a locked manifest' }
+    } finally { $lock.Dispose() }
+    [IO.File]::WriteAllText($good, 'broken')
+    Import-SaveFrom "$set\saves" $false
+    if ($message -notlike 'Import failed*') { throw 'All-broken manual slot was accepted' }
+    Assert-File "$here\$slot" 'manual'
+    Assert-File "$here\$auto" 'autosave'
+    'PASS manual slot recovery, autosave, locked manifest and failed import'
     'Migration, detection, junction traversal, import, restore, rotation, rollback and ZIP presets passed'
 } finally {
     $env:LOCALAPPDATA = $original

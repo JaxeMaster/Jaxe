@@ -166,6 +166,7 @@ Jaxe installations under the same Windows account share saves and in-game settin
 
 - **Tools → Saves → Import Saves from Other Launchers** searches AppData, the game folder and nearby installations. Check the source, date and slots or use **Browse**.
 - For a ZIP or unpacked save, choose **Import Save** or **Import Save Folder** respectively.
+- If a newer copy of a slot has an incomplete manifest or missing files, Jaxe can use the newest complete version of that slot. The import dialog identifies the recovered slot and version. Keep the original folder and check your progress in **Load Game** before saving again. Older builds sharing the same saves may discard earlier versions.
 - **Restore Save Backup** lists snapshots made before imports and restores, plus the three most recent launch backups.
 
 | Location | Contents |

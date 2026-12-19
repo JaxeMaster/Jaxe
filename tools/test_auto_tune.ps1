@@ -233,6 +233,9 @@ try {
     } finally { $writer.Dispose() }
     Assert-BenchmarkStopped 'missing data'
     [IO.File]::WriteAllText("$profile\$slot\0", 'bundled')
+    $partial = Join-Path (Split-Path "$profile\$slot") 'v30'
+    [void][IO.Directory]::CreateDirectory($partial)
+    try { Assert-BenchmarkStopped 'incomplete newer version' } finally { [IO.Directory]::Delete($partial) }
     $locked = [IO.File]::Open("$profile\$slot\0", 'Open', 'Read', 'None')
     try { Assert-BenchmarkStopped 'failed copy' } finally { $locked.Dispose() }
     $id = $TitleId

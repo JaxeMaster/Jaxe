@@ -6,9 +6,9 @@
 //! An update is all or nothing, as documented: each one writes a complete
 //! new version of the container (`v<N>.new/`, unchanged blobs hard-linked
 //! from the previous version), flushed to disk, and one directory rename
-//! commits it (`v<N>`); the highest committed version is the container.
-//! A crash leaves the old version or the new one, never a mix; leftovers
-//! are removed on sight. Deleting a container renames it away first.
+//! commits it (`v<N>`). Use the newest complete version, even if a later
+//! folder was only partly copied. Never mix blobs from different versions.
+//! Deleting a container renames it away first.
 //!
 //! Names are exact: a version's `manifest` holds the container's name, its
 //! display name and the blob names (blob `i` is the file `i`), so case,
@@ -195,11 +195,13 @@ fn valid_container(name: &str) -> bool {
 /// A committed version of a container.
 struct Version {
     dir: PathBuf,
-    number: u64,
+    /// Also counts newer entries we could not use. Never write over them.
+    highest: u64,
     name: String,
     display: String,
     /// Blob names; blob `i` is the file `i`.
     blobs: Vec<String>,
+    lengths: Vec<u64>,
 }
 
 impl Version {
@@ -208,9 +210,11 @@ impl Version {
     }
 
     fn sizes(&self) -> Vec<(String, u64)> {
-        let size = |i| std::fs::metadata(self.blob(i)).map_or(0, |m| m.len());
-        let blobs = self.blobs.iter().enumerate();
-        blobs.map(|(i, n)| (n.clone(), size(i))).collect()
+        self.blobs
+            .iter()
+            .cloned()
+            .zip(self.lengths.iter().copied())
+            .collect()
     }
 }
 
@@ -237,38 +241,89 @@ fn parse_manifest(bytes: &[u8]) -> Option<Vec<String>> {
     (out.len() >= 2).then_some(out)
 }
 
-/// The container's newest committed version, if any. Removes what a crash
-/// left: unfinished versions and older ones.
+/// Missing files can mean a partial copy. A sharing or permission error
+/// must stop the operation instead of rolling back a complete save.
+fn load_version(dir: PathBuf, highest: u64) -> std::io::Result<Option<Version>> {
+    let bytes = match std::fs::read(dir.join(MANIFEST)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(mut names) = parse_manifest(&bytes) else {
+        return Ok(None);
+    };
+    let blobs = names.split_off(2);
+    let [name, display] =
+        <[String; 2]>::try_from(names).expect("two names checked by parse_manifest");
+    let mut lengths = Vec::with_capacity(blobs.len());
+    for i in 0..blobs.len() {
+        match std::fs::metadata(dir.join(i.to_string())) {
+            Ok(info) if info.is_file() => lengths.push(info.len()),
+            Ok(_) => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(Version {
+        dir,
+        highest,
+        name,
+        display,
+        blobs,
+        lengths,
+    }))
+}
+
+/// Recovery follows VIctory Bogdy's XGameSave implementation (GPL-3.0-or-later,
+/// cd36df1fa4ba14c4c0f9a65a2c87cd6efa6f414c). Only prune below a complete version.
 fn current(dir: &Path) -> std::io::Result<Option<Version>> {
     let mut committed = Vec::new();
-    for entry in std::fs::read_dir(dir)?.flatten() {
+    let mut highest = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
         let file = entry.file_name();
         let file = file.to_string_lossy();
         if file.ends_with(".new") {
             std::fs::remove_dir_all(entry.path())?;
-        } else if let Some(n) = file.strip_prefix('v').and_then(|n| n.parse::<u64>().ok()) {
-            committed.push(n);
+        } else if let Some(n) = file.strip_prefix('v').and_then(|n| n.parse::<u64>().ok())
+            && n > 0
+            && file == format!("v{n}")
+        {
+            highest = highest.max(n);
+            if entry.file_type()?.is_dir() {
+                committed.push(n);
+            }
         }
     }
-    committed.sort_unstable();
-    let Some(&number) = committed.last() else {
+    if highest == 0 {
         return Ok(None);
-    };
-    for old in &committed[..committed.len() - 1] {
-        std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
     }
-    let version = dir.join(format!("v{number}"));
-    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "bad save manifest");
-    let mut names = parse_manifest(&std::fs::read(version.join(MANIFEST))?).ok_or_else(bad)?;
-    let blobs = names.split_off(2);
-    let [name, display] = <[String; 2]>::try_from(names).map_err(|_| bad())?;
-    Ok(Some(Version {
-        dir: version,
-        number,
-        name,
-        display,
-        blobs,
-    }))
+    committed.sort_unstable();
+    while let Some(number) = committed.pop() {
+        if let Some(version) = load_version(dir.join(format!("v{number}")), highest)? {
+            // A complete manifest copied from a different slot cannot
+            // authorize deleting the older versions in this one.
+            if !committed.is_empty()
+                && let Some(root) = dir.parent()
+                && !container_dir(root, &version.name)
+                    .as_os_str()
+                    .eq_ignore_ascii_case(dir.as_os_str())
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "save container name mismatch",
+                ));
+            }
+            for old in committed {
+                std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
+            }
+            return Ok(Some(version));
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "no complete save version",
+    ))
 }
 
 /// The version of container `name` in `dir`; none for a missing container
@@ -550,7 +605,12 @@ impl Update {
         }
         let display = self.display.as_deref();
         let display = display.or(current.as_ref().map(|v| v.display.as_str()));
-        let number = current.as_ref().map_or(1, |v| v.number + 1);
+        let Some(number) = current
+            .as_ref()
+            .map_or(Some(1), |v| v.highest.checked_add(1))
+        else {
+            return NO_ACCESS;
+        };
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error(&self.dir, &e);
         }
@@ -1097,6 +1157,165 @@ static VTABLE: Methods<30> = Methods([
     submit_async as *const (),         // 0xe0
     submit_result as *const (),        // 0xe8
 ]);
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::fs;
+
+    fn with_slot(test: fn(&Container)) {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("jaxe-recovery-{}-{unique}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let slot = Container {
+            name: "SARC0001".into(),
+            dir: container_dir(&root, "SARC0001"),
+        };
+        commit(
+            &slot.dir,
+            6,
+            &slot.name,
+            "manual",
+            &[("story", Source::Data(b"old"))],
+        )
+        .unwrap();
+        let result = std::panic::catch_unwind(|| test(&slot));
+        fs::remove_dir_all(&root).unwrap();
+        if let Err(cause) = result {
+            std::panic::resume_unwind(cause);
+        }
+    }
+
+    fn update(slot: &Container) -> HRESULT {
+        Update {
+            name: slot.name.clone(),
+            dir: slot.dir.clone(),
+            display: None,
+            changes: vec![("extra".into(), Some(b"new".to_vec()))],
+        }
+        .submit()
+    }
+
+    #[test]
+    fn missing_blob_keeps_the_complete_version_and_next_write_skips_occupied_numbers() {
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            fs::create_dir(dir.join("v7")).unwrap();
+            fs::write(
+                dir.join("v7/manifest"),
+                manifest(&slot.name, "partial", &["story", "extra"]),
+            )
+            .unwrap();
+            fs::write(dir.join("v7/0"), b"partial").unwrap();
+            assert_eq!(
+                read(slot, None).unwrap(),
+                [("story".into(), b"old".to_vec())]
+            );
+            assert!(dir.join("v7/0").exists());
+            fs::write(dir.join("v8"), b"occupied").unwrap();
+            fs::create_dir(dir.join("v9.new")).unwrap();
+            assert_eq!(update(slot), S_OK);
+            assert!(dir.join("v9/manifest").is_file());
+            assert_eq!(
+                read(slot, Some(vec!["story".into(), "extra".into()])).unwrap(),
+                [
+                    ("story".into(), b"old".to_vec()),
+                    ("extra".into(), b"new".to_vec())
+                ]
+            );
+            assert_eq!(fs::read(dir.join("v8")).unwrap(), b"occupied");
+            assert_eq!(current(dir).unwrap().unwrap().display, "manual");
+        });
+    }
+
+    #[test]
+    fn broken_manifests_do_not_hide_a_slot_or_allow_an_empty_overwrite() {
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            fs::create_dir(dir.join("v7")).unwrap();
+            fs::create_dir(dir.join("v8")).unwrap();
+            fs::write(dir.join("v8/manifest"), [8, 0, 0, 0]).unwrap();
+            assert_eq!(containers(dir.parent().unwrap()).len(), 1);
+            assert_eq!(fs::read(dir.join("v6/0")).unwrap(), b"old");
+            fs::remove_file(dir.join("v6/manifest")).unwrap();
+            assert!(current(dir).is_err());
+            assert_eq!(update(slot), NO_ACCESS);
+            assert_eq!(fs::read(dir.join("v6/0")).unwrap(), b"old");
+            assert!(dir.join("v8/manifest").exists());
+        });
+    }
+
+    #[test]
+    fn another_containers_manifest_cannot_prune_the_saved_slot() {
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            commit(
+                dir,
+                7,
+                "SARC0015",
+                "other",
+                &[("story", Source::Data(b"wrong"))],
+            )
+            .unwrap();
+            assert!(current(dir).is_err());
+            assert_eq!(update(slot), NO_ACCESS);
+            assert_eq!(fs::read(dir.join("v6/0")).unwrap(), b"old");
+            assert!(dir.join("v7/0").exists());
+        });
+    }
+
+    #[test]
+    fn complete_newer_save_wins_and_exhausted_versions_do_not_wrap() {
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            commit(
+                dir,
+                10,
+                &slot.name,
+                "latest",
+                &[("story", Source::Data(b"latest"))],
+            )
+            .unwrap();
+            assert_eq!(read(slot, None).unwrap()[0].1, b"latest");
+            assert!(!dir.join("v6").exists());
+            fs::create_dir(dir.join(format!("v{}", u64::MAX))).unwrap();
+            assert_eq!(update(slot), NO_ACCESS);
+            assert_eq!(read(slot, None).unwrap()[0].1, b"latest");
+            assert!(!dir.join("v0").exists());
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_manifest_stops_recovery_until_it_can_be_read() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            commit(
+                dir,
+                7,
+                &slot.name,
+                "busy",
+                &[("story", Source::Data(b"locked"))],
+            )
+            .unwrap();
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("v7/manifest"))
+                .unwrap();
+            assert!(current(dir).is_err());
+            assert_eq!(update(slot), NO_ACCESS);
+            assert!(dir.join("v6/0").exists());
+            drop(lock);
+            assert_eq!(read(slot, None).unwrap()[0].1, b"locked");
+        });
+    }
+}
 
 #[cfg(test)]
 mod async_save_tests {
