@@ -1,0 +1,118 @@
+# Launcher startup with failed hardware queries and disappearing game folders.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf)
+$ErrorActionPreference = 'Stop'
+# Use -Wpf in a fresh STA process. The off-screen harness follows PR #325.
+if ($Wpf) {
+    $fixture = Join-Path $env:TEMP ('jaxe-ui-' + [guid]::NewGuid().ToString('N'))
+    $originalLocal = $env:LOCALAPPDATA
+
+    try {
+        $env:LOCALAPPDATA = $fixture
+        foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "GameDir=UnavailableJaxeDrive:\game`nProfile=RX 7000`nSmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
+        # Trim before Show(), skip desktop integration, and let failures reach the test.
+        $source = [IO.File]::ReadAllText((Resolve-Path $Launcher).Path)
+        $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+        $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
+        $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
+        $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
+        $source = $source.Replace('New-DesktopShortcut $s', '').Replace('function Get-Hardware {', "function Get-CimInstance { throw 'Invalid namespace' }`nfunction Get-Hardware {")
+        $source = $source.Replace('try { Update-GameRunning } catch { }', '')
+        $source += "`n} catch { throw }"
+        [IO.File]::WriteAllText("$fixture\launcher.ps1", $source, [Text.UTF8Encoding]::new($true))
+        . "$fixture\launcher.ps1"
+        $script:gameTimer.Stop()
+        $script:padTimer.Stop()
+        if ($hw.Gpu -or $hw.Cpu -or $hw.RamGB) { throw 'Expected no hardware results' }
+        if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
+        if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
+        if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
+        'PASS off-screen startup, invalid CIM, missing drive, manual GPU selection, setup state'
+    } finally {
+        $env:LOCALAPPDATA = $originalLocal
+        if ([IO.Path]::GetDirectoryName($fixture) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($fixture) -match '^jaxe-ui-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return
+}
+
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher), [ref]$null, [ref]$errors)
+if ($errors) { throw $errors[0] }
+foreach ($node in $ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-SeriesProfile','Get-Series'
+}, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
+
+$SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
+function Get-CimInstance($ClassName) {
+    if ($fault -eq $ClassName -or $fault -eq 'all') { throw 'Invalid namespace' }
+    if ($fault -eq 'empty') { return }
+    switch ($ClassName) {
+        Win32_VideoController {
+            [pscustomobject]@{ Name='AMD Radeon(TM) Graphics'; AdapterRAM=2GB }
+            [pscustomobject]@{ Name='AMD Radeon RX 6700 XT'; AdapterRAM=4GB; DriverVersion='test' }
+        }
+        Win32_ComputerSystem { [pscustomobject]@{ TotalPhysicalMemory=32GB } }
+        Win32_Processor { [pscustomobject]@{ Name='  Ryzen 5 5600  ' } }
+    }
+}
+function Get-ChildItem { [pscustomobject]@{ PSPath='fixture' } }
+function Get-ItemProperty { [pscustomobject]@{ DriverDesc='AMD Radeon RX 6700 XT'; 'HardwareInformation.qwMemorySize'=12GB } }
+function Initialize-TitleData($id) { $script:initialized += $id }
+$failures = @()
+foreach ($fault in 'none','Win32_VideoController','Win32_ComputerSystem','Win32_Processor','all','empty') {
+    try {
+        $hw = Get-Hardware
+        if ((Get-SeriesProfile $hw @{Profile='RX 7000'}) -ne 'RX 7000') { throw 'Lost manual selection' }
+        if (!$hw -or $hw.Threads -lt 1) { throw 'No hardware result' }
+        if ($fault -in 'Win32_VideoController','all','empty') {
+            if ($hw.Gpu -or $hw.IsAMD -or $hw.Gen -ne 'Other' -or $hw.VramGB -or $hw.VideoControllers.Count) { throw 'Expected unknown GPU' }
+        } elseif ($hw.Gen -ne 'RDNA2' -or $hw.VramGB -ne 12 -or $hw.VideoControllers.Count -ne 2) { throw 'Adapter or registry VRAM changed' }
+        if ($fault -in 'Win32_ComputerSystem','all','empty') {
+            if ($hw.RamGB) { throw 'Unexpected RAM' }
+        } elseif ($hw.RamGB -ne 32) { throw 'Lost RAM result' }
+        if ($fault -in 'Win32_Processor','all','empty') {
+            if ($hw.Cpu) { throw 'Unexpected CPU' }
+        } elseif ($hw.Cpu -ne 'Ryzen 5 5600') { throw 'Lost CPU result' }
+    } catch { $failures += "$fault failed. $_" }
+}
+
+function Test-Path { return $true }
+function Get-Content {
+    if ($empty) { return }
+    if ($removed) { throw [IO.IOException]::new('The device does not exist') }
+    '<Executable Name="game.exe"/><TitleId>abc123</TitleId>'
+}
+$script:initialized = @()
+foreach ($dir in 'MissingJaxeDrive:\game', $PSScriptRoot) {
+    try {
+        $removed = $true
+        if ((Set-Title $dir) -or $initialized.Count) { throw 'Initialized a missing title' }
+    } catch { $failures += "Unavailable folder raised $_" }
+}
+$removed = $false
+$empty = $true
+if (Set-Title $PSScriptRoot) { throw 'Accepted an empty configuration' }
+$empty = $false
+if (!(Set-Title $PSScriptRoot) -or $GameExeName -ne 'game.exe' -or $TitleId -cne 'ABC123' -or $initialized.Count -ne 1) {
+    throw 'Valid folder did not recover'
+}
+$source = $ast.Extent.Text
+if ($source -match '(?m)^(?:(?:lbl|help)\.Coop|sw\.JAXE_COOP|g\.Co-op menu)\|' -or
+    $source -match "@\('F6', 'Co-op|@\('JAXE_COOP'" -or $source -notmatch "@\('F7', 'FasterMP") {
+    $failures += 'Obsolete LAN guide or missing FasterMP shortcut'
+}
+if ([regex]::Matches($source, '(?m)^g\.FasterMP server browser \(when enabled\)\|').Count -ne 10 -or
+    $source -match 'System > Multiplayer|Multiplayer needs System > Mods|Needs System > Mods On') {
+    $failures += 'Missing translation or stale multiplayer instructions'
+}
+foreach ($line in ($source -split '\r?\n')) {
+    if ($line -match '^(?:msg\.(?:softwareAdapter|shaderFolder|d3dRuntime|unsupportedBuild|commitLimit)|g\.FasterMP[^|]*|ui\.folderMissing|sw\.JAXE_FIRST_PERSON)\|(.*)$') {
+        [void][regex]::Unescape($Matches[1])
+    }
+}
+if (!$source.Contains('$e.Remove(''JAXE_COOP'')')) { throw 'Legacy override no longer filtered' }
+if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+'PASS hardware fallbacks, hybrid adapter, lost storage, folder recovery and multiplayer guidance'

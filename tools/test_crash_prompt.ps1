@@ -5,7 +5,7 @@ $source = (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$names = 'Ask-CrashUpload','Invoke-CrashCheck','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
+$names = 'Ask-CrashUpload','Invoke-CrashCheck','Get-LaunchDiagnosis','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -93,6 +93,41 @@ try {
     [IO.File]::WriteAllText($log, "device removed diagnostic enabled`njaxe: first-chance exception`ntitle: suspending (quit)")
     Ask-CrashUpload
     Check-Case '' 0 0
+
+    $unsupported = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound"
+    $commit = 'streamed memory: the host refused to commit pages of the arena; the hand-out is refused error=Windows (os error 1455)'
+    foreach ($case in @(
+        @{ Log="$unsupported (build 0123456789abcdef)"; Match='unsupported.*0123456789abcdef' },
+        @{ Log='jaxe: host GPU failure: no compatible hardware adapter selected; D3D12 returned a software adapter'; Match='hardware GPU' },
+        @{ Log='Error: no replacement shaders: none of these folders exists: bin\shader-replace'; Match='shader-replace' },
+        @{ Log="Error: the replacement shaders' folder custom cannot be read: error"; Match='JAXE_SHADER_REPLACE' },
+        @{ Log="The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)`nError: no D3D12 device"; Match='bin\\D3D12' },
+        @{ Log=$unsupported; Match='unsupported.*game build' },
+        @{ Log="win32_error=1455 len=0xb0000 streamed memory: the host refused to commit pages of the arena`nmemory allocation of 4507122 bytes failed"; Match='commit limit.*1455' },
+        @{ Log="$commit`n memory allocation of 3998691 bytes failed"; Match='commit limit.*1455' }
+    )) {
+        Reset-Case @('Cancel')
+        [IO.File]::WriteAllText($log, $case.Log)
+        Ask-CrashUpload
+        Check-Case 'YesNoCancel' 0 0
+        if ($lastText -notmatch $case.Match -or $offers) { throw "Missing or misclassified diagnosis $lastText" }
+    }
+    Reset-Case @('Cancel')
+    [IO.File]::WriteAllText($log,"jaxe: unhandled exception`nmemory allocation of 3395589 bytes failed")
+    Ask-CrashUpload
+    Check-Case 'YesNoCancel' 0 0
+    if ($lastText -match '1455|shader-replace') { throw 'Inferred a specific cause from allocation size alone' }
+    Reset-Case
+    [IO.File]::WriteAllText($log, "$commit`ntitle: suspending (quit)")
+    Ask-CrashUpload
+    Check-Case '' 0 0
+
+    Reset-Case @('No')
+    $s.CrashReports = 'Never'
+    [IO.File]::WriteAllText($log, $unsupported)
+    Ask-CrashUpload
+    Check-Case 'YesNo' 0 0
+    if ($lastText -notmatch 'unsupported.*game build') { throw 'Missing local diagnosis' }
 
     # The optional checkbox shares the existing prompt. Only a deliberate
     # send or save arms the next game, never closing or cancelling.
