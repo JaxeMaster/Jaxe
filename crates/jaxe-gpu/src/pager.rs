@@ -1251,12 +1251,19 @@ impl State {
         let (at, len) = (self.address(page), pages as usize * PAGE);
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
+        // Preserve the OS error before timing or tracing can call Windows again.
+        let failure = done.is_null().then(std::io::Error::last_os_error);
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
-        if done.is_null() {
+        if let Some(error) = failure {
+            let commit = system_commit_bytes();
             tracing::error!(
                 at = format_args!("{at:#x}"),
                 len = format_args!("{len:#x}"),
-                error = std::io::Error::last_os_error().to_string(),
+                win32_error = error.raw_os_error(),
+                error = %error,
+                arena_committed_bytes = COMMITTED.load(Relaxed),
+                system_committed_bytes = commit.map(|(used, _)| used),
+                system_commit_limit_bytes = commit.map(|(_, limit)| limit),
                 "streamed memory: the host refused to commit pages of the arena; the hand-out is refused"
             );
             return false;
@@ -1820,6 +1827,30 @@ const COUNTS: usize = 27;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 static BREACHES: AtomicU64 = AtomicU64::new(0);
+/// Snapshot only after a refused commit. The totals cover all processes.
+#[cold]
+fn system_commit_bytes() -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    let size = std::mem::size_of::<PERFORMANCE_INFORMATION>() as u32;
+    let mut info = PERFORMANCE_INFORMATION { cb: size, ..Default::default() };
+    // SAFETY: the length matches the writable structure passed to Windows.
+    if unsafe { GetPerformanceInfo(&mut info, size) } == 0 {
+        return None;
+    }
+    Some((
+        info.CommitTotal.checked_mul(info.PageSize)? as u64,
+        info.CommitLimit.checked_mul(info.PageSize)? as u64,
+    ))
+}
+
+#[test]
+fn refused_commit_diagnostics_read_system_bytes() {
+    let (used, limit) = system_commit_bytes().expect("Windows system commit counters");
+    assert!(used > 0 && limit > 0);
+    assert_eq!(used % 4096, 0);
+    assert_eq!(limit % 4096, 0);
+}
+
 /// Bytes of the arena committed now.
 static COMMITTED: AtomicU64 = AtomicU64::new(0);
 
