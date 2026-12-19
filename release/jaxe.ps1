@@ -1101,10 +1101,10 @@ function Set-StreamPolicy($hw, $s, $console, $e) {
 # soft-bloom variant must not block the independent glare, ghost or halo controls.
 function Get-LensEffectsIssue($hw, $s) {
     $engine = Select-PlayEngine $hw $s
-    if ($s.Engine -eq 'RX 6000 build') { return 'Choose Newest under Graphics > Engine to use lens effects.' }
+    if ($s.Engine -eq 'RX 6000 build') { return 'lens.newest' }
     if (!(Test-FlareEngine $engine 'JAXE_STARBURST')) {
-        if ($engine -ne $ExeMain) { return 'Choose Newest under Graphics > Engine to use lens effects.' }
-        return 'Update the launcher and game engine together to use lens effects.'
+        if ($engine -ne $ExeMain) { return 'lens.newest' }
+        return 'lens.update'
     }
 }
 
@@ -4600,9 +4600,9 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
 
 function Show-SavePicker([switch]$Restore) {
     Read-Form
-    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg 'Pick the game folder first.' 'OK' 'Warning' | Out-Null; return }
-    $verb = if ($Restore) { 'Restore' } else { 'Import' }
-    $dlg = New-UiDialog "$verb save" 680 460 -Resizable
+    if (!(Set-Title $s.GameDir) -or !$TitleId) { Show-Msg (TL 'save.pickGame' 'Pick the game folder first.') 'OK' 'Warning' | Out-Null; return }
+    $title = if ($Restore) { TL 'save.restore' 'Restore save' } else { TL 'save.import' 'Import save' }
+    $dlg = New-UiDialog $title 680 460 -Resizable
     $dlg.Win.MinWidth = 400
     $dlg.Win.MinHeight = 260
     $list = New-Object Windows.Controls.ScrollViewer
@@ -4612,7 +4612,7 @@ function Show-SavePicker([switch]$Restore) {
     [void]$dlg.Body.Children.Add($list)
     $items = @(Get-SaveSources -Restore:$Restore | Sort-Object Date -Descending)
     if (!$items.Count) {
-        $hint = if ($Restore) { 'No compatible backups found yet.' } else { 'No compatible saves detected. Browse to a folder containing your saves.' }
+        $hint = if ($Restore) { (TL 'save.noBackup' 'No compatible backups found yet.') } else { (TL 'save.noSaves' 'No compatible saves detected. Browse to a folder containing your saves.') }
         [void]$stack.Children.Add((New-Tb $hint 14 'MutedBrush' -Wrap))
     }
     foreach ($item in $items) {
@@ -4623,21 +4623,26 @@ function Show-SavePicker([switch]$Restore) {
         $lines = New-Stack
         $heading = "$($item.Name)    $($item.Date.ToString('yyyy-MM-dd HH:mm:ss'))"
         [void]$lines.Children.Add((New-Tb $heading 14 'TextBrush' 'SemiBold' -Wrap))
-        [void]$lines.Children.Add((New-Tb "Slots  $($item.Slots)" 13 'AccentBrush' -Wrap))
+        [void]$lines.Children.Add((New-Tb ("$(TL 'save.slots' 'Slots')  $($item.Slots)") 13 'AccentBrush' -Wrap))
         [void]$lines.Children.Add((New-Tb $item.Path 12 'MutedBrush' -Wrap))
         $button.Content = $lines
         $button.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
         [void]$stack.Children.Add($button)
     }
     if (!$Restore) {
-        [void](Add-DialogButton $dlg 'Browse...' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
+        [void](Add-DialogButton $dlg (TL 'save.browse' 'Browse...') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'browse'; $w.Close() })
     }
-    [void](Add-DialogButton $dlg 'Cancel' 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    [void](Add-DialogButton $dlg (TL 'fb.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
     [void]$dlg.Win.ShowDialog()
     $picked = $dlg.Win.Tag
-    if ($picked -eq 'browse') { $picked = Select-Folder 'Pick an installation, data or saves folder' }
+    if ($picked -eq 'browse') { $picked = Select-Folder (TL 'save.folder' 'Pick an installation, data or saves folder') }
     if (!$picked) { return }
-    if ((Show-Msg "$verb from $picked? All current slots will be backed up and replaced. Close both games before continuing." 'YesNo' 'Question') -eq 'Yes') {
+    $confirm = if ($Restore) {
+        TL 'save.restoreConfirm' 'Restore from {0}? All current slots will be backed up and replaced. Close both games before continuing.'
+    } else {
+        TL 'save.importConfirm' 'Import from {0}? All current slots will be backed up and replaced. Close both games before continuing.'
+    }
+    if ((Show-Msg ($confirm -f $picked) 'YesNo' 'Question') -eq 'Yes') {
         Import-SaveFrom $picked $false -Restore:$Restore
     }
 }
@@ -4688,16 +4693,16 @@ function Show-ReleaseSelector {
         $result = Get-LauncherReleasePage $page
         if ($script:closing) { return }
         if (!$result -or $result.Error) {
-            $why = if ($result) { $result.Error } else { 'Request timed out.' }
-            Show-Msg "Could not load GitHub releases. $why" 'OK' 'Warning' | Out-Null
+            $why = if ($result) { $result.Error } else { (TL 'release.timeout' 'Request timed out.') }
+            Show-Msg ((TL 'release.failed' 'Could not load GitHub releases. {0}') -f $why) 'OK' 'Warning' | Out-Null
             return
         }
         $items = @(Get-LauncherReleases $result.Rows | Sort-Object Build -Descending)
-        $dlg = New-UiDialog 'Switch Jaxe version' 620 560 -Resizable
+        $dlg = New-UiDialog (TL 'release.title' 'Switch Jaxe version') 620 560 -Resizable
         $dlg.Win.MinWidth = 460; $dlg.Win.MinHeight = 340
         $layout = New-Grid @('*') @('Auto', '*')
         [void]$dlg.Body.Children.Add($layout)
-        $info = New-Tb "Installed   $Version     /     Stable releases from GitHub" 14 'MutedBrush' -Wrap
+        $info = New-Tb ((TL 'release.info' 'Installed   {0}     /     Stable releases from GitHub') -f $Version) 14 'MutedBrush' -Wrap
         $info.Margin = '0,0,0,12'
         [void]$layout.Children.Add($info)
         $scroll = New-Object Windows.Controls.ScrollViewer
@@ -4705,7 +4710,7 @@ function Show-ReleaseSelector {
         $rows = New-Stack
         $scroll.Content = $rows
         [void]$layout.Children.Add((Set-Cell $scroll 0 1))
-        if (!$items.Count) { [void]$rows.Children.Add((New-Tb 'No compatible releases on this page.' 14 'MutedBrush')) }
+        if (!$items.Count) { [void]$rows.Children.Add((New-Tb (TL 'release.empty' 'No compatible releases on this page.') 14 'MutedBrush')) }
         foreach ($item in $items) {
             $card = New-Card '14,12'; $card.Margin = '0,0,8,8'
             $row = New-Grid @('*','Auto','Auto')
@@ -4716,19 +4721,22 @@ function Show-ReleaseSelector {
             $details = New-Tb ("{0}   /   {1:N1} MiB" -f $item.Date, ($item.assets[0].size / 1MB)) 12 'MutedBrush'
             [void](Add-Kids $lines @($label, $details))
             [void]$row.Children.Add($lines)
-            $notes = New-Btn 'Notes' 'BtnGhost'; $notes.Tag = $item.html_url
+            $notes = New-Btn (TL 'release.notes' 'Notes') 'BtnGhost'; $notes.Tag = $item.html_url
             $notes.Margin = '0,0,8,0'
             $notes.Add_Click({ Start-Process -FilePath $this.Tag })
             [void]$row.Children.Add((Set-Cell $notes 1))
-            $action = if ($item.Build -eq $installed) { 'Installed' } elseif ($installed -and $item.Build -lt $installed) { 'Roll back' } else { 'Install' }
-            $pick = New-Btn $action $(if ($action -eq 'Install') { 'BtnAccent' } else { 'Btn' })
+            $rollback = $installed -and $item.Build -lt $installed
+            $action = if ($item.Build -eq $installed) { TL 'release.installed' 'Installed' }
+                elseif ($rollback) { TL 'release.rollback' 'Roll back' }
+                else { TL 'release.install' 'Install' }
+            $pick = New-Btn $action $(if (!$rollback -and $item.Build -ne $installed) { 'BtnAccent' } else { 'Btn' })
             $pick.MinWidth = 106; $pick.IsEnabled = $item.Build -ne $installed; $pick.Tag = $item
             $pick.Add_Click({ $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() })
             [void]$row.Children.Add((Set-Cell $pick 2))
             [void]$rows.Children.Add($card)
         }
-        if ($page -gt 1) { [void](Add-DialogButton $dlg 'Newer' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
-        if ($result.More) { [void](Add-DialogButton $dlg 'Older' 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
+        if ($page -gt 1) { [void](Add-DialogButton $dlg (TL 'release.newer' 'Newer') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'newer'; $w.Close() }) }
+        if ($result.More) { [void](Add-DialogButton $dlg (TL 'release.older' 'Older') 'Btn' { $w = [Windows.Window]::GetWindow($this); $w.Tag = 'older'; $w.Close() }) }
         [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
         [void]$dlg.Win.ShowDialog()
         $choice = $dlg.Win.Tag
@@ -4737,9 +4745,9 @@ function Show-ReleaseSelector {
             if ($choice -eq 'older') { $page++ } else { $page-- }
             continue
         }
-        $question = "Switch from $Version to $($choice.Number)? The launcher will restart. Your settings, saves and bindings stay in place."
+        $question = (TL 'release.confirm' 'Switch from {0} to {1}? The launcher will restart. Your settings, saves and bindings stay in place.') -f $Version, $choice.Number
         if ($installed -and $choice.Build -lt $installed) {
-            $question += [Environment]::NewLine + 'Older launchers may lack this selector. Use Check Updates to return to the latest release.'
+            $question += [Environment]::NewLine + (TL 'release.olderHint' 'Older launchers may lack this selector. Use Check Updates to return to the latest release.')
         }
         if ((Show-Msg $question 'YesNo' 'Question') -eq 'Yes') { Install-Update $choice }
         return
@@ -9468,6 +9476,80 @@ ui.unknown|bilinmiyor
 ui.version|S\u00fcr\u00fcm
 ui.vramUnknown|VRAM bilinmiyor
 ui.yourCard|SEN\u0130N KARTIN
+tool.Switch Version|S\u00fcr\u00fcm De\u011fi\u015ftir
+ui.checkOnPlayTip|Oyna d\u00fc\u011fmesine her bast\u0131\u011f\u0131nda yeni bir Jaxe s\u00fcr\u00fcm\u00fc olup olmad\u0131\u011f\u0131n\u0131 denetle. Y\u00fcklemeden \u00f6nce onay iste.
+sec.Last session|Son oturum
+sec.Lighting & effects|Ayd\u0131nlatma ve efektler
+tool.Import Saves from Other Launchers|Di\u011fer Ba\u015flat\u0131c\u0131lardan Kay\u0131tlar\u0131 \u0130\u00e7e Aktar
+tooldesc.Import Saves from Other Launchers|AppData ve yak\u0131ndaki kurulumlar\u0131 otomatik olarak ara. Kay\u0131t tarihlerini ve yuvalar\u0131 incele veya ba\u015fka bir klas\u00f6r se\u00e7.
+tool.Restore Save Backup|Kay\u0131t Yede\u011fini Geri Y\u00fckle
+tooldesc.Restore Save Backup|Oyunu ba\u015flatmadan veya kay\u0131tlar\u0131 i\u00e7e aktarmadan \u00f6nceki bir yede\u011fi geri y\u00fckle. \u00d6nce mevcut kayd\u0131n yedeklenir.
+tooldesc.Switch Version|Y\u00fcklemek veya geri d\u00f6nmek istedi\u011fin GitHub s\u00fcr\u00fcm\u00fcn\u00fc se\u00e7. Tarihleri, indirme boyutlar\u0131n\u0131 ve s\u00fcr\u00fcm notlar\u0131n\u0131 incele.
+lbl.D_lens_flare_intensity|Mercek parlamas\u0131 \u015fiddeti
+help.D_lens_flare_intensity|Mercek parlamalar\u0131n\u0131 ve \u0131\u015f\u0131k halelerini %5'lik ad\u0131mlarla ayarlar. %100 se\u00e7ili \u00f6n ayar\u0131 korur. %0'da lambalar ve \u0131\u015f\u0131k demetleri yanmaya devam eder. 1.0.2.1 s\u00fcr\u00fcm\u00fcnde F10 > G\u00f6r\u00fcnt\u00fc men\u00fcs\u00fcnden an\u0131nda ayarlayabilirsin.
+lbl.DirectObjects|Do\u011frudan tampon nesneleri
+help.DirectObjects|Otomatik, Radeon profilini izler. A\u00e7\u0131k, uygun tamponlara do\u011frudan yazmay\u0131 ister. Kapal\u0131, kopyalama kullan\u0131r.
+lbl.DirectPieces|Do\u011frudan geometri aktar\u0131m\u0131
+help.DirectPieces|Deneyseldir. M\u00fcmk\u00fcn oldu\u011funda geometri verilerini do\u011frudan video belle\u011fine yazar. VRAM kullan\u0131m\u0131n\u0131 art\u0131rabilir.
+lbl.DiscordPresence|Discord etkinlik durumu
+help.DiscordPresence|Ba\u015flat\u0131c\u0131da oldu\u011funu veya ne kadar s\u00fcredir oynad\u0131\u011f\u0131n\u0131 Discord'da g\u00f6sterir. Bu bilgisayarda Discord a\u00e7\u0131k olmal\u0131d\u0131r. Kapal\u0131yken ba\u015flat\u0131c\u0131 Discord'a ba\u011flanmaz.
+lbl.GhostStrength|Mercek yans\u0131mas\u0131 \u015fiddeti
+help.GhostStrength|Mercekteki soluk yans\u0131malar\u0131 ayarlar. %0 yans\u0131malar\u0131 kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
+lbl.HeatHaze|S\u0131cak hava dalgalanmas\u0131
+help.HeatHaze|S\u0131cak yollar\u0131n ve motorlar\u0131n \u00fczerindeki hava dalgalanmas\u0131n\u0131 g\u00f6sterir. Oyundaki gibi varsay\u0131lan olarak a\u00e7\u0131kt\u0131r. Kapal\u0131yken oyun bu efekti atlar, g\u00f6r\u00fcnt\u00fc ve g\u00f6ky\u00fcz\u00fc dalgalanmaz. Ayar\u0131 de\u011fi\u015ftirince birka\u00e7 g\u00f6lgelendirici bir defaya mahsus yeniden derlenir. Bu birka\u00e7 saniye s\u00fcrer. VODKA'dan (skuza) uyarlanm\u0131\u015ft\u0131r.
+lbl.LensBloom|I\u015f\u0131k yay\u0131lmas\u0131
+help.LensBloom|Yumu\u015fak, \u0131\u015f\u0131k halelerini %65'e d\u00fc\u015f\u00fcr\u00fcr ve parlak alanlar\u0131n \u00e7evresindeki \u0131\u015f\u0131k yay\u0131lmas\u0131n\u0131 yumu\u015fat\u0131r. Yerel, her ikisinin de \u00f6zg\u00fcn \u015fiddetini korur.
+lbl.LensEffects|Mercek efektleri
+help.LensEffects|Parlamay\u0131 azaltmak i\u00e7in Yumu\u015fak, kendin ayarlamak i\u00e7in \u00d6zel se\u00e7ene\u011fini kullan. Yerel, \u00f6zg\u00fcn \u0131\u015f\u0131k \u00e7izgilerini, yans\u0131malar\u0131 ve \u0131\u015f\u0131k yay\u0131lmas\u0131n\u0131 geri getirir. Mercek parlamas\u0131 \u015fiddeti ba\u011f\u0131ms\u0131zd\u0131r. De\u011fi\u015fiklikler oyunu bir sonraki ba\u015flat\u0131\u015f\u0131nda uygulan\u0131r.
+lbl.LensExposure|Pozlama (deneysel)
+help.LensExposure|Ayd\u0131nlatma de\u011fi\u015fimlerinde olu\u015fan ani parlamalara y\u00f6nelik d\u00fczeltmeleri dener. Ge\u00e7i\u015fleri dengele se\u00e7ene\u011fi GPU e\u015fitlemesi ekler ve performans\u0131 d\u00fc\u015f\u00fcrebilir. Otomatik pozlamada sahneyi FSR veya DLSS \u00f6l\u00e7er. Varsay\u0131lan, oyunun ayar\u0131n\u0131 kullan\u0131r.
+lbl.LensPrecision|Hassasiyet (deneysel)
+help.LensPrecision|Parlama veya \u0131\u015f\u0131k yay\u0131lmas\u0131 i\u00e7in daha hassas hesaplamalar\u0131 dener. Titreyen \u00e7izgiler i\u00e7in Parlama, yan\u0131p s\u00f6nen parlak noktalar i\u00e7in I\u015f\u0131k yay\u0131lmas\u0131 se\u00e7ene\u011fini dene. Varsay\u0131lan, normal hesaplamalar\u0131 korur.
+lbl.MemoryManagement|Bellek y\u00f6netimi
+help.MemoryManagement|Otomatik, etkin harici GPU'nun kapasitesini ve Windows'un anl\u0131k bellek b\u00fct\u00e7esini kullan\u0131r. 6, 8, 10 ve 12 GB kartlarda bellek darald\u0131\u011f\u0131nda bo\u015fta kalan kaynaklar\u0131 serbest b\u0131rak\u0131r ve doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131r. 6 GB profili deneyseldir. Kapal\u0131, bu profili devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Bir sonraki ba\u015flatmada uygulan\u0131r.
+lbl.MeshGuard|Dolayl\u0131 mesh dispatch denetimi
+help.MeshGuard|Deneysel olarak dolayl\u0131 mesh dispatch parametrelerini GPU'da denetler. Otomatik, RX 6700M, 6700 XT, 7900 XT ve 7900 XTX kartlar\u0131nda etkinle\u015fir. Varsay\u0131lan olarak kapal\u0131d\u0131r. Bir testte kare h\u0131z\u0131 yakla\u015f\u0131k yar\u0131ya d\u00fc\u015ft\u00fc. Yaln\u0131zca kart\u0131n kilitleniyorsa a\u00e7.
+lbl.StarburstStrength|I\u015f\u0131k \u00e7izgilerinin \u015fiddeti
+help.StarburstStrength|Parlak \u0131\u015f\u0131klar\u0131n \u00e7evresindeki \u00e7izgileri ayarlar. Her parlama ge\u00e7i\u015fi bu \u015fiddeti kullan\u0131r. %0 \u00e7izgileri kald\u0131r\u0131r, %100 \u00f6zg\u00fcn g\u00f6r\u00fcn\u00fcm\u00fc korur.
+lbl.UploadMode|GPU'ya veri aktar\u0131m\u0131
+help.UploadMode|Oyun verilerini ekran kart\u0131na aktar\u0131r. Otomatik, desteklendi\u011finde fazladan bir kopyalamay\u0131 atlayabilir. A\u015famal\u0131, kopyalar\u0131 s\u0131raya al\u0131r. Kapal\u0131, kar\u015f\u0131la\u015ft\u0131rma i\u00e7in do\u011frudan aktar\u0131m\u0131 devre d\u0131\u015f\u0131 b\u0131rak\u0131r. Normal aktar\u0131mlar s\u00fcrer. Destek ayr\u0131nt\u0131lar\u0131 i\u00e7in Oyna > Bu bilgisayar > ReBAR b\u00f6l\u00fcm\u00fcne bak.
+lbl.UploadReserve|GPU aktar\u0131mlar\u0131 i\u00e7in bo\u015f bellek
+help.UploadReserve|GPU'ya do\u011frudan veri aktar\u0131m\u0131na karar verirken yerel bellek b\u00fct\u00e7esinin bu kadar\u0131n\u0131 bo\u015f tutmaya \u00e7al\u0131\u015f\u0131r. Ay\u0131rma s\u0131ras\u0131nda denetlenir. Kapal\u0131, mevcut s\u0131n\u0131rlar\u0131 kullan\u0131r.
+opt.Soft|Yumu\u015fak
+opt.Staged|A\u015famal\u0131
+opt.Glare|Parlama
+opt.Bloom|I\u015f\u0131k yay\u0131lmas\u0131
+opt.Both|Her ikisi
+opt.Stabilize transitions|Ge\u00e7i\u015fleri dengele
+opt.Upscaler auto exposure|\u00d6l\u00e7ekleyici ile otomatik pozlama
+save.pickGame|\u00d6nce oyun klas\u00f6r\u00fcn\u00fc se\u00e7.
+save.restore|Kayd\u0131 geri y\u00fckle
+save.import|Kayd\u0131 i\u00e7e aktar
+save.noBackup|Hen\u00fcz uyumlu bir yedek bulunamad\u0131.
+save.noSaves|Uyumlu kay\u0131t bulunamad\u0131. Kay\u0131tlar\u0131n\u0131 i\u00e7eren bir klas\u00f6r se\u00e7.
+save.slots|Yuvalar
+save.browse|G\u00f6z at...
+save.folder|Kurulum, veri veya kay\u0131t klas\u00f6r\u00fcn\u00fc se\u00e7
+save.restoreConfirm|{0} konumundaki yedek geri y\u00fcklensin mi? Mevcut t\u00fcm kay\u0131t yuvalar\u0131 yedeklenip de\u011fi\u015ftirilecek. Devam etmeden \u00f6nce iki oyunu da kapat.
+save.importConfirm|{0} konumundaki kay\u0131tlar i\u00e7e aktar\u0131ls\u0131n m\u0131? Mevcut t\u00fcm kay\u0131t yuvalar\u0131 yedeklenip de\u011fi\u015ftirilecek. Devam etmeden \u00f6nce iki oyunu da kapat.
+release.timeout|\u0130stek zaman a\u015f\u0131m\u0131na u\u011frad\u0131.
+release.failed|GitHub s\u00fcr\u00fcmleri y\u00fcklenemedi. {0}
+release.title|Jaxe s\u00fcr\u00fcm\u00fcn\u00fc de\u011fi\u015ftir
+release.info|Y\u00fckl\u00fc s\u00fcr\u00fcm   {0}     /     GitHub'daki kararl\u0131 s\u00fcr\u00fcmler
+release.empty|Bu sayfada uyumlu s\u00fcr\u00fcm yok.
+release.notes|Notlar
+release.installed|Y\u00fckl\u00fc
+release.rollback|Geri d\u00f6n
+release.install|Y\u00fckle
+release.newer|Daha yeni
+release.older|Daha eski
+release.confirm|{0} s\u00fcr\u00fcm\u00fcnden {1} s\u00fcr\u00fcm\u00fcne ge\u00e7ilsin mi? Ba\u015flat\u0131c\u0131 yeniden ba\u015flayacak. Ayarlar\u0131n, kay\u0131tlar\u0131n ve tu\u015f atamalar\u0131n korunacak.
+release.olderHint|Eski ba\u015flat\u0131c\u0131larda bu se\u00e7enek bulunmayabilir. En son s\u00fcr\u00fcme d\u00f6nmek i\u00e7in G\u00fcncelleme Denetle se\u00e7ene\u011fini kullan.
+lens.newest|Mercek efektleri i\u00e7in Grafikler > Motor b\u00f6l\u00fcm\u00fcnde En yeni se\u00e7ene\u011fini se\u00e7.
+lens.update|Mercek efektlerini kullanmak i\u00e7in ba\u015flat\u0131c\u0131y\u0131 ve oyun motorunu birlikte g\u00fcncelle.
+lens.override|Geli\u015fmi\u015f se\u00e7enekler baz\u0131 mercek ayarlar\u0131n\u0131 ge\u00e7ersiz k\u0131l\u0131yor.
+lens.soft|I\u015f\u0131k haleleri ve \u00e7izgileri %65, mercek yans\u0131malar\u0131 %50. I\u015f\u0131k yay\u0131lmas\u0131 daha yumu\u015fak.
+lens.custom|Efektleri a\u015fa\u011f\u0131dan ayarla. De\u011fi\u015fiklikler bir sonraki ba\u015flatmada uygulan\u0131r.
 '@
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $i18n['English']['nr.native'] = 'Native Mochi (experimental)'
@@ -14163,11 +14245,12 @@ function Update-LensEffectsView {
     $row = $script:uiRows['LensEffects']
     if (!$row.Ctl) { return }
     $row.Ctl.IsEnabled = $script:lensAvailable
-    $row.Hint.Text = if ($issue) { $issue }
+    $row.Hint.Text = if ($issue -eq 'lens.newest') { TL $issue 'Choose Newest under Graphics > Engine to use lens effects.' }
+        elseif ($issue) { TL $issue 'Update the launcher and game engine together to use lens effects.' }
         elseif ($s.Extra -match '(?i)(^|;)\s*JAXE_(STARBURST|LENS_GHOSTS|SOFT_BLOOM|MASKED_GLARE|UNMASKED_GLARE|GLARE_PRECISION|BLOOM_PRECISION|EXPOSURE_WAIT|UPSCALER_AUTO_EXPOSURE)=') {
-            'Advanced switches override some lens settings.'
-        } elseif ($s.LensEffects -eq 'Soft') { '65% light halos and starbursts, 50% lens ghosts and softer bloom.' }
-        elseif ($s.LensEffects -eq 'Custom') { 'Tune the effects below. Changes apply on the next launch.' }
+            TL 'lens.override' 'Advanced switches override some lens settings.'
+        } elseif ($s.LensEffects -eq 'Soft') { TL 'lens.soft' '65% light halos and starbursts, 50% lens ghosts and softer bloom.' }
+        elseif ($s.LensEffects -eq 'Custom') { TL 'lens.custom' 'Tune the effects below. Changes apply on the next launch.' }
         else { Get-HelpHint 'LensEffects' }
     if ($script:searchActive) { return }
     foreach ($item in $script:lensSection.Items) {
