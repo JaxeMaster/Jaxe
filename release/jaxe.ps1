@@ -4705,21 +4705,32 @@ function Show-SavePicker([switch]$Restore) {
 function ConvertTo-Version($tag) { if ("$tag" -match '^v?(\d+(\.\d+){1,3})') { [version]$Matches[1] } }
 # GitHub also hosts engine-only downloads and diagnostic reports. Match the
 # full package to its tag, including the first "jaxe-v..." release.
+function Get-LauncherPackage($r, [switch]$Catalog) {
+    if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v([0-9]+(?:\.[0-9]+){1,3})\z') { return }
+    $number = $Matches[1]
+    try { [void][version]$number } catch { return }
+    $name = "jaxe-v$number.zip"
+    $files = @($r.assets | Where-Object { $_.name -eq $name })
+    if ($files.Count -ne 1 -or $files[0].name -cne $name) { return }
+    $asset = $files[0]
+    $path = "releases/download/$($r.tag_name)/$name"
+    # Switch Version uses the GitHub catalog. Check Updates also supports
+    # the fallback server, where Install-Update verifies SHA256SUMS.txt.
+    if ($asset.browser_download_url -cne "https://github.com/$MirrorRepo/$path" -and
+            ($Catalog -or $asset.browser_download_url -cne "https://git.gtahub.st/$Repo/$path")) { return }
+    if ($Catalog -and ($asset.size -le 0 -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$')) { return }
+    $asset
+}
 function Get-LauncherReleases($releases) {
     $seen = @{}
     foreach ($r in $releases) {
-        if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^(?:jaxe-)?v(\d+(?:\.\d+){1,3})$') { continue }
-        $number = $Matches[1]
-        try { $build = [version]$number } catch { continue }
-        if ($seen.ContainsKey($number)) { continue }
-        $name = "jaxe-v$number.zip"
-        $url = "https://github.com/$MirrorRepo/releases/download/$($r.tag_name)/$name"
-        $asset = $r.assets | Where-Object { $_.name -ceq $name -and $_.browser_download_url -ceq $url -and
-            $_.size -gt 0 -and $_.digest -match '^sha256:[a-f0-9]{64}$' } | Select-Object -First 1
+        $asset = Get-LauncherPackage $r -Catalog
         if (!$asset) { continue }
+        $number = $asset.name -replace '^jaxe-v|\.zip$',''
+        if ($seen.ContainsKey($number)) { continue }
         $seen[$number] = $true
         [pscustomobject]@{
-            Build = $build; Number = $number; tag_name = $r.tag_name; assets = @($asset)
+            Build = [version]$number; Number = $number; tag_name = $r.tag_name; assets = @($asset)
             Date = ([datetime]$r.published_at).ToString('yyyy-MM-dd')
             html_url = "https://github.com/$MirrorRepo/releases/tag/$($r.tag_name)"
         }
@@ -4843,12 +4854,14 @@ function Install-LauncherFiles($source, [string]$build) {
     try {
         # A newer shader left in the folder can still be loaded by an older
         # engine. Switch the shipped pack as a unit, without replacing bin.
+        $updating = 'bin\shader-replace'
         if ([IO.Directory]::Exists("$source\bin\shader-replace") -and [IO.Directory]::Exists("$Root\bin\shader-replace")) {
             [void][IO.Directory]::CreateDirectory("$backup\bin")
             [IO.Directory]::Move("$Root\bin\shader-replace", "$backup\bin\shader-replace")
             $saved.Push('bin\shader-replace')
         }
         foreach ($rel in @($files) + 'version.txt') {
+            $updating = $rel
             $to = Join-Path $Root $rel
             if ([IO.Directory]::Exists($to)) { throw "A directory is in the way of $rel." }
             if ([IO.File]::Exists($to)) {
@@ -4862,6 +4875,7 @@ function Install-LauncherFiles($source, [string]$build) {
         }
         # Extra shaders might be custom additions. Keep the old pack outside
         # the engine's search path if this release doesn't ship every file.
+        $updating = 'bin\shader-replace'
         $pack = "$backup\bin\shader-replace"
         if ([IO.Directory]::Exists($pack)) {
             $extra = Get-ChildItem -LiteralPath $pack -File -Force -Recurse |
@@ -4873,7 +4887,7 @@ function Install-LauncherFiles($source, [string]$build) {
         }
         $clean = $true
     } catch {
-        $failure = $_.Exception.Message
+        $failure = "[$updating] $($_.Exception.Message)"
         try {
             foreach ($rel in $written) { [IO.File]::Delete("$Root\$rel") }
             foreach ($rel in $saved) {
@@ -4894,8 +4908,8 @@ function Install-LauncherFiles($source, [string]$build) {
 }
 
 function Install-Update($r) {
-    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v\d+(?:\.\d+){1,3}\.zip$' } | Select-Object -First 1
-    if (!$asset) { Show-Msg 'This release has no compatible package.' 'OK' 'Warning' | Out-Null; return }
+    $asset = Get-LauncherPackage $r
+    if (!$asset) { Show-Msg (TL 'release.noMatch' 'No compatible package matches the release tag.') 'OK' 'Warning' | Out-Null; return }
     $tmp = Join-Path $env:TEMP ('jaxe-update-' + [guid]::NewGuid())
     try {
         Assert-LauncherIdle
@@ -4906,13 +4920,20 @@ function Install-Update($r) {
         # GitHub gives each asset a sha256 digest; git.gtahub.st (the fallback) does not, so its download went
         # unchecked (Fluxer 12-18). There the release's SHA256SUMS.txt names the zip's hash instead.
         $sumsUrl = [string](@($r.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' }) | Select-Object -First 1).browser_download_url
+        $stages = @{
+            Download = TL 'release.downloadFailed' 'Package download failed.'
+            Verify = TL 'release.verifyFailed' 'Package verification failed.'
+            Extract = TL 'release.extractFailed' 'Package extraction failed.'
+        }
         $got = Invoke-Background {
-            param($Url, $Size, $Digest, $Zip, $Out, $SumsUrl)
+            param($Url, $Size, $Digest, $Zip, $Out, $SumsUrl, $Stages)
             $ErrorActionPreference = 'Stop'
             $ProgressPreference = 'SilentlyContinue'
+            $step = $Stages.Download
             try {
                 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
                 Invoke-WebRequest $Url -OutFile $Zip -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec 600
+                $step = $Stages.Verify
                 $len = (Get-Item -LiteralPath $Zip).Length
                 if ($Size -gt 0 -and $len -ne $Size) { return "Incomplete download ($len of $Size bytes)." }
                 if (-not $Digest -and $SumsUrl) {
@@ -4927,11 +4948,12 @@ function Install-Update($r) {
                 if ("sha256:$((Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash)" -ne $Digest.ToUpperInvariant().Replace('SHA256:', 'sha256:')) {
                     return 'The download failed SHA-256 verification.'
                 }
+                $step = $Stages.Extract
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Out)
                 'ok'
-            } catch { "$($_.Exception.Message)" }
-        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out, $sumsUrl) 900
+            } catch { "$step $($_.Exception.Message)" }
+        } @($asset.browser_download_url, [int64]$asset.size, [string]$asset.digest, $zip, $out, $sumsUrl, $stages) 900
         if ($script:closing) { return }
         if ($got -ne 'ok') { throw $(if ($got) { $got } else { 'The download timed out.' }) }
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
@@ -4963,14 +4985,14 @@ function Check-Update([switch]$BeforePlay) {
         }
     } @($MirrorRepo, $Repo) 22
     if ($script:closing) { return }
-    $asset = $r.assets | Where-Object { $_.name -match '^jaxe-v.+\.zip$' } | Select-Object -First 1
+    $asset = Get-LauncherPackage $r
     $latest = if ($asset) { $asset.name -replace '^jaxe-v|\.zip$', '' }
     $new = ConvertTo-Version $latest
     $mine = ConvertTo-Version $Version
     if (-not $new) {
         $reason = if ($r.Error) { "Could not check for updates: $($r.Error)" }
                   elseif (-not $r) { 'Could not reach the update server.' }
-                  else { 'No valid release of this build found.' }
+                  else { TL 'release.noMatch' 'No compatible package matches the release tag.' }
         if ($BeforePlay) { return ((Show-Msg "$reason`nPlay the installed version anyway?" 'YesNo' 'Warning') -eq 'Yes') }
         Show-Msg $reason 'OK' 'Warning' | Out-Null
         return
@@ -9621,6 +9643,10 @@ lens.custom|Efektleri a\u015fa\u011f\u0131dan ayarla. De\u011fi\u015fiklikler bi
 pkg.menuFailed|Kerosene {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 ve klas\u00f6r izinlerini kontrol ettikten sonra Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
 pkg.menuLocked|Kerosene indirildi ancak etkinle\u015ftirilemedi. Mods klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
 pkg.menuReady|Kerosene {0} y\u00fcklendi ve do\u011fruland\u0131.
+release.noMatch|S\u00fcr\u00fcm etiketiyle e\u015fle\u015fen uyumlu bir paket yok.
+release.downloadFailed|Paket indirilemedi.
+release.verifyFailed|Paket do\u011frulanamad\u0131.
+release.extractFailed|Paket a\u00e7\u0131lamad\u0131.
 pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
 pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
 '@
