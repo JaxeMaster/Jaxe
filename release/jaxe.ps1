@@ -418,6 +418,9 @@ function Initialize-Cache {
         if ($f) { $f.Show() }
     }
 }
+function Get-UserSwitches([string]$value) {
+    (@(($value -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+}
 function Load-Settings {
     $s = [ordered]@{}; foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
     if (Test-Path -LiteralPath $Ini) { Get-Content -LiteralPath $Ini | Where-Object { $_ -match '^(\w+)=(.*)$' } | ForEach-Object { if ($s.Contains($Matches[1])) { $s[$Matches[1]] = $Matches[2] } } }
@@ -434,7 +437,7 @@ function Load-Settings {
     # ultra goes to high.
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
     # A by itself in play.
-    if (-not $NoGui) { $s.Extra = (@(($s.Extra -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';') }
+    if (-not $NoGui) { $s.Extra = Get-UserSwitches $s.Extra }
     # Ultra is not offered at all (players' crashes and broken pictures came mostly from it): a saved ultra detail goes
     # to high, the Ultra PC console and profile to the series profile.
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') { $s[$k] = 'high' } }
@@ -469,7 +472,25 @@ function Load-Settings {
     }
     $s
 }
-function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }; $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $Ini -Encoding UTF8 }
+function Save-Settings($s) {
+    if ($s.Contains('_Bench')) { return }
+    if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    # An editor may have changed Extra while the launcher was open. A pending
+    # edit in Advanced switches wins. Never import switches into a trial copy.
+    $form = $null -ne $script:savedExtra -and [object]::ReferenceEquals($s, $script:s)
+    if ($form -and $s.Extra -ceq $script:savedExtra -and $script:xt.Text.Trim() -ceq $script:savedExtra -and [IO.File]::Exists($Ini)) {
+        $disk = $null
+        foreach ($line in [IO.File]::ReadLines($Ini)) {
+            if ($line -match '^Extra=(.*)$') { $disk = $Matches[1] }
+        }
+        if ($null -ne $disk -and $disk -cne $script:savedExtra) {
+            $s.Extra = (Get-UserSwitches $disk).Trim()
+            $script:xt.Text = $s.Extra
+        }
+    }
+    $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $Ini -Encoding UTF8
+    if ($form) { $script:savedExtra = $s.Extra }
+}
 
 # The game's own graphics settings each profile writes into data\<title id>\settings.ini (`default`: the title's
 # own value). High end: the title's own Series X settings, ray tracing included: the picture of the reference run.
@@ -13406,7 +13427,7 @@ function Save-ProfileSlot($num) {
     $slots = Get-ProfileSlots
     $all = [ordered]@{}
     foreach ($nm in 'Slot1', 'Slot2', 'Slot3', 'Slot4', 'Slot5') { if ($slots[$nm]) { $all[$nm] = $slots[$nm] } }
-    $extra = (@(($xt.Text -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+    $extra = Get-UserSwitches $xt.Text
     $all["Slot$num"] = [ordered]@{ Profile = [string]$s.Profile; Extra = $extra; Settings = $set; Saved = (Get-Date -Format s) }
     try { $all | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ProfFile -Encoding UTF8 }
     catch { Show-Msg ((TL 'msg.slotFail' 'Could not save the slot: {0}') -f $_.Exception.Message) 'OK' 'Warning' | Out-Null; return }
@@ -13426,7 +13447,7 @@ function Restore-ProfileSlot($num) {
             if ($ok) { $s[$k] = $v; Set-Val $k }
         }
         if ([string]$slot.Profile -in $SeriesProfiles) { $s.Profile = [string]$slot.Profile }
-        $xt.Text = (@(("$($slot.Extra)" -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
+        $xt.Text = Get-UserSwitches $slot.Extra
     } finally { $script:ready = $true }
     Read-Form; Save-Settings $s; Show-Tier
     $uiSlotNote.Text = (TL 'msg.slotLoaded' 'Loaded Slot {0}.') -f $num
@@ -13884,6 +13905,7 @@ Initialize-SettingRow $exRec
 $exP = New-Stack 'Horizontal'
 $xt = New-Object Windows.Controls.TextBox; $xt.Text = $s.Extra; $xt.Width = $script:uiCtlW - 52; $xt.FontFamily = Sty 'Mono'; $xt.FontSize = 12.5; $xt.Tag = 'Extra'
 $xt.ToolTip = 'KEY=value;KEY=value'
+$script:savedExtra = $xt.Text.Trim()
 $xtBtn = New-Object Windows.Controls.Button; $xtBtn.Style = Sty 'Btn'; $xtBtn.Width = 42; $xtBtn.Padding = '0'; $xtBtn.Margin = '10,0,0,0'
 $xtBtn.Content = New-Glyph 'E8FD' 14 ''; $xtBtn.ToolTip = (T 'btn.switches')
 $xtBtn.Add_Click({ Show-SwitchesGuide })

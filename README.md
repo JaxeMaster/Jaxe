@@ -176,6 +176,8 @@ Jaxe installations under the same Windows account share saves and in-game settin
 | `jaxe.ini` and `profiles.json` | Launcher preferences and saved setups in each installation |
 | `logs\` | Session logs and benchmark results in each installation |
 
+If you edit `Extra=` in `jaxe.ini` while the launcher is open, the next save or **Play** picks up the change and updates **Advanced switches**. If you also changed that field in the launcher since the last save, the launcher value wins. Use an empty `Extra=` line to clear the switches. Close the launcher before editing other settings in the file.
+
 ## Neural rendering
 
 Open **Neural Rendering** and choose a renderer. **Off** is the default. Frame generation has its own setting.
