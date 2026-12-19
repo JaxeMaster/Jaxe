@@ -109,3 +109,42 @@ foreach ($n in 2,3,4) {
     }
 }
 'ANR launch settings passed'
+
+# The native preset must not reactivate saved AMD-NR effects or need the proxy.
+$hw.Gen = 'RDNA4'
+$Defaults.AmdNrEnabled = 'On'
+$Defaults.AmdNrRuntime = 'Daniel NeuralHub'
+$Defaults.AmdNrQuickNr = 'Native Mochi'
+$Defaults.FrameGen = 'Off'
+$Defaults.Upscaler = 'FSR'
+foreach ($case in @(@('Balanced','pre,100,0'),@('Quality','post,100,0'),@('Low latency','pre,75,0'))) {
+    $Defaults.AmdNrQuickPreset = $case[0]
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.Env.JAXE_NATIVE_NR -ne $case[1] -or $launch.AmdNr -or $launch.Opti) {
+        throw "Expected standalone Native Mochi for $($case[0]), got $($launch.Env.JAXE_NATIVE_NR)"
+    }
+}
+$Defaults.AmdNrQuickPreset = 'Custom'
+$Defaults.AmdNrWorkingScale = '67%'
+$Defaults.AmdNrPlacement = 'After upscaling (Sharper)'
+$Defaults.AmdNrInterleave = 'On (Faster)'
+if ((Get-Launch $hw $Defaults).Env.JAXE_NATIVE_NR -ne 'post,67,1') { throw 'Native Custom did not use existing settings' }
+$Defaults['_Bench'] = '1'
+if ((Get-Launch $hw $Defaults).Env.JAXE_NATIVE_NR) { throw 'Native setup during benchmark' }
+$Defaults.Remove('_Bench')
+$Defaults.Upscaler = 'XeSS'
+$Defaults.FrameGen = 'XeSS 6x (AMD-NR)'
+$launch = Get-Launch $hw $Defaults
+if ($launch.Env.JAXE_UPSCALER -ne 'xess' -or $launch.AmdNr.Runtime -ne 'Off' -or
+    $launch.AmdNr.Count -ne 6 -or !$launch.Env.JAXE_NATIVE_NR) { throw 'AMD-NR FG must not stack two neural passes' }
+$Defaults.FrameGen = 'Off'
+$Defaults.Upscaler = 'Off'
+if ((Get-Launch $hw $Defaults).Env.JAXE_NATIVE_NR) { throw 'Explicit upscaler off must win' }
+$Defaults.Upscaler = 'FSR'
+$hw.Gen = 'RDNA2'
+if ((Get-Launch $hw $Defaults).Env.JAXE_NATIVE_NR) { throw 'RX 6000 cannot load the native runtime' }
+$hw.Gen = 'RDNA3'
+$Defaults.AmdNrQuickNr = 'On'
+$launch = Get-Launch $hw $Defaults
+if ($launch.Env.JAXE_NATIVE_NR -or $launch.AmdNr.Runtime -ne 'Daniel NeuralHub') { throw 'Legacy profile lost' }
+'Native Mochi presets, compatibility and legacy routing passed'

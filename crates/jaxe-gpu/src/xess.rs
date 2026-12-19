@@ -450,8 +450,31 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
         ];
         let mut result = None;
         if host.iter().all(Option::is_some) {
+            let mode = crate::nr::mode();
+            let neural = |mode: crate::nr::Mode| {
+                let i = if mode.before { 0 } else { OUTPUT };
+                crate::nr::Pass {
+                    color: host[if mode.before { 0 } else { 3 }]?,
+                    depth: host[1]?,
+                    vectors: host[2]?,
+                    // XeSS does not transition or bind the title's exposure texture.
+                    exposure: None,
+                    picture: crate::nr::Named {
+                        resource: named[i],
+                        state: legacy(if states[i] & needs(i) == 0 { needs(i) } else { states[i] }),
+                    },
+                    render,
+                    upscale,
+                    vectors_scale: scale,
+                    pre_exposure: f32_at(0x194),
+                    reset,
+                    flags: ctx.flags,
+                }
+                .record(list, mode)
+            };
+            let prepared = mode.filter(|m| m.before).and_then(neural);
             let params = ExecuteParams {
-                color: raw(host[0]),
+                color: raw(prepared.as_ref().map(|copy| copy.texture()).or(host[0])),
                 velocity: raw(host[2]),
                 depth: raw(host[1]),
                 exposure: std::ptr::null_mut(),
@@ -472,6 +495,12 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
             list.note_gpu_work();
             // SAFETY: a made context, an open host list and live host resources.
             result = Some(unsafe { (api.execute)(handle, list.list.as_raw(), &params) });
+            if let Some(copy) = prepared {
+                copy.finish(list);
+            }
+            if result == Some(SUCCESS) && let Some(mode) = mode.filter(|m| !m.before) {
+                neural(mode);
+            }
         } else {
             static SAID: AtomicBool = AtomicBool::new(false);
             if !SAID.swap(true, Relaxed) {

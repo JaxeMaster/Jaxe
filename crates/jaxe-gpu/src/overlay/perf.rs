@@ -1413,6 +1413,11 @@ mod sampler {
                     (s, true) => (s.to_owned(), Tone::Rgb(GENERATED)),
                     (_, false) => ("NOT LOADED".to_owned(), Tone::Dim),
                 };
+                let nr = match crate::nr::status() {
+                    Some((value, true)) => (value, Tone::Rgb(GENERATED)),
+                    Some((value, false)) => (value, Tone::Dim),
+                    None => nr,
+                };
                 rows.push(line("NEURAL RENDERING", nr.0, nr.1));
                 let pt = std::env::var("JAXE_PT_SHOWN").unwrap_or_default();
                 let pt = match pt.as_str() {

@@ -669,13 +669,45 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                     multiplier = d.pre_exposure, auto = runtime.identity.flags & ffx::AUTO_EXPOSURE != 0,
                     texture = host[3].is_some(), reset = d.reset, sharpness, "optics FSR");
             }
+            let mode = crate::nr::mode();
+            let neural = |mode: crate::nr::Mode| {
+                let named_at = |i: usize| crate::nr::Named {
+                    resource: named[i],
+                    state: legacy_state(plan.states[i]),
+                };
+                let i = if mode.before { 0 } else { OUTPUT };
+                crate::nr::Pass {
+                    color: host[i]?,
+                    depth: host[1]?,
+                    vectors: host[2]?,
+                    exposure: host[3].map(|texture| (texture, named_at(3))),
+                    picture: named_at(i),
+                    render: d.render,
+                    upscale: d.upscale,
+                    vectors_scale: d.vectors_scale,
+                    pre_exposure: d.pre_exposure,
+                    reset: d.reset != 0,
+                    flags: ctx_flags,
+                }
+                .record(list, mode)
+            };
+            let prepared = mode.filter(|m| m.before).and_then(neural);
+            if let Some(copy) = &prepared {
+                d.resources[0] = ffx::resource(copy.texture(), ffx::STATE_COMPUTE_READ);
+            }
             let mut context = runtime.context.lock().unwrap_or_else(|e| e.into_inner());
             list.note_gpu_work();
             // SAFETY: the runtime's context, an open host list and live
             // host resources.
             result = Some(unsafe { (api.dispatch)(&mut *context, &d.header) });
             drop(context);
+            if let Some(copy) = prepared {
+                copy.finish(list);
+            }
             if result == Some(ffx::OK) && let Some(output) = host[OUTPUT] {
+                if let Some(mode) = mode.filter(|m| !m.before) {
+                    neural(mode);
+                }
                 crate::lighting_probe::output(list, output, d.upscale);
             }
         } else {

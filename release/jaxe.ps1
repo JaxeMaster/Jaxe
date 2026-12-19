@@ -632,30 +632,31 @@ public static bool On() {
         [jaxeLauncher.Hdr]::On()
     } catch { $false }
 }
-# Neural page, Quick setup: three switches and one preset over the advanced AMD-NR settings below them. A switch
-# left Off changes nothing, so advanced setups from earlier versions stay as they were; a switch On sets the advanced
-# values it needs from the preset (Quality: sharpest and steadiest; Balanced; Low latency: fewest passes and the
-# quickest pacing).
+# Quick setup selects one neural renderer. Resolve its preset on a copy so
+# switching back restores the user's AMD-NR settings. Keep older advanced profiles.
 function Resolve-AmdNrQuick($s, $hw) {
     # Ray reconstruction / path tracing are not offered here: AMD-NR's Ray Regeneration only replaces a game's DLSS Ray
     # Reconstruction call, and this title makes none (players saw no Ray Regeneration with GPU spoofing either).
-    $nr = $s.AmdNrQuickNr -eq 'On'
-    if (-not $nr) { return $s }
+    if ($s.AmdNrQuickNr -eq 'Native Mochi') {
+        # Keep the player's advanced AMD-NR choices for when they switch back.
+        # A separate 5x/6x request may still need the suite for FG only.
+        $o = [ordered]@{}; foreach ($k in $s.Keys) { $o[$k] = $s[$k] }
+        foreach ($k in 'AmdNrEnabled','AmdNrRuntime','AmdNrRtgi','AmdNrGi','AmdNrLook','AmdNrNeuralLight','AmdNrRayRegen','AmdNrOtterRR') { $o[$k] = 'Off' }
+        $o.AmdNrFsr4Fast = 'Off (Stock)'
+        return $o
+    }
+    if ($s.AmdNrQuickNr -ne 'On') { return $s }
     $o = [ordered]@{}; foreach ($k in @($s.Keys)) { $o[$k] = $s[$k] }
     $p = [string]$s.AmdNrQuickPreset
     $o.AmdNrEnabled = 'On'
+    if ($o.AmdNrRuntime -eq 'Off') { $o.AmdNrRuntime = 'Auto' }
     if ($p -ne 'Custom') {
         $o.AmdNrFgPacing = switch ($p) { 'Quality' { 'Smooth (Extra pacing)' } 'Low latency' { 'Low latency' } default { 'Auto' } }
-    }
-    if ($nr) {
-        if ($o.AmdNrRuntime -eq 'Off') { $o.AmdNrRuntime = 'Auto' }
-        if ($p -ne 'Custom') {
-            $o.AmdNrPasses = switch ($p) { 'Quality' { '3' } 'Low latency' { '1' } default { '2' } }
-            $o.AmdNrPlacement = if ($p -eq 'Quality') { 'After upscaling (Sharper)' } else { 'Before upscaling (Faster)' }
-            $o.AmdNrWorkingScale = switch ($p) { 'Quality' { '100%' } 'Low latency' { '67%' } default { '85%' } }
-            $o.AmdNrFastMode = if ($p -eq 'Low latency') { 'On' } else { 'Auto' }
-            $o.AmdNrInterleave = if ($p -eq 'Low latency') { 'On (Faster)' } else { 'Off' }
-        }
+        $o.AmdNrPasses = switch ($p) { 'Quality' { '3' } 'Low latency' { '1' } default { '2' } }
+        $o.AmdNrPlacement = if ($p -eq 'Quality') { 'After upscaling (Sharper)' } else { 'Before upscaling (Faster)' }
+        $o.AmdNrWorkingScale = switch ($p) { 'Quality' { '100%' } 'Low latency' { '67%' } default { '85%' } }
+        $o.AmdNrFastMode = if ($p -eq 'Low latency') { 'On' } else { 'Auto' }
+        $o.AmdNrInterleave = if ($p -eq 'Low latency') { 'On (Faster)' } else { 'Off' }
     }
     $o
 }
@@ -1233,7 +1234,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         $opti = [pscustomobject]@{ Mode = 'xefg'; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif (-not $s.Contains('_Bench') -and $fgPick -match '^XeSS ([56])x \(AMD-NR\)$') {
-        # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31).
+        # AMD-NR XeFG Multi-Frame Generation up to 6x (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32).
         $e.JAXE_XESS_FG = $Matches[1]; $e.JAXE_XESS_FG_UNCAPPED = 1
         $amdnr = [pscustomobject]@{ FromFg = $true; FgMode = "XeFG $($Matches[1])x"; Count = [int]$Matches[1]; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
@@ -1599,6 +1600,29 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     elseif ($taa -eq 'On (TAA 2)') { $sum += ', TAA 2' }
     elseif ($taa -eq 'Off' -and $fgPick -ne 'Off') { $sum += ', TAA kept on (frame gen)' }
     if ($fgPick -ne 'Off') { $sum += " + $($fgPick) frame gen" }
+    # One internal setting covers placement, percent and the number of frames to rebuild.
+    # An explicit Game/Off upscaler, legacy engine or benchmark never needs a download.
+    $e.Remove('JAXE_NATIVE_NR')
+    if ($s.AmdNrQuickNr -eq 'Native Mochi' -and !$s.Contains('_Bench')) {
+        if (!$hw.IsAMD -or $hw.Gen -notin 'RDNA3','RDNA4' -or $oldEngine) {
+            $sum += ', Native Mochi unavailable (needs RX 7000/9000 and newest engine)'
+        } elseif ($e.JAXE_UPSCALER -notin 'fsr','xess') {
+            $sum += ', Native Mochi needs FSR or XeSS'
+        } else {
+            $e.JAXE_NATIVE_NR = switch ($s.AmdNrQuickPreset) {
+                'Quality'     { 'post,100,0' }
+                'Low latency' { 'pre,75,0' }
+                'Custom' {
+                    $where = if ($s.AmdNrPlacement -like 'After*') { 'post' } else { 'pre' }
+                    $scale = if ($s.AmdNrWorkingScale -match '^(50|67|75|85|100)%$') { $Matches[1] } else { '100' }
+                    $reuse = if ($s.AmdNrInterleave -eq 'On (Faster)') { 1 } else { 0 }
+                    "$where,$scale,$reuse"
+                }
+                default { 'pre,100,0' }
+            }
+            $sum += ", Native Mochi ($($s.AmdNrQuickPreset))"
+        }
+    }
     if ($amdnr) {
         $nrTags = @()
         if ($amdnr.Runtime -and $amdnr.Runtime -ne 'Off') { $nrTags += ($amdnr.Runtime -replace '\s*\(.*\)$', '') }
@@ -2594,26 +2618,32 @@ function Set-OptiScaler($opti) {
     $false
 }
 
-# AMD-NR Suite (3zwr1/AMD-NR---OptiScaler, GPL-3.0 + MIT components, Alpha0.3.5.8.31):
+# AMD-NR Suite (3zwr1/AMD-NR---OptiScaler, GPL-3.0 + MIT components, Alpha0.3.5.8.32):
 # Downloaded on demand into amdnr\ (not shipped in the release zip so the archive stays small):
-# - AMDNR-v0.3.5.8.31.zip (430 MB): OptiScaler AMD-NR build, 6x XeFG MFG, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy, dlssnr-amd
+# - AMDNR-v0.3.5.8.32.zip (430 MB): OptiScaler AMD-NR build, 6x XeFG MFG, FSR-RR 4.1.2, FSR 4 Fast Exact/Lossy, dlssnr-amd
 # - AMDNR-Mochi-0.1.1-component.zip (121 MB): Mochi Direct D3D12 ACO neural rendering runtime (MochizukiNrRuntime.dll)
-# - AMDNR-Launcher-0.3.5.143.exe (76 MB): optional official AMDNR Launcher (local NR model extractor, Anywhere & Desktop NR)
-$AmdNrVer = '0.3.5.8.31'
-$AmdNrUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-v0.3.5.8.31.zip'
-$AmdNrSha = '7B3DA3E67D8CDE8FAC58BDEF887BF034420879FEEE4B2DF3BA71BAE4F1E52535'
+# - AMDNR-Launcher-0.3.5.144.exe (76 MB): optional official AMDNR Launcher (local NR model extractor, Anywhere & Desktop NR)
+# VGLALALA/vodka-rdna v1.4.2 ABI 2, kept separate from the AMD-NR proxy and shaders.
+$NativeNrVer = '1.4.2'
+$NativeNrUrl = 'https://github.com/VGLALALA/vodka-rdna/releases/download/v1.4.2/vodka-nr-win64.zip'
+$NativeNrSha = '80D6C7E83BE50C2E1344A1A900407667E34902FA1B38AF4E2B0B23E7FE3428A8'
+$NativeNrDllSha = '1E33EE940B99813D2D5749AF0D3095300B45666B810E378F3F5F5AB2C4378C94'
+$NativeNrExtractorSha = '63B978B7B5776E930FF71FED3262E56B314A42A6EF4EEBAB5D07ED8509142F6F'
+$AmdNrVer = '0.3.5.8.32'
+$AmdNrUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.32/AMDNR-v0.3.5.8.32.zip'
+$AmdNrSha = '007CDF3CE4054096EC39B918C8A1EBD6C798757D0F5EBEB74FF8D55D621A5B6F'
 $AmdNrMochiVer = '0.1.1'
-$AmdNrMochiUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Mochi-0.1.1-component.zip'
-$AmdNrMochiSha = '37DD178DC55ECC496F602E01475B3FDFB64900129094879C0DFE20FD18683E3A'
+$AmdNrMochiUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.32/AMDNR-Mochi-0.1.1-component.zip'
+$AmdNrMochiSha = '60649599EA2CF897E217B961668D3C129A54A87D6688CE14EE1952C9143E04AE'
 # model-tools\dlssnr_extract_model.exe from that exact component and the two inputs it supports.
 $AmdNrExtractorSha = '4FD57201C4E2A86555B82A7D023F554085C0EBAEA3A54E0406B6102B9CBDFBCF'
 $AmdNrInputSha = @(
     '2BC19BC09A7B89DD44F73E2AC0108FCC586E2154BDD0830F242F4F040E28789F' # 310.9.16
     'E16BCF15E16E13F527491CDF7845B2FE6521A738D8F7C9C721866A8496E1FC8E' # 310.8.0
 )
-$AmdNrLauncherVer = '0.3.5.143'
-$AmdNrLauncherUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.31/AMDNR-Launcher-0.3.5.143.exe'
-$AmdNrLauncherSha = '97831422D2AD41EFAB5C5A1E608F92FB0E0D808821AE067FD172CEFFD897D207'
+$AmdNrLauncherVer = '0.3.5.144'
+$AmdNrLauncherUrl = 'https://github.com/3zwr1/AMD-NR---OptiScaler/releases/download/Alpha0.3.5.8.32/AMDNR-Launcher-0.3.5.144.exe'
+$AmdNrLauncherSha = 'E60B09A58F1F7AE928FF417AF00E93EC4C447807AB82025EA3C8C973C512AE96'
 $AmdNrDir = Join-Path $Root 'amdnr'
 
 function Test-Xess {
@@ -2696,11 +2726,82 @@ function Find-AmdNrInput {
         try { if ((Get-Sha256 $path) -in $AmdNrInputSha) { return $path } } catch { continue }
     }
 }
-function New-AmdNrModels($source) {
+# A base network is an NRMODEL1 pack. Check its index without loading the weights.
+# This catches a truncated copy before Play skips the setup dialog.
+function Test-NativeModel($path) {
+    if (![IO.File]::Exists($path)) { return $false }
+    $reader = $null
+    try {
+        $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($path))
+        if ([Text.Encoding]::ASCII.GetString($reader.ReadBytes(8)) -ne 'NRMODEL1') { return $false }
+        $count = $reader.ReadUInt32()
+        if (!$count -or $count -gt 65536 -or $reader.ReadUInt32() -ne 0) { return $false }
+        $stream = $reader.BaseStream
+        $first = $stream.Length
+        $end = 0
+        for ($i = 0; $i -lt $count; $i++) {
+            $nameLen = $reader.ReadUInt32()
+            if (!$nameLen -or $nameLen -gt 4096) { return $false }
+            $stream.Position += $nameLen
+            $offset = $reader.ReadUInt64()
+            $size = $reader.ReadUInt64()
+            if ($i -eq 0) { $first = $offset }
+            if ($size) {
+                if ($offset -lt $end -or $offset -gt $stream.Length -or $size -gt ($stream.Length - $offset)) { return $false }
+                $end = $offset + $size
+            }
+        }
+        $stream.Position -le $first -and $end -eq $stream.Length
+    } catch { $false }
+    finally { if ($reader) { $reader.Dispose() } }
+}
+# The native wrapper accepts the two base networks only. Never copy a proxy, shaders
+# or an optimized delta from another runtime. Publish a complete file in one rename.
+function Import-NativeModel($from) {
+    $dir = "$Bin\nr\dlssnr-amd"
+    foreach ($name in 'CC_SMALL_FP8.bin','CC_SILVER_AARDWOLD.bin') {
+        $dest = "$dir\$name"
+        if (Test-NativeModel $dest) { return $true }
+        if (!$from -or !(Test-NativeModel "$from\$name")) { continue }
+        [void][IO.Directory]::CreateDirectory($dir)
+        $part = "$dir\$([guid]::NewGuid()).part"
+        try {
+            [IO.File]::Copy("$from\$name", $part)
+            if (!(Test-NativeModel $part)) { continue }
+            Move-Item -LiteralPath $part -Destination $dest -Force -ErrorAction Stop
+            return $true
+        } finally { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+    }
+    $false
+}
+function Test-NativeRuntime($dir = "$Bin\nr") {
+    foreach ($file in 'vodka_nr.dll','dlssnr_extract_model.exe','dlssnr-amd\aco\rdna3\d3d12_outer.nra','dlssnr-amd\aco\rdna4\d3d12_outer.nra') {
+        if (!(Test-AmdNrFile "$dir\$file")) { return $false }
+    }
+    (Get-Sha256 "$dir\vodka_nr.dll") -eq $NativeNrDllSha -and
+        (Get-Sha256 "$dir\dlssnr_extract_model.exe") -eq $NativeNrExtractorSha
+}
+function Get-NativeRuntime {
+    $tmp = Join-Path $env:TEMP ("jaxe-native-" + [guid]::NewGuid())
+    try {
+        $x = Invoke-Background $LargeZipFetch @($NativeNrUrl, $NativeNrSha, $tmp, 540) 600
+        if (!$x -or $x -eq 'hash mismatch' -or "$x" -like 'err:*' -or $script:closing -or !(Test-NativeRuntime "$x\nr")) { return $false }
+        # Merge the runtime's kernels and licenses without deleting local model files.
+        [void][IO.Directory]::CreateDirectory("$Bin\nr")
+        foreach ($file in 'dlssnr-amd','licenses','dlssnr_extract_model.exe','vodka_nr.dll') {
+            Copy-Item -LiteralPath "$x\nr\$file" -Destination "$Bin\nr" -Force -Recurse -ErrorAction Stop
+        }
+        Test-NativeRuntime
+    } catch { $false }
+    finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+}
+function New-AmdNrModels($source, [switch]$Native) {
     $tool = Join-Path $AmdNrDir 'model-tools\dlssnr_extract_model.exe'
+    $digest = $AmdNrExtractorSha
+    if ($Native) { $tool = "$Bin\nr\dlssnr_extract_model.exe"; $digest = $NativeNrExtractorSha }
     $tmp = Join-Path $env:TEMP ("jaxe-mochi-" + [guid]::NewGuid())
     try {
-        if ((Get-Sha256 $tool) -ne $AmdNrExtractorSha) { return $false }
+        if ((Get-Sha256 $tool) -ne $digest) { return $false }
         [void][IO.Directory]::CreateDirectory($tmp)
         # The extractor checks the input and every model entry. Publish only after a successful exit.
         $ok = Invoke-Background {
@@ -2709,6 +2810,7 @@ function New-AmdNrModels($source) {
             $proc.ExitCode -eq 0
         } @($tool, $source, $tmp) 90
         if (-not $ok) { return $false }
+        if ($Native) { return (Import-NativeModel $tmp) }
         Copy-AmdNrModels $tmp
         Test-AmdNrWeights
     } catch { $false }
@@ -2810,11 +2912,20 @@ function Get-AmdNrLauncher([bool]$fresh = $false) {
 # Return Cancel when setup takes over, so Jaxe never starts the game while another installer writes to it.
 function Initialize-AmdNrRuntime($runtime) {
     if (-not $runtime -or $runtime -eq 'Off' -or (Test-AmdNrAlternative $runtime)) { return 'Ready' }
+    $native = $runtime -eq 'Native Mochi'
     $mochi = $runtime -eq 'Auto' -or $runtime -like 'Mochi*'
     $models = $false
     $source = $null
     $needPackage = $false
-    if ($mochi) {
+    if ($native) {
+        $needPackage = !(Test-NativeRuntime)
+        $models = (Import-NativeModel) -or (Import-NativeModel "$AmdNrDir\dlssnr-amd") -or (Import-NativeModel "$Bin\dlssnr-amd")
+        if ($models -and !$needPackage) { return 'Ready' }
+        if (!$models) {
+            $source = Find-AmdNrInput
+            if ($source -and !$needPackage -and (New-AmdNrModels $source -Native)) { return 'Ready' }
+        }
+    } elseif ($mochi) {
         $models = (Test-AmdNrWeights) -or (Import-AmdNrWeights)
         $needPackage = -not ((Test-AmdNrMochi) -or (Test-AmdNrFile "$Bin\MochizukiNrRuntime.dll"))
         if ($models -and -not $needPackage) { return 'Ready' }
@@ -2850,6 +2961,16 @@ function Initialize-AmdNrRuntime($runtime) {
         }
         'Install' { } # Model or verified input already found.
         default { return 'Cancel' }
+    }
+    if ($native) {
+        if ($needPackage -and !(Get-NativeRuntime)) {
+            if (!$script:closing) { Show-Msg 'Native Mochi download or verification failed. Starting without neural rendering.' 'OK' 'Warning' | Out-Null }
+            return 'Skip'
+        }
+        if ($script:closing) { return 'Cancel' }
+        if ((Test-NativeRuntime) -and ($models -or (New-AmdNrModels $source -Native))) { return 'Ready' }
+        Show-Msg 'Native Mochi could not prepare the model. Starting without neural rendering.' 'OK' 'Warning' | Out-Null
+        return 'Skip'
     }
     if ($needPackage -and -not (Invoke-AmdNrPackageDownload 'mochi')) { return 'Cancel' }
     if ($script:closing) { return 'Cancel' }
@@ -3447,6 +3568,23 @@ function Start-Game($s, $hw, [string]$TuneInput) {
                 $l.Game['frame_generation'] = '2x'; $l.Game['frame_generator'] = 'fsr'
                 if ($hw.Gen -ne 'RDNA4') { $l.Env.JAXE_FSR_FG_VERSION = '3.1' }
             }
+        }
+    }
+    if ($l.Env.JAXE_NATIVE_NR) {
+        $setup = 'Skip'
+        try {
+            if (!$optiReady -and (Test-Path -LiteralPath "$Bin\OptiScaler.ini")) {
+                if (!$NoGui) { Show-Toast 'Native Mochi skipped to keep your manual OptiScaler configuration.' 'E946' }
+            } elseif (!$TuneInput) {
+                $setup = Initialize-AmdNrRuntime 'Native Mochi'
+            }
+        } catch {
+            Write-Warning "Native Mochi unavailable. $_"
+        }
+        if ($script:closing -or $setup -eq 'Cancel') { return }
+        if ($setup -ne 'Ready') {
+            $l.Env.Remove('JAXE_NATIVE_NR')
+            $l.Summary += ', Native Mochi skipped'
         }
     }
     Set-FrameGenKey $l
@@ -4938,6 +5076,11 @@ help.DepthOfField|La profundidad de campo del juego (el fondo o el primer plano 
 help.Window|Borderless: llena la pantalla sin cambiar el modo de pantalla (lo mejor con Alt+Tab). Fullscreen: toma la pantalla. Windowed: una ventana normal.\nBorderless (No Signal fix): solo para monitores de 240Hz+ que se quedan en negro ('No Signal') en el juego: hace que Windows siga componiendo la imagen (algo menos fluido).
 help.Controls|Auto: rat\u00f3n y teclado con apuntado 1:1 hasta que se use un mando. Mouse and keyboard: siempre. Controller only: rat\u00f3n y teclado desactivados.\nF10 > Controls reasigna teclas en el juego.
 help.Overlay|Muestra el panel de rendimiento F9 desde el inicio (fps, escalador, generaci\u00f3n de fotogramas, RT, Anti-Lag, memoria). F9 lo activa o desactiva en el juego de todos modos.
+nr.native|Native Mochi (experimental)
+page.Neural.sub|Elige un motor y un ajuste. Al jugar, Jaxe comprueba el modelo. El renderizado neuronal consume tiempo de GPU.
+help.AmdNrQuickNr|Con FSR o XeSS, Native Mochi ejecuta el modelo de DLSS 5 en Jaxe en RX 7000 y 9000. AMD-NR usa OptiScaler.
+nr.nativePreset|Balanced se aplica antes del reescalado y Quality despu\u00e9s. Low latency usa el 75% antes del reescalado. Custom permite reutilizar un fotograma.
+nr.skip|Si omites este paso, se mantienen el reescalado y la generaci\u00f3n de fotogramas.
 help.Compile|Un shader que se encuentra por primera vez mientras juegas.\nSmooth (predeterminado): sin esperas; los elementos pueden aparecer tarde y un efecto raro y puntual (cara, pelo) puede verse mal hasta repetirse.\nComplete: el juego lo espera: no falta nada, pero va a tirones hasta compilar todos los shaders (antes, Herramientas > Compilar shaders).
 help.Theme|Los colores de este launcher y del men\u00fa F10 y el panel F9 del juego.\nPurple: noche ne\u00f3n con siluetas de palmeras. Red: negro y rojo con un tenue tejido de carbono. Midnight: azul pizarra y cian el\u00e9ctrico con una cuadr\u00edcula de micropuntos. Santos: grafito y verde esmeralda con siluetas del horizonte de Los Santos a los lados. Gold: obsidiana y oro de lujo con un tenue patr\u00f3n dorado. Synth: ciruela medianoche y rosa ne\u00f3n con l\u00edneas de cuadr\u00edcula retro. Slate: gris de estudio neutro y limpio con acentos plateados fr\u00edos, sin patr\u00f3n. Red, Santos y Gold dan a los men\u00fas del juego el aspecto oscuro (JAXE_THEME red); los dem\u00e1s conservan los colores del juego. El launcher cambia de color al instante, sin reiniciar.
 help.AutoHideHelp|Off (predeterminado): mantiene visible la barra de ayuda inferior en las pesta\u00f1as de ajustes. On: la oculta hasta que el rat\u00f3n pasa directamente sobre una opci\u00f3n.
@@ -5252,6 +5395,11 @@ help.DepthOfField|La profondeur de champ du jeu (l'arri\u00e8re-plan ou le premi
 help.Window|Borderless : remplit l'\u00e9cran sans changer le mode d'affichage (id\u00e9al avec Alt+Tab). Fullscreen : prend l'affichage. Windowed : une fen\u00eatre normale.\nBorderless (No Signal fix) : seulement pour les \u00e9crans 240Hz+ qui passent au noir ('No Signal') en jeu : Windows continue de composer l'image (un peu moins fluide).
 help.Controls|Auto : souris et clavier avec vis\u00e9e 1:1 jusqu'\u00e0 l'usage d'une manette. Mouse and keyboard : toujours. Controller only : souris et clavier d\u00e9sactiv\u00e9s.\nF10 > Controls r\u00e9assigne les touches en jeu.
 help.Overlay|Affiche le panneau de performance F9 d\u00e8s le d\u00e9but (FPS, upscaler, g\u00e9n\u00e9ration d'images, RT, Anti-Lag, m\u00e9moire). F9 l'active ou le d\u00e9sactive de toute fa\u00e7on en jeu.
+nr.native|Native Mochi (exp\u00e9rimental)
+page.Neural.sub|Choisissez un moteur et un pr\u00e9r\u00e9glage. Jaxe v\u00e9rifie le mod\u00e8le au lancement. Le rendu neuronal consomme du temps GPU.
+help.AmdNrQuickNr|Avec FSR ou XeSS, Native Mochi ex\u00e9cute le mod\u00e8le de DLSS 5 dans Jaxe sur RX 7000 et 9000. AMD-NR utilise OptiScaler.
+nr.nativePreset|Balanced intervient avant la mise \u00e0 l\u2019\u00e9chelle et Quality apr\u00e8s. Low latency travaille \u00e0 75 % avant la mise \u00e0 l\u2019\u00e9chelle. Custom permet de r\u00e9utiliser une image.
+nr.skip|Ignorer cette \u00e9tape conserve la mise \u00e0 l\u2019\u00e9chelle et la g\u00e9n\u00e9ration d\u2019images.
 help.Compile|Un shader rencontr\u00e9 pour la premi\u00e8re fois en jouant.\nSmooth (par d\u00e9faut) : aucune attente ; des \u00e9l\u00e9ments peuvent appara\u00eetre en retard, et un effet rare et unique (visage, cheveux) peut sembler faux jusqu'\u00e0 sa r\u00e9p\u00e9tition.\nComplete : le jeu l'attend : rien ne manque, mais \u00e7a saccade jusqu'\u00e0 la compilation de tous les shaders (avant, Outils > Compiler les shaders).
 help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F9 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
@@ -5565,6 +5713,11 @@ help.DepthOfField|A profundidade de campo do jogo (o fundo ou o primeiro plano f
 help.Window|Borderless: preenche a tela sem trocar o modo de v\u00eddeo (melhor com Alt+Tab). Fullscreen: assume a tela. Windowed: uma janela normal.\nBorderless (No Signal fix): s\u00f3 para monitores de 240Hz+ que ficam pretos ('No Signal') no jogo: mant\u00e9m o Windows compondo a imagem (um pouco menos fluido).
 help.Controls|Auto: mouse e teclado com mira 1:1 at\u00e9 usar um controle. Mouse and keyboard: sempre. Controller only: mouse e teclado desligados.\nF10 > Controls reatribui as teclas no jogo.
 help.Overlay|Mostra o painel de desempenho F9 desde o in\u00edcio (FPS, upscaler, gera\u00e7\u00e3o de quadros, RT, Anti-Lag, mem\u00f3ria). O F9 liga e desliga no jogo de qualquer forma.
+nr.native|Native Mochi (experimental)
+page.Neural.sub|Escolha o renderizador e o perfil. O Jaxe verifica o modelo ao iniciar. A renderiza\u00e7\u00e3o neural usa tempo da GPU.
+help.AmdNrQuickNr|Com FSR ou XeSS, o Native Mochi executa o modelo do DLSS 5 no Jaxe em RX 7000 e 9000. O AMD-NR usa o OptiScaler.
+nr.nativePreset|Balanced atua antes do aumento de resolu\u00e7\u00e3o e Quality depois. Low latency usa 75% antes do aumento. Custom permite reutilizar um quadro.
+nr.skip|Pular esta etapa mant\u00e9m o aumento de resolu\u00e7\u00e3o e a gera\u00e7\u00e3o de quadros.
 help.Compile|Um shader encontrado pela primeira vez durante o jogo.\nSmooth (padr\u00e3o): sem esperas; coisas podem aparecer tarde e um efeito raro e \u00fanico (rosto, cabelo) pode ficar errado at\u00e9 se repetir.\nComplete: o jogo espera por ele: nada falta, mas engasga at\u00e9 compilar todos os shaders (antes, Ferramentas > Compilar shaders).
 help.Theme|As cores deste launcher e do menu F10 e do painel F9 do jogo.\nPurple: noite neon com silhuetas de palmeiras. Red: preto e vermelho com uma trama de carbono discreta. Midnight: azul-ard\u00f3sia e ciano el\u00e9trico com grade de micropontos. Santos: grafite e verde-esmeralda com silhuetas do horizonte de Los Santos nas laterais. Gold: obsidiana e dourado de luxo com padr\u00e3o dourado discreto. Synth: ameixa da meia-noite e rosa neon com linhas de grade retr\u00f4. Slate: cinza de est\u00fadio neutro e limpo com detalhes prateados frios, sem padr\u00e3o. Red, Santos e Gold d\u00e3o aos menus do jogo o visual escuro (JAXE_THEME red); os demais mant\u00eam as cores do jogo. O launcher muda de cor na hora, sem reiniciar.
 help.AutoHideHelp|Off (padr\u00e3o): mant\u00e9m a barra de ajuda inferior vis\u00edvel nas abas de ajustes. On: oculta a barra at\u00e9 o mouse passar diretamente sobre uma op\u00e7\u00e3o.
@@ -5891,6 +6044,11 @@ help.DepthOfField|\u6e38\u620f\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u
 help.Window|Borderless\uff1a\u94fa\u6ee1\u5c4f\u5e55\u4e14\u4e0d\u6539\u53d8\u663e\u793a\u6a21\u5f0f\uff08\u6700\u9002\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u72ec\u5360\u663e\u793a\u5668\u3002Windowed\uff1a\u666e\u901a\u7a97\u53e3\u3002\nBorderless (No Signal fix)\uff1a\u4ec5\u7528\u4e8e\u5728\u6e38\u620f\u4e2d\u4f1a\u9ed1\u5c4f\uff08'No Signal'\uff09\u7684 240Hz+ \u663e\u793a\u5668\uff1a\u8ba9 Windows \u6301\u7eed\u5408\u6210\u753b\u9762\uff08\u7565\u4e0d\u6d41\u7545\uff09\u3002
 help.Controls|Auto\uff1a\u9f20\u6807\u952e\u76d8 1:1 \u7784\u51c6\uff0c\u76f4\u5230\u4f7f\u7528\u624b\u67c4\u4e3a\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7ec8\u4f7f\u7528\u9f20\u6807\u952e\u76d8\u3002Controller only\uff1a\u5173\u95ed\u9f20\u6807\u952e\u76d8\u3002\nF10 > Controls \u53ef\u5728\u6e38\u620f\u4e2d\u91cd\u65b0\u7ed1\u5b9a\u6309\u952e\u3002
 help.Overlay|\u542f\u52a8\u65f6\u5c31\u663e\u793a F9 \u6027\u80fd\u9762\u677f\uff08\u5e27\u7387\u3001\u653e\u5927\u5668\u3001\u5e27\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u5185\u5b58\uff09\u3002\u65e0\u8bba\u5982\u4f55\uff0c\u6e38\u620f\u4e2d\u90fd\u53ef\u7528 F9 \u5207\u6362\u3002
+nr.native|Native Mochi (\u5b9e\u9a8c\u6027)
+page.Neural.sub|\u9009\u62e9\u6e32\u67d3\u5668\u548c\u9884\u8bbe\u3002\u542f\u52a8\u65f6 Jaxe \u4f1a\u68c0\u67e5\u6a21\u578b\u3002\u795e\u7ecf\u6e32\u67d3\u4f1a\u589e\u52a0 GPU \u8017\u65f6\u3002
+help.AmdNrQuickNr|\u642d\u914d FSR \u6216 XeSS \u65f6\uff0cNative Mochi \u53ef\u5728 RX 7000 \u548c 9000 \u4e0a\u901a\u8fc7 Jaxe \u76f4\u63a5\u8fd0\u884c DLSS 5 \u6a21\u578b\u3002AMD-NR \u4f7f\u7528 OptiScaler\u3002
+nr.nativePreset|Balanced \u5728\u8d85\u5206\u8fa8\u7387\u524d\u8fd0\u884c\uff0cQuality \u5728\u8d85\u5206\u8fa8\u7387\u540e\u8fd0\u884c\u3002Low latency \u5728\u8d85\u5206\u8fa8\u7387\u524d\u4ee5 75% \u5206\u8fa8\u7387\u8fd0\u884c\u3002Custom \u53ef\u5f00\u542f\u5e27\u590d\u7528\u3002
+nr.skip|\u8df3\u8fc7\u6b64\u6b65\u9aa4\u4f1a\u4fdd\u7559\u8d85\u5206\u8fa8\u7387\u548c\u5e27\u751f\u6210\u8bbe\u7f6e\u3002
 help.Compile|\u6e38\u620f\u8fc7\u7a0b\u4e2d\u7b2c\u4e00\u6b21\u9047\u5230\u7684\u7740\u8272\u5668\u3002\nSmooth\uff08\u9ed8\u8ba4\uff09\uff1a\u4e0d\u7b49\u5f85\uff1b\u7269\u4f53\u53ef\u80fd\u665a\u4e9b\u624d\u51fa\u73b0\uff0c\u5076\u53d1\u7684\u4e00\u6b21\u6027\u6548\u679c\uff08\u8138\u3001\u5934\u53d1\uff09\u5728\u91cd\u65b0\u5904\u7406\u524d\u53ef\u80fd\u663e\u793a\u5f02\u5e38\u3002\nComplete\uff1a\u6e38\u620f\u4f1a\u7b49\u5f85\u5b83\uff1a\u4e0d\u4f1a\u7f3a\u4e1c\u897f\uff0c\u4f46\u5728\u6240\u6709\u7740\u8272\u5668\u7f16\u8bd1\u5b8c\u4e4b\u524d\u4f1a\u5361\u987f\uff08\u5efa\u8bae\u5148\u7528 \u5de5\u5177 > \u7f16\u8bd1\u7740\u8272\u5668\uff09\u3002
 help.Theme|\u6b64\u542f\u52a8\u5668\u4ee5\u53ca\u6e38\u620f F10 \u83dc\u5355\u548c F9 \u9762\u677f\u7684\u914d\u8272\u3002\nPurple\uff1a\u9713\u8679\u591c\u8272\u4e0e\u68d5\u6988\u6811\u526a\u5f71\u3002Red\uff1a\u9ed1\u7ea2\u914d\u8272\uff0c\u5e26\u6de1\u6de1\u7684\u78b3\u7ea4\u7ef4\u7eb9\u7406\u3002Midnight\uff1a\u677f\u5ca9\u6df1\u84dd\u4e0e\u7535\u5149\u9752\uff0c\u5e26\u5fae\u70b9\u9635\u7f51\u683c\u3002Santos\uff1a\u77f3\u58a8\u7070\u4e0e\u7fe0\u7eff\uff0c\u4e24\u4fa7\u6709\u6d1b\u5723\u90fd\u5929\u9645\u7ebf\u526a\u5f71\u3002Gold\uff1a\u9ed1\u66dc\u77f3\u4e0e\u5962\u534e\u91d1\uff0c\u5e26\u6de1\u6de1\u7684\u91d1\u8272\u56fe\u6848\u3002Synth\uff1a\u5348\u591c\u7d2b\u7ea2\u4e0e\u9713\u8679\u73ab\u7ea2\uff0c\u5e26\u590d\u53e4\u7f51\u683c\u7ebf\u3002Slate\uff1a\u5e72\u51c0\u7684\u4e2d\u6027\u5de5\u4f5c\u5ba4\u7070\uff0c\u642d\u914d\u51b7\u94f6\u8272\u70b9\u7f00\uff0c\u65e0\u56fe\u6848\u3002Red\u3001Santos \u548c Gold \u4f1a\u8ba9\u6e38\u620f\u83dc\u5355\u5448\u73b0\u6df1\u8272\u5916\u89c2 (JAXE_THEME red)\uff1b\u5176\u4ed6\u4e3b\u9898\u4fdd\u7559\u6e38\u620f\u81ea\u5e26\u7684\u989c\u8272\u3002\u542f\u52a8\u5668\u4f1a\u7acb\u5373\u6362\u8272\uff0c\u65e0\u9700\u91cd\u542f\u3002
 help.AutoHideHelp|Off\uff08\u9ed8\u8ba4\uff09\uff1a\u8bbe\u7f6e\u9875\u5e95\u90e8\u7684\u5e2e\u52a9\u680f\u59cb\u7ec8\u53ef\u89c1\u3002On\uff1a\u9690\u85cf\u5e95\u90e8\u5e2e\u52a9\u680f\uff0c\u76f4\u5230\u9f20\u6807\u60ac\u505c\u5728\u67d0\u4e2a\u8bbe\u7f6e\u9879\u4e0a\u3002
@@ -6207,6 +6365,11 @@ help.DepthOfField|\u904a\u6232\u7684\u666f\u6df1\u6548\u679c\uff08\u5728\u7784\u
 help.Window|Borderless\uff1a\u92ea\u6eff\u87a2\u5e55\u4e14\u4e0d\u6539\u8b8a\u986f\u793a\u6a21\u5f0f\uff08\u6700\u9069\u5408 Alt+Tab\uff09\u3002Fullscreen\uff1a\u7368\u4f54\u87a2\u5e55\u3002Windowed\uff1a\u666e\u901a\u8996\u7a97\u3002\nBorderless (No Signal fix)\uff1a\u50c5\u7528\u65bc\u5728\u904a\u6232\u4e2d\u6703\u9ed1\u756b\u9762\uff08'No Signal'\uff09\u7684 240Hz+ \u87a2\u5e55\uff1a\u8b93 Windows \u6301\u7e8c\u5408\u6210\u756b\u9762\uff08\u7565\u4e0d\u6d41\u66a2\uff09\u3002
 help.Controls|Auto\uff1a\u6ed1\u9f20\u9375\u76e4 1:1 \u7784\u6e96\uff0c\u76f4\u5230\u4f7f\u7528\u63a7\u5236\u5668\u70ba\u6b62\u3002Mouse and keyboard\uff1a\u59cb\u7d42\u4f7f\u7528\u6ed1\u9f20\u9375\u76e4\u3002Controller only\uff1a\u95dc\u9589\u6ed1\u9f20\u9375\u76e4\u3002\nF10 > Controls \u53ef\u5728\u904a\u6232\u4e2d\u91cd\u65b0\u7d81\u5b9a\u6309\u9375\u3002
 help.Overlay|\u555f\u52d5\u6642\u5c31\u986f\u793a F9 \u6548\u80fd\u9762\u677f\uff08\u5e40\u7387\u3001\u653e\u5927\u5668\u3001\u5e40\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u8a18\u61b6\u9ad4\uff09\u3002\u7121\u8ad6\u5982\u4f55\uff0c\u904a\u6232\u4e2d\u90fd\u53ef\u7528 F9 \u5207\u63db\u3002
+nr.native|Native Mochi (\u5be6\u9a57\u6027)
+page.Neural.sub|\u9078\u64c7\u6e32\u67d3\u5668\u548c\u9810\u8a2d\u3002\u555f\u52d5\u6642 Jaxe \u6703\u6aa2\u67e5\u6a21\u578b\u3002\u795e\u7d93\u6e32\u67d3\u6703\u589e\u52a0 GPU \u8655\u7406\u6642\u9593\u3002
+help.AmdNrQuickNr|\u642d\u914d FSR \u6216 XeSS \u6642\uff0cNative Mochi \u53ef\u5728 RX 7000 \u548c 9000 \u4e0a\u900f\u904e Jaxe \u76f4\u63a5\u57f7\u884c DLSS 5 \u6a21\u578b\u3002AMD-NR \u4f7f\u7528 OptiScaler\u3002
+nr.nativePreset|Balanced \u5728\u5347\u983b\u524d\u57f7\u884c\uff0cQuality \u5728\u5347\u983b\u5f8c\u57f7\u884c\u3002Low latency \u5728\u5347\u983b\u524d\u4ee5 75% \u89e3\u6790\u5ea6\u57f7\u884c\u3002Custom \u53ef\u958b\u555f\u756b\u683c\u91cd\u7528\u3002
+nr.skip|\u7565\u904e\u6b64\u6b65\u9a5f\u6703\u4fdd\u7559\u5347\u983b\u548c\u756b\u683c\u751f\u6210\u8a2d\u5b9a\u3002
 help.Compile|\u904a\u6232\u904e\u7a0b\u4e2d\u7b2c\u4e00\u6b21\u9047\u5230\u7684\u8457\u8272\u5668\u3002\nSmooth\uff08\u9810\u8a2d\uff09\uff1a\u4e0d\u7b49\u5f85\uff1b\u7269\u4ef6\u53ef\u80fd\u665a\u4e9b\u624d\u51fa\u73fe\uff0c\u5076\u767c\u7684\u4e00\u6b21\u6027\u6548\u679c\uff08\u81c9\u3001\u982d\u9aee\uff09\u5728\u91cd\u65b0\u8655\u7406\u524d\u53ef\u80fd\u986f\u793a\u7570\u5e38\u3002\nComplete\uff1a\u904a\u6232\u6703\u7b49\u5f85\u5b83\uff1a\u4e0d\u6703\u7f3a\u6771\u897f\uff0c\u4f46\u5728\u6240\u6709\u8457\u8272\u5668\u7de8\u8b6f\u5b8c\u4e4b\u524d\u6703\u5361\u9813\uff08\u5efa\u8b70\u5148\u7528 \u5de5\u5177 > \u7de8\u8b6f\u8457\u8272\u5668\uff09\u3002
 help.Theme|\u6b64\u555f\u52d5\u5668\u4ee5\u53ca\u904a\u6232 F10 \u9078\u55ae\u548c F9 \u9762\u677f\u7684\u914d\u8272\u3002\nPurple\uff1a\u9713\u8679\u591c\u8272\u8207\u68d5\u6ada\u6a39\u526a\u5f71\u3002Red\uff1a\u9ed1\u7d05\u914d\u8272\uff0c\u5e36\u6de1\u6de1\u7684\u78b3\u7e96\u7dad\u6750\u8cea\u3002Midnight\uff1a\u677f\u5ca9\u6df1\u85cd\u8207\u96fb\u5149\u9752\uff0c\u5e36\u5fae\u9ede\u9663\u7db2\u683c\u3002Santos\uff1a\u77f3\u58a8\u7070\u8207\u7fe0\u7da0\uff0c\u5169\u5074\u6709\u6d1b\u8056\u90fd\u5929\u969b\u7dda\u526a\u5f71\u3002Gold\uff1a\u9ed1\u66dc\u77f3\u8207\u5962\u83ef\u91d1\uff0c\u5e36\u6de1\u6de1\u7684\u91d1\u8272\u5716\u6848\u3002Synth\uff1a\u5348\u591c\u7d2b\u7d05\u8207\u9713\u8679\u73ab\u7d05\uff0c\u5e36\u5fa9\u53e4\u7db2\u683c\u7dda\u3002Slate\uff1a\u4e7e\u6de8\u7684\u4e2d\u6027\u5de5\u4f5c\u5ba4\u7070\uff0c\u642d\u914d\u51b7\u9280\u8272\u9ede\u7db4\uff0c\u7121\u5716\u6848\u3002Red\u3001Santos \u548c Gold \u6703\u8b93\u904a\u6232\u9078\u55ae\u5448\u73fe\u6df1\u8272\u5916\u89c0 (JAXE_THEME red)\uff1b\u5176\u4ed6\u4e3b\u984c\u4fdd\u7559\u904a\u6232\u81ea\u5e36\u7684\u984f\u8272\u3002\u555f\u52d5\u5668\u6703\u7acb\u5373\u63db\u8272\uff0c\u7121\u9700\u91cd\u65b0\u555f\u52d5\u3002
 help.AutoHideHelp|Off\uff08\u9810\u8a2d\uff09\uff1a\u8a2d\u5b9a\u9801\u5e95\u90e8\u7684\u8aaa\u660e\u5217\u59cb\u7d42\u53ef\u898b\u3002On\uff1a\u96b1\u85cf\u5e95\u90e8\u8aaa\u660e\u5217\uff0c\u76f4\u5230\u6ed1\u9f20\u61f8\u505c\u5728\u67d0\u500b\u8a2d\u5b9a\u9805\u4e0a\u3002
@@ -6524,6 +6687,11 @@ help.DepthOfField|\uac8c\uc784\uc758 \ud53c\uc0ac\uacc4 \uc2ec\ub3c4\uc785\ub2c8
 help.Window|Borderless: \ub514\uc2a4\ud50c\ub808\uc774 \ubaa8\ub4dc\ub97c \ubc14\uafb8\uc9c0 \uc54a\uace0 \ud654\uba74\uc744 \uac00\ub4dd \ucc44\uc6c1\ub2c8\ub2e4(Alt+Tab\uc5d0 \uac00\uc7a5 \uc801\ud569). Fullscreen: \ub514\uc2a4\ud50c\ub808\uc774\ub97c \ub3c5\uc810\ud569\ub2c8\ub2e4. Windowed: \uc77c\ubc18 \ucc3d.\nBorderless (No Signal fix): \uac8c\uc784\uc5d0\uc11c \ud654\uba74\uc774 \uae4c\ub9e3\uac8c \ub418\ub294('No Signal') 240Hz+ \ubaa8\ub2c8\ud130 \uc804\uc6a9\uc785\ub2c8\ub2e4. Windows\uac00 \uacc4\uc18d \ud654\uba74\uc744 \ud569\uc131\ud558\uac8c \ud569\ub2c8\ub2e4(\uc57d\uac04 \ub35c \ubd80\ub4dc\ub7ec\uc6c0).
 help.Controls|Auto: \ucee8\ud2b8\ub864\ub7ec\ub97c \uc0ac\uc6a9\ud558\uae30 \uc804\uae4c\uc9c0\ub294 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc\ub85c 1:1 \uc870\uc900\ud569\ub2c8\ub2e4. Mouse and keyboard: \ud56d\uc0c1 \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc. Controller only: \ub9c8\uc6b0\uc2a4\uc640 \ud0a4\ubcf4\ub4dc \ub054.\n\uac8c\uc784\uc5d0\uc11c F10 > Controls\ub85c \ud0a4\ub97c \ub2e4\uc2dc \uc9c0\uc815\ud560 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
 help.Overlay|\uc2dc\uc791\ud560 \ub54c\ubd80\ud130 F9 \uc131\ub2a5 \uc624\ubc84\ub808\uc774\ub97c \ud45c\uc2dc\ud569\ub2c8\ub2e4(\ud504\ub808\uc784 \ub808\uc774\ud2b8, \uc5c5\uc2a4\ucf00\uc77c\ub7ec, \ud504\ub808\uc784 \uc0dd\uc131, RT, Anti-Lag, \uba54\ubaa8\ub9ac). \uc5b4\ub290 \ucabd\uc774\ub4e0 \uac8c\uc784 \uc911 F9\uc73c\ub85c \ucf1c\uace0 \ub04c \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+nr.native|Native Mochi (\uc2e4\ud5d8\uc801)
+page.Neural.sub|\ub80c\ub354\ub7ec\uc640 \ud504\ub9ac\uc14b\uc744 \uc120\ud0dd\ud558\uc138\uc694. \uc2dc\uc791\ud560 \ub54c Jaxe\uac00 \ubaa8\ub378\uc744 \ud655\uc778\ud569\ub2c8\ub2e4. \ub274\ub7f4 \ub80c\ub354\ub9c1\uc740 GPU \uc2dc\uac04\uc744 \ucd94\uac00\ub85c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+help.AmdNrQuickNr|Native Mochi\ub294 RX 7000 \ubc0f 9000\uc5d0\uc11c FSR \ub610\ub294 XeSS\uc640 \ud568\uaed8 Jaxe\uc5d0\uc11c DLSS 5 \ubaa8\ub378\uc744 \uc9c1\uc811 \uc2e4\ud589\ud569\ub2c8\ub2e4. AMD-NR\uc740 OptiScaler\ub97c \uc0ac\uc6a9\ud569\ub2c8\ub2e4.
+nr.nativePreset|Balanced\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1 \uc804\uc5d0, Quality\ub294 \uc774\ud6c4\uc5d0 \uc2e4\ud589\ud569\ub2c8\ub2e4. Low latency\ub294 \uc5c5\uc2a4\ucf00\uc77c\ub9c1 \uc804\uc5d0 75% \ud574\uc0c1\ub3c4\ub85c \ucc98\ub9ac\ud569\ub2c8\ub2e4. Custom\uc5d0\uc11c \ud504\ub808\uc784 \uc7ac\uc0ac\uc6a9\uc744 \ucf24 \uc218 \uc788\uc2b5\ub2c8\ub2e4.
+nr.skip|\uac74\ub108\ub6f0\uc5b4\ub3c4 \uc5c5\uc2a4\ucf00\uc77c\ub9c1\uacfc \ud504\ub808\uc784 \uc0dd\uc131 \uc124\uc815\uc740 \uc720\uc9c0\ub429\ub2c8\ub2e4.
 help.Compile|\ud50c\ub808\uc774 \uc911 \ucc98\uc74c \ub9c8\uc8fc\uce58\ub294 \uc170\uc774\ub354\ub97c \ucc98\ub9ac\ud558\ub294 \ubc29\uc2dd\uc785\ub2c8\ub2e4.\nSmooth(\uae30\ubcf8\uac12): \uae30\ub2e4\ub9ac\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. \uc624\ube0c\uc81d\ud2b8\uac00 \ub2a6\uac8c \ub098\ud0c0\ub0a0 \uc218 \uc788\uace0, \ub4dc\ubb3c\uac8c \ud55c \ubc88\ub9cc \ub098\uc624\ub294 \ud6a8\uacfc(\uc5bc\uad74, \ud5e4\uc5b4)\ub294 \ub2e4\uc2dc \ucc98\ub9ac\ub418\uae30 \uc804\uae4c\uc9c0 \uc774\uc0c1\ud558\uac8c \ubcf4\uc77c \uc218 \uc788\uc2b5\ub2c8\ub2e4.\nComplete: \uac8c\uc784\uc774 \ucef4\ud30c\uc77c\uc744 \uae30\ub2e4\ub9bd\ub2c8\ub2e4. \ube60\uc9c0\ub294 \uac83\uc740 \uc5c6\uc9c0\ub9cc \ubaa8\ub4e0 \uc170\uc774\ub354\uac00 \ucef4\ud30c\uc77c\ub420 \ub54c\uae4c\uc9c0 \ub04a\uae40\uc774 \uc0dd\uae41\ub2c8\ub2e4(\uba3c\uc800 \ub3c4\uad6c > \uc170\uc774\ub354 \ucef4\ud30c\uc77c\uc744 \uc2e4\ud589\ud558\uc138\uc694).
 help.Theme|\uc774 \ub7f0\ucc98\uc640 \uac8c\uc784\uc758 F10 \uba54\ub274, F9 \ud328\ub110\uc758 \uc0c9\uc0c1\uc785\ub2c8\ub2e4.\nPurple: \ub124\uc628 \ub098\uc774\ud2b8\uc640 \uc57c\uc790\uc218 \uc2e4\ub8e8\uc5e3. Red: \ube14\ub799 & \ub808\ub4dc\uc5d0 \uc740\uc740\ud55c \uce74\ubcf8 \ubb34\ub2ac. Midnight: \uc2ac\ub808\uc774\ud2b8 \ub124\uc774\ube44\uc640 \uc77c\ub809\ud2b8\ub9ad \uc2dc\uc548, \ubbf8\uc138 \ub3c4\ud2b8 \uadf8\ub9ac\ub4dc. Santos: \uadf8\ub798\ud30c\uc774\ud2b8\uc640 \uc5d0\uba54\ub784\ub4dc \uadf8\ub9b0, \uc591\uc606\uc5d0 \ub85c\uc2a4 \uc0b0\ud1a0\uc2a4 \uc2a4\uce74\uc774\ub77c\uc778 \uc2e4\ub8e8\uc5e3. Gold: \uc635\uc2dc\ub514\uc5b8\uacfc \ub7ed\uc154\ub9ac \uace8\ub4dc, \uc740\uc740\ud55c \uace8\ub4dc \ud328\ud134. Synth: \ubbf8\ub4dc\ub098\uc774\ud2b8 \ud50c\ub7fc\uacfc \ub124\uc628 \ub85c\uc988, \ub808\ud2b8\ub85c \uadf8\ub9ac\ub4dc \ub77c\uc778. Slate: \uae54\ub054\ud55c \ub274\ud2b8\ub7f4 \uc2a4\ud29c\ub514\uc624 \uadf8\ub808\uc774\uc640 \ucfe8 \uc2e4\ubc84 \ud3ec\uc778\ud2b8, \ud328\ud134 \uc5c6\uc74c. Red, Santos, Gold\ub294 \uac8c\uc784 \uba54\ub274\ub97c \uc5b4\ub450\uc6b4 \ubaa8\uc2b5\uc73c\ub85c \ubc14\uafc9\ub2c8\ub2e4(JAXE_THEME red). \ub098\uba38\uc9c0\ub294 \uac8c\uc784 \uace0\uc720\uc758 \uc0c9\uc744 \uc720\uc9c0\ud569\ub2c8\ub2e4. \ub7f0\ucc98\uc758 \uc0c9\uc740 \uc7ac\uc2dc\uc791 \uc5c6\uc774 \uc989\uc2dc \ubc14\ub01d\ub2c8\ub2e4.
 help.AutoHideHelp|Off(\uae30\ubcf8\uac12): \uc124\uc815 \ud0ed\uc5d0\uc11c \ud558\ub2e8 \ub3c4\uc6c0\ub9d0 \ubc14\ub97c \ud56d\uc0c1 \ud45c\uc2dc\ud569\ub2c8\ub2e4. On: \ub9c8\uc6b0\uc2a4\ub97c \uc124\uc815 \uc635\uc158 \ubc14\ub85c \uc704\uc5d0 \uc62c\ub9ac\uae30 \uc804\uae4c\uc9c0 \ud558\ub2e8 \ub3c4\uc6c0\ub9d0 \ubc14\ub97c \uc228\uae41\ub2c8\ub2e4.
@@ -6840,6 +7008,11 @@ help.DepthOfField|\u30b2\u30fc\u30e0\u306e\u88ab\u5199\u754c\u6df1\u5ea6\u3067\u
 help.Window|Borderless: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u30e2\u30fc\u30c9\u3092\u5909\u3048\u305a\u306b\u753b\u9762\u5168\u4f53\u306b\u8868\u793a\u3057\u307e\u3059\uff08Alt+Tab \u306b\u6700\u9069\uff09\u3002Fullscreen: \u30c7\u30a3\u30b9\u30d7\u30ec\u30a4\u3092\u5360\u6709\u3057\u307e\u3059\u3002Windowed: \u901a\u5e38\u306e\u30a6\u30a3\u30f3\u30c9\u30a6\u3002\nBorderless (No Signal fix): \u30b2\u30fc\u30e0\u4e2d\u306b\u753b\u9762\u304c\u771f\u3063\u6697\u306b\u306a\u308b\uff08'No Signal'\uff09240Hz+ \u30e2\u30cb\u30bf\u30fc\u5c02\u7528\u3067\u3059\u3002Windows \u306b\u5408\u6210\u3092\u7d9a\u3051\u3055\u305b\u307e\u3059\uff08\u5c11\u3057\u6ed1\u3089\u304b\u3055\u304c\u843d\u3061\u307e\u3059\uff09\u3002
 help.Controls|Auto: \u30b3\u30f3\u30c8\u30ed\u30fc\u30e9\u30fc\u3092\u4f7f\u3046\u307e\u3067\u306f\u3001\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3067 1:1 \u30a8\u30a4\u30e0\u3002Mouse and keyboard: \u5e38\u306b\u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3002Controller only: \u30de\u30a6\u30b9\u3068\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u30aa\u30d5\u3002\n\u30b2\u30fc\u30e0\u5185\u306e F10 > Controls \u3067\u30ad\u30fc\u5272\u308a\u5f53\u3066\u3092\u5909\u66f4\u3067\u304d\u307e\u3059\u3002
 help.Overlay|\u8d77\u52d5\u6642\u304b\u3089 F9 \u30d1\u30d5\u30a9\u30fc\u30de\u30f3\u30b9\u30aa\u30fc\u30d0\u30fc\u30ec\u30a4\u3092\u8868\u793a\u3057\u307e\u3059\uff08\u30d5\u30ec\u30fc\u30e0\u30ec\u30fc\u30c8\u3001\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30e9\u30fc\u3001\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u3001RT\u3001Anti-Lag\u3001\u30e1\u30e2\u30ea\uff09\u3002\u3069\u3061\u3089\u306e\u8a2d\u5b9a\u3067\u3082\u3001\u30b2\u30fc\u30e0\u4e2d\u306f F9 \u3067\u5207\u308a\u66ff\u3048\u3089\u308c\u307e\u3059\u3002
+nr.native|Native Mochi (\u8a66\u9a13\u7248)
+page.Neural.sub|\u30ec\u30f3\u30c0\u30e9\u30fc\u3068\u30d7\u30ea\u30bb\u30c3\u30c8\u3092\u9078\u629e\u3057\u3066\u304f\u3060\u3055\u3044\u3002\u8d77\u52d5\u6642\u306b\u30e2\u30c7\u30eb\u3092\u78ba\u8a8d\u3057\u307e\u3059\u3002\u30cb\u30e5\u30fc\u30e9\u30eb\u30ec\u30f3\u30c0\u30ea\u30f3\u30b0\u306b\u306f\u8ffd\u52a0\u306e GPU \u51e6\u7406\u6642\u9593\u304c\u304b\u304b\u308a\u307e\u3059\u3002
+help.AmdNrQuickNr|Native Mochi \u306f RX 7000 \u3068 9000 \u3067 FSR \u307e\u305f\u306f XeSS \u3068\u4f75\u7528\u3057\u3001Jaxe \u5185\u3067 DLSS 5 \u30e2\u30c7\u30eb\u3092\u76f4\u63a5\u5b9f\u884c\u3057\u307e\u3059\u3002AMD-NR \u306f OptiScaler \u3092\u4f7f\u3044\u307e\u3059\u3002
+nr.nativePreset|Balanced \u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u524d\u3001Quality \u306f\u5f8c\u306b\u51e6\u7406\u3057\u307e\u3059\u3002Low latency \u306f\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u524d\u306b 75% \u306e\u89e3\u50cf\u5ea6\u3067\u51e6\u7406\u3057\u307e\u3059\u3002Custom \u3067\u30d5\u30ec\u30fc\u30e0\u306e\u518d\u5229\u7528\u3092\u6709\u52b9\u306b\u3067\u304d\u307e\u3059\u3002
+nr.skip|\u30b9\u30ad\u30c3\u30d7\u3057\u3066\u3082\u30a2\u30c3\u30d7\u30b9\u30b1\u30fc\u30eb\u3068\u30d5\u30ec\u30fc\u30e0\u751f\u6210\u306e\u8a2d\u5b9a\u306f\u7dad\u6301\u3055\u308c\u307e\u3059\u3002
 help.Compile|\u30d7\u30ec\u30a4\u4e2d\u306b\u521d\u3081\u3066\u51fa\u4f1a\u3046\u30b7\u30a7\u30fc\u30c0\u30fc\u306e\u6271\u3044\u3067\u3059\u3002\nSmooth\uff08\u65e2\u5b9a\uff09: \u5f85\u305f\u305a\u306b\u9032\u307f\u307e\u3059\u3002\u30aa\u30d6\u30b8\u30a7\u30af\u30c8\u304c\u9045\u308c\u3066\u73fe\u308c\u305f\u308a\u3001\u307e\u308c\u306b\u4e00\u5ea6\u304d\u308a\u306e\u52b9\u679c\uff08\u9854\u3001\u9aea\uff09\u304c\u4f5c\u308a\u76f4\u3055\u308c\u308b\u307e\u3067\u4e71\u308c\u3066\u898b\u3048\u305f\u308a\u3059\u308b\u3053\u3068\u304c\u3042\u308a\u307e\u3059\u3002\nComplete: \u30b2\u30fc\u30e0\u304c\u30b3\u30f3\u30d1\u30a4\u30eb\u3092\u5f85\u3061\u307e\u3059\u3002\u6b20\u3051\u308b\u3082\u306e\u306f\u3042\u308a\u307e\u305b\u3093\u304c\u3001\u3059\u3079\u3066\u306e\u30b7\u30a7\u30fc\u30c0\u30fc\u306e\u30b3\u30f3\u30d1\u30a4\u30eb\u304c\u7d42\u308f\u308b\u307e\u3067\u30ab\u30af\u3064\u304d\u307e\u3059\uff08\u5148\u306b \u30c4\u30fc\u30eb > \u30b7\u30a7\u30fc\u30c0\u30fc\u3092\u30b3\u30f3\u30d1\u30a4\u30eb \u3092\u5b9f\u884c\u3057\u3066\u304f\u3060\u3055\u3044\uff09\u3002
 help.Theme|\u3053\u306e\u30e9\u30f3\u30c1\u30e3\u30fc\u3068\u3001\u30b2\u30fc\u30e0\u306e F10 \u30e1\u30cb\u30e5\u30fc\30fbF9 \u30d1\u30cd\u30eb\u306e\u914d\u8272\u3067\u3059\u3002\nPurple: \u30cd\u30aa\u30f3\u30ca\u30a4\u30c8\u3068\u30e4\u30b7\u306e\u6728\u306e\u30b7\u30eb\u30a8\u30c3\u30c8\u3002Red: \u30d6\u30e9\u30c3\u30af\uff06\u30ec\u30c3\u30c9\u306b\u3046\u3063\u3059\u3089\u30ab\u30fc\u30dc\u30f3\u67c4\u3002Midnight: \u30b9\u30ec\u30fc\u30c8\u30cd\u30a4\u30d3\u30fc\u3068\u30a8\u30ec\u30af\u30c8\u30ea\u30c3\u30af\u30b7\u30a2\u30f3\u3001\u5fae\u7d30\u306a\u30c9\u30c3\u30c8\u30b0\u30ea\u30c3\u30c9\u3002Santos: \u30b0\u30e9\u30d5\u30a1\u30a4\u30c8\u3068\u30a8\u30e1\u30e9\u30eb\u30c9\u30b0\u30ea\u30fc\u30f3\u3001\u4e21\u5074\u306b\u30ed\u30b9\u30b5\u30f3\u30c8\u30b9\u306e\u30b9\u30ab\u30a4\u30e9\u30a4\u30f3\u3002Gold: \u30aa\u30d6\u30b7\u30c7\u30a3\u30a2\u30f3\u3068\u30e9\u30b0\u30b8\u30e5\u30a2\u30ea\u30fc\u30b4\u30fc\u30eb\u30c9\u3001\u3046\u3063\u3059\u3089\u30b4\u30fc\u30eb\u30c9\u306e\u67c4\u3002Synth: \u30df\u30c3\u30c9\u30ca\u30a4\u30c8\u30d7\u30e9\u30e0\u3068\u30cd\u30aa\u30f3\u30ed\u30fc\u30ba\u3001\u30ec\u30c8\u30ed\u306a\u30b0\u30ea\u30c3\u30c9\u7dda\u3002Slate: \u3059\u3063\u304d\u308a\u3057\u305f\u30cb\u30e5\u30fc\u30c8\u30e9\u30eb\u306a\u30b9\u30bf\u30b8\u30aa\u30b0\u30ec\u30fc\u3068\u30af\u30fc\u30eb\u30b7\u30eb\u30d0\u30fc\u3001\u67c4\u306a\u3057\u3002Red\u3001Santos\u3001Gold \u306f\u30b2\u30fc\u30e0\u306e\u30e1\u30cb\u30e5\u30fc\u3092\u30c0\u30fc\u30af\u306a\u898b\u305f\u76ee\u306b\u3057\u307e\u3059\uff08JAXE_THEME red\uff09\u3002\u305d\u308c\u4ee5\u5916\u306f\u30b2\u30fc\u30e0\u672c\u6765\u306e\u8272\u306e\u307e\u307e\u3067\u3059\u3002\u30e9\u30f3\u30c1\u30e3\u30fc\u306e\u8272\u306f\u518d\u8d77\u52d5\u306a\u3057\u3067\u3059\u3050\u306b\u5909\u308f\u308a\u307e\u3059\u3002
 help.AutoHideHelp|Off\uff08\u65e2\u5b9a\uff09: \u8a2d\u5b9a\u30bf\u30d6\u306e\u4e0b\u90e8\u30d8\u30eb\u30d7\u30d0\u30fc\u3092\u5e38\u306b\u8868\u793a\u3057\u307e\u3059\u3002On: \u30de\u30a6\u30b9\u304c\u8a2d\u5b9a\u9805\u76ee\u306e\u771f\u4e0a\u306b\u6765\u308b\u307e\u3067\u4e0b\u90e8\u30d8\u30eb\u30d7\u30d0\u30fc\u3092\u96a0\u3057\u307e\u3059\u3002
@@ -7158,6 +7331,11 @@ help.DepthOfField|\u0413\u043b\u0443\u0431\u0438\u043d\u0430 \u0440\u0435\u0437\
 help.Window|Borderless: \u0437\u0430\u043f\u043e\u043b\u043d\u044f\u0435\u0442 \u044d\u043a\u0440\u0430\u043d \u0431\u0435\u0437 \u0441\u043c\u0435\u043d\u044b \u0440\u0435\u0436\u0438\u043c\u0430 \u0434\u0438\u0441\u043f\u043b\u0435\u044f (\u043b\u0443\u0447\u0448\u0435 \u0432\u0441\u0435\u0433\u043e \u0434\u043b\u044f Alt+Tab). Fullscreen: \u0437\u0430\u043d\u0438\u043c\u0430\u0435\u0442 \u0434\u0438\u0441\u043f\u043b\u0435\u0439. Windowed: \u043e\u0431\u044b\u0447\u043d\u043e\u0435 \u043e\u043a\u043d\u043e.\nBorderless (No Signal fix): \u0442\u043e\u043b\u044c\u043a\u043e \u0434\u043b\u044f \u043c\u043e\u043d\u0438\u0442\u043e\u0440\u043e\u0432 240 \u0413\u0446+, \u0443 \u043a\u043e\u0442\u043e\u0440\u044b\u0445 \u0432 \u0438\u0433\u0440\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u0435\u0442 \u043a\u0430\u0440\u0442\u0438\u043d\u043a\u0430 ('No Signal'): Windows \u043f\u0440\u043e\u0434\u043e\u043b\u0436\u0430\u0435\u0442 \u043a\u043e\u043c\u043f\u043e\u043d\u043e\u0432\u0430\u0442\u044c \u0438\u0437\u043e\u0431\u0440\u0430\u0436\u0435\u043d\u0438\u0435 (\u0447\u0443\u0442\u044c \u043c\u0435\u043d\u0435\u0435 \u043f\u043b\u0430\u0432\u043d\u043e).
 help.Controls|Auto: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0441 \u043f\u0440\u0438\u0446\u0435\u043b\u043e\u043c 1:1, \u043f\u043e\u043a\u0430 \u043d\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442\u0441\u044f \u0433\u0435\u0439\u043c\u043f\u0430\u0434. Mouse and keyboard: \u0432\u0441\u0435\u0433\u0434\u0430. Controller only: \u043c\u044b\u0448\u044c \u0438 \u043a\u043b\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u043e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u044b.\nF10 > Controls \u043f\u0435\u0440\u0435\u043d\u0430\u0437\u043d\u0430\u0447\u0430\u0435\u0442 \u043a\u043b\u0430\u0432\u0438\u0448\u0438 \u0432 \u0438\u0433\u0440\u0435.
 help.Overlay|\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043e\u0432\u0435\u0440\u043b\u0435\u0439 \u043f\u0440\u043e\u0438\u0437\u0432\u043e\u0434\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u0438 F9 \u0441 \u0441\u0430\u043c\u043e\u0433\u043e \u043d\u0430\u0447\u0430\u043b\u0430 (\u0447\u0430\u0441\u0442\u043e\u0442\u0430 \u043a\u0430\u0434\u0440\u043e\u0432, \u0430\u043f\u0441\u043a\u0435\u0439\u043b\u0435\u0440, \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u044f \u043a\u0430\u0434\u0440\u043e\u0432, RT, Anti-Lag, \u043f\u0430\u043c\u044f\u0442\u044c). \u0412 \u0438\u0433\u0440\u0435 F9 \u0432\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0438 \u0432\u044b\u043a\u043b\u044e\u0447\u0430\u0435\u0442 \u0435\u0433\u043e \u0432 \u043b\u044e\u0431\u043e\u043c \u0441\u043b\u0443\u0447\u0430\u0435.
+nr.native|Native Mochi (\u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442\u0430\u043b\u044c\u043d\u043e)
+page.Neural.sub|\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u043f\u043e\u0441\u043e\u0431 \u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433\u0430 \u0438 \u043f\u0440\u0435\u0441\u0435\u0442. \u041f\u0440\u0438 \u0437\u0430\u043f\u0443\u0441\u043a\u0435 Jaxe \u043f\u0440\u043e\u0432\u0435\u0440\u0438\u0442 \u043d\u0430\u043b\u0438\u0447\u0438\u0435 \u043c\u043e\u0434\u0435\u043b\u0438. \u041d\u0435\u0439\u0440\u043e\u0440\u0435\u043d\u0434\u0435\u0440\u0438\u043d\u0433 \u0443\u0432\u0435\u043b\u0438\u0447\u0438\u0432\u0430\u0435\u0442 \u043d\u0430\u0433\u0440\u0443\u0437\u043a\u0443 \u043d\u0430 \u0432\u0438\u0434\u0435\u043e\u043a\u0430\u0440\u0442\u0443.
+help.AmdNrQuickNr|Native Mochi \u0437\u0430\u043f\u0443\u0441\u043a\u0430\u0435\u0442 \u043c\u043e\u0434\u0435\u043b\u044c DLSS 5 \u043f\u0440\u044f\u043c\u043e \u0432 Jaxe \u043d\u0430 RX 7000 \u0438 9000 \u0441 FSR \u0438\u043b\u0438 XeSS. AMD-NR \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u0443\u0435\u0442 OptiScaler.
+nr.nativePreset|Balanced \u043e\u0431\u0440\u0430\u0431\u0430\u0442\u044b\u0432\u0430\u0435\u0442 \u043a\u0430\u0434\u0440 \u0434\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f, Quality \u2014 \u043f\u043e\u0441\u043b\u0435. Low latency \u0440\u0430\u0431\u043e\u0442\u0430\u0435\u0442 \u0434\u043e \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f \u043f\u0440\u0438 75% \u0440\u0430\u0437\u0440\u0435\u0448\u0435\u043d\u0438\u044f. \u0412 \u0440\u0435\u0436\u0438\u043c\u0435 Custom \u043c\u043e\u0436\u043d\u043e \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u044c \u043f\u043e\u0432\u0442\u043e\u0440\u043d\u043e\u0435 \u0438\u0441\u043f\u043e\u043b\u044c\u0437\u043e\u0432\u0430\u043d\u0438\u0435 \u043a\u0430\u0434\u0440\u0430.
+nr.skip|\u0415\u0441\u043b\u0438 \u043f\u0440\u043e\u043f\u0443\u0441\u0442\u0438\u0442\u044c \u044d\u0442\u043e\u0442 \u0448\u0430\u0433, \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u043c\u0430\u0441\u0448\u0442\u0430\u0431\u0438\u0440\u043e\u0432\u0430\u043d\u0438\u044f \u0438 \u0433\u0435\u043d\u0435\u0440\u0430\u0446\u0438\u0438 \u043a\u0430\u0434\u0440\u043e\u0432 \u0441\u043e\u0445\u0440\u0430\u043d\u044f\u0442\u0441\u044f.
 help.Compile|\u0428\u0435\u0439\u0434\u0435\u0440, \u0432\u0441\u0442\u0440\u0435\u0447\u0435\u043d\u043d\u044b\u0439 \u0432\u043f\u0435\u0440\u0432\u044b\u0435 \u0432\u043e \u0432\u0440\u0435\u043c\u044f \u0438\u0433\u0440\u044b.\nSmooth (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e): \u0431\u0435\u0437 \u043e\u0436\u0438\u0434\u0430\u043d\u0438\u0439; \u043e\u0431\u044a\u0435\u043a\u0442\u044b \u043c\u043e\u0433\u0443\u0442 \u043f\u043e\u0434\u0433\u0440\u0443\u0436\u0430\u0442\u044c\u0441\u044f \u0441 \u043e\u043f\u043e\u0437\u0434\u0430\u043d\u0438\u0435\u043c, \u0430 \u0440\u0435\u0434\u043a\u0438\u0439 \u0440\u0430\u0437\u043e\u0432\u044b\u0439 \u044d\u0444\u0444\u0435\u043a\u0442 (\u043b\u0438\u0446\u043e, \u0432\u043e\u043b\u043e\u0441\u044b) \u043c\u043e\u0436\u0435\u0442 \u0432\u044b\u0433\u043b\u044f\u0434\u0435\u0442\u044c \u043d\u0435\u0432\u0435\u0440\u043d\u043e, \u043f\u043e\u043a\u0430 \u043d\u0435 \u043f\u0435\u0440\u0435\u0440\u0438\u0441\u0443\u0435\u0442\u0441\u044f.\nComplete: \u0438\u0433\u0440\u0430 \u0436\u0434\u0451\u0442 \u0448\u0435\u0439\u0434\u0435\u0440: \u043d\u0438\u0447\u0435\u0433\u043e \u043d\u0435 \u043f\u0440\u043e\u043f\u0430\u0434\u0430\u0435\u0442, \u043d\u043e \u0431\u0443\u0434\u0443\u0442 \u043f\u043e\u0434\u0432\u0438\u0441\u0430\u043d\u0438\u044f, \u043f\u043e\u043a\u0430 \u0432\u0441\u0435 \u0448\u0435\u0439\u0434\u0435\u0440\u044b \u043d\u0435 \u0441\u043a\u043e\u043c\u043f\u0438\u043b\u0438\u0440\u043e\u0432\u0430\u043d\u044b (\u0441\u043d\u0430\u0447\u0430\u043b\u0430 \u0418\u043d\u0441\u0442\u0440\u0443\u043c\u0435\u043d\u0442\u044b > \u041a\u043e\u043c\u043f\u0438\u043b\u044f\u0446\u0438\u044f \u0448\u0435\u0439\u0434\u0435\u0440\u043e\u0432).
 help.Theme|\u0426\u0432\u0435\u0442\u0430 \u044d\u0442\u043e\u0433\u043e \u043b\u0430\u0443\u043d\u0447\u0435\u0440\u0430, \u0430 \u0442\u0430\u043a\u0436\u0435 \u0438\u0433\u0440\u043e\u0432\u043e\u0433\u043e \u043c\u0435\u043d\u044e F10 \u0438 \u043f\u0430\u043d\u0435\u043b\u0438 F9.\nPurple: \u043d\u0435\u043e\u043d\u043e\u0432\u0430\u044f \u043d\u043e\u0447\u044c \u0441 \u0441\u0438\u043b\u0443\u044d\u0442\u0430\u043c\u0438 \u043f\u0430\u043b\u044c\u043c. Red: \u0447\u0451\u0440\u043d\u044b\u0439 \u0441 \u043a\u0440\u0430\u0441\u043d\u044b\u043c \u0438 \u043b\u0451\u0433\u043a\u0438\u043c \u043a\u0430\u0440\u0431\u043e\u043d\u043e\u0432\u044b\u043c \u043f\u043b\u0435\u0442\u0435\u043d\u0438\u0435\u043c. Midnight: \u0442\u0451\u043c\u043d\u043e-\u0441\u0438\u043d\u0438\u0439 \u0441\u043b\u0430\u043d\u0435\u0446 \u0438 \u044d\u043b\u0435\u043a\u0442\u0440\u0438\u043a-\u0446\u0438\u0430\u043d \u0441 \u0441\u0435\u0442\u043a\u043e\u0439 \u0438\u0437 \u043c\u0438\u043a\u0440\u043e\u0442\u043e\u0447\u0435\u043a. Santos: \u0433\u0440\u0430\u0444\u0438\u0442 \u0438 \u0438\u0437\u0443\u043c\u0440\u0443\u0434\u043d\u043e-\u0437\u0435\u043b\u0451\u043d\u044b\u0439 \u0441 \u0441\u0438\u043b\u0443\u044d\u0442\u0430\u043c\u0438 \u0433\u043e\u0440\u043e\u0434\u0441\u043a\u043e\u0433\u043e \u0433\u043e\u0440\u0438\u0437\u043e\u043d\u0442\u0430 \u041b\u043e\u0441-\u0421\u0430\u043d\u0442\u043e\u0441\u0430 \u043f\u043e \u0431\u043e\u043a\u0430\u043c. Gold: \u043e\u0431\u0441\u0438\u0434\u0438\u0430\u043d \u0438 \u0440\u043e\u0441\u043a\u043e\u0448\u043d\u043e\u0435 \u0437\u043e\u043b\u043e\u0442\u043e \u0441 \u043b\u0451\u0433\u043a\u0438\u043c \u0437\u043e\u043b\u043e\u0442\u044b\u043c \u0443\u0437\u043e\u0440\u043e\u043c. Synth: \u043f\u043e\u043b\u0443\u043d\u043e\u0447\u043d\u0430\u044f \u0441\u043b\u0438\u0432\u0430 \u0438 \u043d\u0435\u043e\u043d\u043e\u0432\u043e-\u0440\u043e\u0437\u043e\u0432\u044b\u0439 \u0441 \u0440\u0435\u0442\u0440\u043e-\u0441\u0435\u0442\u043a\u043e\u0439. Slate: \u0447\u0438\u0441\u0442\u044b\u0439 \u043d\u0435\u0439\u0442\u0440\u0430\u043b\u044c\u043d\u044b\u0439 \u0441\u0442\u0443\u0434\u0438\u0439\u043d\u044b\u0439 \u0441\u0435\u0440\u044b\u0439 \u0441 \u0445\u043e\u043b\u043e\u0434\u043d\u044b\u043c\u0438 \u0441\u0435\u0440\u0435\u0431\u0440\u0438\u0441\u0442\u044b\u043c\u0438 \u0430\u043a\u0446\u0435\u043d\u0442\u0430\u043c\u0438, \u0431\u0435\u0437 \u0443\u0437\u043e\u0440\u0430. Red, Santos \u0438 Gold \u043f\u0440\u0438\u0434\u0430\u044e\u0442 \u043c\u0435\u043d\u044e \u0438\u0433\u0440\u044b \u0442\u0451\u043c\u043d\u044b\u0439 \u0432\u0438\u0434 (JAXE_THEME red); \u043e\u0441\u0442\u0430\u043b\u044c\u043d\u044b\u0435 \u043e\u0441\u0442\u0430\u0432\u043b\u044f\u044e\u0442 \u0446\u0432\u0435\u0442\u0430 \u0438\u0433\u0440\u044b. \u041b\u0430\u0443\u043d\u0447\u0435\u0440 \u043c\u0435\u043d\u044f\u0435\u0442 \u0446\u0432\u0435\u0442 \u0441\u0440\u0430\u0437\u0443, \u0431\u0435\u0437 \u043f\u0435\u0440\u0435\u0437\u0430\u043f\u0443\u0441\u043a\u0430.
 help.AutoHideHelp|Off (\u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e): \u043d\u0438\u0436\u043d\u044f\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u043f\u043e\u0434\u0441\u043a\u0430\u0437\u043e\u043a \u0432\u0441\u0435\u0433\u0434\u0430 \u0432\u0438\u0434\u043d\u0430 \u043d\u0430 \u0432\u043a\u043b\u0430\u0434\u043a\u0430\u0445 \u043d\u0430\u0441\u0442\u0440\u043e\u0435\u043a. On: \u043f\u0430\u043d\u0435\u043b\u044c \u0441\u043a\u0440\u044b\u0442\u0430, \u043f\u043e\u043a\u0430 \u043a\u0443\u0440\u0441\u043e\u0440 \u043d\u0435 \u043e\u043a\u0430\u0436\u0435\u0442\u0441\u044f \u043f\u0440\u044f\u043c\u043e \u043d\u0430\u0434 \u043f\u0430\u0440\u0430\u043c\u0435\u0442\u0440\u043e\u043c.
@@ -7474,6 +7652,11 @@ help.DepthOfField|Die Tiefensch\u00e4rfe des Spiels (Hintergrund oder Vordergrun
 help.Window|Borderless: f\u00fcllt den Bildschirm, ohne den Anzeigemodus zu \u00e4ndern (am besten mit Alt+Tab). Fullscreen: \u00fcbernimmt die Anzeige. Windowed: ein normales Fenster.\nBorderless (No Signal fix): nur f\u00fcr 240-Hz+-Monitore, die im Spiel schwarz werden ('No Signal'): Windows setzt das Bild weiter zusammen (etwas weniger fl\u00fcssig).
 help.Controls|Auto: Maus und Tastatur mit 1:1-Zielen, bis ein Controller benutzt wird. Mouse and keyboard: immer. Controller only: Maus und Tastatur aus.\nF10 > Controls belegt Tasten im Spiel neu.
 help.Overlay|Zeigt das F9-Leistungs-Overlay von Anfang an (Bildrate, Upscaler, Frame Generation, RT, Anti-Lag, Speicher). F9 schaltet es im Spiel in jedem Fall um.
+nr.native|Native Mochi (experimentell)
+page.Neural.sub|Renderer und Voreinstellung w\u00e4hlen. Jaxe pr\u00fcft das Modell beim Start. Neuronales Rendering kostet zus\u00e4tzliche GPU-Zeit.
+help.AmdNrQuickNr|Native Mochi f\u00fchrt das DLSS 5-Modell auf RX 7000 und 9000 mit FSR oder XeSS direkt in Jaxe aus. AMD-NR nutzt OptiScaler.
+nr.nativePreset|Balanced l\u00e4uft vor dem Hochskalieren und Quality danach. Low latency arbeitet davor mit 75 % Aufl\u00f6sung. Custom erlaubt die Wiederverwendung eines Bildes.
+nr.skip|Beim \u00dcberspringen bleiben die Einstellungen f\u00fcr Hochskalierung und Frame Generation erhalten.
 help.Compile|Ein Shader, dem das Spiel zum ersten Mal begegnet.\nSmooth (Standard): keine Wartezeiten; Dinge k\u00f6nnen versp\u00e4tet aufpoppen, ein seltener einmaliger Effekt (Gesicht, Haare) kann falsch aussehen, bis er neu gezeichnet wird.\nComplete: Das Spiel wartet darauf: nichts fehlt, aber es ruckelt, bis alle Shader kompiliert sind (vorher Tools > Shader kompilieren).
 help.Theme|Die Farben dieses Launchers sowie des F10-Men\u00fcs und F9-Panels im Spiel.\nPurple: Neonnacht mit Palmensilhouetten. Red: Schwarz und Rot mit schwachem Carbon-Geflecht. Midnight: Schiefer-Marineblau und elektrisches Cyan mit Mikropunkt-Raster. Santos: Graphit und Smaragdgr\u00fcn mit Los-Santos-Skyline-Silhouetten an den Seiten. Gold: Obsidian und edles Gold mit schwachem Goldmuster. Synth: Mitternachtspflaume und Neonrosa mit Retro-Gitterlinien. Slate: sauberes neutrales Studiograu mit k\u00fchlen Silberakzenten, ohne Muster. Red, Santos und Gold geben den Spielmen\u00fcs den dunklen Look (JAXE_THEME red); die anderen behalten die Farben des Spiels. Der Launcher wechselt die Farbe sofort, ohne Neustart.
 help.AutoHideHelp|Off (Standard): Die untere Hilfeleiste bleibt auf den Einstellungs-Tabs sichtbar. On: Sie bleibt ausgeblendet, bis die Maus direkt \u00fcber einer Einstellung steht.
@@ -7780,6 +7963,11 @@ help.DepthOfField|Oyunun alan derinli\u011fi (odaktaki \u015feyin \u00e7evresind
 help.Window|Borderless: g\u00f6r\u00fcnt\u00fc modunu de\u011fi\u015ftirmeden ekran\u0131 doldurur (Alt+Tab i\u00e7in en iyisi). Fullscreen: ekran\u0131 devral\u0131r. Windowed: normal pencere.\nBorderless (No Signal fix): yaln\u0131zca oyunda kararan ('No Signal') 240Hz+ monit\u00f6rler i\u00e7in: Windows'un g\u00f6r\u00fcnt\u00fcy\u00fc birle\u015ftirmesini s\u00fcrd\u00fcr\u00fcr (biraz daha az ak\u0131c\u0131).
 help.Controls|Otomatik: kumanda kullan\u0131lana kadar 1:1 ni\u015fanl\u0131 fare ve klavye. Fare ve klavye: her zaman. Yaln\u0131zca kumanda: fare ve klavye kapal\u0131. Steam Kumanda Deste\u011fi: kumanday\u0131 Steam Input \u00fczerinden okur (Steam Controller, Steam Deck ve Steam'in tan\u0131d\u0131\u011f\u0131 t\u00fcm kumandalar; Steam \u00e7al\u0131\u015f\u0131yor olmal\u0131). Steam Input yoksa normal kumanda deste\u011fine d\u00f6ner; RX 6000 motorunda \u00e7al\u0131\u015fmaz.\nF10 > Kontroller oyunda tu\u015flar\u0131 yeniden atar.
 help.Overlay|F9 performans katman\u0131n\u0131 ba\u015ftan g\u00f6sterir (kare h\u0131z\u0131, upscaler, kare \u00fcretimi, RT, Anti-Lag, bellek). F9 oyunda her durumda a\u00e7\u0131p kapat\u0131r.
+nr.native|Native Mochi (deneysel)
+page.Neural.sub|\u0130\u015fleyiciyi ve \u00f6n ayar\u0131 se\u00e7in. Jaxe ba\u015flat\u0131rken modeli kontrol eder. N\u00f6ral i\u015fleme ek GPU s\u00fcresi kullan\u0131r.
+help.AmdNrQuickNr|Native Mochi, RX 7000 ve 9000 \u00fczerinde FSR veya XeSS ile DLSS 5 modelini do\u011frudan Jaxe i\u00e7inde \u00e7al\u0131\u015ft\u0131r\u0131r. AMD-NR, OptiScaler kullan\u0131r.
+nr.nativePreset|Dengeli y\u00fckseltmeden \u00f6nce, Kalite ise sonra \u00e7al\u0131\u015f\u0131r. D\u00fc\u015f\u00fck gecikme, y\u00fckseltmeden \u00f6nce %75 \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte \u00e7al\u0131\u015f\u0131r. \u00d6zel ayar\u0131yla kareyi yeniden kullanabilirsiniz.
+nr.skip|Atlamak, y\u00fckseltme ve kare olu\u015fturma ayarlar\u0131n\u0131z\u0131 korur.
 help.Compile|Oynarken ilk kez kar\u015f\u0131la\u015f\u0131lan bir shader.\nSmooth (varsay\u0131lan): bekleme yok; nesneler ge\u00e7 belirebilir, nadir tek seferlik bir etki (y\u00fcz, sa\u00e7) yeniden yap\u0131lana kadar yanl\u0131\u015f g\u00f6r\u00fcnebilir.\nComplete: oyun onu bekler: hi\u00e7bir \u015fey eksik kalmaz ama t\u00fcm shader'lar derlenene kadar tak\u0131l\u0131r (\u00f6nce Ara\u00e7lar > Shader'lar\u0131 Derle).
 help.Theme|Bu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F9 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
 help.AutoHideHelp|Off (varsay\u0131lan): alttaki yard\u0131m \u00e7ubu\u011funu ayar sekmelerinde g\u00f6r\u00fcn\u00fcr tutar. On: fare do\u011frudan bir ayar se\u00e7ene\u011finin \u00fczerine gelene kadar alttaki yard\u0131m \u00e7ubu\u011funu gizler.
@@ -8011,7 +8199,7 @@ fix.waterTint.title|Gece su kenarlar\u0131nda veya \u00e7imlerde renkli ton
 help.AmdNrChainedHist|Zincirli Ge\u00e7mi\u015f, \u00e7ok ge\u00e7i\u015fli n\u00f6ral i\u015flemede kareler aras\u0131 zamansal s\u00fcreklili\u011fi korur.
 help.AmdNrDynamicMfg|Dinamik \u00c7oklu Kare \u00dcretimi (XeFG): GPU bo\u015flu\u011funu harcamadan hedef FPS'ye ula\u015fmak i\u00e7in \u00fcretilen kare \u00e7arpan\u0131n\u0131 otomatik ayarlar.
 help.AmdNrDynamicRes|A\u011f\u0131r sahnelerde kare h\u0131z\u0131n\u0131 korumak i\u00e7in i\u00e7 N\u00f6ral \u0130\u015fleme \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcn\u00fc dinamik olarak \u00f6l\u00e7ekler.
-help.AmdNrEnabled|2x'ten 6x'e kadar XeSS kare \u00fcretimi, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub n\u00f6ral i\u015fleme, FSR 4 Fast, RTGI, GI ve AMD Look i\u00e7in oyunla birlikte AMD-NR'yi (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) y\u00fckler.\nYaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu. K\u0131yaslamalarda otomatik kapan\u0131r. AMD-NR Paketinin bir kez indirilmesi gerekir.
+help.AmdNrEnabled|2x'ten 6x'e kadar XeSS kare \u00fcretimi, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub n\u00f6ral i\u015fleme, FSR 4 Fast, RTGI, GI ve AMD Look i\u00e7in oyunla birlikte AMD-NR'yi (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) y\u00fckler.\nYaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu. K\u0131yaslamalarda otomatik kapan\u0131r. AMD-NR Paketinin bir kez indirilmesi gerekir.
 help.AmdNrFastMode|Daha y\u00fcksek kare h\u0131zlar\u0131 i\u00e7in lmxxf / Daniel NeuralHub i\u00e7inde h\u0131zl\u0131 \u00e7al\u0131\u015fma zaman\u0131 shader modlar\u0131n\u0131 a\u00e7ar.
 help.AmdNrFgMode|AMD-NR \u00c7oklu Kare \u00dcretimi: herhangi bir kartta XeFG 2x - 6x (Intel XeFG + UnlockMFG) veya FSR-FG 2x.\nY\u00fcksek \u00e7arpanlar (5x / 6x) bulan\u0131kl\u0131\u011f\u0131 \u00f6nlemek i\u00e7in sa\u011flam temel kare h\u0131z\u0131 (~40+ ger\u00e7ek fps) gerektirir.
 help.AmdNrFgPacing|XeFG \u00c7oklu Kare \u00dcretimi i\u00e7in kare zamanlama modu. D\u00fc\u015f\u00fck gecikme ek swapchain zamanlamas\u0131n\u0131 kapat\u0131r; Ak\u0131c\u0131 ise ExtraPacing + PaceOnSwapchain a\u00e7ar.
@@ -8029,7 +8217,6 @@ help.AmdNrOtterRR|TheAutomatic'ten OtterRR: AMD i\u00e7in en h\u0131zl\u0131 \u0
 help.AmdNrPasses|Kare ba\u015f\u0131na n\u00f6ral i\u015fleme ge\u00e7i\u015f say\u0131s\u0131. 1 ge\u00e7i\u015f en h\u0131zl\u0131s\u0131d\u0131r ve 1440p/4K veya 12-16 GB VRAM i\u00e7in \u00f6nerilir.
 help.AmdNrPlacement|N\u00f6ral \u0130\u015flemenin kare i\u00e7inde nerede \u00e7al\u0131\u015faca\u011f\u0131.\n\u00d6l\u00e7eklemeden \u00f6nce (Daha h\u0131zl\u0131, \u00f6nerilen) i\u00e7 \u00e7izim \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde i\u015fler; \u00d6l\u00e7eklemeden sonra tam \u00e7\u0131k\u0131\u015f \u00e7\u00f6z\u00fcn\u00fcrl\u00fc\u011f\u00fcnde \u00e7al\u0131\u015f\u0131r (daha a\u011f\u0131r).
 help.AmdNrProxy|AMD-NR'nin bin\\ i\u00e7inde kulland\u0131\u011f\u0131 proxy DLL ad\u0131. winmm.dll en g\u00fcvenli varsay\u0131land\u0131r (ReShade dxgi.dll ve VISE xinput1_4.dll \u00e7ak\u0131\u015fmalar\u0131n\u0131 \u00f6nler). Yaln\u0131zca ba\u015fka bir mod o yuvay\u0131 kullan\u0131yorsa de\u011fi\u015ftir.
-help.AmdNrQuickNr|N\u00f6ral i\u015fleme: oyunun g\u00f6r\u00fcnt\u00fcs\u00fc \u00fczerine AMD-NR n\u00f6ral g\u00f6r\u00fcnt\u00fc modelini uygular (daha fazla ayr\u0131nt\u0131, daha do\u011fal \u0131\u015f\u0131k). GPU s\u00fcresine mal olur: D\u00fc\u015f\u00fck gecikme en az maliyetlidir. AMD-NR Paketi indirmesi gerekir (a\u00e7t\u0131\u011f\u0131nda sorulur).
 help.AmdNrQuickPreset|Kalite: en keskin ve dengeli g\u00f6r\u00fcnt\u00fc (3 n\u00f6ral ge\u00e7i\u015f, tam boyut, ak\u0131c\u0131 zamanlama). Dengeli: orta yol. D\u00fc\u015f\u00fck gecikme: %67 boyutta 1 ge\u00e7i\u015f ve en h\u0131zl\u0131 kare zamanlamas\u0131. \u00d6zel: anahtar yaln\u0131zca n\u00f6ral i\u015flemeyi a\u00e7ar; gerisine a\u015fa\u011f\u0131daki geli\u015fmi\u015f ayarlar karar verir.
 help.AmdNrRayRegen|Not: bu oyun DLSS \u0131\u015f\u0131n yeniden olu\u015fturma istemedi\u011fi i\u00e7in Ray Regeneration'\u0131n burada etkisi yoktur (GPU taklidi bunu de\u011fi\u015ftirmez). I\u015f\u0131n izlemeli ayd\u0131nlatma ve yans\u0131malar i\u00e7in g\u00fcr\u00fclt\u00fc giderici.\nOtomatik se\u00e7imi AMD-NR'ye b\u0131rak\u0131r, FSR-RR (4.1.2) AMD FidelityFX Denoiser 4.1.2 kullan\u0131r, WrongGPU-RR ise WrongGPU k\u00f6pr\u00fcs\u00fcn\u00fc kullan\u0131r.
 help.AmdNrRrPathTraced|Daha temiz \u0131\u015f\u0131n izlemeli yans\u0131malar ve g\u00f6lgeler i\u00e7in AMD-NR Path Traced g\u00fcr\u00fclt\u00fc giderici profilini ve zamansal filtreyi a\u00e7ar.
@@ -8290,7 +8477,6 @@ page.Frame warp.sub|Kamera d\u00f6n\u00fc\u015fleri kare ekrana bas\u0131ld\u013
 page.Frame warp.title|Frame warp
 page.Mods.sub|Mod men\u00fcleri, \u00e7ok oyunculu ve mods klas\u00f6r\u00fc.
 page.Mods.title|Modlar
-page.Neural.sub|H\u0131zl\u0131 kurulum: n\u00f6ral i\u015flemeyi a\u00e7 ve bir \u00f6n ayar se\u00e7. Geli\u015fmi\u015f ayarlar a\u015fa\u011f\u0131da (3zwr1 taraf\u0131ndan AMD-NR).
 page.Neural.title|N\u00f6ral
 page.cancel|\u0130ptal
 page.free|{0}  -  {1:N0} GB bo\u015f
@@ -8495,6 +8681,8 @@ ui.vramUnknown|VRAM bilinmiyor
 ui.yourCard|SEN\u0130N KARTIN
 '@
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
+$i18n['English']['nr.native'] = 'Native Mochi (experimental)'
+$i18n['English']['nr.nativePreset'] = 'Balanced runs before upscaling. Quality runs after it. Low latency runs at 75% before upscaling. Custom lets you reuse one frame with Model Interleave.'
 function T($key) {
     $lang = ([string]$s.Language -replace '\s*\([^)]+\)$', '')
     $d = $script:i18n[$lang]
@@ -8600,7 +8788,7 @@ $help = @{
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
-    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.31) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
+    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
     AmdNrProxy        = "Which proxy DLL name AMD-NR uses in bin\. winmm.dll is the safest default (avoids ReShade dxgi.dll and VISE xinput1_4.dll conflicts). Switch only if another mod already uses that slot."
     AmdNrMenuKey      = "In-game key that opens the AMD-NR / OptiScaler overlay menu. Default is Home so it does not clash with VISE (Insert/F5)."
     AmdNrSpoofing     = "DXGI & Streamline GPU spoofing inside AMD-NR.`nKeep Off (Recommended) so jaxe still detects your AMD Radeon card and keeps all AMD crash fixes and RDNA4 optimizations active."
@@ -8627,14 +8815,14 @@ $help = @{
     AmdNrStyle        = "Curated neural rendering look preset: Standard, Natural, Cinematic, Balanced Cinema, or Full Look."
     AmdNrPlacement    = "Where Neural Rendering runs in the frame.`nBefore upscaling (Faster, recommended) processes at internal render resolution; After upscaling runs at full output resolution (heavier)."
     AmdNrPasses       = "Number of neural rendering passes per frame. 1 pass is fastest and recommended for 1440p/4K or 12-16 GB VRAM."
-    AmdNrWorkingScale = "Internal working resolution scale for Neural Rendering (e.g. 75% or 67% gives a major FPS boost while keeping center clarity)."
+    AmdNrWorkingScale = "A lower working resolution reduces neural processing at the cost of fine detail. Auto uses 100% in Native Mochi."
     AmdNrFinalImage   = "Final Image Mode runs NR on the final swapchain output. Keep Off (Recommended) when using native FSR/XeSS upscaling to avoid black screens or double processing."
     AmdNrIntensity    = "Overall strength of the Neural Rendering effect. Auto uses the selected style's default."
     AmdNrTemporal     = "Temporal stability blend for Neural Rendering (0.65 default; higher = less flicker, lower = less motion trail)."
     AmdNrSkinProtect  = "4-stage Person & Face Protection: preserves natural faces and skin detail so neural passes do not make characters look waxy."
     AmdNrSkinIndep    = "Mochi Independent Skin Detail: keeps skin micro-detail separate from environment enhancement."
     AmdNrHaloGuard    = "Silhouette Halo Guard: reduces bright/dark edge halos around characters and vehicles against the sky (0.50-0.75 recommended if you see halos)."
-    AmdNrInterleave   = "Model Interleave splits neural work across frames for higher FPS (Off gives fewest motion trails; Adaptive balances speed and motion)."
+    AmdNrInterleave   = "On reuses one frame in Native Mochi. Off processes every frame. Adaptive is available with AMD-NR."
     AmdNrChainedHist  = "Chained History keeps temporal continuity across multi-pass neural rendering."
     AmdNrFastMode     = "Enables fast runtime shader modes in lmxxf / Daniel NeuralHub for higher frame rates."
     AmdNrDynamicRes   = "Dynamically scales internal Neural Rendering resolution to help maintain frame rate in heavy scenes."
@@ -8643,7 +8831,7 @@ $help = @{
     AmdNrGi           = "AMD-NR Global Illumination enhancement pass (Off by default; costs GPU time)."
     AmdNrLook         = "AMD Look material detail, local lighting and tone enhancement pass (Off by default)."
     AmdNrNeuralLight  = "Enables neural lighting enhancement inside the active Neural Rendering runtime."
-    AmdNrQuickNr      = "Applies a neural model to the game image. Low latency costs the least GPU time. This switch uses Auto if Neural runtime is Off. On Play, Jaxe checks for a local model and offers setup if needed."
+    AmdNrQuickNr      = "Use the DLSS 5 model on Radeon with FSR or XeSS. Native Mochi runs directly in Jaxe on RX 7000 and 9000. AMD-NR uses OptiScaler. Both cost GPU time. Play checks for a model."
     AmdNrQuickPreset  = "Quality: sharpest and steadiest picture (3 neural passes, full size, smooth frame pacing). Balanced: in between. Low latency: 1 pass at 67% size and the quickest frame pacing. Custom: the switch only turns neural rendering on; the advanced settings below decide the rest."
 }
 
@@ -11276,7 +11464,7 @@ function Select-Page($i) {
     if ($pg.Key -eq 'Fixes') { Update-FixRows }
     if ($pg.Key -eq 'Neural') {
         Update-AmdNrStatusCard
-        if (-not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
+        if ($s.AmdNrQuickNr -eq 'On' -and -not $script:nrAutoPrompted -and -not (Test-AmdNr)) {
             $script:nrAutoPrompted = $true
             Show-AmdNrDownloadDialog 'AMD-NR Suite is not installed yet. Download the components you want below to enable frame generation (2x to 6x), Ray Regeneration and Neural Rendering.'
         }
@@ -11366,6 +11554,8 @@ function Add-RowControl($rec, $el) {
 function Get-OptDisplay([string]$key, [string]$v) {
     if ($key -eq 'Language') { return (Get-LangLabel $v) }
     if ($key -eq 'Theme') { return $v }
+    if ($key -eq 'AmdNrQuickNr' -and $v -eq 'On') { return 'AMD-NR' }
+    if ($key -eq 'AmdNrQuickNr' -and $v -eq 'Native Mochi') { return (T 'nr.native') }
     $hasStar = ($v.Length -gt 0 -and $v.StartsWith($Star))
     $plain = if ($hasStar) { $v.Substring($Star.Length) } else { $v }
     $shown = TL ('opt.' + $plain) $plain
@@ -11556,6 +11746,12 @@ function Invoke-RowChanged([string]$key) {
         if ($lk -ne (Get-LangKey $s.Language)) { Read-Form; Save-Settings $s; Apply-Language }
         return
     }
+    # A legacy, manually selected runtime can run independently of the quick selector.
+    if ($key -eq 'AmdNrQuickNr' -and (Get-Val $boxes[$key]) -eq 'Off') {
+        $s.AmdNrRuntime = 'Off'
+        $script:uiSetting = $true
+        try { Set-Val 'AmdNrRuntime' } finally { $script:uiSetting = $false }
+    }
     # Frame generation is on two pages (Display: FrameGen; Neural: AmdNrFgMode): one changed moves the other with it,
     # so both always show what will run.
     if ($key -in 'FrameGen', 'AmdNrFgMode' -and $boxes.Contains('FrameGen') -and $boxes.Contains('AmdNrFgMode')) {
@@ -11569,7 +11765,7 @@ function Invoke-RowChanged([string]$key) {
         }
     }
     Show-Tier
-    if ($script:searchActive -and $key -in 'LensEffects','Engine','Vignette') {
+    if ($script:searchActive -and $key -in 'LensEffects','Engine','Vignette','AmdNrQuickNr','AmdNrQuickPreset','AmdNrEnabled') {
         Update-LensEffectsView
         Update-GlobalSearch $uiSearchText.Text
     }
@@ -12232,7 +12428,7 @@ Add-Choice $sec 'Dynamic MFG (XeFG)' 'AmdNrDynamicMfg' @('Off', 'On')
 Add-Choice $sec 'Dynamic MFG target FPS' 'AmdNrMfgTargetFps' @('Auto', '60', '90', '120', '144', '165', '180', '240') -Combo
 Add-Choice $sec 'XeFG frame pacing' 'AmdNrFgPacing' @('Auto', 'Low latency', 'Smooth (Extra pacing)')
 
-$pNr = New-UiPage 'Neural' 'Quick setup: switch neural rendering on and pick a preset. Advanced settings below (AMD-NR by 3zwr1).' 'E950' $true
+$pNr = New-UiPage 'Neural' 'Choose a renderer and preset. Play checks for a model. Neural rendering uses extra GPU time.' 'E950' $true
 
 # Status & inline Download card at top of the Neural Rendering page.
 $nrStatusCard = New-Card '20,16'; $nrStatusCard.Margin = '0,0,0,22'
@@ -12263,13 +12459,16 @@ Reg-T $nrOpenDirBtn.Label 'nr.openDir' "Open amdnr\"
 [void](Add-Kids $nrBtnRow @($script:nrDlSuiteBtn, $script:nrDlMochiBtn, $script:nrDlXessBtn, $script:nrDlLchBtn, $nrOpenDirBtn))
 [void](Add-Kids $nrStatusStack @($nrTopRow, $nrChipRow, $nrBtnRow))
 $nrStatusCard.Child = $nrStatusStack
-[void]$pNr.Body.Children.Add($nrStatusCard)
+# The package manager follows the two quick choices.
 
 function Update-AmdNrStatusCard {
     if (-not $script:nrChipSuite) { return }
     $hasS = Test-AmdNr; $hasM = Test-AmdNrMochi; $hasX = Test-Xess; $hasL = Test-AmdNrLauncher
+    # Show the installed suite version, even when the download pin has moved on.
+    $installed = Get-Content -LiteralPath "$AmdNrDir\amdnr-version.txt" -First 1 -ErrorAction SilentlyContinue
+    if ("$installed" -notmatch '^\d+(\.\d+)+$') { $installed = '' }
     foreach ($it in @(
-        @($script:nrChipSuite, $hasS, ((TL 'nr.chip.suiteOn' 'AMD-NR Suite {0}: Installed') -f $AmdNrVer), (TL 'nr.chip.suiteOff' 'AMD-NR Suite: Not installed (430 MB)')),
+        @($script:nrChipSuite, $hasS, ((TL 'nr.chip.suiteOn' 'AMD-NR Suite {0}: Installed') -f $installed), (TL 'nr.chip.suiteOff' 'AMD-NR Suite: Not installed (430 MB)')),
         @($script:nrChipMochi, $hasM, ((TL 'nr.chip.mochiOn' 'Mochi {0} ACO: Installed') -f $AmdNrMochiVer), (TL 'nr.chip.mochiOff' 'Mochi ACO: Not installed (121 MB)')),
         @($script:nrChipXess,  $hasX, (TL 'nr.chip.xessOn' 'Intel XeSS SDK: Installed'), (TL 'nr.chip.xessOff' 'Intel XeSS SDK: Not installed (60 MB)')),
         @($script:nrChipLch,   $hasL, (TL 'nr.chip.lchOn' 'AMD-NR Launcher: Installed'), (TL 'nr.chip.lchOff' 'AMD-NR Launcher: Optional (76 MB)'))
@@ -12280,6 +12479,9 @@ function Update-AmdNrStatusCard {
         Res $ch.Label 'Foreground' $(if ($ok) { 'GoodBrush' } else { 'WarnBrush' })
     }
     $script:nrDlSuiteBtn.Label.Text = $(if ($hasS) { TL 'nr.btn.suiteOn' 'Reinstall AMD-NR Suite' } else { TL 'nr.btn.suiteOff' 'Download AMD-NR Suite (430 MB)' })
+    if ($hasS -and $installed -and $installed -ne $AmdNrVer) {
+        $script:nrDlSuiteBtn.Label.Text += " ($AmdNrVer)"
+    }
     $script:nrDlMochiBtn.Label.Text = $(if ($hasM) { TL 'nr.btn.mochiOn' 'Reinstall Mochi Runtime' } else { TL 'nr.btn.mochiOff' 'Download Mochi Runtime (121 MB)' })
     $script:nrDlXessBtn.Label.Text  = $(if ($hasX) { TL 'nr.btn.xessOn' 'XeSS Installed' } else { TL 'nr.btn.xessOff' 'Download Intel XeSS (60 MB)' })
     $script:nrDlLchBtn.Label.Text   = $(if ($hasL) { TL 'nr.btn.lchOn' 'Open AMD-NR Launcher' } else { TL 'nr.btn.lchOff' 'Download AMD-NR Launcher (76 MB)' })
@@ -12336,7 +12538,8 @@ function Show-AmdNrSetup($runtime, $models, $hasInput, $needPackage) {
     $width = [Math]::Min(610 * [Math]::Max(1.0, [double]$script:uiScaleNow), [Windows.SystemParameters]::WorkArea.Width)
     $dlg = New-UiDialog 'Set up neural rendering' $width
     $sp = New-Stack
-    $mochi = $runtime -eq 'Auto' -or $runtime -like 'Mochi*'
+    $native = $runtime -eq 'Native Mochi'
+    $mochi = $native -or $runtime -eq 'Auto' -or $runtime -like 'Mochi*'
     $install = $mochi -and $needPackage -and ($models -or $hasInput)
     if ($install) {
         $reason = if ($models) { 'Jaxe found a model, but the Mochi runtime is missing.' }
@@ -12352,25 +12555,34 @@ function Show-AmdNrSetup($runtime, $models, $hasInput, $needPackage) {
         $reason = "Jaxe could not find a complete $runtime installation."
         $steps = "In AMD-NR Launcher, select bin\$([IO.Path]::GetFileName($Exe)), choose $runtime and click Install. Then press Play in Jaxe."
     }
+    if ($native) {
+        $steps = if ($install) { 'Download Native Mochi (119 MB) for Jaxe and use the local model.' }
+            else { 'Choose your own nvngx_dlssnr.dll (310.9.16 or 310.8.0). Jaxe prepares the model locally.' }
+        if (!$install -and $needPackage) { $steps += ' This downloads Native Mochi (119 MB).' }
+    }
     $title = New-Tb $reason 15 'TextBrush' 'SemiBold' -Wrap
     $body = New-Tb $steps 14 'TextBrush' -Wrap; $body.Margin = '0,12,0,12'; $body.LineHeight = 21
     $hint = New-Tb "Frame generation and upscaling work without neural rendering.`nTo stop prompts, set both Neural rendering and Neural runtime to Off." 13 'MutedBrush' -Wrap
+    if ($native) { $hint.Text = TL 'nr.skip' 'Skipping keeps your upscaler and frame generation settings.' }
     [void](Add-Kids $sp @($title, $body, $hint))
     [void]$dlg.Body.Children.Add($sp)
     $click = { $w = [Windows.Window]::GetWindow($this); $w.Tag = $this.Tag; $w.Close() }
     $skip = Add-DialogButton $dlg 'Play without neural rendering' 'Btn' $click
     $skip.Tag = 'Skip'
     if ($install) {
-        $btn = Add-DialogButton $dlg 'Download Mochi (121 MB)' 'BtnAccent' $click
+        $label = if ($native) { 'Download Native Mochi (119 MB)' } else { 'Download Mochi (121 MB)' }
+        $btn = Add-DialogButton $dlg $label 'BtnAccent' $click
         $btn.Tag = 'Install'
     } else {
         if ($mochi) {
             $btn = Add-DialogButton $dlg 'Choose DLL...' 'Btn' $click
             $btn.Tag = 'Choose'
         }
-        $label = if (Test-AmdNrLauncher) { 'Open AMD-NR Launcher' } else { 'Download & open (76 MB)' }
-        $btn = Add-DialogButton $dlg $label 'BtnAccent' $click
-        $btn.Tag = 'Launcher'
+        if (!$native) {
+            $label = if (Test-AmdNrLauncher) { 'Open AMD-NR Launcher' } else { 'Download & open (76 MB)' }
+            $btn = Add-DialogButton $dlg $label 'BtnAccent' $click
+            $btn.Tag = 'Launcher'
+        }
     }
     [void]$dlg.Win.ShowDialog()
     [string]$dlg.Win.Tag
@@ -12453,8 +12665,14 @@ function Show-AmdNrDownloadDialog([string]$reason = '') {
 }
 
 $sec = New-UiSection $pNr 'Quick setup'
-Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' @('Off', 'On')
+# Keep the saved 'On' value for the original AMD-NR route.
+$nrChoices = @('Off', 'On')
+if (($hw.IsAMD -and $hw.Gen -in 'RDNA3','RDNA4') -or $s.AmdNrQuickNr -eq 'Native Mochi') {
+    $nrChoices += 'Native Mochi'
+}
+Add-Choice $sec 'Neural rendering' 'AmdNrQuickNr' $nrChoices -Combo
 Add-Choice $sec 'Preset' 'AmdNrQuickPreset' @('Quality', 'Balanced', 'Low latency', 'Custom')
+[void]$pNr.Body.Children.Add($nrStatusCard)
 
 
 $sec = New-UiSection $pNr 'Neural rendering: picture'
@@ -12957,6 +13175,52 @@ function Update-RowLines($sec) {
         $r.Border.BorderThickness = $(if ($firstRow) { '0' } else { '0,1,0,0' }); $firstRow = $false
     }
 }
+# Keep setup in the existing two rows. Only the AMD-NR path needs the proxy
+# manager. Native Custom uses three existing controls and no additional flags.
+function Test-NeuralRow($key) {
+    $native = $s.AmdNrQuickNr -eq 'Native Mochi'
+    if ($key -eq 'AmdNrQuickNr') { return $true }
+    if ($key -eq 'AmdNrQuickPreset') { return $s.AmdNrQuickNr -ne 'Off' }
+    if ($native) {
+        return $s.AmdNrQuickPreset -eq 'Custom' -and $key -in 'AmdNrPlacement','AmdNrWorkingScale','AmdNrInterleave'
+    }
+    return $s.AmdNrQuickNr -eq 'On' -or $s.AmdNrEnabled -eq 'On'
+}
+function Update-NeuralView {
+    if (!$pNr) { return }
+    $native = $s.AmdNrQuickNr -eq 'Native Mochi'
+    $nrStatusCard.Visibility = if (!$script:searchActive -and (Test-NeuralRow 'AmdNrEnabled')) { 'Visible' } else { 'Collapsed' }
+    if ($boxes.AmdNrInterleave) {
+        # Adaptive belongs to AMD-NR. An existing selection stays saved, with
+        # its effective native behaviour shown until the user chooses On or Off.
+        $adaptive = $boxes.AmdNrInterleave.Items[2]
+        $inherited = $native -and $s.AmdNrInterleave -eq 'Adaptive'
+        $boxes.AmdNrInterleave.Items[0].Visibility = if ($inherited) { 'Collapsed' } else { 'Visible' }
+        $adaptive.Visibility = if ($native -and !$inherited) { 'Collapsed' } else { 'Visible' }
+        $adaptive.Content = if ($inherited) { Get-OptDisplay 'AmdNrInterleave' 'Off' } else { Get-OptDisplay 'AmdNrInterleave' 'Adaptive' }
+    }
+    $hint = if ($native) { T 'nr.nativePreset' } else { T 'help.AmdNrQuickPreset' }
+    $row = $script:uiRows.AmdNrQuickPreset
+    if ($help.AmdNrQuickPreset -ne $hint) {
+        $help.AmdNrQuickPreset = $hint
+        if ($script:uiDescKey -eq 'AmdNrQuickPreset') { Set-Desc 'AmdNrQuickPreset' }
+        if ($row.Hint) {
+            $row.Hint.Text = Get-HelpHint 'AmdNrQuickPreset'
+            if ($script:autoHideApplied -and $row.Border.ToolTip) { $row.Border.ToolTip.Content.Text = "$($labels.AmdNrQuickPreset)`n`n$hint" }
+        }
+    }
+    if ($script:searchActive) { return }
+    foreach ($section in $pNr.Sections) {
+        $any = $false
+        foreach ($r in $section.Items) {
+            $visible = Test-NeuralRow $r.Key
+            if ($r.Border) { $r.Border.Visibility = if ($visible) { 'Visible' } else { 'Collapsed' } }
+            if ($visible) { $any = $true }
+        }
+        $section.Wrap.Visibility = if ($any) { 'Visible' } else { 'Collapsed' }
+        Update-RowLines $section
+    }
+}
 function Update-LensEffectsView {
     $issue = Get-LensEffectsIssue $hw $s
     $row = $script:uiRows['LensEffects']
@@ -12991,6 +13255,7 @@ function Stop-GlobalSearch($restore) {
         }
     }
     Update-LensEffectsView
+    Update-NeuralView
     if ($restore) { Select-Page $script:searchPrev }
 }
 function Reset-GlobalSearchBox {
@@ -13008,6 +13273,7 @@ function Update-GlobalSearch($query) {
         $uiSearchHead.Visibility = 'Visible'
         Start-PageAnim $uiPagesHost
     }
+    Update-NeuralView
     $words = @($q.ToLower() -split '\s+' | Where-Object { $_ })
     $n = 0
     foreach ($pg in $script:uiPages) {
@@ -13018,7 +13284,9 @@ function Update-GlobalSearch($query) {
             foreach ($r in $sec.Items) {
                 $hay = ("$($labels[$r.Key]) $($help[$r.Key]) $(T ('sec.' + $sec.Title))").ToLower()
                 if ($r.Key -eq 'LensEffects') { $hay += ' starburst streaks ghosts bloom flare glare precision exposure' }
-                $hit = if ($sec -ne $script:lensSection) { $true }
+                if ($r.Key -eq 'AmdNrQuickNr') { $hay += ' dlss 5 dlss5 mochi amd-nr' }
+                $hit = if ($pg.Key -eq 'Neural') { Test-NeuralRow $r.Key }
+                       elseif ($sec -ne $script:lensSection) { $true }
                     elseif ($r.Key -eq 'D_lens_flare_intensity') { $script:flareVisible }
                     else { $r.Key -eq 'LensEffects' -or ($s.LensEffects -eq 'Custom' -and $boxes['LensEffects'].IsEnabled) }
                 foreach ($wd in $words) { if (-not $hay.Contains($wd)) { $hit = $false; break } }
@@ -13370,6 +13638,7 @@ function Show-Tier {
     $selectedEngine = Select-PlayEngine $hw $s
     $script:flareVisible = $s.Engine -ne 'RX 6000 build' -and (Test-FlareEngine $selectedEngine)
     if (!$script:searchActive) { Update-LensEffectsView }
+    Update-NeuralView
     $launchSummary = try { (Get-Launch $hw $s).Summary } catch { '' }
     Set-StatusLine
 
@@ -13384,6 +13653,7 @@ function Show-Tier {
         if ($key -eq 'Extra') { $cur = $xt.Text.Trim() }
         else { if (-not $boxes.ContainsKey($key)) { continue }; $cur = Get-Val $boxes[$key] }
         $isMod = ("$cur" -ne (Get-BaseVal $key))
+        if ($isMod -and $keyPage[$key] -eq 'Neural') { $isMod = Test-NeuralRow $key }
         $rec.Dot.Visibility = $(if ($isMod) { 'Visible' } else { 'Collapsed' })
         if ($isMod) { $modCount[$keyPage[$key]] = 1 + [int]$modCount[$keyPage[$key]] }
     }

@@ -139,6 +139,7 @@ mod mesh_report;
 mod memory;
 pub mod memory_saver;
 mod nodof;
+mod nr;
 #[cfg(feature = "diagnostics")]
 mod nullviews;
 pub mod object;
