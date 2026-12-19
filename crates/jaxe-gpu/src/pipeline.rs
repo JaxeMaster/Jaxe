@@ -1065,6 +1065,7 @@ mod created;
 mod estimate;
 pub(crate) mod host;
 mod make;
+pub(crate) use make::take_longest_wait;
 mod opening;
 mod samplers;
 

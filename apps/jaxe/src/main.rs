@@ -159,8 +159,8 @@ enum Command {
     /// Bundle the latest logs and settings into a `.zip` with the Windows
     /// username stripped out for safe bug reports.
     ZipLogs,
-    /// Compile every shader pipeline earlier runs met, without the game (the launcher's Compile Shaders), on every
-    /// core; they are kept on disk for the game's next start.
+    /// Prepare the disk cache for known shader pipelines without starting the game.
+    /// The game loads cached pipelines and can compile new ones during play.
     Precompile,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
@@ -278,7 +278,7 @@ fn main() -> Result<()> {
             let n = jaxe_hle::modules::d3d12x::precompile().map_err(anyhow::Error::msg)?;
             if n == 0 {
                 println!(
-                    "nothing to compile yet: the list of the game's pipelines is made while playing. Play once, then Compile Shaders makes them all ahead."
+                    "No pipeline jobs were queued. Play to record pipelines for later preparation."
                 );
                 std::process::exit(3);
             }

@@ -1,0 +1,33 @@
+name: Check neural packages
+on:
+  schedule:
+    - cron: '21 7 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare release assets with Jaxe pins
+        shell: pwsh
+        run: |
+          $packages = ./tools/check_neural_releases.ps1
+          $packages | Format-List
+          $summary = @(
+            '| Package | Approved | Upstream | Status |'
+            '| --- | --- | --- | --- |'
+            foreach ($p in $packages) {
+              "| [$($p.Package)]($($p.Releases)) | $($p.Approved) | $($p.Upstream) | $($p.Status) |"
+            }
+          )
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          foreach ($p in $packages | Where-Object Status -ne 'Current') {
+            Write-Host "::notice::$($p.Package) $($p.Upstream) - $($p.Status)"
+          }

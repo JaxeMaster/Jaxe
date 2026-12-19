@@ -6,6 +6,8 @@
 //! in the timing run every submission is waited for, so CPU and GPU never
 //! overlap there.
 
+pub(crate) mod hitches;
+
 /// `JAXE_SEND_AS_PREPARED`: a submission's lists go to the queue in groups, each once
 /// prepared (`1`), or the gain is timed (`report`). Off by default.
 pub(crate) mod sendprep;
@@ -1949,6 +1951,9 @@ static COPY_BACK: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
+/// Both queue watchers must be live before the HUD can estimate GPU time.
+static CLOCK_WATCHERS: AtomicU32 = AtomicU32::new(0);
+
 /// The card's clock, for the frame line of every run, in microseconds since
 /// the last one: how long the card had nothing of ours queued on either
 /// host queue; how much of that while the thread that holds the submission
@@ -2112,6 +2117,7 @@ fn card_clock_watch(clock: &'static CardClock, queue: usize) {
     let Ok(event) = (unsafe { CreateEventW(None, false, false, None) }) else {
         return;
     };
+    CLOCK_WATCHERS.fetch_add(1, Ordering::Relaxed);
     let other = crate::queues::other(queue);
     let mut seen = 0;
     loop {
@@ -17565,6 +17571,8 @@ struct Meter {
     /// ([`Meter::intervals_line`]).
     presented: Option<std::time::Instant>,
     intervals: Vec<u32>,
+    hitches: hitches::Tracker,
+    sampled_gpu: bool,
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
@@ -17582,6 +17590,8 @@ impl Meter {
             logged: now,
             presented: None,
             intervals: Vec::new(),
+            hitches: hitches::Tracker::default(),
+            sampled_gpu: false,
             caption: None,
             plots: Plots::new(),
         }
@@ -17626,6 +17636,15 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(us);
+            self.hitches.frame(
+                us,
+                SUBMISSION_US[1].load(Ordering::Relaxed),
+                crate::pipeline::take_longest_wait(),
+            );
+        } else {
+            // Discard any pipeline work before the first present.
+            crate::pipeline::take_longest_wait();
+            crate::overlay::threads::tick(None);
         }
         #[cfg(feature = "diagnostics")]
         tracing::trace!(target: "jaxe_gpu::frame", token = crate::frame::current(), "present: counted");
@@ -17665,8 +17684,9 @@ impl Meter {
         let draws = (drawn - self.drawn) as f64 / frames;
         (self.since, self.frames, self.drawn) = (std::time::Instant::now(), 0, drawn);
         // Of a frame, ms preparing submissions and ms waiting for the GPU.
-        let [cpu, gpu] =
-            [0, 1].map(|i| SUBMISSION_US[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
+        let submission = SUBMISSION_US.each_ref().map(|t| t.swap(0, Ordering::Relaxed));
+        crate::overlay::threads::tick(self.hitches.second(now, submission[1]));
+        let [cpu, gpu] = submission.map(|us| us as f64 / 1000.0 / frames);
         let [copy_ms, copy_mb] = [0, 1].map(|i| {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
             PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
@@ -17792,7 +17812,18 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+        let busy = card_clock_line(frames, ms);
+        // No idle measurements while the queue clock is off. Skip the first
+        // partial interval when the panel reopens.
+        let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2
+            && (crate::overlay::shown() || Host::card_clock_held_enabled());
+        let hud_busy = if sampled && self.sampled_gpu {
+            busy
+        } else {
+            f64::NAN
+        };
+        self.sampled_gpu = sampled;
+        crate::overlay::perf::second(hud_busy, ms);
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         copy_line(frames);

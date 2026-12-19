@@ -8,7 +8,7 @@ foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -in 'Test-AmdNr','Test-AmdNrFile','Test-AmdNrAlternative','Test-AmdNrMochi','Test-AmdNrWeights',
         'Get-AmdNrModels','Copy-AmdNrModels','Import-AmdNrWeights','Find-AmdNrInput','New-AmdNrModels',
-        'Initialize-AmdNrRuntime','Set-AmdNr','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
+        'Initialize-AmdNrRuntime','Set-AmdNr','Sync-NeuralFiles','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }

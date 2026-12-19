@@ -353,6 +353,29 @@ impl Pending {
             shaders.iter().map(|s| (s.stage, s.hash.as_str())),
             graphics.as_deref(),
         );
+        Self::with_key(shaders, graphics, key)
+    }
+
+    fn from_listed(shaders: Vec<Arc<Shader>>, listed: super::created::Prepared) -> Pending {
+        // A live shader may already own the same container under another
+        // stage. In that case use the key of the resolved shaders.
+        if shaders.len() == listed.shaders.len()
+            && shaders
+                .iter()
+                .zip(&listed.shaders)
+                .all(|(s, (stage, hash))| s.stage == *stage && s.hash == *hash)
+        {
+            Self::with_key(shaders, listed.graphics, listed.key)
+        } else {
+            Self::new(shaders, listed.graphics)
+        }
+    }
+
+    fn with_key(
+        shaders: Vec<Arc<Shader>>,
+        graphics: Option<Box<GraphicsState>>,
+        key: String,
+    ) -> Pending {
         Pending {
             shaders,
             graphics,
@@ -691,6 +714,19 @@ pub(crate) fn waiting() -> u64 {
     WAITING.load(Ordering::Relaxed)
 }
 
+/// Longest completed on-demand pipeline wait since the last present. A
+/// title thread can make the pipeline itself. Background compiles never
+/// count here, and parallel waits are deliberately not summed.
+static LONGEST_WAIT_US: AtomicU64 = AtomicU64::new(0);
+
+fn note_wait(waited: Duration) {
+    LONGEST_WAIT_US.fetch_max(waited.as_micros() as u64, Ordering::Relaxed);
+}
+
+pub(crate) fn take_longest_wait() -> u64 {
+    LONGEST_WAIT_US.swap(0, Ordering::Relaxed)
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
@@ -951,6 +987,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
+    note_wait(waited);
     if waited >= Duration::from_millis(250) {
         tracing::info!(
             frame,
@@ -1226,7 +1263,9 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         bump(p);
         until_made(p, left);
     }
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    note_wait(elapsed);
+    let waited = elapsed.min(left);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
         if spent.frame == frame {
@@ -1430,10 +1469,9 @@ fn listed() {
         .name("jaxe-pipelines-listed".into())
         .spawn(|| {
             let began = Instant::now();
-            let mut list = super::created::list();
+            let list = super::created::list();
             let bytes = super::created::container_bytes();
             let mut stored = super::created::ListedShaders::new(&bytes);
-            let with_variant = super::created::quads();
             let hot_keys: HashSet<String> = if preload_resident_enabled() {
                 super::created::hots_ordered()
                     .into_iter()
@@ -1447,18 +1485,22 @@ fn listed() {
             // the title will need immediately, and on a cold cache they must not wait
             // behind the tens of thousands it never touches.
             let used = super::created::used();
+            let list = super::created::prepare_list(list, &used);
             if !used.is_empty() {
-                list.sort_by_key(|listed| !used.contains(&listed.key()));
                 tracing::info!(
                     used = used.len(),
                     "pipelines: previously used pipelines prioritized"
                 );
             }
-            let target_sets: HashSet<String> = list
-                .iter()
-                .filter(|listed| with_variant.contains(&listed.key()))
-                .filter_map(|listed| Some(listed.graphics()?.target_set()))
-                .collect();
+            let target_sets: HashSet<String> = if quad_prewarm() {
+                let with_variant = super::created::quads();
+                list.iter()
+                    .filter(|p| with_variant.contains(&p.key))
+                    .filter_map(|p| Some(p.graphics.as_ref()?.target_set()))
+                    .collect()
+            } else {
+                HashSet::new()
+            };
             let [mut queued, mut variants, mut without_shader] = [0u64; 3];
             // The shaders of the listed pipelines, each one once: they are
             // translated ahead of the pipelines that use them ([`Queue::pretranslate`]),
@@ -1466,7 +1508,8 @@ fn listed() {
             // that already has the code.
             let mut seen_shaders: HashSet<usize> = HashSet::new();
             let mut unique_shaders: Vec<Arc<Shader>> = Vec::new();
-            for listed in &list {
+            let listed_count = list.len();
+            for listed in list {
                 let shaders: Option<Vec<Arc<Shader>>> = listed
                     .shaders
                     .iter()
@@ -1476,11 +1519,12 @@ fn listed() {
                     without_shader += 1;
                     continue;
                 };
-                let graphics = listed.graphics();
-                let variant = graphics
-                    .as_ref()
-                    .is_some_and(|g| target_sets.contains(&g.target_set()));
-                let p = shared(Pending::new(shaders, graphics));
+                let variant = !target_sets.is_empty()
+                    && listed
+                        .graphics
+                        .as_ref()
+                        .is_some_and(|g| target_sets.contains(&g.target_set()));
+                let p = shared(Pending::from_listed(shaders, listed));
                 if !p.computes() && hot_keys.contains(p.key()) {
                     p.preload_resident.store(true, Ordering::Relaxed);
                     hot_marked += 1;
@@ -1501,7 +1545,7 @@ fn listed() {
                 // leaves them out too (its quad prewarm is off by
                 // default), and a draw that asks for one waits for it then
                 // ([`ready`]), with the frame's budget when it is asked for.
-                if variant && quad_prewarm() {
+                if variant {
                     let q = shared(Pending::quad_of(&p));
                     if hot_keys.contains(q.key()) {
                         q.preload_resident.store(true, Ordering::Relaxed);
@@ -1522,7 +1566,7 @@ fn listed() {
                 AVAILABLE.notify_all();
             }
             tracing::info!(
-                listed = list.len(),
+                listed = listed_count,
                 queued,
                 pretranslate_shaders = pretranslate,
                 quad_mask_variants = variants,
@@ -1811,7 +1855,13 @@ fn progress() {
                 let since = *empty_since.get_or_insert_with(Instant::now);
                 if hold && since.elapsed() >= HOLD_EMPTY {
                     HOLD.store(false, Ordering::Release);
-                    tracing::info!(made, "pipelines: every queued one is made, the title gets its input");
+                    tracing::info!(
+                        jobs = made,
+                        loaded_with_blob = super::blobs::LOADED.load(Ordering::Relaxed),
+                        made_without = super::blobs::MADE.load(Ordering::Relaxed),
+                        skipped_on_disk = super::blobs::PASSED_OVER.load(Ordering::Relaxed),
+                        "pipelines: startup preparation complete, the title gets its input"
+                    );
                 }
                 if !HOLD.load(Ordering::Relaxed) {
                     batch_from += made;
@@ -1916,7 +1966,9 @@ fn run_with_frame_budget(
     }
     let started = Instant::now();
     f(left);
-    let waited = started.elapsed().min(left);
+    let elapsed = started.elapsed();
+    note_wait(elapsed);
+    let waited = elapsed.min(left);
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());
         // A frame that began meanwhile has its own budget.
@@ -2710,6 +2762,21 @@ pub(super) fn ret_b_ready(p: &Arc<Pending>) -> Option<Arc<RetBHost>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_pipeline_uses_the_same_key_as_a_live_creation() {
+        let shader = super::super::shader("pixel", b"listed pipeline key test");
+        let live = Pending::new(vec![shader.clone()], None);
+        for stage in ["pixel", "vertex"] {
+            let record = super::super::created::Prepared {
+                shaders: vec![(stage, shader.hash.clone())],
+                graphics: None,
+                key: key_of(std::iter::once((stage, shader.hash.as_str())), None),
+            };
+            let queued = Pending::from_listed(vec![shader.clone()], record);
+            assert_eq!(queued.key(), live.key());
+        }
+    }
 
     #[test]
     fn panel_shows_concurrent_counts_and_no_full_bar_during_discovery() {

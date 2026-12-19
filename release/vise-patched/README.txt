@@ -1,6 +1,7 @@
 vise-menu-0.6.0.asi is built from VISE v0.6.0 (MIT, github.com/letilav0/VISE, e3be05e).
-The menu defaults to F5 and respects saved keyboard bindings. The controller can
-navigate the open menu without opening it during gameplay.
+For all VISE versions the launcher sets F5 (116) in bin\plugins\vise-menu-settings.json
+when the menu key is missing. VISE updates keep this file and any saved keyboard binding.
+The 0.6.0 patch also lets the controller navigate the open menu without opening it during gameplay.
 Above 1080p the menu keeps the earlier size limits and respects UI and font scale.
 At 2560x1440 with default settings the menu is 480 px wide with 40 px rows.
 
