@@ -7,8 +7,8 @@
 //! a heap that stays: making one maps nothing, and letting it go gives its
 //! piece back for the next. vkd3d-proton cuts its buffers so by itself.
 //!
-//! A piece is whole multiples of 64 KiB, the alignment D3D12 places a
-//! buffer on; it is given back when the host destroys the buffer, by a
+//! Pieces use 64 KiB placement except for the dedicated tight copy pools.
+//! A normal piece is given back when the host destroys the buffer, by a
 //! private-data object of the buffer's that the host releases then (as
 //! `crate::host`'s `Gone`). The layer lets a buffer go only once the
 //! submissions that name it have finished (`crate::host::retire`, a list's
@@ -130,7 +130,7 @@ fn configured_card_heap() -> Option<u64> {
 fn selected_heap_size(kind: Kind, compact: bool, card_override: Option<u64>) -> u64 {
     match kind {
         Kind::CardTilesFixed => FIXED_TILE_HEAP,
-        Kind::OwnedCopy | Kind::UploadedCopy => copies::capacity(),
+        Kind::OwnedCopy | Kind::UploadedCopy | Kind::TightOwned | Kind::TightUploaded => copies::capacity(),
         Kind::Card => card_override.unwrap_or(if compact { 32 << 20 } else { HEAP }),
         Kind::Upload | Kind::ReadBack | Kind::Shared => HEAP,
     }
@@ -163,6 +163,8 @@ fn is_card_kind(kind: usize) -> bool {
         || kind == Kind::CardTilesFixed as usize
         || kind == Kind::OwnedCopy as usize
         || kind == Kind::UploadedCopy as usize
+        || kind == Kind::TightOwned as usize
+        || kind == Kind::TightUploaded as usize
 }
 
 /// Where a buffer's memory is and how it is reached.
@@ -184,11 +186,22 @@ pub(crate) enum Kind {
     /// Keep long-lived GPU-owned copies apart from uploaded buffer objects.
     OwnedCopy = 5,
     UploadedCopy = 6,
+    /// Separate page pools keep every ordinary allocation on 64 KiB.
+    TightOwned = 7,
+    TightUploaded = 8,
 }
 
-const KINDS: usize = 7;
+const KINDS: usize = 9;
 
 impl Kind {
+    fn tight(self) -> bool {
+        matches!(self, Kind::TightOwned | Kind::TightUploaded)
+    }
+
+    fn copy_pool(self) -> bool {
+        matches!(self, Kind::OwnedCopy | Kind::UploadedCopy) || self.tight()
+    }
+
     /// Whether its heaps are in the card's own memory.
     fn on_card(self) -> bool {
         is_card_kind(self as usize)
@@ -212,11 +225,15 @@ struct Heap {
     free: BTreeMap<u64, u64>,
     /// Their bytes.
     free_bytes: u64,
+    /// Excludes the guard at the end of a tight copy heap.
+    usable: u64,
+    /// Follows the heap through deferred release, including driver teardown.
+    reservation: Option<copies::Reservation>,
 }
 
 impl Heap {
     fn empty(&self) -> bool {
-        self.free_bytes == self.size
+        self.free_bytes == self.usable
     }
 }
 
@@ -250,61 +267,69 @@ fn pools() -> std::sync::MutexGuard<'static, [Pool; KINDS]> {
     POOLS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A piece of `len` bytes of a heap of `kind`: the heap, its number and the
-/// offset. Taken from the fullest heap with a free piece that long (module
-/// comment, "Heaps go back"), first fit within it; a heap is made when none
-/// has room.
-///
-/// `POOLS` protects the table only: the heap is made with no lock held, so
-/// that a creation (a driver call of 128 MiB) never holds up the buffers the
-/// host gives back ([`put_back`]) or another take that finds room. The made
-/// heap is then installed under the lock, in a free number looked for again
-/// (one may have been released meanwhile), with its first piece cut from it.
-/// A heap is in `POOLS` only once installed, so nothing cuts from it or
-/// releases it before. Two takes short of room at once make a heap each; one
-/// that empties goes by the rule for empty heaps, as any other.
+impl Pool {
+    /// Prefer the fullest suitable heap, then the first contiguous hole in it.
+    fn try_take(&mut self, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
+        let mut best = None;
+        let mut least = u64::MAX;
+        for (i, entry) in self.heaps.iter().enumerate() {
+            let Some(h) = entry else { continue };
+            if h.free_bytes < len || h.free_bytes >= least {
+                continue;
+            }
+            if let Some((&at, &n)) = h.free.iter().find(|&(_, &n)| n >= len) {
+                best = Some((i, at, n));
+                least = h.free_bytes;
+                if least == len {
+                    break;
+                }
+            }
+        }
+        let (i, at, n) = best?;
+        let h = self.heaps[i].as_mut()?;
+        h.free.remove(&at);
+        if n > len {
+            h.free.insert(at + len, n - len);
+        }
+        h.free_bytes -= len;
+        if self.spare.is_some_and(|(slot, _)| slot == i) {
+            self.spare = None;
+        }
+        Some((h.heap.clone(), i, at))
+    }
+}
+
+/// Reserve copy capacity before calling the driver with POOLS unlocked.
+/// A concurrent take or return can open a hole while creation is in flight.
 #[track_caller]
 fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usize, u64)> {
-    {
+    let copy_heap = kind.copy_pool();
+    // The first budget lookup can acquire the card memory lock.
+    let heap_bytes = heap_size_of(kind);
+    let usable = heap_bytes - if kind.tight() { STEP } else { 0 };
+    if len > usable {
+        return None;
+    }
+    let reservation = {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
-        let fullest = pool
-            .heaps
-            .iter()
-            .enumerate()
-            .filter_map(|(i, h)| {
-                let h = h.as_ref()?;
-                let (&at, &n) = h.free.iter().find(|&(_, &n)| n >= len)?;
-                Some((h.free_bytes, i, at, n))
-            })
-            .min_by_key(|&(free, ..)| free);
-        if let Some((_, i, at, n)) = fullest
-            && let Some(h) = pool.heaps[i].as_mut()
-        {
-            h.free.remove(&at);
-            if n > len {
-                h.free.insert(at + len, n - len);
-            }
-            h.free_bytes -= len;
-            let heap = h.heap.clone();
-            if pool.spare.is_some_and(|(slot, _)| slot == i) {
-                pool.spare = None;
-            }
-            return Some((heap, i, at));
+        if let Some(piece) = pool.try_take(len) {
+            return Some(piece);
         }
         if pool.refused {
             return None;
         }
-    }
-    let heap_bytes = heap_size_of(kind);
-    let copy_heap = matches!(kind, Kind::OwnedCopy | Kind::UploadedCopy);
-    if copy_heap && !copies::may_expand(len, heap_bytes) {
-        return None;
-    }
+        if copy_heap {
+            Some(copies::reserve(len, heap_bytes)?)
+        } else {
+            None
+        }
+    };
     let desc = D3D12_HEAP_DESC {
         SizeInBytes: heap_bytes,
         Properties: match kind {
-            Kind::Card | Kind::CardTilesFixed | Kind::OwnedCopy | Kind::UploadedCopy => {
+            Kind::Card | Kind::CardTilesFixed | Kind::OwnedCopy | Kind::UploadedCopy
+            | Kind::TightOwned | Kind::TightUploaded => {
                 D3D12_HEAP_PROPERTIES {
                     Type: D3D12_HEAP_TYPE_DEFAULT,
                     ..Default::default()
@@ -334,6 +359,9 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     let Some(heap) = made.ok().and(heap) else {
         let mut pools = pools();
         let pool = &mut pools[kind as usize];
+        if copy_heap && let Some(piece) = pool.try_take(len) {
+            return Some(piece);
+        }
         if !pool.refused {
             pool.refused = true;
             tracing::warn!(
@@ -358,17 +386,28 @@ fn take(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     );
     crate::host::name(&heap, || "a heap of placed buffers".into());
     let mut free = BTreeMap::new();
-    if heap_bytes > len {
-        free.insert(len, heap_bytes - len);
+    if usable > len {
+        free.insert(len, usable - len);
     }
-    let made = Heap {
+    let mut made = Heap {
         heap: heap.clone(),
         size: heap_bytes,
         free,
-        free_bytes: heap_bytes - len,
+        free_bytes: usable - len,
+        usable,
+        reservation,
     };
     let mut pools = pools();
     let pool = &mut pools[kind as usize];
+    if let Some(book) = &mut made.reservation {
+        if let Some(piece) = pool.try_take(len) {
+            drop(pools);
+            drop(heap);
+            release(kind as usize, made);
+            return Some(piece);
+        }
+        book.publish();
+    }
     let number = match pool.heaps.iter().position(Option::is_none) {
         Some(i) => {
             RECREATED.fetch_add(1, Ordering::Relaxed);
@@ -800,7 +839,7 @@ impl Tiles {
         &self.heap
     }
 
-    /// Its offset in the heap, in bytes (on 64 KiB, a tile's size).
+    /// Its offset in bytes. Only tight copies may start between 64 KiB tiles.
     pub(crate) fn at(&self) -> u64 {
         self.at
     }
@@ -813,7 +852,7 @@ impl Drop for Tiles {
     }
 }
 
-/// A piece of `len` bytes (whole 64 KiB tiles, at most the largest piece a buffer is cut from)
+/// A piece of whole 64 KiB tiles (4 KiB pages for dedicated tight copies)
 /// of a heap of `kind` for `pool`, with no buffer in it; `None` where it is larger or no heap
 /// has room and none can be made.
 pub(crate) fn tiles(
@@ -822,7 +861,8 @@ pub(crate) fn tiles(
     pool: crate::hostmem::Pool,
     len: u64,
 ) -> Option<Tiles> {
-    if len == 0 || !len.is_multiple_of(STEP) || len > MOST {
+    let step = if kind.tight() { copies::PAGE } else { STEP };
+    if len == 0 || !len.is_multiple_of(step) || len > MOST {
         return None;
     }
     let kind = tile_kind(

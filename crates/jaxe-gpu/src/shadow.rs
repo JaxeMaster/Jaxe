@@ -1685,18 +1685,18 @@ impl Drop for Shadow {
         }
         if self.uploaded.is_some() {
             UPLOADED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            UPLOADED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            UPLOADED_LIVE[1].fetch_sub(self.host_shape().0, Ordering::Relaxed);
         } else if self.fed {
             // Not among the copies of memory the GPU owns.
         } else if self.owned {
             OWNED_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-            OWNED_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+            OWNED_LIVE[1].fetch_sub(self.host_shape().0, Ordering::Relaxed);
             if window {
                 OWNED_LIVE[2].fetch_sub(1, Ordering::Relaxed);
             }
             if self.taken {
                 TAKEN_LIVE[0].fetch_sub(1, Ordering::Relaxed);
-                TAKEN_LIVE[1].fetch_sub(self.len.next_multiple_of(1 << 16), Ordering::Relaxed);
+                TAKEN_LIVE[1].fetch_sub(self.host_shape().0, Ordering::Relaxed);
             }
         } else if self.card.is_none()
             && !window
@@ -2196,17 +2196,17 @@ impl Shadow {
         (self.start + self.len).saturating_sub(address)
     }
 
-    /// Bytes from a title address to the end of the host buffer: a copy in
-    /// the card's memory is made on 64 KiB ([`Shadow::owned_copy`],
-    /// [`Shadow::uploaded_copy`]), so a view the host wants on 256 bytes
-    /// has room past the title's last byte.
+    /// Includes only the real padding of an owned or uploaded resource.
     pub(crate) fn room(&self, address: u64) -> u64 {
-        let width = if self.owned {
-            self.len.next_multiple_of(1 << 16)
-        } else {
-            self.len
-        };
+        let width = if self.owned { self.host_shape().0 } else { self.len };
         (self.start + width).saturating_sub(address)
+    }
+
+    /// A root CBV/SRV is an address without hardware bounds. Preserve the
+    /// old zero padding if the title gives no extent or it crosses this slot.
+    pub(crate) fn needs_padded_root(&self, address: u64, size: u64) -> bool {
+        self.owned && self.len < 1 << 16 && self.host_shape().0 < 1 << 16
+            && (size == 0 || size > self.room(address))
     }
 
     /// Whether the memory behind the copy turned out not to be write-watched:
@@ -2467,9 +2467,14 @@ impl Shadow {
         self.pieces
     }
 
+    #[cfg(test)]
+    pub(crate) fn owned_for_test(start: u64, len: u64) -> Shadow {
+        Self::owned_copy(start, len, true).expect("GPU-owned copy")
+    }
+
     /// The host copy of `[start, start + len)`, memory the GPU owns
     /// (`crate::regions::owned`): a buffer in the card's memory of the
-    /// copy's size on 64 KiB, made zeroed, that no CPU maps. Shaped as a
+    /// copy's size plus padding, made zeroed, that no CPU maps. Shaped as a
     /// copy so that everything that binds, views or keeps one works on it
     /// unchanged; what copies does nothing ([`Shadow::refresh`],
     /// [`Shadow::gpu_writes`], [`Shadow::update`]).
@@ -2526,13 +2531,13 @@ impl Shadow {
         shadow.slab = slab;
         shadow.taken = !window && crate::regions::in_taken(start as usize, len as usize);
         OWNED_LIVE[0].fetch_add(1, Ordering::Relaxed);
-        OWNED_LIVE[1].fetch_add(size, Ordering::Relaxed);
+        OWNED_LIVE[1].fetch_add(shadow.host_shape().0, Ordering::Relaxed);
         if window {
             OWNED_LIVE[2].fetch_add(1, Ordering::Relaxed);
         }
         if shadow.taken {
             TAKEN_LIVE[0].fetch_add(1, Ordering::Relaxed);
-            TAKEN_LIVE[1].fetch_add(size, Ordering::Relaxed);
+            TAKEN_LIVE[1].fetch_add(shadow.host_shape().0, Ordering::Relaxed);
             shadow.readback = crate::copyback::readbacks::of(start as usize, len as usize);
         }
         tracing::trace!(
@@ -2731,7 +2736,7 @@ impl Shadow {
 
     /// The copy of the buffer object `object` (`crate::bufobj`): as
     /// [`Shadow::owned_copy`]'s, a buffer in the card's memory of the
-    /// object's size on 64 KiB, made zeroed, that no CPU maps; counted
+    /// object's size plus padding, made zeroed, that no CPU maps; counted
     /// apart from the copies of memory the GPU owns.
     fn uploaded_copy(object: Arc<crate::bufobj::Object>) -> Option<Shadow> {
         let (start, len) = (object.start as u64, object.len as u64);
@@ -2772,7 +2777,7 @@ impl Shadow {
         shadow.uploaded = Some(object);
         shadow.object_direct = object_direct;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
-        UPLOADED_LIVE[1].fetch_add(size, Ordering::Relaxed);
+        UPLOADED_LIVE[1].fetch_add(shadow.host_shape().0, Ordering::Relaxed);
         Some(shadow)
     }
 

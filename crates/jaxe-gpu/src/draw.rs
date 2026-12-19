@@ -2647,6 +2647,10 @@ fn root_view_fast(
     } else {
         Ask::sizeless(Who::RootCbv)
     };
+    if shadow.needs_padded_root(address, size) {
+        refresher.refresh(list, shadow, address, len, ask);
+        return (list.padded_root(shadow, address, false), false, false);
+    }
     if gpu % 256 == 0 {
         refresher.refresh(list, shadow, address, len, ask);
         return (Some(gpu), false, cacheable);
@@ -4798,7 +4802,14 @@ impl State {
                 };
                 refresh_root_srv(refresher, list, s, address, size, s.left(address));
                 let gpu = s.gpu(address);
-                (gpu, gpu - base, !s.is_window())
+                if s.needs_padded_root(address, size) {
+                    let Some(padded) = list.padded_root(s, address, true) else {
+                        return (None, false);
+                    };
+                    (padded, gpu - base, false)
+                } else {
+                    (gpu, gpu - base, !s.is_window())
+                }
             };
         let out = match (biased, offset & 15) {
             (true, bias) => Some(gpu - bias),

@@ -15,11 +15,69 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D::ID3DDestructionNotifier;
-use windows::Win32::Graphics::Direct3D12::{ID3D12GraphicsCommandList, ID3D12Resource};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12_FEATURE, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAGS,
+    ID3D12GraphicsCommandList, ID3D12Resource,
+};
 use windows::core::Interface;
 
 const LARGEST: u64 = 1 << 20;
-const KINDS: [Kind; 2] = [Kind::OwnedCopy, Kind::UploadedCopy];
+const PRODUCERS: [Kind; 2] = [Kind::OwnedCopy, Kind::UploadedCopy];
+const KINDS: [Kind; 4] = [
+    Kind::OwnedCopy,
+    Kind::UploadedCopy,
+    Kind::TightOwned,
+    Kind::TightUploaded,
+];
+pub(super) const PAGE: u64 = 4096;
+
+// Agility SDK d3d12.h. The pinned Windows bindings predate both names.
+// Placement and the heap-end guard follow SlickAmogus, skuza-oss/vodka
+// #3758 (f953df9 and d09e898, GPL-3.0-or-later).
+const TIGHT_ALIGNMENT: D3D12_FEATURE = D3D12_FEATURE(54);
+const USE_TIGHT_ALIGNMENT: D3D12_RESOURCE_FLAGS = D3D12_RESOURCE_FLAGS(0x400);
+
+pub(crate) fn flags(tight: bool) -> D3D12_RESOURCE_FLAGS {
+    if tight {
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | USE_TIGHT_ALIGNMENT
+    } else {
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+    }
+}
+
+fn fits_page(width: u64, alignment: u64, bytes: u64) -> bool {
+    alignment != 0 && PAGE.is_multiple_of(alignment) && bytes == width
+}
+
+fn supports_pages(host: &Host) -> bool {
+    let mut tier = 0u32;
+    // SAFETY: D3D12_FEATURE_DATA_TIGHT_ALIGNMENT contains one 32-bit tier.
+    let result = unsafe {
+        host.device
+            .CheckFeatureSupport(TIGHT_ALIGNMENT, (&raw mut tier).cast(), 4)
+    };
+    if result.is_err() || tier < 1 {
+        return false;
+    }
+    // Some devices still round allocations up. Check the actual UAV layout
+    // of every width used by both the original resource and its clear.
+    (PAGE..STEP).step_by(PAGE as usize).all(|width| {
+        let desc = crate::host::placed_uav_desc(width, flags(true));
+        // SAFETY: the live device supports the flag and the slice is valid.
+        let info = unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) };
+        fits_page(width, info.Alignment, info.SizeInBytes)
+    })
+}
+
+fn tight(host: &Host) -> bool {
+    static TIGHT: OnceLock<bool> = OnceLock::new();
+    *TIGHT.get_or_init(|| {
+        let requested = reuse_enabled(std::env::var("JAXE_COPY_TIGHT").ok().as_deref());
+        let active = requested && supports_pages(host);
+        tracing::info!(requested, active, "tight copy placement (JAXE_COPY_TIGHT)");
+        active
+    })
+}
 
 fn reuse_enabled(setting: Option<&str>) -> bool {
     !setting.is_some_and(|value| {
@@ -58,38 +116,107 @@ static CLEARED: AtomicU64 = AtomicU64::new(0);
 static RETRIED: AtomicU64 = AtomicU64::new(0);
 static LIVE: AtomicU64 = AtomicU64::new(0);
 static PADDING: AtomicU64 = AtomicU64::new(0);
+static SAVED: AtomicU64 = AtomicU64::new(0);
+static TIGHT_RETRIES: AtomicU64 = AtomicU64::new(0);
+static PADDED_ROOTS: AtomicU64 = AtomicU64::new(0);
 static WAITING: AtomicBool = AtomicBool::new(false);
 static DIRTY: Mutex<Vec<Tiles>> = Mutex::new(Vec::new());
 
-/// Estimate PR #3758's smaller slots without narrowing a single live view.
-/// A 4 KiB allowance precedes rounding. Savings exclude heap fragmentation
-/// and the 64 KiB guard the proposal also leaves at each heap's end.
+/// Keep a page beyond the title range for view rounding. Never grow a
+/// copy beyond its original 64 KiB multiple.
 fn layout(len: u64) -> Option<(u64, u64)> {
     if len == 0 || len > LARGEST {
         return None;
     }
     let bytes = len.next_multiple_of(STEP);
-    let page = 4 << 10;
     let padding = if len < STEP {
-        bytes.saturating_sub((len + page).next_multiple_of(page))
+        bytes.saturating_sub((len + PAGE).next_multiple_of(PAGE))
     } else {
         0
     };
     Some((bytes, padding))
 }
 
-/// Caller retains the original allocation path on any refusal. Neither
-/// alias-pool storage nor CPU-mapped GPU_UPLOAD buffers come through here.
+/// Alias pools and CPU-mapped GPU_UPLOAD buffers retain their own paths.
 pub(crate) fn buffer(kind: Kind, len: u64) -> Option<ID3D12Resource> {
     if !enabled() {
         return None;
     }
+    debug_assert!(PRODUCERS.contains(&kind));
     let (bytes, padding) = layout(len)?;
-    let result = place(crate::host::host()?, kind, bytes, padding);
+    let host = crate::host::host()?;
+    // Reserve a dedicated, zero-initialized source before taking any slots.
+    ZERO.get_or_init(|| host.uav_buffer(Pool::Copies, LARGEST))
+        .as_ref()?;
+    if padding > 0 && tight(host) {
+        let pages = match kind {
+            Kind::OwnedCopy => Kind::TightOwned,
+            Kind::UploadedCopy => Kind::TightUploaded,
+            _ => unreachable!(),
+        };
+        if let Some(resource) = place(host, pages, bytes - padding, padding) {
+            return Some(resource);
+        }
+        if TIGHT_RETRIES.fetch_add(1, Ordering::Relaxed) == 0 {
+            tracing::warn!("tight copy placement failed, retrying on 64 KiB");
+        }
+    }
+    let result = place(host, kind, bytes, padding);
     if result.is_none() && FALLBACK.fetch_add(1, Ordering::Relaxed) == 0 {
         tracing::warn!("copy slot placement unavailable, using existing allocation path");
     }
     result
+}
+
+/// Keep the old 64 KiB zero extension for unbounded root CBVs/SRVs.
+/// Only the prefix is ever written, and no shader can write this scratch.
+/// The high water mark must survive a cancelled recording: the previous
+/// contents can still be there even after a shorter copy was recorded.
+pub(crate) struct Root {
+    pub(crate) buffer: ID3D12Resource,
+    written: u64,
+}
+
+const MAX_ROOTS: usize = (8 << 20) / STEP as usize;
+static ROOTS: Mutex<Vec<Root>> = Mutex::new(Vec::new());
+static ROOT_MISSES: AtomicU64 = AtomicU64::new(0);
+
+impl Root {
+    pub(crate) fn take() -> Option<Self> {
+        PADDED_ROOTS.fetch_add(1, Ordering::Relaxed);
+        if let Some(root) = ROOTS.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Some(root);
+        }
+        ROOT_MISSES.fetch_add(1, Ordering::Relaxed);
+        let buffer = buffer(Kind::UploadedCopy, STEP)
+            .or_else(|| crate::host::host()?.uav_buffer(Pool::Bind, STEP))?;
+        Some(Self { buffer, written: 0 })
+    }
+
+    /// The caller overwrites the prefix and transitions for shader reads.
+    pub(crate) fn clear_tail(&mut self, list: &ID3D12GraphicsCommandList, bytes: u64) {
+        debug_assert!(bytes <= STEP);
+        if self.written > bytes {
+            let zero = ZERO.get().and_then(Option::as_ref).expect("live copy pool");
+            // SAFETY: this list exclusively owns the retired buffer. Both
+            // ranges fit in STEP and the destination is already COPY_DEST.
+            unsafe { list.CopyBufferRegion(&self.buffer, bytes, zero, 0, self.written - bytes) };
+        }
+        self.written = self.written.max(bytes);
+    }
+
+    /// Only called at list reset, after every submission has completed.
+    /// Drop any excess outside the lock via normal copy slot retirement.
+    pub(crate) fn recycle(roots: &mut Vec<Self>) {
+        if roots.is_empty() {
+            return;
+        }
+        let mut spare = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+        let count = roots.len().min(MAX_ROOTS - spare.len());
+        spare.extend(roots.drain(roots.len() - count..));
+        drop(spare);
+        roots.clear();
+    }
 }
 
 struct Allocation {
@@ -98,14 +225,14 @@ struct Allocation {
 }
 
 fn place(host: &Host, kind: Kind, bytes: u64, padding: u64) -> Option<ID3D12Resource> {
-    debug_assert!(KINDS.contains(&kind));
-    // Reserve a dedicated, zero-initialized source before taking any slots.
-    ZERO.get_or_init(|| host.uav_buffer(Pool::Copies, LARGEST))
-        .as_ref()?;
     let slot = super::tiles(&host.device, kind, Pool::Copies, bytes)?;
     let resource = match kind {
-        Kind::OwnedCopy => host.owned_title_buffer(bytes, Some((slot.heap(), slot.at())))?,
-        Kind::UploadedCopy => host.uav_buffer_from(slot.heap(), slot.at(), bytes)?,
+        Kind::OwnedCopy | Kind::TightOwned => {
+            host.owned_title_buffer_as(bytes, Some((slot.heap(), slot.at())), kind.tight())?
+        }
+        Kind::UploadedCopy | Kind::TightUploaded => {
+            host.uav_buffer_from_as(slot.heap(), slot.at(), bytes, kind.tight())?
+        }
         _ => unreachable!(),
     };
     // Descriptors and lists can outlive Shadow. Track the resource itself.
@@ -121,16 +248,20 @@ fn place(host: &Host, kind: Kind, bytes: u64, padding: u64) -> Option<ID3D12Reso
         return None;
     }
     LIVE.fetch_add(bytes, Ordering::Relaxed);
-    PADDING.fetch_add(padding, Ordering::Relaxed);
+    padding_counter(kind).fetch_add(padding, Ordering::Relaxed);
     PLACED.fetch_add(1, Ordering::Relaxed);
     Some(resource)
+}
+
+fn padding_counter(kind: Kind) -> &'static AtomicU64 {
+    if kind.tight() { &SAVED } else { &PADDING }
 }
 
 unsafe extern "system" fn destroyed(ptr: *mut c_void) {
     // SAFETY: this is the unique allocation transferred in place().
     let Allocation { slot, padding } = *unsafe { Box::from_raw(ptr.cast::<Allocation>()) };
     LIVE.fetch_sub(slot.len, Ordering::Relaxed);
-    PADDING.fetch_sub(padding, Ordering::Relaxed);
+    padding_counter(slot.kind).fetch_sub(padding, Ordering::Relaxed);
     // No device calls here, even if the submission has already landed.
     crate::host::retire(Retired(Some(slot)));
 }
@@ -190,7 +321,9 @@ pub(crate) fn record(host: &Host, list: &ID3D12GraphicsCommandList) -> Clears {
     };
     let mut clears = Clears(Vec::with_capacity(slots.len()));
     for slot in slots {
-        let Some(dst) = host.uav_buffer_from(slot.heap(), slot.at(), slot.len) else {
+        let Some(dst) =
+            host.uav_buffer_from_as(slot.heap(), slot.at(), slot.len, slot.kind.tight())
+        else {
             // Still dirty. Never expose the previous owner's bytes.
             RETRIED.fetch_add(1, Ordering::Relaxed);
             enqueue(slot);
@@ -211,18 +344,78 @@ fn usage() -> (u64, u64) {
         for kind in KINDS {
             for h in pools[kind as usize].heaps.iter().flatten() {
                 kept += h.size;
-                taken += h.size - h.free_bytes;
+                taken += h.usable - h.free_bytes;
             }
         }
     }
     (kept, taken)
 }
 
-// A fragmentation limit only, never a DXGI pressure gate. Existing holes
-// remain usable. This is a soft bound because heap creation runs off-lock.
-pub(super) fn may_expand(len: u64, heap: u64) -> bool {
-    let (kept, _) = usage();
-    kept + heap <= 2 * (LIVE.load(Ordering::Relaxed) + len) + (64 << 20)
+// The sampled baseline must exclude requests still inside CreateHeap.
+// The reservation covers both those requests and every retained heap.
+#[derive(Default)]
+struct Capacity {
+    reserved: AtomicU64,
+    published: AtomicU64,
+}
+
+static CAPACITY: Capacity = Capacity {
+    reserved: AtomicU64::new(0),
+    published: AtomicU64::new(0),
+};
+
+pub(crate) fn published() -> u64 {
+    CAPACITY.published.load(Ordering::Acquire)
+}
+
+pub(crate) fn reserved() -> u64 {
+    CAPACITY.reserved.load(Ordering::Acquire)
+}
+
+pub(super) struct Reservation {
+    bytes: u64,
+    published: bool,
+}
+
+impl Reservation {
+    pub(super) fn publish(&mut self) {
+        debug_assert!(!self.published);
+        self.published = true;
+        CAPACITY.published.fetch_add(self.bytes, Ordering::Release);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.published {
+            CAPACITY.published.fetch_sub(self.bytes, Ordering::Release);
+        }
+        CAPACITY.reserved.fetch_sub(self.bytes, Ordering::Release);
+    }
+}
+
+// Limit fragmentation without denying a reusable hole under DXGI pressure.
+// No card-memory lock or pool scan from the allocation lock.
+fn book(counter: &AtomicU64, live: u64, len: u64, heap: u64) -> bool {
+    let limit = live
+        .saturating_add(len)
+        .saturating_mul(2)
+        .saturating_add(64 << 20);
+    counter
+        .fetch_update(Ordering::AcqRel, Ordering::Relaxed, |current| {
+            current.checked_add(heap).filter(|&next| next <= limit)
+        })
+        .is_ok()
+}
+
+pub(super) fn reserve(len: u64, bytes: u64) -> Option<Reservation> {
+    if !book(&CAPACITY.reserved, LIVE.load(Ordering::Relaxed), len, bytes) {
+        return None;
+    }
+    Some(Reservation {
+        bytes,
+        published: false,
+    })
 }
 
 pub(crate) fn log(copies: u64) {
@@ -236,6 +429,10 @@ pub(crate) fn log(copies: u64) {
         reserved_kib = taken >> 10,
         kept_kib = kept >> 10,
         potential_tight_savings_kib = PADDING.load(Ordering::Relaxed) >> 10,
+        tight_saved_kib = SAVED.load(Ordering::Relaxed) >> 10,
+        tight_retries = TIGHT_RETRIES.load(Ordering::Relaxed),
+        padded_roots = PADDED_ROOTS.load(Ordering::Relaxed),
+        root_misses = ROOT_MISSES.load(Ordering::Relaxed),
         placed = PLACED.load(Ordering::Relaxed),
         clears = CLEARED.load(Ordering::Relaxed),
         clear_retries = RETRIED.load(Ordering::Relaxed),
@@ -324,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn slots_stay_on_64_kib_and_the_tight_estimate_keeps_view_room() {
+    fn tight_slots_keep_view_room_and_never_grow() {
         for size in [0, LARGEST + 1, u64::MAX] {
             assert_eq!(layout(size), None);
         }
@@ -338,6 +535,61 @@ mod tests {
             assert_eq!(width, STEP);
             assert!(width - saving >= (len + 4096).min(STEP));
         }
+    }
+
+    #[test]
+    fn only_exact_allocations_with_compatible_alignment_fit() {
+        for alignment in [1, 8, 128, PAGE] {
+            assert!(fits_page(2 * PAGE, alignment, 2 * PAGE));
+        }
+        for alignment in [0, 3, 4095, STEP, u64::MAX] {
+            assert!(!fits_page(PAGE, alignment, PAGE));
+        }
+        for bytes in [0, PAGE - 1, STEP, u64::MAX] {
+            assert!(!fits_page(PAGE, 8, bytes));
+        }
+    }
+
+    #[test]
+    fn concurrent_creators_cannot_overbook_the_last_heap() {
+        let bytes = 4 << 20;
+        let counter = AtomicU64::new((64 << 20) - bytes);
+        let barrier = std::sync::Barrier::new(8);
+        let winners = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        book(&counter, 0, PAGE, bytes)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .filter_map(|w| w.join().unwrap().then_some(()))
+                .count()
+        });
+        assert_eq!(winners, 1);
+        assert_eq!(counter.load(Ordering::Relaxed), 64 << 20);
+        assert!(!book(&counter, 0, PAGE, u64::MAX));
+    }
+
+    #[test]
+    fn failed_growth_and_deferred_release_return_the_reservation() {
+        let bytes = 4 << 20;
+        let before = (reserved(), published());
+        let request = reserve(PAGE, bytes).unwrap();
+        assert_eq!((reserved(), published()), (before.0 + bytes, before.1));
+        drop(request);
+        assert_eq!((reserved(), published()), before);
+        let mut kept = reserve(PAGE, bytes).unwrap();
+        kept.publish();
+        assert_eq!(
+            (reserved(), published()),
+            (before.0 + bytes, before.1 + bytes)
+        );
+        drop(kept);
+        assert_eq!((reserved(), published()), before);
     }
 
     fn copy(host: &Host, src: &ID3D12Resource, dst: &ID3D12Resource, bytes: u64) {
@@ -359,6 +611,118 @@ mod tests {
             back.Unmap(0, None);
             assert_eq!(mismatch, None, "first byte different from {expected:#x}");
         }
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host, run with both the OS runtime and Agility SDK"]
+    fn page_neighbours_on_device() {
+        jaxe_core::logging::init();
+        crate::cardmem::ask(Some(7 << 30));
+        let host = crate::host::host().expect("D3D12");
+        let finish = validate(host);
+        let pages = tight(host);
+        eprintln!("{} tight={pages}", host.adapter_name());
+        let (upload, ptr) = host.upload_buffer(Pool::Upload, STEP).unwrap();
+        let back = host.read_back_buffer(Pool::ReadBack, STEP).unwrap();
+        // SAFETY: fill the whole mapped source before recording copies.
+        unsafe {
+            std::ptr::write_bytes(ptr, 0x7b, STEP as usize);
+            upload.Unmap(0, None);
+        }
+        for kind in PRODUCERS {
+            let widths = (1..=15).map(|n| n * PAGE);
+            let take = |n| buffer(kind, n).unwrap();
+            let mut resources = Vec::new();
+            for len in widths {
+                let r = take(len);
+                let width = if pages { len + PAGE } else { STEP };
+                // SAFETY: inspect the just-created, live placed resource.
+                let desc = unsafe { r.GetDesc() };
+                assert_eq!(desc.Width, width);
+                assert_eq!(desc.Flags, flags(width < STEP));
+                copy(host, &upload, &r, width);
+                resources.push((Some(r), width));
+            }
+            // Drop every other slot, retaining the alternating live canaries.
+            for (r, _) in resources.iter_mut().step_by(2) {
+                drop(r.take());
+            }
+            copy(host, &upload, &back, PAGE);
+            for (index, (r, width)) in resources.iter_mut().enumerate() {
+                let resource = r.get_or_insert_with(|| take((index as u64 + 1) * PAGE));
+                copy(host, resource, &back, *width);
+                check(&back, *width, if index % 2 == 0 { 0 } else { 0x7b });
+            }
+        }
+        copy(host, &upload, &back, STEP);
+        assert_eq!(usage().1, 0);
+        assert_eq!(SAVED.load(Ordering::Relaxed), 0);
+        assert_eq!(TIGHT_RETRIES.load(Ordering::Relaxed), 0);
+        assert_eq!(FALLBACK.load(Ordering::Relaxed), 0);
+        assert_eq!(RETRIED.load(Ordering::Relaxed), 0);
+        assert_eq!(published(), reserved());
+        super::super::trim_empty(u64::MAX, 0);
+        assert_eq!((published(), reserved()), (0, 0));
+        finish();
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with tight alignment"]
+    fn padded_views_on_device() {
+        jaxe_core::logging::init();
+        let host = crate::host::host().expect("D3D12");
+        let finish = validate(host);
+        assert!(tight(host), "run with the Agility SDK and a tier 1 device");
+        let start = 0x100000;
+        let len = PAGE + 3;
+        let shadow = crate::shadow::Shadow::owned_for_test(start, len);
+        assert_eq!(shadow.room(start), 3 * PAGE);
+        assert!(shadow.needs_padded_root(start, 0));
+        assert!(shadow.needs_padded_root(start + 1, 3 * PAGE));
+        assert!(!shadow.needs_padded_root(start + 1, 3 * PAGE - 1));
+        let (upload, ptr) = host.upload_buffer(Pool::Upload, STEP).unwrap();
+        let back = host.read_back_buffer(Pool::ReadBack, STEP).unwrap();
+        // SAFETY: the upload is mapped for STEP bytes, before submission.
+        unsafe {
+            std::ptr::write_bytes(ptr, 0x93, STEP as usize);
+            upload.Unmap(0, None);
+        }
+        // Poison even the source's padding. Both guarded views must copy
+        // only title bytes and keep all remaining bytes zero.
+        copy(host, &upload, &shadow.buffer, shadow.room(start));
+        for srv in [true, false] {
+            let list = host.new_list().unwrap();
+            let address = list.padded_root(&shadow, start + 13, srv).unwrap();
+            let dst = list.padded_buffer_for_test();
+            list.close();
+            host.execute(&[&list]);
+            let bias = if srv { 13 } else { 0 };
+            // SAFETY: the padded allocation is held until readback.
+            assert_eq!(address, unsafe { dst.GetGPUVirtualAddress() } + bias);
+            copy(host, &dst, &back, STEP);
+            let mut mapped = std::ptr::null_mut();
+            // SAFETY: synchronous copy has completed, read only mapped bytes.
+            unsafe {
+                back.Map(0, None, Some(&mut mapped)).unwrap();
+                let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), STEP as usize);
+                let (data, padding) = bytes.split_at((len - 13 + bias) as usize);
+                let valid = data.iter().all(|&b| b == 0x93) && padding.iter().all(|&b| b == 0);
+                back.Unmap(0, None);
+                assert!(valid);
+            }
+            drop(dst);
+            list.release();
+            if srv {
+                // A cancelled, shorter recording must not forget the end
+                // of the data written by the preceding, completed list.
+                let cancelled = host.new_list().unwrap();
+                cancelled.padded_root(&shadow, start + 1024, false).unwrap();
+                cancelled.close();
+                cancelled.release();
+            }
+        }
+        assert_eq!(ROOT_MISSES.load(Ordering::Relaxed), 1);
+        finish();
     }
 
     /// Run once per setting in fresh processes. Deliberately pin one slot
@@ -414,7 +778,8 @@ mod tests {
             times[31]
         );
         if enabled() {
-            assert_eq!(PADDING.load(Ordering::Relaxed), 4096 * (56 << 10));
+            let padding = if tight(host) { &SAVED } else { &PADDING };
+            assert_eq!(padding.load(Ordering::Relaxed), 4096 * (56 << 10));
             assert_eq!(FALLBACK.load(Ordering::Relaxed), 0);
             assert_eq!(end, full);
         } else {
@@ -445,7 +810,7 @@ mod tests {
             std::ptr::write_bytes(ptr, 0xa5, LARGEST as usize);
             upload.Unmap(0, None);
         }
-        for kind in KINDS {
+        for kind in PRODUCERS {
             let take = |n| buffer(kind, n).expect("reusable slot");
             let first = take(LARGEST);
             let neighbour = take(LARGEST);
@@ -492,7 +857,7 @@ mod tests {
         copy(host, &upload, &back, LARGEST);
         assert_eq!(LIVE.load(Ordering::Relaxed), 0);
         assert_eq!(FALLBACK.load(Ordering::Relaxed), 0);
-        assert_eq!(RETRIED.load(Ordering::Relaxed), KINDS.len() as u64);
+        assert_eq!(RETRIED.load(Ordering::Relaxed), PRODUCERS.len() as u64);
         assert!(!waiting());
         finish();
     }

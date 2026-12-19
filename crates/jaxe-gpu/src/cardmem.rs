@@ -120,6 +120,18 @@ impl Figures {
     /// What the layer aims to stay under: the budget less a sixteenth of
     /// it, at least [`MARGIN_LEAST`].
     pub(crate) fn target(&self) -> u64 {
+        // Controlled comparison only. Never reduce the real device's margin
+        // or activate this on an ordinary release build.
+        #[cfg(feature = "bench")]
+        if self.budget == 7 << 30 && self.system >= 10 << 30 {
+            static COMPARE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("JAXE_TEST_VRAM_GB").as_deref() == Ok("8")
+                    && std::env::var("JAXE_BENCH_VRAM_31_32").as_deref() == Ok("1")
+            });
+            if *COMPARE {
+                return self.budget - self.budget / 32;
+            }
+        }
         let target = self.budget.saturating_sub((self.budget / 16).max(MARGIN_LEAST));
         // `JAXE_VRAM_TARGET_PCT=<50..95>`: a lower target, as a share of the budget (8 GB cards: 88, from
         // victory-bogdy V1.8, where 94% ran close enough to the edge to hang the device and drop textures in bulk).
@@ -155,6 +167,7 @@ struct Look {
     figures: Option<Figures>,
     shared: Option<(u64, u64)>,
     heaps: u64,
+    copy_heaps: u64,
 }
 
 static LOOK: Mutex<Look> = Mutex::new(Look {
@@ -163,6 +176,7 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     figures: None,
     shared: None,
     heaps: 0,
+    copy_heaps: 0,
 });
 /// The card's room under the target at the last look, with the count of
 /// looks it is from, in one word ([`room`]): the count in the high 32 bits,
@@ -221,6 +235,15 @@ struct Sample {
     heaps: u64,
     shared: Option<(u64, u64)>,
     placed: u64,
+    copy_heaps: u64,
+}
+
+impl Sample {
+    /// Only charge growth since DXGI was queried. Reservation includes
+    /// in-flight heaps, even ones whose creation began before this sample.
+    fn copy_growth(&self) -> u64 {
+        crate::heaps::copies::reserved().saturating_sub(self.copy_heaps)
+    }
 }
 
 /// The figures of this frame and the streamed textures' heaps' bytes at the
@@ -233,18 +256,22 @@ fn look() -> Sample {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     // Capture placements before releasing LOOK. A refresh resets the
     // counter, so reading it afterwards could pair two different frames.
-    let sample = |figures, heaps, shared| Sample {
-        figures,
-        heaps,
-        shared,
+    let sample = |l: &Look| Sample {
+        figures: l.figures,
+        heaps: l.heaps,
+        copy_heaps: l.copy_heaps,
+        shared: l.shared,
         placed: PLACED_SINCE.load(Relaxed),
     };
     if l.at
         .is_some_and(|at| l.frame == frame && at.elapsed() < HELD)
     {
-        return sample(l.figures, l.heaps, l.shared);
+        return sample(&l);
     }
     let asked = ASKED.load(Relaxed);
+    // Take the baseline before DXGI. A heap created during the query
+    // can be counted conservatively for one sample, never missed.
+    l.copy_heaps = crate::heaps::copies::published();
     let groups = crate::host::host().and_then(|h| h.video_memory());
     l.shared = groups.map(|[_, _, budget, used]| (used, budget));
     l.figures = groups.map(|[system, used, ..]| Figures {
@@ -263,7 +290,7 @@ fn look() -> Sample {
     if l.figures.is_some_and(|f| f.used > f.target()) {
         add(LOOKS_OVER, 1);
     }
-    sample(l.figures, l.heaps, l.shared)
+    sample(&l)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the
@@ -325,12 +352,13 @@ pub fn texture_drop_status() -> String {
     }
 }
 
-fn growth_fits(used: u64, target: u64, grown: u64, placed: u64, bytes: u64) -> bool {
-    u128::from(used) + u128::from(grown) + u128::from(placed) + u128::from(bytes) <= u128::from(target)
+fn growth_fits(used: u64, target: u64, grown: u64, placed: u64, copies: u64, bytes: u64) -> bool {
+    u128::from(used) + u128::from(grown) + u128::from(placed) + u128::from(copies)
+        + u128::from(bytes) <= u128::from(target)
 }
 
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
-/// heap growth and direct placements since the frame's look, stays at or under the
+/// texture and copy heap growth plus direct placements since the look, stays under the
 /// target. With no figures, they may.
 pub(crate) fn may_grow(bytes: u64) -> bool {
     let sample = look();
@@ -338,7 +366,7 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
         return true;
     };
     let grown = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps.saturating_sub(sample.heaps));
-    auto::level() == 0 && growth_fits(f.used, f.target(), grown, sample.placed, bytes)
+    auto::level() == 0 && growth_fits(f.used, f.target(), grown, sample.placed, sample.copy_growth(), bytes)
 }
 
 /// Whether a copy of title memory of `bytes` may be made in the card's
@@ -349,24 +377,30 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// With no figures, it may. What was allowed since the frame's look is
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
-    let Some(f) = figures() else { return true };
+    let sample = look();
+    let Some(f) = sample.figures else { return true };
     // For [`RESET_GRACE`] after a frame reset other than the first (upscaler or its quality changed mid-game) the
     // line is the target, by the use at the reset: the title makes its render-size set again while the old one is
     // still released, so the use is past the budget for seconds and every copy went to PC memory for the rest of
     // the run (31-33 fps before the change, 19 after). From larp 1.3.2-rc.4; `JAXE_PLACE_AT_RESET=0` turns it off.
-    if let Some(at_reset) = after_reset() {
-        let may = reserve_placement(&PLACED_SINCE_RESET, f.used.min(at_reset), f.target(), bytes);
+    if let Some((at_reset, baseline)) = after_reset() {
+        let growth = if at_reset < f.used {
+            crate::heaps::copies::reserved().saturating_sub(baseline)
+        } else {
+            sample.copy_growth()
+        };
+        let may = reserve_placement(&PLACED_SINCE_RESET, f.used.min(at_reset), f.target().saturating_sub(growth), bytes);
         if may {
             PLACED_SINCE.fetch_add(bytes, Relaxed);
         }
         return may;
     }
-    reserve_placement(&PLACED_SINCE, f.used, place_limit(f), bytes)
+    reserve_placement(&PLACED_SINCE, f.used, place_limit(f).saturating_sub(sample.copy_growth()), bytes)
 }
 
 const RESET_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
 static RESETS: AtomicU64 = AtomicU64::new(0);
-static GRACE: std::sync::Mutex<Option<(std::time::Instant, u64)>> = std::sync::Mutex::new(None);
+static GRACE: std::sync::Mutex<Option<(std::time::Instant, u64, u64)>> = std::sync::Mutex::new(None);
 static PLACED_SINCE_RESET: AtomicU64 = AtomicU64::new(0);
 
 /// The title's frame reset (`crate::dlss::resetting`): after the first, copies are placed by the use before it for
@@ -378,9 +412,10 @@ pub(crate) fn frame_reset() {
     if n < 2 || *OFF {
         return;
     }
-    let Some(f) = figures() else { return };
+    let sample = look();
+    let Some(f) = sample.figures else { return };
     PLACED_SINCE_RESET.store(0, Relaxed);
-    *GRACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((std::time::Instant::now(), f.used));
+    *GRACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((std::time::Instant::now(), f.used, sample.copy_heaps));
     tracing::info!(
         "card memory: frame reset {n} at a use of {} MB of a target of {} MB: for {} s copies of title memory are \
          placed on the card up to the target",
@@ -391,9 +426,9 @@ pub(crate) fn frame_reset() {
 }
 
 /// The use at the last frame reset, while within [`RESET_GRACE`] of it.
-fn after_reset() -> Option<u64> {
+fn after_reset() -> Option<(u64, u64)> {
     let g = GRACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    g.and_then(|(at, used)| (at.elapsed() < RESET_GRACE).then_some(used))
+    g.and_then(|(at, used, baseline)| (at.elapsed() < RESET_GRACE).then_some((used, baseline)))
 }
 
 fn place_limit(f: Figures) -> u64 {
@@ -598,10 +633,13 @@ mod tests {
 
     #[test]
     fn growth_accounts_for_placements_since_the_same_sample() {
-        assert!(growth_fits(7000, 7200, 64, 72, 64));
-        assert!(!growth_fits(7000, 7200, 64, 73, 64));
-        assert!(growth_fits(7073, 7201, 64, 0, 64));
-        assert!(!growth_fits(u64::MAX, u64::MAX, 0, 1, 0));
+        assert!(growth_fits(7000, 7200, 64, 72, 0, 64));
+        assert!(!growth_fits(7000, 7200, 64, 73, 0, 64));
+        assert!(growth_fits(7073, 7201, 64, 0, 0, 64));
+        assert!(growth_fits(7000, 7200, 64, 64, 8, 64));
+        assert!(!growth_fits(7000, 7200, 64, 64, 9, 64));
+        assert!(!growth_fits(u64::MAX, u64::MAX, 0, 1, 0, 0));
+        assert!(!growth_fits(1, u64::MAX, 0, 0, u64::MAX, 0));
     }
 
     #[test]

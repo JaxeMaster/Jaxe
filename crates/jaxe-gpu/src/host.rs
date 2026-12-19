@@ -5100,6 +5100,8 @@ struct Deferred {
     /// The objects of `kept`, by interface pointer: each is kept once
     /// however often the list's commands name it.
     kept_ids: FastSet<usize>,
+    /// Private, zero-extended root snapshots. Return only after completion.
+    padded_roots: Vec<crate::heaps::copies::Root>,
     /// Host copies whose card buffer is the layer's that the list's commands
     /// read or write, each once, by pointer ([`HostList::hold_copy`]).
     copies_held: FastMap<usize, std::sync::Arc<crate::shadow::Shadow>>,
@@ -5170,6 +5172,7 @@ impl Deferred {
         self.copies.is_empty()
             && self.uploads.is_empty()
             && self.kept.is_empty()
+            && self.padded_roots.is_empty()
             && self.copies_held.is_empty()
             && self.held_batches.is_empty()
             && self.held.is_empty()
@@ -5221,6 +5224,7 @@ impl Deferred {
             upload_bytes,
             kept,
             kept_ids,
+            padded_roots,
             copies_held,
             held_batches,
             held,
@@ -5253,6 +5257,7 @@ impl Deferred {
         *upload_bytes = 0;
         kept.reuse();
         kept_ids.reuse();
+        crate::heaps::copies::Root::recycle(padded_roots);
         copies_held.reuse();
         held_batches.reuse();
         held.reuse();
@@ -15146,6 +15151,48 @@ impl HostList {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn padded_buffer_for_test(&self) -> ID3D12Resource {
+        self.deferred().padded_roots.last().unwrap().buffer.clone()
+    }
+
+    /// Address-only root views can read beyond a tight copy. Keep the old
+    /// 64 KiB zero extension in a list-owned slot for those binds. Copy from
+    /// the shadow's start to preserve the low bits of a biased SRV address.
+    pub(crate) fn padded_root(&self, shadow: &crate::shadow::Shadow, address: u64, srv: bool) -> Option<u64> {
+        let offset = shadow.offset_in(address)?;
+        let (start, len) = shadow.span();
+        let from = if srv { 0 } else { offset };
+        if len >= 1 << 16 {
+            return None;
+        }
+        let mut root = crate::heaps::copies::Root::take()?;
+        self.note_gpu_work();
+        self.dirty.fetch_or(1 << 5, Ordering::Relaxed);
+        self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
+            std::ptr::from_ref(shadow) as usize,
+            (start + from) as usize,
+            (start + len) as usize,
+        ));
+        let read = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER
+            | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+            | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        // SAFETY: refresh holds the source. This list exclusively owns
+        // the destination and retains it until its last submission lands.
+        let gpu = unsafe {
+            self.list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            }]);
+            self.list.CopyBufferRegion(&root.buffer, 0, &shadow.buffer, from, len - from);
+            root.clear_tail(&self.list, len - from);
+            self.list.ResourceBarrier(&[transition(&root.buffer, D3D12_RESOURCE_STATE_COPY_DEST, read)]);
+            root.buffer.GetGPUVirtualAddress() + (offset - from)
+        };
+        self.deferred().padded_roots.push(root);
+        Some(gpu)
+    }
+
     /// [`copy_late`], at a title buffer copy the submission's plan takes to
     /// the card: both copies' ranges brought up to date, the destination's
     /// declared written by this submission, and the copy recorded for the
@@ -19754,6 +19801,15 @@ impl Host {
         size: u64,
         placement: Option<(&ID3D12Heap, u64)>,
     ) -> Option<ID3D12Resource> {
+        self.owned_title_buffer_as(size, placement, false)
+    }
+
+    pub(crate) fn owned_title_buffer_as(
+        &self,
+        size: u64,
+        placement: Option<(&ID3D12Heap, u64)>,
+        tight: bool,
+    ) -> Option<ID3D12Resource> {
         let device = self.device.cast::<ID3D12Device10>().ok()?;
         let desc = D3D12_RESOURCE_DESC1 {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
@@ -19766,7 +19822,7 @@ impl Host {
                 Quality: 0,
             },
             Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            Flags: crate::heaps::copies::flags(tight && placement.is_some()),
             ..Default::default()
         };
         let mut buffer: Option<ID3D12Resource> = None;
@@ -19885,20 +19941,17 @@ impl Host {
         from: u64,
         size: u64,
     ) -> Option<ID3D12Resource> {
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: size.max(1),
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-            ..Default::default()
-        };
+        self.uav_buffer_from_as(heap, from, size, false)
+    }
+
+    pub(crate) fn uav_buffer_from_as(
+        &self,
+        heap: &ID3D12Heap,
+        from: u64,
+        size: u64,
+        tight: bool,
+    ) -> Option<ID3D12Resource> {
+        let desc = placed_uav_desc(size, crate::heaps::copies::flags(tight));
         let mut buffer: Option<ID3D12Resource> = None;
         // SAFETY: plain creation in a live heap.
         let made = unsafe {
@@ -19918,6 +19971,24 @@ impl Host {
                 None
             }
         }
+    }
+}
+
+/// Shared by the tight alignment probe and actual placed UAVs.
+pub(crate) fn placed_uav_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESOURCE_DESC {
+    D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: size.max(1),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+        ..Default::default()
     }
 }
 
