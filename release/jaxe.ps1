@@ -2612,44 +2612,94 @@ $KeroseneTag = 'v0.13.5-alpha'
 $KeroseneUrl = 'https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023'  # v0.13.5-alpha's build for this host
 $KeroseneSha = '4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E'
 $KeroseneDir = Join-Path $Root 'kerosene'
+# Publish the host and its companion together. Stage both copies before touching either live file.
+function Install-PackageFiles([string]$destination, [string[]]$sources) {
+    $stage = Join-Path $destination ('.jaxe-package-' + [guid]::NewGuid().ToString('N'))
+    $saved = [Collections.Generic.Stack[string]]::new()
+    $written = [Collections.Generic.Stack[string]]::new()
+    $clean = $false
+    try {
+        [void][IO.Directory]::CreateDirectory("$stage\old")
+        foreach ($source in $sources) {
+            $name = [IO.Path]::GetFileName($source)
+            [IO.File]::Copy($source, "$stage\$name")
+            Unblock-File -LiteralPath "$stage\$name" -ErrorAction SilentlyContinue
+        }
+        foreach ($source in $sources) {
+            $name = [IO.Path]::GetFileName($source)
+            $target = Join-Path $destination $name
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::Move($target, "$stage\old\$name")
+                $saved.Push($name)
+            }
+            [IO.File]::Move("$stage\$name", $target)
+            $written.Push($name)
+        }
+        $clean = $true
+    } catch {
+        # If rollback itself is blocked, leave the original files in the recovery folder.
+        foreach ($name in $written) { [IO.File]::Delete("$destination\$name") }
+        foreach ($name in $saved) { [IO.File]::Move("$stage\old\$name", "$destination\$name") }
+        $clean = $true
+        throw
+    } finally {
+        if ($clean) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+function Test-KeroseneTree($dir) {
+    [IO.File]::Exists("$dir\mods\ViceHook.dll") -and [IO.File]::Exists("$dir\mods\Kerosene.asi") -and
+        [IO.Directory]::Exists("$dir\mods\Kerosene")
+}
 function Get-Kerosene([bool]$fresh = $false) {
-    $have = Test-Path -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll')
-    # An older release's copy is replaced (it used to stay for good: only a missing one was downloaded).
+    $old = "$KeroseneDir.old"
+    if (![IO.Directory]::Exists($KeroseneDir) -and (Test-KeroseneTree $old)) {
+        try { [IO.Directory]::Move($old, $KeroseneDir) } catch { return $false }
+    }
+    $have = Test-KeroseneTree $KeroseneDir
     $current = $have -and "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim() -eq $KeroseneTag
     if ($current -and -not $fresh) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-kerosene-$(Get-Random)"
-    $new = "$KeroseneDir.new"
+    $new = "$KeroseneDir.new-$([guid]::NewGuid())"
     try {
         $x = Invoke-Background $PinnedFetch @($KeroseneUrl, $KeroseneSha, $tmp) 120
-        if (-not $x -or -not (Test-Path -LiteralPath (Join-Path $x 'mods\ViceHook.dll'))) { return $have }
-        # The new copy is made whole beside the old one and then takes its place: a failure leaves the old one as it was.
-        if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
-        New-Item -ItemType Directory -Force $new | Out-Null
+        # Play may use a complete older copy offline. Tools must report a failed refresh.
+        if (!$x -or !(Test-KeroseneTree $x)) { return (!$fresh -and $have) }
+        [void][IO.Directory]::CreateDirectory($new)
         Copy-Item -LiteralPath (Join-Path $x 'mods') $new -Recurse -Force -ErrorAction Stop
-        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag
-        if (-not (Test-Path -LiteralPath (Join-Path $new 'mods\ViceHook.dll'))) { return $have }
-        if (Test-Path -LiteralPath $KeroseneDir) { Remove-Item -LiteralPath $KeroseneDir -Recurse -Force -ErrorAction Stop }
-        [IO.Directory]::Move($new, $KeroseneDir)
-        Get-ChildItem -LiteralPath $KeroseneDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag -ErrorAction Stop
+        Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        if (!(Test-KeroseneTree $new)) { return (!$fresh -and $have) }
+        $had = [IO.Directory]::Exists($KeroseneDir)
+        if ($had) {
+            if ([IO.Directory]::Exists($old)) { $old = "$new.previous" }
+            [IO.Directory]::Move($KeroseneDir, $old)
+        }
+        try { [IO.Directory]::Move($new, $KeroseneDir) }
+        catch {
+            if ($had -and ![IO.Directory]::Exists($KeroseneDir)) { [IO.Directory]::Move($old, $KeroseneDir) }
+            throw
+        }
+        if ($had) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         $true
-    } catch { Test-Path -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll') }
+    } catch { !$fresh -and (Test-KeroseneTree $KeroseneDir) }
     finally {
         foreach ($d in $tmp, $new) { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
     }
 }
 function Set-Kerosene($on) {
     $mods = Join-Path $Root 'mods'
-    $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
-    # An install without kerosene-patched (only jaxe.ps1 copied over an older one) takes the release's own Kerosene.asi:
-    # without it, this said "could not be downloaded (offline?)" while the download had worked.
-    if ($on -and (Get-Kerosene) -and -not (Test-Path -LiteralPath $patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
-    if ($on -and (Test-Path -LiteralPath $patched) -and (Get-Kerosene)) {
-        New-Item -ItemType Directory -Force $mods | Out-Null
-        Copy-Item -LiteralPath (Join-Path $KeroseneDir 'mods\ViceHook.dll') $mods -Force -ErrorAction SilentlyContinue
-        Copy-Item -LiteralPath $patched $mods -Force -ErrorAction SilentlyContinue
-        # Its data folder: the player's settings.ini in it is kept.
-        & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
-        return (Test-Path -LiteralPath (Join-Path $mods 'ViceHook.dll'))
+    if ($on) {
+        if (!(Get-Kerosene)) { return $false }
+        $patched = Join-Path $Root 'kerosene-patched\Kerosene.asi'
+        # Launcher-only updates may lack the rebuilt menu. Keep the upstream host and menu paired.
+        if (![IO.File]::Exists($patched)) { $patched = Join-Path $KeroseneDir 'mods\Kerosene.asi' }
+        try {
+            [void][IO.Directory]::CreateDirectory($mods)
+            & robocopy (Join-Path $KeroseneDir 'mods\Kerosene') (Join-Path $mods 'Kerosene') /E /XF settings.ini /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null
+            if ($LASTEXITCODE -ge 8) { return $false }
+            Install-PackageFiles $mods @("$KeroseneDir\mods\ViceHook.dll", $patched)
+            return $true
+        } catch { return $false }
     }
     # Off: host and menu go, so nothing of it loads; its settings in mods\Kerosene stay.
     foreach ($f in 'ViceHook.dll', 'Kerosene.asi') { Remove-Item -LiteralPath (Join-Path $mods $f) -Force -ErrorAction SilentlyContinue }
@@ -2657,10 +2707,14 @@ function Set-Kerosene($on) {
 }
 function Update-Kerosene {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update Kerosene.' 'OK' 'Warning' | Out-Null; return }
-    $ok = Get-Kerosene $true
-    $kv = "$(Get-Content -LiteralPath (Join-Path $KeroseneDir 'version.txt') -Raw -ErrorAction SilentlyContinue)".Trim()
-    if (-not $ok -or $kv -ne $KeroseneTag) { Show-Msg "Kerosene $KeroseneTag could not be downloaded (offline?)$(if ($ok -and $kv) { "; $kv stays" }). Try again later." 'OK' 'Warning' | Out-Null; return }
-    if ($s.Kerosene -eq 'On') { [void](Set-Kerosene $true) }
+    if (!(Get-Kerosene $true)) {
+        Show-Msg ((TL 'pkg.menuFailed' 'Could not download or install Kerosene {0}. Check your connection and folder permissions, then retry Update Kerosene.') -f $KeroseneTag) 'OK' 'Warning' | Out-Null
+        return
+    }
+    if ($s.Kerosene -eq 'On' -and !(Set-Kerosene $true)) {
+        Show-Msg (TL 'pkg.menuLocked' 'Kerosene downloaded but could not be activated. Close programs using the mods folder and retry Update Kerosene.') 'OK' 'Warning' | Out-Null
+        return
+    }
     $newer = ''
     try {
         $rel = Invoke-Background {
@@ -2670,7 +2724,7 @@ function Update-Kerosene {
         if ($script:closing) { return }
         if ($rel.tag_name -and $rel.tag_name -ne $KeroseneTag) { $newer = " Kerosene $($rel.tag_name) is out upstream: it comes with a jaxe update (rebuilt without the pad combo and quick keys)." }
     } catch {}
-    Show-Msg "Kerosene $KeroseneTag is installed and checked.$newer" | Out-Null
+    Show-Msg (((TL 'pkg.menuReady' 'Kerosene {0} is installed and checked.') -f $KeroseneTag) + $newer) | Out-Null
 }
 
 # DirectX 12 Agility SDK runtime (Microsoft, redistributable) in bin\D3D12. jaxe.exe names the one version it runs with
@@ -2679,29 +2733,30 @@ function Update-Kerosene {
 # Tools > Update DirectX does the same on demand. Each jaxe update moves the exe and this pin to the newest SDK.
 $AgilityVer = '1.621.0'
 $AgilitySha = '560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141'
-function Test-Agility {
-    $core = Join-Path $Bin 'D3D12\D3D12Core.dll'
-    (Test-Path -LiteralPath $core) -and "$((Get-Item -LiteralPath $core).VersionInfo.FileVersion)".StartsWith("$AgilityVer.")
+function Test-Agility([string]$dir = "$Bin\D3D12") {
+    foreach ($file in 'D3D12Core.dll','d3d12SDKLayers.dll') {
+        $path = Join-Path $dir $file
+        if (![IO.File]::Exists($path) -or !"$((Get-Item -LiteralPath $path -ErrorAction SilentlyContinue).VersionInfo.FileVersion)".StartsWith("$AgilityVer.")) { return $false }
+    }
+    $true
 }
 function Get-Agility([bool]$force = $false) {
     if (-not $force -and (Test-Agility)) { return $true }
     $tmp = Join-Path $env:TEMP "jaxe-agility-$(Get-Random)"
     try {
         $x = Invoke-Background $PinnedFetch @("https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/$AgilityVer/microsoft.direct3d.d3d12.$AgilityVer.nupkg", $AgilitySha, $tmp) 120
-        if (-not $x) { return (Test-Agility) }
+        if (!$x) { return $false }
         $src = Join-Path $x 'build\native\bin\x64'
-        $to = Join-Path $Bin 'D3D12'
-        New-Item -ItemType Directory -Force $to | Out-Null
-        foreach ($f in 'D3D12Core.dll', 'd3d12SDKLayers.dll') { Copy-Item -LiteralPath (Join-Path $src $f) $to -Force -ErrorAction Stop }
-        Get-ChildItem -LiteralPath $to -File | Unblock-File -ErrorAction SilentlyContinue
+        if (!(Test-Agility $src)) { return $false }
+        Install-PackageFiles "$Bin\D3D12" @("$src\D3D12Core.dll", "$src\d3d12SDKLayers.dll")
         Test-Agility
-    } catch { Test-Agility }
+    } catch { $false }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 function Update-Agility {
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first, then update DirectX.' 'OK' 'Warning' | Out-Null; return }
-    if (Get-Agility $true) { Show-Msg "DirectX 12 Agility SDK $AgilityVer is installed and checked (the version this jaxe build runs with)." | Out-Null }
-    else { Show-Msg 'The DirectX 12 Agility SDK could not be downloaded (offline?). Try again later.' 'OK' 'Warning' | Out-Null }
+    if (Get-Agility $true) { Show-Msg ((TL 'pkg.sdkReady' 'DirectX 12 Agility SDK {0} is installed and checked (the version this jaxe build runs with).') -f $AgilityVer) | Out-Null }
+    else { Show-Msg ((TL 'pkg.sdkFailed' 'Could not download or install DirectX 12 Agility SDK {0}. Check your connection, close programs using the D3D12 folder and retry Update DirectX.') -f $AgilityVer) 'OK' 'Warning' | Out-Null }
 }
 
 # OptiScaler (GPL-3.0, nightly, shipped in optiscaler\): drives (a) OptiFG -> XeFG with XeLL low latency and MFG
@@ -4105,9 +4160,9 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     if ($s.Multiplayer -ne 'On') { [void](Set-Sixm $false) }
     # Kerosene loads through the mods folder; tested with multiplayer and the mod menu together (12-11).
     $keroOn = $s.Kerosene -eq 'On' -and $s.Mods -ne 'Off' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
-    if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be downloaded (offline?). The game starts without it.' | Out-Null }
+    if ($keroOn -and -not (Set-Kerosene $true)) { Show-Msg 'Kerosene could not be installed or activated. Close the game and retry Tools > Update Kerosene.' | Out-Null }
     if (-not $keroOn) { [void](Set-Kerosene $false) }
-    if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with, and it could not be downloaded (offline?). The game may not start: try Tools > Update DirectX when online." 'OK' 'Warning' | Out-Null }
+    if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
     # Sync-FromGame reads the window, which would replace the current Tune step with the player's picks.
     if (-not $TuneInput) { [void](Sync-FromGame) }
@@ -9550,6 +9605,11 @@ lens.update|Mercek efektlerini kullanmak i\u00e7in ba\u015flat\u0131c\u0131y\u01
 lens.override|Geli\u015fmi\u015f se\u00e7enekler baz\u0131 mercek ayarlar\u0131n\u0131 ge\u00e7ersiz k\u0131l\u0131yor.
 lens.soft|I\u015f\u0131k haleleri ve \u00e7izgileri %65, mercek yans\u0131malar\u0131 %50. I\u015f\u0131k yay\u0131lmas\u0131 daha yumu\u015fak.
 lens.custom|Efektleri a\u015fa\u011f\u0131dan ayarla. De\u011fi\u015fiklikler bir sonraki ba\u015flatmada uygulan\u0131r.
+pkg.menuFailed|Kerosene {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 ve klas\u00f6r izinlerini kontrol ettikten sonra Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+pkg.menuLocked|Kerosene indirildi ancak etkinle\u015ftirilemedi. Mods klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve Kerosene'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+pkg.menuReady|Kerosene {0} y\u00fcklendi ve do\u011fruland\u0131.
+pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
+pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
 '@
 foreach ($TrLn in ($trData -split "`r?`n")) { if ($TrLn -match '^([^|]+)\|(.*)$') { $i18n[$LangTr][$Matches[1]] = [regex]::Unescape($Matches[2]) } }
 $i18n['English']['nr.native'] = 'Native Mochi (experimental)'
