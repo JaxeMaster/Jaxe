@@ -8,6 +8,31 @@ $functions = 'New-LogBundle','Optimize-ReportZip','Protect-ReportSecrets','Prote
     'Write-LauncherSettings','Export-LogFiles','Save-Logs','Invoke-Background'
 $ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions}, $true) |
     ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+
+# Exercise the real await and error handling without contacting a relay.
+& {
+    $upload = $ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-ReportUpload'}, $true)
+    $send = '$client.SendAsync($req)'
+    if (!$upload.Extent.Text.Contains($send)) { throw 'Report transport changed' }
+    . ([scriptblock]::Create($upload.Extent.Text.Replace($send, '$failedTask')))
+    $ReportUrl = 'local-test'
+    $s = @{}
+    $socket = [IO.IOException]::new('Connection closed')
+    $timeout = [TimeoutException]::new('Response deadline exceeded', $socket)
+    $nested = [Threading.Tasks.TaskCanceledException]::new('Request canceled', $timeout)
+    foreach ($case in @(
+        @{Failure=$nested; Expected='timeout'}
+        @{Failure=$timeout; Expected='timeout'}
+        @{Failure=[OperationCanceledException]::new(); Expected='timeout'}
+        @{Failure=$socket; Expected='offline'}
+    )) {
+        $failedTask = [Threading.Tasks.Task]::FromException($case.Failure)
+        $result = Invoke-ReportUpload 'feedback' '' $false $null '' $false
+        if ($result.Ok -or $result.Error -ne $case.Expected) { throw "Expected $($case.Expected), got $($result.Error)" }
+    }
+    'PASS report timeout and ordinary connection failure'
+}
+
 $Root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 $oldTemp = $env:TEMP
 $oldName = $env:USERNAME

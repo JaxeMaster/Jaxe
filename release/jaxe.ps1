@@ -5477,9 +5477,15 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
         elseif ($body -and $body.error) { $out.Error = [string]$body.error }
         else { $out.Error = "http $([int]$resp.StatusCode)" }
     } catch {
-        $cause = $_.Exception.GetBaseException()
-        if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) { $out.Error = 'timeout' }
-        Write-Verbose "Report failed ($($out.Error)) $($cause.GetType().Name)"
+        # On newer .NET a timed-out request can wrap a socket error. The
+        # relay may have received the report before the response timed out.
+        for ($cause = $_.Exception; $cause; $cause = $cause.InnerException) {
+            if ($cause -is [OperationCanceledException] -or $cause -is [TimeoutException]) {
+                $out.Error = 'timeout'
+                break
+            }
+        }
+        Write-Verbose "Report failed ($($out.Error)) $($_.Exception.GetBaseException().GetType().Name)"
     } finally {
         if ($resp) { $resp.Dispose() }
         if ($req) { $req.Dispose() }
