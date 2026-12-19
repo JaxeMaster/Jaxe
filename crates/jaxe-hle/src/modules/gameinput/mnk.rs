@@ -1271,12 +1271,16 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
 /// Resets to the PC layout tuned for the title's `Standard FPS` controller
 /// preset (where `LS` sprints and `A` crouches: `LS = Shift`, `A = Ctrl, Enter`).
 pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
-    update(|b| {
-        let mut next = Bindings::default();
-        next.set_keys_for("LS", vec![16]); // Shift
-        next.set_keys_for("A", vec![17, 13]); // Ctrl, Enter
-        *b = next;
-    })
+    update(|b| *b = standard_fps())
+}
+
+pub(super) fn standard_fps() -> Bindings {
+    let mut next = Bindings::default();
+    next.set_keys_for("LS", vec![16]); // Shift
+    next.set_keys_for("A", vec![17, 13]); // Ctrl, Enter
+    // Ctrl now presses A. Keeping the Standard binding also sent B (Back).
+    next.set_keys_for("B", vec![8]); // Backspace
+    next
 }
 
 /// Formats the current binding for `control_key` for display in `F10 -> Controls`.
@@ -1349,8 +1353,11 @@ pub fn right_stick_mouse_keys() -> Vec<u8> {
 /// Maps the active `bindings.ini` keys onto `jaxe_game::prompts::PadControl`
 /// so redrawn HUD/menu keycaps show the player's actual bindings.
 pub fn prompt_keys() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
+    prompt_keys_for(&current())
+}
+
+pub(super) fn prompt_keys_for(b: &Bindings) -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
     use jaxe_game::prompts::PadControl as C;
-    let b = current();
     let pairs: [(&str, C); 24] = [
         ("Menu", C::Menu),
         ("View", C::View),

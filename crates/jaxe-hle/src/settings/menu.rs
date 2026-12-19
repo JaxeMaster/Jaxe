@@ -794,7 +794,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
                 Ok(p) => {
                     crate::mousehook::sync_vehicle_auto_center_from_env();
                     Ok(format!(
-                        "Applied Standard FPS preset (LS=Shift, A=Ctrl,Enter; {}).",
+                        "Applied Standard FPS preset (LS=Shift, A=Ctrl or Enter, B=Backspace, {}).",
                         p.file_name().unwrap_or_default().to_string_lossy()
                     ))
                 }
@@ -1216,7 +1216,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Reset / Preset",
             "choose...".to_owned(),
             "action",
-            "Reset the controls to Standard PC defaults, apply the Standard FPS preset (LS=Shift, A=Ctrl), or put every setting (graphics too) back to its default.",
+            "Reset the controls to Standard PC defaults, apply the Standard FPS preset (LS=Shift, A=Ctrl or Enter, B=Backspace), or put every setting (graphics too) back to its default.",
         ),
     }
 }

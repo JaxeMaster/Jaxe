@@ -2699,6 +2699,33 @@ mod tests {
     }
 
     #[test]
+    fn back_prompt_and_button_agree_on_foot_in_menus_and_in_aircraft() {
+        use jaxe_game::prompts::PadControl;
+        let old = mnk::parse("Enabled = true\nLS = Shift, Ctrl\nB = R, Backspace\nX = X").unwrap();
+        let fps = mnk::parse(&mnk::standard_fps().to_ini()).unwrap();
+        for (b, ctrl) in [(mnk::Bindings::default(), B), (old, B), (fps, A)] {
+            let prompts = mnk::prompt_keys_for(&b);
+            let back = &prompts.iter().find(|p| p.0 == PadControl::B).unwrap().1;
+            assert_eq!(back.first(), Some(&8));
+            for seat in [VehicleSeat::None, VehicleSeat::Driver, VehicleSeat::AircraftPilot] {
+                for menu in [false, true] {
+                    let press = |virtual_key| {
+                        let key = KeyState { virtual_key, ..Default::default() };
+                        fallback_with_bindings(&b, &[key], seat, false, menu, None)
+                    };
+                    assert_eq!(press(8).buttons & (A | B), B);
+                    let pad = press(0x11);
+                    let expected = if seat == VehicleSeat::None { ctrl } else { 0 };
+                    assert_eq!(pad.buttons & (A | B), expected, "{seat:?}, menu={menu}");
+                    if seat == VehicleSeat::AircraftPilot {
+                        assert_eq!(pad.left_trigger, 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn both_default_confirm_keys_send_a_in_menus() {
         let b = mnk::Bindings::default();
         for (virtual_key, scan_code) in [(0x20, 0x39), (0x0d, 0x1c)] {
