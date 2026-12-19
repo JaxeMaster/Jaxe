@@ -14680,7 +14680,11 @@ $script:padTimer.Add_Tick({ try { Step-Pad } catch { } })
 # It works when the Discord desktop app runs on this PC. The application ID is $DiscordAppId above (the same for every
 # user). The connection runs on a background thread; a Discord that is closed or opened later is found again by itself.
 if (-not ('jaxeLauncher.DiscordPresence' -as [type])) {
-Add-Type -ReferencedAssemblies System.Core -TypeDefinition @'
+# Desktop needs System.Core for named pipes. On PowerShell 7 an explicit
+# reference list replaces the defaults, including System.IO.Pipes.
+$presenceRefs = @{}
+if ($PSVersionTable.PSEdition -eq 'Desktop') { $presenceRefs.ReferencedAssemblies = 'System.Core' }
+Add-Type @presenceRefs -TypeDefinition @'
 using System;
 using System.Diagnostics;
 using System.IO;

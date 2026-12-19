@@ -9,7 +9,7 @@ if ($Wpf) {
     try {
         $env:LOCALAPPDATA = $fixture
         foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
-        [IO.File]::WriteAllText("$fixture\jaxe.ini", "GameDir=UnavailableJaxeDrive:\game`nProfile=RX 7000`nSmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English")
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "GameDir=UnavailableJaxeDrive:\game`nProfile=RX 7000`nSmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English`nDiscordPresence=Off")
         # Trim before Show(), skip desktop integration, and let failures reach the test.
         $source = [IO.File]::ReadAllText((Resolve-Path $Launcher).Path)
         $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
@@ -23,6 +23,7 @@ if ($Wpf) {
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if (-not ('jaxeLauncher.DiscordPresence' -as [type])) { throw 'Discord integration failed to compile' }
         if ($hw.Gpu -or $hw.Cpu -or $hw.RamGB) { throw 'Expected no hardware results' }
         if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
         if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
