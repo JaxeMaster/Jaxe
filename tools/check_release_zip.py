@@ -1,12 +1,19 @@
 """Check a local Jaxe release ZIP before publishing it. Never run its contents."""
 
 import argparse
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 
-def check_release(path):
+def check_release(path, *, tag=None):
+    path = Path(path)
+    asset = re.fullmatch(r"jaxe-v([0-9]+(?:\.[0-9]+){1,3})\.zip", path.name)
+    if not asset and (tag is not None or path.name.startswith("jaxe-v")):
+        raise ValueError("expected package name jaxe-v<version>.zip")
+    if tag is not None and tag not in (f"v{asset[1]}", f"jaxe-v{asset[1]}"):
+        raise ValueError(f"release tag {tag!r} does not match {path.name}")
     with ZipFile(path) as archive, TemporaryDirectory() as temp:
         # ZipInfo.filename silently replaces backslashes on Windows.
         names = [entry.orig_filename for entry in archive.infolist()]
@@ -28,15 +35,22 @@ def check_release(path):
                 raise ValueError(f"missing extracted file {required}")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")
+        if asset:
+            stamp = root / "version.txt"
+            if "version.txt" not in names or not stamp.is_file():
+                raise ValueError("missing version.txt")
+            if stamp.read_text(encoding="utf-8-sig").strip() != asset[1]:
+                raise ValueError(f"version.txt does not match {path.name}")
         return len(names)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--tag", help="expected release tag, e.g. v2026.12.18.17")
     args = parser.parse_args()
     try:
-        count = check_release(args.archive)
+        count = check_release(args.archive, tag=args.tag)
     except (ValueError, BadZipFile, OSError) as exc:
         parser.exit(1, f"FAIL {exc}\n")
     print(f"PASS {count} entries extracted from {args.archive.name}")

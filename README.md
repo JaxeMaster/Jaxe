@@ -241,6 +241,12 @@ cargo test --locked -p jaxe-core -p jaxe-gpu --lib
 
 The build produces the engine and CLI at `target\release\jaxe.exe`. For the complete playable package with the [PowerShell launcher](release/jaxe.ps1), use the [release ZIP](https://github.com/JaxeMaster/Jaxe/releases/latest).
 
+Before publishing a release, check the final ZIP against its tag. For example, run
+`python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
+The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
+launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
+packaging differences between platforms.
+
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
 ## Credits and licensing
