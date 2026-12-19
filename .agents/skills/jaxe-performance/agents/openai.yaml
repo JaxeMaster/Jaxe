@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jaxe Performance"
+  short_description: "Check Jaxe frame times, hitches and visual regressions"
+  default_prompt: "Use $jaxe-performance to compare these Jaxe runs and flag regressions."

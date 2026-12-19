@@ -1,0 +1,1 @@
+Read [AGENTS.md](../AGENTS.md) and follow its linked Jaxe guides for the task, including performance checks for changes that can affect timing or memory. Use the same evidence and naming rules in reviews. Report unavailable checks explicitly.

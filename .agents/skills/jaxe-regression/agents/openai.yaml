@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jaxe Regression Tests"
+  short_description: "Map changed files to tests and reproduce fixes"
+  default_prompt: "Use $jaxe-regression to verify this Jaxe change against its baseline."
