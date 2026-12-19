@@ -268,7 +268,81 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Form
 # The Detail page marks the top quality choice with a star (U+2605); the game and the saved values never see it.
 function Remove-Star($v) { ([string]$v) -replace ('^' + [char]0x2605 + '\s*'), '' }
 
+# Windows describes physical cores individually. Keep the hardware check separate
+# from the worker policy. Never guess which processors are fast from their IDs.
+function Get-CpuLayout($processors, [int]$threads) {
+    if (@($processors).Count -ne 1 -or [IntPtr]::Size -ne 8) { return }
+    $cpu = @($processors)[0]
+    if ($cpu.NumberOfEnabledCore -and $cpu.NumberOfEnabledCore -ne $cpu.NumberOfCores) { return }
+    if ($threads -ne $cpu.NumberOfLogicalProcessors -or $threads -gt 64 -or !$cpu.NumberOfCores) { return }
+    try {
+        if (!('jaxeLauncher.CpuLayout' -as [type])) {
+            Add-Type -Namespace jaxeLauncher -Name CpuLayout -MemberDefinition @'
+[DllImport("kernel32.dll")] static extern bool GetLogicalProcessorInformationEx(int relation, [Out] byte[] records, ref uint bytes);
+[DllImport("kernel32.dll")] static extern bool GetProcessAffinityMask(IntPtr process, out UIntPtr allowed, out UIntPtr system);
+[DllImport("kernel32.dll")] static extern bool GetProcessDefaultCpuSets(IntPtr process, IntPtr ids, uint count, out uint required);
+[DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+
+public int Cores, Threads, Fast, FastThreads, Classes, Middle;
+public static CpuLayout Read() {
+    UIntPtr allowed, system;
+    uint selected;
+    IntPtr process = GetCurrentProcess();
+    if (IntPtr.Size != 8 || !GetProcessAffinityMask(process, out allowed, out system)
+        || allowed == UIntPtr.Zero || allowed != system
+        || !GetProcessDefaultCpuSets(process, IntPtr.Zero, 0, out selected) || selected != 0) return null;
+    uint bytes = 0;
+    GetLogicalProcessorInformationEx(0, null, ref bytes);
+    if (bytes == 0) return null;
+    byte[] records = new byte[bytes];
+    if (!GetLogicalProcessorInformationEx(0, records, ref bytes)) return null;
+    return Parse(records, (int)bytes, allowed.ToUInt64());
+}
+
+// RelationProcessorCore on x64, with a single GROUP_AFFINITY per core.
+public static CpuLayout Parse(byte[] records, int bytes, ulong allowed) {
+    if (records == null || bytes <= 0 || bytes > records.Length || allowed == 0) return null;
+    ulong seen = 0;
+    int[] cores = new int[256], widths = new int[256];
+    CpuLayout result = new CpuLayout();
+    for (int p = 0; p < bytes;) {
+        if (bytes - p < 48 || BitConverter.ToInt32(records, p) != 0) return null;
+        int size = BitConverter.ToInt32(records, p + 4);
+        if (size < 48 || size > bytes - p || BitConverter.ToUInt16(records, p + 30) != 1
+            || BitConverter.ToUInt16(records, p + 40) != 0) return null;
+        ulong mask = BitConverter.ToUInt64(records, p + 32);
+        if (mask == 0 || (seen & mask) != 0) return null;
+        seen |= mask;
+        int tier = records[p + 9], width = 0;
+        for (; mask != 0; mask &= mask - 1) width++;
+        if (width > 2 || (cores[tier] != 0 && widths[tier] != width)) return null;
+        cores[tier]++;
+        widths[tier] = width;
+        result.Cores++;
+        result.Threads += width;
+        p += size;
+    }
+    if (seen != allowed) return null;
+    for (int i = 255; i >= 0; i--) {
+        if (cores[i] == 0) continue;
+        result.Classes++;
+        if (result.Classes == 1) {
+            result.Fast = cores[i];
+            result.FastThreads = cores[i] * widths[i];
+        } else if (result.Classes == 2) result.Middle = cores[i];
+    }
+    return result;
+}
+'@
+        }
+        $layout = [jaxeLauncher.CpuLayout]::Read()
+        if ($layout -and $layout.Cores -eq $cpu.NumberOfCores -and $layout.Threads -eq $threads) { return $layout }
+    } catch { return }
+}
+
 function Get-Hardware {
+    $processors = @(Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue)
+    $threads = [Environment]::ProcessorCount
     $controllers = @(Get-CimInstance Win32_VideoController)
     $gpus = @($controllers | Where-Object { $_.Name -match 'AMD|Radeon|NVIDIA|GeForce|Intel.*Arc' -and $_.Name -notmatch 'Graphics$' })
     if (-not $gpus) { $gpus = $controllers }
@@ -291,8 +365,10 @@ function Get-Hardware {
         VideoControllers = @($controllers | Select-Object Name, PNPDeviceID, DriverVersion, DriverDate)
         VramGB = [math]::Round($vram / 1GB)
         RamGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-        Threads = [Environment]::ProcessorCount
-        Cpu = ([string](Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Name)).Trim()
+        Threads = $threads
+        Cpu = ([string]$processors[0].Name).Trim()
+        CpuVendor = ([string]$processors[0].Manufacturer).Trim()
+        CpuLayout = Get-CpuLayout $processors $threads
     }
 }
 
@@ -1068,10 +1144,166 @@ function Set-LensEffects($hw, $s, $envMap) {
     if ($s.LensExposure -in 'Upscaler auto exposure','Both') { $envMap.JAXE_UPSCALER_AUTO_EXPOSURE = '1' }
 }
 
+# Intel ARK desktop and mobile layouts through Core Ultra Series 3.
+# Group only SKUs that can use a profile. Preserve all suffixes (12600,
+# 12600K and 12600KF are distinct). Counts are a sanity check on Windows,
+# never a substitute for what is enabled. Build the lookup once per launcher.
+function Get-IntelModel([string]$name) {
+    $label = ($name -replace '\((R|TM)\)', '' -replace '\s+', ' ').Trim()
+    if ($label -notmatch '\bIntel (?:Core )?((?:i[3579][ -][A-Z0-9]+|(?:Ultra )?X?[3579] (?:Processor )?\d{3}[A-Z]*(?: Plus)?|Arc G3(?: Extreme)?))\b') { return }
+    $model = $Matches[1] -replace '^(i[3579]) ', '$1-' -replace 'Processor | ', ''
+    if (!$script:IntelLayouts) {
+        $map = @{}
+        # Fast cores, efficient cores, low-power cores, maximum threads.
+        foreach ($row in @(
+            '1 0 4 5 3304'
+            '1 4 0 5 i3-L13G4 i5-L16G7'
+            '1 4 0 6 i3-1305U'
+            '2 0 4 6 5315 5320 5330 7350 7360 Ultra5322 Ultra5332'
+            '2 4 0 8 3100U i3-1210U i3-1215U i3-1315U'
+            '2 8 0 12 5120U 5220U 7150U 7250U i3-1220P i5-1230U i5-1235U i5-1240U i5-1245U i5-1334U i5-1335U i5-1345U'
+            '2 8 0 12 i7-1250U i7-1255U i7-1260U i7-1265U i7-1355U i7-1365U'
+            '2 8 2 14 Ultra5125U Ultra5134U Ultra5135U Ultra5225U Ultra5235U Ultra7155U Ultra7164U Ultra7165U Ultra7255U'
+            '2 8 2 14 Ultra7265U'
+            '2 8 4 14 ArcG3 ArcG3Extreme'
+            '4 0 0 8 i3-10100 i3-10100F i3-10100T i3-10105 i3-10105F i3-10105T i3-10300 i3-10300T i3-10305 i3-10305T'
+            '4 0 0 8 i3-10320 i3-10325 i3-1120G4 i3-1125G4 i3-12100 i3-12100F i3-12100T i3-12300 i3-12300T i3-13100'
+            '4 0 0 8 i3-13100F i3-13100T i3-14100 i3-14100F i3-14100T i5-10200H i5-10210U i5-10210Y i5-10300H i5-1030G4'
+            '4 0 0 8 i5-1030G7 i5-10310U i5-10310Y i5-1035G1 i5-1035G4 i5-1035G7 i5-1038NG7 i5-10400H i5-11300H'
+            '4 0 0 8 i5-1130G7 i5-11320H i5-1135G7 i5-1140G7 i5-1145G7 i5-1155G7 i5-8250U i5-8257U i5-8259U i5-8260U'
+            '4 0 0 8 i5-8265U i5-8269U i5-8279U i5-8300H i5-8305G i5-8350U i5-8365U i5-8400H i5-9300H i5-9300HF'
+            '4 0 0 8 i5-9400H i7-10510U i7-10510Y i7-1060G7 i7-10610U i7-1065G7 i7-1068NG7 i7-11370H i7-11375H'
+            '4 0 0 8 i7-11390H i7-1160G7 i7-1165G7 i7-1180G7 i7-1185G7 i7-1195G7 i7-6700 i7-6700HQ i7-6700K i7-6700T'
+            '4 0 0 8 i7-6770HQ i7-6785R i7-6820HK i7-6820HQ i7-6870HQ i7-6920HQ i7-6970HQ i7-7700 i7-7700HQ i7-7700K'
+            '4 0 0 8 i7-7700T i7-7740X i7-7820HK i7-7820HQ i7-7920HQ i7-8550U i7-8557U i7-8559U i7-8565U i7-8569U'
+            '4 0 0 8 i7-8650U i7-8665U i7-8705G i7-8706G i7-8709G i7-8809G'
+            '4 0 4 8 Ultra5226V Ultra5228V Ultra5236V Ultra5238V Ultra5325 Ultra5335 Ultra7256V Ultra7258V Ultra7266V'
+            '4 0 4 8 Ultra7268V Ultra7355 Ultra7365 Ultra9288V'
+            '4 4 0 12 5210H i5-12450H i5-12450HX i5-13420H'
+            '4 4 4 12 Ultra5336H Ultra5338H'
+            '4 8 0 16 5220H i5-1240P i5-12500H i5-1250P i5-12600H i5-12600HX i5-1340P i5-13500H i5-13505H i5-1350P'
+            '4 8 0 16 i5-13600H i7-1260P i7-1270P i7-1360P'
+            '4 8 2 14 Ultra5225H Ultra5235H'
+            '4 8 2 18 Ultra5125H Ultra5135H'
+            '4 8 4 16 Ultra7356H Ultra7366H Ultra9386H UltraX7358H UltraX7358HR UltraX7368H UltraX9378H UltraX9388H'
+            '6 0 0 12 i5-10400 i5-10400F i5-10400T i5-10500 i5-10500H i5-10500T i5-10505 i5-10600 i5-10600K i5-10600KF'
+            '6 0 0 12 i5-10600T i5-11260H i5-11400 i5-11400F i5-11400H i5-11400T i5-11500 i5-11500H i5-11500T i5-11600'
+            '6 0 0 12 i5-11600K i5-11600KF i5-11600T i5-12400 i5-12400F i5-12400T i5-12500 i5-12500T i5-12600 i5-12600T'
+            '6 0 0 12 i7-10710U i7-10750H i7-10810U i7-10850H i7-11600H i7-7800X i7-8086K i7-8700 i7-8700B i7-8700K'
+            '6 0 0 12 i7-8700T i7-8750H i7-8850H i7-9750H i7-9750HF i7-9850H i9-8950HK'
+            '6 4 0 10 Ultra5225 Ultra5225F Ultra5225T'
+            '6 4 0 16 7240H i5-12600K i5-12600KF i5-13400 i5-13400F i5-13400T i5-13450HX i5-14400 i5-14400F i5-14400T'
+            '6 4 0 16 i5-14450HX i7-12650H i7-13620H'
+            '6 8 0 14 Ultra5235 Ultra5235A Ultra5235HX Ultra5235T Ultra5235TA Ultra5245 Ultra5245HX Ultra5245K'
+            '6 8 0 14 Ultra5245KF Ultra5245T'
+            '6 8 0 20 7250H 9270H i5-13500 i5-13500HX i5-13500T i5-13600 i5-13600HX i5-13600K i5-13600KF i5-13600T'
+            '6 8 0 20 i5-14500 i5-14500HX i5-14500T i5-14600 i5-14600K i5-14600KF i5-14600T i7-12650HX i7-12700H'
+            '6 8 0 20 i7-12800H i7-1280P i7-13650HX i7-13700H i7-13705H i7-1370P i7-13800H i9-12900H i9-12900HK'
+            '6 8 0 20 i9-13900H i9-13900HK i9-13905H'
+            '6 8 2 16 Ultra7255H Ultra7265H Ultra9285H'
+            '6 8 2 22 Ultra7155H Ultra7165H Ultra9185H'
+            '6 12 0 18 Ultra5250KFPlus Ultra5250KPlus Ultra7251HX'
+            '8 0 0 16 i7-10700 i7-10700F i7-10700K i7-10700KF i7-10700T i7-10870H i7-10875H i7-11700 i7-11700F i7-11700K'
+            '8 0 0 16 i7-11700KF i7-11700T i7-11800H i7-11850H i7-7820X i7-9800X i9-10885H i9-10980HK i9-11900 i9-11900F'
+            '8 0 0 16 i9-11900H i9-11900K i9-11900KF i9-11900T i9-11950H i9-11980HK i9-9880H i9-9900 i9-9900K i9-9900KF'
+            '8 0 0 16 i9-9900KS i9-9900T i9-9980HK'
+            '8 4 0 20 i7-12700 i7-12700F i7-12700K i7-12700KF i7-12700T'
+            '8 8 0 24 i7-12800HX i7-12850HX i7-13700 i7-13700F i7-13700HX i7-13700K i7-13700KF i7-13700T i7-14650HX'
+            '8 8 0 24 i9-12900 i9-12900F i9-12900HX i9-12900K i9-12900KF i9-12900KS i9-12900T i9-12950HX'
+            '8 12 0 20 Ultra7255HX Ultra7260K Ultra7265 Ultra7265F Ultra7265HX Ultra7265K Ultra7265KF Ultra7265T'
+            '8 12 0 20 Ultra7270HXPlus'
+            '8 12 0 28 i7-13850HX i7-14700 i7-14700F i7-14700HX i7-14700K i7-14700KF i7-14700T'
+            '8 16 0 24 Ultra7270KPlus Ultra9275HX Ultra9285 Ultra9285HX Ultra9285K Ultra9285T Ultra9290HXPlus'
+            '8 16 0 32 i9-13900 i9-13900F i9-13900HX i9-13900K i9-13900KF i9-13900KS i9-13900T i9-13950HX i9-13980HX'
+            '8 16 0 32 i9-14900 i9-14900F i9-14900HX i9-14900K i9-14900KF i9-14900KS i9-14900T'
+        )) {
+            $fast, $efficient, $lp, $threads, $names = $row -split ' ', 5
+            foreach ($sku in ($names -split ' ')) {
+                $map[$sku] = @{ Model=$sku; Fast=[int]$fast; Efficient=[int]$efficient; LP=[int]$lp; Threads=[int]$threads }
+            }
+        }
+        $script:IntelLayouts = $map
+    }
+    $script:IntelLayouts[$model]
+}
+
+# The vendor, product family and usable topology must agree. GPU selection only
+# affects the existing Radeon driver ceiling. No profile writes an affinity mask.
+function Get-CpuWorkerPlan($hw) {
+    $c = $hw.CpuLayout
+    $t = [int]$hw.Threads
+    if (!$c -or $c.Threads -ne $t -or $c.Cores -lt 1 -or $c.Cores -gt $t -or $t -gt 2 * $c.Cores -or
+        $t -gt 64 -or $c.Fast -lt 1 -or $c.Fast -gt $c.Cores -or $c.FastThreads -notin @($c.Fast, (2 * $c.Fast)) -or
+        $c.Classes -notin 1,2,3 -or (($c.Classes -eq 1) -ne ($c.Fast -eq $c.Cores))) { return }
+    if ($c.Classes -eq 1 -and ($c.FastThreads -ne $t -or $c.Middle -ne 0)) { return }
+    if ($c.Classes -gt 1) {
+        $other = $c.Cores - $c.Fast
+        if ($c.Middle -lt 1 -or $c.Middle -gt $other -or (($c.Classes -eq 2) -ne ($c.Middle -eq $other)) -or
+            ($t - $c.FastThreads) -lt $other -or ($t - $c.FastThreads) -gt 2 * $other) { return }
+    }
+    $flags = @{}
+    if ($hw.CpuVendor -eq 'AuthenticAMD' -and $hw.Cpu -match '\bRyzen\b' -and $hw.Cpu -notmatch '\b(Threadripper|Intel)\b') {
+        # The Ryzen preset was sized for two threads per physical core.
+        # With SMT off, keep Auto even if the logical count fits a smaller chip.
+        if ($c.Cores -notin 4,6,8 -or $t -ne 2 * $c.Cores) { return }
+        if ($hw.Cpu -match '\b(\d+)-Core\b' -and [int]$Matches[1] -ne $c.Cores) { return }
+        $profile = 'Ryzen'
+        $flags.JAXE_SUBRENDER_WORKERS = 5
+        $flags.JAXE_PRELOAD_THREADS = [int][Math]::Floor($t / 3)
+        $flags.JAXE_APU_WORKERS = [int][Math]::Floor($t / 4)
+    } elseif ($hw.CpuVendor -eq 'GenuineIntel' -and $hw.Cpu -notmatch '\b(Ryzen|Xeon|Pentium|Celeron|Atom)\b') {
+        $sku = Get-IntelModel $hw.Cpu
+        if (!$sku -or $c.Fast -ne $sku.Fast -or $c.Cores -ne ($sku.Fast + $sku.Efficient + $sku.LP) -or
+            $t -notin @($c.Cores, $sku.Threads)) { return }
+        if ($c.Classes -eq 3 -and ($sku.Efficient -ne $c.Middle -or !$sku.LP)) { return }
+        # Never increase Auto or bypass the Radeon Auto cap by supplying a number.
+        $auto = if ($t -le 12) { [Math]::Max(2, [int][Math]::Floor($t / 2)) }
+                else { [Math]::Min(24, [int][Math]::Floor(3 * $t / 4)) }
+        if ($hw.IsAMD) { $auto = [Math]::Min(8, $auto) }
+        if ($c.Classes -eq 1) {
+            if ($t -ne 2 * $c.Cores) { return }
+            $profile = 'Intel Core'
+            $compile = [Math]::Max(2, [int]$c.Cores - 2)
+            # Offload Opus only on small uniform CPUs. Larger chips and hybrids
+            # retain the engine's audio and recording choices.
+            if ($c.Cores -le 6) { $flags.JAXE_APU_WORKERS = 1 }
+        } else {
+            if ($t -ne $c.FastThreads + $other) { return }
+            $profile = 'Intel hybrid'
+            # Budget one compiler per fast core plus one per pair of cores in
+            # the next class. Do not count SMT siblings or a third (LP) class.
+            # Windows can merge E and LP into one class. When both exist
+            # count only ordinary E-cores even if the OS combines them.
+            $next = if ($sku.Efficient) { $sku.Efficient } else { $c.Middle }
+            $compile = [Math]::Max(2, [int]$c.Fast + [int][Math]::Floor($next / 2))
+            if ($t -gt 16) {
+                $storage = [Math]::Min(8, [int][Math]::Floor($t / 4))
+                if ($hw.RamGB -gt 0 -and $hw.RamGB -le 16) { $storage = [Math]::Min(4, $storage) }
+                elseif ($hw.RamGB -gt 0 -and $hw.RamGB -le 24) { $storage = [Math]::Min(6, $storage) }
+                if ($storage -lt 8) { $flags.JAXE_DSTORAGE_WORKERS = $storage }
+            }
+        }
+        # These changes have measurements for individual models. They do
+        # not transfer to suffix variants or to layouts with HT turned off.
+        if ($t -eq $sku.Threads) {
+            switch ($sku.Model) {
+                'i5-12400F'  { $flags.JAXE_HELPER_PRIORITY = 'above' }
+                'i5-12600K'  { $flags.JAXE_SUBMIT_AHEAD_PRIORITY = 'above' }
+                'i5-13500H'  { $flags.JAXE_TITLE_PRIO_CLAMP = 'normal' }
+                'i5-13600KF' { $flags.JAXE_SUBRENDER_ORDER = '1' }
+            }
+        }
+        if ($compile -lt $auto) { $flags.JAXE_PRELOAD_THREADS = $compile }
+    } else { return }
+    if (!$flags.Count) { return }
+    $id = @('cpu-v4', $profile, $hw.CpuVendor, $hw.IsAMD, $c.Cores, $c.Fast, $c.FastThreads, $c.Classes, $c.Middle) -join '|'
+    @{ Profile = $profile; Id = $id; Flags = $flags }
+}
+
 # Try balancing immediately. Two ordinary benchmark runs can override the
 # hardware default. Never start another game or use unrelated play sessions.
-function Get-RyzenBalance($hw, $s) {
-    $key = @($Version, $hw.Cpu, $hw.Threads, $hw.RamGB, $hw.Gpu, $hw.DriverVersion, $s.WaveWidth) -join '|'
+function Get-CpuBalance($hw, $s, $plan) {
+    $key = @($plan.Id, $Version, $hw.Cpu, $hw.Threads, $hw.RamGB, $hw.Gpu, $hw.DriverVersion, $s.WaveWidth) -join '|'
     $path = Join-Path $Root 'logs\cpu-balance.json'
     $saved = $null
     if ([IO.File]::Exists($path)) {
@@ -1526,24 +1758,49 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # The RX 6000 shader set owns its variants: the lighting fix must not replace them.
     if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
     foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
-    # IsAMD identifies the GPU. Use the processor name for Ryzen desktops and laptops.
-    $canBalance = !$oldEngine -and $hw.Threads -ge 8 -and $hw.Threads -le 16
-    $balance = $extra.JAXE_CPU_BALANCED -eq '1'
+    # Resolve each launch afresh, including preview and shader preparation.
+    # An explicit 1 bypasses the benchmark verdict, never the hardware checks.
     $cpuTrial = $null
-    if ($canBalance -and !$script:IrradianceLimit -and !$extra.Contains('JAXE_CPU_BALANCED') -and $hw.Cpu -match '\bRyzen\b') {
-        $choice = Get-RyzenBalance $hw $s
-        $balance = $choice.Enabled
-        $cpuTrial = $choice.Trial
-    }
-    # Keep the five native recording contexts. Explicit worker settings win.
-    if ($canBalance -and $balance) {
-        $e.JAXE_CPU_BALANCED = '1'
-        $e.JAXE_SUBRENDER_WORKERS = 5
-        if (!$e.Contains('JAXE_PRELOAD_THREADS') -and !$extra.Contains('JAXE_PRELOAD_CPU')) {
-            $e.JAXE_PRELOAD_THREADS = [int][Math]::Floor($hw.Threads / 3)
+    $cpuPolicy = 'standard'
+    $plan = $null
+    if (!$oldEngine -and !$script:IrradianceLimit -and $hw.CpuLayout) {
+        $plan = Get-CpuWorkerPlan $hw
+        if ($plan) {
+            $cpuPolicy = $plan.Profile + ' off'
+            if ($extra.Contains('JAXE_CPU_BALANCED')) {
+                $balance = $extra.JAXE_CPU_BALANCED -eq '1'
+            } else {
+                $choice = Get-CpuBalance $hw $s $plan
+                $balance = $choice.Enabled
+                $cpuTrial = $choice.Trial
+            }
+            if ($balance) {
+                $applied = 0
+                foreach ($k in $plan.Flags.Keys) {
+                    if ($extra.Contains($k)) { continue }
+                    if ($k -eq 'JAXE_SUBRENDER_ORDER' -and $extra.JAXE_SUBRENDER_WORKERS -and $extra.JAXE_SUBRENDER_WORKERS -ne '5') { continue }
+                    if ($k -eq 'JAXE_SUBMIT_AHEAD_PRIORITY' -and $extra.JAXE_SUBMIT_AHEAD -eq '0') { continue }
+                    if ($k -in 'JAXE_HELPER_PRIORITY','JAXE_SUBMIT_AHEAD_PRIORITY' -and $extra.Contains('JAXE_RECORD_PRIORITY')) { continue }
+                    if ($k -eq 'JAXE_PRELOAD_THREADS' -and ($e.Contains($k) -or $extra.Contains('JAXE_PRELOAD_CPU'))) { continue }
+                    $e[$k] = $plan.Flags[$k]
+                    $applied++
+                }
+                if ($applied) {
+                    $e.JAXE_CPU_BALANCED = '1'
+                    $cpuPolicy = $plan.Profile + ' on'
+                } else { $cpuPolicy = $plan.Profile + ' overridden' }
+            }
         }
-        $e.JAXE_APU_WORKERS = [int][Math]::Floor($hw.Threads / 4)
     }
+    # A saved override copied from another PC must never enable a model-specific
+    # switch on unrelated hardware, even when the profile was forced on.
+    foreach ($k in 'JAXE_HELPER_PRIORITY','JAXE_SUBMIT_AHEAD_PRIORITY','JAXE_SUBRENDER_ORDER') {
+        if (!$plan -or !$plan.Flags.Contains($k)) { $extra.Remove($k) }
+    }
+    if ($extra.JAXE_TITLE_PRIO_CLAMP -eq 'normal' -and (!$plan -or !$plan.Flags.Contains('JAXE_TITLE_PRIO_CLAMP'))) {
+        $extra.Remove('JAXE_TITLE_PRIO_CLAMP')
+    }
+    $extra.Remove('JAXE_CPU_BALANCED')  # Launcher control. Only mark an applied plan.
     # Only RX 9000 on the current engine has gameplay evidence. A custom shader
     # directory owns its own variants. Never reinterpret the RX 6000 package.
     # Allow for the extra 1.3 GB measured on the RX 9070 XT.
@@ -1606,6 +1863,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         if ($amdnr.Fsr4Fast -and $amdnr.Fsr4Fast -ne 'Off (Stock)') { $nrTags += "FSR4 $($amdnr.Fsr4Fast)" }
         $sum += ', AMD-NR' + $(if ($nrTags.Count) { ' (' + ($nrTags -join ', ') + ')' } else { '' })
     }
+    if ($cpuPolicy -ne 'standard') { $sum += ', CPU balancing ' + $cpuPolicy }
     if ($s.Compile -eq 'Smooth') { $sum += ', smooth compiles' }
     if ($s.DebugMode -eq 'On') { $sum += ', DEBUG MODE (slower)' }
     # Multiplayer leaves both mod menus out (Start-Game): say so here, or F5/F12 silently do nothing.
@@ -1641,7 +1899,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
         $sum += ', BENCHMARK RUN'
     }
     $l = [pscustomobject]@{ Env = $e; Cmd = $cmd; Game = $game; Summary = $sum; Opti = $opti; AmdNr = $amdnr
-        FirstDred = $firstDred; CaptureOnce = $captureOnce
+        FirstDred = $firstDred; CaptureOnce = $captureOnce; CpuPolicy = $cpuPolicy
         LightingAvailable = $lightingAvailable; LightingDefault = $lightingDefault; LightingConflicts = $lightingConflicts }
     Set-FrameGenKey $l
     $l
@@ -3484,6 +3742,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
         elseif ($env:JAXE_SHADER_REPLACE) { $env:JAXE_SHADER_REPLACE } else { Join-Path $Bin 'shader-replace' }
     $rxStamp = if ($Exe -like '*jaxe-rx6000*') { Get-Content -LiteralPath $Rx6000Stamp -ErrorAction SilentlyContinue }
     @("$($hw.Cpu) | $($hw.Threads) threads | $($hw.RamGB) GB RAM | $($hw.Gpu) $($hw.Gen) $($hw.VramGB) GB", $l.Summary,
+        "cpuPolicy=$($l.CpuPolicy) vendor=$($hw.CpuVendor) cores=$($hw.CpuLayout.Cores) fastest=$($hw.CpuLayout.Fast) fastThreads=$($hw.CpuLayout.FastThreads) classes=$($hw.CpuLayout.Classes)",
         "engine=$Exe sha256=$engineHash rxStamp=$rxStamp flareControl=$hasFlare", "shaderDirectory=$shaderPath", "command: $($l.Cmd -join ' ')") +
         ($l.Game.GetEnumerator() | Sort-Object Name | ForEach-Object { "game: $($_.Name) = $($_.Value)" }) +
         (Get-ChildItem env: | Where-Object Name -match '^JAXE_' | Sort-Object Name | ForEach-Object {
@@ -10695,8 +10954,11 @@ function Show-SwitchesGuide {
         ,@('JAXE_RT_FAST_BUILD', '1', 'Testing: ray tracing structures built faster but traced slower.')
         ,@('JAXE_ASTRA_RETICLE_RELAY', '0', 'Turns off the RX 9000 weapon reticle fix (alternate reticle rendering, credit Guru#3934). On by default on RX 9000.')
         ,@('JAXE_CORES', 'free', 'Leave unset for automatic CPU placement. Try free for Windows scheduling, split_l3 for separate task and recording pools, fast for preferred cores or title for the game core mapping.')
-        ,@('JAXE_DSTORAGE_WORKERS', '4', 'Storage decompression workers. The current engine uses 3 on 12 threads and 4 on 16. Compare 4 with 8 on a 16-thread CPU. Watch for late textures.')
-        ,@('JAXE_CPU_BALANCED', '0', 'Automatic on Ryzen with 8-16 threads. Two standard benchmark runs check FPS and 1% lows. Set 0 to disable or 1 to force on 8-16 threads. Individual worker settings win.')
+        ,@('JAXE_DSTORAGE_WORKERS', '4', 'Storage decompression workers. The current engine uses 3 on 12 threads and 4 on 16. Larger Intel hybrids also consider RAM. Watch for late textures.')
+        ,@('JAXE_HELPER_PRIORITY', 'auto', 'Shadow refresh and submission helpers. The i5-12400F uses above normal. Use auto for the original priority.')
+        ,@('JAXE_SUBMIT_AHEAD_PRIORITY', 'highest', 'Submit-ahead thread only. The i5-12600K uses above normal. Use highest for the original priority.')
+        ,@('JAXE_SUBRENDER_ORDER', '0', 'The i5-13600KF starts longer ready recording jobs earlier. Set 0 to keep queue order.')
+        ,@('JAXE_CPU_BALANCED', '0', 'Automatic for eligible Ryzen and Intel CPUs. Two standard benchmark runs compare FPS and 1% lows. Set 0 to disable or 1 to use the matching profile regardless of the result. Individual worker settings win.')
         ,@('JAXE_APU_WORKERS', '1', 'Sound: Opus decoding on our own time-critical thread instead of the game''s (0-4 workers, 0 = off). For crackling sound.')
         ,@('JAXE_DSP_THREAD', '1', 'Sound: reverb computed on our own sound thread instead of the game''s mixer thread. For crackling sound.')
         ,@('JAXE_SOUND_PACERS', '16', 'Sound: how many sound pacers may run in Windows'' Pro Audio class at once (default 3). 16 with the two above stopped crackle.')
@@ -10723,7 +10985,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRELOAD_THREADS', 'medium', 'Shader build threads: low, medium or max. Fewer helps when a compile crashes (amdxc64) or CPU and RAM are tight.')
         ,@('JAXE_LOAD_RESET', '0', '0 turns off the automatic frame reset after loads (the launcher sets it on cards under 12 GB).')
         ,@('JAXE_HEAP_FIRST_LANE', '1', 'AMD crash fix, part 1: descriptor heap indices read as one value per wave. 0 forces it off.')
-        ,@('JAXE_TITLE_PRIO_CLAMP', '1', 'The title''s thread priorities held at above normal at most: the threads it lifts to the highest crowd out the ones it waits for (the priority inversion; in the reference build the frames over 50 ms fell from 13-28 % to 2 %). 0 turns it off.')
+        ,@('JAXE_TITLE_PRIO_CLAMP', '1', 'Title thread limit. The i5-13500H uses normal, other CPUs use above normal. Set 0 to disable the limit. Time-critical audio stays unchanged.')
         ,@('JAXE_SOUND_THREADS', '1', 'The title''s sound threads in Windows'' class for sound threads (Pro Audio): the mixer, what paces it and the XMA decoder. At normal priority the sound breaks up (130-190 holes of 10 ms in 10 s in the reference build, 6-22 in this class). 0 turns it off.')
         ,@('JAXE_XMA_PRIORITY', '1', 'The XMA decoder thread''s priority: -2 to 2. Not given: the sound class and a time-critical priority.')
         ,@('JAXE_OPT_FENCE_WAIT', '1', 'The title''s fence wait reads the fence''s value straight from the memory the card sees: a fence already reached costs one load instead of a kernel wait. 0 turns the detour off (use it if the game misbehaves).')

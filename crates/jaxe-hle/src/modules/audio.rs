@@ -834,11 +834,7 @@ fn step(index: u32, context: Context, voice: &mut Voice, ring: &Mutex<Taken>) ->
     let Some(out) = heap_bytes(address as u32, BLOCK_BYTES) else {
         return false;
     };
-    for pair in out.as_chunks_mut::<2>().0 {
-        let sample = voice.pcm.pop_front().unwrap_or(0);
-        voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
-        pair.copy_from_slice(&sample.to_le_bytes());
-    }
+    voice.trace.peak = write_pcm_block(&mut voice.pcm, voice.trace.peak, out);
     voice.trace.produced += SAMPLES_PER_BLOCK / context.channels();
     let write = (write + 1) % size;
     let _ring = lock(ring);
@@ -848,6 +844,26 @@ fn step(index: u32, context: Context, voice: &mut Voice, ring: &Mutex<Taken>) ->
         context.set_field(1, 31, 1, 0);
     }
     true
+}
+
+/// Write a block before publishing the new ring index. The two slices
+/// cover wrapped PCM without moving the queue or popping per sample.
+/// As in vodka 7c6c5d18, consume only samples that reached the destination.
+fn write_pcm_block(pcm: &mut VecDeque<i16>, mut peak: i16, out: &mut [u8]) -> i16 {
+    debug_assert_eq!(out.len(), BLOCK_BYTES);
+    let used = pcm.len().min(SAMPLES_PER_BLOCK);
+    let (a, b) = pcm.as_slices();
+    let first = used.min(a.len());
+    let (x, y) = out[..used * 2].split_at_mut(first * 2);
+    for (dst, src) in [(x, &a[..first]), (y, &b[..used - first])] {
+        for (pair, &sample) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
+            pair.copy_from_slice(&sample.to_le_bytes());
+            peak = peak.max(sample.saturating_abs());
+        }
+    }
+    out[used * 2..].fill(0);
+    pcm.drain(..used);
+    peak
 }
 
 /// Decodes the next frame of the current input into `voice.pcm`; false
@@ -1430,6 +1446,37 @@ pub(crate) fn module() -> HleModule {
             hle_export!(ApuMapApuAddress),
             hle_export!(ApuMapVirtualAddress),
         ],
+    }
+}
+
+#[test]
+fn pcm_block_matches_popping_across_wraps_and_tails() {
+    for n in [0, 1, 2, 63, 127, 128, 129, 255, 260] {
+        for split in 1..=n.max(1) {
+            let mut pcm = VecDeque::with_capacity(512);
+            let start = pcm.capacity() - split;
+            pcm.resize(start, 0i16);
+            pcm.extend((0..split.min(n)).map(|j| (j * 1937 + 7) as i16));
+            pcm.drain(..start);
+            pcm.extend((split..n).map(|j| (j * 1937 + 7) as i16));
+            if n > 0 && split % 3 == 0 {
+                pcm[split - 1] = i16::MIN;
+            }
+            assert_eq!(pcm.as_slices().0.len(), split.min(n));
+            let mut reference = pcm.clone();
+            let mut expected = [0; BLOCK_BYTES];
+            let mut got = [0xff; BLOCK_BYTES];
+            let initial = if split % 2 == 0 { 31000 } else { 0 };
+            let mut peak = initial;
+            for pair in expected.as_chunks_mut::<2>().0 {
+                let v = reference.pop_front().unwrap_or(0);
+                pair.copy_from_slice(&v.to_le_bytes());
+                peak = peak.max(v.saturating_abs());
+            }
+            assert_eq!(write_pcm_block(&mut pcm, initial, &mut got), peak);
+            assert_eq!(got, expected);
+            assert_eq!(pcm, reference);
+        }
     }
 }
 

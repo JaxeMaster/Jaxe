@@ -48,47 +48,113 @@ To inspect the host without launching a game, run
 
 ## Worker budgets
 
-The launcher leaves storage sizing to the current engine through 16 logical
-processors. Above 16 it requests eight workers. Direct launches above 16
-retain the RAM-based limit. The older RX 6000 package keeps its launcher
-request of eight above 12. An explicit storage count always wins.
+The Windows launcher chooses a worker budget automatically on the current
+engine. It checks the CPU manufacturer and name, then cross-checks physical
+cores, logical processors and Windows efficiency classes against the process
+affinity mask. The GPU does not select a CPU family. If the readings disagree,
+the mask excludes processors, a process CPU set is selected, or the topology
+spans multiple processor groups or sockets, the launcher skips CPU-specific
+tuning. The RX 6000 rollback engine and irradiance diagnostic runs retain
+their own settings.
 
-On the current engine the launcher automatically enables balancing for
-Ryzen desktops and laptops with 8–16 logical processors. It reads the CPU
-name from Windows independently of the graphics card. The preset keeps
-the five native recording contexts, assigns one shader and pipeline worker
-per three processors and moves Opus decoding to one worker per four
-processors, rounding down. Jaxe records graphics commands on the title's
-recording threads. The shader count controls a separate pool. The preset
-leaves XMA, DSP, storage priority and Radeon driver limits alone.
+| Detected CPU | Automatic changes |
+| --- | --- |
+| Ryzen, 4, 6 or 8 cores with SMT on | Five recording contexts, one compiler per three threads and one Opus worker per four threads, rounded down. Excludes Threadripper. |
+| Recognized uniform Intel Core i, 4 or 6 cores with HT on | One Opus worker. Limit compilers to physical cores minus two, with a minimum of two. |
+| Recognized uniform Intel Core i, 8 cores with HT on | Apply the same compiler ceiling and leave audio alone. |
+| Listed Intel Core or Arc G3 with two or three efficiency classes | Allow one compiler per fastest core plus one per pair of cores in the next class, with a minimum of two. Ignore SMT siblings and any third class in this calculation. Keep audio and recording at their standard settings. |
+| Other CPUs and ambiguous layouts | Keep standard settings. |
 
-| Logical processors | Default storage workers | Preset recording | Preset shader and pipeline | Preset Opus |
-| --- | --- | --- | --- | --- |
-| 8 | 2 | 5 | 2 | 2 |
-| 12 | 3 | 5 | 4 | 3 |
-| 16 | 4 | 5 | 5 | 4 |
+The Intel model lookup covers 184 uniform and 217 hybrid desktop and mobile
+models from the [Intel catalog](https://www.intel.com/content/www/us/en/ark.html).
+It preserves model suffixes. The detected physical count and fast-core count
+must match the listing. On three-class CPUs the two slower class sizes must
+also agree. If Windows combines E and LP cores, the model's ordinary E count
+limits compilation. For CPUs with only fast and LP cores, the second class
+is the LP class. The launcher leaves unknown models on standard settings.
+Ryzen uses its own family, physical core and SMT checks. If its brand string
+includes a physical core count, that must agree with Windows too.
+
+Intel compiler limits only take effect below the engine's Auto worker count,
+including the Radeon ceiling of eight. For example, an i5-12400F with 6 cores
+and 12 threads gets four compilers and one Opus worker. With HT off, it
+keeps Auto. Uniform Intel models must also match their listed physical
+core count. Disabling E-cores on an i5-12600K cannot select the i5-12600
+preset. With SMT off, an 8-core Ryzen keeps Auto even though its thread
+count matches a 4-core Ryzen with SMT. The hybrid Intel calculation works
+with or without HT. It counts fast cores directly, then checks the available
+threads for the Auto ceiling and storage budget. The launcher leaves CPU
+placement to the engine and Windows.
+
+Storage stays under engine control through 16 logical processors. Above 16,
+the launcher normally requests eight workers. For Intel hybrids above 16,
+limit that request to one worker per four threads, rounded down, and at most
+four with up to 16 GB of RAM or six with up to 24 GB. For example, a 6P+8E+2LP
+laptop with 22 threads and 16 GB gets four storage workers. On the rollback
+engine the original eight-worker request above 12 threads still applies.
 
 Explicit shader build settings and individual Advanced switches take
-precedence. `JAXE_CPU_BALANCED=0` disables the preset. `JAXE_CPU_BALANCED=1`
-enables it on any CPU with 8–16 threads on the current engine. Direct
-launches can reproduce the table by setting `JAXE_SUBRENDER_WORKERS`,
-`JAXE_PRELOAD_THREADS` and `JAXE_APU_WORKERS` individually.
+precedence. `JAXE_CPU_BALANCED=0` disables the profile. A value of `1`
+uses the matching profile even after a negative comparison. It cannot
+bypass CPU checks. The launch summary and log show the selected policy.
+Direct engine launches keep their own defaults.
+
+### Model-specific scheduling
+
+These additions are automatic on the current Windows launcher with the full
+listed core and thread counts. Turning off HT, hiding cores, selecting an
+unrelated suffix or using an inconsistent layout skips the model addition.
+The normal hybrid worker calculation can still apply with HT off.
+
+| Model | Launcher choice | Scope and evidence |
+| --- | --- | --- |
+| i5-12400F | `JAXE_HELPER_PRIORITY=above` | Raise the wide refresh pool, lander and late helper to above normal. Keep the dedicated submit thread at its existing priority. [VIctory-INTEL 80c70b71](https://github.com/djesseazy/VIctory-INTEL/commit/80c70b719f2cd0c21d7acbb2b19caccc469b43ba) |
+| i5-12600K | `JAXE_SUBMIT_AHEAD_PRIORITY=above` | Lower only the dedicated submit-ahead thread from highest to above normal. Keep existing eager close behavior. [vodka e4ac1e54](https://github.com/skuza-oss/vodka/pull/3252) |
+| i5-13500H | `JAXE_TITLE_PRIO_CLAMP=normal` | Cap normal game priority requests at normal. Keep lower priorities, time-critical audio and background mode unchanged. [JustCity faa9574a](https://github.com/JustNowaa/JustCity/commit/faa9574abc55d267ec4db2184240ba7256a95a09) |
+| i5-13600KF | `JAXE_SUBRENDER_ORDER=1` | Let one long, ready recording task start early at a time. [clancy-larp 43b986fd](https://github.com/ka1qux/clancy-larp/commit/43b986fded0c9d6d1b60d6ec66da2c92ef6e2a82) |
+
+The recording scheduler checks the supported game build and both queue call
+sites. It measures phase duration, looks ahead up to 24 queued tasks within
+the current batch and considers ready work averaging at least 3 ms. It keeps
+the next dequeue in FIFO order after a promotion. It leaves wake events,
+submission order and affinity unchanged. The upstream result used a CPU
+affinity restriction. Jaxe makes no such restriction. These are candidate
+settings for local comparison, with no guaranteed frame-rate gain.
+
+To keep the previous behavior for one addition, use `auto` for helper
+priority, `highest` for submit priority, `1` for the title limit or `0`
+for recording order. An explicit recording priority overrides automatic
+helper and submit choices. Explicit expanded recording counts skip automatic
+ordering. The new switches require a matching engine and launcher build.
+
+### Changes shared by all CPUs
+
+The shadow merge streams unbounded comparisons and stops the budgeted
+scan before staging an excess range. It keeps the existing settle fallback
+and selects SIMD from actual CPU features. The XMA output stage reads up to
+two contiguous PCM slices and drains the written samples together. Both
+paths run automatically, independently of the worker profile.
+See [vodka 65921bd0](https://github.com/skuza-oss/vodka/pull/2057) and
+[vodka 7c6c5d18](https://github.com/skuza-oss/vodka/pull/2710).
 
 ### Checking the preset on your PC
 
-Balancing starts on for eligible Ryzen PCs. No extra game starts are
-scheduled. With **Shader build threads** on Auto, empty Advanced switches
-and the same power mode, choose **Run benchmark** twice. The first complete
-lap measures balancing and the second measures the original recording,
-shader and audio settings. Both use the same storage budget and placement.
+Balancing starts on when a profile applies. The launcher never schedules
+extra game starts. Scoring requires an engine with the `bench` feature
+(`cargo build --release --locked -p jaxe --features bench`). A plain release
+build still picks profiles, but cannot write the performance log for this
+comparison. With **Shader build threads** on Auto, empty Advanced
+switches and the same power mode, choose **Run benchmark** twice. The first
+complete lap measures balancing and the second uses standard settings.
 The comparison skips failed runs, respawns and custom benchmark overrides.
 
 The launcher keeps balancing on if average FPS improves by at least 2%
 and the 1% low holds or improves. Otherwise it switches off. The 2% margin
 is a heuristic for run-to-run variation. Two runs can still be affected by
 cache warm-up, background load and the benchmark's 60 FPS cap. The result
-applies to the same launcher version, CPU, thread count, RAM, GPU, driver
-and shader wave width. Delete `logs\cpu-balance.json` to repeat the pair.
+applies to the same policy, CPU topology, launcher version, CPU, thread count,
+RAM, GPU, driver and shader wave width. Delete `logs\cpu-balance.json` to
+repeat the pair.
 
 For a separate storage test, set `JAXE_CPU_BALANCED=0` and compare
 `JAXE_DSTORAGE_WORKERS=4` with `8` on 16 threads.

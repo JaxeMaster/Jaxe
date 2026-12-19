@@ -7596,6 +7596,7 @@ static LAND_STATS: [std::sync::atomic::AtomicU64; 2] =
 /// process ends it.
 fn lander() {
     frame_thread();
+    crate::perf_flags::helper_priority();
     loop {
         let landed = {
             let mut line = line();
@@ -7635,6 +7636,7 @@ fn lander() {
 /// hold). It never ends; the process ends it.
 fn late_helper() {
     frame_thread();
+    crate::perf_flags::helper_priority();
     loop {
         {
             let mut line = line();

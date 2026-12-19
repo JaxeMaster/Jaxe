@@ -176,6 +176,32 @@ fn level_of(v: Option<&str>) -> Option<i32> {
     }
 }
 
+/// Give the dedicated submit worker and the threads it can wait on
+/// independent controls. Keep the existing highest submit priority and
+/// inherited helper priority unless the launcher selected a matching SKU.
+/// See VIctory-INTEL 80c70b71 and vodka e4ac1e54.
+pub(crate) fn helper_priority() {
+    apply_priority("JAXE_HELPER_PRIORITY", None);
+}
+
+pub(crate) fn submit_priority() {
+    use windows::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
+    apply_priority("JAXE_SUBMIT_AHEAD_PRIORITY", Some(THREAD_PRIORITY_HIGHEST.0));
+}
+
+fn apply_priority(key: &str, fallback: Option<i32>) {
+    use windows::Win32::System::Threading::*;
+    let Some(level) = level_of(std::env::var(key).ok().as_deref()).or(fallback) else {
+        return;
+    };
+    // SAFETY: this is the current worker's pseudo-handle, used only at startup.
+    if let Err(error) = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY(level)) } {
+        tracing::warn!(key, level, %error, "could not set worker priority");
+    } else {
+        tracing::info!(key, level, "worker priority selected");
+    }
+}
+
 /// `JAXE_RECYCLE_PRIORITY=above` / `highest`: the command list recyclers, which
 /// the submitting thread always waits for (fork and join), run at that priority
 /// so the title's raised threads do not hold the join up. Unset: as spawned.

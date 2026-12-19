@@ -9,7 +9,7 @@ foreach ($fn in $ast.FindAll({
     param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $n.Name -in 'Set-UploadPolicy','ConvertFrom-GpuProbe','Start-RebarProbe','Set-RebarStatus',
-            'Get-RebarSystem','Get-RebarDetails','Get-RebarDriver','Get-Hardware','New-RebarButton','New-RebarDialog',
+            'Get-RebarSystem','Get-RebarDetails','Get-RebarDriver','Get-Hardware','Get-CpuLayout','New-RebarButton','New-RebarDialog',
             'Get-UiOwner','New-UiDialog','Add-DialogButton','TL'
 }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
 
