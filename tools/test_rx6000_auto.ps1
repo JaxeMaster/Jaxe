@@ -6,7 +6,7 @@ if ($errors) { throw $errors[0] }
 foreach ($helper in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
-        'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+        'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }

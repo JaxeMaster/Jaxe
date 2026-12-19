@@ -8,7 +8,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw ($errors -join "`n") }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-         $node.Name -in 'Get-LinkedFrameGen','Set-StreamPolicy','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Select-PlayEngine','Test-MeshGuardGpu','Test-WantOldEngine','Set-UploadPolicy','Get-CpuLayout','Get-IntelModel','Get-CpuWorkerPlan','Get-CpuBalance','Get-Launch','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
+         $node.Name -in 'Get-LinkedFrameGen','Set-StreamPolicy','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Select-PlayEngine','Test-MeshGuardGpu','Test-WantOldEngine','Set-UploadPolicy','Get-CpuLayout','Get-IntelModel','Get-CpuWorkerPlan','Get-CpuBalance','Get-Launch','Set-ReflectionSettings','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex') -or
         ($node -is [System.Management.Automation.Language.AssignmentStatementAst] -and

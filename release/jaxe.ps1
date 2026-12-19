@@ -438,9 +438,12 @@ function Load-Settings {
     # Scripted pad presses are the Tune benchmark's alone: one left in the switches (a Tune ended early) would press
     # A by itself in play.
     if (-not $NoGui) { $s.Extra = Get-UserSwitches $s.Extra }
-    # Ultra is not offered at all (players' crashes and broken pictures came mostly from it): a saved ultra detail goes
-    # to high, the Ultra PC console and profile to the series profile.
-    foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') { $s[$k] = 'high' } }
+    # Reflections offers Ultra again. Keep migrating the other retired Ultra choices.
+    foreach ($k in @($s.Keys)) {
+        if ($k -like 'D_*' -and [string]$s[$k] -match '^\W*ultra$') {
+            $s[$k] = if ($k -eq 'D_reflection_quality') { 'ultra' } else { 'high' }
+        }
+    }
     if ([string]$s.Console -match 'Ultra') { $s.Console = 'Profile' }
     if ($s.Profile -eq 'Ultra') { $s.Profile = 'Auto' }
     $s.ShowUltraPill = 'Off'
@@ -1334,6 +1337,16 @@ function Get-CpuBalance($hw, $s, $plan) {
     return @{ Enabled = $true }
 }
 
+function Set-ReflectionSettings($game, $s, $low) {
+    # Ultra traces car paint at full size at GI High (larp PR #46, GPL-3.0-or-later).
+    # Only adjust Low end's automatic GI. An explicit GI choice always wins.
+    $full = $game['reflection_quality'] -eq 'ultra'
+    $game['full_size_reflections'] = if ($full) { 'on' } else { 'off' }
+    if ($low -and $s.D_global_illumination_quality -eq 'Profile') {
+        $game['global_illumination_quality'] = if ($full) { 'high' } else { $LowGame.global_illumination_quality }
+    }
+}
+
 function Get-Launch($hw, $s, [switch]$ForGame) {
     $s = Resolve-AmdNrQuick $s $hw
     # Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
@@ -1354,17 +1367,7 @@ function Get-Launch($hw, $s, [switch]$ForGame) {
     # and less GPU time. The Detail page still sets them.
     if ($hw.Gen -in 'RDNA2', 'RDNA3', 'RDNA3.5') { $game['directional_shadow_quality'] = 'medium' }
     foreach ($k in @($s.Keys)) { if ($k -like 'D_*' -and $s[$k] -and $s[$k] -ne 'Profile') { $game[$k.Substring(2)] = (Remove-Star $s[$k]) } }
-    # Ultra reflections: also turns on full-size car-paint reflections at GI High (ported from larp PR #46,
-    # GPL-3.0-or-later; glass and water stay half-size). If the profile lowered GI below High (Low end) and the
-    # player left GI on Profile, raise GI to high so Ultra reflections take effect.
-    if ($game['reflection_quality'] -eq 'ultra') {
-        $game['full_size_reflections'] = 'on'
-        if ($s.D_global_illumination_quality -eq 'Profile' -and $game['global_illumination_quality'] -in 'low', 'medium') {
-            $game['global_illumination_quality'] = 'high'
-        }
-    } else {
-        $game['full_size_reflections'] = 'off'
-    }
+    Set-ReflectionSettings $game $s $low
     # Draw distance / crowd / traffic (Detail page, as vodka-amd offers them; 100% = unchanged). Draw distance scales the
     # world detail distance picked above (the title's own 1 where none is); crowd and traffic thin the title's ambient
     # pedestrians and vehicles live (engine hooks, ported from larp-amd). Lower = more fps in busy streets.
@@ -2027,7 +2030,7 @@ function Sync-FromGameNow {
 # Shared with headless launches so a live F10 adjustment survives the next start.
 $FlareChoices = @('Profile', '0.0', '0.05', '0.1', '0.15', '0.2', '0.25', '0.3', '0.35', '0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8', '0.85', '0.9', '0.95', '1.0')
 function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
-    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices } }
+    if ($null -eq $choices) { $choices = @{ D_lens_flare_intensity = $FlareChoices; D_reflection_quality = @('low','medium','high','ultra') } }
     if (-not $TitleId) { return }
     $dir = Join-Path $SettingsRoot "$TitleId"
     $file = Join-Path $dir 'settings.ini'
@@ -2037,6 +2040,8 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
     $wrote = @{}
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
     $taken = $false
+    $reflectionChanged = $false
+    $write = [ordered]@{}
     foreach ($k in @($game.Keys)) { $game[$k] = Remove-Star $game[$k] }
     foreach ($k in @($game.Keys)) {
         $pattern = "(?m)^[ \t]*$k[ \t]*=[ \t]*([^\r\n]*?)[ \t]*\r?$"
@@ -2044,6 +2049,9 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         $inFile = if ($m.Success) { $m.Groups[1].Value } else { $null }
         $d = "D_$k"
         $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
+        if ($k -eq 'reflection_quality' -and $wrote.ContainsKey("pick_$d") -and $s[$d] -ne $wrote["pick_$d"]) {
+            $take = $false
+        }
         if ($k -eq 'lens_flare_intensity') {
             # Keep manual values on first launch. A deliberate reset to Profile wins over F10.
             $same = if ($wrote.ContainsKey("pick_$d")) { $s[$d] -eq $wrote["pick_$d"] }
@@ -2052,10 +2060,19 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
         }
         if (-not $TuneStep -and $null -ne $inFile -and $take -and $s.Contains($d) -and $choices.ContainsKey($d) -and @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile }).Count -gt 0) {
             $s[$d] = @($choices[$d] | Where-Object { (Remove-Star $_) -eq $inFile })[0]; $game[$k] = $inFile; $taken = $true
+            if ($k -eq 'reflection_quality') { $reflectionChanged = $true }
             if ($boxes -and $boxes.Contains($d)) { Set-Val $d }
             continue
         }
-        if ($m.Success) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
+        $write[$k] = $m.Success
+    }
+    # F10 may have changed both reflection quality and GI. Resolve the pair
+    # before writing either derived value, regardless of key order.
+    if ($reflectionChanged -and $game.Contains('full_size_reflections')) {
+        Set-ReflectionSettings $game $s ((Get-Profile $hw $s) -eq 'Low end')
+    }
+    foreach ($k in $write.Keys) {
+        if ($write[$k]) { $text = [regex]::Replace($text, "(?m)^[ \t]*$k[ \t]*=[^\r\n]*", "$k = $($game[$k])") }
         else { $text = $text.TrimEnd() + "`r`n$k = $($game[$k])`r`n" }
     }
     if ($taken) { Save-Settings $s }
@@ -2067,7 +2084,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot) {
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'Window', 'FrameRate', 'AntiLag', 'D_reflection_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
