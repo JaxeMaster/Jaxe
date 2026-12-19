@@ -154,9 +154,14 @@ function Get-SaveDirectories($Path) {
 
 # Whether a saves folder holds at least one save slot (an empty one is left by a run outside the launcher).
 function Test-HasSaves($saves) {
-    # Hidden slots count too. An incomplete scan cannot establish that the tree is empty.
-    (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop) -and
-        @(Get-ChildItem -LiteralPath $saves -Recurse -Directory -Force -ErrorAction Stop | Where-Object Name -match '^(SARC\d+|Player)~').Count -gt 0
+    # Use the same bounded traversal as save discovery: PowerShell 5.1's
+    # -Recurse does not reliably follow directory junctions and symlinks.
+    # Let access errors propagate; an incomplete scan must never look empty.
+    if (-not (Test-Path -LiteralPath $saves -PathType Container -ErrorAction Stop)) { return $false }
+    foreach ($dir in Get-SaveDirectories $saves) {
+        if ($dir.Name -match '^(SARC\d+|Player)~') { return $true }
+    }
+    return $false
 }
 
 # Stage the replacement before changing the active path. Never overwrite another install's progress.
@@ -4563,7 +4568,10 @@ function Import-SaveFrom($file, $quiet, [switch]$Restore) {
         } else {
             # Loose slots and presets can have arbitrary wrapper directories.
             if ($stage.StartsWith($src.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Select a specific save folder.' }
-            $dirs = @(Get-ChildItem -LiteralPath $src -Directory -Recurse | Where-Object Name -match '^(SARC\d+|Player)~')
+            # Find slots through the bounded link-aware walker. A broken or
+            # inaccessible branch raises a useful import error instead of
+            # silently producing a partial save set.
+            $dirs = @(Get-SaveDirectories $src | Where-Object Name -match '^(SARC\d+|Player)~')
             if ($dirs.FullName -like '*blyatware*') { throw 'This launcher is excluded from save imports.' }
             if (!$dirs.Count) { throw 'No save slots found. Select a folder containing SARC or Player folders.' }
             if (@($dirs | ForEach-Object { $_.Parent.FullName } | Select-Object -Unique).Count -gt 1) { throw 'Multiple profiles found. Select a single save folder.' }
