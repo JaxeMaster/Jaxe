@@ -39,7 +39,8 @@ function Set-OptiScaler { $true }
 function Get-Val($control) { $control }
 function Set-Val($key) { $boxes[$key] = $s[$key] }
 function Show-Tier { if (!$boxes) { throw 'Tried to refresh a missing window' }; Read-Form }
-function Show-Msg { 'Yes' }
+function TL($key,$fallback) { $fallback }
+function Show-Msg($text) { $script:messages += @($text); 'Yes' }
 function Measure-RunFps { $readings.Dequeue() }
 function Start-Process($RedirectStandardError) {
     if ($script:failStart) { throw 'Simulated launch failure' }
@@ -227,6 +228,22 @@ try {
         $boxes[$mode] = 'Off'
         Read-Form
     }
+
+    # A missing patched core only excludes a requested menu in multiplayer.
+    $script:uiReadyForMsg = $true
+    $mp = @{}
+    foreach ($k in $s.Keys) { $mp[$k] = $s[$k] }
+    $mp.Multiplayer = 'On'
+    $mp.Mods = 'On'
+    foreach ($menu in 'Off','On') {
+        $mp.ModMenu = $menu
+        $script:messages = @()
+        $p = Start-Game $mp $hw
+        $warned = [bool]($script:messages -match 'VISE.*[Mm]ultiplayer')
+        if ($warned -ne ($menu -eq 'On')) { throw "Missing or unexpected VISE warning for $menu" }
+        if ($mp.ModMenu -ne $menu -or $mp.Multiplayer -ne 'On') { throw 'Saved multiplayer choices changed' }
+    }
+    $script:uiReadyForMsg = $false
 
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null

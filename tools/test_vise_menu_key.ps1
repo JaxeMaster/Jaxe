@@ -4,12 +4,16 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot '..\release\jaxe.ps1'), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Set-Vise','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey'
+$functions = 'Set-Vise','Update-ViseNow','Get-Sha256','Read-ViseMenuProfile','Initialize-ViseMenuKey'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $functions
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
+# Reproduce a file disappearing after the bundle check without downloading anything.
+$ViseNeed = @('xinput1_4.dll', 'vise_core.dll', 'plugins\vise-menu.asi')
 function Get-Vise { $true }
+function Get-Process {}
+function Show-Msg($text,$buttons,$icon) { $script:message = $text; $script:icon = $icon }
 function Assert-Vise($ok, $case) { if (!$ok) { throw "$case ($script:viseNote)" } }
 $Root = Join-Path $env:TEMP ('jaxe-vise-key-' + [guid]::NewGuid().ToString('N'))
 $Bin = Join-Path $Root 'bin'
@@ -67,6 +71,23 @@ try {
     Assert-Vise ((Set-Vise $true) -eq $true) 'Re-enable after update'
     Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) 'Update must preserve saved Insert'
     Assert-Vise (!(Get-ChildItem -LiteralPath "$Bin\plugins" -Filter '*.tmp')) 'No leftover staging files'
+    $s = @{ModMenu='On'}
+    [IO.File]::Delete("$ViseDir\plugins\vise-menu.asi")
+    Update-ViseNow
+    Assert-Vise ($script:icon -eq 'Warning' -and $script:message -match 'vise-menu\.asi') 'Manual repair reported success for a missing menu'
+    [IO.File]::WriteAllText("$ViseDir\plugins\vise-menu.asi", 'restored')
+    Update-ViseNow
+    Assert-Vise ($script:icon -ne 'Warning') 'Manual repair still warns after recovery'
+    foreach ($required in $ViseNeed) {
+        $src = Join-Path $ViseDir $required
+        [IO.File]::Delete($src)
+        Assert-Vise ((Set-Vise $true) -eq $false) "Missing required file was ignored: $required"
+        Assert-Vise ($script:viseWhy.Contains([IO.Path]::GetFileName($required))) 'Name the unavailable file'
+        Assert-Vise (![IO.File]::Exists("$Bin\vise_core.dll") -and ![IO.File]::Exists("$Bin\xinput1_4.dll")) 'Partial menu disabled'
+        [IO.File]::WriteAllText($src, 'restored')
+        Assert-Vise ((Set-Vise $true) -eq $true) "Recovered $required"
+        Assert-Vise ((Read-ViseMenuProfile $path).Toggle.Value -eq 45) 'Recovery must preserve Insert'
+    }
     'VISE defaults, version changes, saved bindings, partial profiles and failure handling passed'
 } finally {
     if ([IO.Path]::GetDirectoryName($Root) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($Root) -match '^jaxe-vise-key-[a-f0-9]{32}$') {
