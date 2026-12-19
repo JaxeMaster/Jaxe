@@ -1,8 +1,9 @@
 # Exercise Tune through the launcher's settings log, without a window or a game.
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
 $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
-    (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path, [ref]$null, [ref]$errors)
+    (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
     'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
@@ -41,7 +42,10 @@ function Set-Val($key) { $boxes[$key] = $s[$key] }
 function Show-Tier { if (!$boxes) { throw 'Tried to refresh a missing window' }; Read-Form }
 function TL($key,$fallback) { $fallback }
 function Show-Msg($text) { $script:messages += @($text); 'Yes' }
-function Measure-RunFps { $readings.Dequeue() }
+function Measure-RunFps($log) {
+    if (!$log -or !(Test-Path -LiteralPath $log -PathType Leaf)) { throw 'Tune lost its run log' }
+    $readings.Dequeue()
+}
 function Start-Process($FilePath,$RedirectStandardError) {
     if ($FilePath -eq 'powershell') { $script:watchers++; return }
     if ($env:JAXE_INPUT_SCRIPT -and $env:JAXE_DATA_DIR -ne $DataRoot) { throw 'Tune used the benchmark data folder' }
@@ -59,7 +63,7 @@ function Start-Process($FilePath,$RedirectStandardError) {
 
 $oldTemp = $env:TEMP
 $oldEnv = @(Get-ChildItem Env:JAXE_*)
-$Root = Join-Path $oldTemp ("jaxe tune " + [guid]::NewGuid())
+$Root = Join-Path $oldTemp ("jaxe [tune] " + [guid]::NewGuid())
 $Bin = Join-Path $Root 'bin'
 $Exe = Join-Path $Bin 'jaxe.exe'
 $Ini = Join-Path $Root 'jaxe.ini'
@@ -90,8 +94,8 @@ try {
         if ((Get-Launch $hw $s).Env.JAXE_D3D12_DRED -or (Test-Path -LiteralPath $marker)) { throw 'Preview spent first AMD run' }
     }
     # A previous Play enables settings sync. F10 also changed a detail value.
-    Set-Content "$dir\settings.ini" @('frame_rate = 30','lod_scale = 0.5')
-    Set-Content "$dir\launcher-wrote.ini" @('frame_rate=30','lod_scale=default')
+    Set-Content -LiteralPath "$dir\settings.ini" -Value @('frame_rate = 30','lod_scale = 0.5')
+    Set-Content -LiteralPath "$dir\launcher-wrote.ini" -Value @('frame_rate=30','lod_scale=default')
     $readings = [Collections.Queue]::new(@(45,65))
     Invoke-Tune 60 | Out-Null
     if ($runs.Count -ne 2) { throw 'Expected two Tune launches' }
@@ -128,11 +132,11 @@ try {
     if ($s.FrameRate -ne '60' -or $s.FrameGen -ne 'FSR 2x' -or $s.D_lod_scale -ne '0.75') { throw 'Wrong result' }
     if ($env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath) -or (Select-String -LiteralPath $Ini -SimpleMatch JAXE_INPUT_SCRIPT)) { throw 'Leaked Tune script' }
 
-    $before = Get-Content $Ini -Raw
+    $before = Get-Content -LiteralPath $Ini -Raw
     $TuneSteps = @($TuneSteps[0])
     $readings = [Collections.Queue]::new(@(0))
     Invoke-Tune 90 | Out-Null
-    if ((Get-Content $Ini -Raw) -ne $before -or $s.FrameRate -ne '60') { throw 'No reading changed settings' }
+    if ((Get-Content -LiteralPath $Ini -Raw) -ne $before -or $s.FrameRate -ne '60') { throw 'No reading changed settings' }
 
     $boxes.FrameRate = '75'
     $script:failStart = $true
@@ -172,15 +176,15 @@ try {
     $script:gameTimer = $true
     $script:playProcess = [pscustomobject]@{HasExited=$true}
     function Update-GameRunning {
-        $script:polled = @(Get-ChildItem "$Root\logs\settings-*.txt").Count
+        $script:polled = @(Get-ChildItem -LiteralPath "$Root\logs" -Filter 'settings-*.txt').Count
         $script:playProcess = $null
     }
-    $runCount = @(Get-ChildItem "$Root\logs\settings-*.txt").Count
+    $runCount = @(Get-ChildItem -LiteralPath "$Root\logs" -Filter 'settings-*.txt').Count
     $previous = $xt.Text
     $xt.Text += ';JAXE_TEST_TOKEN=12345;JAXE_TEST_CUSTOM=synthetic-example-only;JAXE_SHADER_REPLACE=synthetic-example-only'
     Read-Form
     Start-Game $s $hw | Out-Null
-    if ($script:polled -ne $runCount -or @(Get-ChildItem "$Root\logs\settings-*.txt").Count -ne ($runCount + 1)) {
+    if ($script:polled -ne $runCount -or @(Get-ChildItem -LiteralPath "$Root\logs" -Filter 'settings-*.txt').Count -ne ($runCount + 1)) {
         throw 'Play replaced an uncollected process or overwrote an existing log'
     }
     $script:gameTimer = $null
@@ -253,7 +257,7 @@ try {
     Start-Game $bench $hw | Out-Null
     if ($env:JAXE_DATA_DIR -eq $firstData) { throw 'Benchmark reused an earlier save' }
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
-        $bench.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content $Ini)) { throw 'Benchmark spent one-time capture' }
+        $bench.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content -LiteralPath $Ini)) { throw 'Benchmark spent one-time capture' }
     $readings = [Collections.Queue]::new(@(0))
     Invoke-Tune 90 | Out-Null
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
@@ -262,14 +266,14 @@ try {
     try { Start-Game $s $hw | Out-Null; throw 'Expected launch failure' }
     catch { if ($_.Exception.Message -ne 'Simulated launch failure') { throw } }
     finally { $script:failStart = $false }
-    if ($s.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content $Ini)) { throw 'Failed launch consumed capture' }
+    if ($s.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content -LiteralPath $Ini)) { throw 'Failed launch consumed capture' }
     $p = Start-Game $s $hw
     if ($env:JAXE_DATA_DIR -ne $DataRoot -or $env:JAXE_DRIVE_BENCH) { throw 'Play inherited the benchmark environment' }
     if ($p.JaxeRunLog -notmatch 'run-(\d{8}-\d{6})\.log\.err$') { throw 'Game handle missing' }
     $stamp = $Matches[1]
     if ($env:JAXE_D3D12_DRED -ne '1' -or $env:JAXE_CULL_TRACE -ne "$Root\logs\cull-$stamp.bin" -or
         $env:JAXE_UPLOAD_JOURNAL -ne "$Root\logs\journal-$stamp.bin" -or $boxes.CrashData -ne 'Off' -or
-        $s.CrashData -ne 'Off' -or 'CrashData=Off' -notin (Get-Content $Ini)) { throw 'One-time capture failed' }
+        $s.CrashData -ne 'Off' -or 'CrashData=Off' -notin (Get-Content -LiteralPath $Ini)) { throw 'One-time capture failed' }
     Start-Game $s $hw | Out-Null
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL) { throw 'One-time capture persisted' }
     foreach ($mode in 'CrashData','DebugMode') {

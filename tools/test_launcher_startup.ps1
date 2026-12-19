@@ -39,12 +39,46 @@ if ($Wpf) {
 }
 
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher), [ref]$null, [ref]$errors)
+$ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Launcher), [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-CpuLayout','Get-SeriesProfile','Get-Series'
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-CpuLayout','Get-SeriesProfile','Get-Series','Save-Settings'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
+
+# A wildcard match can either miss the file or silently use a sibling install.
+& {
+    $versionNode = $ast.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$Version'
+    }
+    if (!$versionNode) { throw 'Missing launcher version check' }
+    $fixture = Join-Path $env:TEMP ('jx-path-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $Root = Join-Path $fixture 'Jaxe [12]'
+        $Ini = Join-Path $Root 'jaxe.ini'
+        [void][IO.Directory]::CreateDirectory($Root)
+        [IO.File]::WriteAllText("$Root\version.txt", '2026.12.18.17')
+        Save-Settings ([ordered]@{ FrameRate='40' })
+        if ([IO.File]::ReadAllText($Ini).Trim() -ne 'FrameRate=40') { throw 'Missing first save' }
+        $neighbor = Join-Path $fixture 'Jaxe 1'
+        [void][IO.Directory]::CreateDirectory($neighbor)
+        [IO.File]::WriteAllText("$neighbor\version.txt", '2026.12.09.1')
+        [IO.File]::WriteAllText("$neighbor\jaxe.ini", 'FrameRate=30')
+        . ([scriptblock]::Create($versionNode.Extent.Text))
+        if ($Version -ne '2026.12.18.17') { throw "Read a different installation's version ($Version)" }
+        Save-Settings ([ordered]@{ FrameRate='60' })
+        if ([IO.File]::ReadAllText($Ini).Trim() -ne 'FrameRate=60' -or
+            [IO.File]::ReadAllText("$neighbor\jaxe.ini") -ne 'FrameRate=30') { throw 'Wrong settings file updated' }
+        $Root = $neighbor
+        . ([scriptblock]::Create($versionNode.Extent.Text))
+        if ($Version -ne '2026.12.09.2') { throw 'Lost legacy version correction' }
+        'PASS version and settings isolated across neighboring installs'
+    } finally {
+        if ([IO.Path]::GetDirectoryName($fixture) -eq $env:TEMP.TrimEnd('\') -and [IO.Path]::GetFileName($fixture) -match '^jx-path-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 $SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
 function Get-CimInstance($ClassName) {

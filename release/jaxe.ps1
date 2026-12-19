@@ -228,7 +228,7 @@ function Set-Title($dir) {
     }
     [bool]$t
 }
-$Version = if (Test-Path "$Root\version.txt") { $v = (Get-Content "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
+$Version = if (Test-Path -LiteralPath "$Root\version.txt") { $v = (Get-Content -LiteralPath "$Root\version.txt" -Raw).Trim(); if ($v -eq '2026.12.09.1') { '2026.12.09.2' } else { $v } } else { '2026.12.09.2' }
 # Where crash reports and feedback are sent: the report relay (tools\report-relay, a Cloudflare Worker that alone
 # holds the chat channel's webhook, so no secret ships in this file). Empty: the feature is off, its setting and
 # button are not shown and nothing is ever sent.
@@ -469,7 +469,7 @@ function Load-Settings {
     }
     $s
 }
-function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }; $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content $Ini -Encoding UTF8 }
+function Save-Settings($s) { if ($s.Contains('_Bench')) { return }; if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }; $s.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content -LiteralPath $Ini -Encoding UTF8 }
 
 # The game's own graphics settings each profile writes into data\<title id>\settings.ini (`default`: the title's
 # own value). High end: the title's own Series X settings, ray tracing included: the picture of the reference run.
@@ -597,7 +597,7 @@ function Invoke-Tune($target) {
             $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { break }
             Start-Sleep -Seconds 3
-            $err = (Get-ChildItem "$Root\logs\run-*.log.err" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+            $err = (Get-ChildItem -LiteralPath "$Root\logs" -Filter 'run-*.log.err' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
             # Up to 6 minutes to the world (a first start compiles), then 100 s of it.
             $inWorld = $null; $t0 = Get-Date
             while (-not $p.HasExited -and ((Get-Date) - $t0).TotalMinutes -lt 7) {
@@ -4335,7 +4335,7 @@ function Start-Game($s, $hw, [string]$TuneInput) {
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
         @($(if ($viseOn) { Get-ViseInfo } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer is on)' } else { 'vise: off' })) |
-        Set-Content "$Root\logs\settings-$stamp.txt"
+        Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.
     if ($choices) {
         try {
