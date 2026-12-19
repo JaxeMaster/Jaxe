@@ -4,7 +4,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
+$functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
     'Set-GameSettings','Get-Launch','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
@@ -14,7 +14,7 @@ foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.F
 }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|TuneSteps)$') {
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|TuneSteps|BenchPreset)$') {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -42,7 +42,9 @@ function Show-Tier { if (!$boxes) { throw 'Tried to refresh a missing window' };
 function TL($key,$fallback) { $fallback }
 function Show-Msg($text) { $script:messages += @($text); 'Yes' }
 function Measure-RunFps { $readings.Dequeue() }
-function Start-Process($RedirectStandardError) {
+function Start-Process($FilePath,$RedirectStandardError) {
+    if ($FilePath -eq 'powershell') { $script:watchers++; return }
+    if ($env:JAXE_INPUT_SCRIPT -and $env:JAXE_DATA_DIR -ne $DataRoot) { throw 'Tune used the benchmark data folder' }
     if ($script:failStart) { throw 'Simulated launch failure' }
     Set-Content -LiteralPath $RedirectStandardError -Value ''
     $log = $RedirectStandardError -replace 'run-([\d-]+)\.log\.err$', 'settings-$1.txt'
@@ -63,7 +65,7 @@ $Exe = Join-Path $Bin 'jaxe.exe'
 $Ini = Join-Path $Root 'jaxe.ini'
 $UwDir = Join-Path $Root 'ultrawide'
 $DataRoot = Join-Path $Root 'data'
-$TitleId = 'test'
+$TitleId = 'AABBCCDD'
 $DataRoot = Join-Path $Root 'data'
 $BackupRoot = Join-Path $Root 'backups'
 $GameExeName = 'game.exe'
@@ -196,9 +198,60 @@ try {
     Save-Settings $s
     if ((Write-LauncherSettings $s) -match 'Next game') { throw 'Export included one-time choice' }
     if ((Get-Launch $hw $s).Env.JAXE_D3D12_DRED) { throw 'One-time capture leaked into preview or compile' }
+    # Run benchmark must either stage the dedicated slot or start neither child.
+    $script:watchers = 0
+    $account = Get-SaveAccount
+    $profile = "$Root\bench\save\$account"
+    $slot = 'SARC0015~f3ad35e1a05a7da0\v29'
+    $personal = "$DataRoot\$TitleId\saves\$account\$slot"
+    [void][IO.Directory]::CreateDirectory($personal)
+    [IO.File]::WriteAllText("$personal\0", 'personal')
+    function Assert-BenchmarkStopped($case) {
+        $started = $runs.Count
+        $script:messages = @()
+        Start-Benchmark $s $hw | Out-Null
+        if ($runs.Count -ne $started -or $script:watchers -or !($script:messages -match 'SARC0015')) {
+            throw "Benchmark must stop before launch and name the missing slot ($case)"
+        }
+    }
+    Assert-BenchmarkStopped 'missing folder'
+    $NoGui = $true
+    try {
+        try { Start-Benchmark $s $hw | Out-Null; throw 'Headless benchmark continued' }
+        catch { if ($_.Exception.Message -notmatch 'SARC0015') { throw } }
+    } finally { $NoGui = $false }
+    [void][IO.Directory]::CreateDirectory($profile)
+    Assert-BenchmarkStopped 'empty folder'
+    [void][IO.Directory]::CreateDirectory("$profile\$slot")
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create("$profile\$slot\manifest"))
+    try {
+        foreach ($text in 'SARC0015','Benchmark','Save Game Data') {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+            $writer.Write([int]$bytes.Length)
+            $writer.Write($bytes)
+        }
+    } finally { $writer.Dispose() }
+    Assert-BenchmarkStopped 'missing data'
+    [IO.File]::WriteAllText("$profile\$slot\0", 'bundled')
+    $locked = [IO.File]::Open("$profile\$slot\0", 'Open', 'Read', 'None')
+    try { Assert-BenchmarkStopped 'failed copy' } finally { $locked.Dispose() }
+    $id = $TitleId
+    $TitleId = ''
+    try { Assert-BenchmarkStopped 'missing title ID' } finally { $TitleId = $id }
+    $beforeBench = [IO.File]::ReadAllText("$dir\settings.ini")
+    $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
+    Start-Benchmark $s $hw | Out-Null
+    if ([IO.File]::ReadAllText("$dir\settings.ini") -cne $beforeBench -or
+        [IO.File]::ReadAllText("$dir\launcher-wrote.ini") -cne $beforePicks -or
+        ![IO.File]::Exists("$env:JAXE_DATA_DIR\$TitleId\settings.ini")) { throw 'Benchmark modified normal settings' }
+    if ($script:watchers -ne 1 -or $env:JAXE_DRIVE_BENCH -ne '1' -or
+        $env:JAXE_DATA_DIR -eq $DataRoot -or [IO.File]::ReadAllText("$env:JAXE_DATA_DIR\$TitleId\saves\$account\$slot\0") -ne 'bundled' -or
+        [IO.File]::ReadAllText("$personal\0") -ne 'personal') { throw 'Benchmark save isolation failed' }
+    $firstData = $env:JAXE_DATA_DIR
     $bench = [ordered]@{_Bench=1}
     foreach ($k in $s.Keys) { $bench[$k] = $s[$k] }
     Start-Game $bench $hw | Out-Null
+    if ($env:JAXE_DATA_DIR -eq $firstData) { throw 'Benchmark reused an earlier save' }
     if ($env:JAXE_D3D12_DRED -or $env:JAXE_CULL_TRACE -or $env:JAXE_UPLOAD_JOURNAL -or
         $bench.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content $Ini)) { throw 'Benchmark spent one-time capture' }
     $readings = [Collections.Queue]::new(@(0))
@@ -211,6 +264,7 @@ try {
     finally { $script:failStart = $false }
     if ($s.CrashData -ne 'Next game' -or 'CrashData=Next game' -notin (Get-Content $Ini)) { throw 'Failed launch consumed capture' }
     $p = Start-Game $s $hw
+    if ($env:JAXE_DATA_DIR -ne $DataRoot -or $env:JAXE_DRIVE_BENCH) { throw 'Play inherited the benchmark environment' }
     if ($p.JaxeRunLog -notmatch 'run-(\d{8}-\d{6})\.log\.err$') { throw 'Game handle missing' }
     $stamp = $Matches[1]
     if ($env:JAXE_D3D12_DRED -ne '1' -or $env:JAXE_CULL_TRACE -ne "$Root\logs\cull-$stamp.bin" -or
