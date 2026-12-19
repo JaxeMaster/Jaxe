@@ -2783,6 +2783,13 @@ pub(crate) fn host() -> Option<&'static Host> {
         Ok(host) => Some(host),
         Err(e) => {
             tracing::error!(error = %e, "host device: no D3D12 device; command lists will not run");
+            // Game runs register a terminal failure handler. Standalone
+            // precompile and hardware probes return errors to their caller.
+            if e.code() == DXGI_ERROR_UNSUPPORTED && e.message().contains(SOFTWARE_ONLY)
+                && let Some(report) = ON_FAILURE.get()
+            {
+                report(SOFTWARE_ONLY);
+            }
             None
         }
     })
@@ -3101,6 +3108,97 @@ fn create() -> windows::core::Result<Host> {
     }
 }
 
+const SOFTWARE_ONLY: &str = "no compatible hardware adapter selected; D3D12 returned a software adapter. Check that the GPU and its display driver are enabled";
+
+/// DXGI's primary Basic Render Driver can have outputs and no SOFTWARE flag.
+/// https://learn.microsoft.com/windows/win32/direct3ddxgi/d3d10-graphics-programming-guide-dxgi
+fn software_adapter(desc: &DXGI_ADAPTER_DESC1) -> bool {
+    desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0
+        || (desc.VendorId, desc.DeviceId) == (0x1414, 0x008c)
+        || desc
+            .Description
+            .iter()
+            .copied()
+            .take_while(|&ch| ch != 0)
+            .eq("Microsoft Basic Render Driver".encode_utf16())
+}
+
+/// Check the actual device when Windows chose the adapter, the requested
+/// descriptor was unavailable or the returned device has a different LUID.
+fn check_hardware_device(
+    device: &ID3D12Device,
+    requested: Option<&DXGI_ADAPTER_DESC1>,
+) -> windows::core::Result<()> {
+    // SAFETY: the live device owns this adapter identifier.
+    let luid = unsafe { device.GetAdapterLuid() };
+    if requested.is_some_and(|d| {
+        d.AdapterLuid.LowPart == luid.LowPart && d.AdapterLuid.HighPart == luid.HighPart
+    }) {
+        return Ok(());
+    }
+    // SAFETY: read-only lookup of the adapter behind this device.
+    let actual = unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+            .EnumAdapterByLuid::<IDXGIAdapter1>(luid)?
+            .GetDesc1()?
+    };
+    tracing::info!(
+        vendor = format_args!("{:#06x}", actual.VendorId),
+        device = format_args!("{:#06x}", actual.DeviceId),
+        flags = actual.Flags,
+        "host device: resolved D3D12 adapter"
+    );
+    if software_adapter(&actual) {
+        return Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, SOFTWARE_ONLY));
+    }
+    Ok(())
+}
+
+#[test]
+fn basic_render_driver_without_software_flag_is_skipped_before_hardware() {
+    fn adapter(name: &str, vendor: u32, device: u32, flags: u32) -> DXGI_ADAPTER_DESC1 {
+        let mut desc = DXGI_ADAPTER_DESC1 {
+            VendorId: vendor,
+            DeviceId: device,
+            Flags: flags,
+            ..Default::default()
+        };
+        for (out, ch) in desc.Description.iter_mut().zip(name.encode_utf16()) {
+            *out = ch;
+        }
+        desc
+    }
+    let basic = adapter("Microsoft Basic Render Driver", 0x1414, 0x8c, 0);
+    let flagged = adapter("Software", 0, 0, DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32);
+    let radeon = adapter("AMD Radeon RX 6700 XT", 0x1002, 0x73df, 0);
+    let adapters = [flagged, basic, radeon];
+    assert_eq!(adapters.iter().position(|d| !software_adapter(d)), Some(2));
+    assert!(adapters[..2].iter().all(software_adapter));
+    assert!(software_adapter(&adapter("Microsoft Basic Render Driver", 0, 0, 0)));
+    assert!(software_adapter(&adapter("Localized name", 0x1414, 0x8c, 0)));
+    assert!(!software_adapter(&adapter("Integrated graphics", 0x8086, 0x8c, 0)));
+    assert!(!software_adapter(&adapter("Other adapter", 0x1414, 0x1234, 0)));
+}
+
+#[test]
+#[ignore = "requires Windows WARP and D3D12 hardware, no rendering"]
+fn fallback_checks_the_device_luid_and_rejects_warp() -> windows::core::Result<()> {
+    // SAFETY: create both devices without queues, resource allocations or submissions.
+    let (hardware, warp) = unsafe {
+        let (hardware, _) = create_host_device()?;
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+            .EnumWarpAdapter::<IDXGIAdapter1>()?;
+        let mut warp: Option<ID3D12Device> = None;
+        D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut warp)?;
+        (hardware, warp.unwrap())
+    };
+    check_hardware_device(&hardware, None)?;
+    let err = check_hardware_device(&warp, None).unwrap_err();
+    assert_eq!(err.code(), DXGI_ERROR_UNSUPPORTED);
+    assert!(err.message().contains(SOFTWARE_ONLY));
+    Ok(())
+}
+
 /// Selects the first high-performance hardware D3D12 adapter that supports
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
@@ -3119,10 +3217,24 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
         } {
             idx += 1;
             let desc = unsafe { adapter.GetDesc1() }.ok();
-            if let Some(ref d) = desc
-                && (d.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32)) != 0
-            {
-                continue;
+            if let Some(d) = desc.as_ref() {
+                let software = software_adapter(d);
+                tracing::info!(
+                    idx,
+                    vendor = format_args!("{:#06x}", d.VendorId),
+                    device = format_args!("{:#06x}", d.DeviceId),
+                    flags = d.Flags,
+                    software,
+                    "host device: enumerated adapter"
+                );
+                if software {
+                    // If the default-device call also fails, retain the
+                    // hardware error when there was a physical candidate.
+                    last_err.get_or_insert_with(|| {
+                        windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, SOFTWARE_ONLY)
+                    });
+                    continue;
+                }
             }
             let name = desc
                 .as_ref()
@@ -3140,7 +3252,11 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
             let mut candidate: Option<ID3D12Device> = None;
             let created =
                 unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut candidate) }
-                    .and_then(|()| candidate.ok_or_else(windows::core::Error::empty));
+                    .and_then(|()| candidate.ok_or_else(windows::core::Error::empty))
+                    .and_then(|dev| {
+                        check_hardware_device(&dev, desc.as_ref())?;
+                        Ok(dev)
+                    });
             match created {
                 Ok(dev) => match enhanced_barriers(&dev) {
                     Ok(dynamic_depth_bias) => {
@@ -3169,7 +3285,7 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
                         vendor = format_args!("{vendor:#06x}"),
                         vram_mb,
                         error = %e,
-                        "host device: skipping adapter (D3D12CreateDevice failed)"
+                        "host device: skipping adapter (device creation or validation failed)"
                     );
                     last_err = Some(e);
                 }
@@ -3181,6 +3297,7 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
         .map_err(|e| last_err.clone().unwrap_or(e))?;
     let device =
         device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
+    check_hardware_device(&device, None)?;
     let dynamic_depth_bias = enhanced_barriers(&device).map_err(|e| last_err.unwrap_or(e))?;
     Ok((device, dynamic_depth_bias))
 }
