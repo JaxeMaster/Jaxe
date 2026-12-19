@@ -140,6 +140,26 @@ try {
         finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
     Write-LauncherSettings $s "$Root\logs\launcher\launcher-$stamp.jaxe.ini"
+    # A small desktop export has no sharing ZIP to fall back on. Six newer
+    # files must not crowd the last run or its matching settings out of it.
+    [IO.File]::WriteAllText("$Root\logs\run-$stamp.log", 'game output')
+    $noise = @(foreach ($n in 1..6) {
+        $extra = "$Root\logs\perf-$n.log"
+        [IO.File]::WriteAllText($extra, 'performance data')
+        [IO.File]::SetLastWriteTimeUtc($extra, [DateTime]::UtcNow.AddMinutes(1))
+        $extra
+    })
+    $crowded = Export-LogFiles $desktop
+    if ($crowded.Share) { throw 'Unexpected sharing ZIP for small report' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($crowded.Full)
+    try {
+        $expected = "run-$stamp.log.err","run-$stamp.log","settings-$stamp.txt","launcher-$stamp.jaxe.ini"
+        foreach ($name in $expected + (Get-Item -LiteralPath $noise).Name) {
+            if (@($archive.Entries | Where-Object FullName -eq $name).Count -ne 1) { throw "Expected one copy of $name in crowded report" }
+        }
+        if ($archive.GetEntry('current.jaxe.ini')) { throw 'Current settings replaced the session snapshot' }
+    } finally { $archive.Dispose() }
+    Remove-Item -LiteralPath $noise
     $capture = [byte[]]::new(9MB)
     [Random]::new(7).NextBytes($capture)
     [IO.File]::WriteAllBytes("$Root\logs\journal-$stamp.bin",$capture)
@@ -147,6 +167,9 @@ try {
     if ($large.FullBytes -le 8MB -or !$large.Share -or $large.ShareBytes -gt 8MB) { throw 'Missing compact ZIP' }
     $archive = [IO.Compression.ZipFile]::OpenRead($large.Full)
     try {
+        foreach ($name in $expected) {
+            if (@($archive.Entries | Where-Object FullName -eq $name).Count -ne 1) { throw "Expected one copy of $name in full report" }
+        }
         $stream = $archive.GetEntry("journal-$stamp.bin").Open()
         $hash = [Security.Cryptography.SHA256]::Create()
         try {
@@ -175,7 +198,7 @@ try {
     try {
         if ($archive.Entries.Name -match 'launcher-|crash-prompt|\.bin$|\.json$') { throw 'Desktop-only files in relay' }
     } finally { $archive.Dispose() }
-    foreach ($zip in $simple.Full,$large.Full,$large.Share,$relay) {
+    foreach ($zip in $simple.Full,$crowded.Full,$large.Full,$large.Share,$relay) {
         $archive = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
             $reader = [IO.StreamReader]::new($archive.GetEntry("settings-$stamp.txt").Open())

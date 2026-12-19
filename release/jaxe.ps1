@@ -5161,20 +5161,29 @@ function New-LogBundle([int]$TailChars = 0, [switch]$Compact, $Session) {
             $run
             Get-Item -LiteralPath "$logs\run-$stamp.log", "$logs\settings-$stamp.txt", "$logs\launcher\launcher-$stamp.jaxe.ini" -ErrorAction SilentlyContinue
         })
+    } elseif ($TailChars -gt 0) {
+        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -cmatch $relayName } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
     } else {
-        $files = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue | Where-Object {
-            if ($TailChars -gt 0) { $_.Name -cmatch $relayName }
-            else { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' }
-        } | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 6)
+        # Keep the six recent files and complete the newest run from the
+        # same listing. A small desktop report has no separate sharing ZIP.
+        $recent = @(Get-ChildItem -LiteralPath $logs -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '^(cull-.*\.(bin|inputs)|journal-.*\.bin)$' } | Sort-Object LastWriteTimeUtc, Name -Descending)
+        $files = @($recent | Select-Object -First 6)
+        $run = $recent | Where-Object { $_.Name -match '^run-\d{8}-\d{6}\.log\.err$' } | Select-Object -First 1
+        if ($run) {
+            $stamp = $run.Name.Split('.')[0].Substring(4)
+            $paired = $run.Name, "run-$stamp.log", "settings-$stamp.txt"
+            $files += @($recent | Select-Object -Skip $files.Count | Where-Object { $_.Name -in $paired })
+        } else {
+            # Older captures can use a nonstandard stamp.
+            $run = $recent | Where-Object { $_.Name -like 'run-*.log.err' } | Select-Object -First 1
+        }
     }
     # Include GPU captures byte-for-byte in a local export for the newest run.
     # The remote text report has a separate size and redaction policy.
     $captures = @()
     if ($TailChars -eq 0) {
-        # Restored logs can share a timestamp. The run stamp in the name breaks the tie.
-        if (!$Session) {
-            $run = Get-ChildItem -LiteralPath $logs -Filter 'run-*.log.err' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc, Name -Descending | Select-Object -First 1
-        }
         if ($run -and $run.Name -match '^run-(.+)\.log\.err$') {
             $stamp = $Matches[1]
             $captures = @(Get-Item -LiteralPath "$logs\cull-$stamp.bin", "$logs\cull-$stamp.inputs", "$logs\journal-$stamp.bin" -ErrorAction SilentlyContinue)
