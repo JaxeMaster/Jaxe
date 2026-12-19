@@ -2,14 +2,14 @@
 
 ## Normal Play
 
-Play and Compile Shaders automatically select Radeon lighting on RX 7000 (RDNA3) and RX 9000 (RDNA4) cards with at least 16 GB of detected VRAM. The RX 9070 XT benchmark used about 1.3 GB more VRAM with the fix. Cards with less or unknown VRAM stay opt-in. The graphics preset, ultrawide resolution and frame generation do not determine the selection.
+Play and Compile Shaders use the same Radeon lighting setting. It is off by default on all cards. The RX 9070 XT benchmark used about 1.3 GB more VRAM with the fix.
 
-- **Fixes > Lighting or shadows flicker (Radeon)** shows the setting for the next launch. **Turn off** writes `JAXE_RADEON_LIGHTING=0`, **Apply** writes `1`, and **Reset** removes the override so the hardware default applies again. Restart the game after changing it.
-- Other AMD cards on the current engine can opt in. The separate RX 6000 engine, custom shader directories and non-AMD cards keep their own paths.
+- On AMD cards using the current engine, select **Fixes > Lighting or shadows flicker (Radeon) > Apply** to enable the fix. **Reset** removes the override. Restart the game after changing it.
+- The separate RX 6000 engine, custom shader directories and non-AMD cards keep their own paths.
 - While lighting is active, the launcher ignores conflicting overrides for guarded shaders, synchronization and alias sharing. In particular, enabling all fast compute replacements would overwrite the two FinalGather and two history shaders. The launcher retains `JAXE_FAST_COMPUTE_SHADERS=b1317a69b11072be` in that case. Unrelated hash lists and explicit fast compute Off still work.
 - The Fixes page and launch summary identify ignored switches. They remain saved for use with Radeon lighting off. Check `logs/settings-*.txt` for `JAXE_RADEON_LIGHTING=1`, `JAXE_IRRADIANCE_GUARD=1` and `JAXE_ASYNC_COMPUTE=0`. Alias sharing defaults to off at 16 GB and above even when lighting is off.
 - Normal Play keeps the player's graphics settings, FPS cap and compiler worker selection. It uses five recording workers. It leaves the driver's conservative automatic shader worker limit intact. The diagnostic shortcut deliberately changes these settings for reproduction.
-- On RX 7000 and RX 9000 cards with at least 16 GB, **Direct buffer objects → Auto** requests direct writes to eligible buffers while lighting is active. Saved **Off** settings stay off. Select **Auto** to try direct uploads on an existing installation. Copies use the graphics queue. You can compare the two changes independently with `JAXE_OBJECT_DIRECT=0` and `JAXE_COPY_ON_GRAPHICS=0` in Advanced variables.
+- On RX 7000 and RX 9000 cards with at least 16 GB, **Direct buffer objects → Auto** requests direct writes to eligible buffers while lighting is active. Saved **Off** settings stay off. With the lighting fix enabled, copies stay on the copy queue by default.
 - The allocation readbacks stay active even when their log lines are filtered. For a short capture, set `JAXE_LOG=info` in Advanced variables and restart. Remove it afterwards. Four records per active frame can grow the log quickly.
 
 ## What was missing in v2026.12.17.1

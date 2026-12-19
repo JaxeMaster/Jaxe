@@ -210,11 +210,11 @@ foreach ($gen in 'RDNA3','RDNA4') {
     foreach ($gb in 0,8,12,15,16,20,24) {
         $hw.VramGB = $gb
         $result = Get-Launch $hw $Defaults
-        if ($result.Env.JAXE_OBJECT_DIRECT -ne 1 -or ($result.Env.JAXE_COPY_ON_GRAPHICS -eq 1) -eq ($gb -ge 16)) {
+        # With lighting off, the standard RDNA upload path applies at every size.
+        if ($result.Env.JAXE_OBJECT_DIRECT -ne 1 -or $result.Env.JAXE_COPY_ON_GRAPHICS -ne 1) {
             throw "Upload path changed on $gen with $gb GB"
         }
-        if (($result.Env.JAXE_RADEON_LIGHTING -eq '1') -ne ($gb -ge 16) -or
-            ($result.Env.JAXE_IRRADIANCE_GUARD -eq '1') -ne ($gb -ge 16) -or
+        if ($result.LightingDefault -or $result.Env.JAXE_RADEON_LIGHTING -or $result.Env.JAXE_IRRADIANCE_GUARD -or
             $result.Env.JAXE_ALIAS_SHARE -ne [int]($gb -lt 16)) { throw "Default on $gen with $gb GB" }
     }
     $hw.VramGB = 8
@@ -225,6 +225,7 @@ foreach ($gen in 'RDNA3','RDNA4') {
     if ($manual.JAXE_ALIAS_SHARE -ne 1 -or $manual.JAXE_STREAM_KEEP_TOTAL -ne 0) { throw 'Phone override ignored' }
     $Defaults.Extra = ''
     $hw.VramGB = 16
+    $Defaults.Extra = 'JAXE_RADEON_LIGHTING=1'
     $Defaults.Ultrawide = '3440x1440 (21:9)'
     $Defaults.FrameGen = 'XeSS 2x'
     $Defaults.CrashFix = 'On (all AMD cards)'
@@ -234,6 +235,7 @@ foreach ($gen in 'RDNA3','RDNA4') {
     $Defaults.Ultrawide = 'Off'
     $Defaults.FrameGen = 'Off'
     $Defaults.CrashFix = 'Auto'
+    $Defaults.Extra = ''
 }
 $hw.Gen = 'RDNA3'
 $hw.Gpu = 'AMD Radeon RX 7900 GRE'
@@ -257,11 +259,11 @@ if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 0) { throw 'RDNA prese
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0;JAXE_OBJECT_DIRECT=1'
 if ((Get-Launch $hw $Defaults).Env.JAXE_OBJECT_DIRECT -ne 1) { throw 'Advanced override lost' }
 $Defaults.DirectObjects = 'Auto'
-$Defaults.Extra = 'JAXE_OBJECT_DIRECT=0;JAXE_COPY_ON_GRAPHICS=0'
+$Defaults.Extra = 'JAXE_RADEON_LIGHTING=1;JAXE_OBJECT_DIRECT=0;JAXE_COPY_ON_GRAPHICS=0'
 $result = Get-Launch $hw $Defaults
 if ($result.Env.JAXE_OBJECT_DIRECT -ne 0 -or $result.Env.JAXE_COPY_ON_GRAPHICS -ne 0) { throw 'Upload overrides lost' }
 foreach ($fast in '1','true','yes','all','on','2dc364df5d3278b8','940c2635dc1312f4','34FB51B8A0312E82','0908c3a85098c08c, f0c91b4d2578f5bf') {
-    $Defaults.Extra = "JAXE_FAST_COMPUTE_SHADERS=$fast;JAXE_GI_HISTORY=0;JAXE_IRRADIANCE_GUARD=0;" +
+    $Defaults.Extra = "JAXE_RADEON_LIGHTING=1;JAXE_FAST_COMPUTE_SHADERS=$fast;JAXE_GI_HISTORY=0;JAXE_IRRADIANCE_GUARD=0;" +
         'JAXE_ALIAS_SHARE=1;JAXE_ASYNC_COMPUTE=1;JAXE_PROBE_CHAIN=1'
     $result = Get-Launch $hw $Defaults
     if ($result.Env.JAXE_FAST_COMPUTE_SHADERS -ne 'b1317a69b11072be' -or $result.Env.JAXE_GI_HISTORY -ne '1' -or
@@ -269,7 +271,7 @@ foreach ($fast in '1','true','yes','all','on','2dc364df5d3278b8','940c2635dc1312
         $result.Env.JAXE_PROBE_CHAIN -ne '0' -or $result.LightingConflicts.Count -ne 6 -or $result.Summary -notmatch 'JAXE_FAST_COMPUTE_SHADERS') { throw "Lighting conflict with $fast" }
 }
 foreach ($fast in 'off','0908c3a85098c08c') {
-    $Defaults.Extra = "JAXE_FAST_COMPUTE_SHADERS=$fast"
+    $Defaults.Extra = "JAXE_RADEON_LIGHTING=1;JAXE_FAST_COMPUTE_SHADERS=$fast"
     $result = Get-Launch $hw $Defaults
     if ($result.LightingConflicts -or $result.Env.JAXE_FAST_COMPUTE_SHADERS -ne $fast) { throw "Lost safe override $fast" }
 }
@@ -290,14 +292,14 @@ $script:fixRows = foreach ($fix in $FixList) {
 $row = $script:fixRows | Where-Object { $_.Fix.K -eq 'radeonLighting' }
 $water = $script:fixRows | Where-Object { $_.Fix.K -eq 'waterTint' }
 Update-FixRows
-if ($row.State.Label.Text -ne 'Auto (on)' -or $row.Apply.Label.Text -ne 'Turn off' -or
-    $water.State.Label.Text -ne 'Auto (on)' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Automatic fixes missing' }
+if ($row.State.Label.Text -ne 'Not applied' -or $row.Apply.Label.Text -ne 'Apply' -or $row.Reset.Visibility -ne 'Collapsed' -or
+    $water.State.Label.Text -ne 'Auto (on)' -or $water.Reset.Visibility -ne 'Collapsed') { throw 'Wrong default fix states' }
 Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '0'
 Update-FixRows
 if ($row.State.Label.Text -ne 'Not applied' -or $row.Reset.Visibility -ne 'Visible') { throw 'Opt-out is not resettable' }
 Remove-ExtraSwitch 'JAXE_RADEON_LIGHTING' '1'
 Update-FixRows
-if ($row.State.Label.Text -ne 'Auto (on)') { throw 'Reset did not restore Auto' }
+if ($row.State.Label.Text -ne 'Not applied' -or $row.Reset.Visibility -ne 'Collapsed') { throw 'Reset did not restore default' }
 Add-ExtraSwitch 'JAXE_RADEON_LIGHTING' '1'
 Add-ExtraSwitch 'JAXE_FAST_COMPUTE_SHADERS' '1'
 Update-FixRows

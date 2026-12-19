@@ -53,6 +53,7 @@ $start = $source.IndexOf('$script:lensSection = New-UiSection')
 $end = $source.IndexOf('# =============================== Neural Rendering', $start)
 . ([scriptblock]::Create($source.Substring($start, $end - $start)))
 $script:ready = $true
+Initialize-SettingsPage $pDe
 Show-Tier
 
 $performance = 'JAXE_SUBMIT_AHEAD','JAXE_SEND_AS_PREPARED','JAXE_FOLD_SENDS','JAXE_ASYNC_RESIDENT'

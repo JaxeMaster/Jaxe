@@ -8,7 +8,8 @@ foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -in 'Test-AmdNr','Test-AmdNrFile','Test-AmdNrAlternative','Test-AmdNrMochi','Test-AmdNrWeights',
         'Get-AmdNrModels','Copy-AmdNrModels','Import-AmdNrWeights','Find-AmdNrInput','New-AmdNrModels',
-        'Initialize-AmdNrRuntime','Set-AmdNr','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
+        'Test-NativeModel','Import-NativeModel','Test-NativeRuntime','Get-NativeRuntime',
+        'Initialize-AmdNrRuntime','Set-AmdNr','Sync-NeuralFiles','Resolve-AmdNrQuick','Get-Sha256','Update-OptiFile') {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -18,6 +19,21 @@ function Assert-Equal($actual, $expected, $case) {
 function Write-Fixture($path, $value = 'data') {
     [void][IO.Directory]::CreateDirectory((Split-Path $path))
     [IO.File]::WriteAllText($path, $value)
+}
+function Write-NativeFixture($path) {
+    Write-Fixture $path
+    $writer = [IO.BinaryWriter]::new([IO.File]::Create($path))
+    try {
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('NRMODEL1'))
+        $writer.Write([uint32]1)
+        $writer.Write([uint32]0)
+        $writer.Write([uint32]4)
+        $writer.Write([Text.Encoding]::ASCII.GetBytes('test'))
+        $writer.Write([uint64]256)
+        $writer.Write([uint64]4)
+        $writer.BaseStream.Position = 256
+        $writer.Write([uint32]42)
+    } finally { $writer.Dispose() }
 }
 function Show-AmdNrSetup($runtime, $models, $hasInput, $needPackage) {
     $script:questions++
@@ -30,8 +46,17 @@ function Invoke-AmdNrPackageDownload($pkg, [switch]$Open) {
     $true
 }
 function Invoke-Background($work, $workArgs, $limitS) {
+    if ($workArgs[0] -eq $NativeNrUrl) {
+        $x = $workArgs[2]
+        foreach ($rel in 'vodka_nr.dll','dlssnr_extract_model.exe','licenses\license.txt','dlssnr-amd\aco\rdna3\d3d12_outer.nra','dlssnr-amd\aco\rdna4\d3d12_outer.nra') {
+            Write-Fixture "$x\nr\$rel" 'test'
+        }
+        return $x
+    }
     $script:extractions++
-    Write-Fixture "$($workArgs[2])\dlssnr.bin"
+    if ($workArgs[0] -eq "$Bin\nr\dlssnr_extract_model.exe") {
+        Write-NativeFixture "$($workArgs[2])\CC_SILVER_AARDWOLD.bin"
+    } else { Write-Fixture "$($workArgs[2])\dlssnr.bin" }
     $extractOk
 }
 function Show-Msg { $script:messages++ }
@@ -163,7 +188,43 @@ try {
     Assert-Equal (Initialize-AmdNrRuntime 'Auto') 'Cancel' 'File picker cancelled'
     $NoGui = $true
     Assert-Equal (Initialize-AmdNrRuntime 'Auto') 'Skip' 'No prompt in headless mode'
-    'AMD-NR model setup and launch checks passed'
+    $NoGui = $false
+    $script:nrSkippedSetup = $null
+    $answer = 'Skip'
+    Write-Fixture "$AmdNrDir\dlssnr-amd\CC_SMALL_FP8_OPTIMIZED\CC_SMALL_FP8_OPTIMIZED.bin"
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Skip' 'Optional Native'
+    Assert-Equal $prompt 'Native Mochi/False/False/True' 'Native needs a base network and its own package'
+    $NativeNrUrl = 'https://example.invalid/native.zip'
+    Write-Fixture "$root\sample" 'test'
+    $NativeNrDllSha = Get-Sha256 "$root\sample"
+    $NativeNrExtractorSha = $NativeNrDllSha
+    Assert-Equal (Get-NativeRuntime) $true 'Separate runtime installed'
+    $inputPack = "$AmdNrDir\dlssnr-amd\CC_SMALL_FP8.bin"
+    Write-NativeFixture $inputPack
+    $stream = [IO.File]::OpenWrite($inputPack)
+    try { $stream.SetLength(259) } finally { $stream.Dispose() }
+    Assert-Equal (Import-NativeModel "$AmdNrDir\dlssnr-amd") $false 'Truncated model rejected'
+    Write-NativeFixture $inputPack
+    Write-Fixture "$AmdNrDir\dlssnr-amd\unrelated.dll"
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Ready' 'Existing model imported'
+    $nativePack = "$Bin\nr\dlssnr-amd\CC_SMALL_FP8.bin"
+    Assert-Equal (Get-NativeRuntime) $true 'Reinstall preserves model'
+    Assert-Equal (Get-Sha256 $nativePack) (Get-Sha256 $inputPack) 'Base network available'
+    Assert-Equal (Test-Path "$Bin\nr\dlssnr-amd\unrelated.dll") $false 'Never import another runtime'
+    Remove-Item -LiteralPath $nativePack,$inputPack
+    $selectedFile = "$root\local copy\nvngx_dlssnr.dll"
+    $answer = 'Choose'
+    $extractOk = $false
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Skip' 'Failed extraction falls back'
+    Assert-Equal (Import-NativeModel) $false 'No failed output published'
+    $extractOk = $true
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Ready' 'Extract older model from a chosen DLL'
+    Assert-Equal (Test-NativeModel "$Bin\nr\dlssnr-amd\CC_SILVER_AARDWOLD.bin") $true 'Older model usable'
+    $answer = 'Skip'
+    Write-Fixture "$Bin\nr\vodka_nr.dll" 'broken'
+    Assert-Equal (Initialize-AmdNrRuntime 'Native Mochi') 'Skip' 'ABI library must be verified'
+    Assert-Equal $prompt 'Native Mochi/True/False/True' 'Repair runtime without asking for another network'
+    'AMD-NR and native model setup and launch checks passed'
 } finally {
     $env:LOCALAPPDATA = $oldLocal
     if ([IO.Path]::GetDirectoryName($root) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $root -Leaf) -like 'jaxe-nr-test-*') {

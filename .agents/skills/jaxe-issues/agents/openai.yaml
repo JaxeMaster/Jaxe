@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jaxe Issues"
+  short_description: "Investigate reports and prepare Jaxe issues"
+  default_prompt: "Use $jaxe-issues to check for duplicates and draft a reproducible issue."

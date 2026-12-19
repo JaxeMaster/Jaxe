@@ -809,11 +809,26 @@ pub struct DescriptorTables {
     pub table_at: usize,
 }
 
+/// Worker queue of this build, from ka1qux/clancy-larp 3caa9354
+/// (GPL-3.0-or-later). Offsets are relative to the mapped image.
+#[derive(Debug, Clone, Copy)]
+pub struct PhaseQueue {
+    pub ring: usize,
+    pub read_at: usize,
+    pub write_at: usize,
+    pub count_at: usize,
+    pub lock: usize,
+    pub exec: usize,
+    pub pop_lock: CallSite,
+    pub exec_call: CallSite,
+}
+
 /// The render phases of a frame: the stretches the title's render thread
 /// and its recording workers record one after another, each a numbered
 /// kind of work.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderPhases {
+    pub queue: Option<PhaseQueue>,
     /// `frame_render_phase_invoke(phase)`: calls a phase's function with
     /// its arguments, on the thread that records the phase into its
     /// contexts; the runner of serial phases and the workers' task
@@ -1570,6 +1585,16 @@ const HOOKS: &[Hooks] = &[Hooks {
         rip_relative: &[7],
     }),
     render_phases: Some(RenderPhases {
+        queue: Some(PhaseQueue {
+            ring: 0x9C3_BA30,
+            write_at: 0x9C3_BE48,
+            read_at: 0x9C3_BE4C,
+            count_at: 0x9C3_BE50,
+            lock: 0x4E9_B640,
+            exec: 0x43C_4370,
+            pop_lock: CallSite { rva: 0x43C_42AC, bytes: [0xE8, 0x8F, 0x73, 0xAD, 0x00] },
+            exec_call: CallSite { rva: 0x43C_430F, bytes: [0xE8, 0x5C, 0x00, 0x00, 0x00] },
+        }),
         // Two loads from the record (`mov edx, [rcx+18h]`, `mov rax,
         // [rcx+8]`); a third and a jump follow.
         invoke: Function {

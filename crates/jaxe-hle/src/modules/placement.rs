@@ -1020,8 +1020,8 @@ pub extern "system" fn SetThreadGroupAffinity(
 /// 50 ms on a 6-core host (2 % with the clamp). Time critical (15) and the
 /// background mode calls pass as asked.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    let priority = if title_prio_clamp() {
-        clamped_title_priority(priority)
+    let priority = if let Some(maximum) = title_prio_clamp() {
+        clamped_title_priority(priority, maximum)
     } else {
         priority
     };
@@ -1047,29 +1047,48 @@ pub extern "system" fn SetProcessPriorityBoost(process: *mut c_void, disable: i3
     set(process, disable)
 }
 
-/// `JAXE_TITLE_PRIO_CLAMP=1`: the title's threads at above normal at most.
-fn title_prio_clamp() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = matches!(
-            std::env::var("JAXE_TITLE_PRIO_CLAMP").ok().as_deref().map(str::trim),
-            Some("1" | "on" | "true")
-        );
-        if on {
-            tracing::info!("thread priority: the title's threads at above normal at most (JAXE_TITLE_PRIO_CLAMP)");
+/// Preserve the existing above-normal clamp. JustCity faa9574a found
+/// a lower limit useful on the i5-13500H. Keep '0' as the existing opt-out.
+fn title_limit(value: Option<&str>) -> Option<i32> {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true") => Some(1),
+        Some("normal") => Some(0),
+        _ => None,
+    }
+}
+
+fn title_prio_clamp() -> Option<i32> {
+    static LIMIT: OnceLock<Option<i32>> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let limit = title_limit(std::env::var("JAXE_TITLE_PRIO_CLAMP").ok().as_deref());
+        if let Some(maximum) = limit {
+            tracing::info!(maximum, "title thread priority limit (JAXE_TITLE_PRIO_CLAMP)");
         }
-        on
+        limit
     })
 }
 
-/// `priority` held at above normal (1) at most; time critical (15) and the
-/// background mode begin/end (0x10000, 0x20000) kept.
-fn clamped_title_priority(priority: i32) -> i32 {
-    const ABOVE_NORMAL: i32 = 1;
-    const TIME_CRITICAL: i32 = 15;
+/// Keep time-critical audio and background mode begin/end unchanged.
+fn clamped_title_priority(priority: i32, maximum: i32) -> i32 {
     match priority {
-        TIME_CRITICAL | 0x10000 | 0x20000 => priority,
-        _ => priority.min(ABOVE_NORMAL),
+        15 | 0x10000 | 0x20000 => priority,
+        _ => priority.min(maximum),
+    }
+}
+
+#[test]
+fn title_limit_keeps_special_and_lower_priorities() {
+    assert_eq!(title_limit(None), None);
+    assert_eq!(title_limit(Some("0")), None);
+    assert_eq!(title_limit(Some("normal")), Some(0));
+    for switch in ["1", "on", "true"] {
+        assert_eq!(title_limit(Some(switch)), Some(1));
+    }
+    for limit in [0, 1] {
+        assert_eq!(clamped_title_priority(2, limit), limit);
+        for keep in [-15, -1, 0, 15, 0x10000, 0x20000] {
+            assert_eq!(clamped_title_priority(keep, limit), keep);
+        }
     }
 }
 

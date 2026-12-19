@@ -1,0 +1,4 @@
+interface:
+  display_name: "Jaxe Pull Requests"
+  short_description: "Prepare or review Jaxe pull requests with evidence"
+  default_prompt: "Use $jaxe-pr to check this branch and draft a pull request."

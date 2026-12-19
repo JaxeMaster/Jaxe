@@ -16,6 +16,7 @@ function Set-GameRunningLook { }
 function Update-PlayState { }
 function Update-Folder { }
 function Update-LastSession { }
+function Update-ViseMenuLabel { }
 function Update-UiNow { }
 function Set-UiBusy($on) { $script:busy = $on }
 function TL($key,$fallback) { $fallback }

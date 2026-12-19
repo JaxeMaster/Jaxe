@@ -644,11 +644,19 @@ pub(crate) struct Listed {
     state: Option<Vec<(u32, Vec<u8>)>>,
 }
 
+/// One decoded record, ready for prioritization and submission to the workers.
+pub(super) struct Prepared {
+    pub shaders: Vec<(&'static str, String)>,
+    pub graphics: Option<Box<GraphicsState>>,
+    pub key: String,
+}
+
 impl Listed {
     /// The graphics state the title's call made of these subobjects.
     pub(crate) fn graphics(&self) -> Option<Box<GraphicsState>> {
+        let state = self.state.as_ref()?;
         let mut graphics = Box::new(GraphicsState::default());
-        for (kind, data) in self.state.as_ref()? {
+        for (kind, data) in state {
             if *kind == INPUT_LAYOUT {
                 let Some((names, elements)) = input_layout(data) else {
                     continue;
@@ -689,13 +697,37 @@ impl Listed {
 
     /// The key the title pipeline has across runs (`make::key_of`).
     pub(crate) fn key(&self) -> String {
+        self.key_with(self.graphics().as_deref())
+    }
+
+    fn key_with(&self, graphics: Option<&GraphicsState>) -> String {
         super::make::key_of(
             self.shaders
                 .iter()
                 .map(|(stage, hash)| (*stage, hash.as_str())),
-            self.graphics().as_deref(),
+            graphics,
         )
     }
+
+    fn prepare(self) -> Prepared {
+        let graphics = self.graphics();
+        let key = self.key_with(graphics.as_deref());
+        Prepared {
+            shaders: self.shaders,
+            graphics,
+            key,
+        }
+    }
+}
+
+/// Reconstructing the graphics state and formatting it for the key is expensive.
+/// Do it once per record, outside the sort, and reuse both when queueing it.
+pub(super) fn prepare_list(list: Vec<Listed>, used: &HashSet<String>) -> Vec<Prepared> {
+    let mut prepared: Vec<_> = list.into_iter().map(Listed::prepare).collect();
+    if !used.is_empty() {
+        prepared.sort_by_key(|p| !used.contains(&p.key));
+    }
+    prepared
 }
 
 /// An input layout's names and elements from a record's data.
@@ -813,6 +845,79 @@ pub(crate) fn list() -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_list_preserves_keys_states_and_priority_order() {
+        let records = || {
+            (0..5)
+                .map(|n| Listed {
+                    shaders: vec![(
+                        if n % 2 == 0 { "pixel" } else { "compute" },
+                        format!("{n:016x}"),
+                    )],
+                    state: (n % 2 == 0).then(Vec::new),
+                })
+                .collect::<Vec<_>>()
+        };
+        let keys: Vec<_> = records().iter().map(Listed::key).collect();
+        let used = HashSet::from([keys[1].clone(), keys[4].clone()]);
+        for (used, order) in [(HashSet::new(), [0, 1, 2, 3, 4]), (used, [1, 4, 0, 2, 3])] {
+            let prepared = prepare_list(records(), &used);
+            assert_eq!(prepared.len(), keys.len());
+            for (record, index) in prepared.iter().zip(order) {
+                assert_eq!(record.key, keys[index]);
+                assert_eq!(record.graphics.is_some(), index % 2 == 0);
+                assert_eq!(record.shaders[0].1, format!("{index:016x}"));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "read-only timing against a populated JAXE_LIST_BENCH_DIR"]
+    fn compare_pipeline_list_preparation() {
+        let Some(dir) = std::env::var_os("JAXE_LIST_BENCH_DIR").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        let bytes = std::fs::read(dir.join(FILE)).unwrap();
+        let read_keys = |name| {
+            std::fs::read_to_string(dir.join(name))
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_owned)
+                .collect::<HashSet<_>>()
+        };
+        let used = read_keys(USED_FILE);
+        let quads = read_keys(QUADS_FILE);
+        let mut old = parse(&bytes).0;
+        let start = std::time::Instant::now();
+        if !used.is_empty() {
+            old.sort_by_key(|r| !used.contains(&r.key()));
+        }
+        let targets: HashSet<_> = old
+            .iter()
+            .filter(|r| quads.contains(&r.key()))
+            .filter_map(|r| Some(r.graphics()?.target_set()))
+            .collect();
+        let expected: Vec<_> = old.iter().map(Listed::key).collect();
+        let before = start.elapsed();
+        drop(old);
+        let list = parse(&bytes).0;
+        let start = std::time::Instant::now();
+        let prepared = prepare_list(list, &used);
+        let after = start.elapsed();
+        assert!(prepared.iter().map(|p| &p.key).eq(&expected));
+        let actual: HashSet<_> = prepared
+            .iter()
+            .filter(|p| quads.contains(&p.key))
+            .filter_map(|p| Some(p.graphics.as_ref()?.target_set()))
+            .collect();
+        assert_eq!(targets, actual);
+        println!(
+            "{} records, old {before:?}, prepared {after:?}",
+            prepared.len()
+        );
+    }
 
     #[test]
     fn listed_shaders_share_live_creations_and_ignore_a_torn_last_record() {

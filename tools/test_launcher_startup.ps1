@@ -42,7 +42,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launche
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-SeriesProfile','Get-Series'
+    $n.Name -in 'Read-TitleInfo','Set-Title','Get-Hardware','Get-CpuLayout','Get-SeriesProfile','Get-Series'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 $SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
@@ -55,7 +55,7 @@ function Get-CimInstance($ClassName) {
             [pscustomobject]@{ Name='AMD Radeon RX 6700 XT'; AdapterRAM=4GB; DriverVersion='test' }
         }
         Win32_ComputerSystem { [pscustomobject]@{ TotalPhysicalMemory=32GB } }
-        Win32_Processor { [pscustomobject]@{ Name='  Ryzen 5 5600  ' } }
+        Win32_Processor { [pscustomobject]@{ Name='  Ryzen 5 5600  '; Manufacturer=' AuthenticAMD ' } }
     }
 }
 function Get-ChildItem { [pscustomobject]@{ PSPath='fixture' } }
@@ -74,8 +74,8 @@ foreach ($fault in 'none','Win32_VideoController','Win32_ComputerSystem','Win32_
             if ($hw.RamGB) { throw 'Unexpected RAM' }
         } elseif ($hw.RamGB -ne 32) { throw 'Lost RAM result' }
         if ($fault -in 'Win32_Processor','all','empty') {
-            if ($hw.Cpu) { throw 'Unexpected CPU' }
-        } elseif ($hw.Cpu -ne 'Ryzen 5 5600') { throw 'Lost CPU result' }
+            if ($hw.Cpu -or $hw.CpuVendor -or $hw.CpuLayout) { throw 'Unexpected CPU' }
+        } elseif ($hw.Cpu -ne 'Ryzen 5 5600' -or $hw.CpuVendor -ne 'AuthenticAMD') { throw 'Lost CPU result' }
     } catch { $failures += "$fault failed. $_" }
 }
 

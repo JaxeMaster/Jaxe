@@ -13,7 +13,7 @@
 //! private memory resident and committed, the PC's free memory, the card's
 //! memory used and budgeted, the PC memory the card uses), pipelines being
 //! made, shader cache hits and misses so far, and `mark`: how many marks
-//! were dropped so far (Ctrl+F3, [`mark`]), so that a bench run can say
+//! were dropped so far (Ctrl+F9, [`mark`]), so that a bench run can say
 //! where it began.
 //!
 //! Rows are written whole and flushed, so a run that ends in a crash keeps
@@ -40,7 +40,7 @@ pub(crate) fn on() -> bool {
 
 static MARKS: AtomicU32 = AtomicU32::new(0);
 
-/// Drops a mark (Ctrl+F3): the rows from the next one on carry the new count.
+/// Drops a mark (Ctrl+F9): the rows from the next one on carry the new count.
 pub fn mark() {
     let n = MARKS.fetch_add(1, Ordering::Relaxed) + 1;
     tracing::info!(mark = n, "perf log: mark");
@@ -120,7 +120,7 @@ pub(crate) fn second(s: &Second<'_>) {
             .get(((times.len().max(1) - 1) as f64 * q).round() as usize)
             .map_or(0.0, |&t| f64::from(t) / 1000.0)
     };
-    let threads = crate::overlay::threads::figures(|| true);
+    let threads = crate::overlay::threads::figures();
     let thread = |i: usize| {
         threads
             .as_ref()

@@ -13,7 +13,7 @@
 //! settings menu, in the middle, shows beside it.
 //!
 //! Hidden, a present reads one atomic here. Shown, each of the title's
-//! frames at the host's present notes its time ([`frame`]), and four times a
+//! frames at the host's present notes its time ([`frame`]), and twice a
 //! second the panel is made anew from counts kept elsewhere: atomics, the
 //! frame line's per-second figures ([`second`]) and the system's memory
 //! queries; no lock of the submission path is taken.
@@ -53,7 +53,7 @@ pub fn toggle() {
 }
 
 /// The panel goes off: nothing of it is drawn, and what only it kept is let go (the last frames' and minute's
-/// times); the CPU sampler's thread ends at its next look, and [`sampler::frame`] does nothing but read [`TOGGLES`]
+/// times). [`sampler::frame`] does nothing but read [`TOGGLES`]
 /// until it shows again, when a new sampler starts fresh. By DexterZoo.
 fn off(sampler: &mut Option<sampler::Sampler>) {
     *sampler = None;
@@ -70,9 +70,8 @@ fn compact() -> bool {
     TOGGLES.load(Ordering::Acquire) % STATES == 1
 }
 
-/// The panel shows with its CPU figures (compact or full): the thread sampler runs while this holds.
-fn with_cpu() -> bool {
-    matches!(toggles() % STATES, 1 | 2) && on(CPU)
+pub(super) fn with_cpu() -> bool {
+    matches!(state(), 1 | 2) && on(CPU)
 }
 
 /// What the panel shows now: 0 hidden, 1 compact, 2 full, 3 frame rate only (the F10 menu's HUD tab).
@@ -114,7 +113,9 @@ pub const PIPELINES: u32 = 1 << 14;
 pub const VERSION: u32 = 1 << 15;
 pub const VRAM_BAR: u32 = 1 << 16;
 pub const PAD: u32 = 1 << 17;
-pub const ALL_ITEMS: u32 = (1 << 18) - 1;
+pub const CPU_TEMP: u32 = 1 << 18;
+pub const CLOCKS: u32 = 1 << 19;
+pub const ALL_ITEMS: u32 = (1 << 20) - 1;
 
 /// Each part: its key (in hud.ini and the translations' `menu.hud.item.<key>`), its bit, and whether only the
 /// full panel has it. In the HUD tab's order.
@@ -124,6 +125,8 @@ pub const ITEMS: &[(&str, u32, bool)] = &[
     ("lows", LOWS, false),
     ("stutter", STUTTER, false),
     ("cpu", CPU, false),
+    ("cpu_temp", CPU_TEMP, false),
+    ("clocks", CLOCKS, false),
     ("gpu", GPU, false),
     ("gpu_temp", GPU_TEMP, false),
     ("ram", RAM, false),
@@ -216,15 +219,16 @@ pub(crate) fn presented_besides(pictures: u32) {
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
-/// the first): the card's busy share in percent, and the megabytes of title
-/// memory a frame copied.
+/// the first): the card's busy share and estimated busy time per title frame.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
-static COPIED: AtomicU32 = AtomicU32::new(u32::MAX);
+static GPU_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// The frame line's figures of the second just counted (`host`'s meter).
-pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
+pub(crate) fn second(busy_percent: f64, frame_ms: f64) {
     BUSY.store((busy_percent as f32).to_bits(), Ordering::Relaxed);
-    COPIED.store((copied_mb as f32).to_bits(), Ordering::Relaxed);
+    // Estimate from the same interval as GPU busy, per title frame.
+    let gpu_ms = (frame_ms * busy_percent / 100.0) as f32;
+    GPU_MS.store(gpu_ms.to_bits(), Ordering::Relaxed);
 }
 
 pub(crate) use sampler::frame;
@@ -235,7 +239,8 @@ mod sampler {
     use std::time::{Duration, Instant};
 
     use super::super::{Band, Panel, Row, Span, Tone};
-    use super::{BUSY, COPIED, Ordering, PRESENTS, STATES, TOGGLES, toggles};
+    use super::super::{sensors::Readings, threads};
+    use super::{BUSY, CLOCKS, CPU_TEMP, GPU_MS, Ordering, PRESENTS, STATES, TOGGLES, toggles};
     use super::{
         CPU, ERRORS, FPS, FRAME_GEN, FRAME_GRAPH, GPU, GPU_TEMP, LOWS, PIPELINES, POOLS, RAM,
         RENDER, STUTTER, SYSTEM,
@@ -650,115 +655,111 @@ mod sampler {
         best
     }
 
-    /// The PC's physical memory: (used, total) bytes.
-    fn system_ram() -> (u64, u64) {
-        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-        // SAFETY: a sized structure filled by the system.
-        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        if unsafe { GlobalMemoryStatusEx(&mut m) } == 0 {
-            return (0, 0);
+    fn cpu_text(process: Option<f32>, s: Readings, mask: u32) -> String {
+        let mut values = Vec::new();
+        if mask & CPU != 0
+            && let Some(p) = process
+        {
+            values.push(format!("{p:.0}%"));
         }
-        (
-            m.ullTotalPhys.saturating_sub(m.ullAvailPhys),
-            m.ullTotalPhys,
-        )
+        if mask & (CPU | CLOCKS) == (CPU | CLOCKS)
+            && let Some(ghz) = s.cpu_ghz
+        {
+            values.push(format!("{ghz:.2} GHz"));
+        }
+        if mask & CPU_TEMP != 0
+            && let Some(t) = s.cpu_temp
+        {
+            values.push(format!("{t:.0} °C"));
+        }
+        values.join("  ")
     }
 
-    /// The card's temperature (°C) and fan speed (RPM, 0 where the driver gives none), as Windows' graphics kernel
-    /// reports them, what Task Manager shows (`D3DKMTQueryAdapterInfo`, `KMTQAITYPE_ADAPTERPERFDATA`, WDDM 2.4 on);
-    /// None where the driver reports no temperature. Asked once a refresh of the panel.
-    fn gpu_sensors() -> Option<(f32, u32)> {
-        use std::sync::atomic::AtomicU32;
-        /// `D3DKMT_OPENADAPTERFROMLUID`.
-        #[repr(C)]
-        #[allow(dead_code)]
-        struct OpenFromLuid {
-            luid_low: u32,
-            luid_high: i32,
-            adapter: u32,
-        }
-        /// `D3DKMT_QUERYADAPTERINFO`.
-        #[repr(C)]
-        struct Query {
-            adapter: u32,
-            kind: u32,
-            data: *mut std::ffi::c_void,
-            size: u32,
-        }
-        /// `D3DKMT_ADAPTER_PERFDATA`.
-        #[repr(C)]
-        #[allow(dead_code)]
-        #[derive(Default)]
-        struct PerfData {
-            physical_adapter_index: u32,
-            memory_frequency: u64,
-            max_memory_frequency: u64,
-            max_memory_frequency_oc: u64,
-            memory_bandwidth: u64,
-            pcie_bandwidth: u64,
-            fan_rpm: u32,
-            /// Tenths of a percent.
-            power: u32,
-            /// Tenths of a degree Celsius.
-            temperature: u32,
-            power_state_override: u8,
-        }
-        #[link(name = "gdi32", kind = "raw-dylib")]
-        unsafe extern "system" {
-            fn D3DKMTOpenAdapterFromLuid(open: *mut OpenFromLuid) -> i32;
-            fn D3DKMTQueryAdapterInfo(query: *const Query) -> i32;
-        }
-        const KMTQAITYPE_ADAPTERPERFDATA: u32 = 62;
-        /// The card's kernel handle, opened once and kept for the process's life; 0 until opened.
-        static ADAPTER: AtomicU32 = AtomicU32::new(0);
-        let mut adapter = ADAPTER.load(Ordering::Relaxed);
-        if adapter == 0 {
-            let host = crate::host::host()?;
-            // SAFETY: a plain query of the device's adapter.
-            let luid = unsafe { host.device.GetAdapterLuid() };
-            let mut open = OpenFromLuid {
-                luid_low: luid.LowPart,
-                luid_high: luid.HighPart,
-                adapter: 0,
-            };
-            // SAFETY: fills the handle of the adapter with that LUID.
-            if unsafe { D3DKMTOpenAdapterFromLuid(&mut open) } < 0 || open.adapter == 0 {
-                return None;
+    fn gpu_text(busy: f32, ms: f32, s: Readings, mask: u32, compact: bool) -> (String, Tone) {
+        let mut values = Vec::new();
+        if mask & GPU != 0 {
+            if busy.is_finite() {
+                values.push(format!("{busy:.0}%"));
             }
-            ADAPTER.store(open.adapter, Ordering::Relaxed);
-            adapter = open.adapter;
+            if mask & CLOCKS != 0
+                && let Some(ghz) = s.gpu.ghz
+            {
+                values.push(format!("{ghz:.2} GHz"));
+            }
+            if !compact && ms.is_finite() {
+                values.push(format!("~{ms:.1} ms"));
+            }
         }
-        let mut data = PerfData::default();
-        let query = Query {
-            adapter,
-            kind: KMTQAITYPE_ADAPTERPERFDATA,
-            data: (&raw mut data).cast(),
-            size: size_of::<PerfData>() as u32,
+        let mut tone = Tone::Value;
+        if mask & GPU_TEMP != 0
+            && let Some(t) = s.gpu.temp
+        {
+            if t >= 85.0 {
+                tone = Tone::Rgb(PINK);
+            }
+            values.push(format!("{t:.0} °C"));
+            if s.gpu.rpm > 0 {
+                values.push(format!("{} RPM", s.gpu.rpm));
+            }
+        }
+        (values.join("  "), tone)
+    }
+
+    fn hardware_rows(rows: &mut Vec<Row>, compact: bool, readings: Readings) {
+        let mask = super::items();
+        if on(CPU) || on(CPU_TEMP) {
+            let figures = on(CPU).then(threads::figures).flatten();
+            let text = cpu_text(figures.as_ref().map(|f| f.process), readings, mask);
+            if !text.is_empty() {
+                rows.push(line("CPU", text, Tone::Value));
+            } else if on(CPU) {
+                rows.push(line("CPU", "-", Tone::Dim));
+            }
+            if !compact && let Some(f) = figures {
+                cpu_rows(rows, &f);
+            }
+        }
+        let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
+        let ms = f32::from_bits(GPU_MS.load(Ordering::Relaxed));
+        let gpu_mask = if compact { mask } else { mask & !GPU_TEMP };
+        let (gpu, tone) = gpu_text(busy, ms, readings, gpu_mask, compact);
+        if !gpu.is_empty() {
+            rows.push(line("GPU", gpu, tone));
+        }
+        if !compact && on(GPU_TEMP) {
+            let (heat, tone) = gpu_text(busy, ms, readings, GPU_TEMP, false);
+            if !heat.is_empty() {
+                rows.push(line("GPU TEMP", heat, tone));
+            }
+        }
+    }
+
+    /// Keep the compact memory row within the original 38 columns even
+    /// on machines with triple-digit RAM or VRAM sizes.
+    fn compact_memory(ram: Option<f64>, available: Option<f64>, vram: Option<(f64, f64)>) -> Row {
+        let mut text = String::new();
+        if let Some(used) = ram {
+            text = format!("RAM {used:.1}");
+        }
+        let card = vram.map(|(used, budget)| format!("VRAM {used:.1}/{budget:.0}"));
+        let gap = if ram.is_some() && card.is_some() {
+            "  "
+        } else {
+            ""
         };
-        // SAFETY: the adapter's open handle, and a buffer of the size given.
-        let ok = unsafe { D3DKMTQueryAdapterInfo(&query) } >= 0;
-        (ok && data.temperature > 0).then(|| (data.temperature as f32 / 10.0, data.fan_rpm))
-    }
-
-    /// The card's temperature and fan as the panel shows them ("62 °C  1450 RPM"), empty without a reading, and
-    /// their tone: pink from 85 °C (a card nearing its limit), else as a value. One query of [`gpu_sensors`].
-    fn gpu_heat() -> (String, Tone) {
-        match gpu_sensors() {
-            Some((t, rpm)) => {
-                let tone = if t >= 85.0 {
-                    Tone::Rgb(PINK)
-                } else {
-                    Tone::Value
-                };
-                let text = if rpm > 0 {
-                    format!("{t:.0} °C  {rpm} RPM")
-                } else {
-                    format!("{t:.0} °C")
-                };
-                (text, tone)
+        let card = card.as_deref().unwrap_or("");
+        if ram.is_some()
+            && let Some(free) = available
+        {
+            let extra = format!("  {free:.1} FREE");
+            if text.len() + extra.len() + gap.len() + card.len() + 3 <= COLUMNS as usize {
+                text.push_str(&extra);
             }
-            None => (String::new(), Tone::Value),
+        }
+        let text = format!("{text}{gap}{card} GB");
+        Row {
+            band: Band::Plain,
+            spans: vec![span(0, text, Tone::Value)],
         }
     }
 
@@ -870,18 +871,8 @@ mod sampler {
         }
     }
 
-    /// The panel's CPU rows ([`super::super::threads`]).
-    fn cpu_rows(rows: &mut Vec<Row>) {
-        use super::super::threads;
-        let Some(f) = threads::figures(super::with_cpu) else {
-            rows.push(line("CPU", "-", Tone::Dim));
-            return;
-        };
-        rows.push(line(
-            "CPU",
-            format!("{:.0}% of all cores", f.process),
-            Tone::Value,
-        ));
+    /// Busiest threads, each as a percentage of one logical core.
+    fn cpu_rows(rows: &mut Vec<Row>, f: &threads::Figures) {
         let tone = |percent: f32| {
             if percent >= 90.0 {
                 Tone::Rgb(PINK)
@@ -1016,61 +1007,19 @@ mod sampler {
             if on(STUTTER) {
                 rows.push(self.stutter_row());
             }
-            // CPU: the process's share of all cores.
-            if on(CPU) {
-                match super::super::threads::figures(super::with_cpu) {
-                    Some(f) => rows.push(line("CPU", format!("{:.0} %", f.process), Tone::Value)),
-                    None => rows.push(line("CPU", "-", Tone::Dim)),
-                }
-            }
-            // GPU: its busy share over the last second, its temperature and fan (each as the HUD tab has it).
-            if on(GPU) || on(GPU_TEMP) {
-                let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
-                let busy = if busy.is_nan() {
-                    "-".to_owned()
-                } else {
-                    format!("{busy:.0} %")
-                };
-                let (heat, heat_tone) = if on(GPU_TEMP) {
-                    gpu_heat()
-                } else {
-                    (String::new(), Tone::Value)
-                };
-                let gpu = match (on(GPU), heat.is_empty()) {
-                    (true, true) => busy,
-                    (true, false) => format!("{busy}  {heat}"),
-                    (false, true) => "-".to_owned(),
-                    (false, false) => heat,
-                };
-                rows.push(line("GPU", gpu, heat_tone));
-            }
-            // Memory: the process's in the PC's memory, the card's in use of its budget.
-            if on(RAM) || on(VRAM) {
-                let ram = if on(RAM) {
-                    format!("RAM {:.1}", gb(crate::host::private_resident()))
-                } else {
-                    String::new()
-                };
-                let vram = if on(VRAM) {
-                    crate::host::host()
-                        .and_then(|h| h.video_memory_groups())
-                        .map_or(String::new(), |g| {
-                            format!("VRAM {:.1}/{:.0} GB", gb(g[0][1]), gb(g[0][0]))
-                        })
-                } else {
-                    String::new()
-                };
-                let both = match (ram.is_empty(), vram.is_empty()) {
-                    (false, false) => format!("{ram}  {vram}"),
-                    (false, true) => format!("{ram} GB"),
-                    (true, false) => vram,
-                    (true, true) => "-".to_owned(),
-                };
-                rows.push(line("MEM", both, Tone::Value));
+            let readings = threads::readings();
+            hardware_rows(&mut rows, true, readings);
+            let groups = readings.vram;
+            let ram = readings.resident.filter(|_| on(RAM)).map(gb);
+            let vram = groups
+                .filter(|_| on(VRAM))
+                .map(|g| (gb(g[0][1]), gb(g[0][0])));
+            if ram.is_some() || vram.is_some() {
+                rows.push(compact_memory(ram, readings.available.map(gb), vram));
             }
             // The card's memory as one bar, under the memory row.
             if on(VRAM_BAR)
-                && let Some(g) = crate::host::host().and_then(|h| h.video_memory_groups())
+                && let Some(g) = groups
             {
                 memory(&mut rows, g[0][0], g[0][1], true, false);
             }
@@ -1143,11 +1092,10 @@ mod sampler {
             let mut rows = Vec::new();
             // jaxe F9 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
             let host = crate::host::host();
-            let groups = host.as_ref().and_then(|h| h.video_memory_groups());
+            let readings = threads::readings();
+            let groups = readings.vram;
             let gpu_name = host.as_ref().map(|h| h.adapter_name()).unwrap_or_default();
-            let [busy, copied] =
-                [&BUSY, &COPIED].map(|v| f32::from_bits(v.load(Ordering::Relaxed)));
-            let (used, total) = system_ram();
+            let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
             let mean_ms = if n > 0 { sum / n as f32 } else { 0.0 };
             let fig = |label: &str, value: String| {
                 vec![span(0, label, Tone::Dim), right(value, Tone::Rgb(ORANGE))]
@@ -1157,32 +1105,28 @@ mod sampler {
                     band: Band::Plain,
                     spans: {
                         let mut v = vec![span(0, cut(cpu_name(), 18), Tone::Rgb(CYAN))];
-                        v.push(right(
-                            format!(
-                                "{:.1} GB  {mean_ms:.1} MS",
-                                gb(crate::host::private_resident())
-                            ),
-                            Tone::Rgb(ORANGE),
-                        ));
+                        let ram = readings
+                            .resident
+                            .map_or_else(String::new, |n| format!("{:.1} GB  ", gb(n)));
+                        v.push(right(format!("{ram}{mean_ms:.1} MS"), Tone::Rgb(ORANGE)));
                         v
                     },
                 });
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: {
-                        let mut v =
-                            vec![span(0, format!("{:.0} GB RAM", gb(total)), Tone::Rgb(CYAN))];
-                        v.push(right(
-                            format!(
-                                "{:.0} %  {:.1} GB",
-                                used as f64 * 100.0 / total.max(1) as f64,
-                                gb(used)
+                if let Some(available) = readings.available {
+                    let total = readings.total;
+                    let used = total.saturating_sub(available);
+                    let percent = used as f64 * 100.0 / total.max(1) as f64;
+                    rows.push(Row {
+                        band: Band::Plain,
+                        spans: vec![
+                            span(0, format!("{:.0} GB RAM", gb(total)), Tone::Rgb(CYAN)),
+                            right(
+                                format!("{percent:.0} %  {:.1} GB", gb(used)),
+                                Tone::Rgb(ORANGE),
                             ),
-                            Tone::Rgb(ORANGE),
-                        ));
-                        v
-                    },
-                });
+                        ],
+                    });
+                }
                 rows.push(Row {
                     band: Band::Plain,
                     spans: {
@@ -1246,7 +1190,6 @@ mod sampler {
                     spans: head,
                 });
             }
-            let _ = copied;
             // The frames' times, a bar each, the top of the graph the
             // longest (at least 33.3 ms, a frame at 30 fps); one more than
             // half again as long as the median is a hitch.
@@ -1305,36 +1248,15 @@ mod sampler {
             if on(STUTTER) {
                 rows.push(self.stutter_row());
             }
-            // The CPU: the process's share of all cores, then its busiest
-            // threads and the submitting one, each in percent of one core
-            // (a thread near 100 % holds the frame up on its own).
-            if on(CPU) {
-                cpu_rows(&mut rows);
-            }
-            // The card's last second, from the frame line.
-            let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
-            if on(GPU) && !busy.is_nan() {
-                rows.push(line("GPU", format!("{busy:.0}%"), Tone::Value));
-            }
-            // The card's temperature and fan, where the driver reports them.
-            if on(GPU_TEMP) {
-                let (heat, heat_tone) = gpu_heat();
-                if !heat.is_empty() {
-                    rows.push(line("GPU TEMP", heat, heat_tone));
+            hardware_rows(&mut rows, false, readings);
+            if on(RAM)
+                && let Some(resident) = readings.resident
+            {
+                let mut ram = format!("{:.1} GB", gb(resident));
+                if let Some(bytes) = readings.available {
+                    ram.push_str(&format!("  {:.1} GB FREE", gb(bytes)));
                 }
-            }
-            // Memory: the process's private memory in the PC's physical
-            // memory (`crate::host::private_resident`); the card's own memory in
-            // use, the target the layer aims to stay under
-            // (`crate::cardmem`) and the budget, then that memory by the
-            // layer's pools ([`memory`]); and the PC's memory shared with
-            // the card once it is used.
-            if on(RAM) {
-                rows.push(line(
-                    "RAM",
-                    format!("{:.1} GB", gb(crate::host::private_resident())),
-                    Tone::Value,
-                ));
+                rows.push(line("RAM", ram, Tone::Value));
             }
             // The card's memory as asked once above for this refresh.
             if let Some(g) = groups {
@@ -1412,6 +1334,11 @@ mod sampler {
                     ("", _) => ("OFF".to_owned(), Tone::Dim),
                     (s, true) => (s.to_owned(), Tone::Rgb(GENERATED)),
                     (_, false) => ("NOT LOADED".to_owned(), Tone::Dim),
+                };
+                let nr = match crate::nr::status() {
+                    Some((value, true)) => (value, Tone::Rgb(GENERATED)),
+                    Some((value, false)) => (value, Tone::Dim),
+                    None => nr,
                 };
                 rows.push(line("NEURAL RENDERING", nr.0, nr.1));
                 let pt = std::env::var("JAXE_PT_SHOWN").unwrap_or_default();
@@ -1552,6 +1479,58 @@ mod sampler {
                 columns: COLUMNS,
                 rows,
             })
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::{ALL_ITEMS, ITEMS};
+        use super::*;
+
+        #[test]
+        fn hud_choices_have_unique_bits_and_defaults() {
+            let mut used = 0;
+            for &(name, bit, _) in ITEMS {
+                assert!(bit.is_power_of_two());
+                assert_eq!(used & bit, 0, "{name}");
+                used |= bit;
+            }
+            assert_eq!(used, ALL_ITEMS);
+        }
+
+        #[test]
+        fn optional_sensors_and_toggles_keep_rows_compact() {
+            let mut s = Readings::default();
+            assert_eq!(cpu_text(Some(32.0), s, ALL_ITEMS), "32%");
+            assert_eq!(cpu_text(None, s, CPU_TEMP), "");
+            assert_eq!(gpu_text(f32::NAN, f32::NAN, s, ALL_ITEMS, true).0, "");
+            s.cpu_temp = Some(72.0);
+            s.cpu_ghz = Some(4.85);
+            s.gpu.ghz = Some(2.7);
+            s.gpu.temp = Some(68.0);
+            s.gpu.rpm = 1450;
+            assert_eq!(cpu_text(Some(32.0), s, ALL_ITEMS), "32%  4.85 GHz  72 °C");
+            assert_eq!(cpu_text(Some(32.0), s, CPU), "32%");
+            assert_eq!(cpu_text(None, s, CPU_TEMP), "72 °C");
+            let compact = gpu_text(96.0, 14.4, s, ALL_ITEMS, true).0;
+            assert_eq!(compact, "96%  2.70 GHz  68 °C  1450 RPM");
+            assert_eq!(
+                gpu_text(96.0, 14.4, s, GPU | CLOCKS, false).0,
+                "96%  2.70 GHz  ~14.4 ms"
+            );
+            let full = gpu_text(100.0, 16.0, s, ALL_ITEMS, true).0;
+            assert!(full.chars().count() + 5 <= COLUMNS as usize);
+        }
+
+        #[test]
+        fn compact_memory_keeps_one_row_with_either_toggle() {
+            let text = |ram, free, vram| compact_memory(ram, free, vram).spans.remove(0).text;
+            assert_eq!(text(None, Some(4.0), Some((9.2, 12.0))), "VRAM 9.2/12 GB");
+            assert_eq!(text(Some(12.4), None, None), "RAM 12.4 GB");
+            let normal = text(Some(12.4), Some(5.2), Some((9.2, 12.0)));
+            assert_eq!(normal, "RAM 12.4  5.2 FREE  VRAM 9.2/12 GB");
+            let large = text(Some(127.4), Some(1024.0), Some((127.1, 128.0)));
+            assert!(large.len() <= COLUMNS as usize && large.ends_with("VRAM 127.1/128 GB"));
         }
     }
 }

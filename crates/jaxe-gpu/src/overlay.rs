@@ -16,6 +16,8 @@
 
 mod font;
 pub mod perf;
+mod sensors;
+mod temperature;
 pub(crate) mod threads;
 
 use std::sync::Mutex;

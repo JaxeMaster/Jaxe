@@ -12,17 +12,17 @@ function Save-CpuTrial($Dir, $Root, $Fps, $Low) {
         if (!$trial.Key -or $Fps -le 0 -or $Low -le 0) { return }
         if (!$trial.Fps) {
             $result = @{ Key = $trial.Key; Fps = $Fps; Low = $Low }
-            $message = 'Ryzen balancing was on. Run the benchmark again to compare it with the original worker settings.'
+            $message = 'CPU balancing was on. Run the benchmark again to compare it with the original worker settings.'
         } else {
             # Allow for run-to-run noise and reject a drop in 1% lows.
             $keep = $trial.Fps -ge (1.02 * $Fps) -and $trial.Low -ge $Low
             $result = @{ Key = $trial.Key; Enabled = $keep }
             $state = if ($keep) { 'on' } else { 'off' }
-            $message = 'Ryzen balancing set to {0}. Balanced {1:N1} FPS (1% low {2:N1}), original {3:N1} FPS (1% low {4:N1}).' -f $state, $trial.Fps, $trial.Low, $Fps, $Low
+            $message = 'CPU balancing set to {0}. Balanced {1:N1} FPS (1% low {2:N1}), original {3:N1} FPS (1% low {4:N1}).' -f $state, $trial.Fps, $trial.Low, $Fps, $Low
         }
         $result | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Root 'logs\cpu-balance.json') -Encoding UTF8 -ErrorAction Stop
         $message
-    } catch { 'Could not save the Ryzen benchmark comparison.' }
+    } catch { 'Could not save the CPU benchmark comparison.' }
 }
 
 $done = Join-Path $Dir 'done.txt'

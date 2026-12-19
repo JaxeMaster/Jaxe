@@ -740,13 +740,13 @@ fn merge_piece(
     at: usize,
     runs: &mut Vec<(usize, usize)>,
 ) {
-    for (a, n) in changed_runs(now, was) {
+    visit_runs(now, was, usize::MAX, |a, n| {
         let (card, title) = (&now[a..a + n], &mut title[a..a + n]);
         if title != card {
             title.copy_from_slice(card);
             runs.push((at + a, n));
         }
-    }
+    });
 }
 
 /// Stores the runs of a merge ([`merge_piece`]) into title memory: `runs`
@@ -1002,6 +1002,7 @@ fn workers() -> &'static Workers {
                 .name(format!("jaxe-wide-{i}"))
                 .spawn(move || {
                     crate::host::frame_thread();
+                    crate::perf_flags::helper_priority();
                     let workers = WORKERS.get().expect("made above");
                     loop {
                         let job = {
@@ -1453,10 +1454,16 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 
 /// The runs of bytes where `now` differs from `was` (of one length), as
 /// (offset, bytes) in order: every differing byte is in a run and no equal
-/// byte is.
-fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+/// byte is. Stop before opening run limit + 1 and report false. A caller
+/// that needs all-or-nothing writes must stage the runs until we succeed.
+/// Unbounded callers can stream them straight into the merge (vodka 65921bd0).
+fn visit_runs_scalar(
+    now: &[u8],
+    was: &[u8],
+    mut limit: usize,
+    mut emit: impl FnMut(usize, usize),
+) -> bool {
     let n = now.len().min(was.len());
-    let mut runs = Vec::new();
     let mut i = 0;
     while i < n {
         // Equal bytes, eight at a time while they last.
@@ -1469,13 +1476,17 @@ fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
         if i >= n {
             break;
         }
+        if limit == 0 {
+            return false;
+        }
+        limit -= 1;
         let first = i;
         while i < n && now[i] != was[i] {
             i += 1;
         }
-        runs.push((first, i - first));
+        emit(first, i - first);
     }
-    runs
+    true
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1483,10 +1494,11 @@ fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
 fn scan_masks<const WIDTH: usize>(
     now: &[u8],
     was: &[u8],
+    mut limit: usize,
+    mut emit: impl FnMut(usize, usize),
     differences: impl Fn(&[u8; WIDTH], &[u8; WIDTH]) -> u64,
-) -> Vec<(usize, usize)> {
+) -> bool {
     let n = now.len().min(was.len());
-    let mut runs = Vec::new();
     let mut open = None;
     let (a, tail) = now[..n].as_chunks::<WIDTH>();
     let (b, _) = was[..n].as_chunks::<WIDTH>();
@@ -1515,8 +1527,12 @@ fn scan_masks<const WIDTH: usize>(
         while edges != 0 {
             let at = i * WIDTH + edges.trailing_zeros() as usize;
             if let Some(first) = open.take() {
-                runs.push((first, at - first));
+                emit(first, at - first);
             } else {
+                if limit == 0 {
+                    return false;
+                }
+                limit -= 1;
                 open = Some(at);
             }
             edges &= edges - 1;
@@ -1525,23 +1541,34 @@ fn scan_masks<const WIDTH: usize>(
     }
     for i in n - tail.len()..n {
         if now[i] != was[i] {
-            open.get_or_insert(i);
+            if open.is_none() {
+                if limit == 0 {
+                    return false;
+                }
+                limit -= 1;
+                open = Some(i);
+            }
         } else if let Some(first) = open.take() {
-            runs.push((first, i - first));
+            emit(first, i - first);
         }
     }
     if let Some(first) = open {
-        runs.push((first, n - first));
+        emit(first, n - first);
     }
-    runs
+    true
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse2")]
-unsafe fn changed_runs_sse2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+unsafe fn visit_runs_sse2(
+    now: &[u8],
+    was: &[u8],
+    limit: usize,
+    emit: impl FnMut(usize, usize),
+) -> bool {
     use std::arch::x86_64::*;
     // SAFETY: Each array contains one full vector, and unaligned loads are allowed.
-    scan_masks::<16>(now, was, |a, b| unsafe {
+    scan_masks::<16>(now, was, limit, emit, |a, b| unsafe {
         let a = _mm_loadu_si128(a.as_ptr().cast());
         let b = _mm_loadu_si128(b.as_ptr().cast());
         u64::from(!(_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) as u16))
@@ -1550,10 +1577,15 @@ unsafe fn changed_runs_sse2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn changed_runs_avx2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+unsafe fn visit_runs_avx2(
+    now: &[u8],
+    was: &[u8],
+    limit: usize,
+    emit: impl FnMut(usize, usize),
+) -> bool {
     use std::arch::x86_64::*;
     // SAFETY: Each array contains one full vector, and unaligned loads are allowed.
-    scan_masks::<32>(now, was, |a, b| unsafe {
+    scan_masks::<32>(now, was, limit, emit, |a, b| unsafe {
         let a = _mm256_loadu_si256(a.as_ptr().cast());
         let b = _mm256_loadu_si256(b.as_ptr().cast());
         u64::from(!(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32))
@@ -1562,17 +1594,22 @@ unsafe fn changed_runs_avx2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512bw")]
-unsafe fn changed_runs_avx512(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+unsafe fn visit_runs_avx512(
+    now: &[u8],
+    was: &[u8],
+    limit: usize,
+    emit: impl FnMut(usize, usize),
+) -> bool {
     use std::arch::x86_64::*;
     // SAFETY: Each array contains one full vector, and unaligned loads are allowed.
-    scan_masks::<64>(now, was, |a, b| unsafe {
+    scan_masks::<64>(now, was, limit, emit, |a, b| unsafe {
         let a = _mm512_loadu_si512(a.as_ptr().cast());
         let b = _mm512_loadu_si512(b.as_ptr().cast());
         _mm512_cmpneq_epi8_mask(a, b)
     })
 }
 
-fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+fn visit_runs(now: &[u8], was: &[u8], limit: usize, emit: impl FnMut(usize, usize)) -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         static AVX512: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1585,18 +1622,29 @@ fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
             })
         {
             // SAFETY: Both AVX-512 features were detected above.
-            return unsafe { changed_runs_avx512(now, was) };
+            return unsafe { visit_runs_avx512(now, was, limit, emit) };
         }
         if n >= 32 && is_x86_feature_detected!("avx2") {
             // SAFETY: AVX2 was detected above.
-            return unsafe { changed_runs_avx2(now, was) };
+            return unsafe { visit_runs_avx2(now, was, limit, emit) };
         }
         if n >= 16 {
             // SAFETY: SSE2 is part of the x86-64 baseline.
-            return unsafe { changed_runs_sse2(now, was) };
+            return unsafe { visit_runs_sse2(now, was, limit, emit) };
         }
     }
-    changed_runs_scalar(now, was)
+    visit_runs_scalar(now, was, limit, emit)
+}
+
+/// Reuse the scratch across pages. A rejected page never leaves a partial
+/// write list for the submitting thread to apply.
+fn collect_runs(now: &[u8], was: &[u8], limit: usize, runs: &mut Vec<(usize, usize)>) -> bool {
+    runs.clear();
+    if !visit_runs(now, was, limit, |a, n| runs.push((a, n))) {
+        runs.clear();
+        return false;
+    }
+    true
 }
 
 /// Host copies alive (also those only a list, a descriptor pass or a
@@ -3338,6 +3386,7 @@ impl Shadow {
         }
         let base = start / PAGE;
         let mut title = vec![0u8; PAGE];
+        let mut runs = Vec::new();
         for (a, e) in busy {
             // As the refresh itself asks (`update_free`): the journal if
             // the submission's asking covered the range, else the kernel,
@@ -3389,13 +3438,12 @@ impl Shadow {
                     // SAFETY: inside the mapping of the copy's CPU side,
                     // which only the submitting thread writes.
                     let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), n) };
-                    let runs = changed_runs(title, held);
-                    if runs.len() > *runs_left {
+                    if !collect_runs(title, held, *runs_left, &mut runs) {
                         MERGE_SETTLES[3].fetch_add(1, Ordering::Relaxed);
                         return true;
                     }
                     *runs_left -= runs.len();
-                    for (r, m) in runs {
+                    for &(r, m) in &runs {
                         held[r..r + m].copy_from_slice(&title[r..r + m]);
                         self.card_changed(at + r, at + r + m);
                         MERGED[1].fetch_add(1, Ordering::Relaxed);
@@ -3411,7 +3459,8 @@ impl Shadow {
                     // are in a declared range.
                     let held =
                         unsafe { std::slice::from_raw_parts_mut(snapshot.as_mut_ptr().add(at), n) };
-                    for (r, m) in changed_runs(title, held) {
+                    let mut changed = false;
+                    visit_runs(title, held, usize::MAX, |r, m| {
                         // SAFETY: inside the copy's mapping. The card may be
                         // writing the copy beside these bytes; they are
                         // written here and nothing around them.
@@ -3422,9 +3471,14 @@ impl Shadow {
                                 m,
                             )
                         };
-                        held[r..r + m].copy_from_slice(&title[r..r + m]);
+                        changed = true;
                         MERGED[1].fetch_add(1, Ordering::Relaxed);
                         MERGED[2].fetch_add(m as u64, Ordering::Relaxed);
+                    });
+                    // Only the private, locked snapshot can be copied wholesale.
+                    // Writes to the GPU mapping above must remain byte-exact.
+                    if changed {
+                        held.copy_from_slice(title);
                     }
                 }
                 drop(before);
@@ -6043,21 +6097,48 @@ mod tests {
     #[test]
     fn changed_runs_matches_scalar_across_edge_cases_and_fuzz() {
         fn check(a: &[u8], b: &[u8]) {
-            let reference = changed_runs_scalar(a, b);
-            assert_eq!(changed_runs(a, b), reference);
-            // Exercise every supported kernel even when dispatch prefers a wider one.
-            #[cfg(target_arch = "x86_64")]
-            unsafe {
-                // SAFETY: SSE2 is baseline. The other features are checked below.
-                assert_eq!(changed_runs_sse2(a, b), reference);
-                if is_x86_feature_detected!("avx2") {
-                    assert_eq!(changed_runs_avx2(a, b), reference);
+            let mut reference = Vec::new();
+            assert!(visit_runs_scalar(a, b, usize::MAX, |r, n| reference.push((r, n))));
+            for limit in [
+                0,
+                1,
+                reference.len().saturating_sub(1),
+                reference.len(),
+                512,
+                usize::MAX,
+            ] {
+                let fits = reference.len() <= limit;
+                let mut out = vec![(usize::MAX, 1)];
+                assert_eq!(collect_runs(a, b, limit, &mut out), fits);
+                if fits {
+                    assert_eq!(out, reference);
+                } else {
+                    assert!(out.is_empty());
                 }
-                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
-                    assert_eq!(changed_runs_avx512(a, b), reference);
+                macro_rules! kernel {
+                    ($scan:ident) => {{
+                        let mut seen = Vec::new();
+                        assert_eq!($scan(a, b, limit, |r, n| seen.push((r, n))), fits);
+                        assert_eq!(seen, reference[..limit.min(reference.len())]);
+                    }};
+                }
+                kernel!(visit_runs_scalar);
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    // SAFETY: SSE2 is baseline. Check the other features before use.
+                    kernel!(visit_runs_sse2);
+                    if is_x86_feature_detected!("avx2") {
+                        kernel!(visit_runs_avx2);
+                    }
+                    if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") {
+                        kernel!(visit_runs_avx512);
+                    }
                 }
             }
         }
+
+        let fragmented: Vec<u8> = (0..65536).map(|i| (i % 2) as u8).collect();
+        check(&fragmented, &vec![0; fragmented.len()]);
 
         // Empty, short, and exact-boundary lengths.
         for len in [
@@ -6079,7 +6160,9 @@ mod tests {
                 let mut b = a.to_vec();
                 b[pos] ^= 0xFF;
                 check(a, &b);
-                assert_eq!(changed_runs(a, &b), vec![(pos, 1)]);
+                let mut runs = Vec::new();
+                assert!(collect_runs(a, &b, 1, &mut runs));
+                assert_eq!(runs, vec![(pos, 1)]);
             }
         }
 
