@@ -76,6 +76,8 @@ try {
     Assert-Package ((Set-Kerosene $true) -and (Get-Agility) -and $fetches -eq $before) 'current packages must work offline without requests'
     [IO.Directory]::Move($KeroseneDir, "$KeroseneDir.old")
     Assert-Package ((Get-Kerosene) -and [IO.Directory]::Exists($KeroseneDir) -and $fetches -eq $before) 'recover interrupted upgrade'
+    # Keep the remaining cases independent when testing a launcher that cannot recover this cache.
+    if (![IO.Directory]::Exists($KeroseneDir)) { [IO.Directory]::Move("$KeroseneDir.old", $KeroseneDir) }
     [IO.File]::Delete("$KeroseneDir\mods\Kerosene.asi")
     Assert-Package (!(Set-Kerosene $true) -and (Get-Sha256 "$Root\mods\Kerosene.asi") -eq (Get-Sha256 "$menu\Kerosene.asi")) 'offline repair must preserve the live menu'
 
@@ -106,6 +108,9 @@ try {
 
     [IO.File]::Delete("$Bin\D3D12\d3d12SDKLayers.dll")
     Assert-Package (!(Test-Agility) -and (Get-Agility) -and (Test-Agility)) 'repair missing SDK layer on Play'
+    if (![IO.File]::Exists("$Bin\D3D12\d3d12SDKLayers.dll")) {
+        [IO.File]::Copy("$sdk\d3d12SDKLayers.dll", "$Bin\D3D12\d3d12SDKLayers.dll")
+    }
     Write-Fixture "$Bin\D3D12\D3D12Core.dll" 'previous'
     $lock = [IO.File]::Open("$Bin\D3D12\d3d12SDKLayers.dll", 'Open','ReadWrite','None')
     try { Update-Agility } finally { $lock.Dispose() }
