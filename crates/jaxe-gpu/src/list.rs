@@ -2978,7 +2978,7 @@ extern "system" fn execute_indirect(
     };
     let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
     let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
-    let mut ran = false;
+    let mut result = Err("no host command list");
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
     {
@@ -2990,12 +2990,19 @@ extern "system" fn execute_indirect(
             *kind
         };
         with_state(this, |list, s| {
-            ran = s.execute_indirect(list, (kind, stride, max), address, counter);
+            result = s.execute_indirect(list, (kind, stride, max), address, counter);
             if kind != DISPATCH {
-                s.queried(list, ran);
+                s.queried(list, result.is_ok());
             }
         });
     } else {
+        result = Err(if args.len() != 1 {
+            "expected one signature argument"
+        } else if address.is_none() {
+            "missing argument buffer"
+        } else {
+            "missing count buffer"
+        });
         #[cfg(feature = "diagnostics")]
         crate::pipeline::note_why(format!(
             "indirect signature {args:?}: arguments in a buffer {}, count in a buffer {}",
@@ -3003,9 +3010,7 @@ extern "system" fn execute_indirect(
             count.is_null() || counter.is_some()
         ));
     }
-    if ran {
-        return;
-    }
+    let Err(reason) = result else { return };
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -3017,6 +3022,7 @@ extern "system" fn execute_indirect(
             max,
             address = ?address.map(|a| format!("{a:#x}")),
             counted = !count.is_null(),
+            reason,
             "indirect execution: dropped (said once per signature)"
         );
     }

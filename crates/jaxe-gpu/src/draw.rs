@@ -8962,23 +8962,23 @@ impl State {
     /// records `stride` bytes apart at title address `arguments`, and the
     /// record count at `count` if the title gives one: the GPU reads them
     /// from the buffer's host copy, where earlier dispatches may have
-    /// written them. False if it cannot run on the host.
+    /// written them. Return the reason if the host drops it.
     pub(crate) fn execute_indirect(
         &mut self,
         list: &HostList,
         (kind, stride, max): (u32, u32, u32),
         arguments: u64,
         count: Option<u64>,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         let prior = self.reflection.take();
         // Skip before the argument clamp can mutate the indirect buffer.
         if crate::pipeline::is_skipped(self.pipeline as This) {
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
-            return false;
+            return Err("skipped shader");
         }
         if crate::pipeline::is_builder(self.pipeline as This) {
-            return false;
+            return Err("builder pipeline");
         }
         const DRAW: u32 = 0;
         const INDEXED: u32 = 1;
@@ -8986,17 +8986,18 @@ impl State {
         use crate::indirect::MESH;
         // (done: nothing of it exists)
         if kind != DISPATCH && self.masked_out() {
-            return true;
+            return Ok(());
         }
-        #[cfg(feature = "diagnostics")]
-        let why = |what: &str| crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
-        #[cfg(not(feature = "diagnostics"))]
-        let why = |_: &str| {};
+        let dropped = |reason: &'static str| {
+            #[cfg(feature = "diagnostics")]
+            crate::pipeline::note_why(format!("indirect kind {kind}: {reason}"));
+            Err(reason)
+        };
         let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
             if kind == DISPATCH { crate::pipeline::chain_drop(self.pipeline as This, "no_indirect_pipeline"); }
             #[cfg(feature = "diagnostics")]
             crate::pipeline::note_drop(self.pipeline as This);
-            return false;
+            return Err("no host pipeline");
         };
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
@@ -9017,7 +9018,7 @@ impl State {
             once!(
                 "reflections' miss program left out for opaque surfaces: ray tracing off or JAXE_RAYMISS_KEEP=0 (=1 runs it)"
             );
-            return false;
+            return Err("reflection miss disabled");
         }
         let matches_kind = match kind {
             DRAW | INDEXED => {
@@ -9028,23 +9029,22 @@ impl State {
             _ => false,
         };
         if !matches_kind {
-            why(&format!(
-                "pipeline mismatch (compute {}, mesh {}, topology {})",
+            #[cfg(feature = "diagnostics")]
+            crate::pipeline::note_why(format!(
+                "indirect kind {kind}: pipeline mismatch (compute {}, mesh {}, topology {})",
                 p.compute, p.mesh, self.topology
             ));
-            return false;
+            return Err("pipeline mismatch");
         }
         let len = u64::from(stride) * u64::from(max.max(1));
         let Some(args) = self.memo.find(arguments, len, Asker::Indirect) else {
-            why("arguments outside title buffers");
-            return false;
+            return dropped("arguments outside title buffers");
         };
         let counter = match count {
             Some(at) => match self.memo.find(at, 4, Asker::Indirect) {
                 Some(s) => Some((s, at)),
                 None => {
-                    why("count outside title buffers");
-                    return false;
+                    return dropped("count outside title buffers");
                 }
             },
             None => None,
@@ -9053,8 +9053,7 @@ impl State {
             .then(|| host_signature(kind, stride))
             .flatten()
         else {
-            why("no host signature");
-            return false;
+            return dropped("no host signature");
         };
         let offset = args.offset(arguments);
         // A dispatch by a program that takes the number of its first group,
@@ -9132,8 +9131,7 @@ impl State {
                 Some((args.buffer.clone(), offset))
             };
             let Some((bounded, at)) = bounded else {
-                why("not bounded (no clamp, or arguments not 4-byte aligned)");
-                return false;
+                return dropped("not bounded (no clamp, or arguments not 4-byte aligned)");
             };
             #[cfg(feature = "diagnostics")]
             note_based(exempt, parts.is_some().then_some(p));
@@ -9169,15 +9167,18 @@ impl State {
             crate::lighting::dispatch(list, &stage.shader, ran);
         }
         if !ran {
-            why("prepare failed");
-            return false;
+            return dropped(match kind {
+                DISPATCH => "compute bind failed",
+                MESH => "mesh prepare failed",
+                INDEXED => "indexed draw prepare failed",
+                _ => "draw prepare failed",
+            });
         }
         if kind == DISPATCH
             && let Some(work) = crate::reflection::Work::indirect(&bounded, at, max, count, stride)
             && !self.reflection_dispatch(list, p, work, prior)
         {
-            why("rebind after reflection filter failed");
-            return false;
+            return dropped("rebind after reflection filter failed");
         }
         let batch_cull = cull_trace::enabled()
             && kind == DISPATCH
@@ -9487,7 +9488,7 @@ impl State {
         } else {
             DRAWN.fetch_add(1, Ordering::Relaxed);
         }
-        true
+        Ok(())
     }
 }
 
@@ -10273,6 +10274,17 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
 
 fn decode_group_counts(bytes: [u8; 12]) -> [u32; 3] {
     std::array::from_fn(|i| u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap()))
+}
+
+#[test]
+#[ignore = "requires a D3D12 list, no title"]
+fn indirect_without_a_pipeline_reports_why_it_was_dropped() {
+    let list = crate::host::host().unwrap().new_list().unwrap();
+    let mut state = Box::<State>::default();
+    for (kind, stride) in [(2, 12), (1, 20), (0, 16)] {
+        let result = state.execute_indirect(&list, (kind, stride, 1), 0x1000, None);
+        assert_eq!(result, Err("no host pipeline"));
+    }
 }
 
 #[cfg(all(test, not(feature = "diagnostics")))]
