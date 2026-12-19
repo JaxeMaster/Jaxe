@@ -30,6 +30,10 @@ pub fn run(
         None => println!("build          unknown ({hash})"),
     }
 
+    if execute {
+        crate::pieces::table(&hash).map_err(anyhow::Error::msg)?;
+    }
+
     let images = cfg.cache_subdir("images")?;
     jaxe_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     // Our replacement shaders, before the title starts.

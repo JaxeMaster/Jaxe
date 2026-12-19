@@ -592,14 +592,23 @@ unsafe fn lock_resource(lock: usize) -> bool {
     }
 }
 
+/// Check the build before setting up game resources or applying any hooks.
+pub fn table(blake3_hex: &str) -> Result<&'static jaxe_game::hooks::Pieces, String> {
+    jaxe_game::hooks::hooks(blake3_hex)
+        .and_then(|h| h.pieces.as_ref())
+        .ok_or_else(|| {
+            format!(
+                "no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound (build {blake3_hex:.16})"
+            )
+        })
+}
+
 /// Replaces the functions and rewrites the loads of the table for the build
 /// in the image at `base`, all or none: an entry that differs, or no table,
 /// stops the run. Reserves nothing (the range is reserved with the arena,
 /// `crate::hooks` `pager_init`). Call before the title runs.
 pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
-    let Some(p) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.pieces) else {
-        return Err("no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound".into());
-    };
+    let p = *table(blake3_hex)?;
     let replacements: [(&str, &Function, usize); 6] = [
         (
             "gbuf_create_resource",
@@ -682,4 +691,15 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
     }
     jaxe_hle::rootsize::hooked();
     Ok(())
+}
+
+#[test]
+fn missing_pieces_identifies_the_unsupported_build_before_install() {
+    let unknown = "0123456789abcdef".repeat(4);
+    assert!(jaxe_game::hooks::hooks(&unknown).is_none());
+    let error = install(&unknown, 0).unwrap_err();
+    assert!(error.contains("pieces"));
+    assert!(error.contains("build 0123456789abcdef"));
+    let supported = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+    assert!(table(supported).is_ok());
 }
