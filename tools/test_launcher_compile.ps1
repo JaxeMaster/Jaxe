@@ -43,6 +43,7 @@ try {
         '[Console]::Error.WriteLine("diagnostic for attempt $($args[0])")',
         '[Console]::Error.WriteLine("JAXE_TEST_TOKEN=synthetic-secret")',
         'if ($args[0] -eq 1) { [Console]::Error.WriteLine("Error: no replacement shaders: none of these folders exists: missing") }',
+        'if ($args[0] -eq 2) { [Console]::Error.WriteLine("Error: precompile stalled during Compiling pipelines (60620 / 60621  99%) after 60s without progress") }',
         'exit ([int]$args[0])'
     ))
     $engine = $Exe
@@ -50,6 +51,11 @@ try {
     Start-Compile
     if ($message -notmatch 'missing') { throw 'No message for missing executable' }
     $Exe = $engine
+    $exitCode = 2
+    Start-Compile
+    if ($message -notmatch '60 seconds' -or $message -notmatch 'Compile Shaders' -or
+        $message -notmatch 'Save Logs' -or $script:busy -or $script:bgBusy) { throw "No stall recovery prompt - $message" }
+    if (Get-LaunchDiagnosis 'unrelated precompile stalled during a previous run') { throw 'Unrelated stall text matched' }
     foreach ($exitCode in 3, 0, 1) {
         Start-Compile
         if ($script:busy -or $script:bgBusy) { throw 'Busy state stuck' }

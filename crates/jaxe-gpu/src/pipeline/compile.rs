@@ -40,6 +40,14 @@ impl Gate {
         }
     }
 
+    fn activity(&self) -> String {
+        match self.state.try_lock() {
+            Ok(state) if state.limit != 0 => format!("driver calls {}/{}", state.active, state.limit),
+            Ok(_) => "driver idle".into(),
+            Err(_) => "driver count unavailable".into(),
+        }
+    }
+
     fn enter(
         &self,
         stage: &'static str,
@@ -88,8 +96,13 @@ impl Drop for Permit<'_> {
     }
 }
 
+static DRIVER: Gate = Gate::new();
+
+pub(super) fn driver_activity() -> String {
+    DRIVER.activity()
+}
+
 pub(super) fn driver() -> Permit<'static> {
-    static DRIVER: Gate = Gate::new();
     let ceiling = if super::make::amd_host() {
         AMD_CALLS
     } else {
@@ -126,6 +139,18 @@ mod tests {
         drop(state);
         drop(gate.enter("test", 8, || Some(32 << 30)));
         assert_eq!(gate.state.lock().unwrap().limit, 8);
+    }
+
+    #[test]
+    fn driver_activity_reports_the_effective_limit_without_waiting() {
+        let gate = Gate::new();
+        assert_eq!(gate.activity(), "driver idle");
+        let permit = gate.enter("test", 8, || Some(4 << 30));
+        assert_eq!(gate.activity(), "driver calls 1/4");
+        drop(permit);
+        assert_eq!(gate.activity(), "driver calls 0/4");
+        let _busy = gate.state.lock().unwrap();
+        assert_eq!(gate.activity(), "driver count unavailable");
     }
 
     #[test]

@@ -1750,12 +1750,17 @@ pub(crate) fn precompile() -> Result<u64, String> {
             return Ok(p.done);
         }
         if !strict_start() && moved.1.elapsed() > Duration::from_secs(60) {
-            return Err(format!("precompile stalled during {} ({}) after 60s without progress", p.title(), p.count()));
+            return Err(super::offline::stalled(batch));
         }
         let elapsed = began.elapsed();
         let remaining = eta.remaining(elapsed, p, COMPUTE_PENDING.load(Ordering::Relaxed));
         if batch.should_print(printed, elapsed) {
-            println!("precompile: {}", batch.console(remaining.as_deref()));
+            let workers = WORKERS.load(Ordering::Relaxed);
+            let activity = super::compile::driver_activity();
+            println!(
+                "precompile: {} | {workers} workers, {activity}",
+                batch.console(remaining.as_deref())
+            );
             printed = Some((batch, elapsed));
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -2333,8 +2338,12 @@ fn workers() -> bool {
         let mut running = false;
         let logical = std::thread::available_parallelism().map_or(4, |n| n.get());
         let workers = worker_count(logical);
+        let offline = PREWARMING
+            .load(Ordering::Relaxed)
+            .then(|| super::offline::pool(workers));
         for i in 0..workers {
             let worker = i;
+            let record = offline.map(|pool| &pool[i]);
             let spawned = std::thread::Builder::new()
                 .name(format!("jaxe-pipelines-{i}"))
                 .spawn(move || {
@@ -2352,7 +2361,15 @@ fn workers() -> bool {
                     }
                     loop {
                         let asked = Instant::now();
-                        match next(worker) {
+                        let work = next(worker);
+                        if let Some(record) = record {
+                            let key = match &work {
+                                Work::Shader(shader) => &shader.hash,
+                                Work::Pipeline(p) => p.key(),
+                            };
+                            record.lock().unwrap_or_else(|e| e.into_inner()).start(key);
+                        }
+                        match work {
                             // A shader of the listed pipelines, translated ahead
                             // of the pipelines that use it ([`Queue::pretranslate`]):
                             // the driver's own compile of it then happens at a
@@ -2385,13 +2402,20 @@ fn workers() -> bool {
                                 finished(&p);
                             }
                         }
+                        if let Some(record) = record {
+                            record.lock().unwrap_or_else(|e| e.into_inner()).finish();
+                        }
                     }
                 });
-            if let Err(e) = spawned {
-                tracing::warn!(error = %e, "host pipeline workers: one not started");
-            } else {
-                WORKERS.fetch_add(1, Ordering::Relaxed);
-                running = true;
+            match spawned {
+                Err(e) => tracing::warn!(error = %e, "host pipeline workers: one not started"),
+                Ok(handle) => {
+                    if let Some(record) = record {
+                        record.lock().unwrap_or_else(|e| e.into_inner()).handle = Some(handle);
+                    }
+                    WORKERS.fetch_add(1, Ordering::Relaxed);
+                    running = true;
+                }
             }
         }
         let started = WORKERS.load(Ordering::Relaxed);
