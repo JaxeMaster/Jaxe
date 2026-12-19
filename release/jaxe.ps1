@@ -985,6 +985,7 @@ function Get-RebarDetails($result, $system) {
 
 function Start-RebarProbe {
     # Driver initialization is isolated. Never delay Play or change settings from a probe.
+    if ($script:closing -or $script:barPid) { return }
     if (!(Test-Path -LiteralPath $ExeMain -PathType Leaf)) {
         Set-RebarStatus $null -Failure 'The main jaxe.exe is missing. Restore the engine files and restart the launcher.'
         return
@@ -1004,6 +1005,14 @@ function Start-RebarProbe {
         return
     }
     $script:barPid = $script:barProcess.Id
+    $button = $script:barChip
+    $button.IsEnabled = $false
+    $button.Tag = $null
+    $button.ToolTip = $null
+    $button.Label.Text = 'ReBAR: Checking...'
+    $button.Uploads.Text = 'Checking direct GPU uploads'
+    $button.Notice.Visibility = 'Collapsed'
+    [Windows.Automation.AutomationProperties]::SetName($button, $button.Label.Text)
     $script:barRead = $script:barProcess.StandardOutput.ReadToEndAsync()
     $script:barClock = [Diagnostics.Stopwatch]::StartNew()
     $script:barTimedOut = $false
@@ -1024,7 +1033,7 @@ function Start-RebarProbe {
                 }
                 if ($script:barClock.ElapsedMilliseconds -lt 31000) { return }
             }
-            if ($script:barTimedOut) { $failure = 'The GPU check timed out after 30 seconds. Restart the launcher to retry.' }
+            if ($script:barTimedOut) { $failure = 'The GPU check timed out after 30 seconds.' }
             elseif ($script:barProcess.ExitCode -ne 0) { $failure = "The GPU check exited with code $($script:barProcess.ExitCode)." }
             if ($script:barRead.IsCompleted) {
                 $text = $script:barRead.Result
@@ -1039,7 +1048,8 @@ function Start-RebarProbe {
         Set-RebarStatus $result -Failure $failure
     })
     $script:barTimer.Start()
-    if ($script:uiWin) {
+    if ($script:uiWin -and !$script:barCleanupAdded) {
+        $script:barCleanupAdded = $true
         $script:uiWin.Add_Closed({
             if ($script:barTimer.IsEnabled) {
                 $script:barTimer.Stop()
@@ -11379,6 +11389,17 @@ function New-RebarDialog($result) {
     $description = New-Tb $meaning 14 'TextBrush' -Wrap
     $description.Margin = '0,5,0,0'
     [void](Add-Kids $stack @($status,$description))
+    if ($result.State -in 'unknown','likely') {
+        $retry = New-Btn (TL 'ui.btn.Retry' 'Retry') 'Btn' 'E72C'
+        $retry.Name = 'RetryGpuProbe'
+        $retry.Margin = '0,10,0,0'
+        $retry.HorizontalAlignment = 'Left'
+        $retry.Add_Click({
+            [Windows.Window]::GetWindow($this).Close()
+            try { Start-RebarProbe } catch { Write-Verbose $_; Set-RebarStatus $null }
+        })
+        [void]$stack.Children.Add($retry)
+    }
     if ($result.Firmware) {
         $firmware = New-Tb $result.Firmware 13 'MutedBrush' -Wrap
         $firmware.Margin = '0,6,0,0'

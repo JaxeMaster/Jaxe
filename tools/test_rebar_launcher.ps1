@@ -143,6 +143,8 @@ if ($TestUi -or $ProbeExe) {
         $dlg = New-RebarDialog $barChip.Tag
         if (([uri]$dlg.Foot.Children[0].Tag).Host -ne $domain) { throw "Wrong guide for $gpu" }
         if (([uri]$dlg.Foot.Children[1].Tag).Host -ne 'devblogs.microsoft.com') { throw 'Missing DirectX requirements' }
+        $retry = $dlg.Body.Children[0].Content.Children | Where-Object Name -eq 'RetryGpuProbe'
+        if ([bool]$retry -ne ($state -eq 'unknown')) { throw "Retry visibility for $state" }
         if ($state -in 'shared','unknown' -and $barChip.Tag.Firmware) { throw "Firmware advice for $state" }
         $dlg.Win.Close()
     }
@@ -170,14 +172,34 @@ if ($TestUi -or $ProbeExe) {
         $barChip.Uploads.Text -notlike '*unverified') { throw 'Failed probe should still offer help' }
     $dlg = New-RebarDialog $barChip.Tag
     if (!$dlg.Foot.Children[0].Tag) { throw 'Missing help without an adapter name' }
-    $dlg.Win.Close()
+    $retry = $dlg.Body.Children[0].Content.Children | Where-Object Name -eq 'RetryGpuProbe'
+    if (!$retry) { throw 'No retry for a failed probe' }
+    $previous = $barChip.Tag
+    $retry.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    if ($barChip.Tag -eq $previous -or !$barChip.IsEnabled -or $barChip.Tag.State -ne 'unknown') {
+        throw 'Retry did not refresh a failed check'
+    }
+    $timedOut = ConvertFrom-GpuProbe "JAXE_DXGI`tdiscrete`t1002:1234`t8192`tyes`tTest GPU" 'The GPU check timed out.'
+    Set-RebarStatus $timedOut $current
+    $dlg = New-RebarDialog $barChip.Tag
+    $retry = $dlg.Body.Children[0].Content.Children | Where-Object Name -eq 'RetryGpuProbe'
+    if (!$retry -or $barChip.Tag.State -ne 'likely') { throw 'No retry for a partial DXGI report' }
+    if (!$ProbeExe) { $dlg.Win.Close() }
 }
 if ($ProbeExe) {
     $hw = Get-Hardware
     $ExeMain = (Resolve-Path $ProbeExe).Path
     $Bin = Split-Path $ExeMain
-    $script:barChip = New-RebarButton
+    if ($TestUi) {
+        $retry.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    } else {
+        $script:barChip = New-RebarButton
+        Start-RebarProbe
+    }
+    $firstPid = $script:barPid
+    if (!$firstPid -or $barChip.IsEnabled -or $barChip.Tag) { throw 'Expected a fresh asynchronous probe' }
     Start-RebarProbe
+    if ($script:barPid -ne $firstPid) { throw 'Duplicate probe launched' }
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     while ($script:barTimer.IsEnabled -and $timeout.ElapsedMilliseconds -lt 33000) {
         [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{}, [Windows.Threading.DispatcherPriority]::Background)
