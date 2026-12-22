@@ -269,6 +269,15 @@ jaxe_core::section! {
         #[title = "Rain fix"]
         #[help = "Brings back missing rain in free roam. Missions and cutscenes keep their own weather."]
         pub rain_fix: bool = true,
+        #[title = "Lens flare"]
+        #[help = "The flare of bright lights on the lens, and the halos round lamps. 0% leaves both out, the lamps and their beams stay."]
+        pub lens_flare: LensLight = LensLight::default(),
+        #[title = "Starbursts"]
+        #[help = "The rays that stand out from bright lights."]
+        pub starbursts: LensLight = LensLight::default(),
+        #[title = "Lens ghosts"]
+        #[help = "The faint spots bright lights leave across the picture."]
+        pub lens_ghosts: LensLight = LensLight::default(),
         #[title = "Remove the warm tint"]
         #[help = "Takes the yellow-green tint out of the picture."]
         pub colour_filter: bool = false,
@@ -445,6 +454,14 @@ jaxe_core::bounded!(
     step if step <= 30,
     "a step from 0 to 30",
     slider 0.0 ..= 30.0 by 1.0
+);
+
+jaxe_core::bounded!(
+    /// How strong a light effect of the lens is, 1.0 its own.
+    pub struct LensLight(f32) = 1.0,
+    strength if (0.0..=1.0).contains(&strength),
+    "a strength from 0 to 1",
+    slider 0.0 ..= 1.0 by 0.05
 );
 
 jaxe_core::bounded!(

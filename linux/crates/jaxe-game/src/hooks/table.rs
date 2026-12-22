@@ -332,6 +332,7 @@ pub(crate) const HOOKS: &[Hooks] = &[Hooks {
         build_call: call(0x162_DDA4, &[0xE8, 0x07, 0x00, 0x00, 0x00]),
         values: 0xAB4_8D40,
         intensity: 0x2E5,
+        lens_flares: 0x33C,
         gradient_colours: [0x2AF, 0x2C5],
         gradient_factors: [0x2BB, 0x2D1],
         requested: [0x765_9A80, 0x765_9B90],

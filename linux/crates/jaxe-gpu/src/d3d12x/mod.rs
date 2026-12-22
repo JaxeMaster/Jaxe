@@ -6,6 +6,7 @@ pub(crate) mod bindless_split;
 mod buffer_pool;
 pub(crate) mod bound;
 pub(crate) mod last_binds;
+pub mod lens;
 mod fault;
 pub use fault::on_device_fault;
 pub(crate) mod marks;

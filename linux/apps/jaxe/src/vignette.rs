@@ -1,7 +1,9 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use crate::settings::LensLight;
 use jaxe_game::hooks::{AimVignette, Vignette};
+use jaxe_gpu::d3d12x::lens::{self, Light};
 use jaxe_loader::detour::{DetourError, call_site};
 
 const REQUESTS: usize = 4;
@@ -17,6 +19,15 @@ struct Placed {
 
 static PLACED: OnceLock<Placed> = OnceLock::new();
 static DRAWN: AtomicBool = AtomicBool::new(true);
+
+/// The factor on the title's lens flares is that on the light halos round lamps, as in the Windows build.
+pub fn lens_flare() -> f32 {
+    lens::strength(Light::Halos)
+}
+
+pub fn set_lens_flare(strength: LensLight) {
+    lens::set(Light::Halos, strength.get());
+}
 
 pub fn enabled() -> bool {
     DRAWN.load(Ordering::Relaxed)
@@ -75,6 +86,21 @@ extern "win64" fn build() {
     let Some(placed) = PLACED.get() else { return };
     let target = placed.base + placed.effect.build_call.target();
     let build = unsafe { std::mem::transmute::<usize, extern "win64" fn()>(target) };
+    let strength = lens_flare();
+    if strength == 1.0 {
+        return build_vignette(placed, build);
+    }
+    // SAFETY: the title's value array, which only this thread's build reads.
+    unsafe {
+        let flares = ((placed.base + placed.effect.values) as *mut f32).add(placed.effect.lens_flares);
+        let title = flares.read();
+        flares.write(title * strength);
+        build_vignette(placed, build);
+        flares.write(title);
+    }
+}
+
+fn build_vignette(placed: &Placed, build: extern "win64" fn()) {
     if enabled() {
         return build();
     }

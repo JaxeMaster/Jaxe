@@ -607,6 +607,7 @@ mod tests {
         fs::write(
             &file,
             "game = '/games/title'\n[display]\nmonitor = 'DP-3'\nvsync = true\nrender_scale = 0.5\nframe_generation = 'fsr'\n\
+             lens_flare = 0.5\nstarbursts = 0.5\nlens_ghosts = 0.5\n\
              [graphics]\npreset = 'ps5_pro'\nlod_scale = 1.35\n\
              [profile.mine.display]\nframe_start = 'anti_lag'\nupscaler = 'title'\noutput = '3840x2160'\nray_tracing = 'off'\n\
              [profile.mine.title]\nconsole = 'series-s'\n",

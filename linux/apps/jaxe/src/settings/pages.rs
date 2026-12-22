@@ -32,7 +32,8 @@ const PAGES: &[(&str, &[Section])] = &[
         ]),
         ("Camera and picture", &[
             "graphics.motion_blur", "graphics.motion_blur_scale", "display.vignette", "display.depth_of_field",
-            "display.heat_haze", "display.rain_fix", "display.colour_filter", "display.fsr_sharpness",
+            "display.heat_haze", "display.rain_fix", "display.lens_flare", "display.starbursts", "display.lens_ghosts",
+            "display.colour_filter", "display.fsr_sharpness",
         ]),
         ("Advanced", &["display.advanced_graphics"]),
     ]),

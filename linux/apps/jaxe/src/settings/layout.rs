@@ -150,6 +150,9 @@ rows! {
             "display.depth_of_field" Both Live,
             "display.heat_haze" Both Live,
             "display.rain_fix" Both Live,
+            "display.lens_flare" Both Live,
+            "display.starbursts" Both Live,
+            "display.lens_ghosts" Both Live,
             "display.colour_filter" Both Live,
         ],
         "Advanced": [
