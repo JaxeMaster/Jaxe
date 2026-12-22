@@ -261,7 +261,7 @@ fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
         for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES) {
             let expected = lod_fades().iter().any(|(hash, _)| *hash == id);
-            assert!(!expected || (amd && !super::on_wine()));
+            assert!(!expected || (amd && !super::on_vkd3d()));
             assert_eq!(amd_lod_fix(id), expected);
             assert_eq!(selected(code.len, code.fnv), expected);
             assert!(!selected(code.len + 4, code.fnv));
