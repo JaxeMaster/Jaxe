@@ -1,0 +1,50 @@
+[package]
+name = "jaxe-gpu"
+description = "D3D12.X on the card itself: console command streams and programs translated for RDNA2/3/4, title memory as the card's."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+md-5 = { version = "0.11", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled"] }
+zstd = { version = "0.13", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+jaxe-probe.workspace = true
+libdeflater.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+sha2.workspace = true
+libc.workspace = true
+tracing.workspace = true
+jaxe-core.workspace = true
+jaxe-vk.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, optional = true }
+smallvec.workspace = true
+jaxe-formats.workspace = true
+jaxe-linux.workspace = true
+jaxe-mod.workspace = true
+jaxe-shader.workspace = true
+jaxe-win32.workspace = true
+zlib-rs.workspace = true
+resvg.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
+jaxe-pe.workspace = true
+jaxe-game = { workspace = true, features = ["testing"] }
+
+[features]
+# Debugging switches (frame capture, the host debug layer, per-draw data).
+diagnostics = ["frame-work", "jaxe-linux/diagnostics", "jaxe-vk/diagnostics"]
+frame-work = ["dep:serde_json", "jaxe-vk/frame-work"]
+# `translation_dump --tally`: the translation counts its SPIR-V by GFX op and helper (`jaxe_shader::spirv::op_tally`).
+op-tally = ["jaxe-shader/op-tally"]
+
+[lints]
+workspace = true

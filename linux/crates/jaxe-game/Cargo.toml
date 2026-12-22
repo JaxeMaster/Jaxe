@@ -1,0 +1,32 @@
+[package]
+name = "jaxe-game"
+description = "Everything specific to the title: its containers, build identities, patches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+iced-x86.workspace = true
+jaxe-core.workspace = true
+jaxe-loader.workspace = true
+jaxe-mod.workspace = true
+jaxe-probe.workspace = true
+jaxe-pe.workspace = true
+jaxe-win32.workspace = true
+jaxe-linux.workspace = true
+rico.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+libc.workspace = true
+
+[features]
+# `table_copies::testing`: a title thread and its table writer for other crates' tests.
+testing = []
+
+[lints]
+workspace = true

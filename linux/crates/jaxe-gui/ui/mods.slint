@@ -1,0 +1,86 @@
+import { Ink, Action, ActionKind, Card, Row, Toggle, PageTitle, Caption } from "kit.slint";
+import { ScrollView } from "std-widgets.slint";
+
+// VISE (MIT, github.com/letilav0/VISE): a script extender for Luau mods. Its mod menu exists for Windows only. The
+// launcher fetches its Linux runtime from VISE's own release (pinned, hash-checked) and starts the title with it preloaded while it is on.
+// A mod found in the mods folder.
+export struct ModRow { id: string, title: string, detail: string, on: bool }
+
+export global Mods {
+    // Whether the next start loads VISE.
+    in-out property <bool> vise-on;
+    // One line on VISE's state: "VISE 0.9.5 ready", "Downloading VISE…", or why it is unavailable.
+    in property <string> vise-status;
+    // True while VISE is downloading or being checked.
+    in property <bool> assets-busy;
+    in property <bool> build-busy;
+    callback set-vise(bool);
+    callback open-scripts();
+    in property <[ModRow]> found;
+    callback set-mod(string, bool);
+    callback open-mods();
+}
+
+export component ModsPage inherits Rectangle {
+    in property <bool> ready;
+    in property <bool> playing;
+    in property <bool> free;
+    callback setup();
+    callback logs();
+    property <length> gap: root.height < 650px ? 12px : 20px;
+    ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            padding-left: Ink.page-padding; padding-right: Ink.page-padding; padding-top: root.gap + 6px;
+            padding-bottom: root.gap + 4px; spacing: root.gap;
+            alignment: start;
+            PageTitle { text: "Mods"; }
+            Card {
+                VerticalLayout {
+                    padding-left: Ink.space-5; padding-right: Ink.space-5;
+                    Row {
+                        title: "VISE";
+                        help: "Runs the Luau mods in the VISE scripts folder. The VISE mod menu exists for Windows only.";
+                        HorizontalLayout { alignment: end;
+                            Toggle {
+                                checked: Mods.vise-on; label: "VISE";
+                                enabled: root.free && !Mods.assets-busy;
+                                toggled(on) => { Mods.set-vise(on); }
+                            }
+                        }
+                    }
+                    Row {
+                        title: "VISE scripts folder";
+                        help: Mods.vise-status;
+                        divider: false;
+                        Action { label: "Open"; kind: ActionKind.secondary; activate => { Mods.open-scripts(); } }
+                    }
+                }
+            }
+            Card {
+                VerticalLayout {
+                    padding-left: Ink.space-5; padding-right: Ink.space-5;
+                    Row {
+                        title: "Mods folder";
+                        help: Mods.found.length == 0 ? "Put Linux mods (.so) here. There are none yet." : "Linux mods (.so). Only switch on mods you trust.";
+                        divider: Mods.found.length > 0;
+                        Action { label: "Open"; kind: ActionKind.secondary; activate => { Mods.open-mods(); } }
+                    }
+                    for mod[i] in Mods.found: Row {
+                        title: mod.title; help: mod.detail;
+                        divider: i < Mods.found.length - 1;
+                        HorizontalLayout { alignment: end;
+                            Toggle {
+                                checked: mod.on; label: mod.title;
+                                enabled: root.free;
+                                toggled(on) => { Mods.set-mod(mod.id, on); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.playing: Caption { text: "Changes take effect at the next start."; }
+            @children
+        }
+    }
+}

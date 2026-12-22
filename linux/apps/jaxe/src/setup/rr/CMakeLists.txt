@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.16)
+project(jaxe_rr LANGUAGES C CXX)
+set(DXIL_SPIRV_CLI OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+add_subdirectory(dxil-spirv EXCLUDE_FROM_ALL)
+find_package(Vulkan REQUIRED)
+foreach(shader prepare compose diffuse shadow visibility)
+    add_custom_command(OUTPUT ${shader}.h
+        COMMAND glslangValidator -V --target-env vulkan1.2 --vn ${shader}_spv -o ${shader}.h ${CMAKE_CURRENT_SOURCE_DIR}/${shader}.comp
+        DEPENDS ${shader}.comp light.glsl surface.glsl VERBATIM)
+    list(APPEND shaders ${shader}.h)
+endforeach()
+add_library(jaxe_rr SHARED denoiser.cpp ${shaders})
+target_compile_features(jaxe_rr PRIVATE cxx_std_20)
+target_include_directories(jaxe_rr PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(jaxe_rr PRIVATE dxil-spirv-c-static Vulkan::Vulkan)
+target_link_options(jaxe_rr PRIVATE -Wl,--exclude-libs,ALL -Wl,--no-undefined)

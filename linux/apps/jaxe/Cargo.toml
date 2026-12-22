@@ -1,0 +1,70 @@
+[package]
+name = "jaxe"
+description = "Command-line front end: run the title, and the tools around it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaxe-core.workspace = true
+jaxe-pe.workspace = true
+jaxe-loader.workspace = true
+jaxe-runtime.workspace = true
+jaxe-hle.workspace = true
+jaxe-shader.workspace = true
+jaxe-gpu.workspace = true
+jaxe-game.workspace = true
+jaxe-win32.workspace = true
+jaxe-linux.workspace = true
+jaxe-probe.workspace = true
+jaxe-profile.workspace = true
+jaxe-gui = { workspace = true, optional = true }
+anyhow.workspace = true
+blake3.workspace = true
+object = { workspace = true, features = ["elf"] }
+rustix = { version = "1", features = ["fs"] }
+# A mod's README on the Mods page.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+clap.workspace = true
+walkdir.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+libc.workspace = true
+libdeflater.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+rico.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+
+[build-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
+toml.workspace = true
+blake3.workspace = true
+walkdir.workspace = true
+
+[features]
+default = ["launcher"]
+launcher = ["dep:jaxe-gui"]
+# The debugging switches (frame capture, stack dumps, the host debug layer).
+# Off in a plain release build.
+diagnostics = [
+    "jaxe-gpu/diagnostics",
+    "jaxe-hle/diagnostics",
+    "jaxe-loader/diagnostics",
+]
+# The probes `jaxe run --profiling` records from, and the recorder itself.
+profiling = [
+    "jaxe-probe/profiling",
+    "jaxe-profile/record",
+]
+
+[lints]
+workspace = true

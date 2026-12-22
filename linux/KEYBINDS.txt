@@ -1,0 +1,73 @@
+jaxe for Linux - keyboard and mouse, the default layout
+
+Change a key in the launcher: Settings, Controls, Key bindings, Remap. It counts from the next start.
+Settings, Controls also turns keyboard and mouse off, sets the mouse sensitivity and takes a mouse tuning file:
+an edited copy of mouse-tune.txt.
+A controller works alongside: prompts and bindings follow the device used last.
+
+Each key does only what is listed for it: the game picks the right one by situation
+(R pushes someone next to you, taunts while you hold right click on them, and punches in a fight).
+
+MOUSE
+  Left click        Attack / fire, kick someone on the ground, grapple | Zoom at a ZOOM prompt | Map: set waypoint
+  Right click       Aim / lock on (hold)
+  Middle click      Look behind | Map: point of interest
+  Side button (back)  Focus mode | Menus and map: back / close
+  Mouse wheel       Next / previous weapon; on the weapon wheel, up = next gun in the slot | Binoculars / scope: zoom (up = in)
+                    Driving: opens the radio wheel and changes the station; it closes by itself
+  Mouse move        Camera; picks the weapon wheel slot while it is open (clicks do nothing there)
+
+MOVEMENT
+  W A S D           Move (and drive / steer); the MOVE_ lines of the binds file change them
+
+KEYS
+  Space             Jump | Surface (swimming) | Context action | Take / carry | Drop carried item | Greet / defuse (locked on) | Block (hold) / dodge (tap) in a fight | Handbrake (vehicle) | Vehicle jump | Bike jump | Deploy parachute | Menus: accept
+  Shift             Run / sprint | Plane: nose up | Boost (vehicle) | Nitrous (accelerating, when fitted) | Pedal faster (bike) | Shop: change currency (hold)
+  Ctrl              Crouch / stealth | Plane: nose down | Dive (swimming) | Duck (vehicle)
+  Alt               Show the character switch (hold), then T switches
+  Tab               Holster / unholster (tap) | Holster (vehicle) | Weapon wheel (hold) | Weapon wheel: keep open | Quick equip (tap)
+  CapsLock          Focus mode | Undock a boat
+  Q                 Enter / exit cover | Radio wheel: previous station | Menus: previous tab
+  E                 Interact / talk | Unhook a trailer | Next vehicle weapon | Item wheel: use item | Radio wheel: next station | Menus: next tab
+  R                 Reload | Reload (vehicle) | Punch / melee attack | Attack while grappling | Push someone (out of a fight) | Antagonise / threaten (locked on) | Greet | Pick up a weapon | Smash a car window | Vehicle melee (door hit) | Shop: special | Weapon wheel: next tab | Menus: option
+  F                 Enter / exit vehicle | Loot | Rob (locked on) | Sit (hold) | Shop: buy | Weapon wheel: use the quick item | Menus: extra option
+  G                 Extra lock-on option 1 | Change seat | Weapon wheel: use the second quick item | Radio wheel: volume
+  H                 Horn | Extra lock-on option 2 | Taunt emote
+  Z                 Show info / map overview | Radar mode | Radio wheel (hold, in a vehicle) | Plane: yaw left | Menus: previous secondary tab
+  X                 Swap camera shoulder | Context action 2 | Vehicle: radio wheel (hold), radio on / off (tap) | Menus: next secondary tab
+  C                 Look behind | Cinematic shot change | Plane: yaw right
+  V                 Cycle camera | Cinematic camera | Focus camera | Binoculars: scan | House radio
+  B                 Switch firing mode | Toggle weapon scope | Extra lock-on option 3 | Shop: pay bounty | Phone (and accept a call)
+  N                 Emote wheel
+  M                 Open map | Map: close
+  I                 Quick use item
+  T                 Switch character (while Alt shows it)
+  U                 Lock-on: target info / track
+  O                 Headlights
+  Y                 Roof
+  J                 Left indicator
+  K                 Right indicator
+  P                 Pause menu
+  Home              Photo mode | Shop: sell | In play also what E does
+  F3                Interact with feed message
+  F1                Performance panel: full, compact, strip, frame rate only, hidden
+  F9                Drop weapon
+  F8                Drop ammo
+  F10               jaxe settings menu (pad: LB + RB + View)
+  F12               Mark this moment in the recording (jaxe run --profiling only)
+  Enter             Menus: accept | Skip cutscene | Minigame action | Phone: accept call | Radio wheel: turn on / off
+  Backspace         Menus / phone: back | Phone: decline / hang up | Quit minigame | Release (grapple / carry)
+  Comma             Previous radio station
+  Period            Next radio station
+  Minus             Previous radio track
+  Equals            Next radio track
+
+MENUS (also)
+  Arrow keys        Move in menus (Up also opens the phone)
+  Esc               Pause menu (in play) | Menus, map and phone: back / close | Phone: decline / hang up
+  Number pad 8 4 5 6  Right stick (8 up, 5 or 2 down, 4 left, 6 right), everywhere: wheels, menus, hotwiring. NumLock on.
+
+HOTWIRING A CAR
+  Mouse             Right side: turns the wire around the dial (move it in a circle)
+  W (tap)           Left side: each tap turns the wire further around; it slides back when you stop
+                    (tap speed: minigame_tap_step / minigame_tap_fall in the mouse tuning file)

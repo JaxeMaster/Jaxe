@@ -1,0 +1,36 @@
+[package]
+name = "jaxe-hle"
+description = "Our implementation of the Xbox system API surface the title imports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaxe-probe.workspace = true
+jaxe-core.workspace = true
+serde.workspace = true
+rico.workspace = true
+jaxe-gpu.workspace = true
+jaxe-loader.workspace = true
+jaxe-runtime.workspace = true
+jaxe-game.workspace = true
+jaxe-pe.workspace = true
+jaxe-formats.workspace = true
+kodecs-opus.workspace = true
+zlib-rs.workspace = true
+libdeflater.workspace = true
+blake3.workspace = true
+tracing.workspace = true
+libc.workspace = true
+jaxe-win32.workspace = true
+jaxe-linux.workspace = true
+tempfile.workspace = true
+
+[features]
+# Debugging switches (scripted keys and the like).
+diagnostics = ["jaxe-gpu/diagnostics", "jaxe-loader/diagnostics", "rico/diagnostics"]
+
+[lints]
+workspace = true

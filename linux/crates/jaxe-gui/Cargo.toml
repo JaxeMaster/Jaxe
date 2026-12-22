@@ -1,0 +1,22 @@
+[package]
+name = "jaxe-gui"
+description = "The windows of `jaxe gui`, compiled from Slint apart from the code that fills them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+jaxe-linux.workspace = true
+i-slint-core = { version = "=1.19.1", default-features = false }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "unstable-winit-030", "renderer-femtovg", "renderer-software"] }
+fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+png = "0.18"
+rfd = "0.17"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[lints]
+workspace = true

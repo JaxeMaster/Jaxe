@@ -1,0 +1,42 @@
+[package]
+name = "jaxe-vk"
+description = "The host side of the card: Vulkan, title memory on the card, presentation, frame pacing and the HUD."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+arc-swap = "1"
+ash = { version = "0.38", default-features = false, features = ["std"] }
+once_cell = "1"
+image.workspace = true
+jaxe-canvas.workspace = true
+jaxe-probe.workspace = true
+sha2.workspace = true
+libc.workspace = true
+tracing.workspace = true
+jaxe-core.workspace = true
+serde.workspace = true
+smallvec.workspace = true
+jaxe-formats.workspace = true
+jaxe-linux.workspace = true
+jaxe-mod.workspace = true
+jaxe-shader.workspace = true
+jaxe-win32.workspace = true
+zlib-rs.workspace = true
+
+[dev-dependencies]
+libdeflater.workspace = true
+libc.workspace = true
+jaxe-pe.workspace = true
+tempfile.workspace = true
+
+[features]
+diagnostics = ["frame-work", "jaxe-linux/diagnostics"]
+frame-work = []
+
+[lints]
+workspace = true

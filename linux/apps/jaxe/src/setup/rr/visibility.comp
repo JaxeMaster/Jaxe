@@ -1,0 +1,19 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform texture2D filtered;
+layout(binding = 1) uniform texture2D noisy;
+layout(binding = 4, r16ui) uniform uimage2D shadow;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(shadow)))) return;
+    uint mask = imageLoad(shadow, p).r;
+    if ((mask & 0xf00u) == 0u) return;
+    float source = texelFetch(noisy, p, 0).r;
+    float clean = texelFetch(filtered, p, 0).r;
+    if (isnan(clean) || isinf(clean)) return;
+    float light = clamp(clean, max(0.0, source - 0.2), min(1.0, source + 0.2));
+    uint encoded = uint(round(sqrt(light) * 255.0));
+    imageStore(shadow, p, uvec4((mask & 0xff00u) | encoded));
+}

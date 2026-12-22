@@ -7,6 +7,7 @@
 
 <p align="center">
   <strong><a href="https://github.com/JaxeMaster/Jaxe/releases/latest">Download for Windows</a></strong> ·
+  <a href="linux/README.md">Jaxe for Linux</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/releases">Release notes</a> ·
   <a href="https://github.com/JaxeMaster/Jaxe/issues">Issue tracker</a>
 </p>

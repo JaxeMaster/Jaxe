@@ -1,0 +1,16 @@
+#version 450
+#extension GL_EXT_samplerless_texture_functions : require
+#extension GL_GOOGLE_include_directive : require
+#include "light.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 11, r16f) writeonly uniform image2D noisy;
+void storeSignal(ivec2 p, ivec2 q);
+const int sampleStride = 2;
+#define SHADOW
+#include "surface.glsl"
+
+void storeSignal(ivec2 p, ivec2 q) {
+    uint mask = texelFetch(radiance, p, 0).r;
+    float visible = float(mask & 255u) / 255.0;
+    imageStore(noisy, p, vec4(visible * visible));
+}
