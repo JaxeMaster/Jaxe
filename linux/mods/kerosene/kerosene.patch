@@ -759,7 +759,7 @@ index 1d2a2ca..2148421 100644
      saveSeenTick(now);   // 0.14.2 (#364)
      if ((g_taken[0] || g_changed[0]) && (g_taken[1] || g_changed[1])) return;  // both kept: nothing more this session
 diff --git a/src/firstperson.cpp b/src/firstperson.cpp
-index 95505ab..975d94f 100644
+index 95505ab..f50bdc6 100644
 --- a/src/firstperson.cpp
 +++ b/src/firstperson.cpp
 @@ -25,11 +25,14 @@
@@ -823,7 +823,21 @@ index 95505ab..975d94f 100644
  }
  
  bool arm() {
-@@ -303,7 +314,7 @@ const char* pauseReason() {
+@@ -233,7 +244,13 @@ uint64_t component(double now) {
+     if (g_patched) {
+         const uint64_t c = *slotPtr();
+         if (c && isComponent(c)) {
++#ifdef KEROSENE_JAXE
++            // The stub stays in the call while First Person is on (it notes the component each camera frame and goes on):
++            // on jaxe each change of the game's code is a patch of its own, and 2 every 3 s bought nothing.
++            if (g_comp && now < g_nextVerify) return g_comp;
++#else
+             disarm();
++#endif
+             g_nextVerify = now + 3.0;
+             if (c != g_comp) adopt(c);
+         } else if (!g_comp && !g_warnedWait && now - g_waitSince > 5.0) {
+@@ -303,7 +320,7 @@ const char* pauseReason() {
  }  // namespace
  
  bool supported(std::string* why) {
@@ -832,7 +846,7 @@ index 95505ab..975d94f 100644
      const bool ok = !g_faulted && check();
  #else
      const bool ok = false;
-@@ -314,7 +325,7 @@ bool supported(std::string* why) {
+@@ -314,7 +331,7 @@ bool supported(std::string* why) {
  }
  
  int mode() {
@@ -841,7 +855,7 @@ index 95505ab..975d94f 100644
      int m = -1;
      if (g_comp && readInt(g_comp + kModeOff, &m)) return m;
  #endif
-@@ -332,7 +343,7 @@ void set(bool want) {
+@@ -332,7 +349,7 @@ void set(bool want) {
          return;
      }
      g_on = want;
@@ -850,7 +864,7 @@ index 95505ab..975d94f 100644
      if (!want) {
          putBack(util::now());
          disarm();
-@@ -344,7 +355,7 @@ void set(bool want) {
+@@ -344,7 +361,7 @@ void set(bool want) {
  void tick(double now) {
      loadSettings();
      if (ui::hotkeyPressed(ui::Hotkey::FirstPerson)) set(!g_on);
@@ -859,7 +873,7 @@ index 95505ab..975d94f 100644
      if (g_faulted) return;
      finishRestore(now);
      if (!g_on) return;
-@@ -366,7 +377,7 @@ void tick(double now) {
+@@ -366,7 +383,7 @@ void tick(double now) {
  }
  
  void off() {
@@ -868,7 +882,7 @@ index 95505ab..975d94f 100644
      putBack(util::now());
      disarm();
  #endif
-@@ -376,7 +387,7 @@ void off() {
+@@ -376,7 +393,7 @@ void off() {
  // DllMain (process detach): no natives, no notifications, no waiting; just put the game back. The request is
  // left at third person (0), the game's normal view, because there's no next frame to restore -1 on.
  void shutdown() {
@@ -877,7 +891,7 @@ index 95505ab..975d94f 100644
      if (g_state > 0 && !g_faulted) {
          putBack(0);
          g_restoring = false;
-@@ -390,7 +401,7 @@ std::string status() {
+@@ -390,7 +407,7 @@ std::string status() {
      std::string why;
      if (!supported(&why)) return "N/A";
      if (!g_on) return "Off";
@@ -886,7 +900,7 @@ index 95505ab..975d94f 100644
      if (!g_comp) return "Finding camera...";
      const char* p = pauseReason();
      if (!strcmp(p, "freecam")) return "Paused (freecam)";
-@@ -434,7 +445,7 @@ void rows(ui::Menu& m) {
+@@ -434,7 +451,7 @@ void rows(ui::Menu& m) {
  }
  
  void lab(const std::string& sub) {
@@ -895,6 +909,73 @@ index 95505ab..975d94f 100644
      std::string why;
      const bool ok = supported(&why);
      util::log("lab: fp: supported %d%s%s, on %d, patched %d, component %llX, applied %d, saved %d, restoring %d, in vehicles %d",
+diff --git a/src/game.cpp b/src/game.cpp
+index 71108f6..cb61135 100644
+--- a/src/game.cpp
++++ b/src/game.cpp
+@@ -736,6 +736,62 @@ bool switchLead(bool toJason, std::string* why) {
+     return true;
+ }
+ 
++// A story character put somewhere you can see them. The game keeps the ones it isn't using in the world but hidden (seen
++// in game: Lucia "in the world already, visible 0"), so a teleport alone moved someone nobody could see. They're woken
++// and shown as switchLead does it, then looked at for 2 s: the game may hide them or take them back once more.
++bool showBeside(const Ped& p, Vector3 at) {
++    if (!exists(p)) return false;
++    const auto put = [&] {
++        ENTITY::FREEZE_ENTITY_POSITION(p, FALSE);
++        ENTITY::SET_ENTITY_COLLISION(p, TRUE, TRUE, FALSE);
++        ENTITY::SET_ENTITY_INVINCIBLE(p, FALSE);
++        ENTITY::SET_ENTITY_VISIBLE(p, TRUE);
++        teleport(p, at);
++    };
++    const bool shown = ENTITY::IS_ENTITY_VISIBLE(p), riding = PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE);
++    const float was = dist(coords(p), at);
++    if (!shown || riding) TASK::CLEAR_PED_TASKS_IMMEDIATELY(p, FALSE, FALSE);  // out of what the game had them doing (a car too)
++    put();
++    int again = 0;
++    for (int i = 0; i < 20; ++i) {
++        WAIT(100);
++        if (!exists(p)) break;
++        const bool hidden = !ENTITY::IS_ENTITY_VISIBLE(p), gone = dist(coords(p), at) > 15.f;
++        if ((hidden || gone) && again < 3) ++again, put();
++    }
++    const bool here = exists(p), seen = here && ENTITY::IS_ENTITY_VISIBLE(p);
++    const float off = here ? dist(coords(p), at) : -1.f;
++    util::log("bring: character 0x%08X was %s, %s, %.0f m away; now %s, %.1f m from the spot%s", charOf(p), shown ? "visible" : "hidden",
++              riding ? "in a vehicle" : "on foot", was, !here ? "gone" : seen ? "visible" : "hidden", off,
++              again ? util::fmt(" (put there %d more times)", again).c_str() : "");
++    return seen && off <= 15.f;
++}
++
++bool bringOtherLead(std::string* why) {
++    const auto fail = [&](const std::string& w) {
++        util::log("bring: %s", w.c_str());
++        if (why) *why = w;
++        return false;
++    };
++    int now = lead();
++    if (now < 0 && transformed()) now = g_originalChar == kJason ? 1 : g_originalChar == kLucia ? 0 : -1;
++    if (now < 0) return fail(i18n::tr("you aren't Jason or Lucia right now"));
++    if (STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS()) return fail(i18n::tr("Wait for the character switch to finish"));
++    const std::string name = i18n::tr(now ? "Lucia" : "Jason");
++    Ped o = leadPed(now ? kLeadLucia : kLeadJason);
++    if (!exists(o)) {
++        o = storyPed(now ? kLeadLucia : kLeadJason);  // parked: spawned from their persistent character, as the swap does
++        for (int i = 0; i < 40 && exists(o) && !PED::IS_PED_READY_TO_RENDER(o); ++i) WAIT(50);
++    }
++    if (!exists(o) || o == me()) return fail(util::fmt(i18n::tr("the game wouldn't bring %s into the world right now").c_str(), name.c_str()));
++    if (ENTITY::IS_ENTITY_DEAD(o)) return fail(util::fmt(i18n::tr("%s is down right now").c_str(), name.c_str()));
++    const Vehicle mine = PED::IS_PED_IN_ANY_VEHICLE(me(), FALSE, FALSE, FALSE) ? vehicle() : Vehicle{};
++    if (mine.valid() && ENTITY::IS_ENTITY_VISIBLE(o) && PED::IS_PED_IN_VEHICLE(o, mine, FALSE, FALSE, FALSE)) return true;  // already beside you
++    // on foot in front of you; from a vehicle beside it, not in its way
++    if (showBeside(o, mine.valid() ? offset(mine, 3.f, 0.f, 0.f) : offset(me(), 0.f, 2.5f, 0.f))) return true;
++    return fail(util::fmt(i18n::tr("the game keeps %s away right now").c_str(), name.c_str()));
++}
++
+ // 0.13.1 (#177): whose own body `key` is: 1 Jason's, 0 Lucia's, -1 neither. Their known bodies (and what the game keeps
+ // for them), or the body the game has each lead in now when that isn't a model Kerosene put anyone in. Picking one in the
+ // Model Changer used to make a copy of it, which the game still took for the lead you were: "Become Jason" as Lucia left
 diff --git a/src/heat.cpp b/src/heat.cpp
 index 4bb22c8..23f6c33 100644
 --- a/src/heat.cpp
@@ -1050,6 +1131,33 @@ index 88bd25b..be8bc65 100644
      MEMORY_BASIC_INFORMATION mi{};
      if (!VirtualQuery(reinterpret_cast<const void*>(r), &mi, sizeof mi)) return false;
      out->from = reinterpret_cast<uintptr_t>(mi.BaseAddress);
+diff --git a/src/i18n.cpp b/src/i18n.cpp
+index 49ec369..f73063b 100644
+--- a/src/i18n.cpp
++++ b/src/i18n.cpp
+@@ -197,6 +197,22 @@ std::string heading(std::string_view source) {
+                 return util::toUtf8(up);
+         }
+     }
++#endif
++#ifdef KEROSENE_JAXE
++    if (g_language != "en-US" && g_language != "zh-CN") {  // the letters the languages Kerosene comes in use
++        std::wstring w = util::toWide(title);
++        const bool turkic = g_language.compare(0, 2, "tr") == 0;
++        for (wchar_t& c : w) {
++            if (c >= L'a' && c <= L'z') c = turkic && c == L'i' ? wchar_t(0x130) : wchar_t(c - 32);
++            else if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x430 && c <= 0x44F)) c = wchar_t(c - 32);
++            else if (c >= 0x450 && c <= 0x45F) c = wchar_t(c - 80);
++            else if (c == 0x131) c = L'I';
++            else if (c == 0xFF) c = wchar_t(0x178);
++            else if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) c = wchar_t(c & 1 ? c : c - 1);
++            else if ((c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177) || (c >= 0x490 && c <= 0x4BF)) c = wchar_t(c & ~1);
++        }
++        return util::toUtf8(w);
++    }
+ #endif
+     return util::upper(title);
+ }
 diff --git a/src/indoor_sprint.inl b/src/indoor_sprint.inl
 index 818bd4d..deeb22a 100644
 --- a/src/indoor_sprint.inl
@@ -1107,10 +1215,19 @@ index 818bd4d..deeb22a 100644
      } __except(EXCEPTION_EXECUTE_HANDLER) { ok=false;return 0; }
  }
 diff --git a/src/kerosene.h b/src/kerosene.h
-index 3d8399d..291fdc6 100644
+index 3d8399d..233f577 100644
 --- a/src/kerosene.h
 +++ b/src/kerosene.h
-@@ -372,6 +372,7 @@ void clearIdentification();  // the clothing, appearance and vehicle icons off
+@@ -95,6 +95,8 @@ bool playingAsNpc();                          // you're playing as such an NPC (
+ const char* npcSwitchBlocked();               // why you can't switch into an NPC now; nullptr when you can
+ int lead();                                   // 1 you're Jason, 0 Lucia, -1 neither (a model, an NPC)
+ bool switchLead(bool toJason, std::string* why = nullptr);  // the character swap: control into the other lead (worker fiber)
++bool showBeside(const Ped& p, Vector3 at);      // waits: a story character put at a spot, awake and visible, and kept so for a moment
++bool bringOtherLead(std::string* why = nullptr);  // waits: the lead you aren't, beside you (worker fiber)
+ int leadOfModel(uint64_t key);                // 1 Jason's own body, 0 Lucia's, -1 neither (0.13.1, #177: "Become Jason" is a swap)
+ // The lead Kerosene swapped you away from by itself (0.12.0): Match Body puts a woman's look on Lucia and a man's on Jason,
+ // so wearing one can swap you, and a save made then loads you as the other lead. Kept in state.ini across game runs, and
+@@ -372,6 +374,7 @@ void clearIdentification();  // the clothing, appearance and vehicle icons off
  std::string levelText();     // the highest heat level in the records found ("-" none, "..." while looking)
  bool* outfitIcon();          // the icon switches: off erases that part of the description (saved), on writes it back
  bool* faceIcon();
@@ -1118,10 +1235,14 @@ index 3d8399d..291fdc6 100644
  bool* carIcon();
  void iconsChanged();
  void tick(double now);
-@@ -1110,6 +1111,7 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
+@@ -1110,6 +1113,11 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
  // 0.13.0: `quantity` of an item (mode 1: exactly that many); landing 0 add, 1 swap, 2 store; parent {0,0}: the ped.
  bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int quantity, uint64_t landing, std::string* why);
  int slot();
++#ifdef KEROSENE_JAXE
++void claimScript(uint64_t thread);  // each frame, before any native: the game knows which script is running
++uint32_t scriptIdWas();             // the id the game had for it this frame, before that (0: none)
++#endif
 +uint32_t program();    // the name of the script program Kerosene runs in now (0: none found)
  std::string status();  // Diagnostics (0.13.1): vehicles yes / lent / NO, peds ..., objects ...
  // 0.13.1: the last vehicle / ped / object create was given up on while the game still had it (it may land later:
@@ -1238,6 +1359,21 @@ index 03c6fdd..dc018af 100644
  #else
  // The simulator's web: files under KEROSENE_SIM_NET_ROOT.
  bool fetch(const Request& r, Answer* a) {
+diff --git a/src/npc.cpp b/src/npc.cpp
+index 92d3343..0ee8eca 100644
+--- a/src/npc.cpp
++++ b/src/npc.cpp
+@@ -185,7 +185,9 @@ int buildMenu() {
+             if (!game::exists(g_sel)) g_sel = Ped{};
+         })
+         .action("Bring to Me", "Move the selected ped in front of you.", [] {
+-            if (needSel()) game::teleport(g_sel, game::offset(game::me(), 0.f, 2.0f, 0.f));
++            if (!needSel()) return;
++            if (PED::IS_PED_IN_ANY_VEHICLE(g_sel, FALSE, FALSE, FALSE)) TASK::CLEAR_PED_TASKS_IMMEDIATELY(g_sel, FALSE, FALSE);  // a driver stays in the seat otherwise
++            game::teleport(g_sel, game::offset(game::me(), 0.f, 2.0f, 0.f));
+         })
+         .action("Go to Ped", "Move yourself next to the selected ped.", [] {
+             if (!needSel()) return;
 diff --git a/src/pads.cpp b/src/pads.cpp
 index 0480e51..d0076e5 100644
 --- a/src/pads.cpp
@@ -1317,6 +1453,41 @@ index 0480e51..d0076e5 100644
  #else  // not Windows (tests/sim): no HID, no GameInput
  
  namespace pads {
+diff --git a/src/peds.cpp b/src/peds.cpp
+index 468c1ac..15244c6 100644
+--- a/src/peds.cpp
++++ b/src/peds.cpp
+@@ -987,7 +987,9 @@ int buildMenu() {
+               jobs::post(util::fmt("Spawning %s", nm.c_str()).c_str(), [cc, nm] {
+                   Ped p = characterPed(cc);
+                   if (!game::exists(p)) return util::notify("%s isn't available at this point of the story", nm.c_str());
+-                  game::teleport(p, game::offset(game::me(), 0.f, 2.5f, 0.f));
++                  if (p == game::me()) return util::notify(i18n::tr("You're already %s").c_str(), nm.c_str());
++                  if (!game::showBeside(p, game::offset(game::me(), 0.f, 2.5f, 0.f)))
++                      return util::notify(i18n::tr("%s didn't stay: the game keeps them away right now").c_str(), nm.c_str());
+                   util::notify("%s is here", nm.c_str());
+               });
+           }).exp();
+diff --git a/src/player.cpp b/src/player.cpp
+index 0901a2d..86f8b9a 100644
+--- a/src/player.cpp
++++ b/src/player.cpp
+@@ -1408,10 +1408,11 @@ int buildMenu(int wardrobeM, int modelChangerM, int animsM) {
+             return s_text;
+         })
+         .action("Bring Other Protagonist", "Moves the other story character in front of you.", [] {
+-            Ped o = PLAYER::VI_GET_SECONDARY_PLAYER_PED();
+-            if (!game::exists(o)) return util::notify("The other character is not available");
+-            game::teleport(o, game::offset(game::me(), 0, 2.5f, 0));
+-            util::notify("Brought the other character");
++            jobs::post("Bringing the other character", [] {
++                std::string why;
++                if (game::bringOtherLead(&why)) util::notify("Brought the other character");
++                else util::notify(i18n::tr("Couldn't bring the other character: %s").c_str(), why.c_str());
++            });
+         })
+         // 0.12.0: the swap itself, as a button. Before it the only way was Match Body (a look made for the other body), so
+         // a player Match Body swapped and who saved then loaded as the other lead and had nothing that swapped back
 diff --git a/src/relationship.cpp b/src/relationship.cpp
 index a12bb3d..bbb22e1 100644
 --- a/src/relationship.cpp
@@ -1748,7 +1919,7 @@ index 45909a0..f9108d4 100644
  constexpr uint32_t kParts[] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
  constexpr int kCount = int(sizeof kParts / sizeof kParts[0]);
 diff --git a/src/spawn.cpp b/src/spawn.cpp
-index 6b1704b..7f30456 100644
+index 6b1704b..30ba85e 100644
 --- a/src/spawn.cpp
 +++ b/src/spawn.cpp
 @@ -14,7 +14,7 @@
@@ -1926,7 +2097,7 @@ index 6b1704b..7f30456 100644
              if (st != 5) *why = util::fmt("status %u", st);
              return st == 5;
          }
-@@ -523,6 +585,10 @@ bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int qua
+@@ -523,7 +585,43 @@ bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int qua
      return giveItemRawTo(p, parent, item, modeAndQuantity, 0xE4DF46D5ull << 32, landing, why);
  }
  
@@ -1935,9 +2106,42 @@ index 6b1704b..7f30456 100644
 +    return p ? rd32(p + 0x10) : 0;
 +}
  int slot() { return g_slot; }
++#if defined(KEROSENE_JAXE)
++// The game keeps the id of the script it is running beside its thread (TLS block + 0xF38), and natives that ask for "this
++// script" find it by that id. ViceHook runs a plugin inside a native the script itself called, so the id is there. jaxe
++// runs mods as a script is entered, and the first script of a frame may have no id yet ("Leave the frame open for a
++// later script", jaxe-runtime/src/script_hook.rs): those natives then read through null. So the running script's own id is
++// put there; jaxe puts back what it found when the mods' turn ends.
++static uint32_t g_idWas = 0;
++uint32_t scriptIdWas() { return g_idWas; }
++void claimScript(uint64_t thread) {
++    static int s_slot = -1, s_logged = 0;
++    if (!thread) return;
++    uint64_t blk = s_slot >= 0 ? blockAt(s_slot) : 0;
++    if (!blk || rd64(blk + 0x1478) != thread) {  // the game's own block: the one that names this thread as the running one
++        static double s_next = 0;
++        if (util::now() < s_next) return;
++        blk = 0;
++        for (int k = 0; k < 128 && !blk; ++k)
++            if (const uint64_t b = blockAt(k); b && rd64(b + 0x1478) == thread) blk = b, s_slot = k;
++        if (!blk) return void(s_next = util::now() + 1.0);
++    }
++    const uint64_t instance = rd64(thread + 8);
++    const uint32_t id = instance ? rd32(instance + 0x348) : 0;
++    if (!id || !readable(blk + 0xF38, 4)) return;
++    auto* at = reinterpret_cast<volatile uint32_t*>(blk + 0xF38);
++    const uint32_t was = *at;
++    if (was != g_idWas || !s_logged) {
++        if (s_logged < 6) ++s_logged, util::log("script: running in script %u, the game had %u as the current one%s", id, was, was == id ? "" : ": put right each frame");
++        g_idWas = was;
++    }
++    if (was != id) *at = id;
++}
++#endif
  
  bool lastTimedOut() { return g_timedOut; }
-@@ -543,7 +609,7 @@ void tickLate(double now) {
+ size_t pendingLate() { return g_late.size(); }
+@@ -543,7 +641,7 @@ void tickLate(double now) {
                  Entity e;
                  e.a = q[5];
                  e.b = q[6];
@@ -2010,7 +2214,7 @@ index bcb95b2..62e5ced 100644
          util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
  }
 diff --git a/src/teleport.cpp b/src/teleport.cpp
-index 6d40a05..7ac72ee 100644
+index 6d40a05..03bf428 100644
 --- a/src/teleport.cpp
 +++ b/src/teleport.cpp
 @@ -79,6 +79,22 @@ void release(const Entity& e) {
@@ -2090,9 +2294,9 @@ index 6d40a05..7ac72ee 100644
      g_watch.on = false;
      const std::string label = r.label.empty() ? i18n::tr("there") : r.label;
 +#if defined(KEROSENE_JAXE)  // before the first move: if the game goes down in it, the log still says what was asked, and of whom
-+    util::log("teleport: %s: %s from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), speed %.1f, in script program %08X", label.c_str(),
++    util::log("teleport: %s: %s from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), speed %.1f, in script program %08X, script id %u", label.c_str(),
 +              game::isPed(e) ? game::transformed() ? "a model" : "on foot" : "in a vehicle", home.x, home.y, home.z, r.to.x, r.to.y, r.to.z,
-+              ENTITY::GET_ENTITY_SPEED(e), vspawn::program());
++              ENTITY::GET_ENTITY_SPEED(e), vspawn::program(), vspawn::scriptIdWas());
 +#endif
      const float x = r.to.x, y = r.to.y;
  
@@ -2737,3 +2941,36 @@ index 4f33d45..f5dc399 100644
  #define APIENTRY
  #define WINAPI
  typedef void* HMODULE; typedef void* HWND; typedef void* LPVOID; typedef void* FARPROC;
+diff --git a/tests/sim/sim.cpp b/tests/sim/sim.cpp
+index 6dde6bb..e7aaf8c 100644
+--- a/tests/sim/sim.cpp
++++ b/tests/sim/sim.cpp
+@@ -145,6 +145,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
+ namespace game { int lead(); int swappedFrom(); bool transformed(); int leadOfModel(uint64_t key); }
+ namespace peds { void testBecome(uint64_t key, const std::string& label, int look); bool testIsAnimal(uint64_t key); void testRestore(); }
+ namespace player { void testSwap(); void reset(); }  // Swap Character, as the row does (0.12.0)
++namespace game { bool bringOtherLead(std::string* why); }  // Bring Other Protagonist, as the row does
+ namespace wearlook { int* mode(); bool* keep(); bool* match(); char bodyOf(uint64_t model); int start(uint64_t model, int index, std::string* why); std::string status(); void revert(); void again(); void testReset(); uint64_t model(); bool active(); int onMask(); bool anyOn(); }
+ namespace animals { bool controlling(); void becameAnimal(const Ped& me); }
+ namespace vmods {  // the simulator's mod component (vehmods.cpp)
+@@ -7254,6 +7255,20 @@ int main() {
+                     CHECK(g_playerPed == 0x8899 && notedSince("You're already your own character, Lucia", m), "Restore keeps a swap you chose");
+                     player::testSwap(); waitJobs();
+                     CHECK(g_playerPed == 0x8888, "Swap Character again: Jason");
++                    {   // Bring Other Protagonist: the game keeps the lead you aren't in the world, hidden and far off
++                        const Ent me0 = W[0x8888];
++                        W[0x8899].visible = false, W[0x8899].x = me0.x + 900.f;
++                        bool ok = false;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible && std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y) < 5.f && g_playerPed == 0x8888,
++                              "Bring Other Protagonist: a hidden Lucia stands beside Jason and can be seen (visible %d, %.1f m)",
++                              int(W[0x8899].visible), std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y));
++                        W[0x8899].deleted = true;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible, "and one the game had taken out of the world is brought in first");
++                    }
+                     // A Match Body swap undone by Swap Character is forgotten too
+                     pick(mandy, "Mandy", 0);
+                     player::testSwap(); waitJobs();

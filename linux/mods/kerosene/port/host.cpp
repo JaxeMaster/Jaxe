@@ -626,9 +626,11 @@ FARPROC GetProcAddress(HMODULE m, const char* f) {
 // ======================================================================================================================
 //  jaxe's callbacks
 // ======================================================================================================================
+namespace vspawn { void claimScript(uint64_t thread); }  // src/spawn.cpp
 namespace {
 void onTick(uintptr_t, uint32_t, double, bool) {
     g_tick.fetch_add(1, std::memory_order_relaxed);
+    if (g_host->natives.script_thread) vspawn::claimScript(g_host->natives.script_thread());
     kj::overlay::beginTick();
     kj::services::tick();
     std::vector<void (*)()> start;

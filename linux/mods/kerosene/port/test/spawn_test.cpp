@@ -99,6 +99,20 @@ int main() {
     if (!jaxe_mod_entry(&h, &cb)) return puts("FAILED: entry"), 1;
     syscall(SYS_arch_prctl, ARCH_SET_GS, g_teb);
 
+    // The script the game is running, and the id natives find it by
+    static uint8_t instance[0x400];
+    put(instance, 0x348, uint32_t(14)), put(g_threads[0], 8, u(instance));
+    uint32_t id = 0;
+    const auto idNow = [&] { return memcpy(&id, g_block + 0xF38, 4), id; };
+    vspawn::claimScript(u(g_threads[0]));
+    expect(idNow() == 14 && vspawn::scriptIdWas() == 0, "a script the game has no id for gets its own");
+    put(g_block, 0xF38, uint32_t(14));
+    vspawn::claimScript(u(g_threads[0]));
+    expect(idNow() == 14 && vspawn::scriptIdWas() == 14, "one that has it keeps it");
+    put(g_block, 0xF38, uint32_t(3));
+    vspawn::claimScript(u(g_threads[1]));
+    expect(idNow() == 3, "nothing is written when the game says another script runs");
+
     char say[] = "Couldn't spawn it (ViceHook.log), see ViceHook.log";
     kj::ownLogName(say);
     expect(!strcmp(say, "Couldn't spawn it (kerosene.log), see kerosene.log"), "messages name jaxe's log");
