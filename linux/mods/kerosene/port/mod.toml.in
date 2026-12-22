@@ -1,0 +1,7 @@
+name = "Kerosene"
+version = "@VERSION@"
+author = "Kerosene contributors"
+description = "Story-mode mod menu: vehicles, peds, weapons, teleport, weather, wardrobe. F4 opens it (pad: RB + Left)."
+library = "libkerosene.so"
+abi = "1.6"
+network = true

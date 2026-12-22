@@ -551,3 +551,11 @@ patch `bb8d9758ce6d` ("Avoid repeated CLWB faults in the writeback loop", commit
 The `small_texture_commit` guard in `crates/jaxe-hle/src/modules/xmem.rs` is adapted from
 daniel's patch `93c508efe121` ("Refuse 2 MiB pages to textures smaller than 64 KiB",
 commit `d4e4040e2c9a9aeb26aa9022571a32876c5b9371`, GPL-3.0-or-later).
+
+## Kerosene
+
+`mods/kerosene/` builds Kerosene (<https://github.com/ACDevkit/Kerosene>, MIT, Copyright (c) 2026 ACDevkit and the
+Kerosene contributors) as a native mod. Its source is fetched when built and isn't in this repository; `kerosene.patch`
+holds lines of it. The MIT permission notice reproduced above applies with those copyright holders. ViceHook's SDK headers
+come with Kerosene's source (MIT, see ViceHook above). `port/third_party/stb_truetype.h` is Sean Barrett's
+(<https://github.com/nothings/stb>), MIT or public domain; its licence is at the end of the file.
