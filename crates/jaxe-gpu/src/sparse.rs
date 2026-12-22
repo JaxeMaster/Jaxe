@@ -281,8 +281,9 @@ fn rt_whole() -> bool {
 }
 
 /// [`rt_whole`] from the switch: set to anything but `0` it is on, `0` turns it off, and unset it is on for
-/// `radv_windows`. There the card hung in the structure builds (an encode waiting for a write that never
-/// showed) on every lap with reserved buffers and on none with whole ones.
+/// `radv_windows`. The hangs it was made for there were a missing wait in the driver's shader compiler
+/// (tools/radv-windows, patch 0003). With that fixed both ways run; whole was the faster one on the one lap
+/// compared, for some 0.4 GB more video memory.
 fn rt_whole_for(switch: Option<&str>, radv_windows: bool) -> bool {
     switch.map_or(radv_windows, |v| v.trim() != "0")
 }
