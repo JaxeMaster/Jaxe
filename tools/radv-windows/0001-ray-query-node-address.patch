@@ -1,0 +1,16 @@
+diff --git a/src/amd/vulkan/nir/radv_nir_rt_common.c b/src/amd/vulkan/nir/radv_nir_rt_common.c
+index b8885d3..cc15bf1 100644
+--- a/src/amd/vulkan/nir/radv_nir_rt_common.c
++++ b/src/amd/vulkan/nir/radv_nir_rt_common.c
+@@ -415,7 +415,10 @@ build_node_to_addr(const struct radv_compiler_info *compiler_info, nir_builder *
+     * address in the half of the VA space the driver allocates in (the top half with amdgpu on GFX9+).
+     */
+    const bool top_half = compiler_info->ac->gfx_level >= GFX9 && compiler_info->hw.address32_hi >= 0xffff8000;
+-   return top_half ? nir_ior_imm(b, addr, 0xffffull << 48) : addr;
++   if (top_half)
++      return nir_ior_imm(b, addr, 0xffffull << 48);
++   /* GFX11+ node pointers carry the ray flags above the address (build_addr_to_node). */
++   return compiler_info->ac->gfx_level >= GFX11 ? nir_iand_imm(b, addr, BITFIELD64_MASK(48)) : addr;
+ }
+ 
+ nir_def *

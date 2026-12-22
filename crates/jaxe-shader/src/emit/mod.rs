@@ -184,20 +184,27 @@ pub fn loop_report() -> bool {
     })
 }
 
-/// Whether this process runs under Wine (ntdll exports `wine_get_version`), as the upstream GPU module's
-/// `host::on_wine` tells: the default of the translator switches measured on Windows only.
-fn on_wine() -> bool {
-    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WINE.get_or_init(|| {
+/// Whether D3D12 here is vkd3d-proton, not Microsoft's runtime on the card maker's own Windows driver: always
+/// under Wine (ntdll exports `wine_get_version`), and on Windows when its `d3d12.dll` lies beside the executable
+/// (RADV on Windows). Its `d3d12.dll` lacks the layered-device exports every Microsoft one has. The default of
+/// the translator switches and workarounds measured on the Windows drivers only.
+pub fn on_vkd3d() -> bool {
+    static VKD3D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VKD3D.get_or_init(|| {
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-            // SAFETY: plain lookups in ntdll, always loaded.
-            unsafe {
-                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-                !ntdll.is_null()
-                    && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-            }
+            let exports = |module: &std::ffi::CStr, name: &std::ffi::CStr| {
+                // SAFETY: lookups by NUL-terminated names; the module stays loaded, as nothing here frees it.
+                unsafe {
+                    let m = GetModuleHandleA(module.as_ptr().cast());
+                    (!m.is_null()).then(|| GetProcAddress(m, name.as_ptr().cast()).is_some())
+                }
+            };
+            is_vkd3d(
+                exports(c"ntdll.dll", c"wine_get_version") == Some(true),
+                exports(c"d3d12.dll", c"D3D12CoreCreateLayeredDevice"),
+            )
         }
         #[cfg(not(windows))]
         {
@@ -206,13 +213,26 @@ fn on_wine() -> bool {
     })
 }
 
-/// A translator switch that is on by default on Windows and off under Wine (vkd3d-proton):
+/// `layered`: whether the loaded `d3d12.dll` has Microsoft's layered-device exports; `None` with none loaded.
+fn is_vkd3d(wine: bool, layered: Option<bool>) -> bool {
+    wine || layered == Some(false)
+}
+
+#[test]
+fn vkd3d_is_told_from_microsofts_runtime() {
+    assert!(is_vkd3d(true, None));
+    assert!(is_vkd3d(false, Some(false)));
+    assert!(!is_vkd3d(false, Some(true)));
+    assert!(!is_vkd3d(false, None));
+}
+
+/// A translator switch that is on by default on the Windows drivers and off on vkd3d-proton:
 /// `1` turns it on, `0` off, anything else (or unset) leaves the default.
 fn windows_switch(name: &str) -> bool {
     match std::env::var(name).ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => !on_wine(),
+        _ => !on_vkd3d(),
     }
 }
 
@@ -1354,7 +1374,7 @@ pub fn kills_go_on_key() -> Option<String> {
 /// The device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the
 /// programs go to vkd3d-proton and RADV/ACO, which run the first form.
 fn live_quads_host() -> bool {
-    lower::host_is_amd_vendor() && !on_wine()
+    lower::host_is_amd_vendor() && !on_vkd3d()
 }
 
 fn translate_built(

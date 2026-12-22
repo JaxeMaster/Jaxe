@@ -240,7 +240,7 @@ fn warm_compute_enabled() -> bool {
         let on = warm_compute_enabled_for(
             std::env::var("JAXE_WARM_COMPUTE").ok().as_deref(),
             amd_host(),
-            crate::host::on_wine(),
+            jaxe_shader::emit::on_vkd3d(),
             super::opening::enabled(),
             vram_bytes,
             ram_bytes,
@@ -2518,7 +2518,7 @@ fn worker_count(logical: usize) -> usize {
     };
     // Retain the original Radeon Auto limit. The driver gate also covers
     // explicit worker counts and the Max preset.
-    if asked.is_none() && amd_host() {
+    if asked.is_none() && amd_driver() {
         workers = workers.min(super::compile::AMD_CALLS);
     }
     workers
@@ -2528,6 +2528,11 @@ fn worker_count(logical: usize) -> usize {
 pub(super) fn amd_host() -> bool {
     static AMD: OnceLock<bool> = OnceLock::new();
     *AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()))
+}
+
+/// AMD's own Windows driver compiles here, so its limit on calls at once holds. RADV's compiler has none.
+pub(super) fn amd_driver() -> bool {
+    amd_host() && !jaxe_shader::emit::on_vkd3d()
 }
 
 /// Sets the calling worker's own priority: `normal` for normal, below normal
@@ -2999,7 +3004,7 @@ fn ret_b_compile(
         return Err("not a sole default AMD omission");
     }
     let host = crate::host::host().ok_or("no current host")?;
-    if crate::host::on_wine()
+    if jaxe_shader::emit::on_vkd3d()
         || !host.is_amd()
         || !(host.is_rdna4() || mode == RetBMode::Extended && ret_b_older_rx(&host.adapter_name()))
     {

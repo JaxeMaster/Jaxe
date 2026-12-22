@@ -125,7 +125,7 @@ fn lod_fades() -> &'static [(u64, Code)] {
 #[test]
 fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_amd_host() {
     let expected =
-        std::env::var("JAXE_AMD_LOD_FIX").is_ok_and(|s| s.trim() == "1") && !super::on_wine();
+        std::env::var("JAXE_AMD_LOD_FIX").is_ok_and(|s| s.trim() == "1") && !super::on_vkd3d();
     let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
     for amd in [false, true] {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
