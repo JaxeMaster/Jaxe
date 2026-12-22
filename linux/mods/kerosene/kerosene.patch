@@ -910,10 +910,10 @@ index 95505ab..f50bdc6 100644
      const bool ok = supported(&why);
      util::log("lab: fp: supported %d%s%s, on %d, patched %d, component %llX, applied %d, saved %d, restoring %d, in vehicles %d",
 diff --git a/src/game.cpp b/src/game.cpp
-index 71108f6..cb61135 100644
+index 71108f6..db4f63e 100644
 --- a/src/game.cpp
 +++ b/src/game.cpp
-@@ -736,6 +736,62 @@ bool switchLead(bool toJason, std::string* why) {
+@@ -736,6 +736,75 @@ bool switchLead(bool toJason, std::string* why) {
      return true;
  }
  
@@ -970,6 +970,19 @@ index 71108f6..cb61135 100644
 +    if (mine.valid() && ENTITY::IS_ENTITY_VISIBLE(o) && PED::IS_PED_IN_VEHICLE(o, mine, FALSE, FALSE, FALSE)) return true;  // already beside you
 +    // on foot in front of you; from a vehicle beside it, not in its way
 +    if (showBeside(o, mine.valid() ? offset(mine, 3.f, 0.f, 0.f) : offset(me(), 0.f, 2.5f, 0.f))) return true;
++    // Seen in game: a hidden Lucia stayed hidden through all of that, and was there to see once control had been in her and
++    // back. So that is done for them: into the other lead and straight back, where you stand.
++    if (exists(o) && lead() == now) {
++        if (mine.valid()) return fail(util::fmt(i18n::tr("the game keeps %s hidden: try again on foot").c_str(), name.c_str()));
++        std::string sw;
++        util::log("bring: still hidden: control goes into them and back");
++        if (!switchLead(now == 0, &sw)) return fail(sw);
++        bool back = false;
++        for (int i = 0; i < 3 && !(back = switchLead(now == 1, &sw)); ++i) WAIT(500);
++        if (!back) return fail(util::fmt(i18n::tr("you're %s now, and the game wouldn't switch you back. Try Swap Character (%s)").c_str(), name.c_str(), sw.c_str()));
++        o = leadPed(now ? kLeadLucia : kLeadJason);
++        if (exists(o) && o != me() && showBeside(o, offset(me(), 0.f, 2.5f, 0.f))) return true;
++    }
 +    return fail(util::fmt(i18n::tr("the game keeps %s away right now").c_str(), name.c_str()));
 +}
 +
@@ -2942,10 +2955,18 @@ index 4f33d45..f5dc399 100644
  #define WINAPI
  typedef void* HMODULE; typedef void* HWND; typedef void* LPVOID; typedef void* FARPROC;
 diff --git a/tests/sim/sim.cpp b/tests/sim/sim.cpp
-index 6dde6bb..e7aaf8c 100644
+index 6dde6bb..33a29c6 100644
 --- a/tests/sim/sim.cpp
 +++ b/tests/sim/sim.cpp
-@@ -145,6 +145,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
+@@ -92,6 +92,7 @@ static std::map<uint64_t, uint64_t> g_simDrivers;  // an ambient vehicle's drive
+ static bool g_simRefuseOccupied = false;  // the game won't delete a vehicle you still sit in (0.11.1, #112)
+ static int g_simLateExit = 0, g_simExitIn = 0;  // CLEAR_PED_TASKS_IMMEDIATELY gets you out this many frames later (#112)
+ static uint64_t g_playerPed = 0x1000;  // CHANGE_PLAYER_PED moves this
++static uint64_t g_simKeptHidden = 0;  // a lead the game keeps hidden until control has been in them
+ static std::map<uint64_t, uint32_t> g_brawl;          // brawling style per ped (0.11.0)
+ static std::map<std::pair<uint64_t, int>, bool> g_pflags;  // ped config flags set by Kerosene
+ static int g_simInterior = 0;  // 0.14.0: the interior the player stands in (0: outside)
+@@ -145,6 +146,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
  namespace game { int lead(); int swappedFrom(); bool transformed(); int leadOfModel(uint64_t key); }
  namespace peds { void testBecome(uint64_t key, const std::string& label, int look); bool testIsAnimal(uint64_t key); void testRestore(); }
  namespace player { void testSwap(); void reset(); }  // Swap Character, as the row does (0.12.0)
@@ -2953,7 +2974,25 @@ index 6dde6bb..e7aaf8c 100644
  namespace wearlook { int* mode(); bool* keep(); bool* match(); char bodyOf(uint64_t model); int start(uint64_t model, int index, std::string* why); std::string status(); void revert(); void again(); void testReset(); uint64_t model(); bool active(); int onMask(); bool anyOn(); }
  namespace animals { bool controlling(); void becameAnimal(const Ped& me); }
  namespace vmods {  // the simulator's mod component (vehmods.cpp)
-@@ -7254,6 +7255,20 @@ int main() {
+@@ -617,7 +619,7 @@ uint64_t* nativeCall() {
+     else if (n == "_0xF3C87E2F9F2FF6B1") { static int inv = 0; g_ret[0] = uint64_t(++inv); }  // a new look inventory
+     else if (n == "_0xC4A66B60B1AB2291" || n == "_0x01905CE10F8F2159") g_ret[0] = alive(E(0)) ? 1 : 0;  // filled from the ped
+     else if (n == "_0xFE3B247C095DE5E5") { g_ret[0] = 1; ++g_simKeptOutfits; }  // kept as the character's outfit
+-    else if (n == "_0x0AB768C90340657C") { if (!g_simRefuseSwitch && alive(E(1)) && W[E(1)].kind == 0) { g_playerPed = E(1); g_ret[0] = 1; } }
++    else if (n == "_0x0AB768C90340657C") { if (!g_simRefuseSwitch && alive(E(1)) && W[E(1)].kind == 0) { g_playerPed = E(1); g_ret[0] = 1; if (E(1) == g_simKeptHidden) g_simKeptHidden = 0, W[E(1)].visible = true; } }
+     else if (n == "IS_PED_RUNNING_MOBILE_PHONE_TASK") g_ret[0] = g_simPhone && E(0) == g_playerPed;
+     else if (n == "GET_PLAYER_INDEX") g_ret[0] = 0;
+     else if (n == "GET_VEHICLE_PED_IS_USING") retEnt(E(0) == PLAYER && alive(g_playerVeh) ? g_playerVeh : 0);
+@@ -741,7 +743,7 @@ uint64_t* nativeCall() {
+     else if (n == "DELETE_PED" || n == "DELETE_VEHICLE" || n == "DELETE_ENTITY") {
+         uint64_t* ref = (uint64_t*)E(0); if (ref && alive(ref[0]) && ref[0] != PLAYER && !(g_simRefuseOccupied && ref[0] == g_playerVeh)) { W[ref[0]].deleted = true; ref[0] = ref[1] = 0; } }
+     else if (n == "FREEZE_ENTITY_POSITION") { Ent* e = ent(0); if (e) e->frozen = E(2) != 0; }
+-    else if (n == "SET_ENTITY_VISIBLE") { Ent* e = ent(0); if (e) e->visible = E(2) != 0; }
++    else if (n == "SET_ENTITY_VISIBLE") { Ent* e = ent(0); if (e) e->visible = E(2) != 0 && E(0) != g_simKeptHidden; }
+     else if (n == "SET_ENTITY_COLLISION") { Ent* e = ent(0); if (e) e->collision = E(2) != 0; }
+     else if (n == "GET_PED_NEARBY_PEDS" || n == "GET_PED_NEARBY_VEHICLES") {
+         // As in game: a pointer to the game's managed array goes into the first cell; references from qword 5.
+@@ -7254,6 +7256,26 @@ int main() {
                      CHECK(g_playerPed == 0x8899 && notedSince("You're already your own character, Lucia", m), "Restore keeps a swap you chose");
                      player::testSwap(); waitJobs();
                      CHECK(g_playerPed == 0x8888, "Swap Character again: Jason");
@@ -2966,6 +3005,12 @@ index 6dde6bb..e7aaf8c 100644
 +                        CHECK(ok && W[0x8899].visible && std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y) < 5.f && g_playerPed == 0x8888,
 +                              "Bring Other Protagonist: a hidden Lucia stands beside Jason and can be seen (visible %d, %.1f m)",
 +                              int(W[0x8899].visible), std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y));
++                        // In game she stayed hidden through that until control had been in her once
++                        W[0x8899].visible = false, W[0x8899].x = me0.x + 900.f, g_simKeptHidden = 0x8899;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible && !g_simKeptHidden && g_playerPed == 0x8888 && std::hypot(W[0x8899].x - W[0x8888].x, W[0x8899].y - W[0x8888].y) < 5.f,
++                              "one the game keeps hidden is shown by a swap there and back, and you're Jason again");
 +                        W[0x8899].deleted = true;
 +                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
 +                        waitJobs();
