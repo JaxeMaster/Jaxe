@@ -33,7 +33,7 @@ nav.Tools|Tools
 nav.Changelog|\u00c4nderungen
 btn.play|SPIELEN - F5
 btn.resetTab|Tab zur\u00fccksetzen
-btn.controls|? Steuerung
+btn.controls|? Tastenbelegung
 btn.switches|Schalter
 footer.launchWith|STARTEN MIT
 footer.tweak|eigene Anpassung

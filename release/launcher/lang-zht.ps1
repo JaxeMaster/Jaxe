@@ -33,7 +33,7 @@ nav.Tools|\u5de5\u5177
 nav.Changelog|\u66f4\u65b0\u65e5\u8a8c
 btn.play|\u958b\u59cb\u904a\u6232 - F5
 btn.resetTab|\u91cd\u8a2d\u6b64\u9801
-btn.controls|? \u64cd\u4f5c
+btn.controls|? \u6309\u9375\u7d81\u5b9a
 btn.switches|\u958b\u95dc
 footer.launchWith|\u555f\u52d5\u53c3\u6578
 footer.tweak|\u9805\u81ea\u8a02\u8abf\u6574

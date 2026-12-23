@@ -7521,7 +7521,7 @@ $i18n['English'] = @{
     'shadow.both' = 'PS5 Pro with Medium sun shadows and Low RT sun shadows.'
     'shadow.moving' = 'Test with RT moving shadows off. Moving objects may lose shadows.'
     'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
-    'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Controls'; 'btn.switches' = 'Switches'
+    'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Keybinds'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings, tools and fixes...'
     'slot.Load' = 'Load'; 'slot.Save' = 'Save'; 'slot.word' = 'Slot'
@@ -9445,7 +9445,7 @@ $uiWinXaml = @'
           <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="36">
+            <Button x:Name="VersionsBtn" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="10,6" Margin="-10,0,6,0" MinHeight="36">
               <StackPanel>
                 <StackPanel Orientation="Horizontal">
                   <TextBlock x:Name="VerLabel" Text="Version" FontSize="11.5" Foreground="{DynamicResource FaintBrush}"/>
@@ -9457,7 +9457,7 @@ $uiWinXaml = @'
             <Button x:Name="UpdBtn" Grid.Column="1" Style="{StaticResource BtnGhost}" MinHeight="32" Padding="9,0" VerticalAlignment="Center">
               <TextBlock Text="&#xE895;" FontFamily="{StaticResource Icons}" FontSize="13"/>
             </Button>
-            <Button x:Name="FluxerBtn" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="0,3" MinHeight="32" Margin="0,6,0,0">
+            <Button x:Name="FluxerBtn" Grid.Row="1" Grid.ColumnSpan="2" Style="{StaticResource BtnGhost}" HorizontalContentAlignment="Left" Padding="10,6" MinHeight="32" Margin="-10,6,0,0">
               <StackPanel Orientation="Horizontal">
                 <TextBlock Text="&#xE8BD;" FontFamily="{StaticResource Icons}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}"/>
                 <TextBlock x:Name="FluxerText" Text="Fluxer server" FontSize="12.5" Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{DynamicResource MutedBrush}"/>
@@ -11220,12 +11220,17 @@ foreach ($rp in $pGr, $pDe, $pNr, $pSy) {
     $rb.Add_Click({ Reset-Tab (Get-PageByKey ([string]$this.Tag)) })
     [void]$rp.Acts.Children.Add($rb)
 }
-$ctlBtn = New-Btn 'Controls' 'Btn' 'E765'; $ctlBtn.Margin = '0,0,8,0'
+$ctlBtn = New-Btn 'Keybinds' 'Btn' 'E765'; $ctlBtn.Margin = '0,0,8,0'
 Reg-T $ctlBtn.Label 'btn.controls' $null '' 'Text' { param($v) ($v -replace '^\?\s*', '') }
 $ctlBtn.Add_Click({ Show-ControlsGuide })
 $swBtn = New-Btn 'Switches' 'Btn' 'E8FD'; $swBtn.Margin = '0,0,8,0'; Reg-T $swBtn.Label 'btn.switches'
 $swBtn.Add_Click({ Show-SwitchesGuide })
 $pSy.Acts.Children.Insert(0, $ctlBtn); $pSy.Acts.Children.Insert(1, $swBtn)
+# The same ? Keybinds guide from the Controls page, where players look for the keys.
+$ctBtn = New-Btn 'Keybinds' 'Btn' 'E765'; $ctBtn.Margin = '0,0,8,0'
+Reg-T $ctBtn.Label 'btn.controls' $null '' 'Text' { param($v) ($v -replace '^\?\s*', '') }
+$ctBtn.Add_Click({ Show-ControlsGuide })
+$pCt.Acts.Children.Insert(0, $ctBtn)
 
 
 # =============================== Tools ===============================

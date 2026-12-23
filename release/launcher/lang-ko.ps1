@@ -33,7 +33,7 @@ nav.Tools|\ub3c4\uad6c
 nav.Changelog|\ubcc0\uacbd \ub0b4\uc5ed
 btn.play|\ud50c\ub808\uc774 - F5
 btn.resetTab|\ud0ed \ucd08\uae30\ud654
-btn.controls|? \uc870\uc791
+btn.controls|? \ud0a4 \uc124\uc815
 btn.switches|\uc2a4\uc704\uce58
 footer.launchWith|\uc2e4\ud589 \uc635\uc158
 footer.tweak|\uac1c \uc0ac\uc6a9\uc790 \uc124\uc815

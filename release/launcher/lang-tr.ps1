@@ -33,7 +33,7 @@ nav.Tools|Ara\u00e7lar
 nav.Changelog|De\u011fi\u015fiklikler
 btn.play|OYNA - F5
 btn.resetTab|S\u0131f\u0131rla
-btn.controls|? Kontroller
+btn.controls|? Tu\u015f atamalar\u0131
 btn.switches|Anahtarlar
 footer.launchWith|\u015eUNUNLA BA\u015eLAT
 footer.tweak|\u00f6zel ayar

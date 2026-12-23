@@ -33,7 +33,7 @@ nav.Tools|Herramientas
 nav.Changelog|Novedades
 btn.play|JUGAR - F5
 btn.resetTab|Reiniciar
-btn.controls|? Controles
+btn.controls|? Asignaci\u00f3n de teclas
 btn.switches|Variables
 footer.launchWith|INICIAR CON
 footer.tweak|ajuste personalizado

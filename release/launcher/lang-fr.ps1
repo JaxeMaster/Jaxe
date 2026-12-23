@@ -33,7 +33,7 @@ nav.Tools|Outils
 nav.Changelog|Nouveaut\u00e9s
 btn.play|JOUER - F5
 btn.resetTab|R\u00e9initialiser
-btn.controls|? Commandes
+btn.controls|? Touches
 btn.switches|Variables
 footer.launchWith|LANCER AVEC
 footer.tweak|r\u00e9glage personnalis\u00e9
