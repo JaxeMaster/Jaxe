@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use jaxe_core::config::{Choice, Entry, Shape, Source};
-use jaxe_gui::slint::{Color, ModelRc, SharedString, VecModel};
+use jaxe_gui::slint::{Color, Model, ModelRc, SharedString, VecModel};
 use jaxe_gui::{
     CheckAction, CheckItem, CheckPart, Component, LogItem, Mark, Override, Place, ProfileItem, SettingItem, SettingKind, StepItem,
     StepState,
@@ -346,6 +346,20 @@ pub fn s(text: impl AsRef<str>) -> SharedString {
 
 pub fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
+}
+
+/// `items` in the model already shown, when it has as many rows: only the rows that differ change. A new model makes
+/// every item anew, which cuts off its motion, hover and focus.
+pub fn refill<T: Clone + PartialEq + 'static>(shown: ModelRc<T>, items: Vec<T>) -> ModelRc<T> {
+    if shown.row_count() != items.len() || shown.as_any().downcast_ref::<VecModel<T>>().is_none() {
+        return model(items);
+    }
+    for (row, item) in items.into_iter().enumerate() {
+        if shown.row_data(row).as_ref() != Some(&item) {
+            shown.set_row_data(row, item);
+        }
+    }
+    shown
 }
 
 pub fn strings(items: impl IntoIterator<Item = impl AsRef<str>>) -> ModelRc<SharedString> {

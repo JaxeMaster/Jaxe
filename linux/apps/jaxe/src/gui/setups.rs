@@ -5,7 +5,7 @@ use std::rc::Rc;
 use jaxe_gui::slint::ComponentHandle;
 use jaxe_gui::{SeriesItem, Setups, SlotItem};
 
-use super::view::{model, s};
+use super::view::{refill, s};
 use super::{Activity, App};
 use crate::settings;
 
@@ -51,14 +51,14 @@ impl App {
         let setups = self.ui.global::<Setups>();
         let state = self.state.borrow();
         let yours = jaxe_gui::slint::Model::row_data(&self.app().get_gpus(), state.gpu).map_or(3, |name| series_of(&name));
-        setups.set_series(model(SERIES.iter().enumerate().map(|(i, (name, profile, detail, _))| SeriesItem {
+        setups.set_series(refill(setups.get_series(), SERIES.iter().enumerate().map(|(i, (name, profile, detail, _))| SeriesItem {
             name: s(name),
             detail: s(detail),
             yours: i == yours,
             active: state.profile.as_deref() == Some(profile),
         }).collect::<Vec<_>>()));
         let config = state.snapshot.as_ref().map(|snapshot| snapshot.file());
-        setups.set_slots(model((0..SLOTS).map(|slot| {
+        setups.set_slots(refill(setups.get_slots(), (0..SLOTS).map(|slot| {
             let saved = config.as_ref().and_then(|config| std::fs::metadata(slot_file(config, slot)).ok());
             let when = saved.as_ref().and_then(|meta| meta.modified().ok()).and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|since| {
                 let at = crate::run::clock::journal(libc::time_t::try_from(since.as_secs()).unwrap_or_default());

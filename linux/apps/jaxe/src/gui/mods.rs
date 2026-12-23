@@ -6,7 +6,7 @@ use jaxe_gui::{ModRow, Mods};
 use jaxe_runtime::mods::{DiscoveredMod, ModStatus, discover_packages, save_enabled_override};
 use jaxe_gui::slint::ComponentHandle;
 
-use super::view::{model, s};
+use super::view::{refill, s};
 use super::{App, open, post};
 use crate::vise;
 
@@ -34,7 +34,7 @@ impl App {
     pub(super) fn fill_mods(&self) {
         let mods = self.ui.global::<Mods>();
         let found = self.mods_root().map(|root| discover_packages(&root).all).unwrap_or_default();
-        mods.set_found(model(found.iter().map(row).collect()));
+        mods.set_found(refill(mods.get_found(), found.iter().map(row).collect()));
         mods.set_vise_on(vise::enabled());
         if !mods.get_assets_busy() {
             let status = if vise::installed() {

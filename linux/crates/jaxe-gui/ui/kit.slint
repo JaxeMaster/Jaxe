@@ -138,6 +138,7 @@ export global Motion {
     // The opening's curve: ease-in-out (sine), speeding up and then settling, so nothing snaps in or stops dead.
     out property <easing> ease-intro: cubic-bezier(0.37, 0, 0.63, 1);
     out property <easing> ease-hover: ease;
+    out property <easing> ease-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
     out property <float> press-scale: 0.97;
     out property <length> page-shift: 6px;
 }
@@ -162,6 +163,7 @@ export component Pressable inherits FocusScope {
     in property <length> feedback-radius: Ink.control-radius;
     in property <bool> focus-ring: true;
     callback activate();
+    out property <int> clicks;
     key-pressed(event) => {
         if root.enabled && (event.text == Key.Return || event.text == " ") { root.activate(); return accept; }
         reject
@@ -170,7 +172,7 @@ export component Pressable inherits FocusScope {
     hit := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
-        clicked => { if root.enabled { Ink.focus-visible = false; Ink.controller-active = false; root.focus(); root.activate(); } }
+        clicked => { if root.enabled { Ink.focus-visible = false; Ink.controller-active = false; root.focus(); root.clicks += 1; root.activate(); } }
     }
     @children
     if root.feedback: Rectangle {
@@ -180,6 +182,47 @@ export component Pressable inherits FocusScope {
         animate opacity { duration: Motion.quick; easing: Motion.ease-hover; enabled: Ink.motion; }
     }
     if root.focus-ring && Ink.focus-visible && root.has-focus: Rectangle { border-radius: root.feedback-radius; border-width: 2px; border-color: Ink.focus; }
+}
+
+// One run of an animation, `t` from 0 to 1. The clock is read only while it runs, so nothing is redrawn at rest. When
+// a frame takes long, such as the first one of a page just opened, the run waits for it instead of missing that part.
+export component Run inherits Rectangle {
+    width: 0px; height: 0px;
+    in property <duration> length;
+    property <bool> running;
+    property <duration> started;
+    property <duration> seen;
+    out property <bool> active: root.running;
+    out property <float> t: root.running ? clamp((animation-tick() - root.started) / root.length, 0, 1) : 1;
+    public function play() {
+        if Ink.motion { root.started = animation-tick(); root.seen = root.started; root.running = true; }
+    }
+    // Timers fire before a frame is drawn, and at once after a long one.
+    Timer { interval: 8ms; running: root.running; triggered => {
+        if animation-tick() - root.seen > 40ms { root.started += animation-tick() - root.seen - 16ms; }
+        root.seen = animation-tick();
+        if animation-tick() - root.started >= root.length { root.running = false; }
+    } }
+}
+
+// A name that was just picked runs through the accent colours and settles in the text colour. `play` starts it, also
+// while it still runs.
+export component ColourRun inherits Rectangle {
+    width: 0px; height: 0px;
+    property <float> turn: 280 / 750;
+    out property <color> colour: !run.active ? Ink.text
+        : run.t < root.turn ? Ink.accent.mix(Ink.accent-hover, run.t / root.turn)
+        : Ink.text.mix(Ink.accent, (run.t - root.turn) / (1 - root.turn));
+    public function play() { run.play(); }
+    run := Run { length: 750ms; }
+}
+
+// The accent wash of a hovered row, strongest at its left edge.
+export component RowWash inherits Rectangle {
+    in property <bool> on;
+    background: @linear-gradient(90deg, Ink.accent.transparentize(75%) 0%, Ink.accent.transparentize(92%) 45%, Ink.text.transparentize(95%) 100%);
+    opacity: root.on ? 1 : 0;
+    animate opacity { duration: root.on ? 160ms : 380ms; easing: Motion.ease-cubic; enabled: Ink.motion; }
 }
 
 // Line icons on a 24-unit grid, 16 px by default. Paths follow Lucide (lucide.dev, ISC licence).
@@ -264,7 +307,10 @@ export component Action inherits Pressable {
     in property <length> icon-gap: Ink.space-2;
     in property <length> optical-offset: 0px;
     property <length> glyph: root.icon-size;
-    property <color> fg: !root.enabled ? Ink.disabled : root.kind == ActionKind.primary ? Ink.on-accent
+    // The icon and label of a button that is not filled take the accent on hover.
+    property <bool> lit: root.hovered && root.enabled && (root.kind == ActionKind.secondary || root.kind == ActionKind.quiet);
+    animate fg { duration: Motion.quick; easing: Motion.ease-hover; enabled: Ink.motion; }
+    property <color> fg: !root.enabled ? Ink.disabled : root.kind == ActionKind.primary ? Ink.on-accent : root.lit ? Ink.accent
         : root.kind == ActionKind.danger ? Ink.warn-text : Ink.text;
     min-width: caption.preferred-width + (root.icon != "" ? root.glyph + root.icon-gap : 0px) + root.horizontal-padding * 2;
     // As wide as the label unless a layout or an explicit width says otherwise.
@@ -356,12 +402,13 @@ export component Card inherits Rectangle {
 }
 
 // One row of a card: title, an optional help line, and the control in the fixed right-hand column.
-export component Row inherits Rectangle {
+export component Row inherits TouchArea {
     in property <string> title;
     in property <string> help;
     in property <bool> divider: true;
     in property <length> control-width: Ink.control-column-width;
     min-height: root.help != "" ? Ink.row-height-help : Ink.row-height;
+    RowWash { x: -Ink.space-4; width: parent.width + Ink.space-4 * 2; height: parent.height; border-radius: Ink.control-radius; on: root.has-hover; }
     if root.divider: Rectangle { y: parent.height - 1px; height: 1px; background: Ink.line-soft; }
     HorizontalLayout {
         spacing: Ink.space-5;
