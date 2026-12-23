@@ -116,6 +116,8 @@ For the mechanic's rev gauge, release **W** and hold the letter **O** for half t
 
 In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
 
+When a mission has you rev a car's engine, the throttle stays where you put it: **W** (or your throttle key) raises it and **S** (or your brake key) lowers it, and the prompt shows both keys. Tap for a small step or hold to move slowly. Starting the engine just before is a normal hold of **W**.
+
 Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input polls can still reach the game. A held key keeps its usual behavior. Switching focus clears the pending taps. System shortcuts, modifiers and function keys use their regular input path.
 
 In **F10 → Controls**, highlight an action to see which other actions share its keys. The hints skip intentional default overlaps and separate driving and aircraft contexts. Press **Home** before entering rebind mode to restore just the highlighted action.

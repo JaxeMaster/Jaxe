@@ -6,6 +6,8 @@
 //!   moved by the trim keys. This needs no detection.
 //! - In the driver's seat only LightRT applies. A tap changes the throttle by
 //!   a fixed amount so a short press cannot cut the revs to zero.
+//! - In the car rev event (`crate::revstep`) the right trigger stays where it
+//!   is put: the throttle raises it and the brake lowers it.
 //! - `FullRT` is a full right trigger at once, during the drill only: hooking the
 //!   cable reports the same controls as drilling, so a click there would ramp.
 //!
@@ -34,6 +36,8 @@ pub(super) enum Mode {
     OnFoot,
     Drill,
     Throttle,
+    /// The car rev event: the right trigger stays where it is put.
+    Rev,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +48,8 @@ pub(super) struct AnalogTriggers {
     /// The light pull while its key is held.
     light: [Option<f32>; 2],
     throttle: Option<Throttle>,
+    /// The rev event's level.
+    rev: Option<Throttle>,
 }
 
 /// The repair gauge needs finer control than a drill. Allow one small step
@@ -94,6 +100,18 @@ impl AnalogTriggers {
             *self = Self::default();
             return digital;
         }
+        if mode == Mode::Rev {
+            // The throttle raises, the brake lowers and is not passed on, and
+            // the level stays when both are let go.
+            self.throttle = None;
+            let rev = self.rev.get_or_insert(Throttle {
+                level: 0.0,
+                direction: 0,
+                delay_s: 0.0,
+            });
+            return [0.0, rev.adjust(dt, digital[0] > 0.0, digital[1] > 0.0)];
+        }
+        self.rev = None;
         if mode == Mode::Throttle {
             let throttle = self.throttle.get_or_insert(Throttle {
                 level: LIGHT_START,
@@ -159,6 +177,23 @@ mod tests {
 
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 0.001, "{a} is not {b}");
+    }
+
+    #[test]
+    fn the_rev_level_starts_at_nothing_and_stays_when_the_keys_are_let_go() {
+        let mut a = AnalogTriggers::default();
+        near(a.step(0.01, Mode::Rev, UP, NONE)[1], 0.0);
+        near(a.step(0.01, Mode::Rev, RT_DOWN, NONE)[1], 0.02);
+        near(a.step(5.0, Mode::Rev, UP, NONE)[1], 0.02);
+        near(a.step(0.01, Mode::Rev, RT_DOWN, NONE)[1], 0.04);
+        near(a.step(0.01, Mode::Rev, UP, NONE)[1], 0.04);
+        // The brake key lowers it and is not passed on.
+        let out = a.step(0.01, Mode::Rev, [1.0, 0.0], NONE);
+        near(out[0], 0.0);
+        near(out[1], 0.02);
+        // Leaving the event drops the level.
+        a.step(0.01, Mode::Off, UP, NONE);
+        near(a.step(0.01, Mode::Rev, UP, NONE)[1], 0.0);
     }
 
     #[test]

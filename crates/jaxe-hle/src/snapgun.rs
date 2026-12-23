@@ -61,12 +61,16 @@ const PROMPT_LINGER: Duration = Duration::from_millis(1500);
 
 /// Whether the prompt shows the step: while it runs, and for [`PROMPT_LINGER`] after.
 #[derive(Debug, Default)]
-struct Linger {
+pub(crate) struct Linger {
     until: Option<Instant>,
 }
 
 impl Linger {
-    fn shows(&mut self, active: bool, now: Instant) -> bool {
+    pub(crate) const fn new() -> Self {
+        Self { until: None }
+    }
+
+    pub(crate) fn shows(&mut self, active: bool, now: Instant) -> bool {
         if active {
             self.until = Some(now + PROMPT_LINGER);
             return true;
@@ -81,7 +85,7 @@ impl Linger {
     }
 
     /// Paused, driving or no tables: nothing lingers.
-    fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.until = None;
     }
 }
@@ -106,6 +110,7 @@ type Seen = (u32, u32);
 
 /// Steering ends immediately, while the prompt can linger until the icon fades.
 pub(crate) fn update(controls: &[Seen], on_foot: bool, paused: bool) {
+    crate::revstep::update(controls, on_foot, paused);
     static PROMPTS: Mutex<(Linger, Linger)> =
         Mutex::new((Linger { until: None }, Linger { until: None }));
     let mut prompts = PROMPTS.lock().unwrap_or_else(|e| e.into_inner());

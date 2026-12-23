@@ -2222,7 +2222,11 @@ pub(super) fn analog_triggers(
     static STATE: Mutex<Option<(analog::AnalogTriggers, std::time::Instant)>> = Mutex::new(None);
     let pressed = trigger_keys(&mnk::current(), keys);
     let drill = crate::drillhook::context() == crate::drillhook::TriggerContext::Drill;
-    let mode = trigger_mode(seat, drill, pressed);
+    let mode = if seat == VehicleSeat::Driver && crate::revstep::active() {
+        analog::Mode::Rev
+    } else {
+        trigger_mode(seat, drill, pressed)
+    };
     let active = mode != analog::Mode::Off
         && native_mouse_enabled()
         && !crate::settings::menu_open()
