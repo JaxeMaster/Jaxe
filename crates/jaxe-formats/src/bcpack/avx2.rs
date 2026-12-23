@@ -207,15 +207,63 @@ mod tests {
     }
 }
 
+fn fast_bmi2_for(vendor: &[u8; 12], display_family: u32) -> bool {
+    !(vendor == b"AuthenticAMD" && display_family < 0x19)
+}
+
+fn has_fast_bmi2() -> bool {
+    // AMD Zen 1/Zen+/Zen 2 (families < 0x19) execute `_pext_u64` via slow
+    // microcode (~18-30 cycles); Zen 3+ (family >= 0x19) execute it in hardware.
+    let leaf0 = core::arch::x86_64::__cpuid(0);
+    let mut vendor = [0u8; 12];
+    vendor[0..4].copy_from_slice(&leaf0.ebx.to_le_bytes());
+    vendor[4..8].copy_from_slice(&leaf0.edx.to_le_bytes());
+    vendor[8..12].copy_from_slice(&leaf0.ecx.to_le_bytes());
+    let eax = core::arch::x86_64::__cpuid(1).eax;
+    let base_family = (eax >> 8) & 0xf;
+    let ext_family = (eax >> 20) & 0xff;
+    let display_family = if base_family == 0xf {
+        base_family + ext_family
+    } else {
+        base_family
+    };
+    fast_bmi2_for(&vendor, display_family)
+}
+
+fn packed_enabled_from(
+    bc7_packed: Option<&str>,
+    stream_work: Option<&str>,
+    scalar: bool,
+    has_avx2: bool,
+    has_bmi2: bool,
+    fast_bmi2: bool,
+) -> bool {
+    if scalar || !has_avx2 || !has_bmi2 {
+        return false;
+    }
+    match bc7_packed {
+        Some(value) => value == "1",
+        None => stream_work.is_none_or(|v| v == "1") && fast_bmi2,
+    }
+}
+
 pub(super) fn packed_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var_os("JAXE_BC7_PACKED")
-            .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
-            .is_none_or(|v| v == "1")
-            && std::env::var_os("JAXE_BCPACK_SCALAR").as_deref() != Some("1".as_ref())
-            && is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("bmi2")
+        let bc7_packed = std::env::var_os("JAXE_BC7_PACKED");
+        let stream_work = std::env::var_os("JAXE_STREAM_WORK");
+        let scalar = std::env::var_os("JAXE_BCPACK_SCALAR").as_deref() == Some("1".as_ref());
+        let has_avx2 = is_x86_feature_detected!("avx2");
+        let has_bmi2 = is_x86_feature_detected!("bmi2");
+        let fast_bmi2 = has_avx2 && has_bmi2 && has_fast_bmi2();
+        packed_enabled_from(
+            bc7_packed.as_deref().map(|v| v.to_str().unwrap_or("")),
+            stream_work.as_deref().map(|v| v.to_str().unwrap_or("")),
+            scalar,
+            has_avx2,
+            has_bmi2,
+            fast_bmi2,
+        )
     })
 }
 
@@ -266,15 +314,48 @@ unsafe fn unpack(bytes: [u8; 8], bits: u8, prior: &[i16; 16], prior_bits: u8, ds
 
 #[test]
 fn packed_dispatch_follows_streaming_defaults_and_scalar_override() {
-    let requested = match std::env::var_os("JAXE_BC7_PACKED")
-        .or_else(|| std::env::var_os("JAXE_STREAM_WORK"))
-    {
-        None => true,
-        Some(value) => value == "1",
-    };
-    let supported = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("bmi2");
+    let bc7_packed = std::env::var_os("JAXE_BC7_PACKED");
+    let stream_work = std::env::var_os("JAXE_STREAM_WORK");
     let scalar = std::env::var_os("JAXE_BCPACK_SCALAR").is_some_and(|v| v == "1");
-    assert_eq!(packed_enabled(), requested && supported && !scalar);
+    let has_avx2 = is_x86_feature_detected!("avx2");
+    let has_bmi2 = is_x86_feature_detected!("bmi2");
+    let fast_bmi2 = has_avx2 && has_bmi2 && has_fast_bmi2();
+    let expected = packed_enabled_from(
+        bc7_packed.as_deref().map(|v| v.to_str().unwrap_or("")),
+        stream_work.as_deref().map(|v| v.to_str().unwrap_or("")),
+        scalar,
+        has_avx2,
+        has_bmi2,
+        fast_bmi2,
+    );
+    assert_eq!(packed_enabled(), expected);
+}
+
+#[test]
+fn fast_bmi2_detects_amd_zen3_plus_and_intel() {
+    assert!(!fast_bmi2_for(b"AuthenticAMD", 0x15)); // Excavator
+    assert!(!fast_bmi2_for(b"AuthenticAMD", 0x17)); // Zen 1 / Zen+ / Zen 2
+    assert!(fast_bmi2_for(b"AuthenticAMD", 0x19)); // Zen 3 / Zen 4
+    assert!(fast_bmi2_for(b"AuthenticAMD", 0x1a)); // Zen 5
+    assert!(fast_bmi2_for(b"GenuineIntel", 0x06)); // Intel Core/Xeon
+    assert!(fast_bmi2_for(b"CentaurHauls", 0x06)); // Non-AMD vendor
+}
+
+#[test]
+fn packed_enabled_from_respects_overrides_and_amd_family() {
+    // Default path follows fast_bmi2 and JAXE_STREAM_WORK.
+    assert!(packed_enabled_from(None, None, false, true, true, true));
+    assert!(!packed_enabled_from(None, None, false, true, true, false));
+    assert!(packed_enabled_from(None, Some("1"), false, true, true, true));
+    assert!(!packed_enabled_from(None, Some("0"), false, true, true, true));
+    assert!(!packed_enabled_from(None, Some("1"), false, true, true, false));
+    // Explicit JAXE_BC7_PACKED overrides the AMD family default and JAXE_STREAM_WORK.
+    assert!(packed_enabled_from(Some("1"), Some("0"), false, true, true, false));
+    assert!(!packed_enabled_from(Some("0"), Some("1"), false, true, true, true));
+    // Scalar override and missing ISA features always disable packed dispatch.
+    assert!(!packed_enabled_from(Some("1"), Some("1"), true, true, true, true));
+    assert!(!packed_enabled_from(Some("1"), Some("1"), false, false, true, true));
+    assert!(!packed_enabled_from(Some("1"), Some("1"), false, true, false, true));
 }
 
 #[test]
