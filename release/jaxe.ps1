@@ -9078,7 +9078,7 @@ function Show-ControlsGuide {
     $veh = @(
         @('W / S / A D', 'Gas / Brake-Reverse / Steer'), @('Space', 'Handbrake'), @('F', 'Leave vehicle'), @('H', 'Horn'),
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
-        @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear, Mouse1 or Space fire'))
+        @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear'))
     $triggers = @(
         @('O', 'Hold the letter O for half throttle while driving or 50% RT on foot.'),
         @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
