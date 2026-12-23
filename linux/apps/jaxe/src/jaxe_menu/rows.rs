@@ -51,6 +51,8 @@ pub(super) struct Row {
     /// How many values it can take, and the one it stands at.
     pub steps: usize,
     pub at: usize,
+    /// The values are steps along a range.
+    pub slides: bool,
     text: Box<dyn Fn(usize) -> String>,
     set: Box<dyn Fn(usize)>,
     reset: Box<dyn Fn()>,
@@ -61,6 +63,15 @@ pub(super) struct Row {
 impl Row {
     pub fn text(&self, at: usize) -> String {
         (self.text)(at)
+    }
+
+    /// Whether it is on at `at`, for a setting that is only on or off.
+    pub fn switch(&self, at: usize) -> Option<bool> {
+        if self.steps != 2 || self.press.is_some() {
+            return None;
+        }
+        let (first, second) = (self.text(0), self.text(1));
+        ((first == "Off" && second == "On") || (first == "On" && second == "Off")).then(|| self.text(at) == "On")
     }
 
     pub fn set(&self, at: usize) {
@@ -117,6 +128,7 @@ fn choice<T: Copy + PartialEq + 'static>(
         later: graphics_ui::next_launch(key) || waits.as_ref().is_some_and(|(_, later)| *later),
         steps,
         at,
+        slides: false,
         text: Box::new(move |at| names.get(at).map_or_else(String::new, |&value| name(value))),
         set: Box::new(move |at| {
             if let Some(&value) = values.get(at) {
@@ -145,7 +157,7 @@ fn slider(key: &str, sid: u32, now: f32, [min, max, step]: [f32; 3], name: fn(f3
     let mut values: Vec<f32> = (0..=last).map(|at| (min + at as f32 * step).min(max)).collect();
     let at = (((now - min) / step).round().max(0.0) as usize).min(last);
     values[at] = now;
-    choice(key, sid, values, now, name, set)
+    Row { slides: true, ..choice(key, sid, values, now, name, set) }
 }
 
 fn on_off(on: bool) -> String {
@@ -175,6 +187,7 @@ fn listed(key: &'static str) -> Option<Row> {
         later: graphics_ui::next_launch(key),
         steps: labels.len(),
         at: selected,
+        slides: false,
         text: Box::new(move |at| labels.get(at).cloned().unwrap_or_default()),
         set: Box::new(move |at| graphics::choose(sid, at)),
         reset: Box::new(move || draft::reset_single(sid)),
@@ -201,6 +214,7 @@ fn picture() -> Vec<Row> {
         move |at| shared::rate_name(if at == held as i32 { interval } else { shared::slider_interval(at as f32) }),
         |at| draft::pick_cap(at as f32),
     );
+    let cap = Row { slides: true, ..cap };
     let vsync = shared::VsyncAdvice::from_context(jaxe_gpu::vk::swapchain::vsync_advice_context());
     let screen = [
         Some(numbered(
@@ -471,6 +485,7 @@ fn mod_setting(ModConfigRow { id, label, description, kind, .. }: ModConfigRow) 
     type Text = Box<dyn Fn(usize) -> String>;
     type Set = Box<dyn Fn(usize)>;
     let mut press: Option<Box<dyn Fn()>> = None;
+    let slides = matches!(kind, ConfigKind::Int { .. } | ConfigKind::Float { .. });
     let (steps, at, text, set): (usize, usize, Text, Set) = match kind {
         ConfigKind::Bool { value, .. } => {
             (2, usize::from(value), Box::new(|at| on_off(at == 1)), Box::new(move |at| with_mods(|mods| mods.set_config_bool(id, at == 1))))
@@ -508,6 +523,7 @@ fn mod_setting(ModConfigRow { id, label, description, kind, .. }: ModConfigRow) 
         later: false,
         steps,
         at,
+        slides,
         text,
         set,
         reset: Box::new(move || with_mods(|mods| mods.reset_config_item(id))),
@@ -532,6 +548,7 @@ fn mod_hotkey(key: ModHotkeyRow) -> Row {
         later: false,
         steps: 1,
         at: 0,
+        slides: false,
         text: Box::new(move |_| shown.clone()),
         set: Box::new(|_| {}),
         reset: Box::new(move || with_mods(|mods| mods.reset_action_hotkey(id))),

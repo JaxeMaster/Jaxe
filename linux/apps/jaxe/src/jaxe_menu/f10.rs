@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use jaxe_core::f10::{
-    self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, Panel, RESET, RIGHT, Row, Span, TOGGLE, Tone, UP,
+    self, BACK, CONFIRM, Card, Control, DOWN, Hint, Kind, LEFT, LINES, Line, NEXT_PAGE, PREV_PAGE, Panel, RESET, RIGHT, Row, Sheet, Span,
+    TOGGLE, Tone, UP,
 };
 use jaxe_probe::Mutex;
 
@@ -312,7 +313,95 @@ fn panel(page: usize, rows: &[Setting], count: usize, at: usize, edit: Option<us
         "Up/Down move  Left/Right page  A/Enter change  Y/Home default  B/Esc close"
     };
     out.push(Row::Text(vec![span(1, hints, Tone::Dim)]));
-    Panel { columns: COLUMNS, rows: out }
+    Panel { columns: COLUMNS, rows: out, sheet: Some(sheet(page, rows, count, at, edit, note)) }
+}
+
+/// The page as `panel` has it, for the painter with controls.
+fn sheet(page: usize, rows: &[Setting], count: usize, at: usize, edit: Option<usize>, note: &str) -> Sheet {
+    let mut lines = Vec::new();
+    let mut cursor = 0;
+    let mut group = "";
+    for n in 0..count {
+        let here = n == at;
+        let edit = edit.filter(|_| here);
+        let row = rows.get(n);
+        let own = row.map_or("Jaxe", |row| &*row.group);
+        if own != group {
+            group = own;
+            lines.push(Line::Group(own.to_owned()));
+        }
+        if here {
+            cursor = lines.len();
+        }
+        lines.push(match row {
+            Some(row) => {
+                let step = edit.unwrap_or(row.at);
+                let kind = if row.press.is_some() {
+                    Kind::Button
+                } else if let Some(on) = row.switch(step) {
+                    Kind::Switch(on)
+                } else if row.slides && row.steps > 1 {
+                    Kind::Slider((step * 1000 / (row.steps - 1)) as u16)
+                } else {
+                    Kind::Choice { at: step, of: row.steps }
+                };
+                let (when, tone) = when(row);
+                Line::Setting {
+                    label: row.title.clone(),
+                    chosen: here,
+                    control: Control { kind, text: row.text(step), editing: edit.is_some(), locked: row.locked.is_some() },
+                    when: Some((when.to_owned(), tone)),
+                }
+            }
+            None => Line::Setting {
+                label: "Quit to desktop".to_owned(),
+                chosen: here,
+                control: Control {
+                    kind: Kind::Button,
+                    text: if edit.is_some() { "Quit now" } else { "Quit" }.to_owned(),
+                    editing: edit.is_some(),
+                    locked: false,
+                },
+                when: None,
+            },
+        });
+    }
+    // The cursor stays in view, in the middle where the list is long enough, and the first line names its group.
+    let top = cursor.saturating_sub(LINES / 2).min(lines.len().saturating_sub(LINES));
+    let above = lines[..top].iter().rfind(|line| matches!(line, Line::Group(_))).cloned();
+    lines.drain(..top);
+    lines.truncate(LINES);
+    if let (Some(above), Some(first @ Line::Setting { chosen: false, .. })) = (above, lines.first_mut()) {
+        *first = above;
+    }
+
+    let chosen = rows.get(at);
+    let locked = chosen.and_then(|row| row.locked).filter(|why| !why.is_empty());
+    let hint = |keys: &[&'static str], does| Hint { keys: keys.to_vec(), does };
+    let card = Card {
+        title: chosen.map_or("Quit to desktop", |row| &row.title).to_owned(),
+        help: chosen.map_or("Ends the game. Unsaved progress is lost.", |row| &row.help).to_owned(),
+        applies: chosen.map(when).map(|(when, tone)| (when.to_owned(), tone)),
+        note: match (note, locked) {
+            ("", None) => None,
+            ("", Some(why)) => Some((why.to_owned(), Tone::Later)),
+            (note, _) => Some((note.to_owned(), Tone::Now)),
+        },
+        hint: chosen.filter(|row| row.locked.is_none()).map(|_| hint(&["Home", "Y"], "Reset to default")),
+    };
+    let hints = if edit.is_some() {
+        vec![hint(&["Left", "Right"], "Choose"), hint(&["Enter", "A"], "Set"), hint(&["Esc", "B"], "Cancel")]
+    } else {
+        vec![hint(&["Up", "Down"], "Move"), hint(&["Left", "Right"], "Page"), hint(&["Enter", "A"], "Change"), hint(&["Esc", "B"], "Close")]
+    };
+    Sheet {
+        tabs: TABS[..rows::tabs()].iter().map(|name| (*name).to_owned()).collect(),
+        tab: page,
+        lines,
+        card,
+        place: format!("{} / {count}", (at + 1).min(count)),
+        hints,
+    }
 }
 
 /// When a change to `row` counts.
@@ -353,6 +442,7 @@ mod tests {
         config::seed();
         graphics::reload();
         every_value_has_text_and_every_page_fits();
+        page_pictures();
         letting_go_of_the_pads_chord_turns_no_page();
         the_pause_menus_quit_asks_first_and_back_closes_it();
         a_choice_stops_at_its_ends_and_back_leaves_it();
@@ -376,12 +466,34 @@ mod tests {
             for at in 0..count {
                 let panel = panel(page, &rows, count, at, Some(0), "");
                 assert_eq!(panel.rows.iter().filter(|row| matches!(row, Row::Chosen(_))).count(), 1, "{name}: {at}");
+                let sheet = panel.sheet.as_ref().unwrap();
+                assert!(sheet.lines.len() <= LINES && matches!(sheet.lines[0], Line::Group(_)), "{name}: {at}");
+                let titles: Vec<_> = sheet.lines.iter().filter_map(|line| match line {
+                    Line::Setting { label, chosen: true, .. } => Some(label.as_str()),
+                    _ => None,
+                }).collect();
+                assert_eq!(titles, [rows.get(at).map_or("Quit to desktop", |row| &row.title)], "{name}: {at}");
                 for row in &panel.rows {
                     let (Row::Text(spans) | Row::Chosen(spans)) = row else { continue };
                     for span in spans {
                         assert!(span.column + span.text.chars().count() <= COLUMNS, "{name}: {:?} runs over", span.text);
                     }
                 }
+            }
+        }
+    }
+
+    /// `F10_PICTURES=/folder`: writes the real pages there as glass shows them.
+    fn page_pictures() {
+        let Some(folder) = std::env::var_os("F10_PICTURES").map(std::path::PathBuf::from) else { return };
+        jaxe_gpu::hud::set_theme([0xe2, 0x6b, 0xb0], [0x13, 0x10, 0x18]);
+        for (page, name) in TABS[..rows::tabs()].iter().enumerate() {
+            let (rows, count) = listed(page);
+            let longest = (0..rows.len()).max_by_key(|&n| rows[n].help.len()).unwrap();
+            println!("{name}: {count} rows, longest help {} letters: {}", rows[longest].help.len(), rows[longest].title);
+            for (what, at, edit) in [("first", 0, None), ("help", longest, Some(rows[longest].at)), ("last", count - 1, None)] {
+                let ((w, h), pixels) = jaxe_gpu::hud::menu_look(&panel(page, &rows, count, at, edit, ""), (2560, 1440));
+                std::fs::write(folder.join(format!("{page}-{what}-{w}x{h}.out")), pixels.as_flattened()).unwrap();
             }
         }
     }

@@ -4,6 +4,7 @@
 //! ([`ModOverlay`]).
 
 pub(crate) mod encode;
+mod glass;
 pub(crate) use jaxe_canvas::font;
 mod layout;
 pub(crate) mod menu;
@@ -22,6 +23,9 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 
 use crate::layers::{Layer, Pass};
 
+#[cfg(test)]
+pub(crate) use glass::sheet::sample as sample_sheet;
+pub use glass::set_theme;
 pub use layout::BenchmarkLayer;
 pub use mod_layer::CardPainter;
 pub(crate) use mod_layer::{Controls, ModOverlay};
@@ -33,8 +37,16 @@ use jaxe_mod::overlay::Overlay;
 
 use crate::vk::context::{VkBufferAlloc, VkContext};
 use crate::vk::compose::Plane;
+use crate::vk::compose::glass::{Glass, Pane};
 use crate::vk::ffi::*;
 use crate::vk::image::{NativeImage, NativeImageDesc};
+
+/// The F10 menu as glass shows it on a screen of `output`, for a look at the real pages: its size and pixels.
+#[doc(hidden)]
+pub fn menu_look(panel: &jaxe_core::f10::Panel, output: (u32, u32)) -> ((u32, u32), Vec<[u8; 4]>) {
+    let (size, _, pixels, _) = menu::paint_glass(panel, output);
+    (size, pixels)
+}
 
 /// How often the numbers change: a digit that changes every frame cannot be read.
 const REFRESH_NS: u64 = 250_000_000;
@@ -136,8 +148,12 @@ impl Appearance {
     }
 
     fn placement(self, canvas: &paint::Canvas, layout_scale: f32, output: (u32, u32)) -> [f32; 4] {
+        self.place((canvas.width, canvas.height), layout_scale, output)
+    }
+
+    fn place(self, size: (usize, usize), layout_scale: f32, output: (u32, u32)) -> [f32; 4] {
         let (w, h) = (output.0 as f32, output.1 as f32);
-        let (width, height) = (canvas.width as f32, canvas.height as f32);
+        let (width, height) = (size.0 as f32, size.1 as f32);
         let margin = 24.0 * layout_scale;
         let scale = self.look.scale.min(w / (width + margin)).min(h / (height + margin));
         let offset = (margin * scale).floor();
@@ -164,13 +180,14 @@ struct Request {
     level: Level,
     output: (u32, u32),
     pq: bool,
+    glass: bool,
     shown: Option<u64>,
     made: Option<u64>,
 }
 
 impl Request {
     fn same_surface(self, other: Self) -> bool {
-        self.level == other.level && self.output == other.output && self.pq == other.pq
+        self.level == other.level && self.output == other.output && self.pq == other.pq && self.glass == other.glass
     }
 }
 
@@ -178,6 +195,8 @@ pub(crate) struct SampledPanel {
     pub(crate) pixels: Vec<[u8; 4]>,
     pub(crate) size: (u32, u32),
     pub(crate) placement: [f32; 4],
+    /// The panel is painted for glass, which the composer draws behind it.
+    pub(crate) glass: Option<Glass>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -228,7 +247,37 @@ impl layout::Layout {
             pixels: encode::plane_pixels(&self.canvas, options.opacity(), options.background(), self.alpha.as_deref()),
             placement: options.placement(&self.canvas, self.scale, request.output),
             size,
+            glass: None,
         })))
+    }
+}
+
+/// The panel painted for glass; `None` where the level has no panel to be glass.
+fn glass_panel(request: Request, frames: &model::Frames, times: &model::Times, stats: &layout::Stats) -> Option<Content> {
+    let options = appearance();
+    let (picture, scale) = perf::glass(request.level, request.output.1, frames, times, stats, options.opacity(), options.background())?;
+    Some(Content::Blend(Arc::new(SampledPanel {
+        size: (picture.width as u32, picture.height as u32),
+        placement: options.place((picture.width, picture.height), scale, request.output),
+        pixels: picture.pixels,
+        glass: Some(Glass { scale, cover: drawn_alpha(options.look.alpha) * options.look.background }),
+    })))
+}
+
+/// The glass panel of `level` with made-up figures, for the composer's tests.
+#[cfg(test)]
+pub(crate) fn sample_glass(level: Level, output: (u32, u32)) -> SampledPanel {
+    let mut frames = model::Frames::default();
+    let mut now = 1u64;
+    for i in 0..360u64 {
+        frames.frame(now, None, None);
+        now += 16_000_000 + i * 7919 % 1_500_000 + if i % 90 == 0 { 14_000_000 } else { 0 };
+    }
+    let times = frames.times();
+    let request = Request { level, output, pq: false, glass: true, shown: None, made: None };
+    match glass_panel(request, &frames, &times, &layout::tests::full_stats()) {
+        Some(Content::Blend(panel)) => Arc::into_inner(panel).unwrap(),
+        _ => panic!("{level:?} has no glass panel"),
     }
 }
 
@@ -259,9 +308,13 @@ impl Worker {
                 let measurement = crate::frame::begin_hud_sample();
                 let times = frames.times();
                 let figures = stats.gather(ctx, request.output, request.pq, request.level);
-                let atlas = font::atlas_for_rows(request.output.1);
-                let layout = perf::lay_out(request.level, request.output.1, atlas, &frames, &times, &figures);
-                let content = layout.render(request, encoding);
+                let glass = (request.glass && encoding.is_none())
+                    .then(|| glass_panel(request, &frames, &times, &figures))
+                    .flatten();
+                let content = glass.or_else(|| {
+                    let atlas = font::atlas_for_rows(request.output.1);
+                    perf::lay_out(request.level, request.output.1, atlas, &frames, &times, &figures).render(request, encoding)
+                });
                 publish.store(content.map(|content| Arc::new(Panel { request, encoding, built: now, content })));
                 crate::frame::finish_hud_sample(measurement);
             }
@@ -401,6 +454,8 @@ pub(crate) struct Picture {
     pub format: VkFormat,
     /// The image is HDR10 (ST 2084).
     pub pq: bool,
+    /// The composer draws glass behind the panels on this picture.
+    pub glass: bool,
     /// With frame generation, the running count of frames it has shown.
     pub shown: Option<u64>,
     /// With our frame generation, the running count of frames made, real and generated.
@@ -417,7 +472,7 @@ impl Picture {
     }
 
     fn request(&self, level: Level) -> Request {
-        Request { level, output: self.output(), pq: self.pq, shown: self.shown, made: self.made }
+        Request { level, output: self.output(), pq: self.pq, glass: self.glass, shown: self.shown, made: self.made }
     }
 }
 
@@ -465,7 +520,11 @@ impl Hud {
     }
 
     pub(crate) fn plane(&self) -> Option<Plane<'_>> {
-        self.perf.plane()
+        self.perf.plain()
+    }
+
+    pub(crate) fn pane(&self) -> Option<Pane<'_>> {
+        self.perf.pane()
     }
 
     /// One presented frame: records the performance HUD's copy into `cmd`, which the caller has left with the image

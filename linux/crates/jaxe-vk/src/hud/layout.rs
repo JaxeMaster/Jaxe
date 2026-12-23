@@ -235,7 +235,7 @@ fn edged(ink: &Canvas, radius: i32) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
 
     use super::*;
@@ -253,7 +253,7 @@ mod tests {
         assert!(image.pixels.iter().any(|pixel| pixel[0] > 160), "a legible label");
     }
 
-    fn full_stats() -> Stats {
+    pub(in crate::hud) fn full_stats() -> Stats {
         Stats {
             output: (3840, 2160),
             card_busy_percent: Some(97),

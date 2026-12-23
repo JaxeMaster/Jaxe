@@ -15,6 +15,7 @@ impl SampledPanel {
             placement: placement(frame.origin, frame.size, output),
             pixels: frame.pixels,
             size: frame.size,
+            glass: None,
         }
     }
 }

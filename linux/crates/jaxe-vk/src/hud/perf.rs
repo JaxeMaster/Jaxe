@@ -4,6 +4,7 @@
 use jaxe_core::hud::Level;
 
 use super::font::Atlas;
+use super::glass;
 use super::layout::{Layout, Stats, Upscaler, thread_row};
 use super::model::{Frames, Times};
 use super::paint::Canvas;
@@ -26,14 +27,8 @@ const UNNAMED: Rgb = [84, 92, 110];
 
 /// The panel for `level` (never `Off`).
 pub(super) fn lay_out(level: Level, output_rows: u32, atlas: &'static Atlas, frames: &Frames, times: &Times, stats: &Stats) -> Layout {
-    let (rows, style) = match level {
-        Level::Mini => (vec![Row::Head(rate(times))], Style::Bare),
-        Level::Fps => (vec![Row::Text(strip(times, stats))], Style::Strip),
-        _ => (card(level, frames, times, stats), Style::Card),
-    };
-    let (columns, rows) = fit(rows, style);
-    // 3/4 up to 1440 rows, where the font's 18-pixel lines are a little above usual text; in eighths.
-    let mut scale = ((output_rows as f32 / 1440.0).max(1.0) * 6.0).round() / 8.0;
+    let (columns, rows, style) = content(level, frames, times, stats);
+    let mut scale = first_scale(output_rows);
     let mut picture = panel::draw(columns, &rows, style, scale);
     while picture.height + 2 * (24.0 * scale) as usize > output_rows as usize && scale > 0.5 {
         scale -= 0.125;
@@ -50,6 +45,45 @@ pub(super) fn lay_out(level: Level, output_rows: u32, atlas: &'static Atlas, fra
         scale,
         alpha: Some(picture.alpha),
     }
+}
+
+fn content(level: Level, frames: &Frames, times: &Times, stats: &Stats) -> (usize, Vec<Row>, Style) {
+    let (rows, style) = match level {
+        Level::Mini => (vec![Row::Head(rate(times))], Style::Bare),
+        Level::Fps => (vec![Row::Text(strip(times, stats))], Style::Strip),
+        _ => (card(level, frames, times, stats), Style::Card),
+    };
+    let (columns, rows) = fit(rows, style);
+    (columns, rows, style)
+}
+
+/// 3/4 up to 1440 rows, where the font's 18-pixel lines are a little above usual text; in eighths.
+fn first_scale(output_rows: u32) -> f32 {
+    ((output_rows as f32 / 1440.0).max(1.0) * 6.0).round() / 8.0
+}
+
+/// The panel for `level` painted for glass, and its scale; `None` for Mini, which is text without a panel.
+pub(super) fn glass(
+    level: Level,
+    output_rows: u32,
+    frames: &Frames,
+    times: &Times,
+    stats: &Stats,
+    opacity: u8,
+    background: u8,
+) -> Option<(glass::Picture, f32)> {
+    let (columns, rows, style) = content(level, frames, times, stats);
+    let kind = match style {
+        Style::Bare => return None,
+        Style::Strip => glass::Kind::Strip,
+        Style::Card => glass::Kind::Card,
+    };
+    let (_, height) = glass::size(columns, &rows, kind);
+    let mut scale = first_scale(output_rows);
+    while (height as f32 + 48.0) * scale > output_rows as f32 && scale > 0.5 {
+        scale -= 0.125;
+    }
+    Some((glass::draw(columns, &rows, kind, scale, opacity, background), scale))
 }
 
 /// Where a span that ends at the right edge starts, until `fit` places it.

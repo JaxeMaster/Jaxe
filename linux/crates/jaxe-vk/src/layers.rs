@@ -1,6 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use crate::menu_overlay::Notice;
+use crate::vk::compose::glass::{Glass, Pane};
 use crate::vk::compose::{PerfHud, Plane, Space};
 use crate::vk::context::{VkBufferAlloc, VkContext};
 use crate::vk::ffi::{VkCommandBuffer, VkExtent2D};
@@ -30,11 +31,12 @@ pub struct Panels {
 struct Area {
     source: Option<[i32; 4]>,
     placement: [f32; 4],
+    glass: Option<Glass>,
 }
 
 impl Area {
     fn full(placement: [f32; 4]) -> Self {
-        Self { source: None, placement }
+        Self { source: None, placement, glass: None }
     }
 
     fn clipped(x: i32, y: i32, size: (u32, u32), extent: VkExtent2D) -> Option<Self> {
@@ -48,6 +50,7 @@ impl Area {
         Some(Self {
             source: Some([x0, y0, x1, y1]),
             placement: [left, top, right, bottom],
+            glass: None,
         })
     }
 }
@@ -80,7 +83,8 @@ impl Layer<Weak<crate::hud::SampledPanel>> {
             if layer.current.as_ref().is_some_and(|i| i.key.ptr_eq(&key)) {
                 return layer.current.take();
             }
-            layer.upload(pass, key, Area::full(panel.placement), 28, panel.size, panel.pixels.as_flattened())
+            let area = Area { glass: panel.glass, ..Area::full(panel.placement) };
+            layer.upload(pass, key, area, 28, panel.size, panel.pixels.as_flattened())
         });
     }
 
@@ -148,8 +152,22 @@ impl<K> Layer<K> {
         })
     }
 
+    /// The layer when it is drawn as it is, with nothing asked of the picture under it.
+    pub(crate) fn plain(&self) -> Option<Plane<'_>> {
+        self.plane().filter(|_| self.glass().is_none())
+    }
+
+    fn glass(&self) -> Option<Glass> {
+        self.current.as_ref()?.area.glass
+    }
+
+    /// The layer when it is a glass panel, which the composer draws over the finished picture.
+    pub(crate) fn pane(&self) -> Option<Pane<'_>> {
+        Some(Pane { glass: self.glass()?, hud: PerfHud { plane: self.plane()?, query: None } })
+    }
+
     fn hud(&self) -> Option<PerfHud<'_>> {
-        self.plane().map(|plane| PerfHud { plane, query: None })
+        self.plain().map(|plane| PerfHud { plane, query: None })
     }
 
     pub(crate) fn invalidate(&mut self) {
@@ -173,6 +191,8 @@ pub(crate) struct Stack {
     surface: Layer<Weak<LayeredFrame>>,
     banners: [Layer<Notice>; 3],
     extent: (u32, u32),
+    /// The F10 menu is painted for the glass the composer draws behind it.
+    glass: bool,
 }
 
 impl Stack {
@@ -182,7 +202,12 @@ impl Stack {
             surface: Layer::new(slots),
             banners: std::array::from_fn(|_| Layer::new(slots)),
             extent: (0, 0),
+            glass: false,
         }
+    }
+
+    pub(crate) fn set_glass(&mut self, glass: bool) {
+        self.glass = glass;
     }
 
     pub(crate) fn prepare(
@@ -211,14 +236,26 @@ impl Stack {
             frame_bytes(size.0, size.1, surface.bgra.len())?;
             layer.upload(pass, key, area, 87, size, &surface.bgra)
         });
+        let glass = self.glass;
         for (layer, notice) in self.banners.iter_mut().zip(panels.banners) {
             layer.prepare(pass, |layer| {
                 let notice = notice?;
-                if !resized && layer.current.as_ref().is_some_and(|i| i.key.matches(&notice)) {
+                let painted = |i: &Image<Notice>| i.key.matches(&notice) && i.area.glass.is_some() == (glass && notice.takes_glass());
+                if !resized && layer.current.as_ref().is_some_and(painted) {
                     return layer.current.take();
                 }
-                let (size, placement, pixels) = notice.paint(pass.extent)?;
-                layer.upload(pass, notice, Area::full(placement), 28, size, pixels.as_flattened())
+                let painted = match &notice {
+                    Notice::Menu(panel) if glass => match crate::menu_overlay::menu_picture(panel, pass.extent) {
+                        Some(Some(painted)) => Some(painted),
+                        // The solid panel rather than none.
+                        Some(None) => notice.paint(pass.extent, false),
+                        // The picture before it stays until this one is painted.
+                        None => return layer.current.take().filter(|i| !resized && matches!(i.key, Notice::Menu(_))),
+                    },
+                    _ => notice.paint(pass.extent, glass),
+                };
+                let (size, placement, pixels, glass) = painted?;
+                layer.upload(pass, notice, Area { glass, ..Area::full(placement) }, 28, size, pixels.as_flattened())
             });
         }
         let mut frames = frame
@@ -261,6 +298,10 @@ impl Stack {
 
     pub(crate) fn banners(&self) -> [Option<PerfHud<'_>>; 3] {
         self.banners.each_ref().map(Layer::hud)
+    }
+
+    pub(crate) fn menu(&self) -> Option<Pane<'_>> {
+        self.banners.iter().find_map(Layer::pane)
     }
 
     pub(crate) fn invalidate_upload(&mut self) {

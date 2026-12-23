@@ -1554,3 +1554,194 @@ fn empty_and_letterboxed_outputs_keep_their_opaque_black_background() {
         }
     }
 }
+
+fn glass_panel<'a>(image: &'a NativeImage, placement: [f32; 4]) -> glass::Pane<'a> {
+    let plane = Plane { image, space: Space::Srgb, source: None, placement: Some(placement), key: None };
+    glass::Pane { hud: PerfHud { plane, query: None }, glass: glass::Glass { scale: 1.0, cover: 1.0 } }
+}
+
+/// Stripes two pixels wide, for a blur to even out.
+fn stripes() -> Vec<u8> {
+    (0..H).flat_map(|_| (0..W).flat_map(|x| if x / 2 % 2 == 0 { [40, 80, 120, 255] } else { [200, 160, 120, 255] })).collect()
+}
+
+#[test]
+fn glass_blurs_the_picture_inside_the_panels_round_box_and_leaves_the_rest_alone() {
+    let ctx = VkContext::global().unwrap();
+    let runner = Runner::new(ctx).unwrap();
+    let composer = Composer::new(ctx, VK_FORMAT_B8G8R8A8_UNORM, Output::Sdr).unwrap();
+    assert!(composer.glass_ready());
+    let scene = upload(ctx, &runner, NativeImageDesc::tex2d(28, W, H, 1), &stripes());
+    let base = [Plane { image: &scene, space: Space::Srgb, source: None, placement: None, key: None }];
+    let (w, h) = (64, 40);
+    let clear = upload(ctx, &runner, NativeImageDesc::tex2d(28, w, h, 1), &vec![0; (w * h * 4) as usize]);
+    let half = upload(ctx, &runner, NativeImageDesc::tex2d(28, w, h, 1), &[0, 0, 0, 128].repeat((w * h) as usize));
+    let area = [0.25, 0.25, 0.75, 0.25 + h as f32 / H as f32];
+    let (x0, y0) = (W / 4, H / 4);
+    let draw = |panels: &[glass::Pane<'_>]| {
+        runner.canvas(&[87], None, W, H).unwrap().capture(|cmd, output, view, extent| {
+            composer.record_with_overlays(cmd, &base, (output, view, READ), extent, true, None, Overlays::default());
+            if let Some(panes) = composer.prepare_panes(extent, panels.iter().copied()) {
+                composer.record_panes(cmd, (output, view, READ), extent, &panes, true);
+            }
+        })
+    };
+    let plain = draw(&[]);
+    // The second time the images of the first are used again, and a smaller panel fits in them.
+    for _ in 0..2 {
+        let glass = draw(&[glass_panel(&clear, area)]);
+        for y in 0..H {
+            for x in 0..W {
+                let inside = (x0..x0 + w).contains(&x) && (y0..y0 + h).contains(&y);
+                if !inside {
+                    assert_eq!(pixel(&glass, x, y), pixel(&plain, x, y), "({x},{y}) is outside the panel");
+                }
+            }
+        }
+        for (x, y) in [(x0, y0), (x0 + w - 1, y0), (x0, y0 + h - 1), (x0 + w - 1, y0 + h - 1)] {
+            assert_eq!(pixel(&glass, x, y), pixel(&plain, x, y), "a round corner shows the picture");
+        }
+        // The stripes' mean in the middle, blue, green and red.
+        for x in x0 + 16..x0 + w - 16 {
+            let [b, g, r, a] = pixel(&glass, x, y0 + h / 2);
+            assert!(b.abs_diff(120) <= 2 && g.abs_diff(120) <= 2 && r.abs_diff(120) <= 2 && a == 255, "{x}: {:?}", [b, g, r, a]);
+        }
+        let small = draw(&[glass_panel(&half, [0.25, 0.25, 0.5, 0.5])]);
+        let [b, g, r, _] = pixel(&small, x0 + 16, y0 + 9);
+        assert!([b, g, r].iter().all(|c| c.abs_diff(60) <= 3), "the panel's own picture is laid over the blur: {:?}", [b, g, r]);
+    }
+}
+
+#[test]
+fn glass_is_the_same_on_a_frame_combined_after_generation() {
+    let ctx = VkContext::global().unwrap();
+    let runner = Runner::new(ctx).unwrap();
+    let composer = Composer::new(ctx, VK_FORMAT_B8G8R8A8_UNORM, Output::Sdr).unwrap();
+    let scene = upload(ctx, &runner, NativeImageDesc::tex2d(28, W, H, 1), &stripes());
+    let ui = upload(ctx, &runner, NativeImageDesc::tex2d(28, W, H, 1), &[0, 40, 0, 60].repeat((W * H) as usize));
+    let plane = |image| Plane { image, space: Space::Srgb, source: None, placement: None, key: None };
+    let planes = [plane(&scene), plane(&ui)];
+    let panel = upload(ctx, &runner, NativeImageDesc::tex2d(28, 48, 40, 1), &[20, 0, 0, 90].repeat(48 * 40));
+    let panes = [glass_panel(&panel, [0.1, 0.1, 0.5, 0.7]), glass_panel(&panel, [0.3, 0.3, 0.9, 0.9])];
+    let direct = runner.canvas(&[87], None, W, H).unwrap().capture(|cmd, output, view, extent| {
+        composer.record_with_overlays(cmd, &planes, (output, view, READ), extent, true, None, Overlays::default());
+        composer.record_panes(cmd, (output, view, READ), extent, &composer.prepare_panes(extent, panes).unwrap(), true);
+    });
+    let canvas = runner.canvas(&[87], None, W, H).unwrap();
+    let (frame, frame_view) = canvas.colour();
+    let others = [runner.canvas(&[87], None, W, H).unwrap(), runner.canvas(&[87], None, W, H).unwrap()];
+    let combined = runner.canvas(&[87], None, W, H).unwrap().capture(|cmd, output, view, extent| {
+        let panes = composer.prepare_panes(extent, panes).unwrap();
+        let mut over = composer.split(&planes, extent, true).unwrap();
+        composer.cache_layer(&mut over, extent, false).unwrap();
+        composer.record_scene(cmd, &planes, frame, frame_view, extent, VK_IMAGE_LAYOUT_GENERAL);
+        composer.record_layer(cmd, extent, &over, Overlays::default(), 0.0);
+        // Two generated frames and then the real one, in one command buffer.
+        for (image, view) in others.iter().map(|c| c.colour()).chain([(output, view)]) {
+            composer.combine_layer(cmd, (frame_view, VK_IMAGE_LAYOUT_GENERAL), (image, view, READ), extent, &over);
+            composer.record_panes(cmd, (image, view, READ), extent, &panes, image == output);
+        }
+    });
+    for (n, (a, b)) in direct.iter().zip(&combined).enumerate() {
+        assert!(a.abs_diff(*b) <= 2, "byte {n}: {a} and {b}");
+    }
+}
+
+/// `GLASS_PICTURES=/folder` with a `scene.rgba` of 2560x1440 in it: writes the panels over it and prints their time.
+#[test]
+#[ignore = "makes pictures for a look"]
+fn glass_pictures() {
+    use jaxe_core::f10::{Panel, Row, Span, Tone};
+    use jaxe_core::hud::Level;
+    let folder = std::path::PathBuf::from(std::env::var_os("GLASS_PICTURES").expect("GLASS_PICTURES"));
+    let extent = VkExtent2D { width: 2560, height: 1440 };
+    let output = (extent.width, extent.height);
+    let ctx = VkContext::global().unwrap();
+    let runner = Runner::new(ctx).unwrap();
+    let composer = Composer::new(ctx, VK_FORMAT_R8G8B8A8_UNORM, Output::Sdr).unwrap();
+    crate::hud::set_theme([0xe2, 0x6b, 0xb0], [0x13, 0x10, 0x18]);
+    let span = |column, text: &str, tone| Span { column, text: text.into(), tone };
+    let row = |label, value, when, tone| {
+        vec![span(3, label, Tone::Text), span(38, value, Tone::Value), span(63, when, tone)]
+    };
+    let mut rows = vec![
+        Row::Text(vec![span(1, "jaxe  Settings", Tone::Heading), span(52, "[Picture]", Tone::Value), span(61, " Controls ", Tone::Dim), span(71, " HUD ", Tone::Dim)]),
+        Row::Text(vec![span(1, "Upscaling", Tone::Dim), span(71, "3/28", Tone::Dim)]),
+        Row::Rule,
+        Row::Text(row("Upscaler", "FSR 4 Ultra Quality", "next start", Tone::Later)),
+        Row::Text(row("Sharpness", "0.2", "now", Tone::Now)),
+    ];
+    let mut chosen = row("Frame generation", "XeSS, 2 frames", "next start", Tone::Later);
+    chosen[0].tone = Tone::Heading;
+    rows.push(Row::Chosen(chosen));
+    for (label, value) in [("Frame rate cap", "off"), ("V-Sync", "Mailbox"), ("Ray tracing", "On"), ("Texture detail", "Series X"),
+        ("Field of view", "1.0"), ("Anti-Lag 2", "On"), ("Colour filter", "Off"), ("Performance panel", "Compact")] {
+        rows.push(Row::Text(row(label, value, "now", Tone::Now)));
+    }
+    rows.push(Row::Rule);
+    rows.push(Row::Text(vec![span(1, "Shows made-up frames between the game's own ones. Smoother, with a", Tone::Text)]));
+    rows.push(Row::Text(vec![span(1, "little more delay.", Tone::Text)]));
+    rows.push(Row::Rule);
+    rows.push(Row::Text(vec![span(1, "Up/Down move  Left/Right page  A/Enter change  Y/Home default  B/Esc close", Tone::Dim)]));
+    let menu_panel = Panel { columns: 76, rows, sheet: Some(crate::hud::sample_sheet()) };
+    let started = std::time::Instant::now();
+    let (size, placement, pixels, look) = crate::hud::menu::paint_glass(&menu_panel, output);
+    println!("F10 painted on the processor in {:?}, the first time", started.elapsed());
+    let middle = |paint: &mut dyn FnMut()| {
+        let mut times: Vec<_> = (0..101).map(|_| { let from = std::time::Instant::now(); paint(); from.elapsed() }).collect();
+        times.sort();
+        times[50]
+    };
+    println!("F10 painted: glass {:?}, solid {:?}",
+        middle(&mut || { std::hint::black_box(crate::hud::menu::paint_glass(&menu_panel, output)); }),
+        middle(&mut || { std::hint::black_box(crate::hud::menu::paint(&menu_panel, output)); }));
+    for (n, (accent, page)) in [
+        ([0xe5, 0x48, 0x4d], [0x11, 0x11, 0x12]), ([0xb6, 0x9c, 0xf5], [0x12, 0x10, 0x15]), ([0x5b, 0x9d, 0xf5], [0x0e, 0x11, 0x17]),
+        ([0x3d, 0xbe, 0x8b], [0x0f, 0x13, 0x11]), ([0xd9, 0xa8, 0x4e], [0x13, 0x12, 0x0f]), ([0xe2, 0x6b, 0xb0], [0x13, 0x10, 0x18]),
+        ([0xc8, 0xcd, 0xd5], [0x12, 0x13, 0x14]),
+    ].into_iter().enumerate() {
+        crate::hud::set_theme(accent, page);
+        let painted = crate::hud::menu::paint_glass(&menu_panel, output);
+        std::fs::write(folder.join(format!("theme-{n}-{}x{}.out", painted.0.0, painted.0.1)), painted.2.as_flattened()).unwrap();
+    }
+    crate::hud::set_theme([0xe2, 0x6b, 0xb0], [0x13, 0x10, 0x18]);
+    let menu = upload(ctx, &runner, NativeImageDesc::tex2d(28, size.0, size.1, 1), pixels.as_flattened());
+    let plane = |image, placement| PerfHud { plane: Plane { image, space: Space::Srgb, source: None, placement: Some(placement), key: None }, query: None };
+    let mut pictures = vec![("f10", glass::Pane { hud: plane(&menu, placement), glass: look.unwrap() })];
+    let panels: Vec<_> = [("f1-fps", Level::Fps), ("f1-frame", Level::Frame), ("f1-full", Level::Full)].map(|(name, level)| {
+        let panel = crate::hud::sample_glass(level, output);
+        (name, upload(ctx, &runner, NativeImageDesc::tex2d(28, panel.size.0, panel.size.1, 1), panel.pixels.as_flattened()), panel)
+    }).into();
+    pictures.extend(panels.iter().map(|(name, image, panel)| (*name, glass::Pane { hud: plane(image, panel.placement), glass: panel.glass.unwrap() })));
+    let clock = crate::frame::CompositionClock::for_queue(ctx, ctx.graphics_queue().family()).unwrap();
+    for scene_name in ["bright", "dark"] {
+        let Ok(bytes) = std::fs::read(folder.join(format!("{scene_name}.rgba"))) else { continue };
+        let scene = upload(ctx, &runner, NativeImageDesc::tex2d(28, extent.width, extent.height, 1), &bytes);
+        let base = Plane { image: &scene, space: Space::Srgb, source: None, placement: None, key: None };
+        for (name, pane) in &pictures {
+            let canvas = runner.canvas(&[28], None, extent.width, extent.height).unwrap();
+            let mut times = Vec::new();
+            let mut picture = Vec::new();
+            for _ in 0..12 {
+                let mut query = clock.allocate_present().unwrap();
+                clock.reset(std::sync::Arc::get_mut(&mut query).unwrap(), 1);
+                let mut pane = *pane;
+                pane.hud.query = Some(query.pool());
+                picture = canvas.capture(|cmd, output, view, extent| {
+                    composer.record_with_overlays(cmd, &[base], (output, view, READ), extent, true, None, Overlays::default());
+                    composer.record_panes(cmd, (output, view, READ), extent, &composer.prepare_panes(extent, [pane]).unwrap(), true);
+                });
+                let mut stamps = [0u64; 2];
+                let read = unsafe {
+                    (ctx.dev.get_query_pool_results)(ctx.device, query.pool(), 2, 2, size_of_val(&stamps),
+                        stamps.as_mut_ptr().cast(), size_of::<u64>() as u64, VK_QUERY_RESULT_64_BIT)
+                };
+                assert_eq!(read, VK_SUCCESS);
+                times.push((stamps[1] - stamps[0]) as f32 * ctx.properties.limits.timestamp_period / 1e6);
+            }
+            times.sort_by(f32::total_cmp);
+            println!("{scene_name} {name}: {:.3} ms on the card (middle of {})", times[times.len() / 2], times.len());
+            std::fs::write(folder.join(format!("{name}-{scene_name}.out")), picture).unwrap();
+        }
+    }
+}

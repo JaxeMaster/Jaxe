@@ -1,16 +1,16 @@
 use super::*;
 
-const SAMPLED: (VkImageLayout, VkFlags64, VkFlags64) = (
+pub(super) const SAMPLED: (VkImageLayout, VkFlags64, VkFlags64) = (
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
 );
-const DRAWN: (VkImageLayout, VkFlags64, VkFlags64) = (
+pub(super) const DRAWN: (VkImageLayout, VkFlags64, VkFlags64) = (
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 );
-const DISCARD: (VkImageLayout, VkFlags64, VkFlags64) = (
+pub(super) const DISCARD: (VkImageLayout, VkFlags64, VkFlags64) = (
     VK_IMAGE_LAYOUT_UNDEFINED,
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
     VK_ACCESS_2_NONE,

@@ -30,6 +30,10 @@ The first start compiles shaders and takes longer than later ones.
 | F1 | Performance panel: full, compact, strip, frame rate only, hidden |
 | F10 | Jaxe menu: picture, controls, HUD, pad and mods, changed while you play. On a pad: LB + RB + View |
 
+Both have a frosted glass background in SDR. They stay solid in HDR, with frame warp and while frames are generated.
+Start jaxe with `JAXE_OVERLAY_GLASS=0` to keep them solid always, or with `JAXE_OVERLAY_GLASS=fg` to try the glass with
+frame generation too (not with AMD's FSR). `JAXE_F10_STYLE=list` keeps the glass F10 menu a list of text.
+
 All keys are listed in [`KEYBINDS.txt`](KEYBINDS.txt). DualSense trigger effects and some 8BitDo pads need a rule from
 `udev/`; how to install it is written in the file.
 
