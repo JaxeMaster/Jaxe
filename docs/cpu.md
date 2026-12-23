@@ -14,6 +14,7 @@ frame cap and shader cache. Compare frame times and stutters over several runs.
 | `JAXE_SHADOW_AVX512` | Compare buffers in 64-byte chunks when AVX-512F and AVX-512BW are available. Shorter buffers and other CPUs use AVX2, SSE2 or scalar code. | Set `0` to skip AVX-512. |
 | `JAXE_DSP_FMA` | Use AVX2 and FMA for mono convolution when both are available. Fused operations can change the last bits of the audio samples. | Set `0` to use the scalar calculation. |
 | `JAXE_DSTORAGE_WORKERS` | Size the decompression pool using logical processors and RAM, with the launcher defaults below. | Use a positive number up to 64, or `auto` for a quarter of the logical processors, rounded down and limited to 2–8 workers or one on a single processor. |
+| `JAXE_FAST_DETILE` | Thin RDNA2 `_S`/`_D` textures (256 B, 4 KiB, 64 KiB) use AVX2 256-byte micro-tile detiling when AVX2 is available. Thick 3D textures, XOR swizzles, R8 `_D`, and unaligned mip tails use the scalar strip path. | Set `0` to use the scalar strip path. |
 
 ## CPU placement
 
