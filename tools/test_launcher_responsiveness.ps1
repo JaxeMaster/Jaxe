@@ -162,7 +162,19 @@ try {
     $visible = @($script:uiPages | Where-Object { $_.Panel.Visibility -eq 'Visible' })
     Assert-Ui ($visible.Count -eq 1 -and $visible[0] -eq $pGr) 'Only the chosen page should remain after search'
     $motion = $script:uiNoAnim
+    $unset = [Windows.DependencyProperty]::UnsetValue
+    $color = [Windows.Controls.TextBlock]::ForegroundProperty
+    $script:uiNoAnim = $false
+    $pDe.Nav.IsChecked = $true
+    $run = $pDe.NavText.Foreground
+    Assert-Ui ($run.HasAnimatedProperties -and $pGr.NavText.ReadLocalValue($color) -ne $run) 'Picking a tab should run its name through the accent colours'
+    Select-Page $pDe.Index
+    Assert-Ui (![object]::ReferenceEquals($pDe.NavText.Foreground, $run)) 'Picking a tab again should restart the run'
+    # Animations do not advance in this hidden window, so end the runs by hand.
+    foreach ($p in $pDe, $pGr) { $p.NavText.ClearValue($color) }
     $script:uiNoAnim = $true
+    $pGr.Nav.IsChecked = $true
+    Assert-Ui ($pGr.NavText.ReadLocalValue($color) -eq $unset) 'Reduced motion should leave the tab name alone'
     Select-Page $pGr.Index
     $border = $script:uiRows.Upscaler.Border
     Set-RowHover $border 1
