@@ -759,7 +759,7 @@ index 1d2a2ca..2148421 100644
      saveSeenTick(now);   // 0.14.2 (#364)
      if ((g_taken[0] || g_changed[0]) && (g_taken[1] || g_changed[1])) return;  // both kept: nothing more this session
 diff --git a/src/firstperson.cpp b/src/firstperson.cpp
-index 95505ab..f50bdc6 100644
+index 95505ab..b56d3bd 100644
 --- a/src/firstperson.cpp
 +++ b/src/firstperson.cpp
 @@ -25,11 +25,14 @@
@@ -823,7 +823,12 @@ index 95505ab..f50bdc6 100644
  }
  
  bool arm() {
-@@ -233,7 +244,13 @@ uint64_t component(double now) {
+@@ -229,11 +240,18 @@ uint64_t component(double now) {
+         g_comp = 0;
+         g_applied = false;
+         g_restoring = false;
++        g_waitSince = now;
+     }
      if (g_patched) {
          const uint64_t c = *slotPtr();
          if (c && isComponent(c)) {
@@ -837,7 +842,7 @@ index 95505ab..f50bdc6 100644
              g_nextVerify = now + 3.0;
              if (c != g_comp) adopt(c);
          } else if (!g_comp && !g_warnedWait && now - g_waitSince > 5.0) {
-@@ -303,7 +320,7 @@ const char* pauseReason() {
+@@ -303,7 +321,7 @@ const char* pauseReason() {
  }  // namespace
  
  bool supported(std::string* why) {
@@ -846,7 +851,7 @@ index 95505ab..f50bdc6 100644
      const bool ok = !g_faulted && check();
  #else
      const bool ok = false;
-@@ -314,7 +331,7 @@ bool supported(std::string* why) {
+@@ -314,7 +332,7 @@ bool supported(std::string* why) {
  }
  
  int mode() {
@@ -855,7 +860,7 @@ index 95505ab..f50bdc6 100644
      int m = -1;
      if (g_comp && readInt(g_comp + kModeOff, &m)) return m;
  #endif
-@@ -332,7 +349,7 @@ void set(bool want) {
+@@ -332,7 +350,7 @@ void set(bool want) {
          return;
      }
      g_on = want;
@@ -864,7 +869,7 @@ index 95505ab..f50bdc6 100644
      if (!want) {
          putBack(util::now());
          disarm();
-@@ -344,7 +361,7 @@ void set(bool want) {
+@@ -344,7 +362,7 @@ void set(bool want) {
  void tick(double now) {
      loadSettings();
      if (ui::hotkeyPressed(ui::Hotkey::FirstPerson)) set(!g_on);
@@ -873,7 +878,7 @@ index 95505ab..f50bdc6 100644
      if (g_faulted) return;
      finishRestore(now);
      if (!g_on) return;
-@@ -366,7 +383,7 @@ void tick(double now) {
+@@ -366,7 +384,7 @@ void tick(double now) {
  }
  
  void off() {
@@ -882,7 +887,7 @@ index 95505ab..f50bdc6 100644
      putBack(util::now());
      disarm();
  #endif
-@@ -376,7 +393,7 @@ void off() {
+@@ -376,7 +394,7 @@ void off() {
  // DllMain (process detach): no natives, no notifications, no waiting; just put the game back. The request is
  // left at third person (0), the game's normal view, because there's no next frame to restore -1 on.
  void shutdown() {
@@ -891,7 +896,7 @@ index 95505ab..f50bdc6 100644
      if (g_state > 0 && !g_faulted) {
          putBack(0);
          g_restoring = false;
-@@ -390,7 +407,7 @@ std::string status() {
+@@ -390,7 +408,7 @@ std::string status() {
      std::string why;
      if (!supported(&why)) return "N/A";
      if (!g_on) return "Off";
@@ -900,7 +905,7 @@ index 95505ab..f50bdc6 100644
      if (!g_comp) return "Finding camera...";
      const char* p = pauseReason();
      if (!strcmp(p, "freecam")) return "Paused (freecam)";
-@@ -434,7 +451,7 @@ void rows(ui::Menu& m) {
+@@ -434,7 +452,7 @@ void rows(ui::Menu& m) {
  }
  
  void lab(const std::string& sub) {
@@ -1467,11 +1472,20 @@ index 0480e51..d0076e5 100644
  
  namespace pads {
 diff --git a/src/peds.cpp b/src/peds.cpp
-index 468c1ac..15244c6 100644
+index 468c1ac..54f8b75 100644
 --- a/src/peds.cpp
 +++ b/src/peds.cpp
-@@ -987,7 +987,9 @@ int buildMenu() {
+@@ -985,9 +985,18 @@ int buildMenu() {
+         const std::string nm = charName(c);
+         ch.action(util::fmt("Spawn %s", nm.c_str()), "Spawn this story character next to you (only while the game has the character loaded).", [cc, nm] {
                jobs::post(util::fmt("Spawning %s", nm.c_str()).c_str(), [cc, nm] {
++                  // The lead you aren't: as Bring Other Protagonist does it, for one the game keeps hidden
++                  const int want = cc.hash == 0x072B3FF4u ? 1 : cc.hash == 0xD058819Fu ? 0 : -1, now = game::lead();
++                  if (want >= 0 && now >= 0 && want != now) {
++                      std::string why;
++                      if (game::bringOtherLead(&why)) return util::notify("%s is here", nm.c_str());
++                      return util::notify(i18n::tr("Couldn't bring the other character: %s").c_str(), why.c_str());
++                  }
                    Ped p = characterPed(cc);
                    if (!game::exists(p)) return util::notify("%s isn't available at this point of the story", nm.c_str());
 -                  game::teleport(p, game::offset(game::me(), 0.f, 2.5f, 0.f));
@@ -2227,7 +2241,7 @@ index bcb95b2..62e5ced 100644
          util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
  }
 diff --git a/src/teleport.cpp b/src/teleport.cpp
-index 6d40a05..03bf428 100644
+index 6d40a05..cade8d9 100644
 --- a/src/teleport.cpp
 +++ b/src/teleport.cpp
 @@ -79,6 +79,22 @@ void release(const Entity& e) {
@@ -2269,16 +2283,88 @@ index 6d40a05..03bf428 100644
          float gz;
          if (game::groundZ(p, &gz)) { if (probeSince < 0) probeSince = util::now(); }
          else probeSince = -1;
-@@ -231,7 +247,7 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+@@ -141,7 +157,11 @@ bool holdUntilLoaded(const Entity& e, Vector3 p, int minMs, int maxMs, const Req
+ // ---- The street beside a building (0.14.0, #84) ----
+ constexpr float kStreetMaxGap = 40.f, kStreetMinDrop = 3.f, kStreetStep = 8.f;
+ constexpr int kStreetSteps = 6;
++#if defined(KEROSENE_JAXE)
++constexpr int kStreetWaitMs = 3000;  // in game, 1.5 s after the ground was there, 5 km from the start: no road and no spot yet
++#else
+ constexpr int kStreetWaitMs = 1500;  // the navigation data around you streams in after the collision
++#endif
+ constexpr float kRoadNear = 60.f;    // a road node this close at the ground's height: the ground is the street, not a roof
+ constexpr int kSafeNotInterior = 4, kSafeNotWater = 8;  // GTA V's GSC_FLAG_* values (unchecked in GTA VI)
+ constexpr uint64_t kSafeCoord = 0x75BE663549E37178ull, kVehicleNode = 0x34DBCCABDC3002B3ull;
+@@ -189,8 +209,18 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+     if (!game::nativeOk(ped ? kSafeCoord : kVehicleNode)) return false;
+     const auto lower = [&](const Vector3& s) { return s.z <= ground - kStreetMinDrop; };
+     const auto gap = [&](const Vector3& s) { return std::hypot(s.x - x, s.y - y); };
++    const Vector3 hold = game::coords(e);
++    const double start = util::now();
++    const auto waited = [&] { return int((util::now() - start) * 1000.0); };
+     Vector3 road;
+-    const bool haveRoad = roadNear(x, y, ground, below, &road);
++    bool haveRoad = roadNear(x, y, ground, below, &road);
++    // The roads stream in too: far from where you were there is none yet when the ground is there. A ped's safe spot is
++    // asked for meanwhile (below).
++    while (!ped && !haveRoad && waited() < kStreetWaitMs && usable(e)) {
++        WAIT(0);
++        place(e, hold);
++        haveRoad = roadNear(x, y, ground, below, &road);
++    }
+     // Only a roof: when the nearest road is at the height found, it's the street already (no wait, no asks). Asked from
+     // below anyway, a place at street level could be moved down to a walkway, an underpass or a canal path.
+     if (haveRoad && !lower(road)) {
+@@ -204,20 +234,22 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+     }
+     struct Ask { Vector3 at; float maxGap; };
+     std::vector<Ask> asks;
+-    if (haveRoad) {
++    const auto askByRoad = [&] {
+         asks.push_back({game::vec(x, y, road.z + 1.f), kStreetMaxGap});  // under the roof, at the street's height
+         asks.push_back({game::vec(road.x, road.y, road.z + 1.f), kRoadNear});  // from the road itself (a big footprint)
++    };
++    if (haveRoad) {
++        askByRoad();
+     } else {
+         asks.push_back({game::vec(x, y, ground), kStreetMaxGap});
+         // a walkable roof answers a spot on it: asked again from under it, down to sea level (a tower's street too)
+         const float step = std::max(kStreetStep, std::max(ground, 0.f) / kStreetSteps);
+         for (int i = 1; below && i <= kStreetSteps; ++i) asks.push_back({game::vec(x, y, ground - i * step), kStreetMaxGap});
+     }
+-    // Every ask once; again for up to 1.5 s while the game has no answer to any of them (its navigation data around you
++    // Every ask once; again for up to kStreetWaitMs while the game has no answer to any of them (its navigation data around you
+     // streams in after the collision), not once one came and didn't fit (waiting won't change that).
+-    const Vector3 hold = game::coords(e);
+     std::string why;
+-    for (const double start = util::now();;) {
++    for (;;) {
+         bool answered = false;
+         why.clear();
+         for (const Ask& a : asks) {
+@@ -229,9 +261,19 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+                                    s.z, gap(s), ground - s.z)
+                        : util::fmt(" [from (%.0f, %.0f, %.0f): no spot]", a.at.x, a.at.y, a.at.z);
          }
-         if (answered || (util::now() - start) * 1000.0 >= kStreetWaitMs || !usable(e)) break;
+-        if (answered || (util::now() - start) * 1000.0 >= kStreetWaitMs || !usable(e)) break;
++        if (answered || waited() >= kStreetWaitMs || !usable(e)) break;
          WAIT(0);
 -        game::teleport(e, hold);  // still held over the roof meanwhile
 +        place(e, hold);  // still held over the roof meanwhile
++        if (!haveRoad && roadNear(x, y, ground, below, &road)) {  // it's there now
++            haveRoad = true;
++            util::log("teleport: a road near (%.1f, %.1f) after %d ms", x, y, waited());
++            if (!lower(road)) {
++                util::log("teleport: (%.1f, %.1f) ground %.1f is at street level (road %.1f): kept", x, y, ground, road.z);
++                return false;
++            }
++            asks.clear();
++            askByRoad();
++        }
      }
      if (haveRoad) {  // no walking spot near: the road beside it
          util::log("teleport: street check at (%.1f, %.1f) ground %.1f: no safe spot%s: the road at (%.1f, %.1f, %.1f)", x, y, ground, why.c_str(),
-@@ -258,12 +274,12 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
+@@ -258,12 +300,12 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
          for (const Step& s : steps) {
              const double stepStart = util::now();
              const Vector3 at = game::vec(x, y, s.h);
@@ -2293,7 +2379,7 @@ index 6d40a05..03bf428 100644
                  if (game::groundZ(at, &cand)) { have = true; L.heldAt = s.h; break; }
                  if ((util::now() - stepStart) * 1000.0 >= s.ms || (util::now() - start) * 1000.0 >= kGroundBudgetMs) break;
                  WAIT(0);
-@@ -292,7 +308,7 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
+@@ -292,7 +334,7 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
      for (;;) {
          if (!usable(e)) return L;
          const Vector3 at = game::vec(x, y, cand + up);
@@ -2302,7 +2388,7 @@ index 6d40a05..03bf428 100644
          request(x, y, cand);
          float again;
          if (game::groundZ(at, &again) && std::fabs(again - cand) > 0.3f) {
-@@ -355,6 +371,11 @@ static Result landImpl(Request r) {
+@@ -355,6 +397,11 @@ static Result landImpl(Request r) {
      if (r.remember) bookmarks::rememberSpot();
      g_watch.on = false;
      const std::string label = r.label.empty() ? i18n::tr("there") : r.label;
@@ -2314,7 +2400,7 @@ index 6d40a05..03bf428 100644
      const float x = r.to.x, y = r.to.y;
  
      if (r.mode == Mode::Exact) {
-@@ -397,12 +418,12 @@ static Result landImpl(Request r) {
+@@ -397,12 +444,12 @@ static Result landImpl(Request r) {
          util::log("teleport: %s: ground %.1f is a roof: the street at (%.1f, %.1f, %.1f) instead", label.c_str(), L.ground, surf.x, surf.y, surf.z);
      if (!usable(e)) return out;
      const Vector3 at = game::vec(surf.x, surf.y, surf.z + up);
@@ -2576,6 +2662,19 @@ index ac7ee0e..249a860 100644
          // Under Wine the Kerosene folder has update.sh for Linux beside update.bat (0.12.1).
          util::notify(wine::scripts(i18n::tr("Kerosene %s is out (you have v%s): kerosene.gg/download, or update.bat in the Kerosene folder")).c_str(),
                       latestText().c_str(), KEROSENE_VERSION_STRING);
+diff --git a/src/util.cpp b/src/util.cpp
+index 22b9432..bb0a86d 100644
+--- a/src/util.cpp
++++ b/src/util.cpp
+@@ -431,7 +431,7 @@ const std::string& gameSessionId() {
+     static const std::string id = [] {
+         FILETIME start{}, exit{}, kernel{}, user{};
+         if (GetProcessTimes(GetCurrentProcess(), &start, &exit, &kernel, &user))
+-            return fmt("%08lX%08lX-%lu", start.dwHighDateTime, start.dwLowDateTime, GetCurrentProcessId());
++            return fmt("%08lX%08lX-%lu", (unsigned long)start.dwHighDateTime, (unsigned long)start.dwLowDateTime, (unsigned long)GetCurrentProcessId());
+         return std::string();
+     }();
+     return id;
 diff --git a/src/vehicles.cpp b/src/vehicles.cpp
 index 14cf8b4..5408102 100644
 --- a/src/vehicles.cpp
@@ -2955,7 +3054,7 @@ index 4f33d45..f5dc399 100644
  #define WINAPI
  typedef void* HMODULE; typedef void* HWND; typedef void* LPVOID; typedef void* FARPROC;
 diff --git a/tests/sim/sim.cpp b/tests/sim/sim.cpp
-index 6dde6bb..33a29c6 100644
+index 6dde6bb..9ad8820 100644
 --- a/tests/sim/sim.cpp
 +++ b/tests/sim/sim.cpp
 @@ -92,6 +92,7 @@ static std::map<uint64_t, uint64_t> g_simDrivers;  // an ambient vehicle's drive
@@ -2974,7 +3073,23 @@ index 6dde6bb..33a29c6 100644
  namespace wearlook { int* mode(); bool* keep(); bool* match(); char bodyOf(uint64_t model); int start(uint64_t model, int index, std::string* why); std::string status(); void revert(); void again(); void testReset(); uint64_t model(); bool active(); int onMask(); bool anyOn(); }
  namespace animals { bool controlling(); void becameAnimal(const Ped& me); }
  namespace vmods {  // the simulator's mod component (vehmods.cpp)
-@@ -617,7 +619,7 @@ uint64_t* nativeCall() {
+@@ -275,6 +277,7 @@ static float tpT(float x, float y) {
+ struct TpBox { float x, y, half, height; };  // a building: flat roof `height` m above the ground
+ static std::vector<TpBox> g_boxes;
+ static int g_safeMode = 0;
++static int g_roadFailFirst = 0;  // GET_CLOSEST_VEHICLE_NODE_WITH_HEADING answers FALSE this many more times (the roads streaming in)
+ static int g_safeFailFirst = 0;  // 0.14.0: GET_SAFE_COORD_FOR_PED answers FALSE this many more times (the navigation data streaming in)
+ static bool g_wpOn = false; static float g_wp[2] = {0, 0};  // the waypoint, when a test sets one
+ static uint64_t g_tallKey = 0; static const float kTallBase = 2.5f;  // a vehicle whose origin is 2.5 m above its wheels' base  // GET_SAFE_COORD_FOR_PED: 0 the street by a building, 1 FALSE, 2 a point as high as the roof, 3 a street point 60 m further, 4 walkable roofs and slopes (a query within 4 m of a roof answers the roof, one below a hill's surface a point 3.5+ m down the slope)
+@@ -344,6 +347,7 @@ static bool tpNative(const std::string& n, const std::vector<uint64_t>& c, uint6
+         const float mn[3] = {-1.2f, -3.f, -kTallBase}, mx[3] = {1.2f, 3.f, 1.f}; memcpy((void*)c[1], mn, 12); memcpy((void*)c[2], mx, 12); return true;
+     }
+     if (n == "GET_CLOSEST_VEHICLE_NODE_WITH_HEADING") {  // 0.14.0: a road along y -5040 by the test buildings, at ground level
++        if (g_roadFailFirst > 0) { --g_roadFailFirst; return true; }
+         const float x = F(0, 0), y = F(0, 1);
+         if (x > 1400.f && x < 2200.f && std::fabs(y + 5040.f) < 100.f) { put(c[2], x); put(c[2] + 4, -5040.f); put(c[2] + 8, tpT(x, -5040.f)); ret[0] = 1; }
+         return true;
+@@ -617,7 +621,7 @@ uint64_t* nativeCall() {
      else if (n == "_0xF3C87E2F9F2FF6B1") { static int inv = 0; g_ret[0] = uint64_t(++inv); }  // a new look inventory
      else if (n == "_0xC4A66B60B1AB2291" || n == "_0x01905CE10F8F2159") g_ret[0] = alive(E(0)) ? 1 : 0;  // filled from the ped
      else if (n == "_0xFE3B247C095DE5E5") { g_ret[0] = 1; ++g_simKeptOutfits; }  // kept as the character's outfit
@@ -2983,7 +3098,7 @@ index 6dde6bb..33a29c6 100644
      else if (n == "IS_PED_RUNNING_MOBILE_PHONE_TASK") g_ret[0] = g_simPhone && E(0) == g_playerPed;
      else if (n == "GET_PLAYER_INDEX") g_ret[0] = 0;
      else if (n == "GET_VEHICLE_PED_IS_USING") retEnt(E(0) == PLAYER && alive(g_playerVeh) ? g_playerVeh : 0);
-@@ -741,7 +743,7 @@ uint64_t* nativeCall() {
+@@ -741,7 +745,7 @@ uint64_t* nativeCall() {
      else if (n == "DELETE_PED" || n == "DELETE_VEHICLE" || n == "DELETE_ENTITY") {
          uint64_t* ref = (uint64_t*)E(0); if (ref && alive(ref[0]) && ref[0] != PLAYER && !(g_simRefuseOccupied && ref[0] == g_playerVeh)) { W[ref[0]].deleted = true; ref[0] = ref[1] = 0; } }
      else if (n == "FREEZE_ENTITY_POSITION") { Ent* e = ent(0); if (e) e->frozen = E(2) != 0; }
@@ -2992,7 +3107,27 @@ index 6dde6bb..33a29c6 100644
      else if (n == "SET_ENTITY_COLLISION") { Ent* e = ent(0); if (e) e->collision = E(2) != 0; }
      else if (n == "GET_PED_NEARBY_PEDS" || n == "GET_PED_NEARBY_VEHICLES") {
          // As in game: a pointer to the game's managed array goes into the first cell; references from qword 5.
-@@ -7254,6 +7256,26 @@ int main() {
+@@ -1307,6 +1311,19 @@ static int tpRun() {
+               "0.14.0: in a vehicle, a building's place: on the road beside it (%.1f, %.1f, z %.1f), not the roof or the pavement", v.x, v.y, v.z);
+         W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; frames(5); }
+ 
++    {   // the roads stream in after the ground, too: asked again, on foot and in a vehicle
++        g_safeMode = 1; g_roadFailFirst = 60; float T = tpT(1500.f, -5040.f); go("LTROOF"); frames(60); const Ent& p = playerPos();
++        CHECK(g_roadFailFirst == 0 && std::hypot(p.x - 1500.f, p.y + 5040.f) < 0.5f && std::fabs(p.z - (T + 1.f)) < 0.6f && !p.frozen,
++              "a building, no road for the first 60 asks: on the road once it's there (%.1f, %.1f, z %.1f)", p.x, p.y, p.z);
++        g_roadFailFirst = 60; T = tpT(1650.f, -5060.f); auto [n, t] = go("LTWALK"); const Ent& q = playerPos();
++        CHECK(g_roadFailFirst == 0 && std::hypot(q.x - 1650.f, q.y + 5060.f) < 0.5f && std::fabs(q.z - (T + 1.f)) < 0.6f && !q.frozen && t < 1.4f,
++              "a place at street level whose road comes late: stays where it is, without the whole wait (%.1f, %.1f, z %.1f, %.1f s)", q.x, q.y, q.z, t);
++        const Ent at = playerPos(); g_playerVeh = newEnt(1, g_tallKey, at.x + 3.f, at.y, at.z, 0.f); frames(5);
++        g_roadFailFirst = 60; T = tpT(1500.f, -5040.f); go("LTROOF"); frames(60); const Ent& v = W[g_playerVeh];
++        CHECK(g_roadFailFirst == 0 && std::hypot(v.x - 1500.f, v.y + 5040.f) < 0.5f && std::fabs(v.z - (T + kTallBase)) < 0.7f && !v.frozen,
++              "the same in a vehicle: on the road once it's there (%.1f, %.1f, z %.1f)", v.x, v.y, v.z);
++        W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; g_roadFailFirst = 0; g_safeMode = 0; frames(5); }
++
+     { g_safeMode = 4; const float T = tpT(-4476.2f, 5312.8f); float sx, sy; const bool slope = tpSlopeBelow(-4476.2f, 5312.8f, &sx, &sy);
+       auto [n, t] = go("L529"); frames(180); const Ent& p = playerPos();
+       CHECK(slope && std::hypot(p.x + 4476.2f, p.y - 5312.8f) < 0.5f && std::fabs(p.z - (T + 1.f)) < 0.6f && !p.frozen,
+@@ -7254,6 +7271,26 @@ int main() {
                      CHECK(g_playerPed == 0x8899 && notedSince("You're already your own character, Lucia", m), "Restore keeps a swap you chose");
                      player::testSwap(); waitJobs();
                      CHECK(g_playerPed == 0x8888, "Swap Character again: Jason");
@@ -3019,3 +3154,17 @@ index 6dde6bb..33a29c6 100644
                      // A Match Body swap undone by Swap Character is forgotten too
                      pick(mandy, "Mandy", 0);
                      player::testSwap(); waitJobs();
+@@ -7320,6 +7357,13 @@ int main() {
+                     player::testSwap(); waitJobs();
+                     CHECK(g_playerPed == 0x8899 && game::lead() == 0, "#177 (%s): Swap Character: Lucia", mode ? "Become Them" : "Wear Their Look");
+                     size_t m = g_notes.size();
++                    if (mode) {  // Spawn Jason, whom the game keeps hidden until control has been in him
++                        W[0x8888].visible = false, W[0x8888].x += 900.f, g_simKeptHidden = 0x8888;
++                        CHECK(becomeRow("Spawn Jason") && g_playerPed == 0x8899 && W[0x8888].visible && notedSince("Jason is here", m) &&
++                                  std::hypot(W[0x8888].x - W[0x8899].x, W[0x8888].y - W[0x8899].y) < 5.f,
++                              "as Lucia, Story Characters > Spawn Jason: beside you and visible, and you're still Lucia");
++                        m = g_notes.size();
++                    }
+                     CHECK(becomeRow("Become Jason") && g_playerPed == 0x8888 && game::lead() == 1 && !game::transformed() && game::leadOfModel(wearlook::model()) < 0 &&
+                               notedSince("You're Jason now", m) && !notedSince("You are now Jason", m),
+                           "#177 (%s): as Lucia, Story Characters > Become Jason swaps to Jason himself, not a copy of his model or his look on Lucia",

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <safetyhook.hpp>
 #include <unistd.h>
 
 extern "C" bool jaxe_mod_entry(const jaxe_host_api_t*, jaxe_mod_callbacks_t*);
@@ -22,7 +23,8 @@ alignas(16) uint8_t g_teb[0x100], g_block[0x2000], g_heap[0x2000], g_threads[4][
 uint64_t g_slots[128], g_handles[64];
 jaxe_script_observer_fn g_observer = nullptr;
 uint32_t g_frame = 0;
-int g_creates = 0, g_shown = 0;
+int g_creates = 0, g_shown = 0, g_hits = 0;
+bool g_busy = false;  // a game thread is in the way of every patch
 uint64_t g_from = 0, g_token = 0;
 
 struct Program { alignas(16) uint8_t b[0x200]; uint8_t ranges[4][24]; uint8_t module[0x100]; uint8_t types[8][136]; };
@@ -93,6 +95,14 @@ int main() {
         return true;
     };
     h.fibers.wait = [](uintptr_t, double) { return frame(), usleep(2000), true; };
+    h.fibers.spawn = [](uintptr_t, void (*)(uintptr_t), uintptr_t) { return uint64_t(1); };
+    h.keyboard.scan_code = [](uintptr_t, uint8_t) { return decltype(h.keyboard.scan_code(0, 0))(0); };
+    h.code.near_alloc = [](uintptr_t, size_t, uint32_t) { return u(g_image + 0x40000); };
+    h.code.patch_paused = [](uintptr_t, const jaxe_code_patch_t* p, size_t n, uint32_t) {
+        if (g_busy) return JAXE_CODE_BUSY;
+        for (size_t i = 0; i < n; ++i) memcpy(reinterpret_cast<void*>(p[i].addr), p[i].bytes, p[i].len);
+        return JAXE_CODE_OK;
+    };
     h.input_ext.set_pad_keys = [](uintptr_t, bool) {};
     jaxe_mod_callbacks_t cb{};
     cb.size = sizeof cb;
@@ -112,6 +122,32 @@ int main() {
     put(g_block, 0xF38, uint32_t(3));
     vspawn::claimScript(u(g_threads[1]));
     expect(idNow() == 3, "nothing is written when the game says another script runs");
+
+    // The script thread stands (the pause menu) while keys go on: hundreds of repeats, then the release
+    cb.on_key(cb.user, 'W', true, 0, 0);
+    cb.tick(cb.user, 1, 0, true);
+    const bool was = ui::keyDown('W');
+    for (int i = 1; i < 2000; ++i) cb.on_key(cb.user, 'W', true, uint16_t(i), 0);
+    for (int i = 0; i < 2000; ++i) cb.on_key(cb.user, 'Q', i % 2 == 0, 0, 0);
+    cb.on_key(cb.user, 'W', false, 0, 0);
+    cb.tick(cb.user, 2, 0, true);
+    expect(was && !ui::keyDown('W') && !ui::keyDown('Q'), "a key let go during a long pause isn't held after it");
+
+    // A hook on a call whose bytes couldn't go back (a thread stood in them), then set again
+    uint8_t* site = g_image + 0x30000;
+    const uint8_t code[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0xF7, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3};  // sub rsp,28h; call +0x100; add rsp,28h; ret
+    memcpy(site, code, sizeof code), site[0x100] = 0xC3;
+    const auto run = [&] { reinterpret_cast<void(__attribute__((ms_abi))*)()>(site)(); };
+    const auto hook = [&] { return safetyhook::create_mid(u(site + 4), [](SafetyHookContext&) { ++g_hits; }); };
+    SafetyHookMid mid = hook();
+    run();
+    expect(mid && g_hits == 1, "a hooked call runs the hook, then the routine");
+    g_busy = true, mid.reset(), run();
+    expect(g_hits == 1, "taken off while a thread is in the way: the hook runs no more");
+    mid = hook(), alarm(5), run(), alarm(0);
+    expect(mid && g_hits == 2, "and set again there: it runs once");
+    g_busy = false, mid.reset(), run();
+    expect(g_hits == 2 && !memcmp(site, code, sizeof code), "the game's bytes are back");
 
     char say[] = "Couldn't spawn it (ViceHook.log), see ViceHook.log";
     kj::ownLogName(say);

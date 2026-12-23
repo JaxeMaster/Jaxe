@@ -441,8 +441,10 @@ uint32_t toXinput(uint32_t j) { uint32_t x = 0; for (const auto& m : kPadMap) if
 SHORT axis(float v) { return SHORT(std::max(-1.f, std::min(1.f, v)) * 32767.f); }
 
 bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
+    // They pile up while the script thread stands (a load, the pause menu). Repeats go first, then presses; a release
+    // always gets through, or its key would count as held from then on.
     std::lock_guard<std::mutex> lk(g_keyLock);
-    if (g_keys.size() < 512) g_keys.push_back({vk, down, repeats, mods});
+    if (!down || g_keys.size() < (repeats ? 64u : 512u)) g_keys.push_back({vk, down, repeats, mods});
     return false;  // Kerosene keeps keys from the game with block_title and block_key, as it does under ViceHook
 }
 bool onMouse(uintptr_t, uint8_t, int32_t, int32_t, int32_t wheel) {

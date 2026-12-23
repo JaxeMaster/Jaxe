@@ -96,7 +96,13 @@ SafetyHookMid safetyhook::create_mid(uintptr_t at, SafetyHookMidFn fn) {
     uint8_t first = 0;
     if (!h->memory.read(at, &first, 1)) return {};
     if (first == 0xE8) {
-        if (!h->memory.read(at, m->was, 5)) return {};
+        uint8_t is[5];
+        if (!h->memory.read(at, is, 5)) return {};
+        if (m->now[0] == 0xE8 && memcmp(is, m->now, 5) == 0) {  // still ours: a thread was in the way when it was to go back
+            m->fn.store(fn, std::memory_order_release);
+            return SafetyHookMid(m);
+        }
+        memcpy(m->was, is, 5);
         int32_t rel = 0;
         memcpy(&rel, m->was + 1, 4);
         *next = at + 5 + int64_t(rel);
