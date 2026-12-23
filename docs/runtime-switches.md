@@ -127,6 +127,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_CPU_BALANCED` | [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_CPU_PROFILE` | [prof.rs](../crates/jaxe-gpu/src/prof.rs) |
 | `JAXE_CROWD_DENSITY` | [hooks.rs](../apps/jaxe/src/hooks.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_CUBE_BYPASS` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_CULL_FIRST` | [cullfirst.rs](../crates/jaxe-gpu/src/cullfirst.rs) |
 | `JAXE_CULL_TRACE` | [cull_trace.rs](../crates/jaxe-gpu/src/draw/cull_trace.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_D3D12_BACKGROUND` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |

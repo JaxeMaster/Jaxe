@@ -147,6 +147,44 @@ fn live_lane_cache_hit_matches_fresh_translation() {
     assert_eq!(counts(), (u64::from(hit) + 1, u64::from(!hit)));
 }
 
+fn hash_switch_values(
+    hash: &mut blake3::Hasher,
+    mut get: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) {
+    for name in jaxe_shader::SWITCHES {
+        hash.update(name.as_bytes());
+        hash.update(b"=");
+        if let Some(value) = get(name) {
+            hash.update(value.as_encoded_bytes());
+        }
+        hash.update(&[0]);
+    }
+}
+
+#[test]
+fn cube_bypass_switch_invalidates_shader_cache_key_and_reuses_unchanged() {
+    let key_for = |val: Option<&str>| {
+        let mut h = blake3::Hasher::new();
+        hash_switch_values(&mut h, |name| {
+            (name == "JAXE_CUBE_BYPASS")
+                .then_some(val)
+                .flatten()
+                .map(std::ffi::OsString::from)
+        });
+        *h.finalize().as_bytes()
+    };
+    let unset = key_for(None);
+    let unset_again = key_for(None);
+    let off = key_for(Some("0"));
+    let off_again = key_for(Some("0"));
+    let on = key_for(Some("1"));
+    assert_eq!(unset, unset_again);
+    assert_eq!(off, off_again);
+    assert_ne!(unset, off);
+    assert_ne!(on, off);
+    assert_ne!(unset, on);
+}
+
 /// What identifies this translator: the BLAKE3 of its sources
 /// (`jaxe_shader::sources`: the rules by hash are not among them, each
 /// program's key takes its own, [`cached`]), of the explicit encoding version, of
@@ -215,14 +253,7 @@ fn build(identity: Identity) -> &'static [u8; 32] {
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
-        for name in jaxe_shader::SWITCHES {
-            hash.update(name.as_bytes());
-            hash.update(b"=");
-            if let Some(value) = std::env::var_os(name) {
-                hash.update(value.as_encoded_bytes());
-            }
-            hash.update(&[0]);
-        }
+        hash_switch_values(&mut hash, |name| std::env::var_os(name));
         // And which clean-up passes ran over the translated code.
         hash.update(&jaxe_shader::emit::shader_opt().to_le_bytes());
         // And which of the host's own float forms the translation used (the

@@ -116,24 +116,8 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),
         upstream_fnv: 0xc5f17e4ab2f4508b,
     },
-    // Only the private RET-B compute producer skips exact mesh counts. It is
-    // built in memory and never uses the normal shader translation cache.
-    // The packed triangle rejection test only runs in mesh emulation.
-    // Polaris uses the current sources directly, bypassing this alias.
-    Kept {
-        path: "emit/lower.rs",
-        ours: 0xb1cf706c61c6ace5,
-        upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
-        upstream_fnv: 0x0a889a00ccaeb94f,
-    },
-    // The Radeon fixes key only their selected programs in rules_for.
-    // lib.rs adds per-program switches to the test allowlist.
-    Kept {
-        path: "lib.rs",
-        ours: 0xd3f9a7fe94138b9a,
-        upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
-        upstream_fnv: 0xab11cfb7d02ff7f9,
-    },
+    // `emit/lower.rs` and `lib.rs` change for `JAXE_CUBE_BYPASS`, so both
+    // drop their `Kept` entries and key by their updated source texts.
     // Glass and classified gather trials change the optimizer mask only
     // for the selected programs. Their rule keys include the mask.
     Kept {
@@ -201,6 +185,31 @@ mod tests {
             keyed("bvh.rs", crate::OWN_SOURCES[0].1),
             crate::OWN_SOURCES[0].1
         );
+    }
+
+    #[test]
+    fn native_and_polaris_keys_preserve_polaris_entries_and_update_lower_and_lib() {
+        let native = crate::compute_sources(false);
+        let polaris = crate::compute_sources(true);
+        assert_eq!(native.len(), crate::OWN_SOURCES.len());
+        assert_eq!(polaris.len(), crate::OWN_SOURCES.len() + 1);
+        assert_eq!(*polaris.last().unwrap(), include_str!("emit/mesh_emu.rs"));
+
+        for path in ["emit/host.rs", "emit/rayquery.rs", "emit/shader.rs", "emit/sites.rs", "emit/mod.rs"] {
+            let idx = crate::OWN_SOURCES.iter().position(|(p, _)| *p == path).unwrap();
+            let raw = crate::OWN_SOURCES[idx].1;
+            let k = KEPT.iter().find(|k| k.path == path).unwrap();
+            assert_eq!(native[idx], k.upstream, "native must keep pre-Polaris alias for {path}");
+            assert_eq!(polaris[idx], raw, "polaris must hash current source for {path}");
+        }
+
+        for path in ["emit/lower.rs", "lib.rs"] {
+            let idx = crate::OWN_SOURCES.iter().position(|(p, _)| *p == path).unwrap();
+            let raw = crate::OWN_SOURCES[idx].1;
+            assert!(KEPT.iter().all(|k| k.path != path), "{path} must not remain in KEPT");
+            assert_eq!(native[idx], raw, "native must key updated {path}");
+            assert_eq!(polaris[idx], raw, "polaris must key updated {path}");
+        }
     }
 
     /// With `JAXE_KEY_SOURCES_DUMP=<file>`: writes what the key hashes of
