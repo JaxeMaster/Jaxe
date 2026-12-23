@@ -65,7 +65,7 @@
 //! made (`crate::made`, a new heap). The submission lock is held around
 //! [`send`] and never taken under [`SPARSE`]; nothing is retired under it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -76,8 +76,53 @@ use windows::core::Interface;
 /// D3D12's tile.
 const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
-/// How long a mapped chunk stands with no user before it may be unmapped, in microseconds.
-const IDLE_US: u64 = 2_000_000;
+/// Unmap grace period when VRAM is under pressure (`cardmem::auto::level() > 0`), in microseconds.
+const IDLE_PRESSURE_US: u64 = 2_000_000;
+/// Unmap grace period when VRAM has headroom (`cardmem::auto::level() == 0`), in microseconds.
+const IDLE_CALM_US: u64 = 2_000_000;
+/// Maximum idle chunks unmapped per submission when VRAM has headroom (`cardmem::auto::level() == 0`).
+const IDLE_UNMAP_BATCH_DEFAULT: usize = 16;
+
+fn parse_sparse_idle_us(raw: Option<&str>) -> Option<u64> {
+    raw.and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|ms| ms.clamp(500, 300_000).saturating_mul(1000))
+}
+
+fn idle_grace_for(override_us: Option<u64>, pressure: u32) -> u64 {
+    override_us.unwrap_or(if pressure == 0 {
+        IDLE_CALM_US
+    } else {
+        IDLE_PRESSURE_US
+    })
+}
+
+fn idle_grace_us() -> u64 {
+    static OVERRIDE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let ov = *OVERRIDE
+        .get_or_init(|| parse_sparse_idle_us(std::env::var("JAXE_SPARSE_IDLE_MS").ok().as_deref()));
+    idle_grace_for(ov, u32::from(crate::cardmem::auto::level()))
+}
+
+fn parse_sparse_unmap_batch(raw: Option<&str>) -> Option<usize> {
+    raw.and_then(|v| v.trim().parse::<usize>().ok())
+        .map(|n| if n == 0 { usize::MAX } else { n.clamp(1, 4096) })
+}
+
+fn idle_unmap_batch_for(override_cap: Option<usize>, pressure: u32) -> usize {
+    if pressure > 0 {
+        usize::MAX
+    } else {
+        override_cap.unwrap_or(IDLE_UNMAP_BATCH_DEFAULT)
+    }
+}
+
+fn idle_unmap_batch() -> usize {
+    static OVERRIDE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let ov = *OVERRIDE.get_or_init(|| {
+        parse_sparse_unmap_batch(std::env::var("JAXE_SPARSE_UNMAP_BATCH").ok().as_deref())
+    });
+    idle_unmap_batch_for(ov, u32::from(crate::cardmem::auto::level()))
+}
 
 /// How often the chunks are looked over for idle ones, which are then unmapped together: a
 /// submission that maps or unmaps anything holds the graphics queue up, however little it is
@@ -172,6 +217,7 @@ struct Entry {
     class: Class,
     chunks: BTreeMap<u32, Chunk>,
     dead: bool,
+    last_unmap_fence: u64,
 }
 
 /// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped) and
@@ -180,7 +226,7 @@ struct Registry {
     buffers: BTreeMap<u64, Entry>,
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
-    dead: Vec<u64>,
+    dead: VecDeque<u64>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
@@ -190,7 +236,7 @@ static SPARSE: Mutex<Registry> = Mutex::new(Registry {
     buffers: BTreeMap::new(),
     next: 0,
     to_map: BTreeSet::new(),
-    dead: Vec::new(),
+    dead: VecDeque::new(),
 });
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
@@ -392,6 +438,7 @@ impl Sparse {
                     class,
                     chunks: BTreeMap::new(),
                     dead: false,
+                    last_unmap_fence: 0,
                 },
             );
             id
@@ -497,7 +544,7 @@ impl Drop for Sparse {
                 r.buffers.remove(&self.id).map(|e| e.resource)
             } else {
                 entry.dead = true;
-                r.dead.push(self.id);
+                r.dead.push_back(self.id);
                 PENDING.store(true, Ordering::Release);
                 None
             }
@@ -560,11 +607,36 @@ struct Op {
     heap: Option<(ID3D12Heap, u32)>,
 }
 
+fn drain_dead_budgeted(
+    dead: &mut VecDeque<u64>,
+    limit: usize,
+    mut drain_entry: impl FnMut(u64, usize) -> (usize, bool),
+) -> usize {
+    let mut unmapped = 0usize;
+    while unmapped < limit
+        && let Some(&id) = dead.front()
+    {
+        let (drained, empty) = drain_entry(id, limit - unmapped);
+        unmapped += drained;
+        if empty {
+            dead.pop_front();
+        } else {
+            break;
+        }
+    }
+    unmapped
+}
+
+fn use_copy_queue_for_class(copy_tiles: bool, class: Class) -> bool {
+    copy_tiles && class == Class::Geometry
+}
+
 /// The buffers' queue operations, ahead of the lists of the submission being prepared
 /// (`Host::submit`, under the submission lock): every taken chunk mapped; at a look
-/// ([`LOOK_US`]) with the card short of room every chunk idle for [`IDLE_US`], and every mapped
-/// chunk of a buffer that ended, mapped to NULL, its piece going back once this submission has
-/// finished (and an ended buffer with it).
+/// ([`LOOK_US`]) with the card short of room ([`ROOM`]) every chunk idle for
+/// [`idle_grace_us`], and every mapped chunk of an ended buffer (bounded by
+/// [`idle_unmap_batch`] when VRAM is calm), mapped to NULL, its piece going back once this
+/// submission has finished (and an ended buffer with it once its last chunk unmaps).
 pub(crate) fn send(host: &crate::host::Host) {
     let now = crate::host::now_us();
     let look = now >= LOOK_AT.load(Ordering::Relaxed);
@@ -574,11 +646,18 @@ pub(crate) fn send(host: &crate::host::Host) {
     if look {
         LOOK_AT.store(now + LOOK_US, Ordering::Relaxed);
     }
-    let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
-    // Whether a chunk of the pieces' buffers is among those mapped (module comment).
+    let grace = idle_grace_us();
+    let unmap_limit = idle_unmap_batch();
+    let copy_tiles = crate::host::copy_queue_tiles();
+    let (mut gfx_maps, mut copy_maps, mut unmaps) = (Vec::new(), Vec::new(), Vec::new());
+    let mut copy_map_ids: Vec<u64> = Vec::new();
+    let mut unmapped_alive_ids: Vec<u64> = Vec::new();
+    let mut copy_wait_fence = 0u64;
+    let mut hit_idle_limit = false;
+    // Whether a chunk of the pieces' buffers is among those mapped on the graphics queue.
     let mut geometry = false;
-    // Whether any mapping or unmapping is of the pieces' buffers, which the copy queue writes.
-    let mut geometry_any = false;
+    // Whether any graphics-queue mapping or unmapping is of the pieces' buffers.
+    let mut geometry_gfx_any = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
     {
@@ -600,51 +679,37 @@ pub(crate) fn send(host: &crate::host::Host) {
                 continue;
             }
             k.mapped = true;
-            geometry |= e.class == Class::Geometry;
-            geometry_any |= e.class == Class::Geometry;
             let tiles = (e.chunk / TILE) as u32;
-            maps.push(Op {
+            let op = Op {
                 resource: e.resource.clone(),
                 tile: c * tiles,
                 tiles,
                 heap: Some((k.tiles.heap().clone(), (k.tiles.at() / TILE) as u32)),
-            });
+            };
+            if use_copy_queue_for_class(copy_tiles, e.class) {
+                copy_wait_fence = copy_wait_fence.max(e.last_unmap_fence);
+                if !copy_map_ids.contains(&id) {
+                    copy_map_ids.push(id);
+                }
+                copy_maps.push(op);
+            } else {
+                geometry |= e.class == Class::Geometry;
+                geometry_gfx_any |= e.class == Class::Geometry;
+                gfx_maps.push(op);
+            }
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        if look && unmaps_idle(crate::cardmem::room().1) {
-            for e in buffers.values_mut().filter(|e| !e.dead) {
-                let idle: Vec<u32> = (e.chunks.iter())
-                    .filter(|(_, k)| k.mapped && k.users == 0)
-                    .filter(|(_, k)| k.idle_at.is_some_and(|at| at + IDLE_US <= now))
-                    .map(|(&c, _)| c)
-                    .collect();
-                let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
-                for c in idle {
-                    let Some(k) = e.chunks.remove(&c) else {
-                        continue;
-                    };
-                    geometry_any |= e.class == Class::Geometry;
-                    unmaps.push(Op {
-                        resource: e.resource.clone(),
-                        tile: c * tiles,
-                        tiles,
-                        heap: None,
-                    });
-                    back.push(k.tiles);
-                    MAPPED[class].fetch_sub(1, Ordering::Relaxed);
-                    UNMAPS[class].fetch_add(1, Ordering::Relaxed);
-                    HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
-                }
-            }
-        }
-        for id in std::mem::take(dead) {
-            let Some(e) = buffers.remove(&id) else {
-                continue;
+        let mut unmapped = drain_dead_budgeted(dead, unmap_limit, |id, budget| {
+            let Some(e) = buffers.get_mut(&id) else {
+                return (0, true);
             };
-            geometry_any |= e.class == Class::Geometry;
+            geometry_gfx_any |= e.class == Class::Geometry;
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
-            for (c, k) in e.chunks {
+            let mut drained = 0usize;
+            while drained < budget
+                && let Some((c, k)) = e.chunks.pop_first()
+            {
                 unmaps.push(Op {
                     resource: e.resource.clone(),
                     tile: c * tiles,
@@ -652,13 +717,60 @@ pub(crate) fn send(host: &crate::host::Host) {
                     heap: None,
                 });
                 back.push(k.tiles);
+                drained += 1;
                 MAPPED[class].fetch_sub(1, Ordering::Relaxed);
                 UNMAPS[class].fetch_add(1, Ordering::Relaxed);
                 HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
             }
-            RESERVED[class].fetch_sub(e.width, Ordering::Relaxed);
-            BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
-            ended.push(e.resource);
+            if e.chunks.is_empty() {
+                if let Some(e) = buffers.remove(&id) {
+                    RESERVED[class].fetch_sub(e.width, Ordering::Relaxed);
+                    BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
+                    ended.push(e.resource);
+                }
+                (drained, true)
+            } else {
+                (drained, false)
+            }
+        });
+        if look && unmaps_idle(crate::cardmem::room().1) {
+            'entries: for (&id, e) in buffers.iter_mut().filter(|(_, e)| !e.dead) {
+                let idle: Vec<u32> = (e.chunks.iter())
+                    .filter(|(_, k)| k.mapped && k.users == 0)
+                    .filter(|(_, k)| k.idle_at.is_some_and(|at| at.saturating_add(grace) <= now))
+                    .map(|(&c, _)| c)
+                    .collect();
+                let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
+                for c in idle {
+                    if unmapped >= unmap_limit {
+                        hit_idle_limit = true;
+                        break 'entries;
+                    }
+                    let Some(k) = e.chunks.remove(&c) else {
+                        continue;
+                    };
+                    geometry_gfx_any |= e.class == Class::Geometry;
+                    unmaps.push(Op {
+                        resource: e.resource.clone(),
+                        tile: c * tiles,
+                        tiles,
+                        heap: None,
+                    });
+                    unmapped += 1;
+                    if use_copy_queue_for_class(copy_tiles, e.class)
+                        && !unmapped_alive_ids.contains(&id)
+                    {
+                        unmapped_alive_ids.push(id);
+                    }
+                    back.push(k.tiles);
+                    MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                    UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                    HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+                }
+            }
+        }
+        if hit_idle_limit {
+            LOOK_AT.store(now, Ordering::Relaxed);
         }
         PENDING.store(
             !to_map.is_empty() || !dead.is_empty(),
@@ -671,20 +783,35 @@ pub(crate) fn send(host: &crate::host::Host) {
     // page fault on an RX 9070 XT): the graphics queue goes behind the copies sent so far
     // first. The copy queue only waits for mappings signalled before this, so neither waits
     // for the other. `JAXE_TILES_AFTER_COPIES=0` leaves it out.
-    if !unmaps.is_empty() || !maps.is_empty() {
+    if !unmaps.is_empty() || !gfx_maps.is_empty() || !copy_maps.is_empty() {
         SENDS.fetch_add(1, Ordering::Relaxed);
     }
-    if geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
+    if geometry_gfx_any && (!unmaps.is_empty() || !gfx_maps.is_empty()) && tiles_after_copies() {
         host.tiles_behind_copies();
     }
     if !unmaps.is_empty() {
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
+        if copy_tiles && !unmapped_alive_ids.is_empty() {
+            let fence_val = host.signal_tiles_fence();
+            let mut r = registry();
+            for &id in &unmapped_alive_ids {
+                if let Some(e) = r.buffers.get_mut(&id) {
+                    e.last_unmap_fence = e.last_unmap_fence.max(fence_val);
+                }
+            }
+            if copy_map_ids.iter().any(|id| unmapped_alive_ids.contains(id)) {
+                copy_wait_fence = copy_wait_fence.max(fence_val);
+            }
+        }
     }
-    if !maps.is_empty() {
-        host.tiles_send(false, |queue| update(queue, &mut maps));
+    if !gfx_maps.is_empty() {
+        host.tiles_send(false, |queue| update(queue, &mut gfx_maps));
+        if !copy_tiles && geometry {
+            host.geometry_tiles_sent();
+        }
     }
-    if geometry {
-        host.geometry_tiles_sent();
+    if !copy_maps.is_empty() {
+        host.copy_tiles_send(copy_wait_fence, |queue| update(queue, &mut copy_maps));
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
@@ -895,4 +1022,127 @@ fn polaris_whole_geometry_only_bypasses_legacy_geometry() {
     assert_eq!(make(Class::Geometry).is_none(), whole);
     assert!(make(Class::Positions).is_some());
     assert_eq!(h.log_messages(), None);
+}
+
+#[cfg(test)]
+mod copy_queue_tests {
+    use super::{
+        Class, IDLE_CALM_US, IDLE_PRESSURE_US, IDLE_UNMAP_BATCH_DEFAULT, drain_dead_budgeted,
+        idle_grace_for, idle_unmap_batch_for, parse_sparse_idle_us, parse_sparse_unmap_batch,
+        use_copy_queue_for_class,
+    };
+    use std::collections::{BTreeMap, VecDeque};
+
+    #[test]
+    fn sparse_idle_grace_respects_pressure_and_override() {
+        assert_eq!(parse_sparse_idle_us(None), None);
+        assert_eq!(parse_sparse_idle_us(Some("bad")), None);
+        assert_eq!(parse_sparse_idle_us(Some("100")), Some(500_000));
+        assert_eq!(parse_sparse_idle_us(Some("999999")), Some(300_000_000));
+        assert_eq!(parse_sparse_idle_us(Some("15000")), Some(15_000_000));
+
+        assert_eq!(IDLE_CALM_US, 2_000_000);
+        assert_eq!(idle_grace_for(None, 0), IDLE_CALM_US);
+        assert_eq!(idle_grace_for(None, 1), IDLE_PRESSURE_US);
+        assert_eq!(idle_grace_for(None, 4), IDLE_PRESSURE_US);
+        assert_eq!(idle_grace_for(Some(7_000_000), 0), 7_000_000);
+        assert_eq!(idle_grace_for(Some(7_000_000), 3), 7_000_000);
+    }
+
+    #[test]
+    fn sparse_unmap_batch_respects_pressure_and_override() {
+        assert_eq!(parse_sparse_unmap_batch(None), None);
+        assert_eq!(parse_sparse_unmap_batch(Some("bad")), None);
+        assert_eq!(parse_sparse_unmap_batch(Some("0")), Some(usize::MAX));
+        assert_eq!(parse_sparse_unmap_batch(Some("99999")), Some(4096));
+        assert_eq!(parse_sparse_unmap_batch(Some("32")), Some(32));
+
+        assert_eq!(idle_unmap_batch_for(None, 0), IDLE_UNMAP_BATCH_DEFAULT);
+        assert_eq!(idle_unmap_batch_for(None, 1), usize::MAX);
+        assert_eq!(idle_unmap_batch_for(None, 3), usize::MAX);
+        assert_eq!(idle_unmap_batch_for(Some(8), 0), 8);
+        assert_eq!(idle_unmap_batch_for(Some(8), 2), usize::MAX);
+        assert_eq!(idle_unmap_batch_for(Some(usize::MAX), 0), usize::MAX);
+    }
+
+    #[test]
+    fn dead_buffer_dribble_keeps_entry_until_empty_and_drains_all_under_pressure() {
+        let mut buffers: BTreeMap<u64, BTreeMap<u32, ()>> = BTreeMap::new();
+        buffers.insert(1, (0..20).map(|c| (c, ())).collect());
+        buffers.insert(2, (0..10).map(|c| (c, ())).collect());
+        let mut dead = VecDeque::from([1u64, 2u64]);
+        let mut ended = Vec::new();
+
+        let drain_test = |buffers: &mut BTreeMap<u64, BTreeMap<u32, ()>>,
+                          ended: &mut Vec<u64>,
+                          id: u64,
+                          budget: usize| {
+            let Some(chunks) = buffers.get_mut(&id) else {
+                return (0, true);
+            };
+            let mut drained = 0usize;
+            while drained < budget && chunks.pop_first().is_some() {
+                drained += 1;
+            }
+            if chunks.is_empty() {
+                buffers.remove(&id);
+                ended.push(id);
+                (drained, true)
+            } else {
+                (drained, false)
+            }
+        };
+
+        let n1 = drain_dead_budgeted(&mut dead, 16, |id, b| {
+            drain_test(&mut buffers, &mut ended, id, b)
+        });
+        assert_eq!(n1, 16);
+        assert_eq!(dead, VecDeque::from([1u64, 2u64]));
+        assert_eq!(buffers.get(&1).map(BTreeMap::len), Some(4));
+        assert_eq!(buffers.get(&2).map(BTreeMap::len), Some(10));
+        assert!(ended.is_empty());
+
+        let n2 = drain_dead_budgeted(&mut dead, 16, |id, b| {
+            drain_test(&mut buffers, &mut ended, id, b)
+        });
+        assert_eq!(n2, 14);
+        assert!(dead.is_empty());
+        assert!(buffers.is_empty());
+        assert_eq!(ended, vec![1, 2]);
+
+        buffers.insert(3, (0..50).map(|c| (c, ())).collect());
+        dead.push_back(3);
+        let mut ended_p = Vec::new();
+        let np = drain_dead_budgeted(&mut dead, usize::MAX, |id, b| {
+            drain_test(&mut buffers, &mut ended_p, id, b)
+        });
+        assert_eq!(np, 50);
+        assert!(dead.is_empty());
+        assert!(buffers.is_empty());
+        assert_eq!(ended_p, vec![3]);
+    }
+
+    #[test]
+    fn copy_queue_tiles_only_routes_geometry_class() {
+        assert!(use_copy_queue_for_class(true, Class::Geometry));
+        assert!(!use_copy_queue_for_class(true, Class::Structures));
+        assert!(!use_copy_queue_for_class(true, Class::Positions));
+        assert!(!use_copy_queue_for_class(false, Class::Geometry));
+        assert!(!use_copy_queue_for_class(false, Class::Structures));
+        assert!(!use_copy_queue_for_class(false, Class::Positions));
+    }
+
+    #[test]
+    fn copy_queue_tiles_env_parsing() {
+        use crate::host::parse_copy_queue_tiles;
+        assert!(parse_copy_queue_tiles(None));
+        assert!(parse_copy_queue_tiles(Some("1")));
+        assert!(parse_copy_queue_tiles(Some("on")));
+        assert!(parse_copy_queue_tiles(Some("true")));
+        assert!(!parse_copy_queue_tiles(Some("0")));
+        assert!(!parse_copy_queue_tiles(Some("off")));
+        assert!(!parse_copy_queue_tiles(Some("FALSE")));
+        assert!(!parse_copy_queue_tiles(Some("no")));
+        assert!(!parse_copy_queue_tiles(Some("  0 ")));
+    }
 }
