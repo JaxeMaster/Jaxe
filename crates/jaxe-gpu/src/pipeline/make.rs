@@ -847,35 +847,71 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     }
     if p.made.get().is_none() {
         let _demand = Demand::begin();
-        start(p, REQUESTED);
         // ZonX 1.3.3: skipping even a pixel downsample can leave the next
         // indirect dispatch with stale depth. Wait through a compile budget.
-        if crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull) {
-            wait_for(p, frame);
-        } else if !p.lasting()
-            && may_drop(p)
-            && let Some(budget) = pipeline_wait_budget()
-        {
-            wait_budgeted(p, frame, budget);
-            if p.made.get().is_none() {
-                // This pipeline has now lost a draw to the budget; past the
-                // drop window, if one is set ([`may_drop`]), the next ask
-                // waits in full (below).
-                p.dropped_once.store(true, Ordering::Relaxed);
-                let _ = p.dropped_since.get_or_init(Instant::now);
-            }
-        } else if waits_for_all() {
-            // Work the title does once (bakes, skin, ray-tracing structures) always waits, smooth compiles or not:
-            // dropped, it stays wrong for the run (black skin, broken ray tracing).
+        let is_cull = crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull);
+        let budgeted = !is_cull && !p.lasting() && may_drop(p);
+        let wait_budget = budgeted.then(pipeline_wait_budget).flatten();
+        let will_wait = is_cull || (wait_budget.is_none() && waits_for_all());
+        if will_wait && claim_direct_enabled() {
+            // Claim directly on this thread before queueing so a background
+            // pipeline worker cannot steal the build ahead of `wait_for`.
             wait_for(p, frame);
         } else {
-            wait(p, frame);
-            if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
-                wait_lasting(p, frame);
+            start(p, REQUESTED);
+            if is_cull {
+                wait_for(p, frame);
+            } else if let Some(budget) = wait_budget {
+                wait_budgeted(p, frame, budget);
+                if p.made.get().is_none() {
+                    // This pipeline has now lost a draw to the budget; past the
+                    // drop window, if one is set ([`may_drop`]), the next ask
+                    // waits in full (below).
+                    p.dropped_once.store(true, Ordering::Relaxed);
+                    let _ = p.dropped_since.get_or_init(Instant::now);
+                }
+            } else if waits_for_all() {
+                // Work the title does once (bakes, skin, ray-tracing structures) always waits, smooth compiles or not:
+                // dropped, it stays wrong for the run (black skin, broken ray tracing).
+                wait_for(p, frame);
+            } else {
+                wait(p, frame);
+                if p.made.get().is_none()
+                    && p.lasting()
+                    && p.asked.load(Ordering::Relaxed) == frame
+                {
+                    wait_lasting(p, frame);
+                }
             }
         }
     }
     p.made.get()?.as_ref()
+}
+
+fn parse_claim_direct(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// Whether waiting callers in [`ready`] claim `NOT_QUEUED` pipelines directly
+/// before queueing (`JAXE_PIPELINE_CLAIM_DIRECT`, default on;
+/// `0`/`off`/`false`/`no` reverts to queueing before claiming).
+fn claim_direct_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = parse_claim_direct(
+            std::env::var("JAXE_PIPELINE_CLAIM_DIRECT")
+                .ok()
+                .as_deref(),
+        );
+        tracing::info!(
+            on,
+            "pipelines: claim waited pipelines directly on the calling thread (JAXE_PIPELINE_CLAIM_DIRECT)"
+        );
+        on
+    })
 }
 
 /// Whether a draw with `p` may still be dropped by a budgeted wait: before its first drop, and after it until the
@@ -1058,11 +1094,21 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let made_on_title_thread = claim(p);
+    let made_on_title_thread = if claim_direct_enabled() {
+        claim_direct(p)
+    } else {
+        claim(p)
+    };
     if made_on_title_thread {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else {
+        if needs_queue_after_declined_claim(p) {
+            // `claim_direct` declined while `p` was still `NOT_QUEUED`
+            // (e.g., `ret_b_selected` + `AMD_OMISSION`): queue it for a worker
+            // before blocking on `DONE` so this wait cannot deadlock.
+            start(p, REQUESTED);
+        }
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
         let _waiter = super::inherit::enter(p, false);
         let (lock, done) = &DONE;
@@ -1273,6 +1319,38 @@ fn bump(p: &Arc<Pending>) {
 /// - A draw or dispatch whose loss lasts ([`Pending::lasting`]) waits on
 ///   past the frame's wait ([`wait_lasting`]).
 ///
+/// Claims `p` directly for the waiting thread: transitions
+/// `NOT_QUEUED -> MAKING` (calling [`count_new`] to keep `WAITING`, `PEAK`,
+/// `ENQUEUED`, and `COMPUTE_PENDING` balanced with [`finished`]) or
+/// `QUEUED`/`REQUESTED -> MAKING` (leaving counters unchanged since [`start`]
+/// already counted it). Preserves the `ret_b_selected` + `AMD_OMISSION` guard.
+fn claim_direct(p: &Pending) -> bool {
+    // make_here() publishes the native refusal without building a relay.
+    // Leave only the profiles selected for this adapter queued for their worker.
+    if ret_b_selected(&p.key).is_some() && left_out(&p.shaders) == Some(AMD_OMISSION) {
+        return false;
+    }
+    let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
+    match p.queue_state.load(Ordering::Relaxed) {
+        NOT_QUEUED => {
+            p.queue_state.store(MAKING, Ordering::Relaxed);
+            count_new(p);
+            true
+        }
+        QUEUED | REQUESTED => {
+            p.queue_state.store(MAKING, Ordering::Relaxed);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether a declined claim left `p` unbuilt and unqueued, so [`wait_for`]
+/// must queue it for a worker before blocking on `DONE`.
+fn needs_queue_after_declined_claim(p: &Pending) -> bool {
+    p.made.get().is_none() && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED
+}
+
 /// Takes `p` from the queue for the calling thread to make, if it is queued
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
@@ -3725,5 +3803,62 @@ mod tests {
         assert_eq!(pop_key(&mut q), gfx.key);
         assert_eq!(pop_key(&mut q), lazy_cs.key);
         assert!(q.pop(0).is_none());
+    }
+
+    #[test]
+    fn claim_direct_env_parsing() {
+        assert!(parse_claim_direct(None));
+        assert!(parse_claim_direct(Some("1")));
+        assert!(parse_claim_direct(Some("on")));
+        assert!(!parse_claim_direct(Some("0")));
+        assert!(!parse_claim_direct(Some("off")));
+        assert!(!parse_claim_direct(Some("false")));
+        assert!(!parse_claim_direct(Some("no")));
+        assert!(!parse_claim_direct(Some(" OFF ")));
+    }
+
+    #[test]
+    fn claim_direct_transitions_and_balances_counters() {
+        let p = Pending::new(vec![super::super::shader("compute", b"direct-cs")], None);
+        let before_wait = WAITING.load(Ordering::Relaxed);
+        let before_enq = ENQUEUED.load(Ordering::Relaxed);
+        let before_cs = COMPUTE_PENDING.load(Ordering::Relaxed);
+
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert!(claim_direct(&p));
+        assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
+        assert_eq!(WAITING.load(Ordering::Relaxed), before_wait + 1);
+        assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 1);
+        assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs + 1);
+        assert!(!claim_direct(&p), "second claim while MAKING must fail");
+        assert!(!needs_queue_after_declined_claim(&p));
+        finished(&p);
+        assert_eq!(WAITING.load(Ordering::Relaxed), before_wait);
+        assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs);
+
+        // Pre-queued items must not double-increment WAITING/ENQUEUED/COMPUTE_PENDING.
+        let p2 = Pending::new(vec![super::super::shader("compute", b"queued-cs")], None);
+        p2.queue_state.store(REQUESTED, Ordering::Relaxed);
+        count_new(&p2);
+        assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 2);
+        assert!(claim_direct(&p2));
+        assert_eq!(p2.queue_state.load(Ordering::Relaxed), MAKING);
+        assert_eq!(WAITING.load(Ordering::Relaxed), before_wait + 1);
+        assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 2);
+        assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs + 1);
+        finished(&p2);
+        assert_eq!(WAITING.load(Ordering::Relaxed), before_wait);
+        assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs);
+    }
+
+    #[test]
+    fn declined_unbuilt_not_queued_pipeline_requires_queue_fallback() {
+        let p = Pending::new(vec![super::super::shader("pixel", b"declined-ps")], None);
+        assert!(needs_queue_after_declined_claim(&p));
+        p.queue_state.store(REQUESTED, Ordering::Relaxed);
+        assert!(!needs_queue_after_declined_claim(&p));
+        p.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
+        let _ = p.made.set(None);
+        assert!(!needs_queue_after_declined_claim(&p));
     }
 }
