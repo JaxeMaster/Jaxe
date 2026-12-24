@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 const STATE_DIR: &str = ".jaxe";
 const STATE_FILE: &str = "state.toml";
+const WINDOWS_ONLY: &str = "made for Windows; Jaxe on Linux needs the mod's Linux version (.so)";
 
 static ATOMIC_TMP_NONCE: AtomicU64 = AtomicU64::new(0);
 
@@ -230,6 +231,7 @@ pub fn discover(root: &Path) -> PackagePlan {
 
 fn scan(root: &Path, entries: &[fs::DirEntry], state: &StateFile) -> PackagePlan {
     let mut all = Vec::new();
+    let mut windows = Vec::new();
     for entry in entries {
         let name = entry.file_name();
         if name.as_encoded_bytes().starts_with(b".") {
@@ -249,6 +251,8 @@ fn scan(root: &Path, entries: &[fs::DirEntry], state: &StateFile) -> PackagePlan
         };
         if let Some(package) = discover_entry(root, &path, kind, id, state) {
             all.push(package);
+        } else if kind.is_dir() && holds_windows_library(&path, 1) || kind.is_file() && windows_library(&path) {
+            windows.push((id.to_owned(), path));
         }
     }
 
@@ -267,6 +271,12 @@ fn scan(root: &Path, entries: &[fs::DirEntry], state: &StateFile) -> PackagePlan
         }
     }
     let load_order = resolve_dependencies(&mut all);
+    // Last, so a Windows build never clashes with the Linux mod of the same name.
+    windows.retain(|(id, _)| all.iter().all(|item| item.id != *id));
+    windows.sort();
+    all.extend(windows.iter().map(|(id, path)| {
+        DiscoveredMod::new(id, path, state, Manifest::default(), Err(WINDOWS_ONLY.to_owned()))
+    }));
     PackagePlan { all, load_order }
 }
 
@@ -339,9 +349,6 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
         let path = entry.path();
         if known.contains(path.as_path()) { return None; }
         let kind = entry.file_type().ok()?;
-        if kind.is_dir() && holds_windows_library(&path, 1) || kind.is_file() && windows_library(&path) {
-            return Some(ModFile { path, windows: true, ..ModFile::default() });
-        }
         if !kind.is_file() && !kind.is_symlink() { return None; }
         let disabled = bytes.ends_with(b".so.disabled");
         if !disabled && !bytes.ends_with(b".so") { return None; }
@@ -351,6 +358,7 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
         Some(ModFile { path, mod_id, enabled, ..ModFile::default() })
     }).collect::<Vec<_>>();
     let files = plan.all.into_iter().map(|item| ModFile {
+        windows: matches!(&item.status, ModStatus::Failed(why) if why == WINDOWS_ONLY),
         packaged: item.dir != root,
         network: item.network && item.library.is_some(),
         path: item.library.unwrap_or(item.dir),
@@ -364,7 +372,6 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
             ModStatus::Failed(reason) => reason,
             _ => String::new(),
         },
-        windows: false,
     });
     Ok(files.chain(extras).collect())
 }
@@ -465,12 +472,17 @@ impl DiscoveredMod {
         library: Result<PathBuf, String>,
     ) -> Self {
         let enabled = state.enabled.get(id).copied().unwrap_or(manifest.enabled);
-        let (library, status) = match library {
-            Ok(path) => (Some(path), if enabled { ModStatus::Active } else { ModStatus::Disabled }),
-            Err(reason) => {
-                tracing::warn!(path = %dir.display(), id, %reason, "mods: package cannot load");
-                (None, ModStatus::Failed(reason))
+        let (library, refusal) = match library {
+            Ok(path) => (Some(path.clone()), super::exports::refusal(&path)),
+            Err(reason) => (None, Some(reason)),
+        };
+        let status = match refusal {
+            Some(reason) => {
+                tracing::warn!(path = %library.as_deref().unwrap_or(dir).display(), id, %reason, "mods: package cannot load");
+                ModStatus::Failed(reason)
             }
+            None if enabled => ModStatus::Active,
+            None => ModStatus::Disabled,
         };
         Self {
             id: id.to_owned(),
@@ -1072,6 +1084,27 @@ mod tests {
         save_enabled_override(&root, "cheat-menu", false).unwrap();
         assert!(!switched_on(&root, "cheat-menu"));
         assert!(discover(&root).load_order.is_empty());
+    }
+
+    #[test]
+    fn mods_made_for_windows_are_listed_with_the_reason_and_never_clash_with_a_linux_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["Menu.asi", "trainer/bin/Trainer.DLL", "lights/lights.dll"] {
+            let file = tmp.path().join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"MZ").unwrap();
+        }
+        fs::write(tmp.path().join("lights.so"), b"").unwrap();
+        save_enabled_override(tmp.path(), "lights", true).unwrap();
+
+        let plan = discover(tmp.path());
+        assert_eq!(load_ids(&plan), ["lights"]);
+        assert_eq!(plan.all.len(), 3);
+        for id in ["Menu.asi", "trainer"] {
+            let status = &find_mod(&plan, id).status;
+            assert!(matches!(status, ModStatus::Failed(why) if why.starts_with("made for Windows")), "{id}: {status:?}");
+        }
+        assert_eq!(inventory(tmp.path()).unwrap().iter().filter(|file| file.windows).count(), 2);
     }
 
     #[test]

@@ -44,11 +44,11 @@ Each mod is either a package folder containing `mod.toml` + its `.so`, or a loos
         └── <mod-id>.log           # asynchronous per-mod log output
 ```
 
-Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked package directories and libraries resolving outside their package folder are rejected. A failing manifest, missing dependency, failed `dlopen`, or refused init is isolated to that mod (and its dependents) and shown in the Launcher's **Mods** tab (and logs) without stopping other mods.
+Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked package directories and libraries resolving outside their package folder are rejected. A failing manifest, missing dependency, failed `dlopen`, or refused init is isolated to that mod (and its dependents) and shown in the Launcher's **Mods** tab (and logs) without stopping other mods. A library built for another host of the same mod interface loads as it is, if it exports exactly one `<host>_mod_entry` (or the older `<host>_mod_v2` / `<host>_mod_v1`); the `<host>:` events it sends and hears are then this host's `jaxe:` events.
 
 ### 3. Managing Mods, Settings, and Hotkeys
 
-- **Enable / disable mods (Jaxe Launcher → Mods):** See every mod in the folder (name, version, author, description, or why it cannot load) and toggle it on or off. Newly discovered mods start disabled by default; toggles save to `.jaxe/state.toml` and take effect on the next launch.
+- **Enable / disable mods (Jaxe Launcher → Mods):** See every mod in the folder (name, version, author, description, or why it does not load: switched off, made for Windows, part of VISE, or what failed at the last start) and toggle it on or off. Newly discovered mods start disabled by default; toggles save to `.jaxe/state.toml` and take effect on the next launch.
 - **Live settings and hotkeys (F10 → Mods):** While mods are loaded, the F10 menu has a **Mods** page with each mod's typed settings (`bool`, `int`, `float`, `choice`, `button`) and hotkeys under its own name:
   - **Hotkeys:** Shows each registered action with its current keyboard and gamepad bindings. Any binding shared by two or more actions is flagged with `[Conflict]`; all conflicting actions still fire until rebound. Select a hotkey row to capture a new key combo or gamepad chord (`Esc` cancels, `Backspace` clears), persisted to `.jaxe/hotkeys.toml`.
   - **Settings:** Edit typed settings live, persisted immediately to `.jaxe/config/<mod-id>.toml`. `Y` or `Home` puts the selected setting or hotkey back to its default.

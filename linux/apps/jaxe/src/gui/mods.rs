@@ -3,20 +3,27 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use jaxe_gui::{ModRow, Mods};
-use jaxe_runtime::mods::{DiscoveredMod, ModStatus, discover_packages, save_enabled_override};
+use jaxe_runtime::mods::{DiscoveredMod, ModStatus, discover_packages, last_failure, save_enabled_override};
 use jaxe_gui::slint::ComponentHandle;
 
 use super::view::{refill, s};
 use super::{App, open, post};
 use crate::vise;
 
-/// One mod of the folder: its version, author and description, or why it cannot load.
-fn row(found: &DiscoveredMod) -> ModRow {
+/// The mods of the folder `root`, each with its version, author and description, or why it does not load.
+fn rows(root: &Path) -> Vec<ModRow> {
+    discover_packages(root).all.iter().map(|found| row(root, found)).collect()
+}
+
+fn row(root: &Path, found: &DiscoveredMod) -> ModRow {
     let by = if found.author.is_empty() { String::new() } else { format!("by {}", found.author) };
-    let detail = match &found.status {
-        ModStatus::Failed(why) => format!("Cannot load: {why}"),
-        _ => {
-            let parts = [found.version.as_str(), &by, &found.description];
+    let failed = found.library.as_deref().and_then(|library| last_failure(root, library));
+    let detail = match (&found.status, failed) {
+        (ModStatus::Failed(why), _) => format!("Cannot load: {why}"),
+        (ModStatus::Active, Some(why)) => format!("Did not load at the last start: {why}"),
+        (status, _) => {
+            let off = if *status == ModStatus::Disabled { "Switched off: turn it on to load it" } else { "" };
+            let parts = [off, &found.version, &by, &found.description];
             parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
         }
     };
@@ -33,8 +40,8 @@ impl App {
 
     pub(super) fn fill_mods(&self) {
         let mods = self.ui.global::<Mods>();
-        let found = self.mods_root().map(|root| discover_packages(&root).all).unwrap_or_default();
-        mods.set_found(refill(mods.get_found(), found.iter().map(row).collect()));
+        let found = self.mods_root().map(|root| rows(&root)).unwrap_or_default();
+        mods.set_found(refill(mods.get_found(), found));
         mods.set_vise_on(vise::enabled());
         if !mods.get_assets_busy() {
             let status = if vise::installed() {
@@ -109,15 +116,27 @@ mod tests {
         std::fs::write(dir.join("liblights.so"), b"elf").unwrap();
         let about = "name = 'Lights'\nversion = '1.2'\nauthor = 'Ann'\ndescription = 'Brighter lamps.'\nlibrary = 'liblights.so'\n";
         std::fs::write(dir.join("mod.toml"), about).unwrap();
-        let rows = || discover_packages(folder.path()).all.iter().map(row).collect::<Vec<_>>();
+        let rows = || rows(folder.path());
 
         let listed = rows();
         assert_eq!(listed.len(), 1);
         assert_eq!((listed[0].title.as_str(), listed[0].on), ("Lights", false));
-        assert_eq!(listed[0].detail, "1.2 · by Ann · Brighter lamps.");
+        assert_eq!(listed[0].detail, "Switched off: turn it on to load it · 1.2 · by Ann · Brighter lamps.");
 
         save_enabled_override(folder.path(), &listed[0].id, true).unwrap();
         assert!(rows()[0].on);
+        assert_eq!(rows()[0].detail, "1.2 · by Ann · Brighter lamps.");
+
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        for (start, detail) in [
+            (now + 5, "Did not load at the last start: it needs lamps."),
+            // The file was put there after that start.
+            (now - 60, "1.2 · by Ann · Brighter lamps."),
+        ] {
+            let record = format!("failed\t{start}\tlights/liblights.so\tit needs lamps.\n");
+            std::fs::write(folder.path().join(".last-load"), record).unwrap();
+            assert_eq!(rows()[0].detail, detail);
+        }
 
         std::fs::remove_file(dir.join("liblights.so")).unwrap();
         assert!(rows()[0].detail.starts_with("Cannot load: "), "{:?}", rows()[0].detail);

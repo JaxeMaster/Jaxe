@@ -11,6 +11,7 @@
 //! The file sits beside `.data/` and `.shadow/`. Inside `.data/` any name can be a mod's
 //! data folder. Neither loader picks it up: it is hidden and has no library extension.
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,6 +85,17 @@ pub fn last_loads(folder: &Path) -> Vec<LastLoad> {
         .unwrap_or_default()
 }
 
+/// Why the title did not load `library` of `folder` at its last start with mods, unless the file was
+/// changed or replaced since.
+pub fn last_failure(folder: &Path, library: &Path) -> Option<String> {
+    let file = library.strip_prefix(folder).ok()?;
+    let record = last_loads(folder)
+        .into_iter()
+        .find(|record| Path::new(&record.file) == file)?;
+    let changed = u64::try_from(library.metadata().ok()?.ctime()).ok()?;
+    record.error.filter(|_| changed <= record.at)
+}
+
 /// What the native mods did at this start. Each is taken as loaded until it fails.
 pub(super) struct Record<'a> {
     folder: &'a Path,
@@ -106,6 +118,14 @@ impl<'a> Record<'a> {
     pub(super) fn failed_msg(&mut self, path: &Path, why: &str) {
         let failed = LastLoad::now(self.folder, path, Err(why.to_owned()));
         put(&mut self.entries, failed);
+    }
+
+    /// The host gave up after the mods had started, so none of them stayed.
+    pub(super) fn none_loaded(&mut self, why: &str) {
+        for entry in &mut self.entries {
+            entry.error.get_or_insert_with(|| why.to_owned());
+        }
+        self.write();
     }
 
     /// Replaces the last start's record.

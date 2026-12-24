@@ -24,8 +24,6 @@ use jaxe_mod::input::{MOD_ALT, MOD_CTRL, MOD_SHIFT, Pad};
 use jaxe_mod::overlay::{MeshVertex, Overlay, Utf8};
 use jaxe_mod::{HostApi, LogLevel};
 
-const V2_SYMBOL: &[u8] = b"jaxe_mod_v2\0";
-const V1_SYMBOL: &[u8] = b"jaxe_mod_v1\0";
 const WEAR_ADDON_SYMBOL: &[u8] = b"villain_wear_addon_v1\0";
 
 /// Legacy Villain Wear add-on initializer signature (`villain_wear_addon_v1`).
@@ -61,15 +59,16 @@ pub(super) struct Legacy {
 }
 
 impl Legacy {
-    /// `jaxe_mod_v2` wins over `jaxe_mod_v1`, as on the ABI 2.x host.
-    pub(super) fn find(library: &libloading::os::unix::Library, lib: &Path) -> Option<Self> {
+    /// `<host>_mod_v2` wins over `<host>_mod_v1`, as on the ABI 2.x host.
+    pub(super) fn find(library: &libloading::os::unix::Library, lib: &Path, host: &str) -> Option<Self> {
+        let [v2, v1] = ["v2", "v1"].map(|version| format!("{host}_mod_{version}"));
         // SAFETY: each versioned export fixes its signature.
         let (init, wear_addon) = unsafe {
             (
                 library
-                    .get::<V2Init>(V2_SYMBOL)
+                    .get::<V2Init>(v2.as_bytes())
                     .map(|f| LegacyInit::V2(*f))
-                    .or_else(|_| library.get::<V1Init>(V1_SYMBOL).map(|f| LegacyInit::V1(*f)))
+                    .or_else(|_| library.get::<V1Init>(v1.as_bytes()).map(|f| LegacyInit::V1(*f)))
                     .ok(),
                 library.get::<WearAddonInitFn>(WEAR_ADDON_SYMBOL).ok().map(|f| *f),
             )
