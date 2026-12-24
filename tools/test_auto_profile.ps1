@@ -368,6 +368,20 @@ try {
         $reset = Get-Launch $hw $s
         Assert-Pick ($reset.Game.resolution -eq $expected -and $reset.Game.upscaler_mode -eq $quality) "$id profile reset"
     }
+    foreach ($case in @(
+        @('RX 9070 XT','Auto','RX 9000'), @('RX 7600','Auto','RX 7000'), @('RX 6600','Auto','RX 6000'),
+        @('RX 580','Auto','Legacy'), @('RX 480','Auto','Legacy'), @('RX 5800','Auto','Other'),
+        @('NVIDIA GeForce RTX 4080','Auto','Other'), @('RX 9070 XT','Other','Other'), @('RX 7600','RX 6000','RX 6000')
+    )) {
+        $name,$profile,$expected = $case
+        $card = @{Gpu=$name; Gen=(Get-GpuGeneration $name); IsAMD=($name -like 'RX *'); VramGB=8; RamGB=16; Threads=8}
+        $pick = @{} + $Defaults
+        $pick.Profile = $profile
+        $pick.Console = 'Series S'
+        $pick.Extra = 'JAXE_GPU_PROFILE_SHOWN=stale'
+        $launch = Get-Launch $card $pick -ForGame
+        Assert-Pick ($launch.Env.JAXE_GPU_PROFILE_SHOWN -ceq $expected -and 'series-s' -in $launch.Cmd) "$name $profile HUD profile $expected"
+    }
     $hw = @{Gpu='RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=16}
     $script:screen = @{Width=3840;Height=2160}
     . $detect
