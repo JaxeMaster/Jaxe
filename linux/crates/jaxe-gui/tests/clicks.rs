@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use jaxe_gui::slint::platform::{Key, PointerEventButton, WindowEvent};
 use jaxe_gui::slint::{ComponentHandle, LogicalPosition};
-use jaxe_gui::{App, AppWindow, Ink, Offscreen, Page};
+use jaxe_gui::{App, AppWindow, Ink, Nav, Offscreen, Page};
 
 fn click(ui: &AppWindow, x: f32, y: f32) {
     let position = LogicalPosition::new(x, y);
@@ -182,4 +182,36 @@ fn clicking_the_sidebar_fluxer_link_invokes_open_fluxer() {
     click(&ui, fx, fy);
 
     assert_eq!(*opened.borrow(), 1);
+}
+
+#[test]
+fn back_closes_only_the_dialog_in_front() {
+    let surface = Offscreen::new(1280, 800).expect("offscreen window");
+    let ui = AppWindow::new().expect("window");
+    ui.invoke_skip_intro();
+    ui.show().expect("show");
+    let app = ui.global::<App>();
+    let weak = ui.as_weak();
+    app.on_close_achievements(move || weak.unwrap().global::<App>().set_achievements_open(false));
+    let weak = ui.as_weak();
+    app.on_cancel_reset_achievements(move || weak.unwrap().global::<App>().set_achievements_reset_confirm(false));
+    let settle = || for _ in 0..3 { surface.frame(); };
+    let escape = || {
+        let text: jaxe_gui::slint::SharedString = Key::Escape.into();
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    let pad = || ui.global::<Nav>().set_cancel(ui.global::<Nav>().get_cancel() + 1);
+    for (name, back) in [("Escape", &escape as &dyn Fn()), ("B", &pad)] {
+        app.set_achievements_open(true);
+        settle();
+        app.set_achievements_reset_confirm(true);
+        settle();
+        back();
+        settle();
+        assert_eq!((app.get_achievements_open(), app.get_achievements_reset_confirm()), (true, false), "{name}, first");
+        back();
+        settle();
+        assert!(!app.get_achievements_open(), "{name}, second");
+    }
 }

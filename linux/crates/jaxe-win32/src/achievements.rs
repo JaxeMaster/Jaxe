@@ -16,11 +16,11 @@ pub const DEFAULT_SCID: &str = "00000000-0000-0000-0000-00007952987a";
 const FILE_NAME: &str = "achievements.json";
 const CATALOG_FILE_NAME: &str = "achievements_catalog.json";
 
-/// Toast lifecycle timings: slide-in, hold (with shrinking bar), slide-out.
-const TOAST_IN: Duration = Duration::from_millis(350);
-const TOAST_HOLD: Duration = Duration::from_millis(5000);
-const TOAST_OUT: Duration = Duration::from_millis(550);
-const TOAST_TOTAL: Duration = Duration::from_millis(5900);
+/// A message comes in, stays and goes.
+const TOAST_IN: Duration = Duration::from_millis(260);
+const TOAST_HOLD: Duration = Duration::from_millis(4800);
+const TOAST_OUT: Duration = Duration::from_millis(240);
+const TOAST_TOTAL: Duration = Duration::from_millis(5300);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AchievementDef {
@@ -87,12 +87,6 @@ pub struct AchievementSummary {
     pub total: usize,
     pub gamerscore_unlocked: u32,
     pub gamerscore_total: u32,
-}
-
-impl AchievementSummary {
-    pub fn percent(self) -> u32 {
-        (self.unlocked * 100).checked_div(self.total).unwrap_or(0) as u32
-    }
 }
 
 struct ToastEntry {
@@ -266,11 +260,11 @@ fn builtin_catalog() -> Vec<AchievementDef> {
         .map(|&(id, gs, hidden)| AchievementDef {
             id: id.into(),
             name: format!("Achievement #{id}"),
-            description: "Unlocked in the title.".into(),
+            description: "Earned by playing the game.".into(),
             locked_description: if hidden {
-                "Keep playing to reveal this achievement.".into()
+                "Secret until you unlock it.".into()
             } else {
-                "Complete the requirement in the title.".into()
+                "Earned by playing the game.".into()
             },
             gamerscore: gs,
             hidden,
@@ -476,6 +470,7 @@ fn apply_updates(
 ) -> std::io::Result<bool> {
     let defs = load_catalog_from(catalog_file);
     let mut unlocked = Vec::new();
+    let mut total = 0;
     let changed = edit_store(store_file, |store| {
         let entries = &mut store.profiles.entry(profile_key(profile).to_owned()).or_default().entries;
         let mut changed = false;
@@ -484,8 +479,8 @@ fn apply_updates(
                 store.discovered.entry(id.clone()).or_insert_with(|| AchievementDef {
                     id: id.clone(),
                     name: format!("Achievement #{id}"),
-                    description: "Unlocked in the title.".into(),
-                    locked_description: "Unlocked in the title.".into(),
+                    description: "Earned by playing the game.".into(),
+                    locked_description: "Earned by playing the game.".into(),
                     gamerscore: 15,
                     hidden: false,
                     icon: None,
@@ -500,15 +495,16 @@ fn apply_updates(
             if entry.progress == 100 {
                 entry.unlocked = true;
                 entry.unlocked_at = unix_now();
-                unlocked.push(def.clone());
+                unlocked.push((def.clone(), entries.values().filter(|e| e.unlocked).count()));
             }
         }
+        total = defs.len() + store.discovered.keys().filter(|id| !defs.contains_key(*id)).count();
         changed
     })?;
-    for def in unlocked {
+    for (def, count) in unlocked {
         tracing::info!(id = %def.id, name = %def.name, gamerscore = def.gamerscore, "achievements: unlocked");
         if trigger_toast && POPUPS.load(Ordering::Relaxed) {
-            push_toast(&def);
+            push_toast(&def, (count, total));
         }
     }
     Ok(changed)
@@ -534,8 +530,8 @@ fn set_unlocked_manual_in(
                 AchievementDef {
                     id: id.to_owned(),
                     name: format!("Achievement #{id}"),
-                    description: "Unlocked manually.".into(),
-                    locked_description: "Unlocked manually.".into(),
+                    description: "Unlocked by hand.".into(),
+                    locked_description: "Unlocked by hand.".into(),
                     gamerscore: 15,
                     hidden: false,
                     icon: None,
@@ -571,7 +567,7 @@ pub fn reset_profile(profile: Option<&str>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn push_toast(def: &AchievementDef) {
+fn push_toast(def: &AchievementDef, tally: (usize, usize)) {
     let mut q = TOAST_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if q.len() < 32 {
         q.push_back(ToastEntry {
@@ -581,6 +577,7 @@ fn push_toast(def: &AchievementDef) {
                 description: def.description.clone(),
                 gamerscore: def.gamerscore,
                 icon: def.icon.clone(),
+                tally,
             }),
             shown_at: None,
         });
@@ -609,25 +606,11 @@ fn shown_toast_at(now: Instant) -> (Option<ToastView>, bool) {
             q.pop_front();
             continue;
         }
-        let (alpha, slide, progress) = if elapsed < TOAST_IN {
-            let t = elapsed.as_secs_f32() / TOAST_IN.as_secs_f32();
-            let ease = 1.0 - (1.0 - t).powi(3);
-            (ease, 1.0 - ease, 1.0)
-        } else if elapsed < TOAST_IN + TOAST_HOLD {
-            let t = elapsed.checked_sub(TOAST_IN).unwrap().as_secs_f32() / TOAST_HOLD.as_secs_f32();
-            (1.0, 0.0, (1.0 - t).clamp(0.0, 1.0))
-        } else {
-            let t = elapsed.checked_sub(TOAST_IN).unwrap().checked_sub(TOAST_HOLD).unwrap().as_secs_f32() / TOAST_OUT.as_secs_f32();
-            let ease = t.clamp(0.0, 1.0);
-            (1.0 - ease, ease * 0.5, 0.0)
-        };
+        let share = |of: Duration, all: Duration| of.as_secs_f32() / all.as_secs_f32();
+        let going = elapsed.saturating_sub(TOAST_IN + TOAST_HOLD);
+        let here = if elapsed < TOAST_IN { 1.0 - (1.0 - share(elapsed, TOAST_IN)).powi(2) } else { 1.0 - share(going, TOAST_OUT) };
         return (
-            Some(ToastView {
-                content: Arc::clone(&front.content),
-                alpha,
-                slide,
-                progress,
-            }),
+            Some(ToastView { content: Arc::clone(&front.content), alpha: here, slide: 1.0 - here }),
             just_shown,
         );
     }
@@ -860,6 +843,19 @@ mod tests {
     }
 
     #[test]
+    fn each_message_counts_the_unlocked_ones_up_to_its_own() {
+        let _toasts = toasts();
+        let (_dir, store, cat) = temp_paths();
+        TOAST_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let unlock = |ids: &[&str]| apply_updates(&store, &cat, Some("tally"), ids.iter().map(|id| ((*id).into(), 100)).collect(), true).unwrap();
+        unlock(&["7", "8"]);
+        // One the catalogue does not know counts too, and one unlocked before gives no message.
+        unlock(&["7", "999999"]);
+        let tallies: Vec<_> = TOAST_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).drain(..).map(|t| t.content.tally).collect();
+        assert_eq!(tallies, [(1, 55), (2, 55), (3, 56)]);
+    }
+
+    #[test]
     fn formats_iso8601_and_display_timestamps() {
         assert_eq!(format_iso8601(0), "0001-01-01T00:00:00Z");
         assert_eq!(format_iso8601(1_700_000_000), "2023-11-14T22:13:20Z");
@@ -874,8 +870,8 @@ mod tests {
             q.clear();
         }
         let cat = builtin_catalog();
-        push_toast(&cat[0]);
-        push_toast(&cat[1]);
+        push_toast(&cat[0], (1, 55));
+        push_toast(&cat[1], (2, 55));
 
         let t0 = Instant::now();
         let (v1, trigger1) = shown_toast_at(t0);
@@ -909,7 +905,7 @@ mod tests {
         let placeholder = vec![AchievementDef {
             id: "1".into(),
             name: "Achievement #1".into(),
-            description: "Unlocked in the title.".into(),
+            description: "Earned by playing the game.".into(),
             locked_description: "Keep playing.".into(),
             gamerscore: 5,
             hidden: true,

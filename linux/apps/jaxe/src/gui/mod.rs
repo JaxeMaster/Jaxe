@@ -450,7 +450,6 @@ impl App {
             .map(|snap| snap.achievements.as_slice())
             .unwrap_or(&[]);
         let summary = jaxe_win32::achievements::summary_of(items);
-        let pct = summary.percent();
         let ratio = if summary.total == 0 {
             0.0
         } else {
@@ -459,15 +458,11 @@ impl App {
         let app = self.app();
         app.set_achievements_populated(jaxe_win32::achievements::is_catalog_populated());
         app.set_achievements_count(s(format!("{} / {}", summary.unlocked, summary.total)));
-        app.set_achievements_detail(s(format!(
-            "{} of {} unlocked · {} / {} G ({pct}%)",
-            summary.unlocked, summary.total, summary.gamerscore_unlocked, summary.gamerscore_total
-        )));
+        app.set_achievements_score(s(format!("{} / {} G", summary.gamerscore_unlocked, summary.gamerscore_total)));
         app.set_achievements_ratio(ratio);
         app.set_achievements_filter(state.achievements_filter);
 
         let filter = state.achievements_filter;
-        let mut platinum: Option<jaxe_gui::AchievementItem> = None;
         let mut unlocked_rows = Vec::new();
         let mut locked_rows = Vec::new();
         let mut hidden_rows = Vec::new();
@@ -503,24 +498,12 @@ impl App {
                 has_icon,
                 icon,
             };
-            if a.gamerscore == 0 && platinum.is_none() {
-                platinum = Some(item);
-            } else if a.unlocked {
+            if a.unlocked {
                 unlocked_rows.push(item);
             } else if a.hidden {
                 hidden_rows.push(item);
             } else {
                 locked_rows.push(item);
-            }
-        }
-        match platinum {
-            Some(item) => {
-                app.set_has_platinum(true);
-                app.set_platinum_achievement(item);
-            }
-            None => {
-                app.set_has_platinum(false);
-                app.set_platinum_achievement(jaxe_gui::AchievementItem::default());
             }
         }
         app.set_unlocked_achievements(view::model(unlocked_rows));

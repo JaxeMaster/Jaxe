@@ -3,16 +3,15 @@ use std::sync::{Arc, Mutex};
 use jaxe_core::hud::ToastView;
 
 use crate::hud::encode;
-use crate::hud::font::{self, Atlas, Font};
+use crate::hud::font::{self, Font};
 use crate::hud::paint::{Align, Canvas, Colour};
-use crate::hud::theme::{ACCENT, LINE, MUTED, PAGE, RAISED, TEXT, WELL};
+use crate::hud::theme::{LINE, MUTED, TEXT};
 use crate::vk::ffi::VkExtent2D;
 
-const CONTROL: Colour = Colour(0x22, 0x1f, 0x23, 255);
-const ACCENT_SOFT: Colour = Colour(0xff, 0x6f, 0x8a, 255);
-const ICON_RED: Colour = Colour(0xd1, 0x14, 0x30, 255);
-const ICON_RED_CHIP_BG: Colour = Colour(0x36, 0x14, 0x1b, 255);
-const ICON_RED_CHIP_TEXT: Colour = Colour(0xf4, 0x5c, 0x72, 255);
+/// The launcher's page, its red and a control on the page.
+const PAGE: Colour = Colour(0x11, 0x11, 0x12, 255);
+const ACCENT: Colour = Colour(0xe5, 0x48, 0x4d, 255);
+const CONTROL: Colour = Colour(0x27, 0x27, 0x2b, 255);
 const PANEL_BG_ALPHA: u8 = 240;
 
 pub enum Notice {
@@ -32,7 +31,6 @@ impl Notice {
                 Arc::ptr_eq(&a.content, &b.content)
                     && step(a.alpha, 60.0) == step(b.alpha, 60.0)
                     && step(a.slide, 60.0) == step(b.slide, 60.0)
-                    && step(a.progress, 120.0) == step(b.progress, 120.0)
             }
             _ => false,
         }
@@ -55,14 +53,10 @@ pub(crate) struct Surface {
     pub(crate) alpha: Vec<u8>,
     pub(crate) x: i32,
     pub(crate) y: i32,
-    pub(crate) rect: Option<[f32; 4]>,
 }
 
 impl Surface {
     fn placement(&self, extent: VkExtent2D) -> [f32; 4] {
-        if let Some(rect) = self.rect {
-            return rect;
-        }
         let w = extent.width.max(1) as f32;
         let h = extent.height.max(1) as f32;
         [
@@ -74,477 +68,127 @@ impl Surface {
     }
 }
 
-pub(crate) fn paint_exit_surface(held: f32, left: u32, extent: VkExtent2D) -> Option<Surface> {
-    if extent.width < 200 || extent.height < 120 {
-        return None;
-    }
-    let atlas = font::atlas_for_rows(extent.height);
-    let scale = atlas.scale_milli as f32 / 1000.0;
-    let px = |units: f32| -> i32 { (units * scale).round() as i32 };
-    let held = held.clamp(0.0, 1.0);
-
-    let shadow = px(8.0).max(4);
-    let radius = px(10.0).max(4);
-    let accent_h = px(3.0).max(2);
-    let hair = px(1.0).max(1);
-    let pad = px(16.0);
-    let card_w = px(280.0).min((extent.width as i32 - 2 * shadow - px(16.0)).max(px(160.0)));
-    let card_h = px(62.0);
-    let total_w = card_w + 2 * shadow;
-    let total_h = card_h + 2 * shadow;
-
-    let (mut canvas, mut alpha) = draw_card_base(
-        total_w as usize,
-        total_h as usize,
-        shadow,
-        card_w,
-        card_h,
-        radius as f32,
-        accent_h,
-        atlas,
-    );
-
-    let ix = shadow + pad;
-    let right = shadow + card_w - pad;
-    let label = if held >= 1.0 { "Exiting..." } else { "Hold to exit" };
-    let countdown = format!("{left} s");
-    let text_y = shadow + accent_h + px(24.0);
-    canvas.text(ix, text_y, Font::Value, label, TEXT, Align::Left, 0);
-    canvas.text(right, text_y, Font::Value, &countdown, ACCENT_SOFT, Align::Right, 0);
-
-    let bar_w = card_w - 2 * pad;
-    let bar_h = px(6.0).max(3);
-    let bar_y = shadow + card_h - px(18.0);
-    fill_rounded_rect(&mut canvas, &mut alpha, [ix, bar_y, bar_w, bar_h], bar_h as f32 / 2.0, WELL);
-    stroke_rounded_rect(&mut canvas, &mut alpha, [ix, bar_y, bar_w, bar_h], bar_h as f32 / 2.0, hair as f32, LINE);
-    let fill_w = ((bar_w as f32 * held).round() as i32).clamp(0, bar_w);
-    if fill_w > 0 {
-        fill_rounded_rect(&mut canvas, &mut alpha, [ix, bar_y, fill_w, bar_h], bar_h as f32 / 2.0, ACCENT);
-    }
-
-    let x = ((extent.width as i32 - total_w) / 2).max(0);
-    let y = (extent.height as i32 / 20).clamp(0, (extent.height as i32 - total_h).max(0));
-    Some(Surface { canvas, alpha, x, y, rect: None })
+/// A card as the launcher's cards are: the page's colour, a hairline around it, and the accent down its left side as
+/// on a chosen row. Lengths are in HUD units.
+struct Sheet {
+    canvas: Canvas,
+    alpha: Vec<u8>,
+    scale: f32,
 }
 
-pub(crate) fn paint_achievement_toast(
-    toast: &ToastView,
-    extent: VkExtent2D,
-) -> Option<Surface> {
-    if extent.width < 320 || extent.height < 180 || toast.alpha <= 0.01 {
-        return None;
-    }
-    let target_card_h = (extent.height as f32 / 11.0).max(1.0);
-    let disp_card_w = (target_card_h * (432.0 / 74.0)).min((extent.width as f32 * 0.90).max(1.0));
-    let disp_card_h = disp_card_w * (74.0 / 432.0);
-    let atlases = font::atlases();
-    let atlas = atlases
-        .iter()
-        .find(|a| 74.0 * (a.scale_milli as f32 / 1000.0) >= disp_card_h)
-        .unwrap_or_else(|| atlases.last().expect("atlases non-empty"));
-    let scale = atlas.scale_milli as f32 / 1000.0;
-    let px = |units: f32| -> i32 { (units * scale).round() as i32 };
-
-    let shadow = px(10.0).max(4);
-    let card_w = px(432.0);
-    let card_h = px(74.0);
-    let radius = card_h as f32 * 0.5;
-    let bar_h = px(3.0).max(2);
-    let total_w = card_w + 2 * shadow;
-    let total_h = card_h + 2 * shadow;
-
-    let (mut canvas, mut alpha) = draw_achievement_pill_base(
-        total_w as usize,
-        total_h as usize,
-        shadow,
-        card_w,
-        card_h,
-        radius,
-        bar_h,
-        toast.progress.clamp(0.0, 1.0),
-        atlas,
-    );
-
-    let cx = shadow;
-    let cy = shadow;
-    let right = cx + card_w;
-    let mid_y = cy + card_h / 2;
-
-    // Left badge: dark circle with Jaxe icon red ring and circular-cropped icon (or trophy fallback)
-    let badge_d = px(48.0);
-    let badge_r = badge_d as f32 * 0.5;
-    let badge_cx = (cx + px(14.0)) as f32 + badge_r;
-    let badge_cy = mid_y as f32;
-    let ring_t = (1.8 * scale).max(1.5);
-    fill_circle(&mut canvas, &mut alpha, badge_cx, badge_cy, badge_r, RAISED);
-    if !toast.content
-        .icon
-        .as_deref()
-        .is_some_and(|path| draw_badge_icon(&mut canvas, &mut alpha, badge_cx, badge_cy, badge_r - ring_t * 0.4, path))
-    {
-        draw_trophy_icon(&mut canvas, &mut alpha, badge_cx, badge_cy, badge_d as f32 * 0.45, scale, ICON_RED);
-    }
-    if toast.content.gamerscore == 0 {
-        // Platinum highlight: soft pulsing red radial glow all around the circular badge.
-        let pulse = 0.5 + 0.5 * ((1.0 - toast.progress) * std::f32::consts::TAU).sin();
-        for (step, base_alpha) in [(1.0f32, 92.0f32), (2.2, 46.0), (3.5, 22.0)] {
-            let glow_a = (base_alpha * (0.55 + 0.45 * pulse)).round().clamp(0.0, 255.0) as u8;
-            stroke_circle(
-                &mut canvas,
-                &mut alpha,
-                badge_cx,
-                badge_cy,
-                badge_r + ring_t * step,
-                ring_t * 1.4,
-                ICON_RED.alpha(glow_a),
-            );
+impl Sheet {
+    /// `None` where the output has no room for a card.
+    fn new(wide: f32, tall: f32, extent: VkExtent2D) -> Option<Self> {
+        let atlas = font::atlas_for_rows(extent.height);
+        let scale = atlas.scale_milli as f32 / 1000.0;
+        let px = |units: f32| (units * scale).round() as i32;
+        let (w, h) = (px(wide), px(tall));
+        if w > extent.width as i32 || h > extent.height as i32 {
+            return None;
         }
-    }
-    stroke_circle(&mut canvas, &mut alpha, badge_cx, badge_cy, badge_r, ring_t, ICON_RED);
-
-    // Right gamerscore / Platinum chip
-    let chip_label = if toast.content.gamerscore == 0 {
-        "Platinum".to_string()
-    } else {
-        format!("+{} G", toast.content.gamerscore)
-    };
-    let chip_h = px(26.0).max(px(20.0));
-    let chip_pad_x = px(11.0);
-    let chip_tw = canvas.text_width(Font::Label, &chip_label, 0);
-    let chip_w = (chip_tw + 2 * chip_pad_x).max(chip_h);
-    let chip_right = right - px(16.0);
-    let chip_left = chip_right - chip_w;
-    let chip_top = mid_y - chip_h / 2;
-    fill_rounded_rect(
-        &mut canvas,
-        &mut alpha,
-        [chip_left, chip_top, chip_w, chip_h],
-        chip_h as f32 * 0.5,
-        ICON_RED_CHIP_BG,
-    );
-    stroke_rounded_rect(
-        &mut canvas,
-        &mut alpha,
-        [chip_left, chip_top, chip_w, chip_h],
-        chip_h as f32 * 0.5,
-        (1.0 * scale).max(1.0),
-        ICON_RED.alpha(96),
-    );
-    canvas.text(
-        chip_left + chip_w / 2,
-        mid_y + px(4.0),
-        Font::Label,
-        &chip_label,
-        ICON_RED_CHIP_TEXT,
-        Align::Center,
-        0,
-    );
-
-    // Middle text stack: centered on the pill itself, with `...` truncation bounded by badge and chip
-    let badge_right = (badge_cx + badge_r).ceil() as i32;
-    let pill_center_x = cx + card_w / 2;
-    let left_room = (pill_center_x - (badge_right + px(10.0))).max(px(40.0));
-    let right_room = ((chip_left - px(10.0)) - pill_center_x).max(px(40.0));
-    let text_room = left_room.min(right_room) * 2;
-
-    const NAME_SIZE_MULT: f64 = 1.25;
-    let name_line = canvas.fit_scaled_text(Font::Value, &toast.content.name, NAME_SIZE_MULT, text_room);
-    let desc_line = canvas.fit_text(Font::Label, &toast.content.description, text_room);
-
-    let big_atlas = font::atlases().last().expect("atlases non-empty");
-    let big_scale =
-        (f64::from(atlas.scale_milli) * NAME_SIZE_MULT / f64::from(big_atlas.scale_milli)) as f32;
-    let name_cap = (-f32::from(big_atlas.glyph(Font::Value, 'H').top)) * big_scale;
-    let desc_cap = -f32::from(atlas.glyph(Font::Label, 'H').top);
-    let stack_mid_y = (cy + (card_h - bar_h) / 2) as f32;
-
-    if desc_line.is_empty() {
-        let name_y = (stack_mid_y + name_cap * 0.5).round() as i32;
-        canvas.scaled_text(
-            pill_center_x,
-            name_y,
-            Font::Value,
-            NAME_SIZE_MULT,
-            &name_line,
-            TEXT,
-            Align::Center,
-        );
-    } else {
-        let line_gap = 8.0 * scale;
-        let block_h = name_cap + line_gap + desc_cap;
-        let name_y = (stack_mid_y - block_h * 0.5 + name_cap).round() as i32;
-        let desc_y = (stack_mid_y + block_h * 0.5).round() as i32;
-        canvas.scaled_text(
-            pill_center_x,
-            name_y,
-            Font::Value,
-            NAME_SIZE_MULT,
-            &name_line,
-            TEXT,
-            Align::Center,
-        );
-        canvas.text(
-            pill_center_x,
-            desc_y,
-            Font::Label,
-            &desc_line,
-            MUTED,
-            Align::Center,
-            0,
-        );
-    }
-
-    // Apply overall toast fade alpha
-    let fade = toast.alpha.clamp(0.0, 1.0);
-    if fade < 0.999 {
-        for a in &mut alpha {
-            *a = ((*a as f32) * fade).round() as u8;
-        }
-    }
-
-    let disp_ratio = disp_card_h / card_h as f32;
-    let disp_total_w = total_w as f32 * disp_ratio;
-    let disp_total_h = total_h as f32 * disp_ratio;
-    let ext_w = extent.width as f32;
-    let ext_h = extent.height as f32;
-    let disp_x = ((ext_w - disp_total_w) * 0.5).max(0.0);
-    let disp_margin = 28.0 * scale * disp_ratio;
-    let disp_slide = toast.slide.clamp(0.0, 1.0) * (36.0 * scale * disp_ratio);
-    let disp_y = (ext_h - disp_total_h - disp_margin + disp_slide).clamp(0.0, (ext_h - disp_total_h).max(0.0));
-    let rect = Some([
-        disp_x / ext_w,
-        disp_y / ext_h,
-        (disp_x + disp_total_w) / ext_w,
-        (disp_y + disp_total_h) / ext_h,
-    ]);
-    Some(Surface {
-        canvas,
-        alpha,
-        x: disp_x.round() as i32,
-        y: disp_y.round() as i32,
-        rect,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_achievement_pill_base(
-    total_w: usize,
-    total_h: usize,
-    shadow: i32,
-    card_w: i32,
-    card_h: i32,
-    radius: f32,
-    bar_h: i32,
-    progress: f32,
-    atlas: &'static Atlas,
-) -> (Canvas, Vec<u8>) {
-    let mut canvas = Canvas::panel(total_w, total_h, CONTROL, atlas);
-    let mut alpha = vec![255u8; total_w * total_h];
-    let left = shadow as f32;
-    let top = shadow as f32;
-    let right = (shadow + card_w) as f32;
-    let bottom = (shadow + card_h) as f32;
-    let cx = (left + right) * 0.5;
-    let cy = (top + bottom) * 0.5;
-    let hx = card_w as f32 * 0.5 - radius;
-    let hy = card_h as f32 * 0.5 - radius;
-    let shadow_span = shadow as f32;
-    let bar_top = bottom - bar_h as f32;
-    let half_fill = (card_w as f32 * 0.5) * progress.clamp(0.0, 1.0);
-
-    let mix_rgb = |a: Colour, b: Colour, t: f32| {
-        [
-            ((a.0 as f32) * (1.0 - t) + (b.0 as f32) * t).round() as u8,
-            ((a.1 as f32) * (1.0 - t) + (b.1 as f32) * t).round() as u8,
-            ((a.2 as f32) * (1.0 - t) + (b.2 as f32) * t).round() as u8,
-        ]
-    };
-
-    const HIGHLIGHT_DEPTH: f32 = 2.2;
-    let cap = shadow as usize + radius.ceil() as usize;
-    for row in 0..total_h {
-        let py = row as f32 + 0.5;
-        let dy = (py - cy).abs() - hy;
-        // The panel already holds the opaque fill between the rounded ends.
-        let (left_end, right_start) = if dy <= radius - HIGHLIGHT_DEPTH && py < bar_top {
-            (cap, total_w - cap)
-        } else {
-            (total_w, total_w)
+        let mut sheet = Sheet {
+            canvas: Canvas::panel(w as usize, h as usize, PAGE, atlas),
+            alpha: vec![0; (w * h) as usize],
+            scale,
         };
-        for col in (0..left_end).chain(right_start..total_w) {
-            let px = col as f32 + 0.5;
-            let dx = (px - cx).abs() - hx;
-            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
-            let at = row * total_w + col;
+        sheet.fill([0.0, 0.0, wide, tall], RADIUS, ACCENT);
+        // What is right of the bar covers the accent again; its left corners are round too, so the bar thins out in them.
+        sheet.fill([3.0, 0.0, wide - 3.0, tall], RADIUS, PAGE);
+        stroke_rounded_rect(&mut sheet.canvas, &mut sheet.alpha, [0, 0, w, h], RADIUS * scale, scale.max(1.0), LINE.alpha(200));
+        Some(sheet)
+    }
 
-            if d >= 0.5 {
-                let s = if d < shadow_span {
-                    let norm = d / shadow_span;
-                    ((1.0 - norm).powi(2) * 110.0).round() as u8
-                } else {
-                    0
-                };
-                canvas.pixels[at] = [0, 0, 0];
-                alpha[at] = s;
-                if let Some(surface) = &mut canvas.surface {
-                    surface[at] = 0;
-                }
-                continue;
-            }
+    fn px(&self, units: f32) -> i32 {
+        (units * self.scale).round() as i32
+    }
 
-            let card_cov = (0.5 - d).clamp(0.0, 1.0);
-            let border_cov = if d > -1.2 {
-                (1.0 - ((d + 0.35).abs() / 0.85)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+    fn fill(&mut self, [x, y, w, h]: [f32; 4], radius: f32, colour: Colour) {
+        let area = [self.px(x), self.px(y), self.px(x + w) - self.px(x), self.px(y + h) - self.px(y)];
+        fill_rounded_rect(&mut self.canvas, &mut self.alpha, area, radius * self.scale, colour);
+    }
 
-            // Base pill fill + faint 1px top highlight inside the upper edge
-            let mut rgb = [CONTROL.0, CONTROL.1, CONTROL.2];
-            if py < cy && d > -HIGHLIGHT_DEPTH && d <= -0.8 {
-                let hi = (((cy - py) / (card_h as f32 * 0.5)).clamp(0.0, 1.0)) * 0.10;
-                let base_c = Colour(rgb[0], rgb[1], rgb[2], 255);
-                rgb = mix_rgb(base_c, TEXT, hi);
-            }
-
-            // Bottom progress bar clipped cleanly to the rounded pill interior
-            if py >= bar_top && d <= -0.8 {
-                let bar_cov = (py - bar_top + 0.5).clamp(0.0, 1.0);
-                let base_c = Colour(rgb[0], rgb[1], rgb[2], 255);
-                let track = mix_rgb(base_c, TEXT, 0.14 * bar_cov);
-                let in_fill = ((px - cx).abs() <= half_fill) && half_fill > 0.5;
-                if in_fill {
-                    let fill_edge = (half_fill - (px - cx).abs() + 0.5).clamp(0.0, 1.0);
-                    let t_c = Colour(track[0], track[1], track[2], 255);
-                    rgb = mix_rgb(t_c, ICON_RED, bar_cov * fill_edge);
-                } else {
-                    rgb = track;
-                }
-            }
-
-            let fg = if border_cov > 0.0 {
-                let interior = Colour(rgb[0], rgb[1], rgb[2], 255);
-                mix_rgb(interior, LINE, border_cov)
-            } else {
-                rgb
-            };
-
-            let fg_a = (card_cov * 255.0).round() as u8;
-            let shadow_a = if d > -0.5 {
-                let norm = (d + 0.5).max(0.0) / shadow_span;
-                ((1.0 - norm).powi(2) * 110.0).round() as u8
-            } else {
-                0
-            };
-            let out_a = fg_a as u16 + shadow_a as u16 * (255 - fg_a as u16) / 255;
-            canvas.pixels[at] = fg.map(|ch| {
-                (u16::from(ch) * u16::from(fg_a))
-                    .checked_div(out_a)
-                    .unwrap_or(0) as u8
-            });
-            alpha[at] = out_a.min(255) as u8;
-            if let Some(surface) = &mut canvas.surface {
-                surface[at] = if d <= -1.2 && py < bar_top { 255 } else { 0 };
-            }
+    /// `share` of a thin track, in the accent.
+    fn bar(&mut self, [x, y, w]: [f32; 3], share: f32) {
+        self.fill([x, y, w, 4.0], 2.0, CONTROL);
+        if share > 0.0 {
+            self.fill([x, y, w * share.min(1.0), 4.0], 2.0, ACCENT);
         }
     }
-    (canvas, alpha)
+
+    fn text(&mut self, x: f32, baseline: f32, room: f32, font: Font, text: &str, colour: Colour, align: Align) {
+        let text = self.canvas.fit_text(font, text, self.px(room));
+        self.canvas.text(self.px(x), self.px(baseline), font, &text, colour, align, 0);
+    }
+
+    /// `alpha` fades all of it; its left upper corner goes to `x`, `y`.
+    fn place(mut self, x: i32, y: i32, alpha: f32) -> Surface {
+        if alpha < 1.0 {
+            for a in &mut self.alpha {
+                *a = (f32::from(*a) * alpha.max(0.0)).round() as u8;
+            }
+        }
+        // The card itself is solid; only its own alpha lets the picture through.
+        if let Some(surface) = &mut self.canvas.surface {
+            surface.fill(0);
+        }
+        Surface { canvas: self.canvas, alpha: self.alpha, x, y }
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_card_base(
-    total_w: usize,
-    total_h: usize,
-    shadow: i32,
-    card_w: i32,
-    card_h: i32,
-    radius: f32,
-    accent_h: i32,
-    atlas: &'static Atlas,
-) -> (Canvas, Vec<u8>) {
-    let mut canvas = Canvas::panel(total_w, total_h, PAGE, atlas);
-    let mut alpha = vec![0u8; total_w * total_h];
-    let left = shadow as f32;
-    let top = shadow as f32;
-    let right = (shadow + card_w) as f32;
-    let bottom = (shadow + card_h) as f32;
-    let cx = (left + right) * 0.5;
-    let cy = (top + bottom) * 0.5;
-    let hx = card_w as f32 * 0.5 - radius;
-    let hy = card_h as f32 * 0.5 - radius;
-    let shadow_span = shadow as f32;
-    let accent_bottom = top + accent_h as f32;
+const RADIUS: f32 = 10.0;
 
-    for row in 0..total_h {
-        let py = row as f32 + 0.5;
-        let dy = (py - cy).abs() - hy;
-        for col in 0..total_w {
-            let px = col as f32 + 0.5;
-            let dx = (px - cx).abs() - hx;
-            let d = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
-            let at = row * total_w + col;
+pub(crate) fn paint_exit_surface(held: f32, left: u32, extent: VkExtent2D) -> Option<Surface> {
+    const WIDE: f32 = 300.0;
+    let held = held.clamp(0.0, 1.0);
+    let mut card = Sheet::new(WIDE, 58.0, extent)?;
+    let (label, time) = if held >= 1.0 { ("Closing the game", String::new()) } else { ("Keep holding to quit", format!("{left} s")) };
+    card.text(18.0, 27.0, WIDE - 70.0, Font::Value, label, TEXT, Align::Left);
+    card.text(WIDE - 18.0, 27.0, 50.0, Font::Value, &time, ACCENT, Align::Right);
+    card.bar([18.0, 39.0, WIDE - 36.0], held);
+    let x = (extent.width as i32 - card.canvas.width as i32) / 2;
+    Some(card.place(x, extent.height as i32 / 20, 1.0))
+}
 
-            if d >= 0.5 {
-                let s = if d < shadow_span {
-                    let norm = d / shadow_span;
-                    ((1.0 - norm).powi(2) * 96.0).round() as u8
-                } else {
-                    0
-                };
-                canvas.pixels[at] = [0, 0, 0];
-                alpha[at] = s;
-                if let Some(surface) = &mut canvas.surface {
-                    surface[at] = 0;
-                }
-                continue;
-            }
-
-            let card_cov = (0.5 - d).clamp(0.0, 1.0);
-            let border_cov = if d > -1.2 {
-                (1.0 - ((d + 0.35).abs() / 0.85)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let in_accent = (accent_bottom - py).clamp(0.0, 1.0);
-            let mix_rgb = |a: Colour, b: Colour, t: f32| {
-                [
-                    ((a.0 as f32) * (1.0 - t) + (b.0 as f32) * t).round() as u8,
-                    ((a.1 as f32) * (1.0 - t) + (b.1 as f32) * t).round() as u8,
-                    ((a.2 as f32) * (1.0 - t) + (b.2 as f32) * t).round() as u8,
-                ]
-            };
-
-            let fg = if in_accent > 0.0 {
-                let border_or_page = mix_rgb(PAGE, LINE, border_cov);
-                let border_c = Colour(border_or_page[0], border_or_page[1], border_or_page[2], 255);
-                mix_rgb(border_c, ACCENT, in_accent)
-            } else if border_cov > 0.0 {
-                mix_rgb(PAGE, LINE, border_cov)
-            } else {
-                [PAGE.0, PAGE.1, PAGE.2]
-            };
-
-            let fg_a = (card_cov * 255.0).round() as u8;
-            let shadow_a = if d > -0.5 {
-                let norm = (d + 0.5).max(0.0) / shadow_span;
-                ((1.0 - norm).powi(2) * 96.0).round() as u8
-            } else {
-                0
-            };
-            let out_a = fg_a as u16 + shadow_a as u16 * (255 - fg_a as u16) / 255;
-            canvas.pixels[at] = fg.map(|ch| {
-                (u16::from(ch) * u16::from(fg_a))
-                    .checked_div(out_a)
-                    .unwrap_or(0) as u8
-            });
-            alpha[at] = out_a.min(255) as u8;
-            if let Some(surface) = &mut canvas.surface {
-                // Only pure interior PAGE pixels are background-modulated; borders and accent stay solid.
-                surface[at] = if d <= -1.2 && in_accent == 0.0 { 255 } else { 0 };
-            }
-        }
+/// In the top right corner, or the top left while the performance panel has the right one; it comes in from the side.
+pub(crate) fn paint_achievement_toast(toast: &ToastView, extent: VkExtent2D) -> Option<Surface> {
+    const WIDE: f32 = 380.0;
+    const TALL: f32 = 92.0;
+    const ICON: [f32; 4] = [18.0, 16.0, 44.0, 44.0];
+    const TEXT_AT: f32 = 76.0;
+    if toast.alpha <= 0.01 {
+        return None;
     }
-    (canvas, alpha)
+    let mut card = Sheet::new(WIDE, TALL, extent)?;
+    let content = &toast.content;
+
+    card.fill(ICON, 8.0, ACCENT.alpha(38));
+    let icon = ICON.map(|units| card.px(units));
+    if !content.icon.as_deref().is_some_and(|path| draw_icon(&mut card, icon, path)) {
+        draw_medal(&mut card, icon);
+    }
+
+    let worth = if content.gamerscore == 0 { "Platinum".to_owned() } else { format!("{} G", content.gamerscore) };
+    let tag = card.canvas.text_width(Font::Label, &worth, 0) as f32 / card.scale + 14.0;
+    let right = WIDE - 16.0;
+    card.fill([right - tag, 13.0, tag, 20.0], 5.0, ACCENT.alpha(56));
+    card.text(right - 7.0, 27.0, tag, Font::Label, &worth, ACCENT, Align::Right);
+    card.text(TEXT_AT, 27.0, right - tag - 8.0 - TEXT_AT, Font::Label, "Achievement unlocked", ACCENT, Align::Left);
+
+    card.text(TEXT_AT, 46.0, right - TEXT_AT, Font::Value, &content.name, TEXT, Align::Left);
+    card.text(TEXT_AT, 63.0, right - TEXT_AT, Font::Label, &content.description, MUTED, Align::Left);
+    let (unlocked, total) = content.tally;
+    let count = format!("{unlocked} / {total}");
+    let wide = card.canvas.text_width(Font::Label, &count, 0) as f32 / card.scale;
+    card.text(right, 81.0, wide + 4.0, Font::Label, &count, MUTED, Align::Right);
+    card.bar([18.0, 75.0, right - wide - 10.0 - 18.0], unlocked as f32 / total.max(1) as f32);
+
+    let margin = card.px(24.0);
+    let (width, screen) = (card.canvas.width as i32, extent.width as i32);
+    let hud = crate::hud::look().corner;
+    let away = (toast.slide.clamp(0.0, 1.0) * card.px(40.0) as f32).round() as i32;
+    let x = if hud == jaxe_core::hud::Corner::TopRight { (margin - away).max(0) } else { (screen - width - margin + away).min(screen - width) };
+    let alpha = toast.alpha;
+    Some(card.place(x.max(0), margin, alpha))
 }
 
 fn paint_over(canvas: &mut Canvas, alpha: &mut [u8], x: i32, y: i32, c: Colour, cov: f32) {
@@ -623,85 +267,22 @@ fn stroke_rounded_rect(
     }
 }
 
-fn fill_circle(canvas: &mut Canvas, alpha: &mut [u8], cx: f32, cy: f32, r: f32, c: Colour) {
-    let x0 = (cx - r - 1.0).floor() as i32;
-    let x1 = (cx + r + 1.0).ceil() as i32;
-    let y0 = (cy - r - 1.0).floor() as i32;
-    let y1 = (cy + r + 1.0).ceil() as i32;
-    for row in y0..=y1 {
-        let py = row as f32 + 0.5;
-        for col in x0..=x1 {
-            let px = col as f32 + 0.5;
-            let cov = (r + 0.5 - (px - cx).hypot(py - cy)).clamp(0.0, 1.0);
-            if cov > 0.0 {
-                paint_over(canvas, alpha, col, row, c, cov);
-            }
-        }
-    }
-}
-
-fn stroke_circle(canvas: &mut Canvas, alpha: &mut [u8], cx: f32, cy: f32, r: f32, thickness: f32, c: Colour) {
-    let half = thickness * 0.5;
-    let pad = half + 1.5;
-    let x0 = (cx - r - pad).floor() as i32;
-    let x1 = (cx + r + pad).ceil() as i32;
-    let y0 = (cy - r - pad).floor() as i32;
-    let y1 = (cy + r + pad).ceil() as i32;
-    let mid_r = r - half;
-    for row in y0..=y1 {
-        let py = row as f32 + 0.5;
-        for col in x0..=x1 {
-            let px = col as f32 + 0.5;
-            let d = ((px - cx).hypot(py - cy) - mid_r).abs();
-            let cov = (half + 0.5 - d).clamp(0.0, 1.0);
-            if cov > 0.0 {
-                paint_over(canvas, alpha, col, row, c, cov);
-            }
-        }
-    }
-}
-
-fn draw_badge_icon(
-    canvas: &mut Canvas,
-    alpha: &mut [u8],
-    cx: f32,
-    cy: f32,
-    r: f32,
-    path: &str,
-) -> bool {
-    let side = (r * 2.0).ceil().max(1.0) as u32;
-    let Some(img) = load_cached_badge_icon(path, side) else {
-        return false;
-    };
-    let left = (cx - r).floor() as i32;
-    let top = (cy - r).floor() as i32;
-    let right = (cx + r).ceil() as i32;
-    let bottom = (cy + r).ceil() as i32;
-    let w_f = side as f32;
-    for row in top..=bottom {
-        let py = row as f32 + 0.5;
-        let iy = ((py - (cy - r)) / (2.0 * r) * w_f).floor() as i32;
-        if iy < 0 || iy >= side as i32 {
-            continue;
-        }
-        for col in left..=right {
-            let px = col as f32 + 0.5;
-            let cov = (r + 0.5 - (px - cx).hypot(py - cy)).clamp(0.0, 1.0);
-            if cov <= 0.0 {
-                continue;
-            }
-            let ix = ((px - (cx - r)) / (2.0 * r) * w_f).floor() as i32;
-            if ix < 0 || ix >= side as i32 {
-                continue;
-            }
-            let p = img.get_pixel(ix as u32, iy as u32).0;
-            paint_over(canvas, alpha, col, row, Colour(p[0], p[1], p[2], p[3]), cov);
-        }
+/// The achievement's own picture with round corners; `false` where it cannot be read.
+fn draw_icon(card: &mut Sheet, [x, y, side, _]: [i32; 4], path: &str) -> bool {
+    let Some(picture) = load_cached_icon(path, side.max(1) as u32) else { return false };
+    let half = side as f32 / 2.0;
+    let radius = 8.0 * card.scale;
+    for (column, row, pixel) in picture.enumerate_pixels() {
+        let past = |at: u32| (at as f32 + 0.5 - half).abs() - (half - radius);
+        let (dx, dy) = (past(column), past(row));
+        let cover = (radius + 0.5 - dx.max(0.0).hypot(dy.max(0.0))).clamp(0.0, 1.0);
+        let [r, g, b, a] = pixel.0;
+        paint_over(&mut card.canvas, &mut card.alpha, x + column as i32, y + row as i32, Colour(r, g, b, a), cover);
     }
     true
 }
 
-fn load_cached_badge_icon(path: &str, side: u32) -> Option<image::RgbaImage> {
+fn load_cached_icon(path: &str, side: u32) -> Option<image::RgbaImage> {
     static CACHE: Mutex<Option<(String, u32, Option<image::RgbaImage>)>> = Mutex::new(None);
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((cached_path, cached_side, cached_img)) = guard.as_ref()
@@ -719,26 +300,20 @@ fn load_cached_badge_icon(path: &str, side: u32) -> Option<image::RgbaImage> {
     loaded
 }
 
-fn draw_trophy_icon(canvas: &mut Canvas, alpha: &mut [u8], cx: f32, cy: f32, size: f32, scale: f32, c: Colour) {
-    let t = (1.7 * scale).max(1.2);
-    let s = size * 0.5;
-    // Cup top rim
-    draw_segment(canvas, alpha, (cx - s * 0.55, cy - s * 0.8), (cx + s * 0.55, cy - s * 0.8), t, c);
-    // Cup left & right tapered walls down to bowl base
-    draw_segment(canvas, alpha, (cx - s * 0.55, cy - s * 0.8), (cx - s * 0.42, cy - s * 0.05), t, c);
-    draw_segment(canvas, alpha, (cx + s * 0.55, cy - s * 0.8), (cx + s * 0.42, cy - s * 0.05), t, c);
-    draw_segment(canvas, alpha, (cx - s * 0.42, cy - s * 0.05), (cx, cy + s * 0.25), t, c);
-    draw_segment(canvas, alpha, (cx + s * 0.42, cy - s * 0.05), (cx, cy + s * 0.25), t, c);
-    // Left & right handles
-    draw_segment(canvas, alpha, (cx - s * 0.53, cy - s * 0.6), (cx - s * 0.92, cy - s * 0.6), t, c);
-    draw_segment(canvas, alpha, (cx - s * 0.92, cy - s * 0.6), (cx - s * 0.82, cy - s * 0.15), t, c);
-    draw_segment(canvas, alpha, (cx - s * 0.82, cy - s * 0.15), (cx - s * 0.44, cy - s * 0.15), t, c);
-    draw_segment(canvas, alpha, (cx + s * 0.53, cy - s * 0.6), (cx + s * 0.92, cy - s * 0.6), t, c);
-    draw_segment(canvas, alpha, (cx + s * 0.92, cy - s * 0.6), (cx + s * 0.82, cy - s * 0.15), t, c);
-    draw_segment(canvas, alpha, (cx + s * 0.82, cy - s * 0.15), (cx + s * 0.44, cy - s * 0.15), t, c);
-    // Stem & pedestal base
-    draw_segment(canvas, alpha, (cx, cy + s * 0.25), (cx, cy + s * 0.72), t, c);
-    draw_segment(canvas, alpha, (cx - s * 0.45, cy + s * 0.78), (cx + s * 0.45, cy + s * 0.78), t, c);
+/// The launcher's medal: a ring over two ribbons.
+fn draw_medal(card: &mut Sheet, [x, y, side, _]: [i32; 4]) {
+    let unit = side as f32 / 44.0;
+    let at = |dx: f32, dy: f32| (x as f32 + dx * unit, y as f32 + dy * unit);
+    let thick = 2.0 * unit;
+    let ring = |n: i32| {
+        let angle = n as f32 / 24.0 * std::f32::consts::TAU;
+        at(22.0 + 7.0 * angle.cos(), 18.0 + 7.0 * angle.sin())
+    };
+    let ribbons = [((17.5, 23.5), (16.0, 33.0)), ((16.0, 33.0), (22.0, 29.5)), ((22.0, 29.5), (28.0, 33.0)), ((28.0, 33.0), (26.5, 23.5))];
+    let lines = (0..24).map(|n| (ring(n), ring(n + 1))).chain(ribbons.map(|(a, b)| (at(a.0, a.1), at(b.0, b.1))));
+    for (from, to) in lines {
+        draw_segment(&mut card.canvas, &mut card.alpha, from, to, thick, ACCENT);
+    }
 }
 
 fn draw_segment(
@@ -808,29 +383,25 @@ mod tests {
                 description: "Complete the opening prologue.".into(),
                 gamerscore: 15,
                 icon: None,
+                tally: (7, 55),
             }),
             alpha: 1.0,
             slide: 0.0,
-            progress: 1.0,
         };
         let surface = paint_achievement_toast(&full, extent).expect("toast paints");
-        let center = surface.canvas.height / 2 * surface.canvas.width + surface.canvas.width / 2;
-        assert_eq!(surface.alpha[center], 255);
-        let [l, t, r, b] = surface.placement(extent);
-        assert!(l >= 0.0 && t >= 0.0 && r <= 1.0 && b <= 1.0);
-        // Same proportional screen-height occupancy across resolutions and aspect ratios (1/11th height).
-        let small = VkExtent2D { width: 800, height: 600 };
-        let ultrawide = VkExtent2D { width: 3440, height: 1440 };
-        let large = VkExtent2D { width: 3840, height: 2160 };
-        let [_, st, _, sb] = paint_achievement_toast(&full, small).unwrap().placement(small);
-        let [_, ut, _, ub] = paint_achievement_toast(&full, ultrawide).unwrap().placement(ultrawide);
-        let [_, lt, _, lb] = paint_achievement_toast(&full, large).unwrap().placement(large);
-        assert!(((sb - st) - (lb - lt)).abs() < 0.005, "height fraction should match across 4:3 and 4K");
-        assert!(((ub - ut) - (lb - lt)).abs() < 0.005, "height fraction should match across 21:9 and 4K");
-
-        let mid = ToastView { progress: 0.5, ..full.clone() };
-        let mid_surface = paint_achievement_toast(&mid, extent).expect("mid toast paints");
-        assert_ne!(surface.canvas.pixels, mid_surface.canvas.pixels, "progress bar shrinks cleanly");
+        for (width, height) in [(640, 480), (1280, 800), (1920, 1080), (3440, 1440), (3840, 2160)] {
+            for (slide, alpha) in [(0.0, 1.0), (1.0, 0.5)] {
+                let extent = VkExtent2D { width, height };
+                let [l, t, r, b] = paint_achievement_toast(&ToastView { slide, alpha, ..full.clone() }, extent).unwrap().placement(extent);
+                assert!(l >= 0.0 && t >= 0.0 && r <= 1.0 && b <= 1.0, "{width}x{height}: {l} {t} {r} {b}");
+            }
+        }
+        // It shows how many are unlocked by now.
+        let mut more = full.clone();
+        Arc::make_mut(&mut more.content).tally = (40, 55);
+        assert_ne!(surface.canvas.pixels, paint_achievement_toast(&more, extent).unwrap().canvas.pixels);
+        let faded = paint_achievement_toast(&ToastView { alpha: 0.5, ..full.clone() }, extent).unwrap();
+        assert!(faded.alpha.iter().all(|&a| a <= 128) && surface.alpha.contains(&255));
 
         let dir = tempfile::tempdir().unwrap();
         let icon_path = dir.path().join("badge.png");
@@ -840,9 +411,9 @@ mod tests {
         let mut with_icon = full.clone();
         Arc::make_mut(&mut with_icon.content).icon = Some(icon_path.to_string_lossy().into_owned());
         let icon_surface = paint_achievement_toast(&with_icon, extent).expect("icon toast paints");
-        assert_ne!(surface.canvas.pixels, icon_surface.canvas.pixels, "cached icon paints inside badge");
+        assert_ne!(surface.canvas.pixels, icon_surface.canvas.pixels, "cached icon paints");
 
-        // Missing or unreadable icon paths cache the failure and fall back cleanly to trophy rendering.
+        // Missing or unreadable icon paths cache the failure and fall back to the medal.
         let broken_path = dir.path().join("corrupt.png");
         std::fs::write(&broken_path, b"not-an-image").unwrap();
         let mut broken_icon = full.clone();

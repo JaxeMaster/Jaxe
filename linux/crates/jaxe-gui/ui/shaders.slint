@@ -1,5 +1,5 @@
 // Shared shader compilation progress card (`App` and standalone `ShaderWindow`, #2460).
-import { Ink, Motion, Card, PageTitle, SectionTitle, BodyText, Caption } from "kit.slint";
+import { Ink, Motion, Card, SectionTitle, BodyText, Caption } from "kit.slint";
 
 export struct ShaderTotals {
     reused: string,
@@ -8,13 +8,14 @@ export struct ShaderTotals {
     left: string,
 }
 
-component Amount inherits VerticalLayout {
+// One row of the card's list: what it counts, and how many.
+component Amount inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
     horizontal-stretch: 1;
-    spacing: Ink.space-1;
-    Caption { text: root.label; }
-    SectionTitle { text: root.value; }
+    spacing: Ink.space-2;
+    Caption { text: root.label; vertical-alignment: center; horizontal-stretch: 1; }
+    BodyText { text: root.value; font-weight: Ink.semibold; vertical-alignment: center; horizontal-alignment: right; }
 }
 
 export component ShaderCard inherits Card {
@@ -26,39 +27,50 @@ export component ShaderCard inherits Card {
     in property <float> fraction;
     in property <bool> stopping;
     VerticalLayout {
-        padding: Ink.space-5; spacing: Ink.space-4; alignment: start;
+        padding: Ink.space-5; spacing: Ink.space-3; alignment: start;
         HorizontalLayout {
             spacing: Ink.space-3;
             SectionTitle { text: root.stopping ? "Stopping…" : root.stage; vertical-alignment: center; horizontal-stretch: 1; }
-            if root.percent != "": PageTitle { text: root.percent; horizontal-alignment: right; }
+            if root.percent != "": Rectangle {
+                width: share.preferred-width + Ink.space-2 * 2; height: 24px; border-radius: 6px; background: Ink.accent.with-alpha(0.16);
+                share := Text { text: root.percent; color: Ink.accent; font-size: Ink.body-size; font-weight: Ink.semibold; }
+            }
         }
         Rectangle {
-            horizontal-stretch: 1; height: Ink.space-2; border-radius: self.height / 2; background: Ink.line; clip: true;
+            horizontal-stretch: 1; height: 4px; border-radius: 2px; background: Ink.line; clip: true;
             accessible-role: progress-indicator;
             accessible-label: root.stage;
             accessible-value: root.percent;
             if root.percent != "": Rectangle {
                 property <float> progress: root.fraction;
                 animate progress { duration: Motion.quick; easing: linear; enabled: Ink.motion; }
-                x: 0; width: parent.width * self.progress; height: parent.height; border-radius: self.height / 2; background: Ink.accent;
+                x: 0; width: parent.width * self.progress; height: parent.height; border-radius: 2px; background: Ink.accent;
             }
+            // How much there is to do is not known yet: a short piece goes round.
             if root.percent == "": Rectangle {
-                property <float> phase: Ink.motion && !root.stopping ? mod(animation-tick(), 2s) / 1s : 0.0;
-                x: (parent.width - self.width) * (1 - abs(1 - self.phase)); width: parent.width * 0.25; height: parent.height;
-                border-radius: self.height / 2; background: Ink.accent;
+                property <float> turn: Ink.motion && !root.stopping ? mod(animation-tick(), 1.6s) / 1.6s : 0.3;
+                x: (parent.width + self.width) * self.turn - self.width; width: parent.width * 0.3; height: parent.height;
+                border-radius: 2px; background: Ink.accent;
             }
         }
         if root.count != "": HorizontalLayout {
             spacing: Ink.space-2;
-            BodyText { text: root.count; horizontal-stretch: 1; }
-            Caption { text: root.time; vertical-alignment: center; horizontal-alignment: right; }
+            Caption { text: root.count; horizontal-stretch: 1; }
+            Caption { text: root.time; horizontal-alignment: right; }
         }
-        if root.totals.reused != "": HorizontalLayout {
-            spacing: Ink.space-3;
-            Amount { label: "Reused"; value: root.totals.reused; }
-            Amount { label: "Recovered"; value: root.totals.recovered; }
-            Amount { label: "Compiled"; value: root.totals.compiled; }
-            Amount { label: "Remaining"; value: root.totals.left; }
+        if root.totals.reused != "": Rectangle {
+            background: Ink.well; border-radius: 8px; border-width: 1px; border-color: Ink.line-soft;
+            HorizontalLayout {
+                padding: Ink.space-3; spacing: Ink.space-6;
+                VerticalLayout { min-width: 0; preferred-width: 0; horizontal-stretch: 1; spacing: Ink.space-2;
+                    Amount { label: "Already built"; value: root.totals.reused; }
+                    Amount { label: "Recovered"; value: root.totals.recovered; }
+                }
+                VerticalLayout { min-width: 0; preferred-width: 0; horizontal-stretch: 1; spacing: Ink.space-2;
+                    Amount { label: "Built now"; value: root.totals.compiled; }
+                    Amount { label: "Left"; value: root.totals.left; }
+                }
+            }
         }
         @children
     }
