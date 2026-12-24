@@ -374,7 +374,7 @@ static SMALL_PARTS: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 static TEX_PARTS: [std::sync::atomic::AtomicU64; 4] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-/// `(calls, one_calls, multi_copies, kept_runs, exec_lists, runs_us, rec_us, exec_us, bytes)`
+/// `(calls, one_calls, multi_copies, kept_ranges, exec_lists, runs_us, rec_us, exec_us, bytes)`
 static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 /// `(ops, created, barriers, find_us, rec_us, exec_us, post_us)`
@@ -9600,7 +9600,6 @@ impl Host {
         // Order the graphics queue behind any in-flight compute work that may
         // touch the destinations; copies then run in graphics-queue order.
         self.graphics_send(crate::queues::SEND_READBACK, |_| false);
-        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         let do_merge = host_batch();
         let do_ecl_batch = copy_ecl_batch();
         let folding = do_ecl_batch && folding_uploads();
@@ -9618,10 +9617,6 @@ impl Host {
                     runs_data: Vec::new(),
                     run_bounds: Vec::new(),
                 });
-            static BATCH_SCRATCH: std::cell::RefCell<Vec<usize>> =
-                const { std::cell::RefCell::new(Vec::new()) };
-            static MERGED_SCRATCH: std::cell::RefCell<Vec<(usize, u64, u64, u64, u64)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
             static ECL_SCRATCH: std::cell::RefCell<Vec<Option<ID3D12CommandList>>> =
                 const { std::cell::RefCell::new(Vec::new()) };
             static CLOSED_SCRATCH: std::cell::RefCell<Vec<Small>> =
@@ -9629,227 +9624,158 @@ impl Host {
         }
         PLACES_SCRATCH.with_borrow_mut(|places| {
             RUNS_SCRATCH.with_borrow_mut(|rs| {
-                BATCH_SCRATCH.with_borrow_mut(|batch_indices| {
-                    MERGED_SCRATCH.with_borrow_mut(|merged| {
-                        ECL_SCRATCH.with_borrow_mut(|exec_lists| {
-                            CLOSED_SCRATCH.with_borrow_mut(|closed_lists| {
-                                places.clear();
-                                for i in 0..count {
-                                    let (_, to_ref, _, _, at, len) = get(i);
-                                    places.push((to_res(to_ref).as_raw() as usize, at, len));
-                                }
-                                copy_runs_into(places, same_dest, rs);
-                                let num_runs = rs.run_bounds.len();
-                                if num_runs == 0 {
-                                    return;
-                                }
-                                let mut class_counts = [(0u64, 0u64); COPY_CLASSES];
-                                let mut total_bytes = 0u64;
-                                exec_lists.clear();
-                                closed_lists.clear();
-                                for r in 0..num_runs {
-                                    let (start, end) = rs.run_bounds[r];
-                                    let Some((lease, list)) = self.small_list() else {
-                                        fail(format_args!("no host list for graphics-queue copies"));
-                                    };
-                                    crate::cardzones::layer(&list, true, "layer: copies on graphics");
-                                    let built = unsafe {
-                                        (|| -> windows::core::Result<ID3D12CommandList> {
-                                            if do_merge {
-                                                // Batch copies by destination buffer and merge adjacent ones
-                                                batch_indices.clear();
-                                                batch_indices.extend_from_slice(&rs.runs_data[start..end]);
-
-                                                // Sort by destination buffer, then by offset
-                                                batch_indices.sort_unstable_by(|&a, &b| {
-                                                    let (_, to_ref_a, _, _, at_a, _) = get(a);
-                                                    let (_, to_ref_b, _, _, at_b, _) = get(b);
-                                                    let raw_a = to_res(to_ref_a).as_raw() as usize;
-                                                    let raw_b = to_res(to_ref_b).as_raw() as usize;
-                                                    raw_a.cmp(&raw_b).then_with(|| at_a.cmp(&at_b))
-                                                });
-
-                                                // Merge truly adjacent copies to the same destination+source buffers.
-                                                // Adjacent means: destination ranges touch AND source offsets are sequential.
-                                                // Overlapping copies are already handled by copy_runs_into (covered copies removed).
-                                                merged.clear();
-                                                let mut i = 0;
-                                                while i < batch_indices.len() {
-                                                    let idx = batch_indices[i];
-                                                    let (class, to_ref, from, offset, at, len) = get(idx);
-                                                    class_counts[class as usize].0 += 1;
-                                                    class_counts[class as usize].1 += len;
-                                                    total_bytes += len;
-
-                                                    let to_raw = to_res(to_ref).as_raw() as usize;
-                                                    let from_raw = from.as_raw() as usize;
-
-                                                    let mut merged_len = len;
-                                                    let merged_at = at;
-                                                    let merged_offset = offset;
-                                                    let mut j = i + 1;
-
-                                                    while j < batch_indices.len() {
-                                                        let next_idx = batch_indices[j];
-                                                        let (_, next_to_ref, next_from, next_offset, next_at, next_len) = get(next_idx);
-                                                        let next_to_raw = to_res(next_to_ref).as_raw() as usize;
-                                                        let next_from_raw = next_from.as_raw() as usize;
-
-                                                        // Can only merge if same destination and source buffers
-                                                        if next_to_raw != to_raw || next_from_raw != from_raw {
-                                                            break;
-                                                        }
-
-                                                        // Only merge if truly adjacent: destination ranges touch
-                                                        // AND source offsets are sequential (no gap, no overlap)
-                                                        if next_at == merged_at + merged_len
-                                                            && next_offset == merged_offset + merged_len
-                                                        {
-                                                            merged_len += next_len;
-                                                            j += 1;
-                                                        } else {
-                                                            break;
-                                                        }
-                                                    }
-
-                                                    merged.push((idx, merged_offset, merged_at, merged_len, class as u64));
-                                                    i = j;
-                                                }
-
-                                                // Emit merged copies
-                                                for &(idx, offset, at, len, _) in merged.iter() {
-                                                    let (_, to_ref, from, _, _, _) = get(idx);
-                                                    list.CopyBufferRegion(
-                                                        to_res(to_ref),
-                                                        at,
-                                                        from,
-                                                        offset,
-                                                        len,
-                                                    );
-                                                }
-                                            } else {
-                                                // No merging: emit copies in original order (with simple adjacent-run merge)
-                                                let mut pend: Option<(
-                                                    &'a T,
-                                                    &'a ID3D12Resource,
-                                                    usize,
-                                                    usize,
-                                                    u64,
-                                                    u64,
-                                                    u64,
-                                                )> = None;
-                                                for &idx in &rs.runs_data[start..end] {
-                                                    let (class, to_ref, from, offset, at, len) = get(idx);
-                                                    class_counts[class as usize].0 += 1;
-                                                    class_counts[class as usize].1 += len;
-                                                    total_bytes += len;
-                                                    let to_raw = to_res(to_ref).as_raw() as usize;
-                                                    let from_raw = from.as_raw() as usize;
-                                                    if let Some((
-                                                        pt_ref,
-                                                        pf_ref,
-                                                        p_to,
-                                                        p_from,
-                                                        p_off,
-                                                        p_at,
-                                                        p_len,
-                                                    )) = pend
-                                                    {
-                                                        if p_to == to_raw
-                                                            && p_from == from_raw
-                                                            && p_at + p_len == at
-                                                            && p_off + p_len == offset
-                                                        {
-                                                            pend = Some((
-                                                                pt_ref,
-                                                                pf_ref,
-                                                                p_to,
-                                                                p_from,
-                                                                p_off,
-                                                                p_at,
-                                                                p_len + len,
-                                                            ));
-                                                            continue;
-                                                        }
-                                                        list.CopyBufferRegion(
-                                                            to_res(pt_ref),
-                                                            p_at,
-                                                            pf_ref,
-                                                            p_off,
-                                                            p_len,
-                                                        );
-                                                    }
-                                                    pend = Some((
-                                                        to_ref, from, to_raw, from_raw, offset, at, len,
-                                                    ));
-                                                }
-                                                if let Some((pt_ref, pf_ref, _, _, p_off, p_at, p_len)) =
-                                                    pend
-                                                {
-                                                    list.CopyBufferRegion(
-                                                        to_res(pt_ref),
-                                                        p_at,
-                                                        pf_ref,
-                                                        p_off,
-                                                        p_len,
-                                                    );
-                                                }
-                                            }
-
-                                            if folding {
-                                                finish_uploads(
-                                                    &list,
-                                                    rs.runs_data[start..end]
-                                                        .iter()
-                                                        .map(|&i| to_res(get(i).1)),
-                                                );
-                                            }
-                                            crate::cardzones::layer_close(&list);
-                                            list.Close()?;
-                                            list.cast()
-                                        })()
-                                    };
-                                    let cmd = match built {
-                                        Ok(cmd) => cmd,
-                                        Err(e) => fail(format_args!(
-                                            "copies could not be sent on the graphics queue ({e})"
-                                        )),
-                                    };
-                                    if do_ecl_batch {
-                                        exec_lists.push(Some(cmd));
-                                        closed_lists.push((lease, list));
-                                    } else {
-                                        crate::submitzones::host(|| unsafe {
-                                            crate::paging::execute(
-                                                &self.queues[crate::queues::GRAPHICS],
-                                                &[Some(cmd)],
-                                            )
+                ECL_SCRATCH.with_borrow_mut(|exec_lists| {
+                    CLOSED_SCRATCH.with_borrow_mut(|closed_lists| {
+                        places.clear();
+                        for i in 0..count {
+                            let (_, to_ref, _, _, at, len) = get(i);
+                            places.push((to_res(to_ref).as_raw() as usize, at, len));
+                        }
+                        copy_runs_into(places, same_dest, rs);
+                        let num_runs = rs.run_bounds.len();
+                        if num_runs == 0 {
+                            return;
+                        }
+                        let mut class_counts = [(0u64, 0u64); COPY_CLASSES];
+                        let mut total_bytes = 0u64;
+                        exec_lists.clear();
+                        closed_lists.clear();
+                        for r in 0..num_runs {
+                            let (start, end) = rs.run_bounds[r];
+                            let Some((lease, list)) = self.small_list() else {
+                                fail(format_args!("no host list for graphics-queue copies"));
+                            };
+                            crate::cardzones::layer(&list, true, "layer: copies on graphics");
+                            let built = unsafe {
+                                (|| -> windows::core::Result<ID3D12CommandList> {
+                                    // Within a run, destinations are disjoint. Sort only
+                                    // the retained indices, using the existing placement keys.
+                                    let indices = &mut rs.runs_data[start..end];
+                                    if do_merge {
+                                        indices.sort_unstable_by_key(|&i| {
+                                            let (buffer, at, _) = places[i];
+                                            (buffer, at)
                                         });
-                                        self.card_sent(crate::queues::GRAPHICS);
-                                        keep_small(number, (lease, list), Vec::new());
                                     }
-                                }
-                                if do_ecl_batch && !exec_lists.is_empty() {
-                                    // Route through layer_execute so graphics-queue copies can
-                                    // coalesce into the submission's prefix ECL when active.
-                                    self.queue_layer(exec_lists, true);
-                                    for (lease, list) in closed_lists.drain(..) {
-                                        keep_small(number, (lease, list), Vec::new());
+                                    // Credit each surviving write before adjacent commands
+                                    // coalesce, even when they came from different classes.
+                                    let mut pend: Option<(
+                                        &'a T,
+                                        &'a ID3D12Resource,
+                                        usize,
+                                        usize,
+                                        u64,
+                                        u64,
+                                        u64,
+                                    )> = None;
+                                    for &idx in indices.iter() {
+                                        let (class, to_ref, from, offset, at, len) = get(idx);
+                                        class_counts[class as usize].0 += 1;
+                                        class_counts[class as usize].1 += len;
+                                        total_bytes += len;
+                                        let to_raw = to_res(to_ref).as_raw() as usize;
+                                        let from_raw = from.as_raw() as usize;
+                                        if let Some((
+                                            pt_ref,
+                                            pf_ref,
+                                            p_to,
+                                            p_from,
+                                            p_off,
+                                            p_at,
+                                            p_len,
+                                        )) = pend
+                                        {
+                                            if p_to == to_raw
+                                                && p_from == from_raw
+                                                && p_at + p_len == at
+                                                && p_off + p_len == offset
+                                            {
+                                                pend = Some((
+                                                    pt_ref,
+                                                    pf_ref,
+                                                    p_to,
+                                                    p_from,
+                                                    p_off,
+                                                    p_at,
+                                                    p_len + len,
+                                                ));
+                                                continue;
+                                            }
+                                            list.CopyBufferRegion(
+                                                to_res(pt_ref),
+                                                p_at,
+                                                pf_ref,
+                                                p_off,
+                                                p_len,
+                                            );
+                                        }
+                                        pend = Some((
+                                            to_ref, from, to_raw, from_raw, offset, at, len,
+                                        ));
                                     }
-                                    exec_lists.clear();
-                                }
-                                for (k, &(cnt, bytes)) in class_counts.iter().enumerate() {
-                                    if cnt != 0 {
-                                        COPY_COUNTS[2 * k].fetch_add(cnt, Ordering::Relaxed);
-                                        COPY_COUNTS[2 * k + 1].fetch_add(bytes, Ordering::Relaxed);
+                                    if let Some((pt_ref, pf_ref, _, _, p_off, p_at, p_len)) =
+                                        pend
+                                    {
+                                        list.CopyBufferRegion(
+                                            to_res(pt_ref),
+                                            p_at,
+                                            pf_ref,
+                                            p_off,
+                                            p_len,
+                                        );
                                     }
-                                }
-                                COPY_STATS[3].fetch_add(num_runs as u64, Ordering::Relaxed);
-                                COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
-                                COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
-                                COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
-                            });
-                        });
+                                    if folding {
+                                        finish_uploads(
+                                            &list,
+                                            rs.runs_data[start..end]
+                                                .iter()
+                                                .map(|&i| to_res(get(i).1)),
+                                        );
+                                    }
+                                    crate::cardzones::layer_close(&list);
+                                    list.Close()?;
+                                    list.cast()
+                                })()
+                            };
+                            let cmd = match built {
+                                Ok(cmd) => cmd,
+                                Err(e) => fail(format_args!(
+                                    "copies could not be sent on the graphics queue ({e})"
+                                )),
+                            };
+                            if do_ecl_batch {
+                                exec_lists.push(Some(cmd));
+                                closed_lists.push((lease, list));
+                            } else {
+                                crate::submitzones::host(|| unsafe {
+                                    crate::paging::execute(
+                                        &self.queues[crate::queues::GRAPHICS],
+                                        &[Some(cmd)],
+                                    )
+                                });
+                                self.card_sent(crate::queues::GRAPHICS);
+                                keep_small(number, (lease, list), Vec::new());
+                            }
+                        }
+                        if do_ecl_batch && !exec_lists.is_empty() {
+                            // Route through layer_execute so graphics-queue copies can
+                            // coalesce into the submission's prefix ECL when active.
+                            self.queue_layer(exec_lists, true);
+                            for (lease, list) in closed_lists.drain(..) {
+                                keep_small(number, (lease, list), Vec::new());
+                            }
+                            exec_lists.clear();
+                        }
+                        for (k, &(cnt, bytes)) in class_counts.iter().enumerate() {
+                            if cnt != 0 {
+                                COPY_COUNTS[2 * k].fetch_add(cnt, Ordering::Relaxed);
+                                COPY_COUNTS[2 * k + 1].fetch_add(bytes, Ordering::Relaxed);
+                            }
+                        }
+                        COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
+                        COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
+                        COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                        COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
                     });
                 });
             });
@@ -9930,6 +9856,8 @@ impl Host {
         if count == 0 {
             return;
         }
+        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
+        COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
         if !self.direct_uploads && self.uploads_on_graphics() {
             COPIES_ON_GRAPHICS.store(true, Ordering::Relaxed);
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
@@ -9941,9 +9869,7 @@ impl Host {
                 && (0..ordinary)
                     .any(|i| t.held_written.contains(&(to_res(get(i).1).as_raw() as usize)))
         });
-        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         if count == 1 {
-            COPY_STATS[1].fetch_add(1, Ordering::Relaxed);
             let t_rec = std::time::Instant::now();
             let (class, to_ref, from, offset, at, len) = get(0);
             let to = to_res(to_ref);
@@ -9984,7 +9910,6 @@ impl Host {
             self.uploaded();
             return;
         }
-        COPY_STATS[2].fetch_add(count as u64, Ordering::Relaxed);
         thread_local! {
             static PLACES_SCRATCH: std::cell::RefCell<Vec<(usize, u64, u64)>> =
                 const { std::cell::RefCell::new(Vec::new()) };
@@ -19083,7 +19008,7 @@ impl Meter {
                     hs[3] as f64 / 1000.0 / prof_frames,
                     cs[0] as f64 / prof_frames,
                     cs[1] as f64 / prof_frames,
-                    cs[2] as f64 / prof_frames,
+                    (cs[1] + cs[2]) as f64 / prof_frames,
                     cs[3] as f64 / prof_frames,
                     cs[4] as f64 / prof_frames,
                     cs[8] as f64 / (1024.0 * 1024.0) / prof_frames,
