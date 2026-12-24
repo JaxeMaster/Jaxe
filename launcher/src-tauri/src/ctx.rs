@@ -1,0 +1,135 @@
+//! What every part of the backend works with: the install, its settings, the running job, and the way to the window.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::cli::Options;
+use crate::hardware::Machine;
+use crate::install::Install;
+use crate::job::Jobs;
+use crate::settings::Settings;
+use crate::start::Game;
+use crate::store::{SaveError, Snapshot, Store};
+use crate::ui::Pick;
+
+/// Sent with a `Snapshot` when `jaxe.ini` changed other than by the window's own save.
+pub const SETTINGS_CHANGED: &str = "settings-changed";
+
+/// Sent with `{ name, value }` when something the window shows changed.
+const FACT: &str = "fact";
+
+/// The window, or what stands in for it.
+pub trait Window: Send + Sync {
+    fn emit(&self, event: &str, payload: Value);
+    fn pick(&self, pick: Pick) -> Option<PathBuf>;
+    /// Steps aside while the game runs, and comes back to the front.
+    fn show(&self, _on: bool) {}
+    /// The text in the task bar.
+    fn title(&self, _text: &str) {}
+    /// Closes the launcher, after an update for one.
+    fn exit(&self) {}
+}
+
+/// No window, for `-NoGui`.
+pub struct NoWindow;
+
+impl Window for NoWindow {
+    fn emit(&self, _: &str, _: Value) {}
+
+    fn pick(&self, _: Pick) -> Option<PathBuf> {
+        None
+    }
+}
+
+pub struct Ctx {
+    pub install: Install,
+    pub store: Store,
+    pub jobs: Jobs,
+    pub machine: Machine,
+    pub game: Game,
+    pub options: Options,
+    pub window: Box<dyn Window>,
+    facts: Mutex<BTreeMap<&'static str, Value>>,
+    touched: SyncSender<()>,
+    touches: Mutex<Receiver<()>>,
+}
+
+impl Ctx {
+    pub fn new(install: Install, options: Options, window: Box<dyn Window>) -> Arc<Self> {
+        let store = Store::new(install.ini());
+        let (touched, touches) = sync_channel(1);
+        Arc::new(Self {
+            install,
+            store,
+            jobs: Jobs::default(),
+            machine: Machine::default(),
+            game: Game::default(),
+            options,
+            window,
+            facts: Mutex::default(),
+            touched,
+            touches: Mutex::new(touches),
+        })
+    }
+
+    pub fn emit(&self, event: &str, payload: &impl Serialize) {
+        let payload = serde_json::to_value(payload).expect("events are plain data");
+        self.window.emit(event, payload);
+    }
+
+    /// Asks for a file or a folder. Waits, so never on the main thread.
+    pub fn pick(&self, pick: Pick) -> Option<PathBuf> {
+        self.window.pick(pick)
+    }
+
+    /// The settings as `jaxe.ini` has them now.
+    pub fn settings(&self) -> Settings {
+        self.store.settings()
+    }
+
+    /// Saves settings of the launcher's own accord, such as a game folder, and shows them in the window.
+    pub fn change(&self, changes: &[(&str, &str)]) -> Result<Snapshot, SaveError> {
+        let snapshot = self.store.put(changes)?;
+        self.emit(SETTINGS_CHANGED, &snapshot);
+        self.touch();
+        Ok(snapshot)
+    }
+
+    /// Something the window shows: `null` until it is known. It is told when the value is another one.
+    pub fn fact(&self, name: &'static str, value: &impl Serialize) {
+        let value = serde_json::to_value(value).expect("facts are plain data");
+        let mut facts = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        if facts.get(name) != Some(&value) {
+            facts.insert(name, value.clone());
+            // Under the lock, so that two changes arrive in their order.
+            self.emit(FACT, &json!({ "name": name, "value": value }));
+        }
+    }
+
+    pub fn facts(&self) -> BTreeMap<&'static str, Value> {
+        self.facts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The settings or files the facts come from changed: `actions::refresh` runs soon, on its own thread.
+    pub fn touch(&self) {
+        // Full means that one is waiting already.
+        let _ = self.touched.try_send(());
+    }
+
+    /// Waits for the next `touch`.
+    pub fn wait_for_touch(&self) {
+        let _ = self
+            .touches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recv();
+    }
+}

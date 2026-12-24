@@ -1,4 +1,7 @@
-//! What the window may open outside itself. It names one of these; addresses and paths are only known here.
+//! What the launcher opens outside itself. The window names an `Item`; addresses and paths are only known here.
+
+use std::path::Path;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,18 +34,41 @@ pub fn open(item: Item, install: Option<&Install>) -> Result<(), OpenError> {
     }
 }
 
+/// An `https` address, in the player's browser.
+pub fn browse(address: &str) -> Result<(), OpenError> {
+    if !address.starts_with("https://") {
+        return Err(OpenError::Failed);
+    }
+    shell_open(address.as_ref())
+}
+
+/// A folder, in Explorer.
+pub fn folder(path: &Path) -> Result<(), OpenError> {
+    if !path.is_dir() {
+        return Err(OpenError::Missing);
+    }
+    shell_open(path.as_os_str())
+}
+
+/// A text file, in Notepad.
 #[cfg(windows)]
-fn browse(address: &str) -> Result<(), OpenError> {
+pub fn edit(file: &Path) -> Result<(), OpenError> {
+    run(Command::new(crate::process::system32("notepad.exe")).arg(file))
+}
+
+#[cfg(windows)]
+fn shell_open(what: &std::ffi::OsStr) -> Result<(), OpenError> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let (verb, address) = (wide("open"), wide(address));
+    let wide = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, what) = (wide("open".as_ref()), wide(what));
     let none = std::ptr::null();
     // SAFETY: both strings end in a zero and outlive the call; the other arguments may be null.
     let result = unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
             verb.as_ptr(),
-            address.as_ptr(),
+            what.as_ptr(),
             none,
             none,
             SW_SHOWNORMAL,
@@ -56,24 +82,14 @@ fn browse(address: &str) -> Result<(), OpenError> {
     }
 }
 
-#[cfg(windows)]
-fn edit(file: &std::path::Path) -> Result<(), OpenError> {
-    // With its folder: a bare name would first be looked up beside this program.
-    let windows = std::env::var_os("SystemRoot").ok_or(OpenError::Failed)?;
-    let notepad = std::path::Path::new(&windows)
-        .join("System32")
-        .join("notepad.exe");
-    run(std::process::Command::new(notepad).arg(file))
+#[cfg(not(windows))]
+fn shell_open(what: &std::ffi::OsStr) -> Result<(), OpenError> {
+    run(Command::new(OPENER).arg(what))
 }
 
 #[cfg(not(windows))]
-fn browse(address: &str) -> Result<(), OpenError> {
-    run(std::process::Command::new(OPENER).arg(address))
-}
-
-#[cfg(not(windows))]
-fn edit(file: &std::path::Path) -> Result<(), OpenError> {
-    run(std::process::Command::new(OPENER).arg(file))
+pub fn edit(file: &Path) -> Result<(), OpenError> {
+    run(Command::new(OPENER).arg(file))
 }
 
 #[cfg(not(windows))]
@@ -83,6 +99,6 @@ const OPENER: &str = if cfg!(target_os = "macos") {
     "xdg-open"
 };
 
-fn run(command: &mut std::process::Command) -> Result<(), OpenError> {
+fn run(command: &mut Command) -> Result<(), OpenError> {
     command.spawn().map(drop).map_err(|_| OpenError::Failed)
 }

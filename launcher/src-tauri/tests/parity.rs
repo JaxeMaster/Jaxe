@@ -7,29 +7,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 use jaxe_launcher::ini::Document;
 use jaxe_launcher::schema::schema;
 use jaxe_launcher::settings::Settings;
 use jaxe_launcher::store::Store;
+use jaxe_launcher::testing::powershell;
 
 type Pairs = Vec<(String, String)>;
-
-fn powershell() -> &'static str {
-    static FOUND: OnceLock<String> = OnceLock::new();
-    FOUND.get_or_init(|| {
-        let named = std::env::var("JAXE_PWSH").ok();
-        let names = named.map_or_else(|| vec!["pwsh".into(), "powershell.exe".into()], |n| vec![n]);
-        names
-            .into_iter()
-            .find(|name| {
-                let run = Command::new(name).args(["-NoProfile", "-Command", "exit 0"]).status();
-                run.is_ok_and(|status| status.success())
-            })
-            .expect("PowerShell is needed to compare with release/jaxe.ps1: install it or set JAXE_PWSH")
-    })
-}
 
 /// A folder with a `jaxe.ini`, removed afterwards.
 struct Case(PathBuf);

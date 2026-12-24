@@ -20,10 +20,9 @@ impl Settings {
                 .map(|(key, value)| (key.as_str(), doc.get(key).unwrap_or(value).to_owned()))
                 .collect(),
         );
-        let is = |s: &Self, key: &str, value: &str| s.get(key).eq_ignore_ascii_case(value);
 
         // Profile and Monitor picks from before the rules changed keep their meaning.
-        if !is(&s, "ProfileRules", "Updated") {
+        if !s.is("ProfileRules", "Updated") {
             s.set("ProfileRules", "Classic");
         }
         // Older versions saved the picker's label: "Español (Spanish)".
@@ -31,7 +30,7 @@ impl Settings {
         s.set("Language", &language);
         if !["Auto", "Off", "Aggressive"]
             .iter()
-            .any(|v| is(&s, "FlickerProtection", v))
+            .any(|v| s.is("FlickerProtection", v))
         {
             s.set("FlickerProtection", "Auto");
         }
@@ -62,7 +61,7 @@ impl Settings {
         if s.get("Console").to_ascii_lowercase().contains("ultra") {
             s.set("Console", "Profile");
         }
-        if is(&s, "Profile", "Ultra") {
+        if s.is("Profile", "Ultra") {
             s.set("Profile", "Auto");
         }
         s.set("ShowUltraPill", "Off");
@@ -80,11 +79,22 @@ impl Settings {
             .map_or("", |(_, v)| v)
     }
 
+    /// Whether a setting that is On or Off is on, whatever its case, as PowerShell compares.
+    pub fn on(&self, key: &str) -> bool {
+        self.is(key, "On")
+    }
+
+    /// `$s.Key -eq 'value'`: without regard to case.
+    pub fn is(&self, key: &str, value: &str) -> bool {
+        self.get(key).eq_ignore_ascii_case(value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str)> {
         self.0.iter().map(|(k, v)| (*k, v.as_str()))
     }
 
-    fn set(&mut self, key: &str, value: &str) {
+    /// Changes this copy only; `Ctx::change` saves.
+    pub fn set(&mut self, key: &str, value: &str) {
         if let Some((_, slot)) = self.0.iter_mut().find(|(k, _)| *k == key) {
             value.clone_into(slot);
         }

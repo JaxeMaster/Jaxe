@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
+use crate::files::write_new;
 use crate::ini::Document;
 use crate::schema::schema;
 use crate::settings::{Settings, apply};
@@ -25,8 +26,7 @@ const PAUSE: Duration = Duration::from_millis(40);
 #[serde(rename_all = "lowercase")]
 pub enum State {
     Ready,
-    /// There is no `jaxe.ini`. The PowerShell launcher makes it at its first start, with settings picked for this
-    /// PC, and only does that while the file does not exist. So this launcher never creates it.
+    /// There is no `jaxe.ini` yet: the first start makes it, with settings picked for this PC (`Store::create`).
     Missing,
     Unreadable,
 }
@@ -97,9 +97,51 @@ impl Store {
             .map(|(k, v)| schema().accept(k, v).map(|v| (k.clone(), v)))
             .collect::<Option<_>>()
             .ok_or(SaveError::Refused)?;
+        self.write(&changes)
+    }
+
+    /// Saves settings of the launcher's own accord: any key of the schema, also those the window may not set.
+    pub fn put(&self, changes: &[(&str, &str)]) -> Result<Snapshot, SaveError> {
+        let known = |key: &str| schema().defaults.iter().any(|(k, _)| k == key);
+        let one_line = |value: &str| !value.contains(['\r', '\n']);
+        if !changes.iter().all(|(k, v)| known(k) && one_line(v)) {
+            return Err(SaveError::Refused);
+        }
+        let changes: Vec<_> = changes
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        self.write(&changes)
+    }
+
+    fn write(&self, changes: &[(String, String)]) -> Result<Snapshot, SaveError> {
         let mut seen = self.lock();
-        write(&self.path, &changes)?;
+        write(&self.path, changes)?;
         Ok(self.look(&mut seen))
+    }
+
+    /// Makes the file at the first start, complete as `Save-Settings` writes it. `Busy` when there is one by now.
+    pub fn create(&self, settings: &Settings) -> Result<Snapshot, SaveError> {
+        let mut seen = self.lock();
+        let mut doc = Document::default();
+        for (key, value) in settings.iter() {
+            doc.set(key, value);
+        }
+        match write_new(&self.path, &doc.encode()) {
+            Ok(()) => Ok(self.look(&mut seen)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(SaveError::Busy),
+            Err(_) => Err(SaveError::Failed),
+        }
+    }
+
+    /// The settings as the file has them now, defaults when it cannot be read.
+    pub fn settings(&self) -> Settings {
+        let bytes = read(&self.path).ok().flatten();
+        Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default())
+    }
+
+    pub fn exists(&self) -> bool {
+        self.path.is_file()
     }
 
     fn look(&self, seen: &mut Seen) -> Snapshot {

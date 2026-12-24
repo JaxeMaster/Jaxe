@@ -1,0 +1,121 @@
+//! For tests: a launcher over a temporary install, and the PowerShell launcher's own functions to compare with.
+
+use std::fs;
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde_json::Value;
+
+use crate::cli::Options;
+use crate::ctx::{Ctx, Window};
+use crate::install::Install;
+use crate::ui::Pick;
+
+type Events = Arc<Mutex<Vec<(String, Value)>>>;
+
+struct Recorder(Events);
+
+impl Window for Recorder {
+    fn emit(&self, event: &str, payload: Value) {
+        self.0.lock().unwrap().push((event.to_owned(), payload));
+    }
+
+    fn pick(&self, _: Pick) -> Option<PathBuf> {
+        None
+    }
+}
+
+pub struct Test {
+    pub ctx: Arc<Ctx>,
+    events: Events,
+    dir: PathBuf,
+}
+
+impl Test {
+    /// What the window was told so far.
+    pub fn events(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+
+    /// The folder that holds the install (`jaxe`) and the stand-in for `%LOCALAPPDATA%` (`local`).
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Writes a file under `dir()`, with its folders.
+    pub fn file(&self, path: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, content).unwrap();
+        path
+    }
+}
+
+impl Deref for Test {
+    type Target = Ctx;
+
+    fn deref(&self) -> &Ctx {
+        &self.ctx
+    }
+}
+
+impl Drop for Test {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// An empty install with a `jaxe.ini` of defaults. `name` must be the test's own.
+pub fn ctx(name: &str) -> Test {
+    let dir = std::env::temp_dir().join(format!("jaxe-test-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("jaxe");
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir_all(dir.join("local")).unwrap();
+    fs::write(root.join("jaxe.ps1"), "").unwrap();
+    fs::write(root.join("jaxe.ini"), "Theme=Red\r\n").unwrap();
+    let events = Events::default();
+    let install = Install::new(root, dir.join("local"));
+    let ctx = Ctx::new(
+        install,
+        Options::default(),
+        Box::new(Recorder(events.clone())),
+    );
+    Test { ctx, events, dir }
+}
+
+/// PowerShell: `JAXE_PWSH`, `pwsh` or `powershell.exe`. Tests that compare with `release/jaxe.ps1` fail without one
+/// rather than pass untested.
+pub fn powershell() -> &'static str {
+    static FOUND: OnceLock<String> = OnceLock::new();
+    FOUND.get_or_init(|| {
+        let named = std::env::var("JAXE_PWSH").ok();
+        let names = named.map_or_else(|| vec!["pwsh".into(), "powershell.exe".into()], |n| vec![n]);
+        names
+            .into_iter()
+            .find(|name| {
+                let run = Command::new(name).args(["-NoProfile", "-Command", "exit 0"]).status();
+                run.is_ok_and(|status| status.success())
+            })
+            .expect("PowerShell is needed to compare with release/jaxe.ps1: install it or set JAXE_PWSH")
+    })
+}
+
+/// Runs a script of `tools/` with these arguments and returns what it prints. It gets `-Release` by itself. Panics when
+/// it fails.
+pub fn script(name: &str, args: &[&str]) -> String {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let output = Command::new(powershell())
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(launcher.join("tools").join(name))
+        .arg("-Release")
+        .arg(launcher.join("..").join("release"))
+        .args(args)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{name}: {error}");
+    String::from_utf8(output.stdout).unwrap()
+}

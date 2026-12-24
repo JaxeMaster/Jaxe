@@ -1,5 +1,5 @@
-//! What the launcher knows about its settings: `schema/settings.json`, made from `release/jaxe.ps1` by `pnpm sync`, and
-//! `schema/ported.json`, the pages this launcher can already edit. The window reads the same two files.
+//! What the launcher knows about its settings: `schema/settings.json`, made from `release/jaxe.ps1` by `pnpm
+//! sync`. The window reads the same file.
 
 use std::sync::OnceLock;
 
@@ -37,7 +37,6 @@ pub struct Language {
 
 #[derive(Deserialize)]
 struct Page {
-    key: String,
     sections: Vec<Section>,
 }
 
@@ -52,11 +51,8 @@ struct Row {
     choices: Vec<String>,
 }
 
-#[derive(Deserialize)]
-struct Ported {
-    pages: Vec<String>,
-    rows: Vec<String>,
-}
+/// Settings the window shows and changes elsewhere than in a row.
+const OTHERS: [&str; 2] = ["Ultrawide", "CheckUpdatesOnPlay"];
 
 /// Longest text accepted for Advanced switches. Windows allows 32,767 characters for a whole environment.
 const LONGEST_SWITCHES: usize = 16_000;
@@ -69,38 +65,30 @@ pub fn schema() -> &'static Schema {
     })
 }
 
-fn ported() -> &'static Ported {
-    static PORTED: OnceLock<Ported> = OnceLock::new();
-    PORTED.get_or_init(|| {
-        serde_json::from_str(include_str!("../../schema/ported.json"))
-            .expect("schema/ported.json names pages and rows")
-    })
-}
-
 impl Schema {
-    fn rows(&self) -> impl Iterator<Item = (&Page, &Row)> {
-        self.pages.iter().flat_map(|page| {
-            page.sections
-                .iter()
-                .flat_map(move |s| s.rows.iter().map(move |r| (page, r)))
-        })
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.pages
+            .iter()
+            .flat_map(|page| &page.sections)
+            .flat_map(|section| &section.rows)
     }
 
     /// The keys the window gets to see: those with a row, and the few others it shows. A list of what is allowed,
     /// so the tester key, paths and whatever a later version adds never reach the web view by themselves.
     pub fn visible(&self) -> impl Iterator<Item = &str> {
-        self.rows()
-            .map(|(_, row)| row.key.as_str())
-            .chain(ported().rows.iter().map(String::as_str))
+        self.rows().map(|row| row.key.as_str()).chain(OTHERS)
     }
 
-    /// The value to save when the window may set `key` to `value`: a key of a ported page and one of its choices.
+    /// What a row offers; empty for a key without a row.
+    pub fn choices(&self, key: &str) -> &[String] {
+        let row = self.rows().find(|row| row.key == key);
+        row.map_or(&[], |row| &row.choices)
+    }
+
+    /// The value to save when the window may set `key` to `value`: a key with a row and one of its choices.
     pub fn accept(&self, key: &str, value: &str) -> Option<String> {
-        let row = self
-            .rows()
-            .find(|(page, row)| row.key == key && ported().pages.contains(&page.key))
-            .map(|(_, row)| row);
-        if row.is_none() && !ported().rows.iter().any(|k| k == key) {
+        let row = self.rows().find(|row| row.key == key);
+        if row.is_none() && !OTHERS.contains(&key) {
             return None;
         }
         let listed = |choices: &[String]| choices.iter().any(|c| c == value);
@@ -171,7 +159,7 @@ mod tests {
     }
 
     #[test]
-    fn only_choices_of_ported_pages_are_accepted() {
+    fn only_choices_of_a_row_are_accepted() {
         let accept = |k, v| schema().accept(k, v);
         assert_eq!(accept("Upscaler", "XeSS").as_deref(), Some("XeSS"));
         assert_eq!(accept("Upscaler", "xess"), None);
@@ -179,8 +167,7 @@ mod tests {
         assert_eq!(accept("Language", "日本語").as_deref(), Some("日本語"));
         assert_eq!(accept("Language", "日本語 (Japanese)"), None);
         assert_eq!(accept("CheckUpdatesOnPlay", "On").as_deref(), Some("On"));
-        // A page that is not ported yet, and a key there is not.
-        assert_eq!(accept("DrawDistance", "75%"), None);
+        assert_eq!(accept("DrawDistance", "75%").as_deref(), Some("75%"));
         assert_eq!(accept("Nonsense", "On"), None);
     }
 

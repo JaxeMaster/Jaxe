@@ -1,51 +1,141 @@
-//! The commands the window can call, and the watch on `jaxe.ini`. Nothing here takes a path, an address or a command
-//! line from the window.
+//! The commands the window can call, and what tells it about changes. Nothing here takes a path, an address or a
+//! command line from the window.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
+use crate::actions::{self, Refusal, Reply};
+use crate::cli::Options;
+use crate::ctx::{Ctx, SETTINGS_CHANGED, Window};
 use crate::install::Install;
 use crate::open::{Item, OpenError, open};
-use crate::store::{SaveError, Snapshot, Store};
+use crate::store::{SaveError, Snapshot};
+use crate::ui::{Pick, Picked};
 
-/// Sent with a `Snapshot` when another program changed `jaxe.ini`.
-const SETTINGS_CHANGED: &str = "settings-changed";
 const WATCH_EVERY: Duration = Duration::from_secs(1);
 
 /// `None` when there is no install around this program.
 pub struct Backend {
-    install: Option<Install>,
-    store: Option<Arc<Store>>,
+    ctx: Option<Arc<Ctx>>,
+    begun: AtomicBool,
 }
 
 impl Backend {
-    pub fn new(install: Option<Install>) -> Self {
-        let store = install.as_ref().map(|i| Arc::new(Store::new(i.ini())));
-        Self { install, store }
+    pub fn new<R: Runtime>(install: Option<Install>, options: Options, app: AppHandle<R>) -> Self {
+        let ctx = install.map(|install| Ctx::new(install, options, Box::new(Main(app))));
+        Self {
+            ctx,
+            begun: AtomicBool::new(false),
+        }
     }
 
-    pub fn install(&self) -> Option<&Install> {
-        self.install.as_ref()
-    }
-
-    /// Tells the window about changes from outside, for as long as the launcher runs.
-    pub fn watch<R: Runtime>(&self, app: AppHandle<R>) {
-        let Some(store) = self.store.clone() else {
+    /// Starts what runs beside the window, once it can hear about it: the watch on `jaxe.ini`, and the areas' own work.
+    fn begin(&self) {
+        let Some(ctx) = self
+            .ctx
+            .clone()
+            .filter(|_| !self.begun.swap(true, Ordering::Relaxed))
+        else {
             return;
         };
+        let watcher = ctx.clone();
         thread::spawn(move || {
             loop {
                 thread::sleep(WATCH_EVERY);
-                if let Some(snapshot) = store.poll() {
-                    let _ = app.emit(SETTINGS_CHANGED, snapshot);
+                if let Some(snapshot) = watcher.store.poll() {
+                    watcher.emit(SETTINGS_CHANGED, &snapshot);
+                    watcher.touch();
                 }
             }
         });
+        thread::spawn(move || {
+            actions::begin(&ctx);
+            loop {
+                actions::refresh(&ctx);
+                ctx.wait_for_touch();
+            }
+        });
+    }
+
+    /// Stops the running job and gives it time to put its files in order.
+    pub fn close(&self, limit: Duration) {
+        let Some(ctx) = &self.ctx else { return };
+        ctx.jobs.close();
+        let start = Instant::now();
+        while ctx.jobs.busy() && start.elapsed() < limit {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The launcher's window.
+struct Main<R: Runtime>(AppHandle<R>);
+
+impl<R: Runtime> Main<R> {
+    fn with(&self, act: impl FnOnce(tauri::WebviewWindow<R>)) {
+        if let Some(window) = self.0.get_webview_window("main") {
+            act(window);
+        }
+    }
+}
+
+impl<R: Runtime> Window for Main<R> {
+    fn emit(&self, event: &str, payload: Value) {
+        let _ = self.0.emit(event, payload);
+    }
+
+    fn pick(&self, pick: Pick) -> Option<PathBuf> {
+        let mut dialog = self.0.dialog().file();
+        if let Some(window) = self.0.get_webview_window("main") {
+            dialog = dialog.set_parent(&window);
+        }
+        if let Some(title) = pick.title {
+            dialog = dialog.set_title(title.english());
+        }
+        if let Some((name, extensions)) = pick.filter {
+            dialog = dialog.add_filter(name, extensions);
+        }
+        if let Some(start) = pick.start.filter(|dir| dir.is_dir()) {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(name) = pick.name {
+            dialog = dialog.set_file_name(name);
+        }
+        let picked = match pick.what {
+            Picked::Open => dialog.blocking_pick_file(),
+            Picked::Save => dialog.blocking_save_file(),
+            Picked::Folder => dialog.blocking_pick_folder(),
+        };
+        picked.and_then(|path: FilePath| path.into_path().ok())
+    }
+
+    fn show(&self, on: bool) {
+        self.with(|window| {
+            let _ = if on {
+                window.show().and_then(|()| window.set_focus())
+            } else {
+                window.hide()
+            };
+        });
+    }
+
+    fn title(&self, text: &str) {
+        self.with(|window| {
+            let _ = window.set_title(text);
+        });
+    }
+
+    fn exit(&self) {
+        self.0.exit(0);
     }
 }
 
@@ -56,15 +146,20 @@ pub struct Boot {
     rx6000: bool,
     /// `None` when no install was found.
     settings: Option<Snapshot>,
+    facts: BTreeMap<&'static str, Value>,
 }
 
 #[tauri::command(async)]
 pub fn boot(backend: State<'_, Backend>) -> Boot {
-    Boot {
-        version: backend.install().map(Install::version).unwrap_or_default(),
-        rx6000: backend.install().is_some_and(Install::has_rx6000_engine),
-        settings: backend.store.as_ref().map(|store| store.load()),
-    }
+    let ctx = backend.ctx.as_ref();
+    let boot = Boot {
+        version: ctx.map(|c| c.install.version()).unwrap_or_default(),
+        rx6000: ctx.is_some_and(|c| c.install.has_rx6000_engine()),
+        settings: ctx.map(|c| c.store.load()),
+        facts: ctx.map(|c| c.facts()).unwrap_or_default(),
+    };
+    backend.begin();
+    boot
 }
 
 #[tauri::command(async)]
@@ -72,14 +167,35 @@ pub fn save_settings(
     backend: State<'_, Backend>,
     changes: BTreeMap<String, String>,
 ) -> Result<Snapshot, SaveError> {
-    backend
-        .store
-        .as_ref()
-        .ok_or(SaveError::Missing)?
-        .save(&changes)
+    let ctx = backend.ctx.as_ref().ok_or(SaveError::Missing)?;
+    let snapshot = ctx.store.save(&changes)?;
+    ctx.touch();
+    Ok(snapshot)
 }
 
 #[tauri::command(async)]
 pub fn open_item(backend: State<'_, Backend>, item: Item) -> Result<(), OpenError> {
-    open(item, backend.install())
+    open(item, backend.ctx.as_ref().map(|c| &c.install))
+}
+
+/// Runs an action of an area, `area.action`.
+#[tauri::command(async)]
+pub fn run(backend: State<'_, Backend>, name: String, input: Value) -> Reply {
+    let ctx = backend.ctx.as_ref().ok_or(Refusal::Unknown)?;
+    actions::run(ctx, &name, input)
+}
+
+/// The button pressed in question `number` of a job; none when it was closed.
+#[tauri::command]
+pub fn answer(backend: State<'_, Backend>, job: u64, number: u64, button: Option<usize>) {
+    if let Some(ctx) = &backend.ctx {
+        ctx.jobs.answer(job, number, button);
+    }
+}
+
+#[tauri::command]
+pub fn cancel(backend: State<'_, Backend>) {
+    if let Some(ctx) = &backend.ctx {
+        ctx.jobs.cancel();
+    }
 }

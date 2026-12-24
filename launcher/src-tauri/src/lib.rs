@@ -1,20 +1,54 @@
 //! The jaxe launcher: a window over an install's `jaxe.ini`. It grows beside `release/jaxe.ps1` until it can replace
 //! it; `launcher/PORTING.md` says what is done.
 
+// TODO: goes when every area is there.
+#![allow(dead_code)]
+
+pub mod cli;
+pub mod ctx;
+pub mod files;
+pub mod hardware;
 pub mod ini;
+pub mod install;
+pub mod launch;
+pub mod pairs;
 pub mod schema;
 pub mod settings;
 pub mod store;
+pub mod testing;
+pub mod text;
+pub mod ui;
 
+mod actions;
+mod addons;
 mod backend;
-mod install;
+mod fixes;
+mod job;
+mod net;
+mod neural;
 mod open;
+mod play;
+mod process;
+mod reports;
+mod saves;
+mod shaders;
+mod start;
+mod title;
+mod transfer;
+mod tune;
+mod updates;
 mod window;
 
-use tauri::Manager;
+use std::time::Duration;
+
+use tauri::{Manager, RunEvent};
 
 use backend::Backend;
+use cli::Options;
 use install::{Install, ROOT_VARIABLE};
+
+/// How long a job may take to stop when the launcher closes, so that it does not leave half of its work.
+const STOPPING: Duration = Duration::from_secs(15);
 
 /// There is no jaxe for macOS, so there the window shows sample data and has no backend. With an install named for
 /// development it works on that one's files, which allows testing them without Windows.
@@ -26,21 +60,26 @@ pub fn run() {
     let preview = is_preview();
     let mut builder = tauri::Builder::default();
     if !preview {
-        builder = builder
-            .manage(Backend::new(Install::find()))
-            .invoke_handler(tauri::generate_handler![
-                backend::boot,
-                backend::save_settings,
-                backend::open_item,
-            ]);
+        builder =
+            builder
+                .plugin(tauri_plugin_dialog::init())
+                .invoke_handler(tauri::generate_handler![
+                    backend::boot,
+                    backend::save_settings,
+                    backend::open_item,
+                    backend::run,
+                    backend::answer,
+                    backend::cancel,
+                ]);
     }
     builder
         .setup(move |app| {
-            let backend = app.try_state::<Backend>();
-            let install = backend.as_ref().and_then(|b| b.install());
-            let title =
-                install.map_or_else(|| "jaxe+".to_owned(), |i| format!("jaxe+ {}", i.version()));
+            let install = if preview { None } else { Install::find() };
+            let title = install
+                .as_ref()
+                .map_or_else(|| "jaxe+".to_owned(), |i| format!("jaxe+ {}", i.version()));
             let theme = install
+                .as_ref()
                 .and_then(|i| std::fs::read(i.ini()).ok())
                 .map(|bytes| {
                     settings::Settings::read(&ini::Document::decode(&bytes))
@@ -48,12 +87,24 @@ pub fn run() {
                         .to_owned()
                 })
                 .unwrap_or_default();
-            window::create(app, &title, &theme, preview)?;
-            if let Some(backend) = backend {
-                backend.watch(app.handle().clone());
+            // Before the window, which asks for it at once.
+            if !preview {
+                app.manage(Backend::new(
+                    install,
+                    Options::default(),
+                    app.handle().clone(),
+                ));
             }
+            window::create(app, &title, &theme, preview)?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("the launcher's window could not be opened");
+        .build(tauri::generate_context!())
+        .expect("the launcher's window could not be opened")
+        .run(|app, event| {
+            if let RunEvent::Exit = event
+                && let Some(backend) = app.try_state::<Backend>()
+            {
+                backend.close(STOPPING);
+            }
+        });
 }
