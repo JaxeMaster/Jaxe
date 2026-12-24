@@ -337,6 +337,7 @@ pub fn texture_drop_placed() {
 
 pub(crate) mod auto;
 pub(crate) mod rx6000;
+pub(crate) mod rx7000;
 
 /// Additional distance-aware reduction for the band selected by the title.
 pub fn texture_drop_for_band(band: u32) -> u32 {

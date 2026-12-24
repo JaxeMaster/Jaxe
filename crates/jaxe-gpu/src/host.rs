@@ -374,7 +374,7 @@ static SMALL_PARTS: [std::sync::atomic::AtomicU64; 3] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 static TEX_PARTS: [std::sync::atomic::AtomicU64; 4] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-/// `(calls, one_calls, multi_copies, kept_runs, exec_lists, runs_us, rec_us, exec_us, bytes)`
+/// `(calls, one_calls, multi_copies, kept_ranges, exec_lists, runs_us, rec_us, exec_us, bytes)`
 static COPY_STATS: [std::sync::atomic::AtomicU64; 9] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 /// `(ops, created, barriers, find_us, rec_us, exec_us, post_us)`
@@ -676,6 +676,8 @@ pub(crate) enum CopyClass {
 
 /// How many [`CopyClass`]es there are.
 const COPY_CLASSES: usize = 4;
+
+static JOINT_UPLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
 /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
@@ -2309,28 +2311,24 @@ fn presents_ahead_line() {
     (p.presents, p.air, p.call, p.land) = (0, (0, 0), (0, 0), (0, 0, 0));
 }
 
+#[cfg(all(test, feature = "bench"))]
+mod clock_tests;
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the busy share in percent and completed idle time.
-fn card_clock_line(frames: f64, ms: f64) -> (f64, u64) {
+fn card_clock_line(frames: f64, ms: f64, previous: &mut bool) -> (f64, u64) {
     let raw = CARD_CLOCK_US
         .each_ref()
         .map(|c| c.swap(0, Ordering::Relaxed));
-    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
-    let busy = if ms > 0.0 {
-        (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
+    let waits = Host::card_clock_held_enabled();
+    let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2 && (crate::overlay::shown() || waits);
+    // Ignore the partial interval when the panel reopens. A zero idle
+    // counter without active watchers is not evidence of full occupancy.
+    let complete = std::mem::replace(previous, sampled) && sampled;
+    let card = clock_sample(raw, frames, ms, complete, waits);
+    let crate::perflog::Card { busy, idle, behind, stood, both, graphics, compute } = card;
     crate::draw::vrs::sample(busy, ms, stood);
-    crate::perflog::card(crate::perflog::Card {
-        busy,
-        idle,
-        behind,
-        stood,
-        both,
-        graphics,
-        compute,
-    });
+    crate::perflog::card(card);
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
@@ -2340,6 +2338,43 @@ fn card_clock_line(frames: f64, ms: f64) -> (f64, u64) {
         busy
     );
     (busy, raw[0])
+}
+
+fn clock_sample(
+    raw: [u64; 6],
+    frames: f64,
+    ms: f64,
+    complete: bool,
+    waits: bool,
+) -> crate::perflog::Card {
+    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
+    let valid = complete && ms.is_finite() && ms > 0.0 && frames.is_finite() && frames > 0.0;
+    let measured = |value| if valid { value } else { f64::NAN };
+    crate::perflog::Card {
+        busy: measured((100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0)),
+        idle: measured(idle),
+        behind: measured(behind),
+        // The submitting thread measures its own wait independently.
+        stood,
+        both: measured(both),
+        graphics: if waits { measured(graphics) } else { f64::NAN },
+        compute: if waits { measured(compute) } else { f64::NAN },
+    }
+}
+
+#[test]
+fn full_queue_samples_keep_busy_idle_and_submit_times_separate() {
+    let raw = [30_000, 12_000, 60_000, 420_000, 2_100, 1_500];
+    let card = clock_sample(raw, 30.0, 20.0, true, true);
+    assert_eq!((card.busy, card.idle, card.stood, card.both), (95., 1., 2., 14.));
+    assert_eq!((card.graphics, card.compute), (0.07, 0.05));
+    let partial = clock_sample(raw, 30.0, 20.0, false, true);
+    assert!(partial.busy.is_nan() && partial.both.is_nan() && partial.graphics.is_nan());
+    assert_eq!(partial.stood, 2.);
+    let panel = clock_sample([0; 6], 30.0, 20.0, true, false);
+    assert_eq!(panel.busy, 100.);
+    assert!(panel.graphics.is_nan() && panel.compute.is_nan());
+    assert!(clock_sample(raw, 30.0, 0., true, true).busy.is_nan());
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes), since the
@@ -3168,8 +3203,10 @@ fn create() -> windows::core::Result<Host> {
         crate::rt::adapter(vendor, device_id);
         crate::shader_replace::set_ray_binning_adapter(vendor, device_id);
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
-        crate::cardmem::auto::init(bytes, discrete_device(&device));
+        let discrete = discrete_device(&device);
+        crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        crate::cardmem::rx7000::init(vendor, device_id, discrete, &rx_name);
         jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         jaxe_shader::emit::set_host_rx6000(
@@ -9362,15 +9399,16 @@ impl Host {
     /// behind every compute flight the card may still run: the layer copies
     /// it back behind its writers, and no rule of the title's read so far
     /// orders a CPU write into it against that.
-    fn small_send(&self, number: u64) {
+    fn small_send(&self, number: u64) -> Vec<CopyUp> {
         let _zone = jaxe_tracy::zone!("small_send");
+        let mut pending = Vec::new();
         let owned = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
         } else {
             Vec::new()
         };
         if owned.is_empty() {
-            return;
+            return pending;
         }
         let (owned, up): (Vec<_>, Vec<_>) = owned
             .into_iter()
@@ -9391,7 +9429,12 @@ impl Host {
                     len: send.len,
                 })
                 .collect();
-            self.copy_send(number, &copies);
+            // Readback work must retain its position between these sends.
+            if owned.is_empty() && crate::heapfeed::queued() && self.stage_together() {
+                pending = copies;
+            } else {
+                self.copy_send(number, &copies);
+            }
             // Until this submission has finished (it is counted started),
             // whose queue runs behind the copies: the copies they go into,
             // and the upload buffers of their own (an arena's piece is kept
@@ -9404,7 +9447,7 @@ impl Host {
             }
         }
         if owned.is_empty() {
-            return;
+            return pending;
         }
         self.graphics_send(crate::queues::SEND_READBACK, |t| {
             owned
@@ -9463,6 +9506,7 @@ impl Host {
             held.push(send.copy);
         }
         keep_small(number, (lease, list), held);
+        pending
     }
 
     /// A list of the copy queue's for [`Host::copy_send`], open on one of
@@ -9591,7 +9635,6 @@ impl Host {
         // Order the graphics queue behind any in-flight compute work that may
         // touch the destinations; copies then run in graphics-queue order.
         self.graphics_send(crate::queues::SEND_READBACK, |_| false);
-        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         let do_merge = host_batch();
         let do_ecl_batch = copy_ecl_batch();
         let folding = do_ecl_batch && folding_uploads();
@@ -9609,10 +9652,6 @@ impl Host {
                     runs_data: Vec::new(),
                     run_bounds: Vec::new(),
                 });
-            static BATCH_SCRATCH: std::cell::RefCell<Vec<usize>> =
-                const { std::cell::RefCell::new(Vec::new()) };
-            static MERGED_SCRATCH: std::cell::RefCell<Vec<(usize, u64, u64, u64, u64)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
             static ECL_SCRATCH: std::cell::RefCell<Vec<Option<ID3D12CommandList>>> =
                 const { std::cell::RefCell::new(Vec::new()) };
             static CLOSED_SCRATCH: std::cell::RefCell<Vec<Small>> =
@@ -9620,227 +9659,158 @@ impl Host {
         }
         PLACES_SCRATCH.with_borrow_mut(|places| {
             RUNS_SCRATCH.with_borrow_mut(|rs| {
-                BATCH_SCRATCH.with_borrow_mut(|batch_indices| {
-                    MERGED_SCRATCH.with_borrow_mut(|merged| {
-                        ECL_SCRATCH.with_borrow_mut(|exec_lists| {
-                            CLOSED_SCRATCH.with_borrow_mut(|closed_lists| {
-                                places.clear();
-                                for i in 0..count {
-                                    let (_, to_ref, _, _, at, len) = get(i);
-                                    places.push((to_res(to_ref).as_raw() as usize, at, len));
-                                }
-                                copy_runs_into(places, same_dest, rs);
-                                let num_runs = rs.run_bounds.len();
-                                if num_runs == 0 {
-                                    return;
-                                }
-                                let mut class_counts = [(0u64, 0u64); COPY_CLASSES];
-                                let mut total_bytes = 0u64;
-                                exec_lists.clear();
-                                closed_lists.clear();
-                                for r in 0..num_runs {
-                                    let (start, end) = rs.run_bounds[r];
-                                    let Some((lease, list)) = self.small_list() else {
-                                        fail(format_args!("no host list for graphics-queue copies"));
-                                    };
-                                    crate::cardzones::layer(&list, true, "layer: copies on graphics");
-                                    let built = unsafe {
-                                        (|| -> windows::core::Result<ID3D12CommandList> {
-                                            if do_merge {
-                                                // Batch copies by destination buffer and merge adjacent ones
-                                                batch_indices.clear();
-                                                batch_indices.extend_from_slice(&rs.runs_data[start..end]);
-
-                                                // Sort by destination buffer, then by offset
-                                                batch_indices.sort_unstable_by(|&a, &b| {
-                                                    let (_, to_ref_a, _, _, at_a, _) = get(a);
-                                                    let (_, to_ref_b, _, _, at_b, _) = get(b);
-                                                    let raw_a = to_res(to_ref_a).as_raw() as usize;
-                                                    let raw_b = to_res(to_ref_b).as_raw() as usize;
-                                                    raw_a.cmp(&raw_b).then_with(|| at_a.cmp(&at_b))
-                                                });
-
-                                                // Merge truly adjacent copies to the same destination+source buffers.
-                                                // Adjacent means: destination ranges touch AND source offsets are sequential.
-                                                // Overlapping copies are already handled by copy_runs_into (covered copies removed).
-                                                merged.clear();
-                                                let mut i = 0;
-                                                while i < batch_indices.len() {
-                                                    let idx = batch_indices[i];
-                                                    let (class, to_ref, from, offset, at, len) = get(idx);
-                                                    class_counts[class as usize].0 += 1;
-                                                    class_counts[class as usize].1 += len;
-                                                    total_bytes += len;
-
-                                                    let to_raw = to_res(to_ref).as_raw() as usize;
-                                                    let from_raw = from.as_raw() as usize;
-
-                                                    let mut merged_len = len;
-                                                    let merged_at = at;
-                                                    let merged_offset = offset;
-                                                    let mut j = i + 1;
-
-                                                    while j < batch_indices.len() {
-                                                        let next_idx = batch_indices[j];
-                                                        let (_, next_to_ref, next_from, next_offset, next_at, next_len) = get(next_idx);
-                                                        let next_to_raw = to_res(next_to_ref).as_raw() as usize;
-                                                        let next_from_raw = next_from.as_raw() as usize;
-
-                                                        // Can only merge if same destination and source buffers
-                                                        if next_to_raw != to_raw || next_from_raw != from_raw {
-                                                            break;
-                                                        }
-
-                                                        // Only merge if truly adjacent: destination ranges touch
-                                                        // AND source offsets are sequential (no gap, no overlap)
-                                                        if next_at == merged_at + merged_len
-                                                            && next_offset == merged_offset + merged_len
-                                                        {
-                                                            merged_len += next_len;
-                                                            j += 1;
-                                                        } else {
-                                                            break;
-                                                        }
-                                                    }
-
-                                                    merged.push((idx, merged_offset, merged_at, merged_len, class as u64));
-                                                    i = j;
-                                                }
-
-                                                // Emit merged copies
-                                                for &(idx, offset, at, len, _) in merged.iter() {
-                                                    let (_, to_ref, from, _, _, _) = get(idx);
-                                                    list.CopyBufferRegion(
-                                                        to_res(to_ref),
-                                                        at,
-                                                        from,
-                                                        offset,
-                                                        len,
-                                                    );
-                                                }
-                                            } else {
-                                                // No merging: emit copies in original order (with simple adjacent-run merge)
-                                                let mut pend: Option<(
-                                                    &'a T,
-                                                    &'a ID3D12Resource,
-                                                    usize,
-                                                    usize,
-                                                    u64,
-                                                    u64,
-                                                    u64,
-                                                )> = None;
-                                                for &idx in &rs.runs_data[start..end] {
-                                                    let (class, to_ref, from, offset, at, len) = get(idx);
-                                                    class_counts[class as usize].0 += 1;
-                                                    class_counts[class as usize].1 += len;
-                                                    total_bytes += len;
-                                                    let to_raw = to_res(to_ref).as_raw() as usize;
-                                                    let from_raw = from.as_raw() as usize;
-                                                    if let Some((
-                                                        pt_ref,
-                                                        pf_ref,
-                                                        p_to,
-                                                        p_from,
-                                                        p_off,
-                                                        p_at,
-                                                        p_len,
-                                                    )) = pend
-                                                    {
-                                                        if p_to == to_raw
-                                                            && p_from == from_raw
-                                                            && p_at + p_len == at
-                                                            && p_off + p_len == offset
-                                                        {
-                                                            pend = Some((
-                                                                pt_ref,
-                                                                pf_ref,
-                                                                p_to,
-                                                                p_from,
-                                                                p_off,
-                                                                p_at,
-                                                                p_len + len,
-                                                            ));
-                                                            continue;
-                                                        }
-                                                        list.CopyBufferRegion(
-                                                            to_res(pt_ref),
-                                                            p_at,
-                                                            pf_ref,
-                                                            p_off,
-                                                            p_len,
-                                                        );
-                                                    }
-                                                    pend = Some((
-                                                        to_ref, from, to_raw, from_raw, offset, at, len,
-                                                    ));
-                                                }
-                                                if let Some((pt_ref, pf_ref, _, _, p_off, p_at, p_len)) =
-                                                    pend
-                                                {
-                                                    list.CopyBufferRegion(
-                                                        to_res(pt_ref),
-                                                        p_at,
-                                                        pf_ref,
-                                                        p_off,
-                                                        p_len,
-                                                    );
-                                                }
-                                            }
-
-                                            if folding {
-                                                finish_uploads(
-                                                    &list,
-                                                    rs.runs_data[start..end]
-                                                        .iter()
-                                                        .map(|&i| to_res(get(i).1)),
-                                                );
-                                            }
-                                            crate::cardzones::layer_close(&list);
-                                            list.Close()?;
-                                            list.cast()
-                                        })()
-                                    };
-                                    let cmd = match built {
-                                        Ok(cmd) => cmd,
-                                        Err(e) => fail(format_args!(
-                                            "copies could not be sent on the graphics queue ({e})"
-                                        )),
-                                    };
-                                    if do_ecl_batch {
-                                        exec_lists.push(Some(cmd));
-                                        closed_lists.push((lease, list));
-                                    } else {
-                                        crate::submitzones::host(|| unsafe {
-                                            crate::paging::execute(
-                                                &self.queues[crate::queues::GRAPHICS],
-                                                &[Some(cmd)],
-                                            )
+                ECL_SCRATCH.with_borrow_mut(|exec_lists| {
+                    CLOSED_SCRATCH.with_borrow_mut(|closed_lists| {
+                        places.clear();
+                        for i in 0..count {
+                            let (_, to_ref, _, _, at, len) = get(i);
+                            places.push((to_res(to_ref).as_raw() as usize, at, len));
+                        }
+                        copy_runs_into(places, same_dest, rs);
+                        let num_runs = rs.run_bounds.len();
+                        if num_runs == 0 {
+                            return;
+                        }
+                        let mut class_counts = [(0u64, 0u64); COPY_CLASSES];
+                        let mut total_bytes = 0u64;
+                        exec_lists.clear();
+                        closed_lists.clear();
+                        for r in 0..num_runs {
+                            let (start, end) = rs.run_bounds[r];
+                            let Some((lease, list)) = self.small_list() else {
+                                fail(format_args!("no host list for graphics-queue copies"));
+                            };
+                            crate::cardzones::layer(&list, true, "layer: copies on graphics");
+                            let built = unsafe {
+                                (|| -> windows::core::Result<ID3D12CommandList> {
+                                    // Within a run, destinations are disjoint. Sort only
+                                    // the retained indices, using the existing placement keys.
+                                    let indices = &mut rs.runs_data[start..end];
+                                    if do_merge {
+                                        indices.sort_unstable_by_key(|&i| {
+                                            let (buffer, at, _) = places[i];
+                                            (buffer, at)
                                         });
-                                        self.card_sent(crate::queues::GRAPHICS);
-                                        keep_small(number, (lease, list), Vec::new());
                                     }
-                                }
-                                if do_ecl_batch && !exec_lists.is_empty() {
-                                    // Route through layer_execute so graphics-queue copies can
-                                    // coalesce into the submission's prefix ECL when active.
-                                    self.queue_layer(exec_lists, true);
-                                    for (lease, list) in closed_lists.drain(..) {
-                                        keep_small(number, (lease, list), Vec::new());
+                                    // Credit each surviving write before adjacent commands
+                                    // coalesce, even when they came from different classes.
+                                    let mut pend: Option<(
+                                        &'a T,
+                                        &'a ID3D12Resource,
+                                        usize,
+                                        usize,
+                                        u64,
+                                        u64,
+                                        u64,
+                                    )> = None;
+                                    for &idx in indices.iter() {
+                                        let (class, to_ref, from, offset, at, len) = get(idx);
+                                        class_counts[class as usize].0 += 1;
+                                        class_counts[class as usize].1 += len;
+                                        total_bytes += len;
+                                        let to_raw = to_res(to_ref).as_raw() as usize;
+                                        let from_raw = from.as_raw() as usize;
+                                        if let Some((
+                                            pt_ref,
+                                            pf_ref,
+                                            p_to,
+                                            p_from,
+                                            p_off,
+                                            p_at,
+                                            p_len,
+                                        )) = pend
+                                        {
+                                            if p_to == to_raw
+                                                && p_from == from_raw
+                                                && p_at + p_len == at
+                                                && p_off + p_len == offset
+                                            {
+                                                pend = Some((
+                                                    pt_ref,
+                                                    pf_ref,
+                                                    p_to,
+                                                    p_from,
+                                                    p_off,
+                                                    p_at,
+                                                    p_len + len,
+                                                ));
+                                                continue;
+                                            }
+                                            list.CopyBufferRegion(
+                                                to_res(pt_ref),
+                                                p_at,
+                                                pf_ref,
+                                                p_off,
+                                                p_len,
+                                            );
+                                        }
+                                        pend = Some((
+                                            to_ref, from, to_raw, from_raw, offset, at, len,
+                                        ));
                                     }
-                                    exec_lists.clear();
-                                }
-                                for (k, &(cnt, bytes)) in class_counts.iter().enumerate() {
-                                    if cnt != 0 {
-                                        COPY_COUNTS[2 * k].fetch_add(cnt, Ordering::Relaxed);
-                                        COPY_COUNTS[2 * k + 1].fetch_add(bytes, Ordering::Relaxed);
+                                    if let Some((pt_ref, pf_ref, _, _, p_off, p_at, p_len)) =
+                                        pend
+                                    {
+                                        list.CopyBufferRegion(
+                                            to_res(pt_ref),
+                                            p_at,
+                                            pf_ref,
+                                            p_off,
+                                            p_len,
+                                        );
                                     }
-                                }
-                                COPY_STATS[3].fetch_add(num_runs as u64, Ordering::Relaxed);
-                                COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
-                                COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
-                                COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
-                            });
-                        });
+                                    if folding {
+                                        finish_uploads(
+                                            &list,
+                                            rs.runs_data[start..end]
+                                                .iter()
+                                                .map(|&i| to_res(get(i).1)),
+                                        );
+                                    }
+                                    crate::cardzones::layer_close(&list);
+                                    list.Close()?;
+                                    list.cast()
+                                })()
+                            };
+                            let cmd = match built {
+                                Ok(cmd) => cmd,
+                                Err(e) => fail(format_args!(
+                                    "copies could not be sent on the graphics queue ({e})"
+                                )),
+                            };
+                            if do_ecl_batch {
+                                exec_lists.push(Some(cmd));
+                                closed_lists.push((lease, list));
+                            } else {
+                                crate::submitzones::host(|| unsafe {
+                                    crate::paging::execute(
+                                        &self.queues[crate::queues::GRAPHICS],
+                                        &[Some(cmd)],
+                                    )
+                                });
+                                self.card_sent(crate::queues::GRAPHICS);
+                                keep_small(number, (lease, list), Vec::new());
+                            }
+                        }
+                        if do_ecl_batch && !exec_lists.is_empty() {
+                            // Route through layer_execute so graphics-queue copies can
+                            // coalesce into the submission's prefix ECL when active.
+                            self.queue_layer(exec_lists, true);
+                            for (lease, list) in closed_lists.drain(..) {
+                                keep_small(number, (lease, list), Vec::new());
+                            }
+                            exec_lists.clear();
+                        }
+                        for (k, &(cnt, bytes)) in class_counts.iter().enumerate() {
+                            if cnt != 0 {
+                                COPY_COUNTS[2 * k].fetch_add(cnt, Ordering::Relaxed);
+                                COPY_COUNTS[2 * k + 1].fetch_add(bytes, Ordering::Relaxed);
+                            }
+                        }
+                        COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
+                        COPY_STATS[4].fetch_add(num_runs as u64, Ordering::Relaxed);
+                        COPY_STATS[8].fetch_add(total_bytes, Ordering::Relaxed);
+                        COPY_COUNTS[COPY_LIST_COUNT].fetch_add(num_runs as u64, Ordering::Relaxed);
                     });
                 });
             });
@@ -9854,6 +9824,12 @@ impl Host {
     fn uploads_on_graphics(&self) -> bool {
         copy_on_graphics()
             && self.signalled[crate::queues::COMPUTE].load(Ordering::Relaxed) == 0
+    }
+
+    fn stage_together(&self) -> bool {
+        crate::cardmem::rx7000::options().staged_batch
+            && !self.direct_uploads
+            && !self.uploads_on_graphics()
     }
 
     fn upload_kind(&self) -> usize {
@@ -9900,31 +9876,34 @@ impl Host {
         }
     }
 
-    /// Common implementation for [`Host::copy_send`] and [`Host::copy_send_same`].
+    /// The last ordered_heap entries are disjoint CPU-owned writes to
+    /// one resource independent of every preceding destination.
     fn copy_send_raw<'a, T: 'a>(
         &self,
         number: u64,
         count: usize,
         same_dest: bool,
+        ordered_heap: usize,
         get: impl Fn(usize) -> (CopyClass, &'a T, &'a ID3D12Resource, u64, u64, u64),
         to_res: impl Fn(&'a T) -> &'a ID3D12Resource,
     ) {
         if count == 0 {
             return;
         }
+        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
+        COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
         if !self.direct_uploads && self.uploads_on_graphics() {
             COPIES_ON_GRAPHICS.store(true, Ordering::Relaxed);
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
             return;
         }
+        let ordinary = count - ordered_heap;
         self.order_uploads(get(0).0, |t| {
             !t.held_written.is_empty()
-                && (0..count)
+                && (0..ordinary)
                     .any(|i| t.held_written.contains(&(to_res(get(i).1).as_raw() as usize)))
         });
-        COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         if count == 1 {
-            COPY_STATS[1].fetch_add(1, Ordering::Relaxed);
             let t_rec = std::time::Instant::now();
             let (class, to_ref, from, offset, at, len) = get(0);
             let to = to_res(to_ref);
@@ -9965,7 +9944,6 @@ impl Host {
             self.uploaded();
             return;
         }
-        COPY_STATS[2].fetch_add(count as u64, Ordering::Relaxed);
         thread_local! {
             static PLACES_SCRATCH: std::cell::RefCell<Vec<(usize, u64, u64)>> =
                 const { std::cell::RefCell::new(Vec::new()) };
@@ -9991,11 +9969,21 @@ impl Host {
             RUNS_SCRATCH.with_borrow_mut(|rs| {
                 let t_runs = std::time::Instant::now();
                 places.clear();
-                for i in 0..count {
+                for i in 0..ordinary {
                     let (_, to_ref, _, _, at, len) = get(i);
                     places.push((to_res(to_ref).as_raw() as usize, at, len));
                 }
                 copy_runs_into(places, same_dest, rs);
+                if ordered_heap != 0 {
+                    // Append to the last list. Preserve all prefix splits
+                    // and the removal of superseded writes in that prefix.
+                    rs.runs_data.extend(ordinary..count);
+                    if let Some((_, end)) = rs.run_bounds.last_mut() {
+                        *end = rs.runs_data.len();
+                    } else {
+                        rs.run_bounds.push((0, ordered_heap));
+                    }
+                }
                 let runs_us = t_runs.elapsed().as_micros() as u64;
                 COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
                 COPY_STATS[5].fetch_add(runs_us, Ordering::Relaxed);
@@ -10148,6 +10136,59 @@ impl Host {
         });
     }
 
+    /// The heap planner lends its sources through recording. Only extend
+    /// a dedicated copy batch when the heap cannot alias another write.
+    pub(crate) fn copy_send_heap<'a>(
+        &self,
+        number: u64,
+        before: &'a [CopyUp],
+        to: &'a ID3D12Resource,
+        count: usize,
+        get: impl Fn(usize) -> (&'a ID3D12Resource, u64, u64, u64),
+    ) {
+        let _zone = jaxe_tracy::zone!("copy_send_heap");
+        let mut end = 0;
+        let ordered = count > 0
+            && self.stage_together()
+            && before.iter().all(|c| {
+                matches!(c.class, CopyClass::Taken | CopyClass::Object)
+                    && c.to.as_raw() != to.as_raw()
+            })
+            && (0..count).all(|i| {
+                let (_, _, at, len) = get(i);
+                let fits = len != 0 && at >= end;
+                end = at + len;
+                fits
+            });
+        let prefix = if ordered {
+            if !before.is_empty() {
+                JOINT_UPLOADS.fetch_add(1, Ordering::Relaxed);
+            }
+            before
+        } else {
+            if !before.is_empty() {
+                self.copy_send(number, before);
+            }
+            &[]
+        };
+        self.copy_send_raw(
+            number,
+            prefix.len() + count,
+            prefix.is_empty(),
+            if ordered { count } else { 0 },
+            |i| {
+                if let Some(c) = prefix.get(i) {
+                    (c.class, &c.to, &c.from, c.offset, c.at, c.len)
+                } else {
+                    let (from, offset, at, len) = get(i - prefix.len());
+                    (CopyClass::Heap, to, from, offset, at, len)
+                }
+            },
+            |t| t,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn copy_send_same(
         &self,
         number: u64,
@@ -10160,6 +10201,7 @@ impl Host {
             number,
             copies.len(),
             true,
+            0,
             |i| {
                 let (from, offset, at, len) = copies[i];
                 (class, to, from, offset, at, len)
@@ -10187,6 +10229,7 @@ impl Host {
             number,
             copies.len(),
             false,
+            0,
             |i| {
                 let c = &copies[i];
                 (c.class, &c.to, &c.from, c.offset, c.at, c.len)
@@ -13391,12 +13434,18 @@ impl Host {
             crate::pipeline::save_lists_soon();
         }
         crate::submitzones::to(crate::submitzones::Place::Begin);
+        #[cfg(feature = "bench")]
+        let begin = std::time::Instant::now();
         let behind = late && flying();
         // The slots that waited for a texture's host copy, before the
         // lists that may read them run.
         crate::descriptor::make_waiting();
+        #[cfg(feature = "bench")]
+        let descriptors = std::time::Instant::now();
         // The title's freed view slots whose lists have finished go back to its pool.
         crate::slotfree::send();
+        #[cfg(feature = "bench")]
+        let slots = std::time::Instant::now();
         let this_submission = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
         if dred_on() {
             for list in runs {
@@ -13441,7 +13490,11 @@ impl Host {
         // Uploads into title texture objects at the title's events
         // (`crate::texevents`, the video planes): on the queue ahead of
         // every list of this submission.
+        #[cfg(feature = "bench")]
+        let ordered = std::time::Instant::now();
         self.object_send(this_submission);
+        #[cfg(feature = "bench")]
+        let objects = std::time::Instant::now();
         // The ranges shaders write are counted for it (with the relay).
         crate::shadow::preparing(this_submission);
         let started = std::time::Instant::now();
@@ -13465,6 +13518,25 @@ impl Host {
         // wait for the card and the copy-back have their own places on the
         // frame line (one run showed them twice, "preparing" 250 ms for 135).
         let mut settled = std::time::Duration::ZERO;
+        // Split slow Begin intervals without per-submit logging in ordinary builds.
+        #[cfg(feature = "bench")]
+        {
+            let ready = std::time::Instant::now();
+            if (ready - begin).as_millis() >= 5 {
+                tracing::info!(
+                    submission = this_submission,
+                    queue,
+                    total_us = (ready - begin).as_micros() as u64,
+                    descriptors_us = (descriptors - begin).as_micros() as u64,
+                    slots_us = (slots - descriptors).as_micros() as u64,
+                    ordering_us = (ordered - slots).as_micros() as u64,
+                    objects_us = (objects - ordered).as_micros() as u64,
+                    shadow_us = (started - objects).as_micros() as u64,
+                    scratch_us = (ready - started).as_micros() as u64,
+                    "slow submission begin"
+                );
+            }
+        }
         crate::submitzones::to(crate::submitzones::Place::AskOnce);
         crate::vmcalls::set(crate::vmcalls::Phase::AskOnce);
         // One write-watch asking for everything the submission refreshes
@@ -13890,9 +13962,11 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         let ts0 = std::time::Instant::now();
-        if crate::shadow::owned_sends_waiting() {
-            self.small_send(this_submission);
-        }
+        let pending = if crate::shadow::owned_sends_waiting() {
+            self.small_send(this_submission)
+        } else {
+            Vec::new()
+        };
         SMALL_PARTS[0].fetch_add(ts0.elapsed().as_micros() as u64, Ordering::Relaxed);
         // `JAXE_OBJECT_DIRECT=1`: past the last take of queued object uploads,
         // cut this submission so in-place direct writes decided before it drain
@@ -13905,9 +13979,10 @@ impl Host {
         for list in runs {
             crate::uploadjournal::note(3, list.id(), 0, this_submission);
         }
-        if crate::heapfeed::queued() {
-            crate::heapfeed::send(self, this_submission);
+        if !pending.is_empty() || crate::heapfeed::queued() {
+            crate::heapfeed::send(self, this_submission, &pending);
         }
+        drop(pending);
         SMALL_PARTS[1].fetch_add(ts1.elapsed().as_micros() as u64, Ordering::Relaxed);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
@@ -18638,21 +18713,11 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        let (busy, idle_us) = card_clock_line(frames, ms);
+        let (busy, idle_us) = card_clock_line(frames, ms, &mut self.sampled_gpu);
         if let Some(trace) = &mut self.trace {
             trace.idle_taken += idle_us;
         }
-        // No idle measurements while the queue clock is off. Skip the first
-        // partial interval when the panel reopens.
-        let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2
-            && (crate::overlay::shown() || Host::card_clock_held_enabled());
-        let hud_busy = if sampled && self.sampled_gpu {
-            busy
-        } else {
-            f64::NAN
-        };
-        self.sampled_gpu = sampled;
-        crate::overlay::perf::second(hud_busy, ms);
+        crate::overlay::perf::second(busy, ms);
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
@@ -18945,6 +19010,10 @@ impl Meter {
                     rp[3],
                 );
                 let hs = crate::heapfeed::take_send_profile();
+                let joined = JOINT_UPLOADS.swap(0, Ordering::Relaxed);
+                if joined != 0 {
+                    tracing::info!(joined, "staged heap batches sharing a buffer submission");
+                }
                 let cs =
                     [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| COPY_STATS[i].swap(0, Ordering::Relaxed));
                 let ms = [0, 1, 2, 3, 4, 5, 6].map(|i| MIPS_STATS[i].swap(0, Ordering::Relaxed));
@@ -18963,7 +19032,7 @@ impl Meter {
                     hs[3] as f64 / 1000.0 / prof_frames,
                     cs[0] as f64 / prof_frames,
                     cs[1] as f64 / prof_frames,
-                    cs[2] as f64 / prof_frames,
+                    (cs[1] + cs[2]) as f64 / prof_frames,
                     cs[3] as f64 / prof_frames,
                     cs[4] as f64 / prof_frames,
                     cs[8] as f64 / (1024.0 * 1024.0) / prof_frames,

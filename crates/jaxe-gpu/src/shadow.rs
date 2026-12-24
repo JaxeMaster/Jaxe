@@ -2298,11 +2298,29 @@ impl Shadow {
     }
 
     // A GPU write need not dirty a CPU page. Only use ordinary CPU-authored mirrors.
-    pub(crate) fn static_rt_source(&self) -> bool {
-        !self.owned && !self.taken && !self.fed && !self.pieces
-            && self.uploaded.is_none() && self.readback.is_none()
-            && !self.unwatched() && !self.gpu_written.load(Ordering::Acquire)
-            && !self.writes_pending()
+    pub(crate) fn static_rt_source(&self) -> Result<u64, crate::rt::SourceMiss> {
+        use crate::rt::SourceMiss;
+        if self.pieces {
+            Err(SourceMiss::Mixed)
+        } else if self.fed {
+            Err(SourceMiss::Fed)
+        } else if self.taken {
+            Err(SourceMiss::Taken)
+        } else if self.uploaded.is_some() {
+            Err(SourceMiss::Uploaded)
+        } else if self.readback.is_some() {
+            Err(SourceMiss::Readback)
+        } else if self.owned {
+            Err(SourceMiss::Owned)
+        } else if self.unwatched() {
+            Err(SourceMiss::Unwatched)
+        } else if self.gpu_written.load(Ordering::Acquire) {
+            Err(SourceMiss::GpuWritten)
+        } else if self.writes_pending() {
+            Err(SourceMiss::Pending)
+        } else {
+            Ok(self.id())
+        }
     }
 
     /// The copy's own number (see the field).

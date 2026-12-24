@@ -355,6 +355,8 @@ fn detail() {
     ] {
         let _ = write!(counts, " {name}={}", value.load(Relaxed));
     }
+    #[cfg(feature = "bench")]
+    crate::rt::append_build_profile(&mut counts);
     tracing::info!(%counts,inactive=%inactive.join(", "),"runtime activity");
 }
 

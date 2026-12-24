@@ -299,7 +299,6 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
     for slot in ready {
         // Before the push: once the pool has the slot, a view written there
         // on another thread is made at once and must find no hold.
-        crate::texevents::slot_returning(slot);
         crate::descriptor::view_slot_returning(slot);
         push(slot);
     }

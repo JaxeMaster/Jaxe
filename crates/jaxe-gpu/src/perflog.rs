@@ -187,12 +187,19 @@ pub(crate) fn second(s: &Second<'_>) {
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_default();
+    // Preserve unavailable clock fields as NaN. f64::max alone would
+    // silently turn an unavailable title idle time into a measured zero.
+    let title_idle = if c.idle.is_finite() && c.behind.is_finite() {
+        (c.idle - c.behind).max(0.0)
+    } else {
+        f64::NAN
+    };
     let clock = format!(
         ",{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}",
         c.busy,
         c.idle,
         c.behind,
-        (c.idle - c.behind).max(0.0),
+        title_idle,
         c.stood,
         c.both,
         c.graphics,
