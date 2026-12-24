@@ -327,7 +327,7 @@ impl Composer {
             uv: [0.0, 0.0, 1.0, 1.0],
             footprint: [factor as f32; 2],
         };
-        self.draw(cmd, pipeline, source, SAMPLED.0, (size.width, size.height), &placed, Some(key));
+        self.draw(cmd, pipeline, source, SAMPLED.0, (size.width, size.height), &placed, Some(key), 1.0);
     }
 }
 
