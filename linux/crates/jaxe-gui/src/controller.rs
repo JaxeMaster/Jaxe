@@ -171,13 +171,15 @@ impl NavigationInput {
 #[derive(Default)]
 struct Flags {
     focused: bool,
+    title_running: bool,
     dialogs: u32,
     stopped: bool,
     generation: u64,
 }
 impl Flags {
     fn token(&self) -> Option<u64> {
-        (self.focused && self.dialogs == 0 && !self.stopped).then_some(self.generation)
+        (self.focused && !self.title_running && self.dialogs == 0 && !self.stopped)
+            .then_some(self.generation)
     }
 }
 
@@ -233,6 +235,26 @@ impl FocusSession {
     }
 }
 thread_local! { static SESSION: std::cell::RefCell<Option<Arc<FocusSession>>> = const { std::cell::RefCell::new(None) }; }
+/// The title can start before the worker has its window, so whoever comes first makes the session.
+fn session() -> Arc<FocusSession> {
+    SESSION.with(|s| s.borrow_mut().get_or_insert_default().clone())
+}
+
+/// Whether a press on a controller reaches the launcher now.
+pub fn listens() -> bool {
+    session().token().is_some()
+}
+
+/// The controller belongs to the title while it runs, whichever window has the focus.
+pub fn title_running(running: bool) {
+    session().update(|flags| flags.title_running = running);
+}
+
+/// Hiding a window need not produce a focus-loss event.
+pub fn window_hidden() {
+    session().focused(false);
+}
+
 pub(crate) struct NativeDialog(Option<Arc<FocusSession>>);
 impl NativeDialog {
     pub(crate) fn suspend() -> Self {
@@ -253,11 +275,7 @@ impl Drop for NativeDialog {
 
 pub fn window_event(ui: &AppWindow, event: &WindowEvent) {
     match event {
-        WindowEvent::Focused(value) => SESSION.with(|s| {
-            if let Some(session) = s.borrow().as_ref() {
-                session.focused(*value);
-            }
-        }),
+        WindowEvent::Focused(value) => session().focused(*value && ui.window().is_visible()),
         WindowEvent::CursorMoved { .. }
         | WindowEvent::MouseInput { .. }
         | WindowEvent::MouseWheel { .. } => {
@@ -280,9 +298,10 @@ impl ControllerWorker {
             .winit_window()
             .await
             .map_err(std::io::Error::other)?;
-        let session = Arc::new(FocusSession::default());
-        ui.window()
-            .with_winit_window(|window| session.focused(window.has_focus()));
+        let session = session();
+        ui.window().with_winit_window(|window| {
+            session.focused(ui.window().is_visible() && window.has_focus())
+        });
         let weak = ui.as_weak();
         let worker_session = session.clone();
         let worker = std::thread::Builder::new()
@@ -338,7 +357,6 @@ impl ControllerWorker {
                     session.pause(token, Duration::from_millis(8));
                 }
             })?;
-        SESSION.with(|s| *s.borrow_mut() = Some(session.clone()));
         Ok(Self {
             session,
             worker: Some(worker),
@@ -577,6 +595,33 @@ mod tests {
         poll(&mut input, 40, &[(10, left), (20, neutral)]);
         assert_eq!(input.hint_device(&pads), Some(10));
     }
+    #[test]
+    fn title_owns_the_controller_until_exit_and_a_hidden_launcher_needs_fresh_focus() {
+        let _surface = crate::Offscreen::new(64, 64).unwrap();
+        let ui = AppWindow::new().unwrap();
+        ui.show().unwrap();
+        window_event(&ui, &WindowEvent::Focused(true));
+        let session = session();
+        let queued = session.token().unwrap();
+
+        title_running(true);
+        assert!(!session.accepts(queued));
+        window_event(&ui, &WindowEvent::Focused(true));
+        assert_eq!(session.token(), None);
+        title_running(false);
+        assert!(session.token().is_some());
+        assert!(!session.accepts(queued));
+
+        window_hidden();
+        ui.hide().unwrap();
+        assert_eq!(session.token(), None);
+        window_event(&ui, &WindowEvent::Focused(true));
+        assert_eq!(session.token(), None);
+        ui.show().unwrap();
+        window_event(&ui, &WindowEvent::Focused(true));
+        assert!(session.token().is_some());
+    }
+
     #[test]
     fn focus_sessions_reject_queued_actions_across_dialogs_and_focus_changes() {
         let session = FocusSession::default();
