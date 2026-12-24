@@ -280,6 +280,13 @@ help.ShadowDistance|D\u00fc\u015f\u00fck mesafeyi azalt\u0131r. Otomatik oyun ay
 help.ShadowCascades|Kademe say\u0131s\u0131n\u0131 s\u0131n\u0131rlar. Otomatik oyun ayar\u0131n\u0131 kullan\u0131r.
 tool.Cache Storage|\u00d6nbellek alan\u0131
 tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu geri d\u00f6n\u00fc\u015f\u00fcm kutusuna ta\u015f\u0131y\u0131n.
+tool.Delete Mod|Modu sil
+tooldesc.Delete Mod|Bir DLL veya ASI dosyas\u0131n\u0131 Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131. Topluluk modlar\u0131n\u0131 Modlar sayfas\u0131ndan sil.
+btn.deleteMod|Sil
+msg.deleteAddon|{0} kapat\u0131ls\u0131n ve kurulu dosyalar\u0131 silinsin mi?
+msg.closeModGame|\u00d6nce oyunu kapat\u0131n.
+msg.noModFiles|DLL veya ASI modu bulunamad\u0131.
+msg.deleteMod|Dosya Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131ns\u0131n m\u0131? Y\u00f6netilen modlar oyun a\u00e7\u0131ld\u0131\u011f\u0131nda geri gelebilir.
 tool.Mod Order|Mod s\u0131ras\u0131
 tooldesc.Mod Order|Modlar\u0131 i\u015faretleyin, ba\u011f\u0131ml\u0131l\u0131klar\u0131 virg\u00fclle ay\u0131r\u0131n ve oklarla s\u0131ralay\u0131n.
 lbl.PauseFps|Duraklatma kare h\u0131z\u0131
