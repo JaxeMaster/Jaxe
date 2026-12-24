@@ -64,6 +64,14 @@ try {
     foreach ($k in $Defaults.Keys) { $play[$k] = $Defaults[$k] }
     $play.DepthOfField = 'On'
     if ((Get-Launch $hw $play).Env.JAXE_DOF -ne 'on') { throw 'Play lost its depth of field' }
+    # The engine keeps the game's blur when the key is absent, so Off has to be sent.
+    $play.DepthOfField = 'Off'
+    foreach ($forGame in $false, $true) {
+        $play.Extra = ''
+        if ((Get-Launch $hw $play -ForGame:$forGame).Env.JAXE_DOF -ne 'off') { throw "Depth of field Off was not sent (Play: $forGame)" }
+        $play.Extra = 'JAXE_DOF=on'
+        if ((Get-Launch $hw $play -ForGame:$forGame).Env.JAXE_DOF -ne 'on') { throw "Depth of field Off beat the Advanced override (Play: $forGame)" }
+    }
     $bench.Mods = 'On'
     $bench.Extra = 'JAXE_NO_MODS=0'
     if ((Get-Launch $hw $bench).Env.JAXE_NO_MODS -ne '1') { throw 'Scored drive inherited Play mods' }

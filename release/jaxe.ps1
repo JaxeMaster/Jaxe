@@ -1898,8 +1898,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $e.JAXE_RELEASE = $release
     # The darkened screen edges are off by default (the final pass's replacement draws none); On brings the game's back.
     if ($s.Vignette -eq 'On') { $e.JAXE_VIGNETTE = 'on' }
-    # Depth of field: off by default (JAXE_DOF=on keeps the title's): a few programs translate again once.
-    if ($s.DepthOfField -eq 'On') { $e.JAXE_DOF = 'on' }
+    # Depth of field: off by default. Sent both ways, because the engine keeps the title's when the key is absent.
+    $e.JAXE_DOF = $(if ($s.DepthOfField -eq 'On') { 'on' } else { 'off' })
     if ($s.SpeckleFilter -eq 'On') { $e.JAXE_MOTION_DENOISE = '1' }
     # Heat haze (ported from VODKA, skuza, GPL-3.0): off by default (fps); Off takes the game's own no-haze path (JAXE_HEAT_HAZE=0).
     if ($s.HeatHaze -eq 'Off') { $e.JAXE_HEAT_HAZE = '0' }
