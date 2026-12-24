@@ -35,11 +35,14 @@ pub(crate) fn pq10(c: [u8; 3], white: f32) -> [u32; 3] {
     pq(c.map(|v| f32::from(v) / 255.0), white).map(|e| (e * 1023.0).round() as u32)
 }
 
+/// An sRGB value, 0 to 1, as linear light.
+pub(super) fn linear(v: f32) -> f32 {
+    if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
 /// An sRGB (BT.709) colour, 0 to 1, as ST 2084 code values (0 to 1) with BT.2020 primaries, white at `white` nits.
 pub(crate) fn pq(c: [f32; 3], white: f32) -> [f32; 3] {
-    let [r, g, b] = c.map(|v| {
-        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    });
+    let [r, g, b] = c.map(linear);
     [
         0.627_404 * r + 0.329_283 * g + 0.043_313 * b,
         0.069_097 * r + 0.919_540 * g + 0.011_362 * b,

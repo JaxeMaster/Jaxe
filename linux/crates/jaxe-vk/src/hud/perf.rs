@@ -15,8 +15,8 @@ const COLUMNS: usize = 38;
 /// A bar takes three of a character's twelve pixels.
 pub(super) const BARS: usize = COLUMNS * 4;
 /// Images, title, host; then acceleration structures, textures, render targets, buffers, other.
-const ORIGINS: [(&str, Rgb); 3] = [("Images", [255, 146, 72]), ("Title", [86, 156, 255]), ("Host", [184, 124, 255])];
-const USES: [(&str, Rgb); 5] = [
+pub(super) const ORIGINS: [(&str, Rgb); 3] = [("Images", [255, 146, 72]), ("Title", [86, 156, 255]), ("Host", [184, 124, 255])];
+pub(super) const USES: [(&str, Rgb); 5] = [
     ("Ray tracing", [255, 98, 124]),
     ("Textures", [255, 146, 72]),
     ("Render targets", [96, 206, 124]),

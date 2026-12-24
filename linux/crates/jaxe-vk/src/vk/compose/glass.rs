@@ -12,6 +12,9 @@ use super::*;
 pub(crate) const RADIUS: f32 = 14.0;
 const SIGMA: f32 = 18.0;
 const SATURATION: f32 = 1.4;
+/// White behind a panel shows as a grey this bright, and nothing much brighter to the eye, so that the panel's text
+/// stands out from any picture.
+pub(crate) const BRIGHTEST: f32 = 0.4;
 
 /// What a glass panel's picture asks of the blur behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -234,7 +237,7 @@ impl Composer {
             if let Some(((spot, blur), pipelines)) = glass {
                 self.record_blur(cmd, (image, shown), spot, blur, pipelines);
                 self.begin(cmd, view, extent, VK_ATTACHMENT_LOAD_OP_LOAD);
-                let key = [RADIUS * spot.scale, SATURATION, pane.glass.cover, 0.0];
+                let key = [RADIUS * spot.scale, SATURATION, pane.glass.cover, BRIGHTEST];
                 self.pass(cmd, pipelines.lay, blur.small[0].1, (spot.x, spot.y), spot.size, spot.size, spot.factor, key);
             } else {
                 self.barrier(cmd, None, &[transition(image, shown, DRAWN)]);

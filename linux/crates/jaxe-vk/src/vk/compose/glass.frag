@@ -40,7 +40,7 @@ void main() {
 }
 #else
 void main() {
-    float radius = pc.key.x, saturation = pc.key.y, strength = pc.key.z;
+    float radius = pc.key.x, saturation = pc.key.y, strength = pc.key.z, brightest = pc.key.w;
     vec2 at = uv * pc.size;
     vec2 centre = pc.size * 0.5;
     float r = min(radius, min(centre.x, centre.y));
@@ -52,6 +52,10 @@ void main() {
     vec2 p = min(at / pc.footprint.x, last);
     vec3 blurred = textureLod(source, p / vec2(textureSize(source, 0)), 0.0).rgb;
     float grey = dot(blurred, vec3(0.2126, 0.7152, 0.0722));
-    colour = vec4(clamp(mix(vec3(grey), blurred, saturation), 0.0, 1.0) * cover, cover);
+    vec3 shown = clamp(mix(vec3(grey), blurred, saturation), 0.0, 1.0);
+    // All channels alike, so that a bright picture gets darker and keeps its colour.
+    float light = sqrt(dot(shown * shown, vec3(0.2126, 0.7152, 0.0722)));
+    shown *= brightest / max(brightest, light);
+    colour = vec4(shown * cover, cover);
 }
 #endif

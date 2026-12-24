@@ -5,9 +5,10 @@ use std::sync::Mutex;
 
 pub(super) mod sheet;
 
+use super::encode::linear;
 use super::font::{self, Font, Glyph};
 use super::panel::{HEADING, Rgb, Row, Span, WHITE};
-use crate::vk::compose::glass::RADIUS;
+use crate::vk::compose::glass::{BRIGHTEST, RADIUS};
 
 struct Theme {
     accent: Rgb,
@@ -46,8 +47,22 @@ const BAND: usize = 38;
 
 const LINE: Rgb = [255; 3];
 
+/// How much of the picture the panel's tint covers.
+const TINT: f32 = 0.6;
+
+/// The least contrast of text with the brightest grey behind it: over a strong colour, which can be a little brighter,
+/// that leaves the 4.5 that WCAG 2.1 asks for.
+const CONTRAST: f32 = 4.7;
+
 fn part(share: f32) -> u32 {
     (share * 255.0).round() as u32
+}
+
+/// How far apart two sRGB colours, 0 to 1, are in brightness, as WCAG 2.1 has it: from 1 to 21.
+fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let light = |[r, g, b]: [f32; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05;
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
 }
 
 impl Kind {
@@ -105,7 +120,7 @@ struct Paint {
 impl Paint {
     /// The panel's tint; `ground` is how much of it there is.
     fn panel(width: usize, height: usize, page: Rgb, ground: f32) -> Self {
-        let tint = part(0.6 * ground);
+        let tint = part(TINT * ground);
         let [r, g, b] = page.map(|c| ((u32::from(c) * tint + 127) / 255) as u8);
         Paint { width, height, pixels: vec![[r, g, b, tint as u8]; width * height] }
     }
@@ -190,8 +205,19 @@ impl Paint {
         }
     }
 
-    /// `text` from `x` on `baseline`.
+    /// `colour`, lightened as far as text at `x`, `y` needs to stand out from the brightest picture behind the glass.
+    fn readable(&self, x: f32, y: f32, colour: Rgb) -> Rgb {
+        let Some(&[r, g, b, a]) = self.pixels.get(y as usize * self.width + x as usize) else { return colour };
+        // No more of it than the whole tint lets through: the player's choice of a weaker one bleaches no colours.
+        let through = f32::from(255 - a).min(255.0 * (1.0 - TINT)) * BRIGHTEST;
+        let ground = [r, g, b].map(|c| (f32::from(c) + through) / 255.0);
+        let lighter = |step: u32| colour.map(|c| (u32::from(c) + (255 - u32::from(c)) * step / 32) as u8);
+        (0..32).map(lighter).find(|c| contrast(c.map(|c| f32::from(c) / 255.0), ground) >= CONTRAST).unwrap_or([255; 3])
+    }
+
+    /// `text` from `x` on `baseline`, on a ground that is the same under all of it.
     fn text(&mut self, face: Face, x: f32, baseline: f32, text: &str, colour: Rgb) {
+        let colour = self.readable(x, baseline, colour);
         let atlas = largest();
         let mut pen = x;
         for c in text.chars() {
@@ -199,6 +225,8 @@ impl Paint {
             self.glyph(&glyph, face.scale, pen + f32::from(glyph.left) * face.scale, baseline + f32::from(glyph.top) * face.scale, colour);
             pen += glyph.advance_64 as f32 / 64.0 * face.scale;
         }
+        #[cfg(test)]
+        tests::PAINTED.with_borrow_mut(|texts| texts.push((text.to_owned(), face, [x, baseline])));
     }
 
     /// A glyph of the largest atlas with its corner at `left`, `top`: each pixel the mean of the texels under it.
@@ -369,10 +397,122 @@ pub(super) fn draw(columns: usize, rows: &[Row], kind: Kind, scale: f32, opacity
 
 #[cfg(test)]
 mod tests {
+    use jaxe_core::f10::{self, Control, Line, Sheet, Tone};
+    use jaxe_core::hud::Level;
+
+    use super::super::panel::{CYAN, DIM, GREEN, ORANGE, PINK, TEXT, VALUE};
+    use super::super::perf::{ORIGINS, USES};
     use super::*;
+
+    thread_local! {
+        /// Every text this thread painted, with its face and where its baseline starts.
+        pub(super) static PAINTED: std::cell::RefCell<Vec<(String, Face, [f32; 2])>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
 
     fn text(column: usize, text: &str) -> Span {
         Span { column, text: text.into(), colour: WHITE }
+    }
+
+    /// F10 with every control at rest, being changed and locked, and every tone; all rows or none are the chosen one.
+    fn pages() -> [Sheet; 2] {
+        [false, true].map(|chosen| {
+            let mut sheet = sheet::sample();
+            sheet.lines = vec![Line::Group("Image".into())];
+            for kind in [f10::Kind::Choice { at: 1, of: 3 }, f10::Kind::Slider(500), f10::Kind::Switch(true), f10::Kind::Button] {
+                for (editing, when, tone) in [(false, "now", Tone::Now), (true, "next start", Tone::Later), (false, "locked", Tone::Locked)] {
+                    let control = Control { kind, text: "Quality".into(), editing, locked: tone == Tone::Locked };
+                    sheet.lines.push(Line::Setting { label: "Upscaler".into(), chosen, control, when: Some((when.into(), tone)) });
+                }
+            }
+            sheet.card.applies = Some(("next start".into(), if chosen { Tone::Locked } else { Tone::Later }));
+            sheet.card.note = Some(("Only with FSR.".into(), if chosen { Tone::Now } else { Tone::Later }));
+            sheet
+        })
+    }
+
+    /// The least that the text painted at `x`, `baseline` stands out over a flat picture of any colour, and that colour.
+    fn stands_out(width: usize, pixels: &[[u8; 4]], (text, face, [x, baseline]): &(String, Face, [f32; 2])) -> (f32, [f32; 3]) {
+        let tall = f32::from(-largest().glyph(face.font, '0').top) * face.scale;
+        let across = *x as usize..(x + face.width(text)) as usize;
+        let mut seen = std::collections::HashMap::new();
+        for y in (baseline - tall) as usize..*baseline as usize {
+            for &pixel in &pixels[y * width..][across.clone()] {
+                *seen.entry(pixel).or_insert(0) += 1;
+            }
+        }
+        // As the shader lays `picture` under the panel's own pixel.
+        let over = |pixel: [u8; 4], picture: [f32; 3]| {
+            let light = (0.2126 * picture[0].powi(2) + 0.7152 * picture[1].powi(2) + 0.0722 * picture[2].powi(2)).sqrt();
+            let through = f32::from(255 - pixel[3]) * BRIGHTEST / BRIGHTEST.max(light);
+            std::array::from_fn(|n| (f32::from(pixel[n]) + through * picture[n]).round() / 255.0)
+        };
+        // Most pixels are the ground's or the letters' own; the edges of letters are between the two.
+        let most = *seen.iter().max_by_key(|(_, count)| **count).unwrap().0;
+        let apart = |&pixel: &[u8; 4], picture| contrast(over(pixel, picture), over(most, picture));
+        let other = *seen.keys().max_by(|a, b| apart(a, [1.0; 3]).total_cmp(&apart(b, [1.0; 3]))).unwrap();
+        // White, mid grey and black are among them.
+        let pictures = (0..125).map(|n| [n / 25, n / 5 % 5, n % 5].map(|c| c as f32 / 4.0));
+        pictures.map(|picture| (apart(&other, picture), picture)).min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    }
+
+    /// The theme is the whole process's, and other tests compare pictures meanwhile.
+    #[test]
+    fn every_text_reads_over_any_picture_in_every_theme() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "hud::glass::tests::reads_in_every_theme"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    #[ignore = "run by every_text_reads_over_any_picture_in_every_theme, in a process of its own"]
+    fn reads_in_every_theme() {
+        let grey = |c: u8| [f32::from(c) / 255.0; 3];
+        assert_eq!([(0, 255), (0x76, 255), (0x77, 255)].map(|(a, b)| (contrast(grey(a), grey(b)) * 100.0).round()), [2100.0, 454.0, 448.0]);
+
+        let hex = |line: &str, name: &str| -> Rgb {
+            let hex = line.split(&format!(" {name}: #")).nth(1).unwrap();
+            std::array::from_fn(|n| u8::from_str_radix(&hex[2 * n..2 * n + 2], 16).unwrap())
+        };
+        let kit = include_str!("../../../jaxe-gui/ui/kit.slint").lines();
+        let themes: Vec<_> = kit.filter(|line| line.contains("<InkColours>") && line.contains('#')).map(|line| (hex(line, "accent"), hex(line, "page"))).collect();
+        assert_eq!(themes.len(), 7, "the launcher's themes");
+        let colours = [HEADING, TEXT, DIM, VALUE, CYAN, ORANGE, PINK, WHITE, GREEN].into_iter().chain(ORIGINS.iter().chain(&USES).map(|(_, colour)| *colour));
+        let all: Vec<_> = colours.enumerate().map(|(n, colour)| Span { column: 4 * n, text: "HH".into(), colour }).collect();
+        let again = || all.iter().map(|span| Span { column: span.column, text: span.text.clone(), colour: span.colour }).collect();
+        let rows = [Row::Text(again()), Row::Text(again()), Row::Chosen(again())];
+
+        let (mut texts, mut lowest, mut weak) = (0, 21.0_f32, Vec::new());
+        for (accent, page) in themes {
+            set_theme(accent, page);
+            let mut check = |what: &str, width: usize, pixels: &[[u8; 4]]| {
+                for painted in PAINTED.take().into_iter().filter(|(text, ..)| !text.is_empty()) {
+                    texts += 1;
+                    let (least, picture) = stands_out(width, pixels, &painted);
+                    lowest = lowest.min(least);
+                    if least < 4.5 {
+                        weak.push(format!("{least:.2} for {:?} on {what} with {accent:?} over {picture:?}", painted.0));
+                    }
+                }
+            };
+            for (n, page) in pages().iter().enumerate() {
+                let p = sheet::draw(page, 2.0);
+                check(["F10", "F10's chosen rows"][n], p.width, &p.pixels);
+            }
+            for (kind, what) in [(Kind::Menu, "F10's list"), (Kind::Card, "a card"), (Kind::Strip, "a strip")] {
+                let p = draw(72, &rows, kind, 2.0, 255, 255);
+                check(what, p.width, &p.pixels);
+            }
+            for level in [Level::Fps, Level::Frame, Level::Full] {
+                let p = super::super::sample_glass(level, (7680, 4320));
+                check("F1", p.size.0 as usize, &p.pixels);
+            }
+        }
+        weak.sort();
+        assert!(weak.is_empty(), "{} of {texts} texts are under 4.5:1:\n{}", weak.len(), weak[..weak.len().min(40)].join("\n"));
+        println!("{texts} texts read, the least of them at {lowest:.2}:1");
     }
 
     #[test]
@@ -427,6 +567,8 @@ mod tests {
         assert!(at(255, 0).0 >= text - 6);
         let (faded_text, faded_tint) = at(128, 255);
         assert!(faded_text.abs_diff(text / 2) <= 1 && faded_tint.abs_diff(tint / 2) <= 1);
+        let used = draw(20, &[Row::Text(vec![Span { colour: ORANGE, ..self::text(0, "HHHH") }])], Kind::Card, 1.0, 255, 0);
+        assert!(used.pixels.contains(&[ORANGE[0], ORANGE[1], ORANGE[2], 255]), "text keeps its colour without a tint");
     }
 
     #[test]

@@ -1562,7 +1562,7 @@ fn glass_panel<'a>(image: &'a NativeImage, placement: [f32; 4]) -> glass::Pane<'
 
 /// Stripes two pixels wide, for a blur to even out.
 fn stripes() -> Vec<u8> {
-    (0..H).flat_map(|_| (0..W).flat_map(|x| if x / 2 % 2 == 0 { [40, 80, 120, 255] } else { [200, 160, 120, 255] })).collect()
+    (0..H).flat_map(|_| (0..W).flat_map(|x| if x / 2 % 2 == 0 { [20, 40, 60, 255] } else { [100, 80, 60, 255] })).collect()
 }
 
 #[test]
@@ -1604,11 +1604,32 @@ fn glass_blurs_the_picture_inside_the_panels_round_box_and_leaves_the_rest_alone
         // The stripes' mean in the middle, blue, green and red.
         for x in x0 + 16..x0 + w - 16 {
             let [b, g, r, a] = pixel(&glass, x, y0 + h / 2);
-            assert!(b.abs_diff(120) <= 2 && g.abs_diff(120) <= 2 && r.abs_diff(120) <= 2 && a == 255, "{x}: {:?}", [b, g, r, a]);
+            assert!(b.abs_diff(60) <= 2 && g.abs_diff(60) <= 2 && r.abs_diff(60) <= 2 && a == 255, "{x}: {:?}", [b, g, r, a]);
         }
         let small = draw(&[glass_panel(&half, [0.25, 0.25, 0.5, 0.5])]);
         let [b, g, r, _] = pixel(&small, x0 + 16, y0 + 9);
-        assert!([b, g, r].iter().all(|c| c.abs_diff(60) <= 3), "the panel's own picture is laid over the blur: {:?}", [b, g, r]);
+        assert!([b, g, r].iter().all(|c| c.abs_diff(30) <= 3), "the panel's own picture is laid over the blur: {:?}", [b, g, r]);
+    }
+}
+
+#[test]
+fn glass_dims_a_bright_picture_and_shows_a_dark_one_as_it_is() {
+    let ctx = VkContext::global().unwrap();
+    let runner = Runner::new(ctx).unwrap();
+    let composer = Composer::new(ctx, VK_FORMAT_B8G8R8A8_UNORM, Output::Sdr).unwrap();
+    let clear = upload(ctx, &runner, NativeImageDesc::tex2d(28, 64, 40, 1), &[0; 64 * 40 * 4]);
+    const MOST: u8 = 102;
+    for (picture, want) in [([255; 3], [MOST; 3]), ([128; 3], [MOST; 3]), ([255, 255, 0], [106, 106, 0]), ([90; 3], [90; 3]), ([0, 0, 255], [0, 0, 255]), ([0; 3], [0; 3])] {
+        let [r, g, b] = picture;
+        let flat = upload(ctx, &runner, NativeImageDesc::tex2d(28, W, H, 1), &[r, g, b, 255].repeat((W * H) as usize));
+        let base = [Plane { image: &flat, space: Space::Srgb, source: None, placement: None, key: None }];
+        let shown = runner.canvas(&[87], None, W, H).unwrap().capture(|cmd, output, view, extent| {
+            composer.record_with_overlays(cmd, &base, (output, view, READ), extent, true, None, Overlays::default());
+            let panes = composer.prepare_panes(extent, [glass_panel(&clear, [0.25, 0.25, 0.75, 0.8])]).unwrap();
+            composer.record_panes(cmd, (output, view, READ), extent, &panes, true);
+        });
+        let [b, g, r, _] = pixel(&shown, W / 2, H / 2);
+        assert!([r, g, b].iter().zip(want).all(|(c, want)| c.abs_diff(want) <= 1), "{picture:?} shows as {:?}", [r, g, b]);
     }
 }
 
