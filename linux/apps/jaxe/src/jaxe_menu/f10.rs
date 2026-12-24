@@ -346,11 +346,12 @@ mod tests {
     fn installed() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("config.toml");
-        std::fs::write(&file, "").unwrap();
-        let settings = crate::settings::Settings::default();
+        std::fs::write(&file, "[display]\nlens_flare = 0.25\nstarbursts = 0.5\nlens_ghosts = 0.75\n").unwrap();
+        let settings = crate::settings::resolve(Some(&file), None, &[]).unwrap().settings;
         crate::settings::install(&settings, &crate::settings::Decided::outside_a_run(&settings.experiments));
         crate::settings::install_written(crate::settings::Written { file: file.clone(), profile: None, pinned: Vec::new() });
         config::seed();
+        the_file_reaches_the_renderer();
         graphics::reload();
         let title = crate::rain::tests::FakeTitle::placed();
         every_value_has_text_and_every_page_fits();
@@ -371,6 +372,11 @@ mod tests {
         change(|| row().reset());
         flush();
         assert_eq!((row().at, title.step(), saved()), (1, 0.75, false));
+    }
+
+    fn the_file_reaches_the_renderer() {
+        use jaxe_gpu::d3d12x::lens::{Light, strength};
+        assert_eq!([Light::Halos, Light::Starbursts, Light::Ghosts].map(strength), [0.25, 0.5, 0.75]);
     }
 
     fn every_value_has_text_and_every_page_fits() {
