@@ -99,7 +99,21 @@
 
 pub(crate) mod current;
 mod static_reuse;
-pub(crate) use static_reuse::enabled as retaining_statics;
+pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
+
+#[cfg(feature = "bench")]
+pub(crate) fn append_build_profile(counts: &mut String) {
+    use std::fmt::Write;
+    static_reuse::append_profile(counts);
+    crate::rtfast::append_profile(counts);
+    for (name, counter) in ["linear", "u16", "u32"].iter().zip(&POSITION_INPUTS) {
+        let _ = write!(counts, " rt_position_{name}={}", counter.load(Ordering::Relaxed));
+    }
+    let _ = write!(
+        counts, " rehydrate_over={}",
+        C[C_REHYDRATE_OVER].load(Ordering::Relaxed)
+    );
+}
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -4451,7 +4465,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // SAFETY: a live buffer.
             let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
-            crate::rtfast::built(job.top, flags); // `JAXE_RT_FAST_TRACE` (counts)
             let info = job.info;
             let updating = flags & PERFORM_UPDATE != 0;
             // A compacted copy can be updated, but must not be compacted again.
@@ -4779,7 +4792,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // with no barrier between them at once: one that reads or writes bytes another of them
         // writes goes behind a barrier ([`hazard`]), and with `JAXE_RT_BUILD_BARRIERS` every one.
         let mut since = 0;
-        for (i, ((desc, _, slot), at)) in descs.iter_mut().zip(&scratch_at).enumerate() {
+        for (i, ((desc, k, slot), at)) in descs.iter_mut().zip(&scratch_at).enumerate() {
             if since < i {
                 let met = hazard(&shapes[since..i], &shapes[i]);
                 if let Some(h) = met {
@@ -4813,6 +4826,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 },
             );
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            // Count recorded commands only. An update may have fallen back
+            // to a full build, or allocation may have failed before this loop.
+            crate::rtfast::built(top, jobs[*k].flags, desc.Inputs.Flags.0 as u32, rehydrate);
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
@@ -5261,6 +5277,9 @@ fn array_at(dest: u64, len: u64) -> Option<Arc<Range>> {
     made
 }
 
+#[cfg(feature = "bench")]
+static POSITION_INPUTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// Records [`TRIANGLES`] for each bottom level of `writes` (its job in `jobs`, its range):
 /// one dispatch a geometry, from the geometry descriptions as the build takes them (the
 /// decoded indices and positions in place of the console's formats).
@@ -5287,6 +5306,8 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
                 DXGI_FORMAT_R32_UINT => 4,
                 _ => 0,
             };
+            #[cfg(feature = "bench")]
+            POSITION_INPUTS[index_size as usize / 2].fetch_add(1, Ordering::Relaxed);
             // (a view nothing reads, where a geometry has no such buffer: the vertices', or the
             // pool's)
             let any = if t.VertexBuffer.StartAddress != 0 {

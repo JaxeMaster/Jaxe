@@ -243,12 +243,26 @@ struct Piece {
 
 // Only a single, fully uploaded, immutable piece qualifies. Padding belongs
 // to the allocator and the whole slot can contain many unrelated meshes.
-pub(crate) fn static_input(at: u64, len: u64) -> Option<u64> {
-    let g = STATE.try_lock().ok()?;
-    let (&base, p) = g.as_ref()?.at(at)?;
-    (p.kind == Kind::Placed && p.initial_upload && !p.written && !p.refilled
-        && len > 0 && (at - base).checked_add(len)? <= p.used as u64)
-        .then_some(p.id)
+pub(crate) fn static_input(at: u64, len: u64) -> Result<u64, crate::rt::SourceMiss> {
+    use crate::rt::SourceMiss::*;
+    let g = STATE.try_lock().map_err(|_| PieceBusy)?;
+    let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
+    match p.kind {
+        Kind::Placed => {}
+        Kind::VertexCopy => return Err(PieceVertex),
+        Kind::Other => return Err(PieceOther),
+    }
+    if !p.initial_upload {
+        Err(PieceUnuploaded)
+    } else if p.written {
+        Err(PieceWritten)
+    } else if p.refilled {
+        Err(PieceRefilled)
+    } else if len == 0 || (at - base).checked_add(len).is_none_or(|end| end > p.used as u64) {
+        Err(PieceRange)
+    } else {
+        Ok(p.id)
+    }
 }
 
 #[cfg(test)]

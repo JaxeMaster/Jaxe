@@ -2,6 +2,49 @@
 //! A destination address alone is not an identity. Inspired by ReVIctory fc748cc.
 use super::*;
 
+// Attribute only the first rejected source in each candidate. The original
+// aggregate counts candidates, not the number of sources or triangles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SourceMiss {
+    Mixed,
+    PieceBusy,
+    PieceMissing,
+    PieceVertex,
+    PieceOther,
+    PieceUnuploaded,
+    PieceWritten,
+    PieceRefilled,
+    PieceRange,
+    Fed,
+    Taken,
+    Uploaded,
+    Readback,
+    Owned,
+    Unwatched,
+    GpuWritten,
+    Pending,
+}
+
+#[cfg(feature = "bench")]
+const REASONS: [&str; SourceMiss::Pending as usize + 1] = [
+    "mixed", "piece_busy", "piece_missing", "piece_vertex", "piece_other",
+    "piece_unuploaded", "piece_written", "piece_refilled", "piece_range",
+    "fed", "taken", "uploaded", "readback", "owned", "unwatched", "gpu_written", "pending",
+];
+#[cfg(feature = "bench")]
+static REJECTED: [AtomicU64; REASONS.len()] = [const { AtomicU64::new(0) }; REASONS.len()];
+#[cfg(feature = "bench")]
+static REJECTED_AFTER_FIRST: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "bench")]
+pub(super) fn append_profile(counts: &mut String) {
+    use std::fmt::Write;
+    for (name, value) in REASONS.iter().zip(&REJECTED) {
+        let _ = write!(counts, " rt_src_{name}={}", value.load(Ordering::Relaxed));
+    }
+    let _ = write!(counts, " rt_late_reject={}", REJECTED_AFTER_FIRST.load(Ordering::Relaxed));
+}
+
 pub(crate) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     !cfg!(feature = "diagnostics")
@@ -110,16 +153,26 @@ pub(super) fn reuse_or_track(job: &mut Job, first: usize, since: u64) -> bool {
         // source list before the first copy has a usable allocation identity.
         let mut sources = Vec::new();
         for (s, at, n) in src {
-            let id = if placed && s.pieces_buffer() {
+            let id = if placed != s.pieces_buffer() {
+                Err(SourceMiss::Mixed)
+            } else if placed {
                 crate::pieces::static_input(*at, *n)
-            } else if !placed && s.static_rt_source() {
-                Some(s.id())
             } else {
-                None
+                s.static_rt_source()
             };
-            let Some(id) = id else {
-                crate::work::STATIC_SOURCE.fetch_add(1, Ordering::Relaxed);
-                return None;
+            let id = match id {
+                Ok(id) => id,
+                Err(_reason) => {
+                    #[cfg(feature = "bench")]
+                    {
+                        REJECTED[_reason as usize].fetch_add(1, Ordering::Relaxed);
+                        if !sources.is_empty() {
+                            REJECTED_AFTER_FIRST.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    crate::work::STATIC_SOURCE.fetch_add(1, Ordering::Relaxed);
+                    return None;
+                }
             };
             if sources.is_empty() {
                 sources.reserve_exact(src.len());
@@ -251,7 +304,7 @@ fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
     let address = 0x10000;
     let source = Arc::new(crate::shadow::Shadow::pieces(vertices, address, 256));
     crate::pieces::test_static_piece(address, 7);
-    assert_eq!(crate::pieces::static_input(address, 37), None);
+    assert_eq!(crate::pieces::static_input(address, 37), Err(SourceMiss::PieceRange));
     let attempt = || {
         let mut job = static_job();
         let t = unsafe { &mut job.geometries[0].Anonymous.Triangles };
@@ -284,5 +337,15 @@ fn completed_blas_is_reused_until_a_piece_is_replaced_or_written() {
     crate::pieces::gpu_written(address, 36);
     let (hit, next) = attempt();
     assert!(!hit && next.retained.is_none());
+    #[cfg(feature = "bench")]
+    {
+        let mut line = String::new();
+        super::append_build_profile(&mut line);
+        assert!(line.contains(" rt_src_piece_written=1 "), "{line}");
+        assert!(line.contains(" rt_late_reject=0 "), "{line}");
+        assert!(line.contains(" rt_blas_rehydrate=1 "), "{line}");
+        assert!(line.contains(" rt_blas_refit=0 "), "{line}");
+        assert_eq!(REJECTED.iter().map(|n| n.load(Ordering::Relaxed)).sum::<u64>(), 1);
+    }
     gone(map().as_mut().unwrap(), dest);
 }
