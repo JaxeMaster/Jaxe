@@ -51,29 +51,36 @@ export function generate() {
   return files;
 }
 
-/** The files on disk that differ from what the source gives now. */
-export function stale(files = generate()) {
+/** The files on disk that differ from what the source gives now. `root` is launcher/, or a test's own folder. */
+export function stale(files = generate(), root = launcher) {
   const names = Object.keys(files).filter((name) => {
-    const path = join(launcher, name);
+    const path = join(root, name);
     return !existsSync(path) || readFileSync(path, "utf8").replaceAll("\r\n", "\n") !== files[name];
   });
-  const extra = readdirSync(join(launcher, "src", "locales"))
+  const extra = readdirSync(join(root, "src", "locales"))
     .map((name) => `src/locales/${name}`)
     .filter((name) => !(name in files));
   return [...names, ...extra];
 }
 
+/** Writes what is out of date and returns it. The others keep the line ends Git gave them. */
+export function update(files = generate(), root = launcher) {
+  const changed = stale(files, root);
+  for (const name of changed) if (name in files) writeFileSync(join(root, name), files[name]);
+  return changed;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const files = generate();
-  const changed = stale(files);
   if (process.argv.includes("--check")) {
+    const changed = stale(files);
     if (changed.length) {
       console.error(`Out of date: ${changed.join(", ")}. Run "pnpm sync" in launcher/.`);
       process.exit(1);
     }
     console.log("The schema and the translations match release/jaxe.ps1.");
   } else {
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(launcher, name), text);
+    const changed = update(files);
     console.log(changed.length ? `Updated ${changed.join(", ")}` : "Nothing changed.");
     const orphans = changed.filter((name) => !(name in files));
     if (orphans.length) console.log(`Not made from the source any more, delete: ${orphans.join(", ")}`);
