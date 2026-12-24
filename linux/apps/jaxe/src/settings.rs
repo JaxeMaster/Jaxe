@@ -23,7 +23,7 @@ use jaxe_game::resolution::{Fsr4, Fsr4Preset, Output, RenderScale, Scaling, Upsc
 use jaxe_runtime::route::{Aim, Clock, Route, SPIN_TURN_MS, SpinStick, Wheel};
 use jaxe_win32::settings::{Monitor, WindowSystem};
 use rico::pad::layout::Button;
-use rico::settings::{KeyBinds, Rico, Style};
+use rico::settings::{AutoCentre, KeyBinds, Rico, Style};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::run::failure::Failure;
@@ -680,6 +680,9 @@ jaxe_core::section! {
         #[title = "Invert mouse up and down"]
         #[help = "Moving the mouse up looks down."]
         pub mouse_invert_y: bool = false,
+        #[title = "Vehicle camera auto-centre"]
+        #[help = "When the view turns back behind the vehicle after you move the mouse."]
+        pub vehicle_auto_centre: AutoCentre = AutoCentre::Auto,
         #[title = "DualSense triggers"]
         #[help = "A DualSense's triggers resist and vibrate as the game asks: off, they stay free."]
         pub adaptive_triggers: bool = true,
@@ -2257,6 +2260,7 @@ pub fn install(settings: &Settings, decided: &Decided) {
         key_binds: s.input.key_binds.clone(),
         mouse_tune: s.input.mouse_tune.clone(),
         mouse_invert_y: s.input.mouse_invert_y,
+        vehicle_auto_centre: s.input.vehicle_auto_centre,
         rico: s.dev.rico.clone(),
     });
     let gpus = crate::run::driver::gpus();

@@ -57,6 +57,7 @@ pub(super) const LISTED: &[&str] = &[
     "display.texture_filtering",
     "input.keyboard_mouse",
     "input.mouse_invert_y",
+    "input.vehicle_auto_centre",
     "input.background_gamepad",
     "input.buttons.a",
     "input.buttons.b",

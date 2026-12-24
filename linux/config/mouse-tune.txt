@@ -7,7 +7,7 @@ turn_y_ratio = 1.0           # vertical relative to horizontal
 turn_aim_mult = 0.7          # multiplier while aiming (LT / right click held), combined with input.mouse_aim_sensitivity
 turn_invert_y = 0            # 1 = inverted vertical
 turn_recentre_hold = 2.0     # seconds after the mouse stops before the title's own re-centre delay starts
-turn_vehicle_hold = 1.0      # in a vehicle: seconds after the mouse stops that the view stays where it was left
+turn_vehicle_hold = 1.0      # in a vehicle, with input.vehicle_auto_centre on "auto": seconds after the mouse stops that the view stays where it was left
 
 # --- Stand-in stick: where the mouse drives the stand-in pad's stick (the map). The title's own
 # ramp and curve apply.

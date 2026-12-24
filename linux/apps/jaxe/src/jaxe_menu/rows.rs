@@ -409,6 +409,7 @@ fn controls() -> Vec<Row> {
         speed(0, SID_MOUSE_SENSITIVITY, draft::mouse_sensitivity(), draft::set_mouse_sensitivity),
         speed(1, SID_AIM_SENSITIVITY, draft::aim_sensitivity(), draft::set_aim_sensitivity),
         listed("input.mouse_invert_y"),
+        listed("input.vehicle_auto_centre"),
     ])
     .collect()
 }

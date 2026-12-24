@@ -346,7 +346,7 @@ mod tests {
     fn installed() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("config.toml");
-        std::fs::write(&file, "[display]\nlens_flare = 0.25\nstarbursts = 0.5\nlens_ghosts = 0.75\ntexture_filtering = 8\npaused_fps = 60\nloading_fps = 30\nbackground_fps = 5\n[input]\nmouse_invert_y = true\n").unwrap();
+        std::fs::write(&file, "[display]\nlens_flare = 0.25\nstarbursts = 0.5\nlens_ghosts = 0.75\ntexture_filtering = 8\npaused_fps = 60\nloading_fps = 30\nbackground_fps = 5\n[input]\nmouse_invert_y = true\nvehicle_auto_centre = \"off\"\n").unwrap();
         let settings = crate::settings::resolve(Some(&file), None, &[]).unwrap().settings;
         crate::settings::install(&settings, &crate::settings::Decided::outside_a_run(&settings.experiments));
         crate::settings::install_written(crate::settings::Written { file: file.clone(), profile: None, pinned: Vec::new() });
@@ -381,6 +381,7 @@ mod tests {
         assert_eq!(at_launch.texture_filtering, 8);
         assert_eq!([at_launch.rest.paused, at_launch.rest.loading, at_launch.rest.background], [60, 30, 5]);
         assert!(rico::mouse_tune::current().turn_invert_y);
+        assert_eq!(rico::settings::settings().vehicle_auto_centre, rico::settings::AutoCentre::Off);
     }
 
     fn every_value_has_text_and_every_page_fits() {
