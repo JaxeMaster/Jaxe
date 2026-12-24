@@ -61,7 +61,7 @@ pub fn boot_state() -> Option<BootAppliedState> {
 fn resize(w: u32, h: u32) -> Option<(&'static resolution::AppliedOutput, f64)> {
     let boot = BOOT.get()?;
     let hud = f64::from(config::hud_scale());
-    if !ultrawide::fits(boot.capacity, (w, h), ultrawide::running_scale(boot)) {
+    if !jaxe_gpu::d3d12x::takes_output_width(w) || !ultrawide::fits(boot.capacity, (w, h), ultrawide::running_scale(boot)) {
         return None;
     }
     Some((&boot.mode, hud))
@@ -128,6 +128,16 @@ fn menu_output(output: Option<Output>, aspect_override: Option<f32>) -> Option<(
     rx = (rx.max(640) + 1) & !1;
     ry = (ry.max(360) + 1) & !1;
     Some((rx, ry))
+}
+
+/// The output the title will start with, for the shader steps before it.
+pub fn planned_output() -> Option<(u32, u32)> {
+    let display = &crate::settings::get().display;
+    if enabled() {
+        menu_output(display.output, config::aspect_ratio_value(display.aspect_ratio.row()))
+    } else {
+        resolution::asked_output()
+    }
 }
 
 pub fn resolve_output(data_dir: &Path, fsr_files: bool, shared: bool, scaling: resolution::Scaling) -> BootAppliedState {

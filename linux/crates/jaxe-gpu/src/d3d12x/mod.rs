@@ -194,6 +194,8 @@ static SHADOW_BATCH: AtomicBool = AtomicBool::new(false);
 
 mod tree_visibility;
 pub use tree_visibility::{selected_tree_roots, tree_child_alpha};
+mod wide_tiles;
+pub use wide_tiles::{plan_output_width, takes_output_width};
 
 pub fn tree_view_frame() -> u32 {
     backend::presents_completed() as u32

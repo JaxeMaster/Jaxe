@@ -57,6 +57,9 @@ impl Inputs {
             h.update(bytes);
         }
         h.update(JOB_KINDS);
+        if super::wide_tiles::planned() {
+            h.update(b"\0programs: wide tiles");
+        }
         Self { seed: *h.finalize().as_bytes(), bvh }
     }
 }

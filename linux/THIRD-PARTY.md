@@ -546,6 +546,16 @@ The `patch_leaf_clwb` site patch in `crates/jaxe-loader` is adapted from ergolya
 patch `bb8d9758ce6d` ("Avoid repeated CLWB faults in the writeback loop", commit
 `eddfa09945dea42a17f480dbf30d3407c91c71e1`, GPL-3.0-or-later).
 
+## Lighting past 4096 px (VI-Ultrawide)
+
+`crates/jaxe-gpu/src/d3d12x/wide_tiles.rs` follows the lighting fix of VI-Ultrawide by PicaroDL
+(<https://github.com/outcome/VI-Ultrawide>, MIT, commit `a72b841e4b489321950a23c190616233a3e58016`, v0.1.11):
+the limit in the title's tile list and the instructions its programs read and write it with. All credit for
+finding them goes to its author. The list's layout and the rewrite are Jaxe's own.
+
+Copyright (c) 2026 PicaroDL. The MIT permission notice reproduced above under "ViceHook" applies to this work with
+PicaroDL as the copyright holder in place of the holder named there.
+
 ## 2 MiB page refusal for small textures (daniel's patch)
 
 The `small_texture_commit` guard in `crates/jaxe-hle/src/modules/xmem.rs` is adapted from

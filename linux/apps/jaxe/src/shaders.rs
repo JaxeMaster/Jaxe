@@ -63,6 +63,9 @@ pub fn step(handoff: StepHandoff, channel: &Channel) -> ExitCode {
     if handoff.decided.shadow_batch.is_on() {
         jaxe_gpu::d3d12x::enable_shadow_batch();
     }
+    if let Some((width, _)) = crate::jaxe_menu::planned_output() {
+        jaxe_gpu::d3d12x::plan_output_width(width);
+    }
     let said = match handoff.work {
         Work::Inspect { smart } => {
             precompile::inspect(&handoff.settings.paths.cache, handoff.stamp.inputs(game), smart).map_or_else(
