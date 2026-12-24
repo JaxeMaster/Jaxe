@@ -464,7 +464,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RT_CURRENT_FRAME` | [current.rs](../crates/jaxe-gpu/src/rt/current.rs) |
 | `JAXE_RT_EXACT_PACKED_REUSE` | [packed.rs](../crates/jaxe-gpu/src/pieces/packed.rs) |
 | `JAXE_RT_FAST_BUILD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_RT_FAST_TRACE` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [rtfast.rs](../crates/jaxe-gpu/src/rtfast.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_RT_FAST_TRACE` | [rtfast.rs](../crates/jaxe-gpu/src/rtfast.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FULL_TLAS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_MIN_T` | [lighting.rs](../crates/jaxe-gpu/src/lighting.rs), [rayquery.rs](../crates/jaxe-shader/src/emit/rayquery.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_NO_UPDATE` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
