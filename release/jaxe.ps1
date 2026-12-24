@@ -2091,7 +2091,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
-    $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    $gpuProfile = Get-SeriesProfile $hw $s
+    # F1 follows the selected card, including a manual Other. Identify Polaris
+    # on Auto without changing the saved selection or enabling any GPU fixes.
+    $e.JAXE_GPU_PROFILE_SHOWN = if ($s.Profile -eq 'Auto' -and $hw.IsAMD -and
+        $hw.Gpu -match '\bRX\s*[45][5-9]0(?:X|D|M)?\b') { 'Legacy' } else { $gpuProfile }
+    $sum = "$gpuProfile$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
