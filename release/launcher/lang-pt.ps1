@@ -250,6 +250,13 @@ help.ShadowDistance|Baixo reduz a dist\u00e2ncia. Auto usa o jogo.
 help.ShadowCascades|Limita as cascatas. Auto usa o jogo.
 tool.Cache Storage|Armazenamento de cache
 tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
+tool.Delete Mod|Excluir mod
+tooldesc.Delete Mod|Envie um arquivo DLL ou ASI para a Lixeira. Exclua mods da comunidade em Mods.
+btn.deleteMod|Excluir
+msg.deleteAddon|Desativar {0} e excluir os arquivos instalados?
+msg.closeModGame|Feche o jogo primeiro.
+msg.noModFiles|Nenhum mod DLL ou ASI encontrado.
+msg.deleteMod|Enviar este arquivo para a Lixeira? Mods gerenciados podem voltar ao jogar.
 tool.Mod Order|Ordem de mods
 tooldesc.Mod Order|Marque os mods, separe as depend\u00eancias por v\u00edrgulas e use as setas para ordenar.
 lbl.PauseFps|FPS em pausa

@@ -250,6 +250,13 @@ help.ShadowDistance|Bas r\u00e9duit la distance. Auto suit le jeu.
 help.ShadowCascades|Limite les cascades. Auto suit le jeu.
 tool.Cache Storage|Stockage du cache
 tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
+tool.Delete Mod|Supprimer un mod
+tooldesc.Delete Mod|Mettre un fichier DLL ou ASI \u00e0 la corbeille. Pour les mods communautaires, utiliser la page Mods.
+btn.deleteMod|Supprimer
+msg.deleteAddon|D\u00e9sactiver {0} et supprimer ses fichiers install\u00e9s ?
+msg.closeModGame|Fermez d\u2019abord le jeu.
+msg.noModFiles|Aucun mod DLL ou ASI trouv\u00e9.
+msg.deleteMod|Mettre ce fichier \u00e0 la corbeille ? Les mods g\u00e9r\u00e9s peuvent revenir au lancement.
 tool.Mod Order|Ordre des mods
 tooldesc.Mod Order|Cochez les mods, s\u00e9parez les d\u00e9pendances par des virgules et changez l\u2019ordre avec les fl\u00e8ches.
 lbl.PauseFps|FPS en pause

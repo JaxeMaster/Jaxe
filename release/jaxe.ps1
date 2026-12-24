@@ -8877,12 +8877,14 @@ function Add-DialogButton($dlg, [string]$text, [string]$style = 'Btn', [scriptbl
 
 # Message boxes: the logic's own Show-Msg calls, in the window's look. Returns the same answers as Windows'
 # MessageBox ('OK', 'Yes', 'No', 'Cancel'). Before the window exists it is Windows' own box.
-function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null, $option = $null) {
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null, $option = $null, [switch]$DefaultNo) {
     if ($script:closing) { return 'Cancel' }
+    $fallbackDefault = if ($DefaultNo) { 'Button2' } else { 'Button1' }
     $fallbackText = [string]$text
     if ($buttonText) { $fallbackText += "`n`nYes = $($buttonText.Yes)    No = $($buttonText.No)" }
-    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon) }
+    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon, $fallbackDefault) }
     $set = @{ 'OK' = @('OK'); 'OKCancel' = @('OK', 'Cancel'); 'YesNo' = @('Yes', 'No'); 'YesNoCancel' = @('Yes', 'No', 'Cancel'); 'RetryCancel' = @('Retry', 'Cancel'); 'AbortRetryIgnore' = @('Abort', 'Retry', 'Ignore') }["$buttons"]
+    if ($DefaultNo -and $buttons -eq 'YesNo') { $set = @('No', 'Yes') }
     if (-not $set) { $set = @('OK') }
     $look = @{ Information = @('E946', 'AccentBrush', 'AccentSoftBrush'); Question = @('E9CE', 'AccentBrush', 'AccentSoftBrush'); Warning = @('E7BA', 'WarnBrush', 'WarnSoftBrush'); Error = @('EA39', 'BadBrush', 'BadSoftBrush') }["$icon"]
     if (-not $look) { $look = @('E946', 'AccentBrush', 'AccentSoftBrush') }
@@ -8922,7 +8924,7 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
     catch [ComponentModel.Win32Exception] {
         if (-not $dlg.Win.Tag) {
             try { $dlg.Win.Close() } catch { }
-            return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon)
+            return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon, $fallbackDefault)
         }
     }
     finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
@@ -11778,6 +11780,38 @@ function Get-ModRules($path, $dirs) {
     $rules
 }
 
+function Show-DeleteMod {
+    $list = New-Object Windows.Controls.ListBox
+    $list.Height = 270
+    foreach ($dir in "$Root\mods","$Bin\mods","$env:LOCALAPPDATA\jaxe\mods") {
+        if (![IO.Directory]::Exists($dir)) { continue }
+        foreach ($file in (Get-ChildItem -LiteralPath $dir -File | Sort-Object Name)) {
+            if ($file.Extension -notin '.dll','.asi' -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            [void]$list.Items.Add($file.FullName)
+        }
+    }
+    if (!$list.Items.Count) { Show-Msg (TL 'msg.noModFiles' 'No DLL or ASI mods found.') | Out-Null; return }
+    $dlg = New-UiDialog (TL 'tool.Delete Mod' 'Delete Mod') 660
+    [void]$dlg.Body.Children.Add($list)
+    $delete = Add-DialogButton $dlg (TL 'btn.deleteMod' 'Delete') 'Btn' {
+        $path = $this.Tag.SelectedItem
+        if (!$path) { return }
+        $prompt = (TL 'msg.deleteMod' 'Move this file to the Recycle Bin? Managed mods may return on Play.') + "`n`n$path"
+        if ((Show-Msg $prompt 'YesNo' 'Warning' -DefaultNo) -ne 'Yes') { return }
+        if (Test-AddonGameOpen) { Show-Msg (TL 'msg.closeModGame' 'Close the game first.') | Out-Null; return }
+        try {
+            Add-Type -AssemblyName Microsoft.VisualBasic
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path,'OnlyErrorDialogs','SendToRecycleBin','ThrowException')
+            [Windows.Window]::GetWindow($this).Close()
+        } catch { Show-Msg $_.Exception.GetBaseException().Message 'OK' 'Warning' | Out-Null }
+    }
+    $delete.Tag = $list
+    $delete.IsEnabled = $false
+    $list.Tag = $delete
+    $list.Add_SelectionChanged({ $this.Tag.IsEnabled = $this.SelectedIndex -ge 0 })
+    [void]$dlg.Win.ShowDialog()
+}
+
 function Show-ModOrder {
     $path = "$Root\mods\order.ini"
     try { $rules = Get-ModRules $path @("$Root\mods","$Bin\mods","$env:LOCALAPPDATA\jaxe\mods") }
@@ -11870,6 +11904,7 @@ Add-Tool 'Shaders' 'E7A7' 'Roll Back Shaders' 'Return to the previous compatible
     try { Invoke-ShaderUpdate -Rollback } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
 }
 Add-Tool 'Shaders' 'EDA2' 'Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.' { Show-CacheInventory }
+Add-Tool 'Mods and add-ons' 'E74D' 'Delete Mod' 'Move one DLL or ASI file to the Recycle Bin. For community mods, use Delete on the Mods page.' { Show-DeleteMod }
 Add-Tool 'Mods and add-ons' 'E8FD' 'Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.' { Show-ModOrder }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "For graphics glitches or crashes on load. Moves the entire cache to a backup. Rebuilding it can use more disk space." { Reset-Shaders; Update-Status $true }

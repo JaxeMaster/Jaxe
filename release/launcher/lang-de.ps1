@@ -265,6 +265,13 @@ help.ShadowDistance|Niedrig verk\u00fcrzt die Distanz. Auto folgt dem Spiel.
 help.ShadowCascades|Kaskaden begrenzen. Auto folgt dem Spiel.
 tool.Cache Storage|Cache-Speicher
 tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den Papierkorb verschieben.
+tool.Delete Mod|Mod l\u00f6schen
+tooldesc.Delete Mod|Eine DLL oder ASI in den Papierkorb verschieben. Community-Mods unter Mods l\u00f6schen.
+btn.deleteMod|L\u00f6schen
+msg.deleteAddon|{0} deaktivieren und installierte Dateien l\u00f6schen?
+msg.closeModGame|Zuerst das Spiel schlie\u00dfen.
+msg.noModFiles|Keine DLL- oder ASI-Mods gefunden.
+msg.deleteMod|Datei in den Papierkorb verschieben? Verwaltete Mods k\u00f6nnen beim Start zur\u00fcckkehren.
 tool.Mod Order|Mod-Reihenfolge
 tooldesc.Mod Order|Mods markieren, Abh\u00e4ngigkeiten durch Kommas trennen und mit Pfeilen sortieren.
 lbl.PauseFps|FPS bei Pause
