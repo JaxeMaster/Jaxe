@@ -212,6 +212,8 @@ fn kind_of(vtable: usize) -> Kind {
     }
 }
 
+mod packed;
+
 struct Piece {
     /// Which making this is (a copy queued for an older one is dropped).
     id: u64,
@@ -232,6 +234,8 @@ struct Piece {
     written: bool,
     // Eligibility for immutable geometry ends permanently on the first refill.
     initial_upload: bool,
+    // All format 53 decoder reads at offset zero fit the initial upload.
+    packed_verified: bool,
     refilled: bool,
     /// The chunks of its buffer it lies on, where the buffer is a reserved
     /// one: they keep their memory while this is held.
@@ -243,7 +247,11 @@ struct Piece {
 
 // Only a single, fully uploaded, immutable piece qualifies. Padding belongs
 // to the allocator and the whole slot can contain many unrelated meshes.
-pub(crate) fn static_input(at: u64, len: u64) -> Result<u64, crate::rt::SourceMiss> {
+pub(crate) fn static_input(
+    at: u64,
+    len: u64,
+    packed_index: impl FnOnce() -> bool,
+) -> Result<(u64, bool), crate::rt::SourceMiss> {
     use crate::rt::SourceMiss::*;
     let g = STATE.try_lock().map_err(|_| PieceBusy)?;
     let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
@@ -258,27 +266,36 @@ pub(crate) fn static_input(at: u64, len: u64) -> Result<u64, crate::rt::SourceMi
         Err(PieceWritten)
     } else if p.refilled {
         Err(PieceRefilled)
-    } else if len == 0 || (at - base).checked_add(len).is_none_or(|end| end > p.used as u64) {
+    } else if len == 0 {
         Err(PieceRange)
+    } else if (at - base).checked_add(len).is_some_and(|end| end <= p.used as u64) {
+        Ok((p.id, false))
+    } else if at == base && p.packed_verified && packed_index() {
+        // Only the static recipe may use this proof. Never change the copy
+        // range, physical allocation, or the bounds of an ordinary input.
+        Ok((p.id, true))
     } else {
-        Ok(p.id)
+        Err(PieceRange)
     }
 }
 
 #[cfg(test)]
-pub(crate) fn test_static_piece(at: u64, id: u64) {
+pub(crate) fn test_static_piece(at: u64, id: u64, indices: Option<&[u8]>) {
     state().get_or_insert_with(State::default).pieces.insert(at, Piece {
         id,
         slot: 0,
         offset: 0,
         len: UNIT,
         system: 0,
-        used: 36,
+        used: indices.map_or(36, <[u8]>::len),
         object: 0,
         bind: 0,
         kind: Kind::Placed,
         written: false,
         initial_upload: true,
+        packed_verified: indices.is_some_and(|bytes| {
+            packed::snapshot(bytes.as_ptr() as usize, bytes.len()).is_some()
+        }),
         refilled: false,
         span: None,
         #[cfg(feature = "diagnostics")]
@@ -867,6 +884,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
                 kind,
                 written: false,
                 initial_upload: false,
+                packed_verified: false,
                 refilled: false,
                 span,
                 #[cfg(feature = "diagnostics")]
@@ -882,13 +900,19 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
     add(MADE + kind as usize, 1);
     #[cfg(feature = "diagnostics")]
     made_bind(bind, kind, vtable);
-    if go_up(address, id, system, len, 0, true)
-        && kind == Kind::Placed
-        && crate::rt::retaining_statics()
+    let candidate = kind == Kind::Placed && crate::rt::retaining_statics();
+    let snapshot = if candidate && packed::enabled() {
+        packed::snapshot(system, len)
+    } else {
+        None
+    };
+    if go_up(address, id, system, len, 0, true, snapshot.as_deref())
+        && candidate
         && let Some(s) = state().as_mut()
         && let Some(p) = s.pieces.get_mut(&address).filter(|p| p.id == id)
     {
         p.initial_upload = true;
+        p.packed_verified = snapshot.is_some();
     }
     add(MADE_BYTES, len as u64);
     #[cfg(feature = "diagnostics")]
@@ -928,10 +952,26 @@ pub fn ended(object: usize, system: usize) {
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
 /// piece is gone by then.
-fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool) -> bool {
+fn go_up(
+    address: u64,
+    id: u64,
+    system: usize,
+    len: usize,
+    at: u64,
+    making: bool,
+    snapshot: Option<&[u8]>,
+) -> bool {
     if len == 0 {
         return false;
     }
+    let transfer = |into: &mut [u8]| {
+        if let Some(bytes) = snapshot {
+            into.copy_from_slice(bytes);
+            true
+        } else {
+            crate::host::read_title(system as *const u8, into)
+        }
+    };
     // A making into a buffer the CPU writes ([`direct`]): the bytes go there
     // now. Its space is fresh (free again only once the submissions started
     // at its release finished), and the lists that read it are sent after
@@ -951,7 +991,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
             // SAFETY: the piece's `len` bytes of the mapping, which only this
             // making writes.
             let into = unsafe { std::slice::from_raw_parts_mut(into, len) };
-            let ok = crate::host::read_title(system as *const u8, into);
+            let ok = transfer(into);
             if !ok {
                 add(UNREADABLE, 1);
             }
@@ -972,7 +1012,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64, making: bool
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    let ok = crate::host::read_title(system as *const u8, into);
+    let ok = transfer(into);
     if !ok {
         add(UNREADABLE, 1);
     }
@@ -1283,7 +1323,7 @@ pub(crate) fn filled(system: usize, len: usize) {
         add(FILLS_NO_PIECE, 1);
     }
     for (address, id, from, n, at) in found {
-        go_up(address, id, from, n, at, false);
+        go_up(address, id, from, n, at, false, None);
         add(FILLS, 1);
         add(FILL_BYTES, n as u64);
     }
