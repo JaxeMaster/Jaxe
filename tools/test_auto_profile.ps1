@@ -1,5 +1,5 @@
 # Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
-param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade)
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade, [switch]$Polaris)
 $ErrorActionPreference = 'Stop'
 $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
@@ -22,11 +22,34 @@ if ($Wpf) {
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
         $source = $source.Replace('New-DesktopShortcut $s','').Replace('try { Update-GameRunning } catch { }','')
         $source = $source.Replace('$hw = Get-Hardware', '$hw = @{Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16; RamGB=16; Threads=12; VideoControllers=@(@{Name="GPU A"},@{Name="GPU B"})}')
+        if ($Polaris) {
+            $source = $source.Replace('Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16',
+                'Gpu="AMD Radeon RX 580 2048SP"; Gen="Polaris"; IsAMD=$true; VramGB=8')
+        }
         $source += [Environment]::NewLine + '} catch { throw }'
         [IO.File]::WriteAllText("$fixture\launcher.ps1",$source,[Text.UTF8Encoding]::new($true))
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if ($Polaris) {
+            $card = $script:uiProfCards | Where-Object Tag -eq 'Other'
+            $launch = Get-Launch $hw $s -ForGame
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 400/500' -or
+                $card.HardwareBadge.Visibility -ne 'Visible' -or $card.DescTb.Text -notmatch 'Polaris' -or
+                $launch.Env.JAXE_POLARIS_AUTO -ne '1' -or $launch.Cmd[1] -ne 'series-s' -or
+                $launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'performance') {
+                throw "Polaris Auto card was not selected ($($card.NameTb.Text), $($hw.Gen), $($s.Profile))"
+            }
+            $hw.Gpu = 'AMD Radeon RX 9070 XT'
+            $hw.Gen = 'RDNA4'
+            Update-ProfCardTexts
+            $native = Get-Launch $hw $s -ForGame
+            if ($card.NameTb.Text -eq 'RX 400/500' -or $card.HardwareBadge.Visibility -eq 'Visible' -or
+                $native.Env.Contains('JAXE_POLARIS_AUTO') -or $native.Cmd[1] -ne 'series-x' -or
+                $native.Game.upscaler_mode -eq 'performance') { throw 'Polaris remained after adapter change' }
+            'Polaris WPF Auto, badge and return to RDNA4 passed'
+            return
+        }
         $answer = 'Yes'
         function Show-Msg($text,$buttons) {
             if ($buttons -eq 'YesNo') { return $answer }
@@ -323,6 +346,51 @@ function Assert-Pick($ok,$label) {
 }
 [void][IO.Directory]::CreateDirectory($Root)
 try {
+    foreach ($model in '460','470','480','550','560','570','580 2048SP','590 GME') {
+        $gpu = "AMD Radeon RX $model"
+        $hw = @{Gpu=$gpu;Gen=(Get-GpuGeneration $gpu);VramGB=8;RamGB=32;Threads=16;IsAMD=$true}
+        $script:screen = @{Width=2560;Height=1440}
+        [IO.File]::Delete($Ini)
+        $s = Load-Settings
+        . $start
+        foreach ($rules in 'Classic','Updated') {
+            if ($rules -eq 'Updated') { . $detect }
+            $s = Load-Settings
+            Assert-Pick ($s.ProfileRules -eq $rules -and $s.Profile -eq 'Auto' -and $s.Console -eq 'Profile' -and
+                $s.Resolution -eq 'Profile' -and $s.UpscaleQuality -eq 'Profile') "$gpu $rules retains automatic settings"
+            foreach ($mode in 'Play','Prepare','Benchmark') {
+                if ($mode -eq 'Benchmark') { $s._Bench = '1' }
+                $launch = Get-Launch $hw $s -ForGame:($mode -ne 'Prepare')
+                if ($mode -eq 'Benchmark') { [IO.Directory]::Delete($launch.Env.JAXE_DRIVE_DIR) }
+                Assert-Pick ($launch.Cmd[1] -eq 'series-s' -and $launch.Game.resolution -eq '1920x1080' -and
+                    $launch.Game.upscaler_mode -eq 'performance' -and $launch.Env.JAXE_UPSCALER -eq 'fsr' -and
+                    $launch.Env.JAXE_POLARIS_AUTO -eq '1' -and $launch.Summary -like '*Series S, 1080p, FSR Performance*') "$gpu $rules $mode legacy defaults"
+            }
+            $s.Remove('_Bench')
+        }
+    }
+    $script:screen = @{Width=1366;Height=768}
+    Assert-Pick ((Get-Launch $hw $s).Game.resolution -eq '1280x720') 'Polaris respects smaller monitors'
+    $script:screen = @{Width=2560;Height=1440}
+    $s.ProfileRules = 'Classic'
+    $s.Extra = 'JAXE_POLARIS_AUTO=0'
+    $off = Get-Launch $hw $s
+    Assert-Pick ($off.Cmd[1] -eq 'series-x' -and $off.Game.resolution -eq '2560x1440' -and
+        $off.Game.upscaler_mode -eq 'default' -and $off.Env.JAXE_POLARIS_AUTO -eq '0') 'Polaris opt-out keeps ordinary defaults'
+    $s.Extra = ''
+    $script:classicHardware = $hw
+    $script:updatedHardware = @{Gpu='RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=16}
+    $mixed = Get-Launch $hw $s
+    Assert-Pick ($mixed.Cmd[1] -eq 'series-x' -and $mixed.Game.resolution -eq '2560x1440' -and
+        $mixed.Game.upscaler_mode -eq 'default' -and !$mixed.Env.Contains('JAXE_POLARIS_AUTO')) 'Polaris cannot override the selected RDNA4 adapter'
+    $script:classicHardware = $script:updatedHardware = $null
+    $s.Console = 'Series X'
+    $s.Resolution = 'Monitor'
+    $s.UpscaleQuality = 'Balanced'
+    Save-Settings $s
+    $manual = Get-Launch $hw (Load-Settings) -ForGame
+    Assert-Pick ($manual.Cmd[1] -eq 'series-x' -and $manual.Game.resolution -eq '2560x1440' -and
+        $manual.Game.upscaler_mode -eq 'balanced') 'Polaris keeps explicit choices after reload'
     foreach ($case in @(
         @('RX 6600','RDNA2',8,16,3840,2160,'1920x1080','quality'),
         @('RX 6700','RDNA2',10,16,3840,2160,'1920x1080','quality'),
@@ -494,5 +562,6 @@ try {
     if ($failures.Count) { throw "$($failures.Count) profile checks failed" }
 } finally {
     [IO.File]::Delete($Ini)
+    if ([IO.Directory]::Exists("$Root\logs")) { [IO.Directory]::Delete("$Root\logs") }
     [IO.Directory]::Delete($Root)
 }

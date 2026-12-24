@@ -296,6 +296,20 @@ fn lighting_variants(src: &Path, root: &Path) {
         &root.join("ray-binning-guard").join(&key[..16]),
         &["JAXE_RAY_BINNING_GUARD=1"],
     );
+    // Keep miss variants separate and tied to the exact bundled base. Their
+    // resource interfaces deliberately omit the native .views sidecars.
+    for hash in include_str!("../../shaders/replace/polaris-compute.txt").lines() {
+        let base = std::fs::read(root.join(format!("{hash}.compute.dxil")))
+            .expect("Polaris base DXIL");
+        let key = blake3::hash(&base).to_hex();
+        compile_variant(
+            &compiler,
+            "",
+            hash,
+            &root.join("polaris").join(&key[..16]),
+            &["JAXE_POLARIS_NO_RT=1"],
+        );
+    }
     let temporal = "34fb51b8a0312e82";
     let motion = "JAXE_MOTION_DENOISE=1";
     let shade = "JAXE_SHADE_DENOISE=1";

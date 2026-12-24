@@ -483,6 +483,10 @@ impl Pending {
         }
     }
 
+    pub(super) fn published(&self) -> Option<&HostPipeline> {
+        self.made.get()?.as_ref()
+    }
+
     pub(super) fn missing_cause(&self) -> crate::work::Miss {
         use crate::work::Miss;
         match self.made.get() {
@@ -1445,12 +1449,18 @@ fn queue(p: &Arc<Pending>) -> bool {
         return false;
     }
     if p.computes() && !compute_all() && !was_used(&p.key) {
-        if super::opening::enabled() {
-            return false;
+        let legacy = crate::barriers::legacy::enabled();
+        let known = legacy && super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
+        if !known {
+            if super::opening::enabled()
+                && !(legacy && polaris_resolve(p.shaders[0].compute_symbol()))
+            {
+                return false;
+            }
+            // Eager mode or an unseen Polaris resolve. Only prepare the
+            // missing blob on a worker, without retaining a live PSO.
+            p.lazy.store(true, Ordering::Relaxed);
         }
-        // Explicit eager mode (`JAXE_LAZY_COMPUTE=0`, freeze fix): warm missing blobs
-        // on background workers without holding 88k live compute PSOs in RAM/VRAM.
-        p.lazy.store(true, Ordering::Relaxed);
     }
     // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
     // slow) are made only for their blob ([`Pending::lazy`]): with it on disk not at all, so they
@@ -1467,6 +1477,49 @@ fn queue(p: &Arc<Pending>) -> bool {
     }
     start(p, QUEUED);
     true
+}
+
+// Material permutations vary between flights through the same world. These
+// resolve programs still run with ray misses, and a first-use driver compile
+// can block the title for seconds per material. Match only the exact family.
+fn polaris_resolve(symbol: Option<&str>) -> bool {
+    symbol
+        .and_then(|s| s.strip_prefix("CS_RaytracingResolve_"))
+        .and_then(|s| s.strip_suffix("_Wrapped"))
+        .is_some_and(|suffix| suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[test]
+fn polaris_prepares_only_named_resolve_permutations() {
+    let accepts = |input: &[u8]| polaris_resolve(super::compute_symbol(input));
+    assert!(accepts(b"\0head:CS_RaytracingResolve_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0CS_RaytracingResolveTest_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0CS_RaytracingResolve_more_Wrapped\0"));
+    assert!(!accepts(b"\0CS_DepthPyramid2_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0unknown\0"));
+}
+
+#[test]
+#[ignore = "private JAXE_TEST_SHADER_CACHE containing the Polaris flight's material shaders"]
+fn polaris_resolve_symbols_cover_the_captured_compute_waits() {
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut matches = HashSet::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        if polaris_resolve(super::compute_symbol(input)) {
+            matches.insert(blake3::hash(input).to_hex()[..16].to_owned());
+        }
+    }
+    for hash in [
+        "88d648c905124388", "6741171642c93081", "c4023b5da8f2ce0d",
+        "2b7f74908db2fd5e", "154b14f2e16015a1", "2a227f58578215a1",
+    ] {
+        assert!(matches.contains(hash), "missed {hash}");
+    }
+    assert!(!matches.contains("caf96a3229145fa6"));
+    eprintln!("{} resolve permutations recognized", matches.len());
 }
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.

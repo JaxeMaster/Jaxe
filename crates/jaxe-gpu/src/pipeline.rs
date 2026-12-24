@@ -716,6 +716,14 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
+/// Inspect without queuing a build, waiting or changing the first-use record.
+pub(crate) fn published_host<'a>(this: This) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    pipeline(this).host.published()
+}
+
 /// A worker-qualified non-mesh RET-B replacement for AMD weapon reticles.
 /// Never constructs a pending pipeline or relaxes the host_pipeline() exclusion.
 pub(crate) fn ret_b_ready(this: This) -> Option<Arc<host::ret_b::RetBHost>> {
