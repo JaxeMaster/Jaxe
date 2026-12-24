@@ -623,7 +623,12 @@ fn only_navi2x_limits_parallel_rt_builds() {
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
-    let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
+    let packed = std::env::var("JAXE_RT_PACKED_INDICES").as_deref() == Ok("1");
+    let triangles = if packed {
+        triangle_pass(device, true).or_else(|| triangle_pass(device, false))
+    } else {
+        triangle_pass(device, false)
+    }?;
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(
         device,
@@ -5434,6 +5439,21 @@ const INSTANCES_ROOT: RootShape = RootShape {
     srvs: 3,
     uavs: 3,
 };
+
+/// Compile the selected position-copy kernel once, outside the build loop.
+pub(crate) fn triangle_pass(device: &ID3D12Device, packed: bool) -> Option<Pass> {
+    let source;
+    let shader = if packed {
+        source = format!("#define PACKED_INDICES 1\n{TRIANGLES}");
+        &source
+    } else {
+        TRIANGLES
+    };
+    let pass = pass(device, "triangle positions", shader, &TRIANGLES_ROOT)?;
+    tracing::info!(packed, "ray tracing position copy indices");
+    Some(pass)
+}
+
 const TRIANGLES_ROOT: RootShape = RootShape {
     constants: 16,
     srvs: 3,
@@ -5732,6 +5752,19 @@ float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
     if (transform == 0u) return p;
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
 }
+#ifdef PACKED_INDICES
+uint3 triangle_indices(uint k) {
+    if (index_size == 0u) return k + uint3(0u, 1u, 2u);
+    if (index_size == 4u) return ib.Load3(ibias + 4u * k);
+    // Three consecutive halves touch exactly two aligned words, even
+    // with an odd first half. Use the same word footprint as index_of.
+    uint a = ibias + 2u * k;
+    uint2 words = ib.Load2(a & ~3u);
+    uint3 even = uint3(words.x, words.x >> 16u, words.y);
+    uint3 odd = uint3(words.x >> 16u, words.y, words.y >> 16u);
+    return ((a & 2u) == 0u ? even : odd) & 0xFFFFu;
+}
+#endif
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x == 0u) {
@@ -5749,9 +5782,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
+#ifdef PACKED_INDICES
+        uint3 indices = triangle_indices(3u * t);
+        float3 p0 = placed(vertex(indices.x), r0, r1, r2);
+        float3 p1 = placed(vertex(indices.y), r0, r1, r2);
+        float3 p2 = placed(vertex(indices.z), r0, r1, r2);
+#else
         float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
         float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
         float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
+#endif
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));

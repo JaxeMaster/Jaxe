@@ -1,6 +1,8 @@
 use super::*;
 use crate::queues::GRAPHICS;
 
+mod rt_positions;
+
 /// Run in its own process. An isolated copy queue and the global counters
 /// let us check the submitted lists as well as their GPU-visible results.
 #[test]
