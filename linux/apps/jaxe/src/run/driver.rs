@@ -268,12 +268,24 @@ fn nvidia_icd(dirs: &[&Path]) -> Option<PathBuf> {
 }
 
 // A manifest may declare the word size of its library; one built for another (a multilib i686 copy) can't load here.
+// Fedora's declare none, so the library itself is asked.
 fn runs_here(manifest: &Path) -> bool {
     let Some(json) = std::fs::read_to_string(manifest).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok()) else {
         return false;
     };
-    json.get("ICD").and_then(|icd| icd.get("library_arch")).and_then(|arch| arch.as_str())
-        .is_none_or(|arch| arch == (usize::BITS).to_string())
+    match json.get("ICD").and_then(|icd| icd.get("library_arch")).and_then(|arch| arch.as_str()) {
+        Some(arch) => arch == usize::BITS.to_string(),
+        None => !library_of(manifest).is_some_and(|library| other_word_size(&library)),
+    }
+}
+
+/// Whether `library` is an ELF file of another word size than ours. One that cannot be read is not judged.
+fn other_word_size(library: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 5];
+    std::fs::File::open(library).and_then(|mut file| file.read_exact(&mut head)).is_ok()
+        && head[..4] == *b"\x7fELF"
+        && head[4] != if usize::BITS == 64 { 2 } else { 1 }
 }
 
 fn icd_library(manifest: &Path) -> Option<PathBuf> {
@@ -340,6 +352,23 @@ mod tests {
         assert_eq!(nvidia_icd(&[&etc, &share]), Some(share.join("nvidia_icd.x86_64.json")), "multilib pair after a foreign-only directory");
         std::fs::write(etc.join("nvidia_icd.json"), manifest(NVIDIA_LIBRARY, None)).unwrap();
         assert_eq!(nvidia_icd(&[&etc, &share]), Some(etc.join("nvidia_icd.json")), "no declared word size, earlier directory");
+    }
+
+    #[test]
+    fn a_manifest_without_a_word_size_is_judged_by_its_library() {
+        let root = tempfile::tempdir().unwrap();
+        let (ours, other) = if usize::BITS == 64 { (2, 1) } else { (1, 2) };
+        // Fedora's pair: the i686 manifest sorts first and neither has library_arch.
+        for (folder, name, class) in [("lib", "nvidia_icd.i686.json", other), ("lib64", "nvidia_icd.x86_64.json", ours)] {
+            let library = root.path().join(folder).join(NVIDIA_LIBRARY);
+            std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+            std::fs::write(&library, [&b"\x7fELF"[..], &[class, 1, 1]].concat()).unwrap();
+            let manifest = serde_json::json!({"file_format_version": "1.0.1", "ICD": {"library_path": library}});
+            std::fs::write(root.path().join(name), manifest.to_string()).unwrap();
+        }
+        assert_eq!(nvidia_icd(&[root.path()]), Some(root.path().join("nvidia_icd.x86_64.json")));
+        std::fs::remove_file(root.path().join("lib").join(NVIDIA_LIBRARY)).unwrap();
+        assert_eq!(nvidia_icd(&[root.path()]), Some(root.path().join("nvidia_icd.i686.json")), "an unreadable library is not judged");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::RawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
@@ -287,7 +287,7 @@ pub fn run(args: Args) -> ExitCode {
 
 /// The launcher's Play: its config file, profile and one-run flags, on the picked card.
 pub fn play(mut asked: Asked, gpu: Option<(u32, u32)>, reporter: &Reporter) -> ExitCode {
-    match gpu.map(gpu_flags).transpose() {
+    match gpu.map(|card| gpu_flags(asked.file.as_deref(), asked.profile.as_deref(), card)).transpose() {
         Ok(flags) => asked.flags.extend(flags.unwrap_or_default()),
         Err(failure) => return refused(reporter, &[failure]),
     }
@@ -295,14 +295,22 @@ pub fn play(mut asked: Asked, gpu: Option<(u32, u32)>, reporter: &Reporter) -> E
 }
 
 /// Plays on one card, picked in the launcher: its maker's driver (patched RADV on AMD, NVIDIA's otherwise), and
-/// that card alone among the ones the driver shows.
-pub(crate) fn gpu_settings((vendor, device): (u32, u32)) -> [String; 2] {
-    let vulkan = if vendor == driver::AMD { "radv" } else { "host" };
-    [format!("driver.vulkan={vulkan}"), format!("driver.gpu={vendor:04x}:{device:04x}")]
+/// that card alone among the ones the driver shows. A manifest the config names for that maker's driver is kept.
+pub(crate) fn gpu_settings(file: Option<&Path>, profile: Option<&str>, (vendor, device): (u32, u32)) -> Vec<String> {
+    use crate::settings::{Family, Vulkan};
+    let (vulkan, maker) = if vendor == driver::AMD { ("radv", Family::Radv) } else { ("host", Family::Nvidia) };
+    // A config that cannot be read is reported when the run itself reads it.
+    let named = crate::settings::resolve(file, profile, &[])
+        .is_ok_and(|resolved| matches!(resolved.settings.driver.vulkan, Vulkan::Manifest { family, .. } if family == maker));
+    let mut settings = vec![format!("driver.gpu={vendor:04x}:{device:04x}")];
+    if !named {
+        settings.push(format!("driver.vulkan={vulkan}"));
+    }
+    settings
 }
 
-fn gpu_flags(card: (u32, u32)) -> Result<Vec<Flag>, Failure> {
-    gpu_settings(card).iter().map(|value| Flag::set(value)).collect()
+fn gpu_flags(file: Option<&Path>, profile: Option<&str>, card: (u32, u32)) -> Result<Vec<Flag>, Failure> {
+    gpu_settings(file, profile, card).iter().map(|value| Flag::set(value)).collect()
 }
 
 fn started(asked: &Asked, command: &str, wanted: &Wanted<'_>, reporter: &Reporter) -> ExitCode {
@@ -679,13 +687,28 @@ pub fn shaders(config: &Config, command: Shaders) -> ExitCode {
 #[cfg(test)]
 mod chosen_tests {
     use super::{chosen, gpu_flags};
+    use std::path::Path;
+
+    fn picked(file: &Path, gpu: (u32, u32)) -> crate::settings::Driver {
+        let flags = gpu_flags(Some(file), None, gpu).unwrap();
+        super::Asked { file: Some(file.to_owned()), profile: None, flags }.resolve().unwrap().settings.driver
+    }
+
+    #[test]
+    fn a_picked_card_keeps_the_manifest_the_config_names_for_its_maker() {
+        use crate::settings::{Family, Vulkan};
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config.toml");
+        std::fs::write(&config, "[driver]\nvulkan = { icd = \"/icd/nvidia.json\", family = \"nvidia\" }\n").unwrap();
+        let nvidia = picked(&config, (0x10de, 0x2487));
+        assert!(matches!(nvidia.vulkan, Vulkan::Manifest { family: Family::Nvidia, .. }));
+        assert_eq!(nvidia.gpu, Some(jaxe_gpu::settings::Card { vendor: 0x10de, device: 0x2487 }));
+        assert_eq!(picked(&config, (0x1002, 0x744c)).vulkan, Vulkan::Radv, "another maker's card");
+    }
 
     #[test]
     fn a_picked_card_takes_its_makers_driver_and_is_named_to_vulkan() {
-        let resolve = |gpu| {
-            let asked = super::Asked { file: Some(std::path::PathBuf::from("/dev/null")), profile: None, flags: gpu_flags(gpu).unwrap() };
-            asked.resolve().unwrap().settings.driver
-        };
+        let resolve = |gpu| picked(Path::new("/dev/null"), gpu);
         let card = |vendor, device| Some(jaxe_gpu::settings::Card { vendor, device });
         let amd = resolve((0x1002, 0x744c));
         assert_eq!((amd.vulkan, amd.gpu), (crate::settings::Vulkan::Radv, card(0x1002, 0x744c)));
