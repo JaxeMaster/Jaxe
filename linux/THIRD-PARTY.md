@@ -551,3 +551,22 @@ patch `bb8d9758ce6d` ("Avoid repeated CLWB faults in the writeback loop", commit
 The `small_texture_commit` guard in `crates/jaxe-hle/src/modules/xmem.rs` is adapted from
 daniel's patch `93c508efe121` ("Refuse 2 MiB pages to textures smaller than 64 KiB",
 commit `d4e4040e2c9a9aeb26aa9022571a32876c5b9371`, GPL-3.0-or-later).
+
+## Kerosene
+
+`mods/kerosene/` builds Kerosene (<https://github.com/ACDevkit/Kerosene>, MIT, Copyright (c) 2026 ACDevkit and the
+Kerosene contributors) as a native mod. Its source is fetched when built and isn't in this repository; `kerosene.patch`
+holds lines of it. The MIT permission notice reproduced above applies with those copyright holders. ViceHook's SDK headers
+come with Kerosene's source (MIT, see ViceHook above). `port/third_party/stb_truetype.h` is Sean Barrett's
+(<https://github.com/nothings/stb>), MIT or public domain; its licence is at the end of the file.
+
+The patch's lines of `src/bodyshape.cpp` (Body Shape) carry a method, data and addresses from the Modmee Character Editor
+by Modmee (<https://github.com/Modmee/modmee-character-editor>, GPL-3.0-or-later), which is built on Z-ROX. Credit:
+KLVS and Z-ROX. Their notice, kept as they ask:
+
+> Z-ROX (this menu, its features, its loader and settings window, and the tables and addresses worked out for it) is by
+> KLVS and the Z-ROX contributors. It is built on an upstream open framework, whose own copyright and licence notices
+> stay in place. Licence: GPL-3.0-or-later. Additional term (GPL-3.0 section 7(b): preservation of author
+> attributions): every copy, port, translation, adaptation or other work that takes code, tables, addresses or texts
+> from this source must keep this notice and must visibly credit "KLVS and Z-ROX" in its documentation and in its
+> about/credits text. No exceptions.

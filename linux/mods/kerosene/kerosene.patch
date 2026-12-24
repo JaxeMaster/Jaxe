@@ -1,0 +1,3201 @@
+diff --git a/src/ammo.cpp b/src/ammo.cpp
+index 1c98d45..ca1c90a 100644
+--- a/src/ammo.cpp
++++ b/src/ammo.cpp
+@@ -44,6 +44,9 @@
+ #include <cstring>
+ #include <functional>
+ #include <vector>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace ammo {
+ namespace {
+@@ -55,7 +58,9 @@ constexpr uint64_t kHashOff = 0xE90, kCountOff = 0x1198, kRecPtrOff = 0x11A8, kO
+ constexpr uint64_t kOwnerEntityOff = 0x70, kRecFromPtr = 0x10;
+ constexpr int kMaxMisses = 64;                // slots without an object in a row before the walk stops
+ constexpr int kMaxSlots = 4096;               // a walk never keeps more (a runaway walk through other memory)
+-#if defined(_WIN32) && defined(_MSC_VER)
++#ifdef KEROSENE_JAXE
++constexpr uintptr_t kScanFrom = 0x10000, kScanTo = 0x7ffffffff000ull;  // the game's own memory, wherever jaxe put it (region())
++#elif defined(_WIN32) && defined(_MSC_VER)
+ constexpr uintptr_t kScanFrom = 0x10000, kScanTo = 0x10000000000ull;  // the pool was at ~10 GB; heaps beyond 1 TB are skipped
+ #else
+ constexpr uintptr_t kScanFrom = 0x10000, kScanTo = ~uintptr_t(0);    // simulator: its test memory, wherever it is
+@@ -64,7 +69,7 @@ constexpr size_t kChunk = 0x10000;
+ constexpr double kBudget = 0.004;  // seconds of each frame the search may use
+ 
+ // ---- memory access: guarded in the game (no C++ objects in these functions: SEH rules), plain in the simulator ------
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ bool peek(uintptr_t src, void* dst, size_t n) {
+     __try {
+         memcpy(dst, reinterpret_cast<const void*>(src), n);
+@@ -97,6 +102,9 @@ bool region(uintptr_t at, uintptr_t* end, bool* search) {
+     *end = reinterpret_cast<uintptr_t>(mi.BaseAddress) + mi.RegionSize;
+     *search = mi.State == MEM_COMMIT && mi.Type != MEM_IMAGE && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+               !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS));
++#ifdef KEROSENE_JAXE
++    *search = *search && kj::titleMemory(mi.BaseAddress);
++#endif
+     return *end > at;
+ }
+ uintptr_t imageBase() { return reinterpret_cast<uintptr_t>(getGameBase()); }
+@@ -293,6 +301,12 @@ bool findPool() {
+             }
+         }
+         at = end;
++#ifdef KEROSENE_JAXE
++        if (util::now() - slice >= kBudget) {  // asking jaxe about the program's own memory isn't free
++            WAIT(0);
++            slice = util::now();
++        }
++#endif
+     }
+     g_searchedAt = util::now();
+     util::log("ammo: none of your weapons found (%d pool(s) without them; searched %zu MB in %.1f s)", pools, searched >> 20, util::now() - t0);
+@@ -387,7 +401,7 @@ void topUp(const Ped& p, uint32_t hash) {
+     refillEmptied(hash);
+ }
+ 
+-#if !(defined(_WIN32) && defined(_MSC_VER))
++#if !KEROSENE_GAME_MEMORY
+ // Simulator only: the game image (first) and the memory searched (the rest).
+ void setTestMemory(const std::vector<std::pair<const void*, size_t>>& parts) {
+     g_testMemory.clear();
+diff --git a/src/bodyshape.cpp b/src/bodyshape.cpp
+index 7d76e95..7ed4cbf 100644
+--- a/src/bodyshape.cpp
++++ b/src/bodyshape.cpp
+@@ -53,10 +53,15 @@
+ #include <map>
+ #include <set>
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#include <immintrin.h>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#else
+ #include <intrin.h>
+ #include <tlhelp32.h>
+ #endif
++#endif
+ 
+ namespace bodyshape {
+ namespace {
+@@ -330,7 +335,7 @@ std::string g_why;             // why the body controls can't run ("" when they
+ std::string g_poseWhy;         // why face / fit / bounce / standing can't run
+ int g_state = 0;               // 0 not checked, 1 usable, -1 not usable
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint32_t kEntityFromId = 0x04D9FA40, kSetParam = 0x04F95310;
+ constexpr uint32_t kBoneIndex = 0x000746E0, kSkelUpdate = 0x04DA4DB0, kSkelPose = 0x04DA5740;
+@@ -423,7 +428,7 @@ bool check() {
+ std::atomic<bool> g_coreFault{false};
+ uintptr_t guardedEntity(uint32_t id) {
+     __try {
+-        return reinterpret_cast<uintptr_t (*)(uint32_t)>(g_base + kEntityFromId)(id);
++        return reinterpret_cast<uintptr_t (__fastcall*)(uint32_t)>(g_base + kEntityFromId)(id);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         g_coreFault = true;
+         return 0;
+@@ -431,7 +436,7 @@ uintptr_t guardedEntity(uint32_t id) {
+ }
+ bool guardedSet(uintptr_t store, uint32_t id, float v) {
+     __try {
+-        reinterpret_cast<void (*)(uintptr_t, uint32_t, float)>(g_base + kSetParam)(store, id, v);
++        reinterpret_cast<void (__fastcall*)(uintptr_t, uint32_t, float)>(g_base + kSetParam)(store, id, v);
+         return true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         g_coreFault = true;
+@@ -517,10 +522,13 @@ float sizeNow(uintptr_t ped) {
+ constexpr uint64_t kPoseMagic = 0x3145534F504F524Bull;     // "KROPOSE1"
+ constexpr uint64_t kCopyMagic = 0x3259504F434F524Bull;     // "KROCOPY2"
+ constexpr uint64_t kPoseJobMagic = 0x33424F4A504F524Bull;  // "KROPJOB3"
++#ifdef KEROSENE_JAXE
++struct RUNTIME_FUNCTION { DWORD BeginAddress, EndAddress, UnwindData; };
++#endif
+ struct Hook {
+     uint64_t magic;
+     uint64_t target;
+-    void* volatile cb;          // void (*)(uintptr_t first argument), or null
++    void* volatile cb;          // void (__fastcall*)(uintptr_t first argument), or null
+     volatile LONG busy;         // threads inside the callback
+     uint32_t installed;
+     uint8_t saved[24];
+@@ -560,6 +568,22 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+     memcpy(t, &back, 8);
+     h->tramp = reinterpret_cast<uint64_t>(h->trampCode);
+     uint8_t* p = h->stub;
++#ifdef KEROSENE_JAXE
++    // The same with rdi pushed too, and the stack pointer handed over as the callback's second argument: hlJobFrame
++    // reads what the caller had in rsi, rdi and rbx from there (jaxe has no RtlVirtualUnwind for mods).
++    emit(p, {0x53, 0x56, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB});
++    emit(p, {0xFF, 0x15});
++    rel32(p, &h->tramp);
++    emit(p, {0x48, 0x89, 0xC6, 0xF0, 0xFF, 0x05});
++    rel32(p, &h->busy);
++    emit(p, {0x48, 0x8B, 0x05});
++    rel32(p, &h->cb);
++    emit(p, {0x48, 0x85, 0xC0, 0x74, 0x08, 0x48, 0x89, 0xD9, 0x48, 0x89, 0xE2, 0xFF, 0xD0});
++    emit(p, {0xF0, 0xFF, 0x0D});
++    rel32(p, &h->busy);
++    emit(p, {0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0x5E, 0x5B, 0xC3});
++    const uint8_t uw[12] = {0x01, 0x07, 0x04, 0x00, 0x07, 0x32, 0x03, 0x70, 0x02, 0x60, 0x01, 0x30};
++#else
+     emit(p, {0x53, 0x56, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCB});
+     emit(p, {0xFF, 0x15});
+     rel32(p, &h->tramp);
+@@ -573,6 +597,7 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+     emit(p, {0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x28, 0x5E, 0x5B, 0xC3});
+     // unwind data (push rbx, push rsi, sub rsp 28h), so the system and RtlVirtualUnwind can walk through the stub
+     const uint8_t uw[12] = {0x01, 0x06, 0x03, 0x00, 0x06, 0x42, 0x02, 0x60, 0x01, 0x30, 0x00, 0x00};
++#endif
+     memcpy(h->unwind, uw, sizeof uw);
+     const auto base = reinterpret_cast<uintptr_t>(h);
+     h->rf.BeginAddress = DWORD(reinterpret_cast<uintptr_t>(h->stub) - base);
+@@ -582,6 +607,11 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+ // Writes n bytes over code while every other thread is held, and only if none of them is inside the first `guard`
+ // bytes. Nothing in the held part allocates or takes a lock. Returns the threads held, or -1/-2/-3.
+ int patchCode(uintptr_t target, const uint8_t* bytes, size_t n, size_t guard) {
++#ifdef KEROSENE_JAXE
++    (void)guard;  // jaxe checks that no thread is inside the bytes themselves
++    const kj::Patch one{target, nullptr, bytes, n};
++    return kj::patchPaused(&one, 1);
++#else
+     HANDLE th[1024];
+     char held[1024] = {};
+     int count = 0;
+@@ -619,6 +649,7 @@ int patchCode(uintptr_t target, const uint8_t* bytes, size_t n, size_t guard) {
+         CloseHandle(th[i]);
+     }
+     return result == 1 ? count : result;
++#endif
+ }
+ // A stub put in place by an earlier Kerosene in this game (before an Insert reload): found by its address, kept in
+ // the process environment.
+@@ -652,11 +683,20 @@ std::string installHook(int which) {
+     }
+     if (!sigOk(*s.sig)) return std::string("the game's ") + s.what + " routine isn't what 1.0.2.1 has (another mod may hook it)";
+     if (!s.h) {
++#ifdef KEROSENE_JAXE
++        auto* h = reinterpret_cast<Hook*>(kj::nearAlloc(0x1000));
++#else
+         auto* h = static_cast<Hook*>(VirtualAlloc(nullptr, 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
++#endif
+         if (!h) return "no memory for the stub";
+         buildHook(h, target, s.sig->n, s.magic);
+         FlushInstructionCache(GetCurrentProcess(), h, 0x1000);
+-        if (!RtlAddFunctionTable(&h->rf, 1, reinterpret_cast<DWORD64>(h))) util::log("bodyshape: %s stub: unwind data not registered (continuing)", s.what);
++#ifdef KEROSENE_JAXE
++        const bool unwinds = kj::addUnwind(&h->rf, 1, reinterpret_cast<uintptr_t>(h));
++#else
++        const bool unwinds = RtlAddFunctionTable(&h->rf, 1, reinterpret_cast<DWORD64>(h)) != 0;
++#endif
++        if (!unwinds) util::log("bodyshape: %s stub: unwind data not registered (continuing)", s.what);
+         char v[40];
+         snprintf(v, sizeof v, "%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)));
+         SetEnvironmentVariableA(s.env, v);
+@@ -671,7 +711,7 @@ std::string installHook(int which) {
+     util::log("bodyshape: %s hook in place at %p (stub %p, %d threads held for the write)", s.what, reinterpret_cast<void*>(target), static_cast<void*>(s.h->stub), r);
+     return "";
+ }
+-void attach(int which, void (*cb)(uintptr_t)) {
++void attach(int which, void (__fastcall* cb)(uintptr_t)) {
+     Hook* h = g_sites[which].h;
+     if (h && h->installed) InterlockedExchangePointer(&h->cb, reinterpret_cast<void*>(cb));
+ }
+@@ -698,7 +738,7 @@ struct Skel {
+ };
+ uintptr_t guardedGetter(uintptr_t fn, uintptr_t ctx) {
+     __try {
+-        return reinterpret_cast<uintptr_t (*)(uintptr_t)>(fn)(ctx);
++        return reinterpret_cast<uintptr_t (__fastcall*)(uintptr_t)>(fn)(ctx);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         return 0;
+     }
+@@ -722,7 +762,7 @@ int boneIndex(uintptr_t skel, const char* name) {
+     int ix = -1;
+     const uint32_t id = util::joaat(name);
+     __try {
+-        if (!reinterpret_cast<bool (*)(uintptr_t, uint32_t, int*)>(g_base + kBoneIndex)(skel, id, &ix)) ix = -1;
++        if (!reinterpret_cast<bool (__fastcall*)(uintptr_t, uint32_t, int*)>(g_base + kBoneIndex)(skel, id, &ix)) ix = -1;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         ix = -1;
+     }
+@@ -750,7 +790,7 @@ bool worldPos(uintptr_t skel, int bone, float* o) {
+     V4 v;
+     if (bone < 0) return false;
+     __try {
+-        reinterpret_cast<void (*)(uintptr_t, V4*, int)>(g_base + kWorldPos)(skel, &v, bone);
++        reinterpret_cast<void (__fastcall*)(uintptr_t, V4*, int)>(g_base + kWorldPos)(skel, &v, bone);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         return false;
+     }
+@@ -762,7 +802,7 @@ bool worldRot(uintptr_t skel, int bone, float* q) {
+     V4 v;
+     if (bone < 0) return false;
+     __try {
+-        reinterpret_cast<void (*)(uintptr_t, V4*, int)>(g_base + kWorldRot)(skel, &v, bone);
++        reinterpret_cast<void (__fastcall*)(uintptr_t, V4*, int)>(g_base + kWorldRot)(skel, &v, bone);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         return false;
+     }
+@@ -797,7 +837,7 @@ inline void arc(const float* a, const float* b, float* q) {  // the shortest tur
+     if (n < 1e-6f) return;
+     for (int i = 0; i < 4; ++i) q[i] = c[i] / n;
+ }
+-using UpdateFn = void (*)(uintptr_t);
++using UpdateFn = void (__fastcall*)(uintptr_t);
+ 
+ // Sets are bound on the UI fiber and read by whichever game thread poses the skeleton. Three of each rotate and a set
+ // is rebound at most every 100 ms, so a set a pose thread still reads is never the one being filled.
+@@ -1175,6 +1215,17 @@ inline float* hlFrameZ(uintptr_t frame, uintptr_t map, size_t lim) {  // the roo
+ }
+ // The frame this skeleton was posed from: the pose job holds it in rsi and the bone -> frame map in rdi across the call
+ // at 0x048AB43B; they're read back by unwinding out of the stub. Nothing unless the caller is exactly that call.
++#ifdef KEROSENE_JAXE
++// The stub's stack as poseCallback was handed it: 20h bytes for the call, the caller's rdi, rsi and rbx, the return address.
++thread_local const uintptr_t* t_stubStack = nullptr;
++bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
++    const uintptr_t* s = t_stubStack;
++    if (!s || s[7] != g_base + kPoseJobRet || s[6] != skel) return false;
++    frame = s[5];
++    map = s[4];
++    return frame > 0x10000 && map > 0x10000 && (frame & 15) == 0;
++}
++#else
+ bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
+     const Hook* h = g_sites[H_POSE].h;
+     if (!h) return false;
+@@ -1199,6 +1250,7 @@ bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
+     }
+     return false;
+ }
++#endif
+ // After the game's pose job: which character's jobs are the player's.
+ void hlPoseJob(uintptr_t job) {
+     if (g_hlOff.load(std::memory_order_relaxed) == 0) return;
+@@ -1409,7 +1461,17 @@ std::string hipBind(uintptr_t ped, float off) {
+ 
+ // ---- the callbacks the stubs call --------------------------------------------------------------
+ std::atomic<int> g_poseFault{0};  // 1: a fault inside the pose callback switched the pose features off
+-void poseCallback(uintptr_t skel) {
++#ifdef KEROSENE_JAXE
++void posePasses(uintptr_t skel);
++void __fastcall poseCallback(uintptr_t skel, const uintptr_t* stack) {
++    t_stubStack = stack;
++    posePasses(skel);
++    t_stubStack = nullptr;
++}
++void posePasses(uintptr_t skel) {
++#else
++void __fastcall poseCallback(uintptr_t skel) {
++#endif
+     __try {
+         hipPose(skel);
+         facePose(skel);
+@@ -1423,7 +1485,7 @@ void poseCallback(uintptr_t skel) {
+         g_poseFault.store(1);
+     }
+ }
+-void copyJobCallback(uintptr_t job) {
++void __fastcall copyJobCallback(uintptr_t job) {
+     __try {
+         hlCopyJob(job);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+@@ -1431,7 +1493,7 @@ void copyJobCallback(uintptr_t job) {
+         g_poseFault.store(1);
+     }
+ }
+-void poseJobCallback(uintptr_t job) {
++void __fastcall poseJobCallback(uintptr_t job) {
+     __try {
+         hlPoseJob(job);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+@@ -1478,7 +1540,7 @@ void wanted(const Shape& sh, const std::vector<std::pair<uint32_t, bool>>& prese
+     }
+ }
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ std::vector<Dof> g_dofs;
+ uint64_t pedObject() { return metaped::pedObject(game::me()); }
+ 
+@@ -1598,7 +1660,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
+             util::toast("Body Shape: face, fit and bounce aren't available: %s", i18n::tr(why).c_str());
+             return;
+         }
+-        attach(H_POSE, &poseCallback);
++        attach(H_POSE, reinterpret_cast<void (__fastcall*)(uintptr_t)>(&poseCallback));
+         g_poseOk = true;
+     }
+     if (hipShare >= 0.01f && !g_hipJobs) {
+@@ -1642,7 +1704,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
+ //  Public
+ // ============================================================================================
+ bool supported(std::string* why) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     const bool ok = check();
+     if (!ok && why) *why = g_why;
+     return ok;
+@@ -1663,7 +1725,7 @@ void tick(double now) {
+         g_dirtySave = false;
+         save();
+     }
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (!check()) return;
+     if (g_coreFault.load()) {
+         static bool told = false;
+@@ -1765,7 +1827,7 @@ void tick(double now) {
+ }
+ 
+ void off() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (g_state > 0 && g_ped && g_pedWho >= 0) {
+         if (const uintptr_t store = storeOf(g_ped))
+             for (const auto& w : g_written) {
+@@ -1791,7 +1853,7 @@ void off() {
+ }
+ 
+ void shutdown(bool processExit) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     // DllMain: no game calls. The stubs stay (they're never freed); only our callbacks go, once no thread is inside
+     // them. When the whole game is exiting its other threads are gone already: nothing to wait for.
+     g_face.live.store(nullptr);
+@@ -1809,7 +1871,7 @@ void shutdown(bool processExit) {
+ // ============================================================================================
+ namespace {
+ void refreshWho() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (check()) g_who = playedWho();
+ #else
+     g_who = g_simOn ? g_simWho : -1;
+@@ -1852,7 +1914,7 @@ void setAll(Shape& s, int kind, float v) {
+ // The body controls the character's body has (a man's body has no breast controls, say).
+ std::set<uint32_t> presentControls() {
+     std::set<uint32_t> out;
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (!check() || g_coreFault.load()) return out;
+     if (const uintptr_t store = storeOf(uintptr_t(pedObject()))) {
+         dofsOf(store, g_dofs);
+diff --git a/src/carry.cpp b/src/carry.cpp
+index 534a9c2..9c2197b 100644
+--- a/src/carry.cpp
++++ b/src/carry.cpp
+@@ -29,7 +29,10 @@
+ 
+ namespace carry {
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint64_t kManagerRva = 0x0A922BD8;   // CInventoryManager*
+diff --git a/src/core.h b/src/core.h
+index 11f811a..4530efd 100644
+--- a/src/core.h
++++ b/src/core.h
+@@ -30,6 +30,14 @@
+ #include "engine.h"
+ #include "version.h"
+ 
++// The code that reads the game's memory and calls its functions: the Windows build, and Kerosene as a native mod of
++// jaxe on Linux (jaxe/, which gives it the few Windows calls and __try it needs). Not the simulator.
++#if (defined(_WIN32) && defined(_MSC_VER)) || defined(KEROSENE_JAXE)
++#define KEROSENE_GAME_MEMORY 1
++#else
++#define KEROSENE_GAME_MEMORY 0
++#endif
++
+ // Xbox pad keys as ViceHook reports them (winuser.h guards these behind _WIN32_WINNT >= 0x0604).
+ #ifndef VK_GAMEPAD_A
+ #define VK_GAMEPAD_A 0xC3
+@@ -514,7 +522,7 @@ bool vhKeysChangeable();                    // this ViceHook.dll can change them
+ bool vhSetKey(int which, int vk);           // false: this ViceHook can't, or refused it
+ bool vhReload();                            // ViceHook reloads every plugin after this frame (Kerosene too); false: can't
+ bool vhReloadable();                        // this ViceHook.dll can reload plugins on request (Reset Kerosene)
+-enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder };  // Shadder: 0.13.1
++enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder, Jaxe };  // Shadder: 0.13.1; Jaxe: the native mod (jaxe/)
+ Layer layer();                              // the layer the game runs in, by its program's name
+ bool underDarner();                         // the game runs in darner (not VIctory)
+ bool underMiniXS();                         // the game runs in MiniXS (layer() is Larp then)
+diff --git a/src/drivetrain.cpp b/src/drivetrain.cpp
+index ebfd1af..100610f 100644
+--- a/src/drivetrain.cpp
++++ b/src/drivetrain.cpp
+@@ -440,7 +440,7 @@ void tick(double seconds) {
+     if ((tractionOn || stability::config.enabled || (cfg.hud && cfg.wheelPanel)) && l.driver && !sample.telemetryOnly()) {
+         auto& d = l.wheels;
+         d.listener = wheeldata::poll(sample.box, sample.engine, sample.ecs, d.sample);
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+         wheelNow = GetTickCount64();
+ #endif
+         d.update(sample.ecs, wheelNow);
+diff --git a/src/drivetrain/vehicle_audio.cpp b/src/drivetrain/vehicle_audio.cpp
+index e7e7c63..3ff911c 100644
+--- a/src/drivetrain/vehicle_audio.cpp
++++ b/src/drivetrain/vehicle_audio.cpp
+@@ -9,10 +9,14 @@
+ #include "drivetrain_routes.h"
+ #include "drivetrain_lift_routes.h"
+ #include "drivetrain_wheelread.h"
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ #include <atomic>
+ #include <cstring>
+ #include <safetyhook.hpp>
++#ifdef KEROSENE_JAXE
++#include <thread>
++#include "seh.h"  // after every other header
++#endif
+ namespace drive {
+ namespace {
+ using Addr = uintptr_t;
+@@ -149,9 +153,9 @@ bool fresh() {
+ Addr vehicleEngine(uint32_t id) {
+     if (!id || id != turboOwner.load() || !fresh() || stopping) return 0;
+     __try {
+-        const Addr entity = reinterpret_cast<Addr (*)(uint32_t)>(base + 0x506c3d0)(id);
++        const Addr entity = reinterpret_cast<Addr (__fastcall*)(uint32_t)>(base + 0x506c3d0)(id);
+         if (!entity) return 0;
+-        const Addr module = reinterpret_cast<Addr (*)(Addr)>(base + 0x7a0c50)(entity);
++        const Addr module = reinterpret_cast<Addr (__fastcall*)(Addr)>(base + 0x7a0c50)(entity);
+         if (!module) return 0;
+         const Addr engine = *reinterpret_cast<const Addr*>(module + 0x68);
+         if (!engine) return 0;
+@@ -159,7 +163,7 @@ Addr vehicleEngine(uint32_t id) {
+         if (!source) return 0;
+         const Addr owner = *reinterpret_cast<const Addr*>(source + 0x40);
+         if (!owner || owner != entity) return 0;
+-        const Addr physical = reinterpret_cast<Addr (*)(Addr)>(base + 0x4da3240)(owner);
++        const Addr physical = reinterpret_cast<Addr (__fastcall*)(Addr)>(base + 0x4da3240)(owner);
+         if (!physical || *reinterpret_cast<const uint32_t*>(physical + 0x9c) != id) return 0;
+         return engine;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+@@ -335,7 +339,7 @@ void lifetime() {
+     ready = true;
+     for (;;) {
+         Sleep(30);
+-        const auto now = GetTickCount64(), last = heartbeat.load();
++        const uint64_t now = GetTickCount64(), last = heartbeat.load();
+         if (stopping || instance::otherCopyOwns() || !last || (now > last && now - last > 5000)) break;
+         // Don't install an extra physics listener until ESC needs a wheel correction.
+         if (!attemptedBrake && wheelReady && wheelbrake::channel.enabled && !wheelbrake::channel.failed) {
+@@ -372,18 +376,20 @@ DWORD WINAPI soundWorker(void* module) {
+     }
+     ready = false;
+     running = false;
++#ifndef KEROSENE_JAXE  // jaxe never unloads the library while the game runs
+     FreeLibraryAndExitThread(static_cast<HMODULE>(module), 0);
++#endif
+     return 0;
+ }
+ uint32_t verifiedRoutes(bool lift) {
+-    using Resolve = uint32_t (*)(uint32_t);
++    using Resolve = uint32_t (__fastcall*)(uint32_t);
+     auto hash = reinterpret_cast<Resolve>(base + 0x4e66270);
+     return lift ? exhaust::verifiedLift(hash) : exhaust::verified(hash);
+ }
+ void param(unsigned char* p, uint32_t name, float value) {
+     uint32_t bits;
+     memcpy(&bits, &value, 4);
+-    reinterpret_cast<void (*)(void*, uint32_t, uint32_t)>(base + 0x3e1f30)(p, name, bits);
++    reinterpret_cast<void (__fastcall*)(void*, uint32_t, uint32_t)>(base + 0x3e1f30)(p, name, bits);
+ }
+ // Preserve the vehicle emitter, the native throttle-release event and its
+ // cooldown. Select only its rumble branch on the calling thread.
+@@ -405,7 +411,7 @@ void stopOwnLift(exhaust::PlayingLift old) {
+         // by vehicle alone. Its own stop helper also validates the generation.
+         for (unsigned i=0; i<count; ++i) {
+             if (list[i] != old.token) continue;
+-            reinterpret_cast<void (*)(uint64_t, uint32_t)>(base + 0x549ce10)(old.token, 0x7585d45d);
++            reinterpret_cast<void (__fastcall*)(uint64_t, uint32_t)>(base + 0x549ce10)(old.token, 0x7585d45d);
+             break;
+         }
+     } __except (EXCEPTION_EXECUTE_HANDLER) { fault = true; }
+@@ -417,12 +423,12 @@ bool requestLift(uint32_t id, Addr engine, unsigned char* init, float intensity)
+                "\x48\x89\xf1\xba\x92\xe4\x9a\xd0\x49\x89\xd8\xe8\x4f\x90\x00\x00", 33) ||
+         memcmp((void*)(base + 0x544b920), "\xc5\xf9\x7e\xd0\x25\xff\xff\xff\x7f", 9))
+         return false;
+-    using AppendFloat = bool (*)(void*, uint32_t, float, bool);
++    using AppendFloat = bool (__fastcall*)(void*, uint32_t, float, bool);
+     if (!reinterpret_cast<AppendFloat>(base + 0x544b920)(init, 0xefcd993d, intensity, true)) return false;
+     const auto* count = reinterpret_cast<volatile const unsigned*>(engine + 0x1f4);
+     const auto before = *count;
+     if (before >= 128) return false;
+-    reinterpret_cast<void (*)(Addr, uint32_t, void*)>(base + 0x8407b0)(engine, 0xd09ae492, init);
++    reinterpret_cast<void (__fastcall*)(Addr, uint32_t, void*)>(base + 0x8407b0)(engine, 0xd09ae492, init);
+     if (!selected.load() || *count != before+1 || !liftSpacing.load()) return false;
+     const auto list = *reinterpret_cast<const uint64_t* const*>(engine + 0x1f8);
+     if (!list || !list[before]) return false;
+@@ -431,16 +437,16 @@ bool requestLift(uint32_t id, Addr engine, unsigned char* init, float intensity)
+ }
+ bool request(uint32_t id, bool exhaustOnly, tuning::Note note) {
+     __try {
+-        const Addr entity = reinterpret_cast<Addr (*)(uint32_t)>(base + 0x506c3d0)(id);
++        const Addr entity = reinterpret_cast<Addr (__fastcall*)(uint32_t)>(base + 0x506c3d0)(id);
+         if (!entity) return false;
+-        const Addr audio = reinterpret_cast<Addr (*)(Addr)>(base + 0x7a0c50)(entity);
++        const Addr audio = reinterpret_cast<Addr (__fastcall*)(Addr)>(base + 0x7a0c50)(entity);
+         if (!audio) return false;
+         const Addr engine = *reinterpret_cast<Addr*>(audio + 0x68);
+         if (!engine) return false;
+         const uint32_t mask = exhaustOnly ? verifiedRoutes(note.nativeLift) : 0;
+         if ((exhaustOnly && !mask) || (note.nativeLift && !exhaustOnly)) return false;
+         alignas(16) unsigned char init[0x3b0] = {};
+-        reinterpret_cast<Addr (*)(void*)>(base + 0x52b3070)(init);
++        reinterpret_cast<Addr (__fastcall*)(void*)>(base + 0x52b3070)(init);
+         bool result = false;
+         __try {
+             if (note.nativeLift) {
+@@ -450,8 +456,8 @@ bool request(uint32_t id, bool exhaustOnly, tuning::Note note) {
+                 allowed = mask;
+                 liftMode = true;
+                 wanted = GetCurrentThreadId();
+-                return requestLift(id, engine, init, note.intensity);
+-            }
++                result = requestLift(id, engine, init, note.intensity);
++            } else {
+             // Sound parameters apply to the individual event, never to the mixer.
+             if (exhaustOnly) {
+                 param(init, 0xb8f9d92f, .25f);
+@@ -469,13 +475,14 @@ bool request(uint32_t id, bool exhaustOnly, tuning::Note note) {
+             allowed = mask;
+             wanted = exhaustOnly ? GetCurrentThreadId() : 0;
+             *reinterpret_cast<unsigned*>(engine + 0x210) = *reinterpret_cast<unsigned*>(base + 0xabbef40) - 64;
+-            reinterpret_cast<void (*)(Addr, uint32_t, void*)>(base + 0x8407b0)(engine, 0x5f6b9093, init);
++            reinterpret_cast<void (__fastcall*)(Addr, uint32_t, void*)>(base + 0x8407b0)(engine, 0x5f6b9093, init);
+             result = (!exhaustOnly || selected.load()) && *reinterpret_cast<volatile unsigned*>(engine + 0x1f4) > active;
++            }
+         } __finally {
+             wanted = 0;
+             liftMode = false;
+             allowed = 0;
+-            reinterpret_cast<void (*)(void*)>(base + 0x4de1380)(init + 0x37a);
++            reinterpret_cast<void (__fastcall*)(void*)>(base + 0x4de1380)(init + 0x37a);
+         }
+         return result;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+@@ -550,6 +557,15 @@ void soundTick(uint32_t seated, bool fullTurbo, bool keepLift) {
+     retry = now + 1200;
+     base = Addr(getGameBase());
+     if (!base || !layoutOk()) return;
++#ifdef KEROSENE_JAXE
++    running = true;
++    try {
++        std::thread(soundWorker, nullptr).detach();
++    } catch (...) {
++        running = false;
++        fault = true;
++    }
++#else
+     HMODULE module = nullptr;
+     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&soundWorker), &module)) return;
+     running = true;
+@@ -560,6 +576,7 @@ void soundTick(uint32_t seated, bool fullTurbo, bool keepLift) {
+         FreeLibrary(module);
+         fault = true;
+     }
++#endif
+ }
+ bool sound(const Car& a, bool clean, tuning::Note note) {
+     if (!ready || !a.ecs || fault || stopping) return false;
+diff --git a/src/drivetrain_car.cpp b/src/drivetrain_car.cpp
+index 0f65ba3..dd59050 100644
+--- a/src/drivetrain_car.cpp
++++ b/src/drivetrain_car.cpp
+@@ -5,8 +5,11 @@
+ #include "drivetrain_car.h"
+ #include "version.h"
+ #include <cstring>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ namespace drive {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ namespace {
+ uintptr_t image = 0;
+ constexpr float rpmPerRad = 9.549296586f;
+@@ -15,7 +18,7 @@ template <class T> T& field(Address p, size_t offset) {
+     return *reinterpret_cast<T*>(p + offset);
+ }
+ Address component(uint32_t rva, uint32_t ecs) {
+-    return reinterpret_cast<Address (*)(uint32_t)>(image + rva)(ecs);
++    return reinterpret_cast<Address (__fastcall*)(uint32_t)>(image + rva)(ecs);
+ }
+ bool valid(Address addr) {
+     return addr >= 0x10000 && addr < 0x800000000000ull && !(addr & 7);
+@@ -38,6 +41,10 @@ struct Handoff {
+ };
+ constexpr uint32_t kHandoffMagic = 0x44525654;  // "TVRD"
+ Handoff* handoff() {
++#ifdef KEROSENE_JAXE
++    static Handoff block{};  // one copy a game: jaxe doesn't reload mods
++    return &block;
++#else
+     static Handoff* block = [] () -> Handoff* {
+         wchar_t name[64];
+         swprintf(name, 64, L"Local\\Kerosene.Drivetrain.%lu", GetCurrentProcessId());
+@@ -47,6 +54,7 @@ Handoff* handoff() {
+         return static_cast<Handoff*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Handoff)));
+     }();
+     return block;
++#endif
+ }
+ LONG64 self() {
+     static const char here = 0;
+@@ -150,7 +158,7 @@ bool read(const vmods::Info& obj, Car& a, Input& v) {
+ void pedal(Address controller, uint64_t action, float value, int duration = 55) {
+     // A short-lived driver input. Never renew a pedal in a passenger seat or after unload.
+     float pair[2] = {value, 0};
+-    using Write = int64_t (*)(Address, uint64_t, const float*, int, int);
++    using Write = int64_t (__fastcall*)(Address, uint64_t, const float*, int, int);
+     reinterpret_cast<Write>(image + 0x5299a50)(controller, action, pair, 1, duration);
+ }
+ void clutch(Address t, bool engaged) {
+@@ -245,9 +253,9 @@ boost::Sample readBoost(const Car& car) {
+         if (!valid(table)) return {};
+         const auto getter = field<Address>(table, 0x160);
+         if (getter < image + 0x1000 || getter >= image + 0x5f41000) return {};
+-        const auto set = reinterpret_cast<Address (*)(Address)>(getter)(owner);
++        const auto set = reinterpret_cast<Address (__fastcall*)(Address)>(getter)(owner);
+         if (!valid(set)) return {};
+-        using Find = Address (*)(Address, uint32_t);
++        using Find = Address (__fastcall*)(Address, uint32_t);
+         // joaat("turbo"), not the generic engine, a tuning slot or a shared
+         // compressor update function. No pointers are reused on the next tick.
+         const auto module = reinterpret_cast<Find>(image + 0x4dd9c70)(set, 0x63cb9f3e);
+@@ -395,7 +403,7 @@ void release(Car& a) {
+ bool adopt(Car&) { return false; }
+ bool keepsRecord(const Car&) { return false; }
+ #endif
+-#if !defined(_WIN32) || !defined(_MSC_VER) || defined(KEROSENE_NO_VEHICLE_AUDIO)
++#if !KEROSENE_GAME_MEMORY || defined(KEROSENE_NO_VEHICLE_AUDIO)
+ void sampleDashboard(uint32_t, probe::Packet& out, Ms& now, bool& installed) {
+     out = {};
+     installed = false;
+diff --git a/src/drivetrain_visibility.cpp b/src/drivetrain_visibility.cpp
+index 376949f..e5e2331 100644
+--- a/src/drivetrain_visibility.cpp
++++ b/src/drivetrain_visibility.cpp
+@@ -1,6 +1,6 @@
+ // ViceHook 0.3.5 retains its last list when the pause screen stops the
+ // script thread before it can publish an empty frame. Clip only this panel
+-// during such a stall. No input, game natives or drawing on the worker.
++// during such a stall (Windows only: jaxe draws no list of ours while the script stands). No input, game natives or drawing on the worker.
+ #include "kerosene.h"
+ #include "drivetrain_visibility.h"
+ #include <atomic>
+diff --git a/src/drivetrain_wheeldata.h b/src/drivetrain_wheeldata.h
+index 916f922..55022e7 100644
+--- a/src/drivetrain_wheeldata.h
++++ b/src/drivetrain_wheeldata.h
+@@ -81,7 +81,7 @@ struct Display {
+         return true;
+     }
+ };
+-#if defined(_WIN32) && defined(_MSC_VER) && !defined(KEROSENE_NO_VEHICLE_AUDIO)
++#if KEROSENE_GAME_MEMORY && !defined(KEROSENE_NO_VEHICLE_AUDIO)
+ bool poll(uintptr_t box, uintptr_t engine, uint32_t id, Sample& out);
+ #else
+ inline bool poll(uintptr_t, uintptr_t, uint32_t, Sample& out) { out = Sample{}; return false; }
+diff --git a/src/engine_vicehook.cpp b/src/engine_vicehook.cpp
+index 0f80b8b..8279bb4 100644
+--- a/src/engine_vicehook.cpp
++++ b/src/engine_vicehook.cpp
+@@ -10,7 +10,10 @@
+ 
+ // A fault guard for natives no one has checked in game yet (#90's interior, climb and shape-test calls): a fault leaves
+ // that answer out instead of taking the game down. SEH in the game build; the simulator has no faults to catch.
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ #define KEROSENE_TRY __try
+ #define KEROSENE_EXCEPT __except (EXCEPTION_EXECUTE_HANDLER)
+ #else
+diff --git a/src/failsafe.cpp b/src/failsafe.cpp
+index 1d2a2ca..2148421 100644
+--- a/src/failsafe.cpp
++++ b/src/failsafe.cpp
+@@ -97,7 +97,7 @@ constexpr double kAutoEvery = 2.0;      // seconds between looks at the lead you
+ constexpr double kAutoAfter = 8.0;      // without a head or body this long: repaired (Wear Their Look puts its look back in 1 to 4 s)
+ constexpr double kAutoWindow = 600.0;   // at most kAutoMost repairs per lead in this long
+ constexpr int kAutoMost = 2;
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+ bool g_auto = true;
+ #else
+ bool g_auto = false;  // the simulator: on where a test asks (testAuto), so the other runs' made-up looks are left alone
+@@ -744,6 +744,13 @@ bool broken() {
+ void tick(double now) {
+     load();
+     autoTick(now);       // 0.13.1: Repair Automatically
++#if defined(KEROSENE_JAXE)
++    {   // the pause menu's own save isn't held: jaxe's build says so in that menu, and here when one was made all the same
++        const int why = saveReason();
++        if (kj::savesWarn(why == kModel || why == kBroken))
++            util::notify("%s", i18n::tr("That save was made while you weren't yourself. Change back to Jason or Lucia and save again").c_str());
++    }
++#endif
+     saveGuardTick(now);  // 0.13.1: the game's saves wait while the lead you play isn't themselves
+     saveSeenTick(now);   // 0.14.2 (#364)
+     if ((g_taken[0] || g_changed[0]) && (g_taken[1] || g_changed[1])) return;  // both kept: nothing more this session
+diff --git a/src/firstperson.cpp b/src/firstperson.cpp
+index 95505ab..b56d3bd 100644
+--- a/src/firstperson.cpp
++++ b/src/firstperson.cpp
+@@ -25,11 +25,14 @@
+ #include "kerosene.h"
+ 
+ #include <cstring>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace firstperson {
+ namespace {
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint64_t kCallSite = 0x04224457;   // call rel32 -> view-mode switch, rcx = the component
+ constexpr uint64_t kSwitchRva = 0x00AA00F0;  // void (component*)
+@@ -61,7 +64,7 @@ bool g_faulted = false;
+ double g_waitSince = 0, g_nextVerify = 0;
+ bool g_warnedWait = false;
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ uint64_t g_base = 0;
+ uint8_t* g_stub = nullptr;  // never freed (see top)
+ int32_t g_origRel = 0;
+@@ -114,6 +117,9 @@ bool check() {
+ 
+ // A page within +-2 GB of the call site, so a rel32 call can reach it.
+ uint8_t* allocNear(uint64_t at) {
++#ifdef KEROSENE_JAXE
++    return kj::nearAlloc(0x1000);
++#else
+     SYSTEM_INFO si;
+     GetSystemInfo(&si);
+     const uint64_t gran = si.dwAllocationGranularity ? si.dwAllocationGranularity : 0x10000;
+@@ -129,6 +135,7 @@ uint8_t* allocNear(uint64_t at) {
+         }
+     }
+     return nullptr;
++#endif
+ }
+ 
+ // Stub: mov [rip+0x39], rcx  (slot at +0x40) ; jmp [rip+0] ; dq switch
+@@ -150,6 +157,9 @@ volatile uint64_t* slotPtr() { return reinterpret_cast<volatile uint64_t*>(g_stu
+ // One aligned-enough 4-byte store (it doesn't cross a cache line), so a game thread sees the old or the new target.
+ bool writeRel(int32_t rel) {
+     void* at = reinterpret_cast<void*>(g_base + kCallSite + 1);
++#ifdef KEROSENE_JAXE
++    return kj::patchCode(at, nullptr, reinterpret_cast<const uint8_t*>(&rel), 4);
++#else
+     DWORD old = 0;
+     if (!VirtualProtect(at, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
+     bool ok = true;
+@@ -162,6 +172,7 @@ bool writeRel(int32_t rel) {
+     VirtualProtect(at, 4, old, &tmp);
+     FlushInstructionCache(GetCurrentProcess(), at, 4);
+     return ok;
++#endif
+ }
+ 
+ bool arm() {
+@@ -229,11 +240,18 @@ uint64_t component(double now) {
+         g_comp = 0;
+         g_applied = false;
+         g_restoring = false;
++        g_waitSince = now;
+     }
+     if (g_patched) {
+         const uint64_t c = *slotPtr();
+         if (c && isComponent(c)) {
++#ifdef KEROSENE_JAXE
++            // The stub stays in the call while First Person is on (it notes the component each camera frame and goes on):
++            // on jaxe each change of the game's code is a patch of its own, and 2 every 3 s bought nothing.
++            if (g_comp && now < g_nextVerify) return g_comp;
++#else
+             disarm();
++#endif
+             g_nextVerify = now + 3.0;
+             if (c != g_comp) adopt(c);
+         } else if (!g_comp && !g_warnedWait && now - g_waitSince > 5.0) {
+@@ -303,7 +321,7 @@ const char* pauseReason() {
+ }  // namespace
+ 
+ bool supported(std::string* why) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     const bool ok = !g_faulted && check();
+ #else
+     const bool ok = false;
+@@ -314,7 +332,7 @@ bool supported(std::string* why) {
+ }
+ 
+ int mode() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     int m = -1;
+     if (g_comp && readInt(g_comp + kModeOff, &m)) return m;
+ #endif
+@@ -332,7 +350,7 @@ void set(bool want) {
+         return;
+     }
+     g_on = want;
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (!want) {
+         putBack(util::now());
+         disarm();
+@@ -344,7 +362,7 @@ void set(bool want) {
+ void tick(double now) {
+     loadSettings();
+     if (ui::hotkeyPressed(ui::Hotkey::FirstPerson)) set(!g_on);
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (g_faulted) return;
+     finishRestore(now);
+     if (!g_on) return;
+@@ -366,7 +384,7 @@ void tick(double now) {
+ }
+ 
+ void off() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     putBack(util::now());
+     disarm();
+ #endif
+@@ -376,7 +394,7 @@ void off() {
+ // DllMain (process detach): no natives, no notifications, no waiting; just put the game back. The request is
+ // left at third person (0), the game's normal view, because there's no next frame to restore -1 on.
+ void shutdown() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (g_state > 0 && !g_faulted) {
+         putBack(0);
+         g_restoring = false;
+@@ -390,7 +408,7 @@ std::string status() {
+     std::string why;
+     if (!supported(&why)) return "N/A";
+     if (!g_on) return "Off";
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (!g_comp) return "Finding camera...";
+     const char* p = pauseReason();
+     if (!strcmp(p, "freecam")) return "Paused (freecam)";
+@@ -434,7 +452,7 @@ void rows(ui::Menu& m) {
+ }
+ 
+ void lab(const std::string& sub) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     std::string why;
+     const bool ok = supported(&why);
+     util::log("lab: fp: supported %d%s%s, on %d, patched %d, component %llX, applied %d, saved %d, restoring %d, in vehicles %d",
+diff --git a/src/game.cpp b/src/game.cpp
+index 71108f6..db4f63e 100644
+--- a/src/game.cpp
++++ b/src/game.cpp
+@@ -736,6 +736,75 @@ bool switchLead(bool toJason, std::string* why) {
+     return true;
+ }
+ 
++// A story character put somewhere you can see them. The game keeps the ones it isn't using in the world but hidden (seen
++// in game: Lucia "in the world already, visible 0"), so a teleport alone moved someone nobody could see. They're woken
++// and shown as switchLead does it, then looked at for 2 s: the game may hide them or take them back once more.
++bool showBeside(const Ped& p, Vector3 at) {
++    if (!exists(p)) return false;
++    const auto put = [&] {
++        ENTITY::FREEZE_ENTITY_POSITION(p, FALSE);
++        ENTITY::SET_ENTITY_COLLISION(p, TRUE, TRUE, FALSE);
++        ENTITY::SET_ENTITY_INVINCIBLE(p, FALSE);
++        ENTITY::SET_ENTITY_VISIBLE(p, TRUE);
++        teleport(p, at);
++    };
++    const bool shown = ENTITY::IS_ENTITY_VISIBLE(p), riding = PED::IS_PED_IN_ANY_VEHICLE(p, FALSE, FALSE, FALSE);
++    const float was = dist(coords(p), at);
++    if (!shown || riding) TASK::CLEAR_PED_TASKS_IMMEDIATELY(p, FALSE, FALSE);  // out of what the game had them doing (a car too)
++    put();
++    int again = 0;
++    for (int i = 0; i < 20; ++i) {
++        WAIT(100);
++        if (!exists(p)) break;
++        const bool hidden = !ENTITY::IS_ENTITY_VISIBLE(p), gone = dist(coords(p), at) > 15.f;
++        if ((hidden || gone) && again < 3) ++again, put();
++    }
++    const bool here = exists(p), seen = here && ENTITY::IS_ENTITY_VISIBLE(p);
++    const float off = here ? dist(coords(p), at) : -1.f;
++    util::log("bring: character 0x%08X was %s, %s, %.0f m away; now %s, %.1f m from the spot%s", charOf(p), shown ? "visible" : "hidden",
++              riding ? "in a vehicle" : "on foot", was, !here ? "gone" : seen ? "visible" : "hidden", off,
++              again ? util::fmt(" (put there %d more times)", again).c_str() : "");
++    return seen && off <= 15.f;
++}
++
++bool bringOtherLead(std::string* why) {
++    const auto fail = [&](const std::string& w) {
++        util::log("bring: %s", w.c_str());
++        if (why) *why = w;
++        return false;
++    };
++    int now = lead();
++    if (now < 0 && transformed()) now = g_originalChar == kJason ? 1 : g_originalChar == kLucia ? 0 : -1;
++    if (now < 0) return fail(i18n::tr("you aren't Jason or Lucia right now"));
++    if (STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS()) return fail(i18n::tr("Wait for the character switch to finish"));
++    const std::string name = i18n::tr(now ? "Lucia" : "Jason");
++    Ped o = leadPed(now ? kLeadLucia : kLeadJason);
++    if (!exists(o)) {
++        o = storyPed(now ? kLeadLucia : kLeadJason);  // parked: spawned from their persistent character, as the swap does
++        for (int i = 0; i < 40 && exists(o) && !PED::IS_PED_READY_TO_RENDER(o); ++i) WAIT(50);
++    }
++    if (!exists(o) || o == me()) return fail(util::fmt(i18n::tr("the game wouldn't bring %s into the world right now").c_str(), name.c_str()));
++    if (ENTITY::IS_ENTITY_DEAD(o)) return fail(util::fmt(i18n::tr("%s is down right now").c_str(), name.c_str()));
++    const Vehicle mine = PED::IS_PED_IN_ANY_VEHICLE(me(), FALSE, FALSE, FALSE) ? vehicle() : Vehicle{};
++    if (mine.valid() && ENTITY::IS_ENTITY_VISIBLE(o) && PED::IS_PED_IN_VEHICLE(o, mine, FALSE, FALSE, FALSE)) return true;  // already beside you
++    // on foot in front of you; from a vehicle beside it, not in its way
++    if (showBeside(o, mine.valid() ? offset(mine, 3.f, 0.f, 0.f) : offset(me(), 0.f, 2.5f, 0.f))) return true;
++    // Seen in game: a hidden Lucia stayed hidden through all of that, and was there to see once control had been in her and
++    // back. So that is done for them: into the other lead and straight back, where you stand.
++    if (exists(o) && lead() == now) {
++        if (mine.valid()) return fail(util::fmt(i18n::tr("the game keeps %s hidden: try again on foot").c_str(), name.c_str()));
++        std::string sw;
++        util::log("bring: still hidden: control goes into them and back");
++        if (!switchLead(now == 0, &sw)) return fail(sw);
++        bool back = false;
++        for (int i = 0; i < 3 && !(back = switchLead(now == 1, &sw)); ++i) WAIT(500);
++        if (!back) return fail(util::fmt(i18n::tr("you're %s now, and the game wouldn't switch you back. Try Swap Character (%s)").c_str(), name.c_str(), sw.c_str()));
++        o = leadPed(now ? kLeadLucia : kLeadJason);
++        if (exists(o) && o != me() && showBeside(o, offset(me(), 0.f, 2.5f, 0.f))) return true;
++    }
++    return fail(util::fmt(i18n::tr("the game keeps %s away right now").c_str(), name.c_str()));
++}
++
+ // 0.13.1 (#177): whose own body `key` is: 1 Jason's, 0 Lucia's, -1 neither. Their known bodies (and what the game keeps
+ // for them), or the body the game has each lead in now when that isn't a model Kerosene put anyone in. Picking one in the
+ // Model Changer used to make a copy of it, which the game still took for the lead you were: "Become Jason" as Lucia left
+diff --git a/src/heat.cpp b/src/heat.cpp
+index 4bb22c8..23f6c33 100644
+--- a/src/heat.cpp
++++ b/src/heat.cpp
+@@ -40,7 +40,6 @@
+ //   - a request while a search runs joins it (one more search after it) instead of "still looking".
+ // Clear Wanted Level (player.cpp) asks for the heat with clearAsync and goes on: it doesn't wait for the search either.
+ #include "kerosene.h"
+-#include "heat_scan.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -48,9 +47,12 @@
+ #include <functional>
+ #include <memory>
+ #include <mutex>
++#include <thread>
+ #include <string>
+ #include <vector>
+ 
++#include "heat_scan.h"  // last: on jaxe it brings __try, which the C++ library has a macro of its own for
++
+ namespace heat {
+ namespace {
+ using heatscan::isRecord;
+@@ -148,6 +150,19 @@ bool launch(Order* o) {
+     CloseHandle(t);
+     return true;
+ }
++#elif defined(KEROSENE_JAXE)
++bool launch(Order* o) {  // jaxe never unloads the library while the game runs, so the thread needs no reference to it
++    try {
++        std::thread([o] {
++            searchMain(*o);
++            delete o;
++        }).detach();
++    } catch (...) {
++        delete o;
++        return false;
++    }
++    return true;
++}
+ #else
+ bool launch(Order* o) {  // the simulator: the search runs at once, and the UI fiber takes its answer next frame
+     searchMain(*o);
+@@ -420,7 +435,9 @@ void tick(double now) {  // UI fiber: the search's answers every frame; once a s
+     forgetGone();
+ }
+ 
+-#if !(defined(_WIN32) && defined(_MSC_VER))
++void shutdown() { unloadNow(); }  // DllMain's detach: no search goes on past it
++
++#if !KEROSENE_GAME_MEMORY
+ void setTestMemory(const void* p, size_t n) {  // simulator only: the memory the search goes through
+     heatscan::testMemory().clear();
+     if (p && n) heatscan::testMemory().push_back({reinterpret_cast<uintptr_t>(p), reinterpret_cast<uintptr_t>(p) + n});
+diff --git a/src/heat_scan.h b/src/heat_scan.h
+index 88bd25b..be8bc65 100644
+--- a/src/heat_scan.h
++++ b/src/heat_scan.h
+@@ -20,6 +20,10 @@
+ #include <psapi.h>
+ #pragma comment(lib, "psapi.lib")
+ #endif
++#ifdef KEROSENE_JAXE
++#include <windows.h>
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace heatscan {
+ 
+@@ -28,7 +32,9 @@ namespace heatscan {
+ constexpr uint32_t kTiers[6] = {0xDCE6E966u, 0xB846A9F9u, 0x79899614u, 0x622EEB4Eu, 0x5D81EFFBu, 0x9326A70Cu};
+ constexpr uint32_t kTierTag = 0x6B1418B5u;
+ constexpr size_t kPairOff = 0xC0, kTierOff = 0xD0, kRecordSize = 0xD8;
+-#if defined(_WIN32) && defined(_MSC_VER)
++#ifdef KEROSENE_JAXE
++constexpr uintptr_t kScanFrom = 0x10000, kScanTo = 0x7ffffffff000ull;  // the game's own memory, wherever jaxe put it
++#elif defined(_WIN32) && defined(_MSC_VER)
+ constexpr uintptr_t kScanFrom = 0x10000, kScanTo = 0x200000000ull;  // below 8 GB: where every record seen was
+ #else
+ constexpr uintptr_t kScanFrom = 0x10000, kScanTo = ~uintptr_t(0);    // simulator: its test memory, wherever it is
+@@ -71,7 +77,7 @@ struct Stats {
+ };
+ 
+ // ---- memory access: guarded in the game (no C++ objects in these functions: SEH rules), plain in the simulator ------
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ inline bool peek(uintptr_t src, void* dst, size_t n) {
+     __try {
+         memcpy(dst, reinterpret_cast<const void*>(src), n);
+@@ -103,7 +109,11 @@ inline int scanChunk(uintptr_t p, size_t len, uint32_t* hits, int maxHits) {
+ // upload heaps are write-combined or uncached, hold no records, and read many times slower.
+ inline bool searchable(const MEMORY_BASIC_INFORMATION& mi) {
+     return mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+-           !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_WRITECOMBINE | PAGE_NOCACHE));
++           !(mi.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_WRITECOMBINE | PAGE_NOCACHE))
++#ifdef KEROSENE_JAXE
++           && kj::titleMemory(mi.BaseAddress)
++#endif
++        ;
+ }
+ #else
+ inline std::vector<Range>& testMemory() {  // simulator only: the memory the search goes through (all of it resident)
+@@ -163,10 +173,16 @@ inline bool skipped(uintptr_t p, const Range* skip, size_t nskip, uintptr_t* to)
+ template <class OnRecord>
+ bool search(uintptr_t from, uintptr_t to, Pages which, const Range* skip, size_t nskip, const std::atomic<bool>& stop,
+             Stats& st, OnRecord onRecord) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++    unsigned char ws[kBatchPages];
++    const auto isIn = [&](size_t i) { return (ws[i] & 1) != 0; };
++#else
+     static_assert(sizeof(PSAPI_WORKING_SET_EX_INFORMATION) <= 32, "batch on the stack");
+     PSAPI_WORKING_SET_EX_INFORMATION ws[kBatchPages];
+     const HANDLE self = GetCurrentProcess();
++    const auto isIn = [&](size_t i) { return ws[i].VirtualAttributes.Valid != 0; };
++#endif
+     uintptr_t at = from & ~uintptr_t(kPage - 1);
+     while (at < to) {
+         if (stop.load(std::memory_order_relaxed)) return false;
+@@ -188,17 +204,21 @@ bool search(uintptr_t from, uintptr_t to, Pages which, const Range* skip, size_t
+                     p = lim;
+                     continue;
+                 }
++#ifdef KEROSENE_JAXE
++                const bool known = kj::resident(p, pages, ws);
++#else
+                 for (size_t i = 0; i < pages; ++i) {
+                     ws[i].VirtualAddress = reinterpret_cast<void*>(p + i * kPage);
+                     ws[i].VirtualAttributes.Flags = 0;
+                 }
+                 // No answer: the resident pass reads the batch (as before 0.14.2), the other one leaves it.
+                 const bool known = QueryWorkingSetEx(self, ws, DWORD(pages * sizeof ws[0])) != 0;
++#endif
+                 for (size_t i = 0; i < pages;) {
+-                    const bool in = known ? ws[i].VirtualAttributes.Valid != 0 : true;
++                    const bool in = known ? isIn(i) : true;
+                     const bool want = which == Pages::Resident ? in : (known && !in);
+                     size_t j = i + 1;
+-                    while (j < pages && (known ? ws[j].VirtualAttributes.Valid != 0 : true) == in) ++j;
++                    while (j < pages && (known ? isIn(j) : true) == in) ++j;
+                     const uintptr_t a = p + i * kPage, b = (p + j * kPage < lim ? p + j * kPage : lim);
+                     if (want) {
+                         if (!detail::span(a, size_t(b - a), stop, st, onRecord)) return false;
+@@ -234,7 +254,7 @@ bool search(uintptr_t from, uintptr_t to, Pages which, const Range* skip, size_t
+ 
+ // The region holding a record found (for the next search to go through first): [base, base + size).
+ inline bool regionOf(uintptr_t r, Range* out) {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     MEMORY_BASIC_INFORMATION mi{};
+     if (!VirtualQuery(reinterpret_cast<const void*>(r), &mi, sizeof mi)) return false;
+     out->from = reinterpret_cast<uintptr_t>(mi.BaseAddress);
+diff --git a/src/i18n.cpp b/src/i18n.cpp
+index 49ec369..f73063b 100644
+--- a/src/i18n.cpp
++++ b/src/i18n.cpp
+@@ -197,6 +197,22 @@ std::string heading(std::string_view source) {
+                 return util::toUtf8(up);
+         }
+     }
++#endif
++#ifdef KEROSENE_JAXE
++    if (g_language != "en-US" && g_language != "zh-CN") {  // the letters the languages Kerosene comes in use
++        std::wstring w = util::toWide(title);
++        const bool turkic = g_language.compare(0, 2, "tr") == 0;
++        for (wchar_t& c : w) {
++            if (c >= L'a' && c <= L'z') c = turkic && c == L'i' ? wchar_t(0x130) : wchar_t(c - 32);
++            else if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x430 && c <= 0x44F)) c = wchar_t(c - 32);
++            else if (c >= 0x450 && c <= 0x45F) c = wchar_t(c - 80);
++            else if (c == 0x131) c = L'I';
++            else if (c == 0xFF) c = wchar_t(0x178);
++            else if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) c = wchar_t(c & 1 ? c : c - 1);
++            else if ((c >= 0x100 && c <= 0x137) || (c >= 0x14A && c <= 0x177) || (c >= 0x490 && c <= 0x4BF)) c = wchar_t(c & ~1);
++        }
++        return util::toUtf8(w);
++    }
+ #endif
+     return util::upper(title);
+ }
+diff --git a/src/indoor_sprint.inl b/src/indoor_sprint.inl
+index 818bd4d..deeb22a 100644
+--- a/src/indoor_sprint.inl
++++ b/src/indoor_sprint.inl
+@@ -15,7 +15,10 @@ static Ped owner{};
+ static uint32_t entity=0;
+ static BandState state{};
+ static int logCount=0;
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ template<class T> T read(Address p) { T v; std::memcpy(&v,(const void*)p,sizeof v); return v; }
+ static bool layout(Address image) {
+     __try {
+@@ -52,7 +55,7 @@ static int updateGuarded(Address image,Address ped,bool full,bool restore) {
+     __try {
+         const auto id=read<uint32_t>(ped+0x9c);
+         if ((id&0x3e0000)!=0x60000 || (restore && entity!=id)) return 0;
+-        const auto mover=reinterpret_cast<Address(*)(uint32_t)>(image+0x4d9f7c0)(id);
++        const auto mover=reinterpret_cast<Address(__fastcall*)(uint32_t)>(image+0x4d9f7c0)(id);
+         if (!mover || read<Address>(mover+0x14b0)!=ped) return 0;
+         if (read<unsigned char>(mover+0x148c) || read<unsigned char>(mover+0x1476) ||
+             read<unsigned char>(mover+0x1474)!=1 || read<int>(mover+0x1434)!=4 || read<int>(mover+0x1448)!=4)
+@@ -68,7 +71,7 @@ static int updateGuarded(Address image,Address ped,bool full,bool restore) {
+         std::memcpy(current.high,(const void*)(mover+0x1438),16);
+         const float factor=full?1.f:read<float>(mover+0x6ea0);
+         const Address primary=read<Address>(mover+0x6300), fallback=read<Address>(mover+0x2150);
+-        const auto resolve=reinterpret_cast<Address(*)(Address,uint32_t)>(image+0x575910);
++        const auto resolve=reinterpret_cast<Address(__fastcall*)(Address,uint32_t)>(image+0x575910);
+         Address selected=read<Address>(mover+0x2a80);
+         if (!selected && primary) selected=resolve(primary,id);
+         if (!selected && fallback) selected=resolve(fallback,id);
+@@ -124,7 +127,7 @@ static bool areaProfile(uint32_t profile) {
+         default: return false;
+     }
+ }
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ static bool rawProfileLayout(Address image) {
+     __try {
+         return layout(image)
+@@ -138,10 +141,10 @@ static uint32_t readZoneGuarded(Address image,Address ped,bool& ok) {
+     __try {
+         const auto id=read<uint32_t>(ped+0x9c);
+         if ((id&0x3e0000)!=0x60000) return 0;
+-        const auto mover=reinterpret_cast<Address(*)(uint32_t)>(image+0x4d9f7c0)(id);
++        const auto mover=reinterpret_cast<Address(__fastcall*)(uint32_t)>(image+0x4d9f7c0)(id);
+         if (!mover || read<Address>(mover+0x14b0)!=ped) return 0;
+         uint32_t value=0;
+-        reinterpret_cast<void(*)(uint32_t*,uint32_t)>(image+0x575a20)(&value,id);
++        reinterpret_cast<void(__fastcall*)(uint32_t*,uint32_t)>(image+0x575a20)(&value,id);
+         return (read<uint32_t>(ped+0x9c)==id) ? value : 0;
+     } __except(EXCEPTION_EXECUTE_HANDLER) { ok=false;return 0; }
+ }
+diff --git a/src/kerosene.h b/src/kerosene.h
+index 3d8399d..233f577 100644
+--- a/src/kerosene.h
++++ b/src/kerosene.h
+@@ -95,6 +95,8 @@ bool playingAsNpc();                          // you're playing as such an NPC (
+ const char* npcSwitchBlocked();               // why you can't switch into an NPC now; nullptr when you can
+ int lead();                                   // 1 you're Jason, 0 Lucia, -1 neither (a model, an NPC)
+ bool switchLead(bool toJason, std::string* why = nullptr);  // the character swap: control into the other lead (worker fiber)
++bool showBeside(const Ped& p, Vector3 at);      // waits: a story character put at a spot, awake and visible, and kept so for a moment
++bool bringOtherLead(std::string* why = nullptr);  // waits: the lead you aren't, beside you (worker fiber)
+ int leadOfModel(uint64_t key);                // 1 Jason's own body, 0 Lucia's, -1 neither (0.13.1, #177: "Become Jason" is a swap)
+ // The lead Kerosene swapped you away from by itself (0.12.0): Match Body puts a woman's look on Lucia and a man's on Jason,
+ // so wearing one can swap you, and a save made then loads you as the other lead. Kept in state.ini across game runs, and
+@@ -372,6 +374,7 @@ void clearIdentification();  // the clothing, appearance and vehicle icons off
+ std::string levelText();     // the highest heat level in the records found ("-" none, "..." while looking)
+ bool* outfitIcon();          // the icon switches: off erases that part of the description (saved), on writes it back
+ bool* faceIcon();
++void shutdown();
+ bool* carIcon();
+ void iconsChanged();
+ void tick(double now);
+@@ -1110,6 +1113,11 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
+ // 0.13.0: `quantity` of an item (mode 1: exactly that many); landing 0 add, 1 swap, 2 store; parent {0,0}: the ped.
+ bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int quantity, uint64_t landing, std::string* why);
+ int slot();
++#ifdef KEROSENE_JAXE
++void claimScript(uint64_t thread);  // each frame, before any native: the game knows which script is running
++uint32_t scriptIdWas();             // the id the game had for it this frame, before that (0: none)
++#endif
++uint32_t program();    // the name of the script program Kerosene runs in now (0: none found)
+ std::string status();  // Diagnostics (0.13.1): vehicles yes / lent / NO, peds ..., objects ...
+ // 0.13.1: the last vehicle / ped / object create was given up on while the game still had it (it may land later:
+ // don't ask again), how many such are waiting, and the per-frame watch that removes what they make when they land.
+diff --git a/src/looks.cpp b/src/looks.cpp
+index 9d412bf..b26ed04 100644
+--- a/src/looks.cpp
++++ b/src/looks.cpp
+@@ -98,7 +98,10 @@ std::string g_why;
+ }  // namespace
+ 
+ // ---- the game: its calls, one function each (the simulator has its own versions further down) -----------------------
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint64_t kResolveRva = 0x0526E340, kModelRva = 0x000BF810, kLookRva = 0x05B56080, kRecordRva = 0x02778940,
+diff --git a/src/main.cpp b/src/main.cpp
+index 69be335..7b980bb 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -338,6 +338,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+         wmods::shutdown();        // No Spread / No Recoil (Gamen0ut's #242): the game's values back (no natives)
+         vpreview::shutdown();     // the vehicle pictures' thread stops (no natives)
+         workshop::shutdown();     // the Workshop's download thread is told to stop (no natives)
++        heat::shutdown();         // no memory search goes on past this (no natives)
+         keyboardHandlerUnregister(ui::onKeyboard);
+         scriptUnregister(module);
+         instance::release();      // a copy that waits can take the game over (no natives)
+diff --git a/src/metaped.cpp b/src/metaped.cpp
+index 50a6415..e4872d6 100644
+--- a/src/metaped.cpp
++++ b/src/metaped.cpp
+@@ -164,7 +164,10 @@ std::string name(uint32_t h) {
+     return util::fmt("%08X", h);
+ }
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint64_t kResolveRva = 0x0526E340, kMetaRva = 0x00FE83B0, kRemoveRva = 0x027AB720;
+diff --git a/src/native_wardrobe.cpp b/src/native_wardrobe.cpp
+index 504440a..08e68e9 100644
+--- a/src/native_wardrobe.cpp
++++ b/src/native_wardrobe.cpp
+@@ -11,13 +11,16 @@
+ // Windows (MSVC) only: it reads the TLS slots and guards the call with SEH, which the Linux simulator can't build.
+ #include "kerosene.h"
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ #include <algorithm>
+ #include <array>
+ #include <cmath>
+ #include <cstring>
+ #include <intrin.h>
+ #include <vector>
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ 
+ namespace nativeWardrobe {
+ namespace {
+@@ -152,7 +155,7 @@ ControllerSearch findController(uintptr_t image, ScriptContext script) {
+ }
+ 
+ struct FunctionRef { uint32_t offset, padding; uintptr_t program; };
+-using ScriptCall = void (*)(void*, FunctionRef*, uint32_t, const uint64_t*, uint64_t*, uint32_t);
++using ScriptCall = void (__fastcall*)(void*, FunctionRef*, uint32_t, const uint64_t*, uint64_t*, uint32_t);
+ bool vmUncertain = false;
+ 
+ bool callOnStoryScript(uintptr_t entry, ScriptContext context, FunctionRef* function,
+diff --git a/src/net.cpp b/src/net.cpp
+index 03c6fdd..dc018af 100644
+--- a/src/net.cpp
++++ b/src/net.cpp
+@@ -161,6 +161,32 @@ bool fetch(const Request& r, Answer* a) {
+     }
+     return ok;
+ }
++#elif defined(KEROSENE_JAXE)
++// jaxe makes the request (kj::httpsGet), with curl in a program of its own. It follows redirects (HTTPS only) and hands
++// over no response headers, so there is no ETag or Location, and the whole body comes at once.
++bool fetch(const Request& r, Answer* a) {
++    *a = Answer{};
++    std::string headers = "User-Agent: " + util::toUtf8(userAgent(r.purpose)) + "\r\nAccept: " + (r.accept ? r.accept : "*/*") + "\r\n";
++    std::string data;
++    const int most = r.maxBytes > (4u << 20) ? 120000 : 30000;
++    if (!kj::httpsGet("https://" + util::toUtf8(r.host) + util::toUtf8(r.path), headers, size_t(r.maxBytes), most, r.cancel, &a->status, &data, &a->error))
++        return false;
++    if (a->status != 200) return true;
++    a->bytes = data.size();
++    wcrypto::sha256(data.data(), data.size(), a->sha256);
++    if (r.progress) r.progress->store(a->bytes);
++    if (r.saveTo.empty()) {
++        a->body = std::move(data);
++        return true;
++    }
++    Sink sink;
++    if (!sink.open(r.saveTo) || !sink.write(data.data(), data.size()) || !sink.finish(r.saveTo)) {
++        sink.drop();
++        a->error = "couldn't write the download";
++        return false;
++    }
++    return true;
++}
+ #else
+ // The simulator's web: files under KEROSENE_SIM_NET_ROOT.
+ bool fetch(const Request& r, Answer* a) {
+diff --git a/src/npc.cpp b/src/npc.cpp
+index 92d3343..0ee8eca 100644
+--- a/src/npc.cpp
++++ b/src/npc.cpp
+@@ -185,7 +185,9 @@ int buildMenu() {
+             if (!game::exists(g_sel)) g_sel = Ped{};
+         })
+         .action("Bring to Me", "Move the selected ped in front of you.", [] {
+-            if (needSel()) game::teleport(g_sel, game::offset(game::me(), 0.f, 2.0f, 0.f));
++            if (!needSel()) return;
++            if (PED::IS_PED_IN_ANY_VEHICLE(g_sel, FALSE, FALSE, FALSE)) TASK::CLEAR_PED_TASKS_IMMEDIATELY(g_sel, FALSE, FALSE);  // a driver stays in the seat otherwise
++            game::teleport(g_sel, game::offset(game::me(), 0.f, 2.0f, 0.f));
+         })
+         .action("Go to Ped", "Move yourself next to the selected ped.", [] {
+             if (!needSel()) return;
+diff --git a/src/pads.cpp b/src/pads.cpp
+index 0480e51..d0076e5 100644
+--- a/src/pads.cpp
++++ b/src/pads.cpp
+@@ -2323,6 +2323,74 @@ void shutdown() {
+ 
+ }  // namespace pads
+ 
++#elif defined(KEROSENE_JAXE)  // a native mod of jaxe: it reads every pad itself (PlayStation and Switch too), and filters what the game gets
++
++namespace pads {
++namespace {
++constexpr uint32_t kNav = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x1000 | 0x2000;  // the d-pad, A and B
++constexpr uint32_t kKeepMs = 400, kGuardMs = 250;                               // as the GameInput filter's
++bool g_padInput = true, g_filterEnabled = true, g_read = false;
++void readSettings() {
++    if (g_read) return;
++    g_read = true;
++    util::Ini ini;
++    ini.load(util::dataDir() + L"settings.ini");
++    g_padInput = ini.geti("pad_input", 1) != 0;
++    g_filterEnabled = ini.geti("pad_game_filter", 1) != 0;
++}
++void blockVk(int vk) {
++    static const auto fn = reinterpret_cast<void (*)(int)>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "blockGameKey"));
++    if (fn && vk > 0 && vk < 256) fn(vk);
++}
++}  // namespace
++bool enabled() { readSettings(); return g_padInput; }
++bool readHid(util::Pad*, int*) { return false; }
++int connectedFamily() {
++    static const auto kind = reinterpret_cast<int (*)()>(GetProcAddress(GetModuleHandleW(L"ViceHook.dll"), "getPadKind"));
++    const int k = kind ? kind() : 0;
++    return k == VH_PAD_PLAYSTATION ? 1 : k == VH_PAD_OTHER ? 2 : 0;
++}
++void padSeen() {}
++void keepFromGame() { if (enabled() && g_filterEnabled) kj::padKeep(kNav, kKeepMs); }
++void keepCameraPad(bool rightStick) { if (enabled() && g_filterEnabled) kj::padKeepAll(rightStick, kKeepMs); }
++bool cameraPadKept() { return enabled() && g_filterEnabled; }
++bool guardPad(uint32_t hide, uint32_t pass, uint32_t passMs) {
++    if (!enabled() || !g_filterEnabled) return false;
++    kj::padGuard(hide, pass, passMs, kGuardMs);
++    return true;
++}
++// jaxe adds the keyboard's stand-in pad after its mods have seen the pads, so these are the pads' own buttons.
++bool layerButtons(uint32_t* xinput) {
++    *xinput = 0;
++    return enabled() && g_filterEnabled && kj::layerPadButtons(xinput);
++}
++bool drivingMask(unsigned int) { return false; }
++void tick() {
++    static bool said = false;
++    if (said) return;
++    said = true;
++    util::log("pads: every pad comes through jaxe%s", enabled() ? "" : " (settings.ini pad_input=0: none is read)");
++}
++void block(uint32_t what) {
++    if (!enabled()) what &= ~uint32_t(VH_BLOCK_PAD_NAV);
++    if (what & VH_BLOCK_KEYBOARD) {
++        blockGameInput(VH_BLOCK_KEYBOARD);
++    } else if (what & kBlockMenuKeys) {
++        for (int vk : {VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_NUMPAD0, VK_NUMPAD2, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD8,
++                       VK_RETURN, VK_BACK, VK_OEM_MINUS, VK_OEM_2, VK_OEM_PLUS})
++            blockVk(vk);
++        blockVk(ui::hotkey(ui::Hotkey::Menu));
++    }
++    if (what & VH_BLOCK_PAD_NAV) keepFromGame();
++}
++bool blockKey(int vk) {
++    if (vk <= 0 || vk >= 256) return false;
++    blockVk(vk);
++    return true;
++}
++void shutdown() {}  // every keep lapses by itself
++}  // namespace pads
++
+ #else  // not Windows (tests/sim): no HID, no GameInput
+ 
+ namespace pads {
+diff --git a/src/peds.cpp b/src/peds.cpp
+index 468c1ac..54f8b75 100644
+--- a/src/peds.cpp
++++ b/src/peds.cpp
+@@ -985,9 +985,18 @@ int buildMenu() {
+         const std::string nm = charName(c);
+         ch.action(util::fmt("Spawn %s", nm.c_str()), "Spawn this story character next to you (only while the game has the character loaded).", [cc, nm] {
+               jobs::post(util::fmt("Spawning %s", nm.c_str()).c_str(), [cc, nm] {
++                  // The lead you aren't: as Bring Other Protagonist does it, for one the game keeps hidden
++                  const int want = cc.hash == 0x072B3FF4u ? 1 : cc.hash == 0xD058819Fu ? 0 : -1, now = game::lead();
++                  if (want >= 0 && now >= 0 && want != now) {
++                      std::string why;
++                      if (game::bringOtherLead(&why)) return util::notify("%s is here", nm.c_str());
++                      return util::notify(i18n::tr("Couldn't bring the other character: %s").c_str(), why.c_str());
++                  }
+                   Ped p = characterPed(cc);
+                   if (!game::exists(p)) return util::notify("%s isn't available at this point of the story", nm.c_str());
+-                  game::teleport(p, game::offset(game::me(), 0.f, 2.5f, 0.f));
++                  if (p == game::me()) return util::notify(i18n::tr("You're already %s").c_str(), nm.c_str());
++                  if (!game::showBeside(p, game::offset(game::me(), 0.f, 2.5f, 0.f)))
++                      return util::notify(i18n::tr("%s didn't stay: the game keeps them away right now").c_str(), nm.c_str());
+                   util::notify("%s is here", nm.c_str());
+               });
+           }).exp();
+diff --git a/src/player.cpp b/src/player.cpp
+index 0901a2d..86f8b9a 100644
+--- a/src/player.cpp
++++ b/src/player.cpp
+@@ -1408,10 +1408,11 @@ int buildMenu(int wardrobeM, int modelChangerM, int animsM) {
+             return s_text;
+         })
+         .action("Bring Other Protagonist", "Moves the other story character in front of you.", [] {
+-            Ped o = PLAYER::VI_GET_SECONDARY_PLAYER_PED();
+-            if (!game::exists(o)) return util::notify("The other character is not available");
+-            game::teleport(o, game::offset(game::me(), 0, 2.5f, 0));
+-            util::notify("Brought the other character");
++            jobs::post("Bringing the other character", [] {
++                std::string why;
++                if (game::bringOtherLead(&why)) util::notify("Brought the other character");
++                else util::notify(i18n::tr("Couldn't bring the other character: %s").c_str(), why.c_str());
++            });
+         })
+         // 0.12.0: the swap itself, as a button. Before it the only way was Match Body (a look made for the other body), so
+         // a player Match Body swapped and who saved then loaded as the other lead and had nothing that swapped back
+diff --git a/src/relationship.cpp b/src/relationship.cpp
+index a12bb3d..bbb22e1 100644
+--- a/src/relationship.cpp
++++ b/src/relationship.cpp
+@@ -35,7 +35,10 @@ double g_nextLock = 0;
+ struct Fields { int high = 0, low = 0; uint8_t blocked = 0; };
+ int gradeOf(int points) { return points < 21 ? 0 : points < 61 ? 1 : points < 86 ? 2 : 3; }
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ bool peek(uintptr_t a, void* out, size_t n) {
+     __try {
+         memcpy(out, reinterpret_cast<const void*>(a), n);
+diff --git a/src/restricted.cpp b/src/restricted.cpp
+index 85729fa..9530d82 100644
+--- a/src/restricted.cpp
++++ b/src/restricted.cpp
+@@ -54,10 +54,14 @@
+ #include <cmath>
+ #include <cstring>
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#else
+ #include <intrin.h>
+ #include <tlhelp32.h>
+ #endif
++#endif
+ 
+ namespace restricted {
+ namespace {
+@@ -73,7 +77,7 @@ int g_inPlace = 0, g_total = 0;
+ 
+ }  // namespace
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ namespace {
+ 
+ // ---- the game (Xbox Series 1.0.2.1) ----
+@@ -167,7 +171,7 @@ uint64_t callId(uint32_t rva, uint32_t id, bool* ok) {
+     *ok = false;
+     uint64_t r = 0;
+     __try {
+-        r = reinterpret_cast<uint64_t (*)(uint32_t)>(g_base + rva)(id);
++        r = reinterpret_cast<uint64_t (__fastcall*)(uint32_t)>(g_base + rva)(id);
+         *ok = true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+     }
+@@ -177,7 +181,7 @@ uint64_t callPtr(uint32_t rva, uintptr_t a, bool* ok) {
+     *ok = false;
+     uint64_t r = 0;
+     __try {
+-        r = reinterpret_cast<uint64_t (*)(uintptr_t)>(g_base + rva)(a);
++        r = reinterpret_cast<uint64_t (__fastcall*)(uintptr_t)>(g_base + rva)(a);
+         *ok = true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+     }
+@@ -187,7 +191,7 @@ uint64_t call3(uint32_t rva, uint64_t a, uint64_t b, uint64_t c, bool* ok) {
+     *ok = false;
+     uint64_t r = 0;
+     __try {
+-        r = reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t)>(g_base + rva)(a, b, c);
++        r = reinterpret_cast<uint64_t (__fastcall*)(uint64_t, uint64_t, uint64_t)>(g_base + rva)(a, b, c);
+         *ok = true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+     }
+@@ -197,7 +201,7 @@ uint32_t inputId(uintptr_t map, uint32_t hash, bool* ok) {
+     *ok = false;
+     uint32_t out = 0;
+     __try {
+-        reinterpret_cast<void (*)(uintptr_t, uint32_t*, uint32_t)>(g_base + kIdOfHash)(map, &out, hash);
++        reinterpret_cast<void (__fastcall*)(uintptr_t, uint32_t*, uint32_t)>(g_base + kIdOfHash)(map, &out, hash);
+         *ok = true;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+     }
+@@ -267,9 +271,9 @@ void lifted() { _InterlockedIncrement64(&g_lifts); }
+ // A routine's first eight bytes are kept: the first five become E9 rel32 to a 64-byte slot on a stub page within 2 GB
+ // of the game. The slot: +0x00 jmp [rip+2] to the address at +0x08 (Kerosene's hook, or +0x18 once unloading);
+ // +0x18 the routine's first headLen bytes (whole instructions, none rip-relative), then jmp [rip] to the rest of it.
+-using HookFn = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t);
+-using Fn5 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+-using Fn6 = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
++using HookFn = uint64_t (__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t);
++using Fn5 = uint64_t (__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
++using Fn6 = uint64_t (__fastcall*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+ struct Detour {
+     uint32_t rva;
+     uint8_t headLen, checkLen;
+@@ -304,25 +308,25 @@ bool areaLive(uint64_t bit) {
+     const uint32_t b = uint32_t(bit);
+     return (b == 0x12 || b == 0x13) ? g_carLive != 0 : g_gunLive != 0;
+ }
+-uint64_t checkBitHook(uint64_t pos, uint64_t id, uint64_t bit, uint64_t d) {  // fn(pos, entity id, bit) -> u8
++uint64_t __fastcall checkBitHook(uint64_t pos, uint64_t id, uint64_t bit, uint64_t d) {  // fn(pos, entity id, bit) -> u8
+     Inside in;
+     uint64_t r = TRAMP(dCheckBit)(pos, id, bit, d);
+     if (areaLive(bit) && (r & 0xFF) && isYouId(id)) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t checkMaskHook(uint64_t pos, uint64_t id, uint64_t mask, uint64_t item) {  // fn(pos, id, mask*[3], item) -> u8
++uint64_t __fastcall checkMaskHook(uint64_t pos, uint64_t id, uint64_t mask, uint64_t item) {  // fn(pos, id, mask*[3], item) -> u8
+     Inside in;
+     uint64_t r = TRAMP(dCheckMask)(pos, id, mask, item);
+     if (g_gunLive && (r & 0xFF) && isYouId(id)) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t spatialHook(uint64_t pos, uint64_t bit, uint64_t c, uint64_t d) {  // fn(pos, bit) -> u8: within 30 m of you
++uint64_t __fastcall spatialHook(uint64_t pos, uint64_t bit, uint64_t c, uint64_t d) {  // fn(pos, bit) -> u8: within 30 m of you
+     Inside in;
+     uint64_t r = TRAMP(dSpatial)(pos, bit, c, d);
+     if (areaLive(bit) && (r & 0xFF) && nearYou(uintptr_t(pos))) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t vehBitHook(uint64_t entity, uint64_t bit, uint64_t ped, uint64_t d) {  // fn(vehicle, bit, ped) -> u8: theft bans
++uint64_t __fastcall vehBitHook(uint64_t entity, uint64_t bit, uint64_t ped, uint64_t d) {  // fn(vehicle, bit, ped) -> u8: theft bans
+     Inside in;
+     uint64_t r = TRAMP(dVehBit)(entity, bit, ped, d);
+     if (g_carLive && (r & 0xFF) && isYouPed(uintptr_t(ped))) { lifted(); r &= ~0xFFull; }
+@@ -330,7 +334,7 @@ uint64_t vehBitHook(uint64_t entity, uint64_t bit, uint64_t ped, uint64_t d) {
+ }
+ // fn(targeting, posA, posB): your targeting state's area locks at +0x15F0..+0x15F3 (the X crosshair). With +0x15F0
+ // already 1 the update sees no change, so it sends no "entered a locked area" event every frame (bbc-mods).
+-uint64_t targetLocksHook(uint64_t self, uint64_t a, uint64_t b, uint64_t d) {
++uint64_t __fastcall targetLocksHook(uint64_t self, uint64_t a, uint64_t b, uint64_t d) {
+     Inside in;
+     const bool lift = g_gunLive && self && g_youTgt && self == uint64_t(g_youTgt);
+     if (lift) put8(uintptr_t(self) + 0x15F0, 1);
+@@ -342,14 +346,14 @@ uint64_t targetLocksHook(uint64_t self, uint64_t a, uint64_t b, uint64_t d) {
+     }
+     return r;
+ }
+-uint64_t noCombatHook(uint64_t attacker, uint64_t tgt, uint64_t pos, uint64_t d) {  // fn(attacker, target, pos) -> u8
++uint64_t __fastcall noCombatHook(uint64_t attacker, uint64_t tgt, uint64_t pos, uint64_t d) {  // fn(attacker, target, pos) -> u8
+     Inside in;
+     uint64_t r = TRAMP(dNoCombat)(attacker, tgt, pos, d);
+     if (g_gunLive && (r & 0xFF) && isYouPed(uintptr_t(attacker))) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+ // The routine that builds the player's area-lock words ([ctx+0x10], three u32): every bit cleared.
+-uint64_t accumHook(uint64_t ctx, uint64_t b, uint64_t c, uint64_t d) {
++uint64_t __fastcall accumHook(uint64_t ctx, uint64_t b, uint64_t c, uint64_t d) {
+     Inside in;
+     const uint64_t r = TRAMP(dAccum)(ctx, b, c, d);
+     uintptr_t m = 0;
+@@ -362,13 +366,13 @@ uint64_t accumHook(uint64_t ctx, uint64_t b, uint64_t c, uint64_t d) {
+ }
+ 
+ // -- the gun --
+-uint64_t safetyTargetHook(uint64_t tgt, uint64_t b, uint64_t c, uint64_t d) {  // fn(targeting) -> the protected entity
++uint64_t __fastcall safetyTargetHook(uint64_t tgt, uint64_t b, uint64_t c, uint64_t d) {  // fn(targeting) -> the protected entity
+     Inside in;
+     uint64_t r = TRAMP(dSafetyTarget)(tgt, b, c, d);
+     if (g_gunLive && r && youThis(tgt) && !(isPed(r) && (!g_hurtLive || spared(r)))) { lifted(); r = 0; }
+     return r;
+ }
+-uint64_t targetingBlockedHook(uint64_t ped, uint64_t slot, uint64_t c, uint64_t d) {  // fn(ped, slot) -> u8, 1 blocked
++uint64_t __fastcall targetingBlockedHook(uint64_t ped, uint64_t slot, uint64_t c, uint64_t d) {  // fn(ped, slot) -> u8, 1 blocked
+     Inside in;
+     uint64_t r = TRAMP(dTargetingBlocked)(ped, slot, c, d);
+     if (g_gunLive && (r & 0xFF) && isYouPed(uintptr_t(ped))) {
+@@ -384,7 +388,7 @@ uint64_t targetingBlockedHook(uint64_t ped, uint64_t slot, uint64_t c, uint64_t
+ }
+ // fn(ctx, case) -> u8, 1 blocked, [ctx] the shooter: cases 4..7 friendly or protected target, 0x0D targeting blocked,
+ // 0x19 the safety lock. The others (ammo, reloading...) stay the game's.
+-uint64_t canFireHook(uint64_t ctx, uint64_t kase, uint64_t c, uint64_t d) {
++uint64_t __fastcall canFireHook(uint64_t ctx, uint64_t kase, uint64_t c, uint64_t d) {
+     Inside in;
+     uint64_t r = TRAMP(dCanFire)(ctx, kase, c, d);
+     uintptr_t shooter = 0;
+@@ -396,7 +400,7 @@ uint64_t canFireHook(uint64_t ctx, uint64_t kase, uint64_t c, uint64_t d) {
+     }
+     return r;
+ }
+-uint64_t disableFiringHook(uint64_t player, uint64_t disable, uint64_t c, uint64_t d) {  // DISABLE_PLAYER_FIRING
++uint64_t __fastcall disableFiringHook(uint64_t player, uint64_t disable, uint64_t c, uint64_t d) {  // DISABLE_PLAYER_FIRING
+     Inside in;
+     if (g_gunLive && (disable & 0xFF)) { lifted(); return 0; }
+     return TRAMP(dDisableFiring)(player, disable, c, d);
+@@ -453,15 +457,15 @@ bool keepInput(uint64_t map, uint64_t idp) {  // true: the game's disable is dro
+     }
+     return false;
+ }
+-uint64_t inputDisableHook(uint64_t map, uint64_t idp, uint64_t flag, uint64_t d) {
++uint64_t __fastcall inputDisableHook(uint64_t map, uint64_t idp, uint64_t flag, uint64_t d) {
+     Inside in;
+     return keepInput(map, idp) ? 0 : TRAMP(dInputDisable)(map, idp, flag, d);
+ }
+-uint64_t inputRelatedHook(uint64_t map, uint64_t idp, uint64_t flag, uint64_t d) {
++uint64_t __fastcall inputRelatedHook(uint64_t map, uint64_t idp, uint64_t flag, uint64_t d) {
+     Inside in;
+     return keepInput(map, idp) ? 0 : TRAMP(dInputRelated)(map, idp, flag, d);
+ }
+-uint64_t defensiveHook(uint64_t ped, uint64_t flags, uint64_t c, uint64_t d) {  // fn(ped, flags) -> u8: the gun held down
++uint64_t __fastcall defensiveHook(uint64_t ped, uint64_t flags, uint64_t c, uint64_t d) {  // fn(ped, flags) -> u8: the gun held down
+     Inside in;
+     uint64_t r = TRAMP(dDefensive)(ped, flags, c, d);
+     if (g_gunLive && (r & 0xFF) && isYouPed(uintptr_t(ped))) { lifted(); r &= ~0xFFull; }
+@@ -473,36 +477,36 @@ uint64_t holdBack(int which, uint64_t self, uint64_t b, uint64_t c, uint64_t d)
+     if (g_gunLive && (r & 0xFF) && youThis(self)) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t holdF610Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldF610, s, b, c, d); }
+-uint64_t holdEA20Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldEA20, s, b, c, d); }
+-uint64_t holdFB720Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldFB720, s, b, c, d); }
+-uint64_t reticleHook(uint64_t hud, uint64_t ped, uint64_t weapon, uint64_t out) {  // *out 1 = the X crosshair
++uint64_t __fastcall holdF610Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldF610, s, b, c, d); }
++uint64_t __fastcall holdEA20Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldEA20, s, b, c, d); }
++uint64_t __fastcall holdFB720Hook(uint64_t s, uint64_t b, uint64_t c, uint64_t d) { return holdBack(dHoldFB720, s, b, c, d); }
++uint64_t __fastcall reticleHook(uint64_t hud, uint64_t ped, uint64_t weapon, uint64_t out) {  // *out 1 = the X crosshair
+     Inside in;
+     const uint64_t r = TRAMP(dReticle)(hud, ped, weapon, out);
+     uint8_t x = 0;
+     if (g_gunLive && out && isYouPed(uintptr_t(ped)) && rd(uintptr_t(out), &x) && x && put8(uintptr_t(out), 0)) lifted();
+     return r;
+ }
+-uint64_t lockOnFriendlyHook(uint64_t t, uint64_t b, uint64_t c, uint64_t d) {  // fn(target) -> u8, 0 no lock-on
++uint64_t __fastcall lockOnFriendlyHook(uint64_t t, uint64_t b, uint64_t c, uint64_t d) {  // fn(target) -> u8, 0 no lock-on
+     Inside in;
+     uint64_t r = TRAMP(dLockOnFriendly)(t, b, c, d);
+     if (g_hurtLive && !(r & 0xFF) && g_youPed && target(t, false)) { lifted(); r = (r & ~0xFFull) | 1; }
+     return r;
+ }
+-uint64_t gunTaskFriendlyHook(uint64_t task, uint64_t ped, uint64_t c, uint64_t d) {  // fn(task, ped) -> u8, 1 blocked
++uint64_t __fastcall gunTaskFriendlyHook(uint64_t task, uint64_t ped, uint64_t c, uint64_t d) {  // fn(task, ped) -> u8, 1 blocked
+     Inside in;
+     uint64_t r = TRAMP(dGunTaskFriendly)(task, ped, c, d);
+     if (g_hurtLive && (r & 0xFF) && isYouPed(uintptr_t(ped))) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t canFireFriendlyHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {  // fn(ped) -> u8, 0 blocked
++uint64_t __fastcall canFireFriendlyHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {  // fn(ped) -> u8, 0 blocked
+     Inside in;
+     uint64_t r = TRAMP(dCanFireFriendly)(ped, b, c, d);
+     if (g_hurtLive && !(r & 0xFF) && isYouPed(uintptr_t(ped))) { lifted(); r = (r & ~0xFFull) | 1; }
+     return r;
+ }
+ // fn(ped, use_b, no_shortcut, sel) -> u32, 1 = may use: the gun task's own "may I fire"
+-uint64_t useCodeHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
++uint64_t __fastcall useCodeHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
+     Inside in;
+     uint64_t r = TRAMP(dUseCode)(ped, b, c, d);
+     const uint32_t code = uint32_t(r);
+@@ -513,7 +517,7 @@ uint64_t useCodeHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
+     }
+     return r;
+ }
+-uint64_t cannotFireAtPedHook(uint64_t player, uint64_t t, uint64_t c, uint64_t d) {  // fn(player, target, u8) -> reason
++uint64_t __fastcall cannotFireAtPedHook(uint64_t player, uint64_t t, uint64_t c, uint64_t d) {  // fn(player, target, u8) -> reason
+     Inside in;
+     uint64_t r = TRAMP(dCannotFireAtPed)(player, t, c, d);
+     if (g_hurtLive && (r & 0xFF) && isYouPed(uintptr_t(player)) && target(t, false)) {
+@@ -523,13 +527,13 @@ uint64_t cannotFireAtPedHook(uint64_t player, uint64_t t, uint64_t c, uint64_t d
+     }
+     return r;
+ }
+-uint64_t zoneCombatHook(uint64_t player, uint64_t t, uint64_t c, uint64_t d) {  // fn(player, target) -> u32 reason
++uint64_t __fastcall zoneCombatHook(uint64_t player, uint64_t t, uint64_t c, uint64_t d) {  // fn(player, target) -> u32 reason
+     Inside in;
+     uint64_t r = TRAMP(dZoneCombat)(player, t, c, d);
+     if (g_gunLive && uint32_t(r) && isYouPed(uintptr_t(player))) { lifted(); r &= ~0xFFFFFFFFull; }
+     return r;
+ }
+-uint64_t fireAtTargetHook(uint64_t player, uint64_t t, uint64_t flags, uint64_t d) {  // fn(player, target, flags*) -> u32
++uint64_t __fastcall fireAtTargetHook(uint64_t player, uint64_t t, uint64_t flags, uint64_t d) {  // fn(player, target, flags*) -> u32
+     Inside in;
+     uint64_t r = TRAMP(dFireAtTarget)(player, t, flags, d);
+     const uint32_t why = uint32_t(r);
+@@ -541,7 +545,7 @@ uint64_t fireAtTargetHook(uint64_t player, uint64_t t, uint64_t flags, uint64_t
+     }
+     return r;
+ }
+-uint64_t attackTargetHook(uint64_t player, uint64_t t, uint64_t a3, uint64_t a4, uint64_t a5) {  // 5 arguments -> u32
++uint64_t __fastcall attackTargetHook(uint64_t player, uint64_t t, uint64_t a3, uint64_t a4, uint64_t a5) {  // 5 arguments -> u32
+     Inside in;
+     uint64_t r = reinterpret_cast<Fn5>(TRAMP(dAttackTarget))(player, t, a3, a4, a5);
+     const uint32_t why = uint32_t(r);
+@@ -552,7 +556,7 @@ uint64_t attackTargetHook(uint64_t player, uint64_t t, uint64_t a3, uint64_t a4,
+     }
+     return r;
+ }
+-uint64_t fireAtEntityHook(uint64_t attacker, uint64_t wi, uint64_t t, uint64_t d) {  // fn(attacker, weapon, target) -> u8
++uint64_t __fastcall fireAtEntityHook(uint64_t attacker, uint64_t wi, uint64_t t, uint64_t d) {  // fn(attacker, weapon, target) -> u8
+     Inside in;
+     uint64_t r = TRAMP(dFireAtEntity)(attacker, wi, t, d);
+     if (g_hurtLive && isYouPed(uintptr_t(attacker)) && target(t, false)) {
+@@ -574,7 +578,7 @@ volatile long long g_blockKept = 0, g_blockLifted = 0;  // reasons seen for you
+ void noteReason(volatile long long* m, uint32_t r) {
+     if (r < 64 && !(*m & (1ll << r))) _InterlockedOr64(m, 1ll << r);
+ }
+-uint64_t blockReasonHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
++uint64_t __fastcall blockReasonHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
+     Inside in;
+     uint64_t r = TRAMP(dBlockReason)(ped, b, c, d);
+     const uint32_t why = uint32_t(r);
+@@ -588,7 +592,7 @@ uint64_t blockReasonHook(uint64_t ped, uint64_t b, uint64_t c, uint64_t d) {
+     noteReason(&g_blockKept, why);
+     return r;
+ }
+-uint64_t blockInnerHook(uint64_t ped, uint64_t flags, uint64_t c, uint64_t d) {
++uint64_t __fastcall blockInnerHook(uint64_t ped, uint64_t flags, uint64_t c, uint64_t d) {
+     Inside in;
+     uint64_t r = TRAMP(dBlockInner)(ped, flags, c, d);
+     uint32_t why = uint32_t(r);
+@@ -615,7 +619,7 @@ uint64_t blockInnerHook(uint64_t ped, uint64_t flags, uint64_t c, uint64_t d) {
+ 
+ // -- the hit --
+ // fn(target, attacker, hit type, out_skip*) -> u8: 1, or *out_skip 1, and the bullet goes through
+-uint64_t ignoreBulletHitHook(uint64_t t, uint64_t attacker, uint64_t type, uint64_t out) {
++uint64_t __fastcall ignoreBulletHitHook(uint64_t t, uint64_t attacker, uint64_t type, uint64_t out) {
+     Inside in;
+     uint64_t r = TRAMP(dIgnoreBulletHit)(t, attacker, type, out);
+     uint8_t skip = 0;
+@@ -630,26 +634,26 @@ uint64_t ignoreBulletHitHook(uint64_t t, uint64_t attacker, uint64_t type, uint6
+     }
+     return r;
+ }
+-uint64_t bulletCollideHook(uint64_t e, uint64_t b, uint64_t c, uint64_t d) {  // fn(entity) -> u8, 0 bullets pass through
++uint64_t __fastcall bulletCollideHook(uint64_t e, uint64_t b, uint64_t c, uint64_t d) {  // fn(entity) -> u8, 0 bullets pass through
+     Inside in;
+     uint64_t r = TRAMP(dBulletCollide)(e, b, c, d);
+     if (g_hurtLive && !(r & 0xFF) && target(e, false)) { lifted(); r = (r & ~0xFFull) | 1; }
+     return r;
+ }
+-uint64_t isImmuneHook(uint64_t e, uint64_t ev, uint64_t c, uint64_t d) {  // fn(entity, damage event) -> u8, 1 immune
++uint64_t __fastcall isImmuneHook(uint64_t e, uint64_t ev, uint64_t c, uint64_t d) {  // fn(entity, damage event) -> u8, 1 immune
+     Inside in;
+     uint64_t r = TRAMP(dIsImmune)(e, ev, c, d);
+     if (g_hurtLive && (r & 0xFF) && target(e, true)) { lifted(); r &= ~0xFFull; }
+     return r;
+ }
+-uint64_t canBeDamagedHook(uint64_t e, uint64_t b, uint64_t c, uint64_t d) {  // fn(entity) -> u8, 0 can't be
++uint64_t __fastcall canBeDamagedHook(uint64_t e, uint64_t b, uint64_t c, uint64_t d) {  // fn(entity) -> u8, 0 can't be
+     Inside in;
+     uint64_t r = TRAMP(dCanBeDamaged)(e, b, c, d);
+     if (g_hurtLive && !(r & 0xFF) && target(e, true)) { lifted(); r = (r & ~0xFFull) | 1; }
+     return r;
+ }
+ // fn(entity, attacker, damage id, a4, a5, a6) -> u8, 0 no damage: from you (or no one)
+-uint64_t takeDamageHook(uint64_t e, uint64_t attacker, uint64_t id, uint64_t a4, uint64_t a5, uint64_t a6) {
++uint64_t __fastcall takeDamageHook(uint64_t e, uint64_t attacker, uint64_t id, uint64_t a4, uint64_t a5, uint64_t a6) {
+     Inside in;
+     uint64_t r = reinterpret_cast<Fn6>(TRAMP(dTakeDamage))(e, attacker, id, a4, a5, a6);
+     if (g_hurtLive && !(r & 0xFF) && (!attacker || isYouPed(uintptr_t(attacker))) && target(e, true)) {
+@@ -658,7 +662,7 @@ uint64_t takeDamageHook(uint64_t e, uint64_t attacker, uint64_t id, uint64_t a4,
+     }
+     return r;
+ }
+-uint64_t reserveLockHook(uint64_t e, uint64_t reserve, uint64_t locked, uint64_t d) {  // fn(entity, reserve, u8 locked)
++uint64_t __fastcall reserveLockHook(uint64_t e, uint64_t reserve, uint64_t locked, uint64_t d) {  // fn(entity, reserve, u8 locked)
+     Inside in;
+     if (g_hurtLive && (locked & 0xFF) && target(e, true)) { lifted(); return 0; }
+     return TRAMP(dReserveLock)(e, reserve, locked, d);
+@@ -767,7 +771,7 @@ FriendSite g_sites[] = {
+ constexpr int kSites = int(sizeof g_sites / sizeof g_sites[0]);
+ uint8_t* g_friendSlot = nullptr;
+ 
+-uint64_t friendHook(uint64_t a, uint64_t b, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
++uint64_t __fastcall friendHook(uint64_t a, uint64_t b, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6) {
+     Inside in;
+     const uintptr_t ret = uintptr_t(_ReturnAddress());
+     uint64_t r = reinterpret_cast<Fn6>(g_base + kIsFriendly)(a, b, a3, a4, a5, a6);
+@@ -787,6 +791,9 @@ int g_slots = 0;
+ 
+ // A page within reach of a rel32 jump from anywhere in the game: after the image first, then before it.
+ uint8_t* stubPage() {
++#ifdef KEROSENE_JAXE
++    return kj::nearAlloc(0x1000);
++#else
+     uint32_t pe = 0, size = 0;
+     if (!rd(g_base + 0x3C, &pe) || !rd(g_base + pe + 0x50, &size)) return nullptr;
+     const uintptr_t step = 0x10000, reach = 0x70000000;
+@@ -798,6 +805,7 @@ uint8_t* stubPage() {
+         if (void* m = VirtualAlloc(reinterpret_cast<void*>(p), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE))
+             return static_cast<uint8_t*>(m);
+     return nullptr;
++#endif
+ }
+ bool inJumpRange(uintptr_t from, const void* to) {
+     const int64_t rel = int64_t(reinterpret_cast<uintptr_t>(to)) - int64_t(from + 5);
+@@ -818,6 +826,20 @@ void pointSlot(uint8_t* s, uint64_t to) { _InterlockedExchange64(reinterpret_cas
+ // if none of them is at one of those bytes. Nothing in the held part allocates or takes a lock. Returns the threads
+ // held, or -1 (threads can't be listed), -2 (a thread is in the way), -3 (the code can't be changed).
+ int heldWrite(bool install) {
++#ifdef KEROSENE_JAXE
++    std::vector<kj::Patch> list;
++    for (const Detour& d : g_d)
++        if (d.ready && d.on != install) list.push_back({g_base + d.rva, install ? d.orig : d.want, install ? d.want : d.orig, 8});
++    for (const FriendSite& s : g_sites)
++        if (s.ready && s.on != install) list.push_back({g_base + s.rva, install ? s.old : s.want, install ? s.want : s.old, 5});
++    const int r = kj::patchPaused(list.data(), list.size());
++    if (r) return r;
++    for (Detour& d : g_d)
++        if (d.ready) d.on = install;
++    for (FriendSite& s : g_sites)
++        if (s.ready) s.on = install;
++    return 0;
++#else
+     static HANDLE th[1024];
+     static char held[1024];
+     int count = 0;
+@@ -869,6 +891,7 @@ int heldWrite(bool install) {
+         CloseHandle(th[i]);
+     }
+     return result ? result : count;
++#endif
+ }
+ 
+ void unloadNow();  // below: the reload's unload handler
+diff --git a/src/siren.cpp b/src/siren.cpp
+index 45909a0..f9108d4 100644
+--- a/src/siren.cpp
++++ b/src/siren.cpp
+@@ -23,7 +23,10 @@
+ 
+ namespace siren {
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kParts[] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
+ constexpr int kCount = int(sizeof kParts / sizeof kParts[0]);
+diff --git a/src/spawn.cpp b/src/spawn.cpp
+index 6b1704b..30ba85e 100644
+--- a/src/spawn.cpp
++++ b/src/spawn.cpp
+@@ -14,7 +14,7 @@
+ // build 1.0.2.1 (the only build ViceHook supports).
+ #include "kerosene.h"
+ 
+-#ifdef _WIN32
++#if defined(_WIN32) || KEROSENE_GAME_MEMORY
+ #include <intrin.h>
+ #endif
+ 
+@@ -66,7 +66,7 @@ bool imageRange() {
+ bool inImage(uint64_t p) { return p >= g_imgLo && p < g_imgHi; }
+ 
+ // The game's TLS block for this OS thread (fibers can move between OS threads at WAIT: call each time).
+-#ifdef _WIN32
++#if defined(_WIN32) || KEROSENE_GAME_MEMORY
+ uint64_t blockAt(int slot) { return rd64(__readgsqword(0x58) + uint64_t(slot) * 8); }
+ #else
+ uint64_t blockAt(int) { return 0; }  // simulator: no game TLS, so creation falls back to ViceHook's calls
+@@ -79,7 +79,7 @@ uint64_t programVia(int slot) {
+     uint64_t vt = ctx && readable(ctx, 8) ? rd64(ctx) : 0;
+     uint64_t f4 = vt && inImage(vt) ? rd64(vt + 0x20) : 0;
+     if (!f4 || !inImage(f4)) return 0;
+-    uint64_t prog = reinterpret_cast<uint64_t (*)(uint64_t)>(f4)(ctx);
++    uint64_t prog = reinterpret_cast<uint64_t (__fastcall*)(uint64_t)>(f4)(ctx);
+     uint32_t count = prog ? rd32(prog + 0x144) : 0;
+     return (count > 0 && count <= 64 && readable(rd64(prog + 0x148), 24)) ? prog : 0;
+ }
+@@ -100,14 +100,34 @@ uint64_t currentProgram() {
+ }
+ 
+ uint32_t tokenScan(uint64_t prog, uint64_t typeHash);
++bool looksLikeProgram(uint64_t p);
++#if defined(KEROSENE_JAXE)
++// A token found before is looked at again: a script that ended takes its program with it, and another may be there now.
++bool stillHas(uint64_t prog, uint64_t hash, uint32_t token) {
++    if (!looksLikeProgram(prog)) return false;
++    const uint64_t tab = rd64(prog + 0x148);
++    const uint32_t n = std::min<uint32_t>(rd32(prog + 0x144), 64);
++    for (uint32_t i = 0; i < n; ++i) {
++        const uint64_t e = tab + i * 24ull;
++        const uint32_t base = rd32(e + 0x10), end = rd32(e + 0x14);
++        if (token < base || token >= end) continue;
++        const uint64_t recs = rd64(rd64(e) + 0x30);
++        return recs && rd64(recs + uint64_t(token - base) * 136 + 0x10) == hash;
++    }
++    return false;
++}
++#else
++bool stillHas(uint64_t, uint64_t, uint32_t) { return true; }
++#endif
+ // Kept per program and type, found or not (0.13.1): a type a program doesn't have was searched for again on every
+ // spawn, a page check per 4 KiB of ~6 MB of type records, slow under Wine.
+ uint32_t tokenFor(uint64_t prog, uint64_t typeHash) {
+     struct K { uint64_t prog, hash; uint32_t tok; };
+     static std::vector<K> known;
+     for (const K& k : known)
+-        if (k.prog == prog && k.hash == typeHash) return k.tok;
++        if (k.prog == prog && k.hash == typeHash && (!k.tok || stillHas(prog, typeHash, k.tok))) return k.tok;
+     const uint32_t t = tokenScan(prog, typeHash);
++    known.erase(std::remove_if(known.begin(), known.end(), [&](const K& k) { return k.prog == prog && k.hash == typeHash; }), known.end());
+     if (known.size() > 256) known.clear();
+     known.push_back({prog, typeHash, t});
+     return t;
+@@ -115,7 +135,7 @@ uint32_t tokenFor(uint64_t prog, uint64_t typeHash) {
+ uint32_t tokenScan(uint64_t prog, uint64_t typeHash) {
+     static uint64_t cProg = 0, cHash = 0;
+     static uint32_t cTok = 0;
+-    if (prog == cProg && typeHash == cHash) return cTok;
++    if (prog == cProg && typeHash == cHash && stillHas(prog, typeHash, cTok)) return cTok;
+     uint64_t tab = rd64(prog + 0x148);
+     uint32_t count = rd32(prog + 0x144);
+     for (uint32_t i = 0; i < count && i < 64; ++i) {
+@@ -185,6 +205,44 @@ uint64_t lenderFor(uint64_t prog, uint64_t hash) {
+     known.push_back({prog, hash, found});
+     return found;
+ }
++#if defined(KEROSENE_JAXE)
++// jaxe runs Kerosene in the script thread that turns up on the most frames at the start of a session: often one whose
++// program has no create types and imports none, and the shared runtime isn't at ViceHook's addresses there. The game's
++// other scripts do have them, so their programs are looked at as they run (jaxe shows a mod each script it enters), and the
++// first one with the type lends it: the shared runtime it imports when that has the type itself, or else that program.
++uint64_t runningLender(uint64_t hash, uint32_t* token) {  // worker fiber: waits up to 3 s
++    struct K { uint64_t hash, prog; uint32_t token; };
++    static std::vector<K> known;  // looked at again before each use: a script that ended takes its program with it
++    for (size_t i = 0; i < known.size();) {
++        if (!stillHas(known[i].prog, known[i].hash, known[i].token)) { known.erase(known.begin() + long(i)); continue; }
++        if (known[i].hash == hash) return *token = known[i].token, known[i].prog;
++        ++i;
++    }
++    const auto has = [&](uint64_t p) { return looksLikeProgram(p) && (*token = tokenScan(p, hash)) != 0; };
++    std::vector<uint64_t> looked;
++    for (const double until = util::now() + 3.0; util::now() < until;) {
++        for (uint64_t p : kj::scriptPrograms()) {
++            if (std::find(looked.begin(), looked.end(), p) != looked.end()) continue;
++            looked.push_back(p);
++            if (!has(p)) continue;
++            uint64_t from = p;
++            const uint64_t tab = rd64(p + 0x148);
++            for (uint32_t i = 0, n = std::min<uint32_t>(rd32(p + 0x144), 64); i < n; ++i) {
++                const uint64_t imp = rd64(tab + i * 24ull);
++                if (imp && imp != p && looksLikeProgram(imp) && rd32(imp + 0x10) == kLibName && has(imp)) { from = imp; break; }
++            }
++            if (!has(from)) continue;
++            known.push_back({hash, from, *token});
++            util::log("spawn: of %zu running scripts looked at, program %08X has the type (token %u)", looked.size(), rd32(from + 0x10), *token);
++            return from;
++        }
++        WAIT(0);
++    }
++    util::log("spawn: none of the %zu running scripts looked at has the type", looked.size());
++    *token = 0;
++    return 0;
++}
++#endif
+ // Where fn[4] reads the program from, once found: a field of the script thread (`second` < 0) or, one level down, of
+ // the block a thread field points at (in game it isn't the thread itself: the program changes with the function the
+ // script is running, so it's the VM's current frame, thread +0x48, which holds {function, program}).
+@@ -199,7 +257,7 @@ struct Lend {
+         const uint64_t vt = ctx && readable(ctx, 8) ? rd64(ctx) : 0;
+         const uint64_t f4 = vt && inImage(vt) ? rd64(vt + 0x20) : 0;
+         if (!f4 || !inImage(f4)) { *why = "the script thread can't be read"; return false; }
+-        auto ask = [&] { return reinterpret_cast<uint64_t (*)(uint64_t)>(f4)(ctx); };
++        auto ask = [&] { return reinterpret_cast<uint64_t (__fastcall*)(uint64_t)>(f4)(ctx); };
+         const uint64_t own = ask();
+         if (!own) { *why = "the script thread has no program now"; return false; }
+         // Only a field holding the program now is tried, and set back unless the game then answers with the lender.
+@@ -286,8 +344,12 @@ bool tokenOrLender(uint64_t& prog, uint64_t hash, const char* what, uint32_t* to
+         }
+     }
+     if (*token) return true;
+-    const uint64_t l = lenderFor(prog, hash);
++    uint64_t l = lenderFor(prog, hash);
+     *token = l ? tokenFor(l, hash) : 0;
++#if defined(KEROSENE_JAXE)
++    if (!*token) l = runningLender(hash, token);
++    if (const uint64_t p = currentProgram()) prog = p;  // it waited
++#endif
+     static std::vector<std::pair<uint64_t, uint64_t>> said;
+     if (std::find(said.begin(), said.end(), std::make_pair(prog, hash)) == said.end()) {
+         said.emplace_back(prog, hash);
+@@ -331,7 +393,7 @@ bool finish(uint64_t task, Entity* out, const char* what, std::string* why) {
+     *out = Entity{};
+     if (!readable(task, 0x40)) { *why = "the create native returned no task"; return false; }
+     uint64_t holder[4] = {};
+-    reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kPinRva)(holder, reinterpret_cast<void*>(task));
++    reinterpret_cast<void (__fastcall*)(void*, void*)>(g_imgLo + kPinRva)(holder, reinterpret_cast<void*>(task));
+     uint32_t handle = uint32_t(holder[0]);
+     if (!handle) { *why = "couldn't hold the task (pin gave no handle)"; return false; }
+     const double deadline = util::now() + kMaxWaitS;
+@@ -341,7 +403,7 @@ bool finish(uint64_t task, Entity* out, const char* what, std::string* why) {
+             const uint64_t* q = reinterpret_cast<const uint64_t*>(at);
+             if (((q[2] >> 16) & 0xFF) == 5) {
+                 uint64_t err = q[4], a = q[5], b = q[6];
+-                reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kUnpinRva)(holder, nullptr);  // only once done
++                reinterpret_cast<void (__fastcall*)(void*, void*)>(g_imgLo + kUnpinRva)(holder, nullptr);  // only once done
+                 if (err) { *why = "the game refused it"; return false; }
+                 out->a = a;
+                 out->b = b;
+@@ -495,14 +557,14 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
+     }
+     if (!readable(task, 0x40)) { *why = "no task came back"; return false; }
+     uint64_t holder[4] = {};
+-    reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kPinRva)(holder, reinterpret_cast<void*>(task));
++    reinterpret_cast<void (__fastcall*)(void*, void*)>(g_imgLo + kPinRva)(holder, reinterpret_cast<void*>(task));
+     if (!uint32_t(holder[0])) return true;
+     for (int frame = 0; frame < kGiveFrames; ++frame) {
+         uint64_t at = resolveStrong(uint32_t(holder[0]));
+         uint32_t st = at && readable(at, 0x40) ? uint32_t((reinterpret_cast<const uint64_t*>(at)[2] >> 16) & 0xFF) : 0;
+         if (frame < 2) util::log("give item %08X: frame %d status %u", item, frame, st);
+         if (st >= 5) {
+-            reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kUnpinRva)(holder, nullptr);
++            reinterpret_cast<void (__fastcall*)(void*, void*)>(g_imgLo + kUnpinRva)(holder, nullptr);
+             if (st != 5) *why = util::fmt("status %u", st);
+             return st == 5;
+         }
+@@ -523,7 +585,43 @@ bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int qua
+     return giveItemRawTo(p, parent, item, modeAndQuantity, 0xE4DF46D5ull << 32, landing, why);
+ }
+ 
++uint32_t program() {
++    const uint64_t p = currentProgram();
++    return p ? rd32(p + 0x10) : 0;
++}
+ int slot() { return g_slot; }
++#if defined(KEROSENE_JAXE)
++// The game keeps the id of the script it is running beside its thread (TLS block + 0xF38), and natives that ask for "this
++// script" find it by that id. ViceHook runs a plugin inside a native the script itself called, so the id is there. jaxe
++// runs mods as a script is entered, and the first script of a frame may have no id yet ("Leave the frame open for a
++// later script", jaxe-runtime/src/script_hook.rs): those natives then read through null. So the running script's own id is
++// put there; jaxe puts back what it found when the mods' turn ends.
++static uint32_t g_idWas = 0;
++uint32_t scriptIdWas() { return g_idWas; }
++void claimScript(uint64_t thread) {
++    static int s_slot = -1, s_logged = 0;
++    if (!thread) return;
++    uint64_t blk = s_slot >= 0 ? blockAt(s_slot) : 0;
++    if (!blk || rd64(blk + 0x1478) != thread) {  // the game's own block: the one that names this thread as the running one
++        static double s_next = 0;
++        if (util::now() < s_next) return;
++        blk = 0;
++        for (int k = 0; k < 128 && !blk; ++k)
++            if (const uint64_t b = blockAt(k); b && rd64(b + 0x1478) == thread) blk = b, s_slot = k;
++        if (!blk) return void(s_next = util::now() + 1.0);
++    }
++    const uint64_t instance = rd64(thread + 8);
++    const uint32_t id = instance ? rd32(instance + 0x348) : 0;
++    if (!id || !readable(blk + 0xF38, 4)) return;
++    auto* at = reinterpret_cast<volatile uint32_t*>(blk + 0xF38);
++    const uint32_t was = *at;
++    if (was != g_idWas || !s_logged) {
++        if (s_logged < 6) ++s_logged, util::log("script: running in script %u, the game had %u as the current one%s", id, was, was == id ? "" : ": put right each frame");
++        g_idWas = was;
++    }
++    if (was != id) *at = id;
++}
++#endif
+ 
+ bool lastTimedOut() { return g_timedOut; }
+ size_t pendingLate() { return g_late.size(); }
+@@ -543,7 +641,7 @@ void tickLate(double now) {
+                 Entity e;
+                 e.a = q[5];
+                 e.b = q[6];
+-                reinterpret_cast<void (*)(void*, void*)>(g_imgLo + kUnpinRva)(l.holder, nullptr);
++                reinterpret_cast<void (__fastcall*)(void*, void*)>(g_imgLo + kUnpinRva)(l.holder, nullptr);
+                 const bool made = !err && e.valid() && game::exists(e);
+                 const bool gone = made && game::deleteEntity(e);
+                 util::log("spawn: the %s given up on %.0f s ago was made after all: %s", l.what.c_str(), now - l.since,
+diff --git a/src/spooner.cpp b/src/spooner.cpp
+index ebf6eea..438591c 100644
+--- a/src/spooner.cpp
++++ b/src/spooner.cpp
+@@ -212,13 +212,24 @@ bool button(int vk) {
+     }
+     return isDown;
+ }
++#elif defined(KEROSENE_JAXE)  // jaxe hands mods the buttons and the wheel
++bool attach(HWND) { return true; }
++void detach() {}
++bool button(int vk) { return kj::mouseHeld(vk); }
+ #else
+ bool attach(HWND) { return false; }
+ void detach() {}
+ bool button(int) { return false; }
+ #endif
++#if defined(KEROSENE_JAXE)
++// jaxe can only keep the whole mouse from the game, and moving it is what turns the camera: so the game sees the clicks
++// too (Spooner Mode keeps the player from firing).
++void take(bool) {}
++int takeWheel() { return kj::takeWheel(); }
++#else
+ void take(bool on) { g_eat = on; }
+ int takeWheel() { return g_wheel.exchange(0); }
++#endif
+ }  // namespace mouse
+ 
+ // ============================================================================================
+diff --git a/src/studio.cpp b/src/studio.cpp
+index bcb95b2..62e5ced 100644
+--- a/src/studio.cpp
++++ b/src/studio.cpp
+@@ -457,8 +457,14 @@ void resetPart(const std::string& part) {
+ void openFolder() {
+     if (!g_s.on) return;
+     using ShellExec = void*(WINAPI*)(HWND, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
++#if defined(KEROSENE_JAXE)
++    const ShellExec fn = [](HWND, const wchar_t*, const wchar_t* what, const wchar_t*, const wchar_t*, int) {
++        return reinterpret_cast<void*>(intptr_t(kj::openFolder(what) ? 33 : 0));  // over 32: opened, as ShellExecute has it
++    };
++#else
+     HMODULE sh = LoadLibraryW(L"shell32.dll");
+     auto fn = sh ? reinterpret_cast<ShellExec>(reinterpret_cast<void*>(GetProcAddress(sh, "ShellExecuteW"))) : nullptr;
++#endif
+     const std::wstring dir = g_s.dir;
+     if (!fn || reinterpret_cast<intptr_t>(fn(nullptr, L"open", dir.c_str(), nullptr, nullptr, 1 /* SW_SHOWNORMAL */)) <= 32)
+         return util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
+@@ -1484,8 +1490,14 @@ void openExports() {
+     const std::wstring dir = util::dataDir() + L"exports\\";
+     CreateDirectoryW(dir.substr(0, dir.size() - 1).c_str(), nullptr);
+     using ShellExec = void*(WINAPI*)(HWND, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
++#if defined(KEROSENE_JAXE)
++    const ShellExec fn = [](HWND, const wchar_t*, const wchar_t* what, const wchar_t*, const wchar_t*, int) {
++        return reinterpret_cast<void*>(intptr_t(kj::openFolder(what) ? 33 : 0));  // over 32: opened, as ShellExecute has it
++    };
++#else
+     HMODULE sh = LoadLibraryW(L"shell32.dll");
+     auto fn = sh ? reinterpret_cast<ShellExec>(reinterpret_cast<void*>(GetProcAddress(sh, "ShellExecuteW"))) : nullptr;
++#endif
+     if (!fn || reinterpret_cast<intptr_t>(fn(nullptr, L"open", dir.c_str(), nullptr, nullptr, 1)) <= 32)
+         util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
+ }
+diff --git a/src/teleport.cpp b/src/teleport.cpp
+index 6d40a05..cade8d9 100644
+--- a/src/teleport.cpp
++++ b/src/teleport.cpp
+@@ -79,6 +79,22 @@ void release(const Entity& e) {
+     ENTITY::SET_ENTITY_VELOCITY(e, game::vec(0.f, 0.f, 0.f));
+ }
+ 
++// e to p, and held there each frame. In jaxe's build only when it has moved since: SET_ENTITY_COORDS
++// crashed there once (1.0.2.1, in the game's own code, cause not known), so it's called no more often than it has to be.
++void place(const Entity& e, Vector3 p) {
++#if defined(KEROSENE_JAXE)
++    static Entity s_e;
++    static Vector3 s_asked, s_got;
++    static double s_at = -1;
++    const auto near = [](const Vector3& a, const Vector3& b) { return std::fabs(a.x - b.x) + std::fabs(a.y - b.y) + std::fabs(a.z - b.z) < 0.05f; };
++    if (s_at >= 0 && util::now() - s_at < 1.0 && s_e == e && near(s_asked, p) && near(s_got, game::coords(e))) return void(s_at = util::now());
++    game::teleport(e, p);
++    s_e = e, s_asked = p, s_got = game::coords(e), s_at = util::now();
++#else
++    game::teleport(e, p);
++#endif
++}
++
+ // How high above the surface the entity's origin goes: a ped's root is about 1 m above its feet; a vehicle's origin is
+ // its model's own height above its wheels' base (vehicles.cpp reads it from the model, 1 m when the game won't say).
+ float lift(const Entity& e) {
+@@ -119,13 +135,13 @@ bool holdUntilLoaded(const Entity& e, Vector3 p, int minMs, int maxMs, const Req
+     const double start = util::now();
+     double probeSince = -1;
+     hold(e);
+-    game::teleport(e, p);
++    place(e, p);
+     if (r) face(e, *r);
+     for (;;) {
+         if (!usable(e)) return false;
+         const int t = int((util::now() - start) * 1000.0);
+         request(p.x, p.y, p.z);
+-        game::teleport(e, p);  // the game can nudge a frozen ped; it stays exactly here
++        place(e, p);  // the game can nudge a frozen ped; it stays exactly here
+         float gz;
+         if (game::groundZ(p, &gz)) { if (probeSince < 0) probeSince = util::now(); }
+         else probeSince = -1;
+@@ -141,5 +157,9 @@ bool holdUntilLoaded(const Entity& e, Vector3 p, int minMs, int maxMs, const Req
+ // ---- The street beside a building (0.14.0, #84) ----
+ constexpr float kStreetMaxGap = 40.f, kStreetMinDrop = 3.f, kStreetStep = 8.f;
+ constexpr int kStreetSteps = 6;
++#if defined(KEROSENE_JAXE)
++constexpr int kStreetWaitMs = 3000;  // in game, 1.5 s after the ground was there, 5 km from the start: no road and no spot yet
++#else
+ constexpr int kStreetWaitMs = 1500;  // the navigation data around you streams in after the collision
++#endif
+ constexpr float kRoadNear = 60.f;    // a road node this close at the ground's height: the ground is the street, not a roof
+@@ -189,8 +209,18 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+     if (!game::nativeOk(ped ? kSafeCoord : kVehicleNode)) return false;
+     const auto lower = [&](const Vector3& s) { return s.z <= ground - kStreetMinDrop; };
+     const auto gap = [&](const Vector3& s) { return std::hypot(s.x - x, s.y - y); };
++    const Vector3 hold = game::coords(e);
++    const double start = util::now();
++    const auto waited = [&] { return int((util::now() - start) * 1000.0); };
+     Vector3 road;
+-    const bool haveRoad = roadNear(x, y, ground, below, &road);
++    bool haveRoad = roadNear(x, y, ground, below, &road);
++    // The roads stream in too: far from where you were there is none yet when the ground is there. A ped's safe spot is
++    // asked for meanwhile (below).
++    while (!ped && !haveRoad && waited() < kStreetWaitMs && usable(e)) {
++        WAIT(0);
++        place(e, hold);
++        haveRoad = roadNear(x, y, ground, below, &road);
++    }
+     // Only a roof: when the nearest road is at the height found, it's the street already (no wait, no asks). Asked from
+     // below anyway, a place at street level could be moved down to a walkway, an underpass or a canal path.
+     if (haveRoad && !lower(road)) {
+@@ -204,20 +234,22 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+     }
+     struct Ask { Vector3 at; float maxGap; };
+     std::vector<Ask> asks;
+-    if (haveRoad) {
++    const auto askByRoad = [&] {
+         asks.push_back({game::vec(x, y, road.z + 1.f), kStreetMaxGap});  // under the roof, at the street's height
+         asks.push_back({game::vec(road.x, road.y, road.z + 1.f), kRoadNear});  // from the road itself (a big footprint)
++    };
++    if (haveRoad) {
++        askByRoad();
+     } else {
+         asks.push_back({game::vec(x, y, ground), kStreetMaxGap});
+         // a walkable roof answers a spot on it: asked again from under it, down to sea level (a tower's street too)
+         const float step = std::max(kStreetStep, std::max(ground, 0.f) / kStreetSteps);
+         for (int i = 1; below && i <= kStreetSteps; ++i) asks.push_back({game::vec(x, y, ground - i * step), kStreetMaxGap});
+     }
+-    // Every ask once; again for up to 1.5 s while the game has no answer to any of them (its navigation data around you
++    // Every ask once; again for up to kStreetWaitMs while the game has no answer to any of them (its navigation data around you
+     // streams in after the collision), not once one came and didn't fit (waiting won't change that).
+-    const Vector3 hold = game::coords(e);
+     std::string why;
+-    for (const double start = util::now();;) {
++    for (;;) {
+         bool answered = false;
+         why.clear();
+         for (const Ask& a : asks) {
+@@ -229,9 +261,19 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
+                                    s.z, gap(s), ground - s.z)
+                        : util::fmt(" [from (%.0f, %.0f, %.0f): no spot]", a.at.x, a.at.y, a.at.z);
+         }
+-        if (answered || (util::now() - start) * 1000.0 >= kStreetWaitMs || !usable(e)) break;
++        if (answered || waited() >= kStreetWaitMs || !usable(e)) break;
+         WAIT(0);
+-        game::teleport(e, hold);  // still held over the roof meanwhile
++        place(e, hold);  // still held over the roof meanwhile
++        if (!haveRoad && roadNear(x, y, ground, below, &road)) {  // it's there now
++            haveRoad = true;
++            util::log("teleport: a road near (%.1f, %.1f) after %d ms", x, y, waited());
++            if (!lower(road)) {
++                util::log("teleport: (%.1f, %.1f) ground %.1f is at street level (road %.1f): kept", x, y, ground, road.z);
++                return false;
++            }
++            asks.clear();
++            askByRoad();
++        }
+     }
+     if (haveRoad) {  // no walking spot near: the road beside it
+         util::log("teleport: street check at (%.1f, %.1f) ground %.1f: no safe spot%s: the road at (%.1f, %.1f, %.1f)", x, y, ground, why.c_str(),
+@@ -258,12 +300,12 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
+         for (const Step& s : steps) {
+             const double stepStart = util::now();
+             const Vector3 at = game::vec(x, y, s.h);
+-            game::teleport(e, at);
++            place(e, at);
+             for (;;) {
+                 if (!usable(e)) return L;
+                 request(x, y, s.h);
+                 if (s.h > 60.f) request(x, y, 20.f);  // in case the game streams around requests too
+-                game::teleport(e, at);
++                place(e, at);
+                 if (game::groundZ(at, &cand)) { have = true; L.heldAt = s.h; break; }
+                 if ((util::now() - stepStart) * 1000.0 >= s.ms || (util::now() - start) * 1000.0 >= kGroundBudgetMs) break;
+                 WAIT(0);
+@@ -292,7 +334,7 @@ Landing findGround(const Entity& e, float x, float y, float hint) {
+     for (;;) {
+         if (!usable(e)) return L;
+         const Vector3 at = game::vec(x, y, cand + up);
+-        game::teleport(e, at);
++        place(e, at);
+         request(x, y, cand);
+         float again;
+         if (game::groundZ(at, &again) && std::fabs(again - cand) > 0.3f) {
+@@ -355,6 +397,11 @@ static Result landImpl(Request r) {
+     if (r.remember) bookmarks::rememberSpot();
+     g_watch.on = false;
+     const std::string label = r.label.empty() ? i18n::tr("there") : r.label;
++#if defined(KEROSENE_JAXE)  // before the first move: if the game goes down in it, the log still says what was asked, and of whom
++    util::log("teleport: %s: %s from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), speed %.1f, in script program %08X, script id %u", label.c_str(),
++              game::isPed(e) ? game::transformed() ? "a model" : "on foot" : "in a vehicle", home.x, home.y, home.z, r.to.x, r.to.y, r.to.z,
++              ENTITY::GET_ENTITY_SPEED(e), vspawn::program(), vspawn::scriptIdWas());
++#endif
+     const float x = r.to.x, y = r.to.y;
+ 
+     if (r.mode == Mode::Exact) {
+@@ -397,12 +444,12 @@ static Result landImpl(Request r) {
+         util::log("teleport: %s: ground %.1f is a roof: the street at (%.1f, %.1f, %.1f) instead", label.c_str(), L.ground, surf.x, surf.y, surf.z);
+     if (!usable(e)) return out;
+     const Vector3 at = game::vec(surf.x, surf.y, surf.z + up);
+-    game::teleport(e, at);
++    place(e, at);
+     face(e, r);
+     release(e);
+     const std::string waterNote = !L.water ? std::string() : L.seaLevel ? std::string(", sea level") : util::fmt(", water %.1f", L.z);
+-    util::log("teleport: %s: (%.1f, %.1f) ground %.1f%s found in %d ms (held at %.0f m, collision %s), put at %.1f", label.c_str(), x, y,
+-              L.ground, waterNote.c_str(), L.ms, L.heldAt, L.gameSaid ? "reported loaded" : "found by probe", at.z);
++    util::log("teleport: %s: (%.1f, %.1f) ground %.1f%s found in %d ms (held at %.0f m, collision %s), put at (%.1f, %.1f, %.1f)", label.c_str(), x, y,
++              L.ground, waterNote.c_str(), L.ms, L.heldAt, L.gameSaid ? "reported loaded" : "found by probe", at.x, at.y, at.z);
+     watch(e, at, (L.water ? std::min(L.ground, L.z) - 10.f : surf.z - 4.f), home, homeHeading, label);
+     if (!r.quiet) util::notify(i18n::tr(L.water ? "Teleported to %s (in the water)" : "Teleported to %s").c_str(), label.c_str());
+     out.ok = true;
+diff --git a/src/training_data.cpp b/src/training_data.cpp
+index 10a3f38..83c6d7d 100644
+--- a/src/training_data.cpp
++++ b/src/training_data.cpp
+@@ -58,7 +58,7 @@ bool ambiguous[2]{};
+ uintptr_t scanOffset = 0;
+ int missedPasses = 0;  // full searches in a row that didn't find a lead that's wanted: the pause between them grows
+ double retryAt = 0;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+ bool copyBytes(uintptr_t p, void *dest, size_t n) {
+     SIZE_T got = 0;
+     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void *>(p), dest, n, &got) && got == n;
+@@ -76,7 +76,7 @@ Arena currentArena() {
+         MEMORY_BASIC_INFORMATION region{};
+         if (!VirtualQuery(reinterpret_cast<const void *>(cursor), &region, sizeof(region)) || region.State != MEM_COMMIT ||
+             (region.Type != MEM_PRIVATE && region.Type != MEM_MAPPED) ||
+-            (region.Protect != PAGE_READWRITE && region.Protect != PAGE_WRITECOPY))
++            (region.Protect != PAGE_READWRITE && region.Protect != PAGE_WRITECOPY && region.Protect != PAGE_EXECUTE_READWRITE))
+             return {};
+         const uintptr_t next = uintptr_t(region.BaseAddress) + region.RegionSize;
+         if (next <= cursor)
+@@ -205,7 +205,7 @@ void syncRewards(int who, Skill skill, int from, int to) {
+               skill == Strength ? "max health" : "max stamina", old, target, steps);
+ }
+ bool replaceBytes(uintptr_t field, const void *before, const void *after, size_t size) {
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+     unsigned char current[sizeof(Value)];
+     SIZE_T n = 0;
+     auto *dest = reinterpret_cast<void *>(field);
+@@ -261,7 +261,7 @@ unsigned ready(double now, unsigned wanted) {
+             forgetLocation();
+             return 0;
+         }
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(KEROSENE_JAXE)
+         testScanned += bytes;
+ #endif
+         for (size_t i = 0; i < bytes / sizeof(uintptr_t); ++i)
+@@ -342,7 +342,7 @@ bool fitness(int who, Fitness &out) {
+     out = {get(kAttrMaxHealth), get(kAttrMaxStamina), get(kAttrMuscle), get(kAttrWeight)};
+     return out.maxHealth >= 0 || out.maxStamina >= 0 || out.muscle >= 0 || out.weight >= 0;
+ }
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(KEROSENE_JAXE)
+ size_t testScannedBytes() { return testScanned; }
+ void setTestArena(void *data, size_t length, uintptr_t mapType) {
+     forgetLocation();
+diff --git a/src/ttpf.cpp b/src/ttpf.cpp
+index 01f86f8..5b5429d 100644
+--- a/src/ttpf.cpp
++++ b/src/ttpf.cpp
+@@ -66,6 +66,8 @@
+ #define NOMINMAX
+ #endif
+ #include <windows.h>
++#elif defined(KEROSENE_JAXE)
++#include <windows.h>
+ #endif
+ 
+ namespace ttpf {
+@@ -110,7 +112,9 @@ HANDLE g_file = INVALID_HANDLE_VALUE;
+ std::FILE* g_file = nullptr;
+ #endif
+ 
+-#ifndef _WIN32
++#ifdef KEROSENE_JAXE
++std::string narrowPath(const std::wstring& w) { return kj::nativePath(w.c_str()); }  // "\\" as "/" too
++#elif !defined(_WIN32)
+ std::string narrowPath(const std::wstring& w) {  // UTF-8
+     std::string s;
+     for (size_t i = 0; i < w.size(); i++) {
+diff --git a/src/ui.cpp b/src/ui.cpp
+index 548d52a..46ac76a 100644
+--- a/src/ui.cpp
++++ b/src/ui.cpp
+@@ -597,6 +597,9 @@ FontAsk fontAsk(const std::string& given) {
+     }
+     return a;
+ }
++#ifdef KEROSENE_JAXE
++std::string g_badFont;  // a theme's font file that didn't load: told in tick, outside the notices' lock
++#endif
+ int fontSlot(const std::string& given, std::string* why) {
+     const FontAsk ask = fontAsk(given);
+     auto say = [why](const std::string& m) { *why += (why->empty() ? "" : "; ") + m; };  // every reason, in order
+@@ -649,6 +652,9 @@ int fontSlot(const std::string& given, std::string* why) {
+     const std::string madeKey = util::lower(target) + style;
+     auto it = s_made.find(madeKey);
+     const int id = it != s_made.end() ? it->second : (s_made[madeKey] = g_vt.createFont(target.c_str(), ask.weight, ask.italic ? TRUE : FALSE));
++#ifdef KEROSENE_JAXE
++    if (id <= 0 && file && it == s_made.end() && g_badFont.empty()) g_badFont = name;
++#endif
+     if (id <= 0) {
+         say(name + ": ViceHook couldn't load it as a font: " + (builtIn >= 0 ? "drawn as it comes" : "Segoe UI instead"));
+         return builtIn >= 0 ? builtInSlot() : 0;
+@@ -2051,6 +2057,8 @@ const int kAutoVodka[] = {VK_F4, VK_F3, VK_F2, VK_F11, VK_F12, 0, 0, 0, 0, 0, VK
+ // menu, F11 borderless full screen, [ and ] aim sensitivity. Vodka's keys but F11, so Noclip goes to Home. worldsmith,
+ // which SHADDER ships switched on in engine\mods, has F5, F6 and F8 (none of these).
+ const int kAutoShadder[] = {VK_F4, VK_F3, VK_F2, VK_HOME, VK_F12, 0, 0, 0, 0, 0, VK_F1, 0, 0, 0, VK_OEM_PLUS};
++// jaxe on Linux (Kerosene as its native mod, jaxe/): it uses F1, F3, F8, F9, F10, F12 and Home itself (its KEYBINDS.txt).
++const int kAutoJaxe[] = {VK_F4, VK_F2, VK_F6, VK_F11, VK_END, 0, 0, 0, 0, 0, VK_F7, 0, 0, 0, VK_OEM_PLUS};
+ // Teleport to Waypoint, Undo Last Teleport, Auto Drive (0.11.0, akarakalp's #92 and #94), Vehicle Jump (0.11.0,
+ // Gamen0ut's #72: its F3 under larp is larp's clean recording key now, and larp has no F key left) and Restore Original
+ // Character (0.11.0, issue #41) have no automatic key (0 above) on any layer (Spooner Mode, 0.12.0, Kyuhl's #106, has one:
+@@ -2061,7 +2069,7 @@ static_assert(std::size(kHotkeyLabels) == size_t(Hotkey::Count) && std::size(kHo
+                   std::size(kAutoVictory) == size_t(Hotkey::Count) && std::size(kAutoDarner) == size_t(Hotkey::Count) &&
+                   std::size(kAutoLarp) == size_t(Hotkey::Count) && std::size(kAutoNerr) == size_t(Hotkey::Count) &&
+                   std::size(kAutoMiniXS) == size_t(Hotkey::Count) && std::size(kAutoVodka) == size_t(Hotkey::Count) &&
+-                  std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count),
++                  std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoJaxe) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count),
+               "every hotkey table has one entry per ui::Hotkey");
+ static_assert(size_t(Hotkey::Count) <= sizeof(Settings::keys) / sizeof(int), "Settings::keys holds every hotkey");
+ // Where an automatic hotkey goes when its key is taken (by a key you picked for another hotkey): the first free one.
+@@ -2152,6 +2160,9 @@ static bool underLarpMoreBetter() {
+ // before the rename shipped the runtime as larp.exe: a larp*.exe with vodka-launcher.exe beside it is Vodka (it has
+ // Vodka's keys, not larp's).
+ Layer layer() {
++#ifdef KEROSENE_JAXE
++    return Layer::Jaxe;
++#endif
+     static const Layer detected = [] {
+         std::wstring folder, nameBuf;
+         programPath(folder, nameBuf);
+@@ -2194,6 +2205,7 @@ const char* layerName() {
+                                : underLarpMoreBetter() ? "larp-more-better (larp)" : "larp (CNF)";
+         case Layer::Vodka: return underVodkaRdna() ? "vodka-rdna (Vodka)" : "Vodka";
+         case Layer::Shadder: return "SHADDER (larp)";
++        case Layer::Jaxe: return "jaxe";
+         default: return "VIctory";
+     }
+ }
+@@ -2237,6 +2249,14 @@ bool reservedKey(int vk, std::string* who) {
+                       : vk == VK_F3 ? "darner's stats panel" : vk == VK_F7 ? "darner's hard GPU flush" : "darner's soft GPU flush";
+         return true;
+     }
++    if (layer() == Layer::Jaxe) {
++        const char* s = vk == VK_F1 ? "jaxe's performance panel" : vk == VK_F3 ? "jaxe's feed message key"
++                      : vk == VK_F8 ? "jaxe's drop ammo key" : vk == VK_F9 ? "jaxe's drop weapon key"
++                      : vk == VK_F10 ? "jaxe's settings menu" : vk == VK_F12 ? "jaxe's recording mark"
++                      : vk == VK_HOME ? "jaxe's photo mode key" : nullptr;
++        if (s && who) *who = s;
++        if (s) return true;
++    }
+     if (layer() == Layer::Larp) {
+         struct Taken { int vk; const char* who; };
+         static const Taken kLarp[] = {
+@@ -2323,6 +2343,7 @@ int autoHotkey(Hotkey h) {
+         case Layer::Larp: return (underMiniXS() ? kAutoMiniXS : underNerr() ? kAutoNerr : underLarpMoreBetter() ? kAutoLmb : kAutoLarp)[int(h)];
+         case Layer::Vodka: return kAutoVodka[int(h)];
+         case Layer::Shadder: return kAutoShadder[int(h)];
++        case Layer::Jaxe: return kAutoJaxe[int(h)];
+         default: return kAutoVictory[int(h)];
+     }
+ }
+@@ -2883,6 +2904,10 @@ static HWND overlayWindow(double now) {
+ // in front, and the overlay still isn't showing, say why in the log (once per open): which window was in front,
+ // whether it fills the screen, and which window the overlay covers.
+ static void overlayWatch(double now, bool open) {
++#if defined(KEROSENE_JAXE)
++    (void)now, (void)open;  // jaxe draws the menu itself: there is no overlay window to look for
++    return;
++#endif
+     static double s_hiddenSince = 0;
+     static bool s_logged = false;
+     if (!open) { s_hiddenSince = 0; s_logged = false; return; }
+@@ -3234,6 +3259,16 @@ std::string clipboardLine() {
+         }
+     }
+     CloseClipboard();
++#elif defined(KEROSENE_JAXE)
++    std::string all;
++    if (!kj::clipboardText(&all)) return out;
++    std::wstring line;
++    for (const wchar_t c : util::toWide(all)) {
++        if (c == L'\r' || c == L'\n' || line.size() >= 4096) break;
++        if (c == L'\t') line += L' ';
++        else if (c >= 32 && c != 127) line += c;
++    }
++    out = util::toUtf8(line);
+ #endif
+     return util::trim(out);
+ }
+@@ -3252,6 +3287,8 @@ void clipboardSet(const std::string& text) {
+         }
+     }
+     CloseClipboard();
++#elif defined(KEROSENE_JAXE)
++    if (!text.empty()) kj::clipboardPut(text);
+ #endif
+ }
+ 
+@@ -6806,6 +6843,12 @@ void tick(double now, float dt) {
+     static double nextMetrics = 0;
+     if (now >= nextMetrics) { updateWindowMetrics(); nextMetrics = now + 0.5; }
+     if (g_fade > 0.001f) drawMenu();
++#ifdef KEROSENE_JAXE
++    if (!g_badFont.empty()) {
++        util::notify("The font %s is damaged or no font: Kerosene uses its own instead", g_badFont.c_str());
++        g_badFont.clear();
++    }
++#endif
+     drawToasts(dt);  // 0.13.1: Kerosene's own notifications (over or beside the menu)
+     studio::tick(now);  // 0.13.5: the Theme Studio saves, follows Undo / Redo keys, shows changes made elsewhere
+ }
+diff --git a/src/updates.cpp b/src/updates.cpp
+index ac7ee0e..249a860 100644
+--- a/src/updates.cpp
++++ b/src/updates.cpp
+@@ -23,6 +23,8 @@
+ #include <cstring>
+ 
+ 
++#include <thread>
++
+ namespace updates {
+ namespace {
+ constexpr double kDelay = 6.0;  // seconds after start: after the ready notification, off the start's busiest frames
+@@ -125,7 +127,7 @@ std::string tagFromLocation(const std::string& loc) {
+     return t.size() <= 40 ? t : std::string();
+ }
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ // ---- the network (background thread only): net::fetch (net.cpp, 0.13.5), shared with the Workshop -------------------
+ struct Answer { int status = 0; std::string body, location; };
+ 
+@@ -162,14 +164,27 @@ DWORD WINAPI worker(void*) {
+                                              : (a.status == 200 ? tagFromJson(a.body) : std::string());
+         Version v;
+         if (tag.empty() || !parse(tag, &v)) continue;
+-        strncpy_s(g_tag, tag.c_str(), _TRUNCATE);
+-        strncpy_s(g_from, src.name, _TRUNCATE);
++        snprintf(g_tag, sizeof g_tag, "%s", tag.c_str());
++        snprintf(g_from, sizeof g_from, "%s", src.name);
+         break;
+     }
+     g_run.store(int(Run::Done), std::memory_order_release);
++#ifndef KEROSENE_JAXE
+     FreeLibraryAndExitThread(g_self, 0);  // the reference start() took
++#endif
++    return 0;
+ }
+ 
++#ifdef KEROSENE_JAXE
++bool launch() {
++    try {
++        std::thread(worker, nullptr).detach();
++    } catch (...) {
++        return false;
++    }
++    return true;
++}
++#else
+ bool launch() {
+     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&worker), &g_self)) return false;
+     HANDLE t = CreateThread(nullptr, 256 * 1024, worker, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);  // 0.13.5: room for net::fetch
+@@ -181,6 +196,7 @@ bool launch() {
+     CloseHandle(t);
+     return true;
+ }
++#endif
+ #else
+ // The simulator: KEROSENE_SIM_LATEST is the tag the servers "answer" (unset or empty: nobody answers).
+ bool launch() {
+@@ -210,6 +226,12 @@ void finish() {
+               c > 0 ? "an update is out" : c == 0 ? "up to date" : "this build is newer");
+     if (g_state == State::Outdated && !g_told) {
+         g_told = true;
++#ifdef KEROSENE_JAXE
++        // A release is for Windows: this build comes from the source, so there is nothing to run.
++        util::notify(i18n::tr("Kerosene %s is out. This jaxe build is v%s: it needs a new build of its own").c_str(), latestText().c_str(),
++                     KEROSENE_VERSION_STRING);
++        return;
++#endif
+         // Under Wine the Kerosene folder has update.sh for Linux beside update.bat (0.12.1).
+         util::notify(wine::scripts(i18n::tr("Kerosene %s is out (you have v%s): kerosene.gg/download, or update.bat in the Kerosene folder")).c_str(),
+                      latestText().c_str(), KEROSENE_VERSION_STRING);
+diff --git a/src/util.cpp b/src/util.cpp
+index 22b9432..bb0a86d 100644
+--- a/src/util.cpp
++++ b/src/util.cpp
+@@ -431,7 +431,7 @@ const std::string& gameSessionId() {
+     static const std::string id = [] {
+         FILETIME start{}, exit{}, kernel{}, user{};
+         if (GetProcessTimes(GetCurrentProcess(), &start, &exit, &kernel, &user))
+-            return fmt("%08lX%08lX-%lu", start.dwHighDateTime, start.dwLowDateTime, GetCurrentProcessId());
++            return fmt("%08lX%08lX-%lu", (unsigned long)start.dwHighDateTime, (unsigned long)start.dwLowDateTime, (unsigned long)GetCurrentProcessId());
+         return std::string();
+     }();
+     return id;
+diff --git a/src/vehicles.cpp b/src/vehicles.cpp
+index 14cf8b4..5408102 100644
+--- a/src/vehicles.cpp
++++ b/src/vehicles.cpp
+@@ -670,8 +670,12 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
+     }
+     bool oldGone = false;
+     if (inOld && game::exists(cur) && game::vehicle() != cur) {
+-        Vehicle d = cur;
+-        oldGone = game::deleteEntity(d);
++        // Tried for up to half a second, as deleteVehicleJob does: the game may still count you as getting out of it.
++        for (int i = 0; i < 6 && !oldGone; ++i) {
++            if (i) WAIT(100);
++            Vehicle d = cur;
++            oldGone = game::vehicle() != cur && game::deleteEntity(d);
++        }
+         if (oldGone) g_spawned.erase(std::remove(g_spawned.begin(), g_spawned.end(), cur), g_spawned.end());
+         removed += oldGone ? 1 : 0;
+     }
+@@ -679,7 +683,7 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
+     if (seat && game::vehicle() == v && speed > 2.f) VEHICLE::SET_VEHICLE_FORWARD_SPEED(v, speed, FALSE);
+     util::log("spawn \"%s\": made at (%.1f, %.1f, %.1f) heading %.2f, ground %s %.1f, %d earlier removed%s, %s", label.c_str(),
+               spot.pos.x, spot.pos.y, spot.pos.z, spot.heading, spot.level ? "found at" : "assumed at", spot.ground, removed,
+-              inOld && !oldGone ? " (the one you were in stayed: you're still in it)" : "",
++              inOld && !oldGone ? (game::vehicle() == cur ? " (the one you were in stayed: you're still in it)" : " (the one you were in stayed: the game wouldn't delete it)") : "",
+               seat ? (game::vehicle() == v ? "you're in it" : "you didn't get in") : "you stay where you are");
+     util::notify("Spawned %s", label.c_str());
+ 
+diff --git a/src/vehmods.cpp b/src/vehmods.cpp
+index 4bed022..0371b8a 100644
+--- a/src/vehmods.cpp
++++ b/src/vehmods.cpp
+@@ -14,7 +14,10 @@
+ 
+ namespace vmods {
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint64_t kEntityResolveRva = 0x007BA630;  // entity* (const guid16*)
+diff --git a/src/vehpresets.cpp b/src/vehpresets.cpp
+index a8203ed..e7edede 100644
+--- a/src/vehpresets.cpp
++++ b/src/vehpresets.cpp
+@@ -54,7 +54,7 @@ bool keeps(uint32_t preset, uint32_t item) {
+ 
+ bool readablePtr(uint64_t p, size_t n) {
+     if (p < 0x10000 || p + n < p) return false;
+-#ifdef _WIN32
++#if defined(_WIN32) || KEROSENE_GAME_MEMORY
+     MEMORY_BASIC_INFORMATION mi;
+     for (uint64_t q = p & ~0xFFFull; q < p + n; q += 0x1000)
+         if (!VirtualQuery(reinterpret_cast<void*>(q), &mi, sizeof(mi)) || mi.State != MEM_COMMIT ||
+diff --git a/src/visuals.cpp b/src/visuals.cpp
+index 3a0178d..04f9710 100644
+--- a/src/visuals.cpp
++++ b/src/visuals.cpp
+@@ -1350,6 +1350,7 @@ int buildMenu() {
+ 
+     const int recM = ui::create("Recording & Capture");
+     ui::get(recM)
++#ifndef KEROSENE_JAXE  // jaxe draws the menu into the game's own picture: a recording always has it
+         .toggle("Hide From Capture", &S.hideCapture,
+                 "Screen recordings, OBS, screenshots and screen sharing won't show the menu or visuals, but you "
+                 "still see them. Windows 10 2004 or later.",
+@@ -1360,6 +1361,7 @@ int buildMenu() {
+             if (!S.hideCapture) return std::string();
+             return i18n::tr(st == 1 ? "Hidden" : st == -1 ? "Refused" : "Waiting");
+         })
++#endif
+         .toggle("Show In Clean Mode", &S.showInClean,
+                 "Keep drawing visuals in Clean Recording Mode. Use with Hide From Capture, or they'll be recorded.", sv)
+         .info("Clean Recording Mode", "Hides everything Kerosene draws (menu closed). Switch it with its hotkey or in Creator & Freecam.",
+diff --git a/src/vpreview.cpp b/src/vpreview.cpp
+index dcb454f..cb74ca4 100644
+--- a/src/vpreview.cpp
++++ b/src/vpreview.cpp
+@@ -248,6 +248,10 @@ std::wstring findStore(std::string* tried) {
+     }
+     if (std::wstring p = tryDirs(dirs, "the game's module, the program or Vodka's settings"); !p.empty()) return p;
+     if (tried) *tried = util::fmt("%d files the game has open, %d mapped, the game's module, the program, the working directory, Vodka's settings", open, mapped);
++#elif defined(KEROSENE_JAXE)
++    dirs.assign(1, kj::titleDir() + L"/");
++    if (std::wstring p = tryDirs(dirs, "the game's folder"); !p.empty()) return p;
++    if (tried) *tried = "settings.ini game_folder=, the game's folder";
+ #else
+     if (tried) *tried = "settings.ini game_folder=";
+ #endif
+@@ -490,7 +494,7 @@ bool fillFrom(const picture_keys::Binding (&rows)[N], const std::string& id, siz
+ // The phone app's highlighted vehicle, read from the game's memory (scooter_focus.h: the app object, found in the
+ // script heap the game names at image +0xABCE178 / +0xABCE1B0, build 1.0.2.1 only). Reads only, through
+ // ReadProcessMemory: a page gone or guarded fails the read instead of faulting.
+-#ifdef _WIN32
++#if defined(_WIN32) || KEROSENE_GAME_MEMORY
+ bool readStory(uintptr_t p, void* dest, size_t size) {
+     SIZE_T got = 0;
+     return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(p), dest, size, &got) && got == size;
+@@ -538,7 +542,7 @@ void drawPhoneVehicle(uint64_t key) {
+ // UI fiber, every frame: the vehicle highlighted in ScooterBros (its list, or the request screen), and its card. Off
+ // while the menu is open, during a character switch or a fade, and on other game builds.
+ void drawPhone(double now) {
+-#ifdef _WIN32
++#if defined(_WIN32) || KEROSENE_GAME_MEMORY
+     static scooter::Focus focus;
+     static double wake = 0;
+     static uint64_t previous = 0;
+diff --git a/src/wallet.cpp b/src/wallet.cpp
+index c538733..cad927c 100644
+--- a/src/wallet.cpp
++++ b/src/wallet.cpp
+@@ -44,7 +44,10 @@ const char* text(Result r) {
+     return "?";
+ }
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ namespace {
+ constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint32_t kMoneyItem = 0x7C407083u;      // joaat("currency_cash"): the item's type
+@@ -936,11 +939,11 @@ bool addSigsOk() {
+ int guardedAddAt(int invId, uint32_t item, const uint64_t parent[2], uint32_t slot, int quantity) {
+     __try {
+         void* const mutex = reinterpret_cast<void*>(g_base + kAddMutex);
+-        reinterpret_cast<void (*)(void*)>(g_base + kAddLock)(mutex);
++        reinterpret_cast<void (__fastcall*)(void*)>(g_base + kAddLock)(mutex);
+         int r = 1;
+         __try {
+             void* const manager = *reinterpret_cast<void* const*>(g_base + kAddManager);
+-            void* const inventory = manager ? reinterpret_cast<void* (*)(void*, int)>(g_base + kAddFind)(manager, invId) : nullptr;
++            void* const inventory = manager ? reinterpret_cast<void* (__fastcall*)(void*, int)>(g_base + kAddFind)(manager, invId) : nullptr;
+             if (!inventory) {
+                 r = -1;
+             } else {
+@@ -949,20 +952,20 @@ int guardedAddAt(int invId, uint32_t item, const uint64_t parent[2], uint32_t sl
+                 f.item = item;
+                 f.quantity = quantity;
+                 f.slot = slot;
+-                if (reinterpret_cast<bool (*)(uint32_t)>(g_base + kAddValidate)(f.reason)) {
++                if (reinterpret_cast<bool (__fastcall*)(uint32_t)>(g_base + kAddValidate)(f.reason)) {
+                     alignas(16) uint8_t request[0x200] = {};
+-                    reinterpret_cast<void (*)(void*)>(g_base + kAddConstruct)(request);
+-                    reinterpret_cast<void (*)(const AddRequestFields*, void*)>(g_base + kAddFill)(&f, request);
+-                    reinterpret_cast<void (*)()>(g_base + kAddThread)();  // the layer's title thread context (idempotent)
++                    reinterpret_cast<void (__fastcall*)(void*)>(g_base + kAddConstruct)(request);
++                    reinterpret_cast<void (__fastcall*)(const AddRequestFields*, void*)>(g_base + kAddFill)(&f, request);
++                    reinterpret_cast<void (__fastcall*)()>(g_base + kAddThread)();  // the layer's title thread context (idempotent)
+                     const uint32_t none = *reinterpret_cast<const uint32_t*>(g_base + kNoTransactionRva);
+                     uint32_t id = none;
+-                    reinterpret_cast<void (*)(void*, uint32_t*, const void*, bool)>(g_base + kAddSubmit)(inventory, &id, request, false);
+-                    reinterpret_cast<void (*)(void*)>(g_base + kAddDestroy)(request);
++                    reinterpret_cast<void (__fastcall*)(void*, uint32_t*, const void*, bool)>(g_base + kAddSubmit)(inventory, &id, request, false);
++                    reinterpret_cast<void (__fastcall*)(void*)>(g_base + kAddDestroy)(request);
+                     r = id == none ? 1 : 0;
+                 }
+             }
+         } __finally {
+-            reinterpret_cast<void (*)(void*)>(g_base + kAddUnlock)(mutex);
++            reinterpret_cast<void (__fastcall*)(void*)>(g_base + kAddUnlock)(mutex);
+         }
+         return r;
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+diff --git a/src/wardrobe.cpp b/src/wardrobe.cpp
+index 17c9558..e436872 100644
+--- a/src/wardrobe.cpp
++++ b/src/wardrobe.cpp
+@@ -5677,7 +5677,10 @@ void lookSaveSteps(const Ped* ped, LookSave* s) {
+     vh::invoke<void>(0x8D7FC24751107432ull, s->look2);
+     s->step = 9;
+ }
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ void guardedLookSave(const Ped* ped, LookSave* s) {
+     __try {
+         lookSaveSteps(ped, s);
+@@ -5716,7 +5719,7 @@ void keepLog(const char* fmt, ...) {
+     va_end(ap);
+     util::log("wardrobe: %s", msg);
+     const std::wstring path = util::dataDir() + L"keep_changes.log";
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     FILE* f = _wfopen(path.c_str(), L"ab");
+ #else
+     FILE* f = fopen(util::toUtf8(path).c_str(), "ab");
+@@ -5724,7 +5727,7 @@ void keepLog(const char* fmt, ...) {
+     if (!f) return;
+     if (ftell(f) > 256 * 1024) {
+         fclose(f);
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+         f = _wfopen(path.c_str(), L"wb");
+ #else
+         f = fopen(util::toUtf8(path).c_str(), "wb");
+diff --git a/src/weaponmods.cpp b/src/weaponmods.cpp
+index a469086..d930001 100644
+--- a/src/weaponmods.cpp
++++ b/src/weaponmods.cpp
+@@ -451,7 +451,10 @@ bool tuned() { return g_noSpread || g_spreadPct != 100 || g_bloomPct != 100 || g
+ std::map<uintptr_t, std::array<float, 8>> g_recoilKept;  // range box -> its +0x10..+0x2C
+ constexpr uintptr_t kWeaponDefFn = 0x0081790, kRecoilOwnerFn = 0x50975B0, kEntityFn = 0x4F3A1D0, kRangeBoxVtbl = 0x63E5680;
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
++#ifdef KEROSENE_JAXE
++#include "seh.h"
++#endif
+ bool memRead(uintptr_t a, void* out, size_t n) {
+     __try { memcpy(out, reinterpret_cast<const void*>(a), n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+ }
+@@ -462,7 +465,7 @@ uintptr_t gameBase() { return getGameVersion() == KEROSENE_GAME_BUILD ? reinterp
+ uintptr_t weaponDef(uint32_t h) {
+     const uintptr_t b = gameBase();
+     if (!b) return 0;
+-    __try { return reinterpret_cast<uintptr_t (*)(uint32_t)>(b + kWeaponDefFn)(h); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
++    __try { return reinterpret_cast<uintptr_t (__fastcall*)(uint32_t)>(b + kWeaponDefFn)(h); } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+ }
+ uintptr_t recoilOwner(uintptr_t ped) {
+     const uintptr_t b = gameBase();
+@@ -470,8 +473,8 @@ uintptr_t recoilOwner(uintptr_t ped) {
+     uint32_t id = 0;  // as the camera does (0x17B2C40): the ped's entity id at +0x9C to the object that holds its weapon state
+     if (!memRead(ped + 0x9C, &id, 4) || (id & 0x3E0000) != 0x60000) return 0;
+     __try {
+-        const uintptr_t obj = reinterpret_cast<uintptr_t (*)(uint32_t)>(b + kEntityFn)(id);
+-        return obj < 0x10000 ? 0 : reinterpret_cast<uintptr_t (*)(uintptr_t, uint32_t)>(b + kRecoilOwnerFn)(obj + 0x1410, 0);
++        const uintptr_t obj = reinterpret_cast<uintptr_t (__fastcall*)(uint32_t)>(b + kEntityFn)(id);
++        return obj < 0x10000 ? 0 : reinterpret_cast<uintptr_t (__fastcall*)(uintptr_t, uint32_t)>(b + kRecoilOwnerFn)(obj + 0x1410, 0);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+         return 0;
+     }
+diff --git a/src/weatherfix.cpp b/src/weatherfix.cpp
+index 876d901..5646ff8 100644
+--- a/src/weatherfix.cpp
++++ b/src/weatherfix.cpp
+@@ -168,6 +168,8 @@ bool writeCode(uint32_t rva, const uint8_t* bytes, size_t n) {
+     VirtualProtect(at, n, old, &tmp);
+     FlushInstructionCache(GetCurrentProcess(), at, n);
+     return ok;
++#elif defined(KEROSENE_JAXE)
++    return kj::patchCode(at, nullptr, bytes, n);
+ #else
+     memcpy(at, bytes, n);
+     return true;
+diff --git a/src/workshop.cpp b/src/workshop.cpp
+index 1f0acef..40092a0 100644
+--- a/src/workshop.cpp
++++ b/src/workshop.cpp
+@@ -44,6 +44,7 @@
+ #include <map>
+ #include <memory>
+ #include <mutex>
++#include <thread>
+ #include <set>
+ 
+ #ifndef MOVEFILE_WRITE_THROUGH
+@@ -175,6 +176,8 @@ std::wstring backslashed(std::string s) {
+ fs::path P(const std::wstring& w) {
+ #ifdef _WIN32
+     return fs::path(w);
++#elif defined(KEROSENE_JAXE)
++    return fs::path(kj::nativePath(w.c_str()));
+ #else
+     return fs::path(simPath(w.c_str()));
+ #endif
+@@ -414,7 +417,7 @@ bool splitUrl(const std::string& url, std::wstring* host, std::string* path) {
+     if (slash == std::string::npos) return false;
+     const std::string h = util::lower(url.substr(8, slash - 8));
+     if (h.empty() || h.find_first_of(":@?#") != std::string::npos) return false;
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+     if (h != "kerosene.gg" && (h.size() < 13 || h.compare(h.size() - 12, 12, ".kerosene.gg") != 0)) return false;
+ #endif
+     *host = W(h);
+@@ -435,7 +438,7 @@ std::vector<std::array<uint8_t, 32>> trustedKeys() {
+     std::array<uint8_t, 32> k;
+     for (const char* const* p = kWorkshopKeys; *p; ++p)
+         if (wcrypto::unhex(*p, k.data(), 32)) out.push_back(k);
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(KEROSENE_JAXE)
+     if (const char* e = getenv("KEROSENE_SIM_WORKSHOP_KEY"))
+         if (wcrypto::unhex(e, k.data(), 32)) out.push_back(k);
+ #endif
+@@ -544,7 +547,7 @@ void runTask(const std::shared_ptr<Task>& t) {
+     g_finished.push_back(t);
+ }
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+ HMODULE g_self = nullptr;
+ DWORD WINAPI worker(void*) {
+     for (;;) {
+@@ -568,7 +571,10 @@ DWORD WINAPI worker(void*) {
+         }
+         runTask(t);
+     }
++#ifdef _WIN32
+     FreeLibraryAndExitThread(g_self, 0);
++#endif
++    return 0;
+ }
+ #endif
+ 
+@@ -591,12 +597,21 @@ void post(std::shared_ptr<Task> t) {
+         }
+     }
+     g_cv.notify_one();
++#elif defined(KEROSENE_JAXE)
++    if (!g_threadUp && !g_stop.load()) {
++        try {
++            std::thread(worker, nullptr).detach();
++            g_threadUp = true;
++        } catch (...) {
++        }
++    }
++    g_cv.notify_one();
+ #endif
+ }
+ 
+ // UI fiber: results back (the simulator runs the tasks here, in order).
+ void pump() {
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(KEROSENE_JAXE)
+     for (;;) {
+         std::shared_ptr<Task> t;
+         {
+@@ -2012,11 +2027,13 @@ void buildSettingsPage(ui::Menu& m) {
+         .noSave()
+         .toggle("Auto-Update Themes", &g_cfg.autoThemes, "Installs new versions of your themes by themselves at the start.", persist)
+         .noSave()
++#ifndef KEROSENE_JAXE
+         .toggle("Auto-Update Addons", &g_cfg.autoAddons, "Installs new versions of your addons by themselves at the start "
+                 "(they start at the next plugin reload). Off: Updates lists them for you to install.", persist)
+         .noSave()
+         .toggle("Show Addons", &g_cfg.showAddons, "Off: the Workshop lists themes only.", persist)
+         .noSave()
++#endif
+         .integer("Picture Cache", &g_cfg.thumbMb, 5, 500, 5, "%d MB", "How much room the Workshop's pictures may take on disk.", [] {
+             settingsm::save();
+             trimPictures();
+@@ -2137,6 +2154,9 @@ void readSettings(const util::Ini& ini) {
+     g_cfg.autoThemes = ini.geti("workshop_auto_themes", 1) != 0;
+     g_cfg.autoAddons = ini.geti("workshop_auto_addons", 0) != 0;
+     g_cfg.showAddons = ini.geti("workshop_show_addons", 1) != 0;
++#ifdef KEROSENE_JAXE
++    g_cfg.showAddons = g_cfg.autoAddons = false;  // addons are Windows plugins: none of them can run here
++#endif
+     g_cfg.thumbMb = std::clamp(ini.geti("workshop_picture_cache_mb", 50), 5, 500);
+     g_cfg.sequence = strtoull(ini.get("workshop_sequence", "0").c_str(), nullptr, 10);
+     const std::string url = util::trim(ini.get("workshop_url", kDefaultUrl));
+@@ -2161,7 +2181,7 @@ void writeSettings(util::Ini& ini) {
+ void shutdown() {
+     g_stop = true;
+     g_cancel = true;
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+     g_cv.notify_all();
+ #endif
+ }
+diff --git a/tests/sim/shim/windows.h b/tests/sim/shim/windows.h
+index 4f33d45..f5dc399 100644
+--- a/tests/sim/shim/windows.h
++++ b/tests/sim/shim/windows.h
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <vector>
+ #define __declspec(x)
++#define __fastcall
+ #define APIENTRY
+ #define WINAPI
+ typedef void* HMODULE; typedef void* HWND; typedef void* LPVOID; typedef void* FARPROC;
+diff --git a/tests/sim/sim.cpp b/tests/sim/sim.cpp
+index 6dde6bb..9ad8820 100644
+--- a/tests/sim/sim.cpp
++++ b/tests/sim/sim.cpp
+@@ -92,6 +92,7 @@ static std::map<uint64_t, uint64_t> g_simDrivers;  // an ambient vehicle's drive
+ static bool g_simRefuseOccupied = false;  // the game won't delete a vehicle you still sit in (0.11.1, #112)
+ static int g_simLateExit = 0, g_simExitIn = 0;  // CLEAR_PED_TASKS_IMMEDIATELY gets you out this many frames later (#112)
+ static uint64_t g_playerPed = 0x1000;  // CHANGE_PLAYER_PED moves this
++static uint64_t g_simKeptHidden = 0;  // a lead the game keeps hidden until control has been in them
+ static std::map<uint64_t, uint32_t> g_brawl;          // brawling style per ped (0.11.0)
+ static std::map<std::pair<uint64_t, int>, bool> g_pflags;  // ped config flags set by Kerosene
+ static int g_simInterior = 0;  // 0.14.0: the interior the player stands in (0: outside)
+@@ -145,6 +146,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
+ namespace game { int lead(); int swappedFrom(); bool transformed(); int leadOfModel(uint64_t key); }
+ namespace peds { void testBecome(uint64_t key, const std::string& label, int look); bool testIsAnimal(uint64_t key); void testRestore(); }
+ namespace player { void testSwap(); void reset(); }  // Swap Character, as the row does (0.12.0)
++namespace game { bool bringOtherLead(std::string* why); }  // Bring Other Protagonist, as the row does
+ namespace wearlook { int* mode(); bool* keep(); bool* match(); char bodyOf(uint64_t model); int start(uint64_t model, int index, std::string* why); std::string status(); void revert(); void again(); void testReset(); uint64_t model(); bool active(); int onMask(); bool anyOn(); }
+ namespace animals { bool controlling(); void becameAnimal(const Ped& me); }
+ namespace vmods {  // the simulator's mod component (vehmods.cpp)
+@@ -275,6 +277,7 @@ static float tpT(float x, float y) {
+ struct TpBox { float x, y, half, height; };  // a building: flat roof `height` m above the ground
+ static std::vector<TpBox> g_boxes;
+ static int g_safeMode = 0;
++static int g_roadFailFirst = 0;  // GET_CLOSEST_VEHICLE_NODE_WITH_HEADING answers FALSE this many more times (the roads streaming in)
+ static int g_safeFailFirst = 0;  // 0.14.0: GET_SAFE_COORD_FOR_PED answers FALSE this many more times (the navigation data streaming in)
+ static bool g_wpOn = false; static float g_wp[2] = {0, 0};  // the waypoint, when a test sets one
+ static uint64_t g_tallKey = 0; static const float kTallBase = 2.5f;  // a vehicle whose origin is 2.5 m above its wheels' base  // GET_SAFE_COORD_FOR_PED: 0 the street by a building, 1 FALSE, 2 a point as high as the roof, 3 a street point 60 m further, 4 walkable roofs and slopes (a query within 4 m of a roof answers the roof, one below a hill's surface a point 3.5+ m down the slope)
+@@ -344,6 +347,7 @@ static bool tpNative(const std::string& n, const std::vector<uint64_t>& c, uint6
+         const float mn[3] = {-1.2f, -3.f, -kTallBase}, mx[3] = {1.2f, 3.f, 1.f}; memcpy((void*)c[1], mn, 12); memcpy((void*)c[2], mx, 12); return true;
+     }
+     if (n == "GET_CLOSEST_VEHICLE_NODE_WITH_HEADING") {  // 0.14.0: a road along y -5040 by the test buildings, at ground level
++        if (g_roadFailFirst > 0) { --g_roadFailFirst; return true; }
+         const float x = F(0, 0), y = F(0, 1);
+         if (x > 1400.f && x < 2200.f && std::fabs(y + 5040.f) < 100.f) { put(c[2], x); put(c[2] + 4, -5040.f); put(c[2] + 8, tpT(x, -5040.f)); ret[0] = 1; }
+         return true;
+@@ -617,7 +621,7 @@ uint64_t* nativeCall() {
+     else if (n == "_0xF3C87E2F9F2FF6B1") { static int inv = 0; g_ret[0] = uint64_t(++inv); }  // a new look inventory
+     else if (n == "_0xC4A66B60B1AB2291" || n == "_0x01905CE10F8F2159") g_ret[0] = alive(E(0)) ? 1 : 0;  // filled from the ped
+     else if (n == "_0xFE3B247C095DE5E5") { g_ret[0] = 1; ++g_simKeptOutfits; }  // kept as the character's outfit
+-    else if (n == "_0x0AB768C90340657C") { if (!g_simRefuseSwitch && alive(E(1)) && W[E(1)].kind == 0) { g_playerPed = E(1); g_ret[0] = 1; } }
++    else if (n == "_0x0AB768C90340657C") { if (!g_simRefuseSwitch && alive(E(1)) && W[E(1)].kind == 0) { g_playerPed = E(1); g_ret[0] = 1; if (E(1) == g_simKeptHidden) g_simKeptHidden = 0, W[E(1)].visible = true; } }
+     else if (n == "IS_PED_RUNNING_MOBILE_PHONE_TASK") g_ret[0] = g_simPhone && E(0) == g_playerPed;
+     else if (n == "GET_PLAYER_INDEX") g_ret[0] = 0;
+     else if (n == "GET_VEHICLE_PED_IS_USING") retEnt(E(0) == PLAYER && alive(g_playerVeh) ? g_playerVeh : 0);
+@@ -741,7 +745,7 @@ uint64_t* nativeCall() {
+     else if (n == "DELETE_PED" || n == "DELETE_VEHICLE" || n == "DELETE_ENTITY") {
+         uint64_t* ref = (uint64_t*)E(0); if (ref && alive(ref[0]) && ref[0] != PLAYER && !(g_simRefuseOccupied && ref[0] == g_playerVeh)) { W[ref[0]].deleted = true; ref[0] = ref[1] = 0; } }
+     else if (n == "FREEZE_ENTITY_POSITION") { Ent* e = ent(0); if (e) e->frozen = E(2) != 0; }
+-    else if (n == "SET_ENTITY_VISIBLE") { Ent* e = ent(0); if (e) e->visible = E(2) != 0; }
++    else if (n == "SET_ENTITY_VISIBLE") { Ent* e = ent(0); if (e) e->visible = E(2) != 0 && E(0) != g_simKeptHidden; }
+     else if (n == "SET_ENTITY_COLLISION") { Ent* e = ent(0); if (e) e->collision = E(2) != 0; }
+     else if (n == "GET_PED_NEARBY_PEDS" || n == "GET_PED_NEARBY_VEHICLES") {
+         // As in game: a pointer to the game's managed array goes into the first cell; references from qword 5.
+@@ -1307,6 +1311,19 @@ static int tpRun() {
+               "0.14.0: in a vehicle, a building's place: on the road beside it (%.1f, %.1f, z %.1f), not the roof or the pavement", v.x, v.y, v.z);
+         W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; frames(5); }
+ 
++    {   // the roads stream in after the ground, too: asked again, on foot and in a vehicle
++        g_safeMode = 1; g_roadFailFirst = 60; float T = tpT(1500.f, -5040.f); go("LTROOF"); frames(60); const Ent& p = playerPos();
++        CHECK(g_roadFailFirst == 0 && std::hypot(p.x - 1500.f, p.y + 5040.f) < 0.5f && std::fabs(p.z - (T + 1.f)) < 0.6f && !p.frozen,
++              "a building, no road for the first 60 asks: on the road once it's there (%.1f, %.1f, z %.1f)", p.x, p.y, p.z);
++        g_roadFailFirst = 60; T = tpT(1650.f, -5060.f); auto [n, t] = go("LTWALK"); const Ent& q = playerPos();
++        CHECK(g_roadFailFirst == 0 && std::hypot(q.x - 1650.f, q.y + 5060.f) < 0.5f && std::fabs(q.z - (T + 1.f)) < 0.6f && !q.frozen && t < 1.4f,
++              "a place at street level whose road comes late: stays where it is, without the whole wait (%.1f, %.1f, z %.1f, %.1f s)", q.x, q.y, q.z, t);
++        const Ent at = playerPos(); g_playerVeh = newEnt(1, g_tallKey, at.x + 3.f, at.y, at.z, 0.f); frames(5);
++        g_roadFailFirst = 60; T = tpT(1500.f, -5040.f); go("LTROOF"); frames(60); const Ent& v = W[g_playerVeh];
++        CHECK(g_roadFailFirst == 0 && std::hypot(v.x - 1500.f, v.y + 5040.f) < 0.5f && std::fabs(v.z - (T + kTallBase)) < 0.7f && !v.frozen,
++              "the same in a vehicle: on the road once it's there (%.1f, %.1f, z %.1f)", v.x, v.y, v.z);
++        W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; g_roadFailFirst = 0; g_safeMode = 0; frames(5); }
++
+     { g_safeMode = 4; const float T = tpT(-4476.2f, 5312.8f); float sx, sy; const bool slope = tpSlopeBelow(-4476.2f, 5312.8f, &sx, &sy);
+       auto [n, t] = go("L529"); frames(180); const Ent& p = playerPos();
+       CHECK(slope && std::hypot(p.x + 4476.2f, p.y - 5312.8f) < 0.5f && std::fabs(p.z - (T + 1.f)) < 0.6f && !p.frozen,
+@@ -7254,6 +7271,26 @@ int main() {
+                     CHECK(g_playerPed == 0x8899 && notedSince("You're already your own character, Lucia", m), "Restore keeps a swap you chose");
+                     player::testSwap(); waitJobs();
+                     CHECK(g_playerPed == 0x8888, "Swap Character again: Jason");
++                    {   // Bring Other Protagonist: the game keeps the lead you aren't in the world, hidden and far off
++                        const Ent me0 = W[0x8888];
++                        W[0x8899].visible = false, W[0x8899].x = me0.x + 900.f;
++                        bool ok = false;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible && std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y) < 5.f && g_playerPed == 0x8888,
++                              "Bring Other Protagonist: a hidden Lucia stands beside Jason and can be seen (visible %d, %.1f m)",
++                              int(W[0x8899].visible), std::hypot(W[0x8899].x - me0.x, W[0x8899].y - me0.y));
++                        // In game she stayed hidden through that until control had been in her once
++                        W[0x8899].visible = false, W[0x8899].x = me0.x + 900.f, g_simKeptHidden = 0x8899;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible && !g_simKeptHidden && g_playerPed == 0x8888 && std::hypot(W[0x8899].x - W[0x8888].x, W[0x8899].y - W[0x8888].y) < 5.f,
++                              "one the game keeps hidden is shown by a swap there and back, and you're Jason again");
++                        W[0x8899].deleted = true;
++                        jobs::post("bring", [&ok] { ok = game::bringOtherLead(nullptr); });
++                        waitJobs();
++                        CHECK(ok && W[0x8899].visible, "and one the game had taken out of the world is brought in first");
++                    }
+                     // A Match Body swap undone by Swap Character is forgotten too
+                     pick(mandy, "Mandy", 0);
+                     player::testSwap(); waitJobs();
+@@ -7320,6 +7357,13 @@ int main() {
+                     player::testSwap(); waitJobs();
+                     CHECK(g_playerPed == 0x8899 && game::lead() == 0, "#177 (%s): Swap Character: Lucia", mode ? "Become Them" : "Wear Their Look");
+                     size_t m = g_notes.size();
++                    if (mode) {  // Spawn Jason, whom the game keeps hidden until control has been in him
++                        W[0x8888].visible = false, W[0x8888].x += 900.f, g_simKeptHidden = 0x8888;
++                        CHECK(becomeRow("Spawn Jason") && g_playerPed == 0x8899 && W[0x8888].visible && notedSince("Jason is here", m) &&
++                                  std::hypot(W[0x8888].x - W[0x8899].x, W[0x8888].y - W[0x8899].y) < 5.f,
++                              "as Lucia, Story Characters > Spawn Jason: beside you and visible, and you're still Lucia");
++                        m = g_notes.size();
++                    }
+                     CHECK(becomeRow("Become Jason") && g_playerPed == 0x8888 && game::lead() == 1 && !game::transformed() && game::leadOfModel(wearlook::model()) < 0 &&
+                               notedSince("You're Jason now", m) && !notedSince("You are now Jason", m),
+                           "#177 (%s): as Lucia, Story Characters > Become Jason swaps to Jason himself, not a copy of his model or his look on Lucia",
