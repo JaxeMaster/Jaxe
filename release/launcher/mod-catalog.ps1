@@ -14,8 +14,8 @@ $ModCatalog = [ordered]@{
             Sha = '77c0982ba3b8e202f4d345526f700cfc05ed74514e419c8d2c4aa8045f0384c4' } }
     AddSpotify     = @{ Name = 'Spotify Radio'; Repo = 'Geovannisz/Spotify-Radio-Bridge'; Asset = '^SpotifyRadioBridgeCLI-v[\d.]+\.zip$'; Vise = ''; App = 'spotify'; Map = @(
         ,@('^engine/mods/([^/]+)$', 'bin/mods/$1'))
-        Pin = @{ Tag = 'v1.9.3'; Packed = '469bc7468bcd456aaef8b3e2561e7f61beafbe1231fccd0facc2ff596120a9c7'; Name = 'SpotifyRadioBridgeCLI-v1.9.3.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.3/SpotifyRadioBridgeCLI-v1.9.3.zip'
-            Sha = '4abf29de51ee85865a372e65788be923da37f648085fd764ea4aa7cc42b0d5cf' } }
+        Pin = @{ Tag = 'v1.9.4'; Packed = 'c1bb868001b6f37e34a4404b17dcac1c1e5426a1b2f82470fc62f1d5b05936c5'; Name = 'SpotifyRadioBridgeCLI-v1.9.4.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.4/SpotifyRadioBridgeCLI-v1.9.4.zip'
+            Sha = 'b7b9fab07f6ccae0c2996b34df407c5367b7fd9d2a1ebbaab0da0ece8d249f03' } }
     AddEmotes      = @{ Name = 'VI Emotes'; Repo = 'skicarver522/VI-Emotes'; Asset = '^VI-Emotes-v[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
     AddContractor  = @{ Name = 'The Contractor'; Repo = 'ZazaTsar/the-contractor'; Asset = '^The-Contractor-by-ZazaTsar-.+\.zip$'; Pre = $true; Vise = 'Needed'; Map = @(
