@@ -9,14 +9,16 @@ export interface Snapshot {
   serial: number;
   state: FileState;
   values: Record<string, string>;
+  /** The launcher changed it itself, for a tool or a job, which says so on its own. */
+  own?: boolean;
 }
 
 export type SaveError = "refused" | "missing" | "busy" | "failed";
 
 export interface Update {
   keys: ReadonlySet<string>;
-  /** user: edited here. outside: changed in the file by another program. status: no value changed. */
-  from: "user" | "outside" | "status";
+  /** user: edited here. launcher: changed by a tool. outside: by another program. status: no value changed. */
+  from: "user" | "launcher" | "outside" | "status";
 }
 
 /** Edits are saved together once the player pauses this long. */
@@ -74,7 +76,7 @@ export class Settings {
     return !Object.keys(this.#pending).length;
   }
 
-  /** The file as it is now, after a change by another program. */
+  /** The file as it is now, after a change that was not made by an edit here. */
   receive(snapshot: Snapshot): void {
     this.#take(snapshot, {});
   }
@@ -123,7 +125,7 @@ export class Settings {
     const next = snapshot.values;
     const outside = Object.keys(next).filter((key) => next[key] !== this.#saved[key] && !(key in written) && !(key in this.#pending));
     this.#saved = { ...next };
-    this.#publish(outside, outside.length ? "outside" : "status");
+    this.#publish(outside, !outside.length ? "status" : snapshot.own ? "launcher" : "outside");
     // The file can be written again: save what did not get into it.
     if (this.error && this.editable) void this.flush();
   }

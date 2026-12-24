@@ -58,6 +58,9 @@ test("another program's changes arrive without touching what is being edited", a
   await flushed;
   assert.deepEqual(settings.values, { A: "2", B: "7" });
   assert.deepEqual(updates.at(-1), ["status"], "an own save is not a change from outside");
+  file.B = "8";
+  settings.receive({ ...snapshot(), own: true });
+  assert.deepEqual(updates.at(-1), ["launcher", "B"], "a tool of the launcher is not another program");
 });
 
 test("a notice that overtakes the answer to a save wins", async () => {

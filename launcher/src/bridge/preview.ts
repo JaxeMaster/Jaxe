@@ -74,9 +74,10 @@ export function previewBridge(): Bridge {
     return id;
   }
 
+  const change = (changes: Record<string, string>, own: boolean) => (Object.assign(values, changes), serial++, tell({ ...snapshot(), own }), refresh());
   const world: World = {
     values,
-    change: (changes) => (Object.assign(values, changes), serial++, tell(snapshot()), refresh()),
+    change: (changes) => change(changes, true),
     fact: (name, value) => ((facts[name] = value), tellFact(name, value)),
     job,
   };
@@ -85,7 +86,7 @@ export function previewBridge(): Bridge {
   // For trying out, from the browser's console, what only another program or a full disk can cause.
   Object.assign(window, {
     jaxePreview: {
-      outside: world.change,
+      outside: (changes: Record<string, string>) => change(changes, false),
       fact: world.fact,
       state: (next: FileState) => ((state = next), serial++, tell(snapshot())),
       failSaves: (error?: SaveError) => (refuse = error),
