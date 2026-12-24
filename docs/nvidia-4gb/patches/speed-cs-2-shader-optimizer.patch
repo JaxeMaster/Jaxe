@@ -1,0 +1,27 @@
+diff --git a/release/jaxe.ps1 b/release/jaxe.ps1
+index 9341858..644e8c6 100644
+--- a/release/jaxe.ps1
++++ b/release/jaxe.ps1
+@@ -1899,7 +1899,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
+     # 2026-12-18: RX 6000 back to its tested 196863. With the optimizer bits the AMD compiler faulted on ~90 compute
+     # programs (amdxc64 access violation) and precompile stopped at 96-97% on RX 6900 XTs once 17.3 made the
+     # newest engine RX 6000's Auto.
+-    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($rdna) { 16716031 } else { 200959 })
++    # NVIDIA: the same optimizer, plus the exact min/max with a constant (bit 1024). The cloud march (87df99711607dd60)
++    # makes no view handle in its loop then (39 before) and 173 buffer reads (227). Not timed yet (2026-12-24).
++    $e.JAXE_SHADER_OPT = $(if ($hw.Gen -eq 'RDNA2') { 196863 } elseif ($rdna) { 16716031 } elseif ($nvidia) { 16717055 } else { 200959 })
+     # Native half multiply-add on current RX 7000 builds. Keep the RX 6000
+     # mask intact. The engine checks native 16-bit support before lowering.
+     if ($rdna -and $hw.Gen -eq 'RDNA3') { $e.JAXE_SHADER_OPT = $e.JAXE_SHADER_OPT -bor 0x1000000 }
+diff --git a/tools/test_auto_profile.ps1 b/tools/test_auto_profile.ps1
+index 1db1407..06f1f65 100644
+--- a/tools/test_auto_profile.ps1
++++ b/tools/test_auto_profile.ps1
+@@ -430,6 +430,7 @@ try {
+     $rx = @{Gpu='RX 7600';Gen='RDNA3';VramGB=8;RamGB=16;Threads=12;IsAMD=$true}
+     Assert-Pick ((Get-Launch $rx $n).Env.JAXE_UPSCALER -eq 'fsr') 'Radeon ignores an installed DLSS model'
+     Assert-Pick ($auto.Env.JAXE_UNIFORM_LOADS -eq 0 -and !(Get-Launch $rx $n).Env.Contains('JAXE_UNIFORM_LOADS')) 'only NVIDIA drops the first-lane loads'
++    Assert-Pick ($auto.Env.JAXE_SHADER_OPT -eq 16717055 -and ((Get-Launch $rx $n).Env.JAXE_SHADER_OPT -band 0xffffff) -eq 16716031) 'NVIDIA takes the newer shader optimizer, Radeon keeps its value'
+     Assert-Pick ('series-s' -in $auto.Cmd -and $auto.Game.resolution -eq '1280x720' -and $auto.Game.upscaler_mode -eq 'performance' -and
+         $auto.Game.frame_rate -eq '30' -and $auto.Game.texture_detail -eq '2 levels down' -and
+         $auto.Game.global_illumination_quality -eq 'medium' -and $auto.Game.hair_gpu_memory_budget -eq 'low') '4 GB NVIDIA tier'

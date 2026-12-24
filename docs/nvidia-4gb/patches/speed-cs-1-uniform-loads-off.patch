@@ -1,0 +1,26 @@
+diff --git a/release/jaxe.ps1 b/release/jaxe.ps1
+index 6cca876..9341858 100644
+--- a/release/jaxe.ps1
++++ b/release/jaxe.ps1
+@@ -1818,6 +1818,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
+         # Only this one of the Radeon replacements also draws right on NVIDIA.
+         $e.JAXE_FAST_COMPUTE_SHADERS = '0908c3a85098c08c'; $e.JAXE_NVIDIA_SHADERS = 1
+         $e.JAXE_D3D12_BACKGROUND = 0; $e.JAXE_D3D_BG_IDLE = 1
++        # The first-lane read behind every uniform load serves AMD's scalar registers. Here it only adds work: the 37
++        # heaviest compute programs hold 17,069 wave operations with it and 936 without, and twice the view handles.
++        $e.JAXE_UNIFORM_LOADS = 0
+     }
+     # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
+     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
+diff --git a/tools/test_auto_profile.ps1 b/tools/test_auto_profile.ps1
+index a5bebc9..1db1407 100644
+--- a/tools/test_auto_profile.ps1
++++ b/tools/test_auto_profile.ps1
+@@ -429,6 +429,7 @@ try {
+     $n.Upscaler = 'Profile'
+     $rx = @{Gpu='RX 7600';Gen='RDNA3';VramGB=8;RamGB=16;Threads=12;IsAMD=$true}
+     Assert-Pick ((Get-Launch $rx $n).Env.JAXE_UPSCALER -eq 'fsr') 'Radeon ignores an installed DLSS model'
++    Assert-Pick ($auto.Env.JAXE_UNIFORM_LOADS -eq 0 -and !(Get-Launch $rx $n).Env.Contains('JAXE_UNIFORM_LOADS')) 'only NVIDIA drops the first-lane loads'
+     Assert-Pick ('series-s' -in $auto.Cmd -and $auto.Game.resolution -eq '1280x720' -and $auto.Game.upscaler_mode -eq 'performance' -and
+         $auto.Game.frame_rate -eq '30' -and $auto.Game.texture_detail -eq '2 levels down' -and
+         $auto.Game.global_illumination_quality -eq 'medium' -and $auto.Game.hair_gpu_memory_budget -eq 'low') '4 GB NVIDIA tier'

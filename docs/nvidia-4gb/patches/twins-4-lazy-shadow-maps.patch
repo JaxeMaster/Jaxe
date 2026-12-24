@@ -1,0 +1,221 @@
+diff --git a/crates/jaxe-gpu/src/barriers.rs b/crates/jaxe-gpu/src/barriers.rs
+index 8a1f105..566d29f 100644
+--- a/crates/jaxe-gpu/src/barriers.rs
++++ b/crates/jaxe-gpu/src/barriers.rs
+@@ -265,6 +265,22 @@ fn needs_twin(layout: [u32; 2], access: [u32; 2], ran: bool) -> bool {
+     unordered(1) || ran && unordered(0)
+ }
+ 
++/// How many of `records`, from the first on, take one texture of `shape` =
++/// [mips, slices, planes], all of it, between the same two layouts (the title
++/// states each slice in an entry of its own). 0: they do not name all of it.
++fn whole_run(shape: [u32; 3], records: &[TextureRecord]) -> usize {
++    let same =
++        |r: &&TextureRecord| r.resource == records[0].resource && r.layout == records[0].layout;
++    let run = records.iter().take_while(same).count();
++    let all = shape.iter().product::<u32>();
++    let whole = all != 0
++        && (0..all).all(|s| {
++            let mut run = records[..run].iter();
++            run.any(|r| subresource_in_range(shape, r.sub, s))
++        });
++    if whole { run } else { 0 }
++}
++
+ /// One side of a title texture entry on the host: the layout, access and
+ /// sync of the title's `(layout, access, sync)` (the module's notes say why
+ /// each). `depth_unordered`: the texture is a depth texture the title also
+@@ -861,7 +877,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
+                     };
+                     #[cfg(feature = "diagnostics")]
+                     stats::add(stats::TEXTURE_ENTRIES, u64::from(group.count));
+-                    for r in records {
++                    let mut taken = 0;
++                    for (n, r) in records.iter().enumerate() {
+                         #[cfg(feature = "diagnostics")]
+                         {
+                             *pairs
+@@ -879,7 +896,12 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
+                                 read.told.push((r.resource, r.layout[1]));
+                             }
+                         }
+-                        read.texture(r);
++                        if n >= taken {
++                            taken = n + read.left_unmade(&records[n..]);
++                        }
++                        if n >= taken {
++                            read.texture(r);
++                        }
+                     }
+                 }
+                 _ => {
+@@ -1356,6 +1378,26 @@ impl Read {
+         }
+     }
+ 
++    /// How many of `records`, from the first on, only take a depth texture
++    /// that nothing has used yet out of the unordered access layout the title
++    /// created it in, to be read (`crate::perf_flags::lazy_depth`): nothing
++    /// is recorded for them. In a list that ran shaders before, one of these
++    /// may have written it ([`needs_twin`]).
++    fn left_unmade(&self, records: &[TextureRecord]) -> usize {
++        let r = &records[0];
++        let this = r.resource as crate::object::This;
++        if self.ran
++            || r.layout != [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE]
++            || !crate::resource::depth_and_unordered(this)
++            || !crate::perf_flags::lazy_depth()
++        {
++            return 0;
++        }
++        let run = whole_run(crate::resource::subresources(this), records);
++        let noted = run != 0 && crate::resource::moved_unmade(this, r.layout);
++        if noted { run } else { 0 }
++    }
++
+     /// One texture entry of a group, as a barrier on the texture's host
+     /// texture (made now if it is not: the module's notes), with what it
+     /// says to the list and to the texture's twin. An entry whose layout
+@@ -3232,6 +3274,28 @@ mod tests {
+         assert!(!entry(LAYOUT_SHADER_RESOURCE, LAYOUT_DEPTH_STENCIL_WRITE, true));
+     }
+ 
++    #[test]
++    fn a_textures_slices_are_left_unmade_together() {
++        let out = |resource, sub| TextureRecord {
++            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE],
++            resource,
++            sub,
++            ..Default::default()
++        };
++        let slice = |s| [0, 1, s, 1, 0, 1];
++        let mut records: Vec<_> = (0..6).map(|s| out(1, slice(s))).collect();
++        records.push(out(2, WHOLE));
++        assert_eq!(whole_run([1, 6, 1], &records), 6);
++        assert_eq!(whole_run([1, 1, 1], &records[6..]), 1);
++        // A slice in the next call, one never named, a plane not named.
++        assert_eq!(whole_run([1, 6, 1], &records[..5]), 0);
++        assert_eq!(whole_run([1, 6, 1], &records[1..]), 0);
++        assert_eq!(whole_run([1, 6, 2], &records), 0);
++        // One slice goes elsewhere.
++        records[3].layout[1] = LAYOUT_DEPTH_STENCIL_WRITE;
++        assert_eq!(whole_run([1, 6, 1], &records), 0);
++    }
++
+     #[test]
+     fn cross_dedup_keeps_twin_texture() {
+         // has_twin: twin_in/twin_out copies depend on exact barrier sequence.
+diff --git a/crates/jaxe-gpu/src/perf_flags.rs b/crates/jaxe-gpu/src/perf_flags.rs
+index 74d57c1..fb997f0 100644
+--- a/crates/jaxe-gpu/src/perf_flags.rs
++++ b/crates/jaxe-gpu/src/perf_flags.rs
+@@ -274,6 +274,18 @@ pub(crate) fn lazy_twins() -> bool {
+         && env_bool(&ON, "JAXE_LAZY_TWINS", "depth twins made at their first use")
+ }
+ 
++/// A depth texture with unordered access that the title only takes out of the
++/// layout it created it in has no host copy until something uses it
++/// (`JAXE_LAZY_DEPTH=0`: made there). The title takes its whole pool of local
++/// shadow maps out of it at once, 104 slots of three textures each, and
++/// draws few of them. Not on AMD, which keeps making them there.
++#[inline]
++pub(crate) fn lazy_depth() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    !jaxe_shader::emit::host_is_amd_vendor()
++        && env_bool(&ON, "JAXE_LAZY_DEPTH", "shadow maps made at first use")
++}
++
+ #[inline]
+ pub(crate) fn packed_shaders() -> bool {
+     static ON: OnceLock<bool> = OnceLock::new();
+diff --git a/crates/jaxe-gpu/src/resource.rs b/crates/jaxe-gpu/src/resource.rs
+index 0a2254b..d3e2703 100644
+--- a/crates/jaxe-gpu/src/resource.rs
++++ b/crates/jaxe-gpu/src/resource.rs
+@@ -1286,8 +1286,9 @@ struct Hosted {
+     borrowed: std::sync::atomic::AtomicBool,
+     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
+     /// state, the layout of that state) and clear value the title created
+-    /// the texture with.
+-    layout: u32,
++    /// the texture with; the layout it took it to since, if that is noted
++    /// alone ([`moved_unmade`]). The host copy is made in it.
++    layout: std::sync::atomic::AtomicU32,
+     clear: Option<[u32; 5]>,
+     /// The host refused to make it: not tried again.
+     refused: std::sync::atomic::AtomicBool,
+@@ -1663,6 +1664,34 @@ pub(crate) fn unordered_waits(this: This) -> bool {
+         }
+ }
+ 
++/// The title takes the whole of texture `this` from layout `from` to `to`:
++/// whether noting that is enough. It is where the title created the texture
++/// in `from` and nothing has used it since: its host copy is then made in
++/// `to`.
++pub(crate) fn moved_unmade(this: This, [from, to]: [u32; 2]) -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    let host = &resource(this).host;
++    // The lock the copy is made under: it is made before or after this.
++    let made = host.made.lock().unwrap_or_else(|e| e.into_inner());
++    made.is_none()
++        && host
++            .layout
++            .compare_exchange(from, to, Relaxed, Relaxed)
++            .is_ok()
++}
++
++/// Mips, slices and planes of texture `this` as the title describes it (two
++/// planes for every format not known to have one).
++pub(crate) fn subresources(this: This) -> [u32; 3] {
++    let d = &resource(this).desc;
++    let one_plane = matches!(d.format, 39..=41 | 53..=57);
++    [
++        d.mip_levels.into(),
++        d.depth_or_array_size.into(),
++        if one_plane { 1 } else { 2 },
++    ]
++}
++
+ /// The host side of title texture `this`: made now if it is not there and
+ /// `make` says so. `None` for buffers and for textures the host refuses.
+ #[track_caller]
+@@ -1690,7 +1719,8 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
+         // In the layout the title created it with, as the host has that
+         // layout (`crate::barriers`): the title's barriers of it start
+         // there.
+-        let layout = crate::barriers::made_in(r.host.layout, r.desc.flags & 6 == 6);
++        let title_layout = r.host.layout.load(Relaxed);
++        let layout = crate::barriers::made_in(title_layout, r.desc.flags & 6 == 6);
+         // A title's object at an address may be a member of the alias
+         // pool, placed in its heap (`crate::poolheap`).
+         let at = match r.backing {
+@@ -1738,7 +1768,7 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
+             tracing::debug!(
+                 resource = ?this,
+                 desc = ?r.desc,
+-                layout = r.host.layout,
++                layout = title_layout,
+                 twin = twin.is_some(),
+                 %by,
+                 "depth textures: one with unordered access made"
+@@ -2807,7 +2837,7 @@ fn new_resource(
+         host: Hosted {
+             made: std::sync::Mutex::new(None),
+             borrowed: std::sync::atomic::AtomicBool::new(false),
+-            layout,
++            layout: layout.into(),
+             // SAFETY: the title passes a whole clear value (the format,
+             // then color or depth and stencil: 5 words) or null.
+             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),
+diff --git a/docs/runtime-switches.md b/docs/runtime-switches.md
+index f0e3b8c..60dc1fb 100644
+--- a/docs/runtime-switches.md
++++ b/docs/runtime-switches.md
+@@ -309,6 +309,7 @@ References include launcher settings, tools and tests. Check the linked consumer
+ | `JAXE_LAUNCHER_DIR` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [screenshot.rs](../crates/jaxe-gpu/src/screenshot.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
+ | `JAXE_LAUNCHER_READY` | [jaxe.ps1](../release/jaxe.ps1) |
+ | `JAXE_LAZY_COMPUTE` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs), [opening.rs](../crates/jaxe-gpu/src/pipeline/opening.rs), [jaxe.ps1](../release/jaxe.ps1) |
++| `JAXE_LAZY_DEPTH` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
+ | `JAXE_LAZY_TWINS` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
+ | `JAXE_LEAVE_OUT` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [jaxe.ps1](../release/jaxe.ps1) |
+ | `JAXE_LENS_GHOSTS` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |

@@ -1,0 +1,21 @@
+diff --git a/release/jaxe.ps1 b/release/jaxe.ps1
+index 4f5f880..f8399da 100644
+--- a/release/jaxe.ps1
++++ b/release/jaxe.ps1
+@@ -609,6 +609,7 @@ $TinyGame = @{
+     texture_detail = '2 levels down'; lod_scale = '0.5'; grass_lod = '0.25'; small_cull_threshold = '4'
+     volumetrics_quality = 'low'; directional_shadow_quality = 'low'; reflection_quality = 'low'; particle_quality = 'low'
+     rt_directional_shadows = 'low'; rt_dynamic_shadows = 'off'
++    directional_screen_space_shadow_quality = '0'; shadow_soft_shadows = 'low'
+ }
+ 
+ # Ultra (maxed PC): Series X base with every Detail setting at its top safe value. Global illumination stays high: at ultra it
+@@ -1531,6 +1532,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
+             elseif ($tiny -and $TinyGame[$k]) { $TinyGame[$k] }
+             elseif ($detail[$k]) { $detail[$k] } else { 'default' }
+     }
++    # shortcut: leaving the tier keeps the keys outside $GameKeys, list them there once every card may reset them.
++    if ($tiny) { foreach ($k in $TinyGame.Keys) { if (!$game.ContainsKey($k)) { $game[$k] = $TinyGame[$k] } } }
+     # The Detail page's picks over the profile's (each written to the game's settings file).
+     # The title's own motion blur (its Series X value) and FSR's own sharpening at 0.4: the
+     # picture of the reference build, which measured 5-7% more detail at 0.4 and no frames lost.

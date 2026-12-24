@@ -1,0 +1,57 @@
+diff --git a/crates/jaxe-shader/src/emit/by_hash.rs b/crates/jaxe-shader/src/emit/by_hash.rs
+index 63eadc2..6915205 100644
+--- a/crates/jaxe-shader/src/emit/by_hash.rs
++++ b/crates/jaxe-shader/src/emit/by_hash.rs
+@@ -537,6 +537,9 @@ const NVIDIA_SHADOW_HALVES: &[u64] = include!("by_hash/nvidia_shadow_halves.rs")
+ /// Split programs whose loops are folded because the translation adds barriers (`lower`'s `fold_limits`). Listed for
+ /// the cache key alone: what the cache holds for them from before that change must not be used.
+ const SPLIT_FOLDS: &[u64] = include!("by_hash/split_folds.rs");
++/// Programs of [`SPLIT_FOLDS`] whose limit moved once more when `fold_limits` took loops with a branch
++/// among their jumps back. Not a full list: compare all 64-lane compute programs before merging.
++const SPLIT_FOLDS_BRANCHED: [u64; 2] = [0x5567_9a05_4764_9d0b, 0x89d0_8e56_1897_d4e5];
+ 
+ /// Programs whose LDS reads stay inside the group's memory in the lanes outside EXEC
+ /// (`lower::with_idle_lds_reads`). Each of them runs on a host of 32-lane waves in a form that
+@@ -899,6 +902,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
+             f.u64(30);
+             any = true;
+         }
++        if super::lower::host_max_wave() == 32 && SPLIT_FOLDS_BRANCHED.contains(&h) {
++            f.u64(31);
++            any = true;
++        }
+     }
+     // [`TABLE`], by the code's key
+     let r = rules(&c);
+diff --git a/crates/jaxe-shader/src/emit/lower.rs b/crates/jaxe-shader/src/emit/lower.rs
+index a551f14..cfd3e8a 100644
+--- a/crates/jaxe-shader/src/emit/lower.rs
++++ b/crates/jaxe-shader/src/emit/lower.rs
+@@ -17275,10 +17275,10 @@ impl<'a> Lower<'a> {
+         // the program's end in a loop before a meeting, NVIDIA's compiler did not keep a half's
+         // lanes together, and the halves read words from before they met (CS_DepthProcessingHBO
+         // 2f03a2df10503cef: wrong tile flags and depths, flickering dark 16x16 boxes in the sun).
++        let split = self.split_lds || self.exchange.is_some();
+         let barrier = || {
+             !self.s.pixel
+-                && (self.split_lds
+-                    || self.exchange.is_some()
++                && (split
+                     || p.blocks
+                         .iter()
+                         .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier")))
+@@ -17312,7 +17312,13 @@ impl<'a> Lower<'a> {
+                 .copied()
+                 .filter(|&q| index[q] != usize::MAX && index[h] <= index[q])
+                 .collect();
+-            if latches.is_empty() || !latches.iter().all(|&q| st.exits[q] == LaneExit::Jump(h)) {
++            // (One of a split program's jumps back may be a branch, which tests the limit itself and
++            // goes on to a jump or the way out: the hierarchy walk of CS_Tree_BatchCull, 55679a0547649d0b.)
++            let jumps = latches
++                .iter()
++                .filter(|&&q| st.exits[q] == LaneExit::Jump(h))
++                .count();
++            if jumps == 0 || jumps < latches.len() && !split {
+                 continue;
+             }
+             let mut body = vec![false; n];

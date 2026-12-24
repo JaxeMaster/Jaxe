@@ -26,6 +26,9 @@
   <a href="#troubleshooting">Help</a>
 </p>
 
+> [!IMPORTANT]
+> **This branch is for NVIDIA cards with 4 GB of video memory.** It is work in progress, not a release: the picture is much better, the speed goal is not reached. What was changed, measured and learned is in [docs/nvidia-4gb](docs/nvidia-4gb/README.md).
+
 > [!NOTE]
 > **On Linux?** Jaxe has a native Linux build that draws with Vulkan and needs no Wine or Proton. Its guide and source are on the [`linux` branch](https://github.com/JaxeMaster/Jaxe/tree/linux/linux). In [Releases](https://github.com/JaxeMaster/Jaxe/releases?q=linux&expanded=true), open the newest entry marked **(Linux)** and download `jaxe-linux-*.tar.xz` under **Assets**. The ZIP under **Latest** is for Windows.
 
