@@ -486,7 +486,16 @@ core::arch::global_asm!(
     ".hidden jaxe_linux_guarded_write",
     ".type jaxe_linux_guarded_write, @function",
     // rdi: to, rsi: from, rdx: byte count. Returns 1, or 0 from the exit after a fault.
+    // An aligned word or pointer goes in whole: another thread may be reading it.
     "jaxe_linux_guarded_write:",
+    "cmp rdx, 8",
+    "jne 5f",
+    "test dil, 7",
+    "jnz 4f",
+    "mov rax, qword ptr [rsi]",
+    "mov qword ptr [rdi], rax",
+    "jmp 3f",
+    "5:",
     "cmp rdx, 4",
     "jne 4f",
     "test dil, 3",
@@ -947,6 +956,25 @@ mod tests {
 
         assert!(!write(page, b"unmapped"));
         assert!(write(page, b""));
+    }
+
+    #[test]
+    fn an_aligned_pointer_is_written_in_one_store() {
+        let mapping = map(1, Access::ReadWrite);
+        // SAFETY: an aligned word of the mapping, which outlives both threads.
+        let word = unsafe { AtomicU64::from_ptr(mapping.addr() as *mut u64) };
+        thread::scope(|s| {
+            let reader = s.spawn(|| {
+                (0..1_000_000).all(|_| matches!(word.load(Ordering::Relaxed), 0 | u64::MAX))
+            });
+            let mut value = 0u64;
+            while !reader.is_finished() {
+                value = !value;
+                // SAFETY: the mapping's word, which no reference covers but the atomic one.
+                assert!(unsafe { write(mapping.addr(), &value.to_ne_bytes()) });
+            }
+            assert!(reader.join().unwrap(), "the other thread read half a pointer");
+        });
     }
 
     #[test]
