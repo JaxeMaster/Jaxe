@@ -9826,7 +9826,10 @@ impl Host {
 
     fn stage_together(&self) -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
-        !self.direct_uploads
+        // The combined route showed additional long frames. Keep ordinary
+        // builds on separate submissions, even with a stale experiment flag.
+        cfg!(feature = "bench")
+            && !self.direct_uploads
             && !self.uploads_on_graphics()
             && *ON.get_or_init(|| std::env::var("JAXE_STAGED_UPLOAD_BATCH").as_deref() == Ok("1"))
     }
