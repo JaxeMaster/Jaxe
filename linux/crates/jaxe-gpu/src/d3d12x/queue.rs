@@ -2052,6 +2052,7 @@ extern "win64" fn present(
     if !resolved.is_empty() {
         let q = queue(this);
         let waits = q.drain_waits();
+        crate::pacing::rest();
         // Authorised on the title's thread: held here, it runs no frame ahead.
         let plan = crate::pacing::policy().authorize(token);
         enqueue(q, waits, Op::Present(resolved, title_frame, timing.as_mut().and_then(crate::frame::PresentCall::queued).or_else(crate::frame::QueuedPresent::light), token, Some(plan)));

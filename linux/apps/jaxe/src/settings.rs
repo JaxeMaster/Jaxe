@@ -23,7 +23,7 @@ use jaxe_game::resolution::{Fsr4, Fsr4Preset, Output, RenderScale, Scaling, Upsc
 use jaxe_runtime::route::{Aim, Clock, Route, SPIN_TURN_MS, SpinStick, Wheel};
 use jaxe_win32::settings::{Monitor, WindowSystem};
 use rico::pad::layout::Button;
-use rico::settings::{KeyBinds, Rico, Style};
+use rico::settings::{AutoCentre, KeyBinds, Rico, Style};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::run::failure::Failure;
@@ -213,6 +213,15 @@ jaxe_core::section! {
         #[title = "Frames in flight"]
         #[help = "1 shows your moves soonest. 2 can raise the frame rate, one frame later."]
         pub frame_latency: FrameLatency = FrameLatency::default(),
+        #[title = "Frame rate while paused"]
+        #[help = "The most in the pause menu, the map and the game's settings. Off: as many as the monitor shows."]
+        pub paused_fps: RestFps = RestFps(0),
+        #[title = "Frame rate while loading"]
+        #[help = "The most in the start menu and until you are in the world. Off keeps the usual cap."]
+        pub loading_fps: RestFps = RestFps(0),
+        #[title = "Frame rate in the background"]
+        #[help = "The most while you use another window, so the card and processor rest. The game keeps running."]
+        pub background_fps: BackgroundFps = BackgroundFps(0),
         #[title = "Render scale (game's own)"]
         #[help = "For the game's own upscaler: 0.5 to 1.0 of the output size, in place of the upscale quality."]
         pub render_scale: Option<RenderScale> = None,
@@ -269,6 +278,18 @@ jaxe_core::section! {
         #[title = "Rain fix"]
         #[help = "Brings back missing rain in free roam. Missions and cutscenes keep their own weather."]
         pub rain_fix: bool = true,
+        #[title = "Lens flare"]
+        #[help = "The flare of bright lights on the lens, and the halos round lamps. 0% leaves both out, the lamps and their beams stay."]
+        pub lens_flare: LensLight = LensLight::default(),
+        #[title = "Starbursts"]
+        #[help = "The rays that stand out from bright lights."]
+        pub starbursts: LensLight = LensLight::default(),
+        #[title = "Lens ghosts"]
+        #[help = "The faint spots bright lights leave across the picture."]
+        pub lens_ghosts: LensLight = LensLight::default(),
+        #[title = "Exposure"]
+        #[help = "Darkens or brightens the world, not the HUD. Each step of 1 halves or doubles its light, 0 is the game's own."]
+        pub exposure: Exposure = Exposure::default(),
         #[title = "Remove the warm tint"]
         #[help = "Takes the yellow-green tint out of the picture."]
         pub colour_filter: bool = false,
@@ -298,6 +319,9 @@ jaxe_core::section! {
         #[title = "Texture detail"]
         #[help = "Each level down takes about three quarters off the nearest textures' memory on the card."]
         pub texture_detail: TextureDetail = TextureDetail::Full,
+        #[title = "Texture filtering"]
+        #[help = "Keeps roads, ground and walls sharp when seen at a flat angle. The game's own is 2x to 8x."]
+        pub texture_filtering: TextureFiltering = TextureFiltering(16),
         #[title = "Prepare ray tracing"]
         #[help = "Off saves video memory, and ray tracing stays off for the whole session."]
         pub load_ray_tracing: bool = true,
@@ -322,6 +346,15 @@ jaxe_core::section! {
         #[title = "Tree detail distance"]
         #[help = "How far out trees keep their detail. 1 is the game's own."]
         pub tree_lod_distance: TreeDistance = TreeDistance::default(),
+        #[title = "Crowd density (%)"]
+        #[help = "How many people walk about. 100 is the game's own. Lower takes work off the processor in busy streets."]
+        pub crowd_density: Density = Density::default(),
+        #[title = "Traffic density (%)"]
+        #[help = "How many cars drive and stand about. 100 is the game's own."]
+        pub traffic_density: Density = Density::default(),
+        #[title = "Sun shadow cascades"]
+        #[help = "2 leaves out the sun's far shadow maps, so shadows end closer to the camera. Has no effect with sun shadows on High or Ultra, or with long shadows."]
+        pub sun_shadow_cascades: SunCascades = SunCascades(0),
         #[title = "HDR"]
         #[help = "For an HDR monitor, with HDR switched on in the desktop."]
         pub hdr: bool = false,
@@ -387,6 +420,22 @@ macro_rules! picked {
     };
 }
 
+picked!(
+    /// `display.texture_filtering`: the title's anisotropic samplers filter at this level or their own, whichever is higher.
+    TextureFiltering [1 => "Game's own", 4 => "4x", 8 => "8x", 16 => "16x"]
+);
+
+picked!(
+    /// `display.sun_shadow_cascades`: the most the sun gets. The title itself chooses between 2 and 4.
+    SunCascades [0 => "Game's own", 2 => "2"]
+);
+
+picked!(
+    /// `display.paused_fps` and `display.loading_fps`.
+    RestFps [0 => "Off", 15 => "15 FPS", 30 => "30 FPS", 60 => "60 FPS", 90 => "90 FPS", 120 => "120 FPS"]
+);
+picked!(BackgroundFps [0 => "Off", 5 => "5 FPS", 15 => "15 FPS", 30 => "30 FPS", 60 => "60 FPS"]);
+
 picked!(RecordingThreads [5 => "5", 6 => "6", 7 => "7", 8 => "8"]);
 
 // The values the shim has shader variants for.
@@ -445,6 +494,30 @@ jaxe_core::bounded!(
     step if step <= 30,
     "a step from 0 to 30",
     slider 0.0 ..= 30.0 by 1.0
+);
+
+jaxe_core::bounded!(
+    /// How strong a light effect of the lens is, 1.0 its own.
+    pub struct LensLight(f32) = 1.0,
+    strength if (0.0..=1.0).contains(&strength),
+    "a strength from 0 to 1",
+    slider 0.0 ..= 1.0 by 0.05
+);
+
+jaxe_core::bounded!(
+    /// `display.exposure`, in stops.
+    pub struct Exposure(f32) = 0.0,
+    stops if (-2.0..=2.0).contains(&stops),
+    "an exposure from -2 to 2",
+    slider -2.0 ..= 2.0 by 0.1
+);
+
+jaxe_core::bounded!(
+    /// `display.crowd_density` and `display.traffic_density`, in percent of the title's own.
+    pub struct Density(u32) = crate::population::OWN,
+    percent if percent <= 150,
+    "a percentage from 0 to 150",
+    slider 0.0 ..= 150.0 by 5.0
 );
 
 jaxe_core::bounded!(
@@ -637,6 +710,12 @@ jaxe_core::section! {
         #[title = "Mouse sensitivity, aiming"]
         #[help = "How fast it turns while you aim."]
         pub mouse_aim_sensitivity: Sensitivity = Sensitivity::default(),
+        #[title = "Invert mouse up and down"]
+        #[help = "Moving the mouse up looks down."]
+        pub mouse_invert_y: bool = false,
+        #[title = "Vehicle camera auto-centre"]
+        #[help = "When the view turns back behind the vehicle after you move the mouse."]
+        pub vehicle_auto_centre: AutoCentre = AutoCentre::Auto,
         #[title = "DualSense triggers"]
         #[help = "A DualSense's triggers resist and vibrate as the game asks: off, they stay free."]
         pub adaptive_triggers: bool = true,
@@ -2169,6 +2248,12 @@ fn gpu_settings(
         }),
         frame_start: s.display.frame_start,
         frame_latency: s.display.frame_latency,
+        rest: jaxe_gpu::settings::RestCaps {
+            paused: s.display.paused_fps.0,
+            loading: s.display.loading_fps.0,
+            background: s.display.background_fps.0,
+        },
+        texture_filtering: s.display.texture_filtering.0,
         discard: jaxe_gpu::settings::Discard {
             zero: s.dev.discard_zero,
             poison: s.dev.discard_poison.clone(),
@@ -2207,6 +2292,8 @@ pub fn install(settings: &Settings, decided: &Decided) {
         style: s.input.style,
         key_binds: s.input.key_binds.clone(),
         mouse_tune: s.input.mouse_tune.clone(),
+        mouse_invert_y: s.input.mouse_invert_y,
+        vehicle_auto_centre: s.input.vehicle_auto_centre,
         rico: s.dev.rico.clone(),
     });
     let gpus = crate::run::driver::gpus();

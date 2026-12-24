@@ -2293,6 +2293,8 @@ mod tests {
             style: rico::settings::Style::Western,
             key_binds: rico::settings::KeyBinds::BuiltIn,
             mouse_tune: None,
+            mouse_invert_y: false,
+            vehicle_auto_centre: rico::settings::AutoCentre::Auto,
             rico: Default::default(),
         });
         crate::settings::install_alone(crate::settings::Settings { frame_generation: true, ..Default::default() });

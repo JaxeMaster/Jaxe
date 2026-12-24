@@ -37,7 +37,7 @@ pub(crate) use schedule::{Display, Target};
 use schedule::Schedule;
 
 use crate::object::{E_INVALIDARG, E_POINTER, HRESULT, S_FALSE, S_OK};
-use crate::settings::FrameStart;
+use crate::settings::{FrameStart, RestCaps};
 
 const ORIGIN: u32 = 0;
 const DISPLAY_FLIP: u32 = 2;
@@ -148,6 +148,8 @@ struct State {
     menu_open: bool,
     /// One refresh, including on VRR and when frame generation owns presentation. Zero until known.
     menu_refresh_ns: u64,
+    /// The interval of the lowest of [`RestCaps`] in force, 0 for none.
+    rest_ns: u64,
     origin_phase: u64,
     sim_phase: u64,
     /// When the present before was authorised.
@@ -175,6 +177,7 @@ impl State {
             asked: None,
             menu_open: false,
             menu_refresh_ns: 0,
+            rest_ns: 0,
             origin_phase: 0,
             sim_phase: 0,
             last_present: 0,
@@ -196,16 +199,28 @@ impl State {
     }
 
     fn interval(&self) -> u64 {
-        if self.menu_open && self.menu_refresh_ns != 0 {
-            return self.menu_refresh_ns;
-        }
-        self.asked.unwrap_or_else(|| interval_for(self.period_us))
+        let usual = if self.menu_open && self.menu_refresh_ns != 0 {
+            self.menu_refresh_ns
+        } else {
+            self.asked.unwrap_or_else(|| interval_for(self.period_us))
+        };
+        usual.max(self.rest_ns)
     }
 
     fn update_menu(&mut self, open: bool, refresh_ns: u64) {
         let previous = self.interval();
         self.menu_open = open;
         self.menu_refresh_ns = refresh_ns;
+        self.rebase_from(previous);
+    }
+
+    fn set_rest(&mut self, rest_ns: u64) {
+        let previous = self.interval();
+        self.rest_ns = rest_ns;
+        self.rebase_from(previous);
+    }
+
+    fn rebase_from(&mut self, previous: u64) {
         if self.interval() != previous {
             // Rebase the next deadline on the last actual present. A queued gameplay slot
             // can be several refreshes away, and is stale by the time the menu closes.
@@ -375,6 +390,17 @@ impl Policy {
 
     pub(crate) fn interval(&self) -> u64 {
         self.state().interval()
+    }
+
+    /// The lowest of `caps` in force holds the title under its usual rate; its state is asked for a cap that is set.
+    fn rest(&self, caps: RestCaps, loading: impl FnOnce() -> bool, unfocused: impl FnOnce() -> bool) {
+        let in_force = [
+            (caps.paused != 0 && self.menu_open()).then_some(caps.paused),
+            (caps.loading != 0 && loading()).then_some(caps.loading),
+            (caps.background != 0 && unfocused()).then_some(caps.background),
+        ];
+        let lowest = in_force.into_iter().flatten().min();
+        self.state().set_rest(lowest.map_or(0, |fps| 1_000_000_000u64.div_ceil(fps.into())));
     }
 
     /// Whether presents are synced to the screen (vsync): without, the timer alone paces them, never snapped to
@@ -778,6 +804,23 @@ fn runs(start: FrameStart, anti_lag: bool, frames_on_card: u32) -> FrameStart {
 /// What holds the title's frame beginnings now.
 pub(crate) fn frame_start_running() -> FrameStart {
     runs(policy().frame_start(), crate::vk::anti_lag::offered(), policy().frames_on_card())
+}
+
+/// As each present comes, before it is authorised: the caps of a title that is paused, loading or in the background.
+pub fn rest() {
+    policy().rest(crate::settings::settings().rest, crate::frame::loading, unfocused);
+}
+
+/// Whether another window has the keyboard, asked four times a second at most: on X11 it is a round trip to the server.
+fn unfocused() -> bool {
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static UNFOCUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let now = crate::frame::monotonic_ns();
+    if now.saturating_sub(ASKED.load(Ordering::Relaxed)) >= 250_000_000 {
+        ASKED.store(now, Ordering::Relaxed);
+        UNFOCUSED.store(!jaxe_win32::window::focused(), Ordering::Relaxed);
+    }
+    UNFOCUSED.load(Ordering::Relaxed)
 }
 
 // The title marks simulation on the thread that starts the frame, between

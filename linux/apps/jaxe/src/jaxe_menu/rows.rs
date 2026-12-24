@@ -17,7 +17,7 @@ use super::gpu_caps;
 use super::graphics::{self, FIRST_SID};
 use super::shared;
 use crate::graphics_ui::{self, GROUPS, KEYS};
-use crate::settings::{AntiAliasing, FrameGeneration, RayTracing, SmallObjects, TextureDetail, layout};
+use crate::settings::{AntiAliasing, Exposure, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail, layout};
 use crate::tree_lod;
 
 /// The menu's pages. The last one shows while a loaded mod has settings or hotkeys.
@@ -154,6 +154,10 @@ fn on_off(on: bool) -> String {
 
 fn percent(value: f32) -> String {
     format!("{}%", (value * 100.0).round())
+}
+
+fn stops(value: f32) -> String {
+    format!("{value:+.1} EV")
 }
 
 fn plain(value: f32) -> String {
@@ -299,6 +303,9 @@ fn picture() -> Vec<Row> {
         ),
         Some(switch(shared::REFRESH_SLOTS, SID_REFRESH_SLOTS, draft::refresh_slots(), draft::set_refresh_slots)),
         listed("display.frame_latency"),
+        listed("display.paused_fps"),
+        listed("display.loading_fps"),
+        listed("display.background_fps"),
     ];
 
     let far = |key, sid, now, range, set: fn(f32)| {
@@ -309,6 +316,7 @@ fn picture() -> Vec<Row> {
     };
     let detail = [
         Some(numbered(shared::TEXTURE_DETAIL, SID_TEX_DETAIL, draft::texture_detail(), 2, value_name::<TextureDetail>, draft::set_texture_detail)),
+        listed("display.texture_filtering"),
         Some(far(shared::LOD_SCALE, SID_LOD, draft::lod_scale(), config::LOD_STEPS, draft::set_lod_scale)),
         Some(far(shared::GRASS_LOD, SID_GRASS, draft::grass_lod(), config::GRASS_STEPS, draft::set_grass_lod)),
         tree_lod::available().then(|| {
@@ -357,6 +365,10 @@ fn picture() -> Vec<Row> {
         Some(switch(shared::DEPTH_OF_FIELD, SID_DOF, draft::depth_of_field(), draft::set_depth_of_field)),
         crate::heat_haze::available().then(|| switch(shared::HEAT_HAZE, SID_HEAT_HAZE, draft::heat_haze(), draft::set_heat_haze)),
         crate::rain::available().then(|| switch(shared::RAIN_FIX, SID_RAIN_FIX, draft::rain_fix(), draft::set_rain_fix)),
+        Some(slider(shared::LENS_FLARE, SID_LENS_FLARE, draft::lens_flare(), LensLight::STEPS, percent, draft::set_lens_flare)),
+        Some(slider(shared::STARBURSTS, SID_STARBURSTS, draft::starbursts(), LensLight::STEPS, percent, draft::set_starbursts)),
+        Some(slider(shared::LENS_GHOSTS, SID_LENS_GHOSTS, draft::lens_ghosts(), LensLight::STEPS, percent, draft::set_lens_ghosts)),
+        Some(slider(shared::EXPOSURE, SID_EXPOSURE, draft::exposure(), Exposure::STEPS, stops, draft::set_exposure)),
         Some(switch(shared::COLOUR_FILTER, SID_COLOUR_FILTER, draft::colour_filter(), draft::set_colour_filter)),
         Some(switch(shared::ADVANCED_GRAPHICS, SID_SHOW_ADVANCED, draft::advanced_graphics(), draft::set_advanced_graphics)),
     ];
@@ -401,6 +413,8 @@ fn controls() -> Vec<Row> {
         listed("input.keyboard_mouse"),
         speed(0, SID_MOUSE_SENSITIVITY, draft::mouse_sensitivity(), draft::set_mouse_sensitivity),
         speed(1, SID_AIM_SENSITIVITY, draft::aim_sensitivity(), draft::set_aim_sensitivity),
+        listed("input.mouse_invert_y"),
+        listed("input.vehicle_auto_centre"),
     ])
     .collect()
 }

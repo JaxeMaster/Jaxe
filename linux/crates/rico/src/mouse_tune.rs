@@ -126,6 +126,11 @@ impl Live {
 static LIVE: LazyLock<Mutex<Live>> = LazyLock::new(|| Mutex::new(Live::new()));
 
 pub fn current() -> Tune {
+    let tune = tuned();
+    Tune { turn_invert_y: tune.turn_invert_y || crate::settings::settings().mouse_invert_y, ..tune }
+}
+
+fn tuned() -> Tune {
     let mut live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(path) = &crate::settings::settings().mouse_tune else {
         return live.tune;

@@ -517,7 +517,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     let output = (report.output[0], report.output[1]);
     let renderer = crate::frame_input::session(
         jaxe_gpu::frame::DisplayState { listed_wide: applied.listed_wide, interval_ms: interval },
-        scaling, display.upscaler, output,
+        scaling, display.upscaler, output, hooks.is_some().then_some(base),
     ).begin().context("a renderer is already active")?;
     let boot_render = scaling.reserve(output, plan.display.menu.is_some());
     let render = if shared && fsr4_applied {
@@ -592,6 +592,18 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
             // SAFETY: all retail sites were verified before starting title threads.
             unsafe { crate::shadows::place(base, sites, sun) }
                 .map_err(|why| anyhow::anyhow!("could not install directional shadows: {why}"))?;
+        }
+        let cascades = settings.display.sun_shadow_cascades.0;
+        if cascades != 0 {
+            if sun.needs_hooks() {
+                println!("sun cascades   the game's own: the chosen sun shadows need them");
+            } else {
+                // SAFETY: all retail sites were verified before starting title threads.
+                match unsafe { crate::shadows::limit_cascades(base, sites.most, cascades) } {
+                    Ok(()) => println!("sun cascades   {cascades} at most"),
+                    Err(refused) => println!("sun cascades   the game's own: {refused}"),
+                }
+            }
         }
         sun.map_fields(&mut fields);
         tracing::info!(?sun, "directional shadows at startup");
@@ -735,6 +747,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     let display = &settings.display;
     crate::vignette::set(display.vignette);
     jaxe_gpu::vk::compose::grade::set(display.colour_filter);
+    jaxe_gpu::vk::compose::grade::set_exposure(display.exposure.get());
     if display.colour_filter {
         println!("colour filter  on");
     }
@@ -761,6 +774,15 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         }
         Some(Err(refused)) => println!("heat haze      toggle unavailable: {refused}"),
         None => println!("heat haze      toggle needs the retail build"),
+    }
+    let (crowd, traffic) = (display.crowd_density.get(), display.traffic_density.get());
+    if (crowd, traffic) != (crate::population::OWN, crate::population::OWN) {
+        // SAFETY: the retail hook table was checked above, before starting title threads.
+        match hooks.and_then(|h| h.population).map(|sites| unsafe { crate::population::place(base, sites, crowd, traffic) }) {
+            Some(Ok(())) => println!("density        crowd {crowd}%, traffic {traffic}%"),
+            Some(Err(refused)) => println!("density        stays the game's own: {refused}"),
+            None => println!("density        stays the game's own: changing it needs the retail build"),
+        }
     }
     // SAFETY: the retail hook table was checked above, before starting title threads.
     match hooks.and_then(|h| h.rain).map(|globals| unsafe { crate::rain::place(base, globals) }) {

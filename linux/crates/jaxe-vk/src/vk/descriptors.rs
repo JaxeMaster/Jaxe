@@ -118,6 +118,8 @@ pub struct DescriptorExtractor {
     storage_size: usize,
     sampler_size: usize,
     max_anisotropy: f32,
+    /// `display.texture_filtering`: what the title's anisotropic samplers filter at, at least.
+    least_anisotropy: f32,
     samplers: Mutex<HashMap<SamplerDesc, (VkSampler, [u32; 4])>>,
 }
 
@@ -134,6 +136,7 @@ impl DescriptorExtractor {
         destroy_sampler: PFN_vkDestroySampler,
         props: &ash::vk::PhysicalDeviceDescriptorBufferPropertiesEXT<'_>,
         max_anisotropy: f32,
+        least_anisotropy: f32,
     ) -> Self {
         Self {
             device,
@@ -144,6 +147,7 @@ impl DescriptorExtractor {
             storage_size: props.storage_image_descriptor_size,
             sampler_size: props.sampler_descriptor_size,
             max_anisotropy: max_anisotropy.clamp(1.0, 16.0),
+            least_anisotropy,
             samplers: Mutex::new(HashMap::new()),
         }
     }
@@ -243,7 +247,8 @@ impl DescriptorExtractor {
             pNext: std::ptr::null(),
             reductionMode: info.reduction_mode,
         };
-        let mut create_info = info.to_vk_create_info_with_anisotropy(self.max_anisotropy);
+        let level = f32::from_bits(info.max_anisotropy_bits).max(self.least_anisotropy).min(self.max_anisotropy);
+        let mut create_info = info.to_vk_create_info_with_anisotropy(level);
         if info.reduction_mode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE {
             create_info.pNext = std::ptr::from_ref(&reduction).cast();
         }
@@ -297,6 +302,8 @@ impl SamplerDesc {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::c_void;
+
     use super::*;
 
     #[test]
@@ -327,5 +334,26 @@ mod tests {
             ..SamplerDesc::default()
         };
         assert_eq!(unnorm.to_vk_create_info_with_anisotropy(16.0).maxAnisotropy, 4.0);
+    }
+
+    #[test]
+    fn texture_filtering_raises_the_titles_anisotropic_samplers_and_never_lowers_one() {
+        thread_local!(static ASKED: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) });
+        unsafe extern "system" fn create(_: VkDevice, info: *const VkSamplerCreateInfo, _: *const c_void, _: *mut VkSampler) -> VkResult {
+            ASKED.set(unsafe { (*info).maxAnisotropy });
+            VK_SUCCESS
+        }
+        unsafe extern "system" fn destroy(_: VkDevice, _: VkSampler, _: *const c_void) {}
+        let asked = |own: f32, card: f32, least: f32| {
+            let props = ash::vk::PhysicalDeviceDescriptorBufferPropertiesEXT::default();
+            let samplers = DescriptorExtractor::new(0, None, create, destroy, &props, card, least);
+            let desc = SamplerDesc { anisotropy_enable: own > 1.0, max_anisotropy_bits: canonical_f32_bits(own), ..SamplerDesc::default() };
+            samplers.sampler_ssharp(&desc).unwrap();
+            ASKED.get()
+        };
+        assert_eq!([1.0, 2.0, 8.0].map(|own| asked(own, 16.0, 1.0)), [1.0, 2.0, 8.0], "the title's own");
+        assert_eq!([1.0, 2.0, 8.0].map(|own| asked(own, 16.0, 4.0)), [1.0, 4.0, 8.0], "4x");
+        assert_eq!([1.0, 2.0, 8.0].map(|own| asked(own, 16.0, 16.0)), [1.0, 16.0, 16.0], "16x");
+        assert_eq!([2.0, 8.0].map(|own| asked(own, 4.0, 16.0)), [4.0, 4.0], "no more than the card can");
     }
 }

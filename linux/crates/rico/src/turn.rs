@@ -1,5 +1,6 @@
 //! Sign (title): stick right -> yaw delta negative, stick up -> pitch delta positive; mouse raw counts are +x right, +y down (`yaw += -dx * k`, `pitch += -dy * k`).
 
+use crate::settings::AutoCentre;
 use jaxe_probe::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -259,11 +260,9 @@ extern "win64" fn after_aggregate(agg: usize) {
     }
     let hold = t.turn_recentre_hold.max(0.0);
     let holding = last_move.is_some_and(|at| now.duration_since(at).as_secs_f32() < hold);
-    let vehicle_hold = t.turn_vehicle_hold.max(0.0);
-    VEHICLE_HOLDING.store(
-        moved || last_move.is_some_and(|at| now.duration_since(at).as_secs_f32() < vehicle_hold),
-        Ordering::Relaxed,
-    );
+    let rested = last_move.map(|at| now.duration_since(at).as_secs_f32());
+    let centre = crate::settings::settings().vehicle_auto_centre;
+    VEHICLE_HOLDING.store(holds_vehicle_view(centre, moved, rested, t.turn_vehicle_hold), Ordering::Relaxed);
     if moved || holding {
         // SAFETY: the game clock (image .data) and the aggregator's own two fields, on the
         // game's thread, right after the aggregator wrote them.
@@ -333,6 +332,15 @@ const BASE_EVAL_CALL: usize = 0x420_a191;
 const BASE_EVAL: usize = 0x20b_7a00;
 type BaseEval = unsafe extern "win64" fn(usize, u8);
 static VEHICLE_HOLDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `rested`: seconds since the mouse last moved, none before it first did.
+fn holds_vehicle_view(centre: AutoCentre, moved: bool, rested: Option<f32>, hold: f32) -> bool {
+    match centre {
+        AutoCentre::Auto => moved || rested.is_some_and(|s| s < hold),
+        AutoCentre::On => moved,
+        AutoCentre::Off => true,
+    }
+}
 
 unsafe extern "win64" fn base_eval(block: usize, flag: u8) {
     crate::keyboard_events::flush_pending_reorder_if_owner();
@@ -948,6 +956,16 @@ mod tests {
         assert_eq!(view_stick(&mut flick, MouseRoute::Direct, 50.0, 0.0), None);
         assert_eq!(step(&mut flick, 362, 0.0), None, "no push on re-entry");
         assert_eq!(step(&mut flick, 363, 50.0), right, "no old rest period either");
+    }
+
+    #[test]
+    fn the_view_in_a_vehicle_is_held_for_a_moment_only_while_moving_or_always() {
+        use AutoCentre::{Auto, Off, On};
+        // Never moved yet, moving, stopped within the hold, rested past it.
+        let mouse = [(false, None), (true, Some(0.0)), (false, Some(0.5)), (false, Some(1.5))];
+        for (centre, held) in [(Auto, [false, true, true, false]), (On, [false, true, false, false]), (Off, [true; 4])] {
+            assert_eq!(mouse.map(|(moved, rested)| holds_vehicle_view(centre, moved, rested, 1.0)), held, "{centre:?}");
+        }
     }
 
     #[test]

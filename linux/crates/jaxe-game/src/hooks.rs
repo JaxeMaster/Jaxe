@@ -46,6 +46,8 @@ pub struct Shadows {
     pub depth: CallSite,
     pub restriction: CallSite,
     pub restriction_writer: (usize, &'static [u8]),
+    /// The load of the most cascades the title may choose, into ecx.
+    pub most: (usize, &'static [u8; 6]),
     pub fit: CallSite,
     pub publish: CallSite,
 }
@@ -95,6 +97,7 @@ pub struct Hooks {
     pub recycle_buckets: Option<Function>,
     pub release_dependencies: Option<Function>,
     pub shadows: Option<Shadows>,
+    pub population: Option<Population>,
     pub depth_of_field: Option<DepthOfField>,
     pub glass_scene: Option<GlassScene>,
     pub slot2: Option<Slot2>,
@@ -296,6 +299,7 @@ impl Checks for Shadows {
         self.depth.entries(group, "depth", out);
         self.restriction.entries(group, "restriction", out);
         self.restriction_writer.entries(group, "restriction_writer", out);
+        (self.most.0, self.most.1 as &[u8]).entries(group, "most", out);
         self.fit.entries(group, "fit", out);
         self.publish.entries(group, "publish", out);
     }
@@ -325,7 +329,7 @@ impl Hooks {
                 site.entries(group, entry, &mut out);
             }
         }
-        groups!(shadows, tree_lod, depth_of_field, glass_scene, slot2, place_count, title_writes, frame_trace);
+        groups!(shadows, population, tree_lod, depth_of_field, glass_scene, slot2, place_count, title_writes, frame_trace);
         out
     }
 

@@ -6,13 +6,14 @@ pub struct Vignette {
     pub build_call: CallSite,
     pub values: usize,
     pub intensity: usize,
+    pub lens_flares: usize,
     pub gradient_colours: [usize; 2],
     pub gradient_factors: [usize; 2],
     pub requested: [usize; 2],
 }
 
 checks! { Vignette { build_call } ignoring {
-    values, intensity, gradient_colours, gradient_factors, requested,
+    values, intensity, lens_flares, gradient_colours, gradient_factors, requested,
 } }
 
 /// The darker edges the exposure spotmeter update (0x49_6970) adds while aiming
@@ -66,6 +67,16 @@ pub struct Rain {
 checks! { Rain { update } ignoring {
     type_count, types, blend, forced, overridden, rain_override, mission, atmospheres,
 } }
+
+/// The getters of the factors the title multiplies its ambient people and vehicles by. Each takes nothing and returns a
+/// float.
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    pub crowd: [Function; 3],
+    pub traffic: [Function; 2],
+}
+
+checks! { Population { crowd, traffic } }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DepthOfField {
