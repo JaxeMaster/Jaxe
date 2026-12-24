@@ -3,9 +3,10 @@ use jaxe_gpu::hud::{BenchmarkLayer, FrameInput, OverlayDraw};
 use rico::keyboard_events as keys;
 use std::sync::{Arc, LazyLock};
 use jaxe_game::{render_phases, resolution::{Scaling, Upscaler}};
-use jaxe_runtime::{mods, route::scene::{MARKS, PHOTOS, SHOTS}, script_hook};
+use jaxe_runtime::{mods::{self, api::title::PLAYER_PED}, route::scene::{MARKS, PHOTOS, SHOTS}, script_hook};
 
-pub fn session(display: DisplayState, scaling: Scaling, upscaler: Upscaler, output: (u32, u32)) -> Session {
+/// `image`: where the retail image is, whose player the session watches.
+pub fn session(display: DisplayState, scaling: Scaling, upscaler: Upscaler, output: (u32, u32), image: Option<usize>) -> Session {
     Session {
         display,
         world_mip_bias: Box::new(move || crate::jaxe_menu::ultrawide::world_mip_bias(scaling, upscaler, output)),
@@ -13,6 +14,7 @@ pub fn session(display: DisplayState, scaling: Scaling, upscaler: Upscaler, outp
         hud: jaxe_runtime::hud::status,
         hud_inset: jaxe_game::ultrawide::hud_inset,
         camera: || script_hook::camera().map(|camera| camera[0]),
+        loading: Box::new(move || image.is_some_and(|base| jaxe_linux::title::read(base + PLAYER_PED) == Some(0usize))),
         phase_name: render_phases::name,
     }
 }

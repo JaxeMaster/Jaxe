@@ -107,6 +107,35 @@ fn menu_uses_the_current_vrr_period_even_without_vsync_and_preserves_uncapped_an
 }
 
 #[test]
+fn the_lowest_resting_cap_in_force_spaces_the_presents_and_lets_them_go() {
+    let caps = RestCaps { paused: 60, loading: 30, background: 5 };
+    let (policy, now) = policy_at(1_000 * MS);
+    policy.set_asked(Some(10 * MS));
+    policy.set_menu_refresh(8_333_333);
+    policy.authorize(0);
+    // (case, menu open, loading, unfocused, from one present to the next)
+    let cases = [
+        ("playing", false, false, false, 10 * MS),
+        ("paused", true, false, false, 16_666_667),
+        ("the settings before the world is there", true, true, false, THIRTY),
+        ("in the background too", true, true, true, 200 * MS),
+        ("back, still loading", false, true, false, THIRTY),
+        ("playing again", false, false, false, 10 * MS),
+    ];
+    for (case, menu, loading, unfocused, want) in cases {
+        let before = now.load(Ordering::Relaxed);
+        policy.set_menu_open(menu);
+        policy.rest(caps, || loading, || unfocused);
+        policy.authorize(0);
+        assert_eq!(now.load(Ordering::Relaxed) - before, want, "{case}");
+    }
+
+    policy.set_menu_open(true);
+    policy.rest(RestCaps::default(), || unreachable!("no loading cap"), || unreachable!("no background cap"));
+    assert_eq!(policy.interval(), 8_333_333, "without caps a menu runs at the screen's refresh");
+}
+
+#[test]
 fn the_title_s_interval_is_its_rate_recovered_and_rounded_up() {
     // (case, the title's microseconds, interval in nanoseconds)
     let cases = [

@@ -1575,6 +1575,7 @@ impl VkContext {
             dev.destroy_sampler,
             &desc_buf_props,
             props.limits.max_sampler_anisotropy,
+            crate::settings::settings().texture_filtering as f32,
         );
         let sparse_images_missing = super::sparse_image::sparse_images_missing(
             q_features2.features.sparse_binding != 0,

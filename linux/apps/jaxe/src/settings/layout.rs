@@ -88,6 +88,9 @@ rows! {
             "display.frame_start" Both Live,
             "display.frame_warp" Launcher NextLaunch,
             "display.frame_latency" Both NextLaunch,
+            "display.paused_fps" Both NextLaunch,
+            "display.loading_fps" Both NextLaunch,
+            "display.background_fps" Both NextLaunch,
         ],
         "Picture": [
             "display.gamma" Both Live,
@@ -138,10 +141,14 @@ rows! {
         ],
         "Detail": [
             "display.texture_detail" Both Live,
+            "display.texture_filtering" Both NextLaunch,
             "graphics.lod_scale" Both Live,
             "graphics.grass_lod" Both Live,
             "display.tree_lod_distance" Both Live,
+            "display.crowd_density" Launcher NextLaunch,
+            "display.traffic_density" Launcher NextLaunch,
             "display.small_objects" Both Live,
+            "display.sun_shadow_cascades" Launcher NextLaunch,
         ],
         "Effects": [
             "graphics.motion_blur" Both Live,
@@ -150,6 +157,10 @@ rows! {
             "display.depth_of_field" Both Live,
             "display.heat_haze" Both Live,
             "display.rain_fix" Both Live,
+            "display.lens_flare" Both Live,
+            "display.starbursts" Both Live,
+            "display.lens_ghosts" Both Live,
+            "display.exposure" Both Live,
             "display.colour_filter" Both Live,
         ],
         "Advanced": [
@@ -166,6 +177,8 @@ rows! {
         "Mouse": [
             "input.mouse_sensitivity" Both NextLaunch,
             "input.mouse_aim_sensitivity" Both NextLaunch,
+            "input.mouse_invert_y" Both NextLaunch,
+            "input.vehicle_auto_centre" Both NextLaunch,
             "input.mouse_tune" Launcher NextLaunch,
         ],
         "Controller": [

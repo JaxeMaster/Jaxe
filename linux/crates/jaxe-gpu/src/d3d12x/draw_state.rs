@@ -42,7 +42,7 @@ impl Blend {
 }
 
 #[cfg_attr(feature = "frame-work", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct DrawState {
     pub depth_test: u32,
     pub depth_write: u32,

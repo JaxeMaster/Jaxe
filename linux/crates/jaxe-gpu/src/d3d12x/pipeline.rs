@@ -888,6 +888,7 @@ pub(crate) struct PipelineState {
     pub wave32: bool,
     pub depth_bounds: bool,
     pub lighting_part: Option<crate::host_rt::parts::Part>,
+    pub(super) lens: Option<super::lens::Light>,
     derived_parts: Option<u8>,
     depth_flags: u8,
     mesh_batch_depth: bool,
@@ -1173,6 +1174,7 @@ impl PipelineState {
             strip_cut: 0,
             root_flags: None,
             lighting_part: None,
+            lens: None,
             compute: false,
             mesh: false,
             wave32: false,
@@ -1192,6 +1194,8 @@ impl PipelineState {
             vk_cull_mode(u32_at(&template.state.rasterizer, 4)),
             vk_front_face(u32_at(&template.state.rasterizer, 8) != 0),
         );
+        let lens = template.programs.iter().find(|(stage, ..)| *stage == HwStage::Ps)
+            .and_then(|(_, code, _)| super::lens::of(code.program_id()));
         let draw_offsets = template.draw_offsets;
         let strip_cut = template.state.strip_cut;
         let depth_test = u32_at(&template.state.depth, 0) != 0;
@@ -1236,6 +1240,7 @@ impl PipelineState {
             mesh_batch_depth,
             mesh_batch_depth_stencil,
             mesh_batch_color_limit,
+            lens,
             ..Self::new(&PIPELINE_FUNCTIONS, PipelineKind::Graphics(template))
         }
     }
@@ -4372,7 +4377,7 @@ fn vgprs_from_rsrc1(rsrc1: u32, wave64: bool) -> u16 {
     (granules * if wave64 { 4 } else { 8 }).min(256) as u16
 }
 
-fn trim_native_piece(code_slice: &[u8], meta_slice: &[u8]) -> Vec<u8> {
+pub(super) fn trim_native_piece(code_slice: &[u8], meta_slice: &[u8]) -> Vec<u8> {
     let dwords = u32_at(meta_slice, 8) as usize;
     let len = if dwords > 0 && dwords * 4 <= code_slice.len() {
         dwords * 4

@@ -12,6 +12,9 @@ pub struct Settings {
     pub style: Style,
     pub key_binds: KeyBinds,
     pub mouse_tune: Option<Place>,
+    /// `input.mouse_invert_y`; the tuning file's `turn_invert_y` asks for the same.
+    pub mouse_invert_y: bool,
+    pub vehicle_auto_centre: AutoCentre,
     pub rico: Rico,
 }
 
@@ -25,6 +28,22 @@ pub enum Style {
 jaxe_core::choices!(Style {
     Style::Western => "Western",
     Style::Classic => "Classic",
+});
+
+/// `input.vehicle_auto_centre`: when the title may turn the view back behind the vehicle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoCentre {
+    /// Once the mouse has rested for the tuning file's `turn_vehicle_hold`.
+    Auto,
+    On,
+    Off,
+}
+
+jaxe_core::choices!(AutoCentre {
+    AutoCentre::Auto => "After a moment",
+    AutoCentre::On => "At once",
+    AutoCentre::Off => "Never",
 });
 
 #[derive(Debug, Clone, PartialEq)]

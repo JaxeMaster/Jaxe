@@ -112,6 +112,8 @@ pub struct Session {
     pub input: fn(Option<(u32, u32)>) -> FrameContext,
     pub hud_inset: fn(u32, u32) -> Option<i32>,
     pub camera: fn() -> Option<[f32; 3]>,
+    /// Whether the title has no player yet: its start menu, and until the world is there.
+    pub loading: Box<dyn Fn() -> bool + Send + Sync>,
     pub phase_name: fn(u32) -> Option<&'static str>,
 }
 
@@ -150,6 +152,10 @@ pub fn hud_inset(width: u32, height: u32) -> Option<i32> {
 
 pub fn camera() -> Option<[f32; 3]> {
     (SESSION.load().as_ref()?.camera)()
+}
+
+pub(crate) fn loading() -> bool {
+    SESSION.load().as_ref().is_some_and(|s| (s.loading)())
 }
 
 pub fn phase_name(id: u32) -> Option<&'static str> {

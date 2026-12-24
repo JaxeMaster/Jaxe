@@ -47,6 +47,12 @@ pub(crate) enum MenuGraphics {
         rain_fix: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         colour_filter: Option<bool>,
+        /// The lens flare, starburst and lens ghost rows; None while all are at the title's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lens_lights: Option<[f32; 3]>,
+        /// None while at the title's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exposure: Option<f32>,
         depth_of_field: bool,
         /// The live graphics rows (Texture Detail, Ray Tracing with its parts off, the geometry rows); exports from
         /// before them have none.
@@ -90,6 +96,8 @@ impl MenuGraphics {
             heat_haze: crate::heat_haze::available().then(crate::heat_haze::enabled),
             rain_fix: crate::rain::available().then(crate::rain::enabled),
             colour_filter: Some(config::colour_filter()),
+            lens_lights: Some([config::lens_flare(), config::starbursts(), config::lens_ghosts()]).filter(|&rows| rows != [1.0; 3]),
+            exposure: Some(config::exposure()).filter(|&stops| stops != 0.0),
             depth_of_field: crate::title::depth_of_field_active(),
             texture_detail: Some(config::texture_detail()),
             ray_tracing: Some(config::ray_tracing()),
@@ -501,7 +509,8 @@ fn setting_rule(key: &str) -> Option<Rule> {
         | "profiling.deep_slow_ms"
         | "profiling.bare_every" => Rule::Unsigned,
         "dev.lod_scale" | "dev.fsr_sharpness" => Rule::OptionalNumber,
-        "dev.mip_bias" | "display.perf_hud_scale" | "display.perf_hud_background" | "display.fsr_sharpness" => Rule::Number,
+        "dev.mip_bias" | "display.perf_hud_scale" | "display.perf_hud_background" | "display.fsr_sharpness"
+        | "display.lens_flare" | "display.starbursts" | "display.lens_ghosts" | "display.exposure" => Rule::Number,
         // Exports from before HDR10 passed through carry this key; they stay readable.
         "display.hdr_paper_white" => Rule::Number,
         "display.render_scale" | "display.hdr_peak" | "display.hdr_ui_white" | "display.perf_hud_alpha" | "dev.present_limit" | "dev.recording_threads" => {
@@ -530,7 +539,8 @@ fn setting_rule(key: &str) -> Option<Rule> {
         "display.output" => Rule::Output,
         "display.upscaler" => Rule::Choice(&["title", "fsr4", "fsr3", "dlss", "xess", "off"]),
         "display.frame_start" => Rule::Choice(&["off", "present_timed", "gpu_timed", "gpu_wait", "anti_lag"]),
-        "display.frame_latency" => Rule::Unsigned,
+        "display.frame_latency" | "display.paused_fps" | "display.loading_fps" | "display.background_fps"
+        | "display.texture_filtering" | "display.sun_shadow_cascades" => Rule::Unsigned,
         // Exports from before display.frame_start carry this key; they stay readable.
         "dev.anti_lag" => Rule::Bool,
         "display.upscaler_quality" => Rule::Choice(&QUALITIES),
@@ -540,7 +550,7 @@ fn setting_rule(key: &str) -> Option<Rule> {
         // Exports from before graphics.lod_scale and graphics.grass_lod carry these keys; they stay readable.
         "display.detail_distance" | "display.grass_distance" => Rule::Choice(&["full", "three_quarters", "half", "quarter"]),
         crate::settings::SmallObjects::KEY => Rule::Choice(crate::settings::SmallObjects::NAMES),
-        "display.tree_lod_distance" | "display.minimap_zoom" => Rule::Unsigned,
+        "display.tree_lod_distance" | "display.minimap_zoom" | "display.crowd_density" | "display.traffic_density" => Rule::Unsigned,
         "display.hud_scale" => Rule::Number,
         "display.hud_placement" => Rule::Choice(&["edges", "centered"]),
         "display.gamma" | "display.fov_third_person_foot" | "display.fov_third_person_vehicle"

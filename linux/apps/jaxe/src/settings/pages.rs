@@ -18,21 +18,26 @@ const PAGES: &[(&str, &[Section])] = &[
             "display.upscaler", "display.fsr4_model", "display.upscaler_quality", "display.dlss_preset",
             "display.ray_reconstruction", "display.ray_regeneration", "display.anti_aliasing",
         ]),
-        ("Frame rate", &["display.frame_interval", "display.frame_latency"]),
+        ("Frame rate", &[
+            "display.frame_interval", "display.frame_latency", "display.paused_fps", "display.loading_fps",
+            "display.background_fps",
+        ]),
         ("Memory and stability", &["run.keep_free", "run.compile_keep_free", "run.swap_max"]),
     ]),
     ("Detail", &[
         ("Textures and world", &[
-            "display.texture_detail", "graphics.lod_scale", "graphics.grass_lod", "display.tree_lod_distance",
-            "display.small_objects",
+            "display.texture_detail", "display.texture_filtering", "graphics.lod_scale", "graphics.grass_lod",
+            "display.tree_lod_distance", "display.crowd_density", "display.traffic_density", "display.small_objects",
         ]),
         ("Lighting and shadows", &[
             "display.load_ray_tracing", "display.ray_tracing", "display.ray_traced_reflections",
             "display.ray_traced_lighting", "display.ray_traced_shadows", "display.radiance_cache",
+            "display.sun_shadow_cascades",
         ]),
         ("Camera and picture", &[
             "graphics.motion_blur", "graphics.motion_blur_scale", "display.vignette", "display.depth_of_field",
-            "display.heat_haze", "display.rain_fix", "display.colour_filter", "display.fsr_sharpness",
+            "display.heat_haze", "display.rain_fix", "display.lens_flare", "display.starbursts", "display.lens_ghosts",
+            "display.exposure", "display.colour_filter", "display.fsr_sharpness",
         ]),
         ("Advanced", &["display.advanced_graphics"]),
     ]),
@@ -45,7 +50,7 @@ const PAGES: &[(&str, &[Section])] = &[
     ]),
     ("Controls", &[
         ("Input", &["input.keyboard_mouse", "input.key_binds", "title.first_person"]),
-        ("Mouse", &["input.mouse_sensitivity", "input.mouse_aim_sensitivity", "input.mouse_tune"]),
+        ("Mouse", &["input.mouse_sensitivity", "input.mouse_aim_sensitivity", "input.mouse_invert_y", "input.vehicle_auto_centre", "input.mouse_tune"]),
         ("Controller", &[
             "input.adaptive_triggers", "input.trigger_strength", "input.rumble_strength", "input.haptics_strength",
             "audio.controller_speaker", "input.light_bar_color", "input.light_bar_level", "input.light_bar_brightness",

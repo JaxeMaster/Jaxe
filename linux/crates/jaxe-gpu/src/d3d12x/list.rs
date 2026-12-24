@@ -1136,6 +1136,8 @@ const DYN_DEPTH_BOUNDS: u16 = 1 << 6;
 const DYN_DEPTH_BIAS: u16 = 1 << 7;
 const DYN_DRAW: u16 = 1 << 8;
 const DYN_ALL: u16 = u16::MAX;
+/// Beside a draw state's id: applied with its colour scaled by the lens strength.
+const LENS_SCALED: u32 = 1 << 31;
 
 struct PipelineRef(std::ptr::NonNull<pipeline::PipelineState>);
 
@@ -1171,6 +1173,8 @@ struct BindPoint {
     cull: (u32, u32),
     depth_bounds: bool,
     depth_bias: (f32, f32, f32),
+    /// What a lens pass set to less than full strength is scaled by.
+    lens: Option<f32>,
     root_obj: usize,
     root: RootPlan,
     param_bases: [u8; 64],
@@ -1199,6 +1203,7 @@ impl Default for BindPoint {
             cull: (0, 0),
             depth_bounds: false,
             depth_bias: (0.0, 0.0, 0.0),
+            lens: None,
             root_obj: 0,
             root: RootPlan::new(None, 0),
             param_bases: [u8::MAX; 64],
@@ -2294,9 +2299,10 @@ impl CommandList {
                 }
             }
             if dirty & DYN_BLEND != 0 {
-                let blend = self.blend_constants.map(f32::to_bits);
+                let constants = self.graphics.lens.map_or(self.blend_constants, |strength| [strength; 4]);
+                let blend = constants.map(f32::to_bits);
                 if a.blend != Some(blend) {
-                    (fns.cmd_set_blend_constants)(self.cmd, &self.blend_constants);
+                    (fns.cmd_set_blend_constants)(self.cmd, &constants);
                     a.blend = Some(blend);
                 }
             }
@@ -2349,9 +2355,13 @@ impl CommandList {
                     .and_then(|held| held.draw.as_deref().map(|state| (held.draw_state_id, state)));
                 #[cfg(feature = "frame-work")]
                 let draw = replay.or(draw);
-                if let Some((id, state)) = draw && a.draw_id != id {
-                    state.apply(fns, self.cmd, &mut a.draw);
-                    a.draw_id = id;
+                if let Some((id, state)) = draw {
+                    let scaled = self.graphics.lens.map(|_| super::lens::scaled(state));
+                    let id = if scaled.is_some() { id | LENS_SCALED } else { id };
+                    if a.draw_id != id {
+                        scaled.as_ref().unwrap_or(state).apply(fns, self.cmd, &mut a.draw);
+                        a.draw_id = id;
+                    }
                 }
             }
         }
@@ -2405,6 +2415,11 @@ impl CommandList {
         if !pso.compute {
             if self.depth_bias.take().is_some() {
                 dyn_dirty |= DYN_DEPTH_BIAS;
+            }
+            let lens = super::lens::below_full(pso.lens);
+            if self.graphics.lens != lens {
+                self.graphics.lens = lens;
+                dyn_dirty |= DYN_BLEND | DYN_DRAW;
             }
             if dyn_dirty != 0 {
                 self.dynamic_dirty |= dyn_dirty;

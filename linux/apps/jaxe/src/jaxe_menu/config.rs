@@ -9,10 +9,11 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use jaxe_game::frame_rate::Interval;
 use jaxe_game::graphics_settings::Graphics;
 use jaxe_game::resolution::{Output, Upscaler};
+use jaxe_gpu::d3d12x::lens::{self, Light};
 use jaxe_gpu::settings::FrameStart;
 use jaxe_gpu::external::dlss::{Active, Preset, Reconstruction};
 use jaxe_probe::Mutex;
-use crate::settings::{AntiAliasing, AspectRatio, FrameGeneration, RayTracing, SmallObjects, TextureDetail};
+use crate::settings::{AntiAliasing, AspectRatio, Exposure, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail};
 use jaxe_game::{haptics, pad_effects};
 use crate::tree_lod;
 pub use crate::tree_lod::scale as tree_lod_distance;
@@ -219,6 +220,10 @@ pub(super) fn seed() {
         FRAME_START.store(display.frame_start as i32, Ordering::SeqCst);
         crate::vignette::set(of.vignette());
         jaxe_gpu::vk::compose::grade::set(of.colour_filter());
+        jaxe_gpu::vk::compose::grade::set_exposure(of.exposure());
+        crate::vignette::set_lens_flare(display.lens_flare);
+        lens::set(Light::Starbursts, of.starbursts());
+        lens::set(Light::Ghosts, of.lens_ghosts());
         DEPTH_OF_FIELD.store(of.depth_of_field(), Ordering::SeqCst);
         ADVANCED_GRAPHICS.store(of.advanced_graphics(), Ordering::SeqCst);
         FSR4_MODEL.store(of.fsr4_model(), Ordering::SeqCst);
@@ -913,6 +918,15 @@ live! {
         bool, crate::vignette::enabled(), Some, crate::vignette::set;
     COLOUR_FILTER: colour_filter, set_colour_filter,
         bool, jaxe_gpu::vk::compose::grade::enabled(), Some, jaxe_gpu::vk::compose::grade::set;
+    EXPOSURE: exposure, set_exposure,
+        f32 as Exposure, jaxe_gpu::vk::compose::grade::exposure(), |v| Exposure::new(v).ok(),
+        |v: Exposure| jaxe_gpu::vk::compose::grade::set_exposure(v.get());
+    LENS_FLARE: lens_flare, set_lens_flare,
+        f32 as LensLight, crate::vignette::lens_flare(), |v| LensLight::new(v).ok(), crate::vignette::set_lens_flare;
+    STARBURSTS: starbursts, set_starbursts,
+        f32 as LensLight, lens::strength(Light::Starbursts), |v| LensLight::new(v).ok(), |v: LensLight| lens::set(Light::Starbursts, v.get());
+    LENS_GHOSTS: lens_ghosts, set_lens_ghosts,
+        f32 as LensLight, lens::strength(Light::Ghosts), |v| LensLight::new(v).ok(), |v: LensLight| lens::set(Light::Ghosts, v.get());
     REFRESH_SLOTS: refresh_slots, set_refresh_slots,
         bool, jaxe_gpu::vk::dlssg::refresh_slots(), Some, jaxe_gpu::vk::dlssg::set_refresh_slots;
     DEPTH_OF_FIELD: depth_of_field, set_depth_of_field,
@@ -1443,6 +1457,35 @@ mod tests {
             let got = snap(asked, steps);
             assert_eq!(got, kept, "case {name}");
             assert_eq!(written(got), shown, "case {name}: written");
+        }
+    }
+
+    #[test]
+    fn the_exposure_row_reaches_the_compositor_and_is_saved() {
+        let saved = || PENDING.lock().unwrap_or_else(|e| e.into_inner()).changes.remove(shared::EXPOSURE);
+        for (asked, kept) in [(-1.26, -1.3), (0.04, 0.0), (2.0, 2.0)] {
+            set_exposure(asked, Write::Pick);
+            assert_eq!(jaxe_gpu::vk::compose::grade::exposure(), kept as f32);
+            assert_eq!(saved(), Some(Some(toml::Value::Float(kept))));
+        }
+        set_exposure(0.0, Write::Inherit);
+        assert_eq!((exposure(), saved()), (0.0, Some(None)), "reset");
+    }
+
+    #[test]
+    fn the_lens_rows_reach_the_renderer_and_are_saved() {
+        let rows: [(&str, fn(f32, Write), fn() -> f32, Light); 3] = [
+            (shared::LENS_FLARE, set_lens_flare, lens_flare, Light::Halos),
+            (shared::STARBURSTS, set_starbursts, starbursts, Light::Starbursts),
+            (shared::LENS_GHOSTS, set_lens_ghosts, lens_ghosts, Light::Ghosts),
+        ];
+        let saved = |key| PENDING.lock().unwrap_or_else(|e| e.into_inner()).changes.remove(key);
+        for (key, set, now, light) in rows {
+            set(0.34, Write::Pick);
+            assert_eq!((now(), lens::strength(light)), (0.35, 0.35), "{key}");
+            assert_eq!(saved(key), Some(Some(toml::Value::Float(0.35))), "{key}");
+            set(1.0, Write::Inherit);
+            assert_eq!((now(), lens::strength(light), saved(key)), (1.0, 1.0, Some(None)), "{key}: reset");
         }
     }
 
