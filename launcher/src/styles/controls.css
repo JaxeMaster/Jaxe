@@ -1,0 +1,515 @@
+/* Buttons: the accent wipes in from the left on hover. */
+.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 38px;
+  padding: 0 16px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    color 200ms var(--ease),
+    border-color 200ms var(--ease);
+}
+
+.button > * {
+  position: relative;
+}
+
+.button.normal::before {
+  position: absolute;
+  inset: -1px;
+  background: var(--accent);
+  clip-path: inset(0 100% 0 0);
+  content: "";
+  transition: clip-path 200ms var(--ease);
+}
+
+.button.normal:hover:enabled {
+  border-color: var(--accent);
+  color: var(--accentfg);
+}
+
+.button.normal:hover:enabled::before {
+  clip-path: inset(0);
+  transition-duration: 280ms;
+}
+
+.button:active:enabled {
+  transform: scale(0.97);
+}
+
+.button:disabled {
+  opacity: 0.4;
+}
+
+.button.ghost {
+  padding: 0 12px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+}
+
+.button.ghost:hover:enabled {
+  background: var(--surface2);
+  color: var(--text);
+}
+
+.button.accent {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accentfg);
+}
+
+.button.accent::before {
+  position: absolute;
+  inset: -1px;
+  background: #fff;
+  content: "";
+  opacity: 0;
+  transition: opacity 200ms var(--ease);
+}
+
+.button.accent:hover:enabled::before {
+  opacity: 0.14;
+}
+
+.button.square {
+  width: 42px;
+  flex: none;
+  padding: 0;
+}
+
+/* On and off */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  border-radius: 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.toggle[aria-checked="true"] {
+  color: var(--text);
+}
+
+.toggle:disabled {
+  opacity: 0.4;
+}
+
+.toggle-track {
+  position: relative;
+  width: 50px;
+  height: 28px;
+  flex: none;
+  border: 1px solid var(--line2);
+  border-radius: 14px;
+  background: var(--surface3);
+  transition:
+    background-color 180ms,
+    border-color 180ms;
+}
+
+.toggle:hover:enabled .toggle-track {
+  border-color: var(--accent);
+}
+
+.toggle[aria-checked="true"] .toggle-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.toggle-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 180ms var(--ease);
+}
+
+.toggle[aria-checked="true"] .toggle-knob {
+  background: var(--accentfg);
+  transform: translateX(22px);
+}
+
+/* A few choices side by side */
+.seg {
+  display: grid;
+  grid-auto-columns: minmax(max-content, 1fr);
+  grid-auto-flow: column;
+  min-width: var(--least);
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface2);
+}
+
+.seg:has(:disabled) {
+  opacity: 0.4;
+}
+
+.seg-item {
+  position: relative;
+  min-height: 32px;
+  margin: 0 1px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition:
+    background-color 250ms var(--ease),
+    color 120ms;
+}
+
+.seg-item:hover:enabled {
+  background-color: var(--surface3);
+  color: var(--text);
+  transition-duration: 120ms;
+}
+
+.seg-item[aria-checked="true"],
+.seg-item[aria-checked="true"]:hover {
+  background: var(--accent-grad);
+  color: var(--accentfg);
+}
+
+/* Themes */
+.swatch-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.swatch-name {
+  min-width: 64px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.swatches {
+  display: flex;
+}
+
+.swatches-item {
+  width: 36px;
+  height: 36px;
+  margin: 0 3px;
+  padding: 3px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+}
+
+.swatches-item:hover:enabled:not([aria-checked="true"], :focus-visible) {
+  border-color: var(--line2);
+}
+
+.swatches-item[aria-checked="true"] {
+  border-color: var(--text);
+}
+
+.swatches-item:focus-visible {
+  border-color: var(--accent);
+}
+
+.swatches-item:disabled {
+  opacity: 0.4;
+}
+
+.swatch {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  border: 1px solid var(--edge);
+  border-radius: 50%;
+  background: var(--fill);
+}
+
+.swatch-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+/* Drop-down list */
+.combo-box {
+  position: relative;
+  width: 380px;
+  max-width: 100%;
+}
+
+.combo {
+  display: flex;
+  width: 100%;
+  height: 40px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+}
+
+.combo > .icon {
+  color: var(--muted);
+}
+
+.combo:hover:enabled:not(:focus) {
+  border-color: var(--line2);
+}
+
+.combo:hover:enabled > .icon {
+  color: var(--text);
+}
+
+.combo:focus {
+  border-color: var(--accent);
+}
+
+.combo[aria-expanded="true"]:enabled > .icon {
+  color: var(--accent);
+}
+
+.combo:disabled {
+  opacity: 0.4;
+}
+
+.combo-text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.combo-list {
+  position: fixed;
+  inset: auto;
+  max-width: calc(100% - 16px);
+  margin: 0;
+  padding: 5px;
+  overflow: hidden auto;
+  border: 1px solid var(--line2);
+  border-radius: 7px;
+  background: var(--surface);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 50%);
+  color: var(--text);
+  font-size: 13px;
+  animation: appear 120ms;
+}
+
+.combo-option {
+  padding: 8px 12px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.combo-option.marked {
+  background: var(--surface3);
+}
+
+.combo-option[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.combo-option.marked[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+/* Slider */
+.slider-row {
+  display: flex;
+  width: 380px;
+  max-width: 100%;
+  align-items: center;
+}
+
+.slider {
+  height: 30px;
+  min-width: 0;
+  flex: 1;
+  border-radius: 7px;
+  appearance: none;
+  background: none;
+  cursor: pointer;
+  /* The fill ends under the middle of the thumb. */
+  --end: calc(10px + (100% - 20px) * var(--part, 0));
+}
+
+.slider:disabled {
+  opacity: 0.4;
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 2.5px;
+  background: linear-gradient(90deg, var(--accent) var(--end), var(--surface3) var(--end));
+}
+
+.slider::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7.5px;
+  border: 4px solid var(--accent);
+  border-radius: 50%;
+  appearance: none;
+  background: var(--text);
+}
+
+.slider:enabled::-webkit-slider-thumb:hover {
+  border-width: 5px;
+}
+
+.slider-value {
+  width: 84px;
+  flex: none;
+  font: 600 13px var(--mono);
+  text-align: right;
+}
+
+/* Text */
+.text {
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--text);
+  cursor: text;
+  user-select: text;
+}
+
+.text::placeholder {
+  color: var(--faint);
+}
+
+.text:hover:enabled {
+  border-color: var(--line2);
+}
+
+.text:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.text:disabled {
+  opacity: 0.4;
+}
+
+.text.mono {
+  font-size: 12.5px;
+}
+
+.switches-row {
+  display: flex;
+  width: 380px;
+  max-width: 100%;
+  gap: 10px;
+}
+
+.switches-row .text {
+  flex: 1;
+}
+
+/* Check box */
+.check {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.check input {
+  position: absolute;
+  opacity: 0;
+}
+
+.check-box {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  place-items: center;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: transparent;
+}
+
+.check:hover .check-box {
+  border-color: var(--accent);
+}
+
+.check :checked + .check-box {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accentfg);
+}
+
+.check :focus-visible + .check-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.check:has(:disabled) {
+  cursor: default;
+  opacity: 0.4;
+}
+
+kbd {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid var(--line2);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--surface3);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tooltip {
+  position: fixed;
+  inset: auto;
+  width: max-content;
+  max-width: min(420px, calc(100% - 16px));
+  margin: 0;
+  padding: 9px 12px;
+  overflow: hidden;
+  border: 1px solid var(--line2);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 12.5px;
+  pointer-events: none;
+  white-space: pre-line;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}

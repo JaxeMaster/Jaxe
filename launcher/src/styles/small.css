@@ -1,0 +1,263 @@
+/* Small windows and high UI scales. Sizes are those of the content, so 150 % counts like a window two thirds as large.
+   The PowerShell launcher only narrows the help panel; here the parts make room for each other. */
+
+@container body (width < 980px) {
+  .inspector {
+    width: 274px;
+  }
+
+  .with-help:not(.hide-help) > :is(.scroll, .banner) {
+    --help: 300px;
+  }
+}
+
+/* Beside the narrow panel, a setting's name goes above its control. */
+@container body (860px <= width < 980px) {
+  .with-help:not(.hide-help) .row:not(.read-only) {
+    padding-right: 22px;
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: 12px;
+  }
+
+  .with-help:not(.hide-help) .row:not(.read-only) .row-text {
+    margin-right: 0;
+  }
+
+  .with-help:not(.hide-help) .row-control {
+    justify-content: flex-start;
+  }
+
+  .with-help:not(.hide-help) .swatch-row {
+    flex-direction: row-reverse;
+  }
+
+  .with-help:not(.hide-help) .swatch-name {
+    text-align: left;
+  }
+
+  .with-help:not(.hide-help) .toggle {
+    flex-direction: row-reverse;
+  }
+}
+
+/* No room for the panel: each setting unfolds its own help instead. */
+@container body (width < 860px) {
+  .with-help:not(.hide-help) > .inspector {
+    display: none;
+  }
+
+  .with-help:not(.hide-help) > :is(.scroll, .banner) {
+    --help: 0px;
+  }
+
+  .with-help:not(.hide-help) .row-more {
+    display: inline-flex;
+  }
+
+  .with-help:not(.hide-help) .row-help {
+    display: block;
+    padding-bottom: 6px;
+  }
+}
+
+@container body (width < 700px) {
+  .scroll {
+    padding: 8px 16px 16px 24px;
+  }
+
+  .banner:not(:empty) {
+    padding: 8px 28px 0 24px;
+  }
+
+  .page-head {
+    margin-bottom: 18px;
+  }
+
+  .row:not(.read-only) {
+    padding-right: 22px;
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: 12px;
+  }
+
+  .row:not(.read-only) .row-text {
+    margin-right: 0;
+  }
+
+  .row-control {
+    justify-content: flex-start;
+  }
+
+  .swatch-row,
+  .row-control .toggle {
+    flex-direction: row-reverse;
+  }
+
+  .swatch-name {
+    text-align: left;
+  }
+}
+
+/* The sidebar keeps its icons; their names show as tooltips. */
+@container app (width < 900px) {
+  .app {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+
+  .logo {
+    margin-left: 15px;
+  }
+
+  .logo-name,
+  .logo-plus,
+  .nav-name,
+  .sidebar-foot .version,
+  .community span {
+    display: none;
+  }
+
+  .nav {
+    scrollbar-width: none;
+  }
+
+  .nav-group {
+    height: 1px;
+    margin: 10px 14px;
+    overflow: hidden;
+    background: var(--line);
+    text-indent: 100%;
+  }
+
+  .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .nav-item > .icon {
+    margin: 0;
+  }
+
+  .nav-count {
+    position: absolute;
+    top: 1px;
+    right: 4px;
+    font-size: 10px;
+  }
+
+  .sidebar-foot {
+    justify-items: center;
+    grid-template-columns: 1fr;
+    padding: 8px 0;
+  }
+
+  .sidebar-foot .button {
+    width: 40px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .titlebar {
+    padding-left: 24px;
+  }
+
+  .dock {
+    margin: 10px 16px 14px;
+  }
+}
+
+@container app (width < 760px) {
+  .play {
+    min-width: 150px;
+  }
+
+  .play-text {
+    margin-right: 0;
+  }
+
+  .play-key,
+  .dock-more,
+  .dock-head .eyebrow {
+    display: none;
+  }
+
+  .search kbd {
+    display: none;
+  }
+}
+
+/* Low windows: the page gets the height. */
+@container app (height < 600px) {
+  .app {
+    grid-template-rows: 52px minmax(0, 1fr) auto;
+  }
+
+  .logo {
+    margin-block: 10px 10px;
+  }
+
+  .nav-item,
+  .nav-pill {
+    height: 34px;
+  }
+
+  .search {
+    height: 36px;
+    margin-top: 8px;
+  }
+
+  .preview-label {
+    margin-top: 14px;
+  }
+
+  .page-head {
+    margin: 0 0 16px;
+  }
+
+  .page-head h1 {
+    font-size: 26px;
+  }
+
+  .dock {
+    margin-block: 8px 10px;
+    padding: 6px 6px 6px 12px;
+    border-radius: 14px;
+  }
+
+  .dock-icon {
+    width: 36px;
+    height: 36px;
+  }
+
+  .dock-more {
+    display: none;
+  }
+
+  .play {
+    height: 44px;
+  }
+
+  .toast {
+    bottom: 8px;
+  }
+}
+
+@container dialog (width < 640px) {
+  .guide-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .switch-table th:nth-child(1) {
+    width: auto;
+  }
+
+  /* The box below the table has the text of the picked switch. */
+  .switch-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+
+  .switch-insert .text {
+    width: auto;
+    min-width: 120px;
+    flex: 1;
+  }
+}

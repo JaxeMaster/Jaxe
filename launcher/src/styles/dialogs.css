@@ -1,0 +1,260 @@
+.dialog {
+  width: var(--width);
+  max-width: calc(100% - 32px);
+  height: var(--height, fit-content);
+  max-height: calc(100% - 32px);
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line2);
+  background: var(--bg);
+  box-shadow: 0 16px 60px rgb(0 0 0 / 55%);
+  color: var(--text);
+}
+
+.dialog[open] {
+  display: flex;
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+.dialog-head {
+  display: flex;
+  height: 54px;
+  flex: none;
+  justify-content: space-between;
+}
+
+.dialog-head h2 {
+  align-self: center;
+  margin-left: 24px;
+  overflow: hidden;
+  font: 600 15px var(--display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  margin: 4px 24px 0;
+  container: dialog / inline-size;
+}
+
+.dialog-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 20px 24px 22px;
+}
+
+.dialog-foot .button {
+  min-width: 104px;
+}
+
+.question {
+  display: flex;
+  gap: 18px;
+  overflow: auto;
+}
+
+.question-icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.question p {
+  padding-top: 2px;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+/* Keys */
+.guide {
+  overflow: auto;
+}
+
+.guide-note {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.guide-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.guide-card {
+  margin-bottom: 14px;
+  padding: 18px 20px 9px;
+}
+
+.guide-card h3 {
+  margin-bottom: 12px;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.keys > div {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, var(--keys)) minmax(0, 1fr);
+  margin-bottom: 9px;
+}
+
+.keys dd {
+  margin: 2px 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.keys kbd {
+  max-width: calc(100% - 10px);
+}
+
+/* Switches */
+.switches {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* In a low window the whole body scrolls, not only the table. */
+.switch-table {
+  flex: 1 0 170px;
+  padding: 0 6px 8px;
+  overflow: hidden auto;
+}
+
+.switch-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  table-layout: fixed;
+}
+
+.switch-table th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: 12px 12px 10px;
+  background: var(--surface);
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.switch-table th:nth-child(1) {
+  width: 262px;
+}
+
+.switch-table th:nth-child(2) {
+  width: 150px;
+}
+
+.switch-table td {
+  padding: 9px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-table td:first-child {
+  border-radius: 6px 0 0 6px;
+  font-weight: 600;
+}
+
+.switch-table td:last-child {
+  border-radius: 0 6px 6px 0;
+}
+
+.switch-table td:nth-child(n + 2) {
+  color: var(--muted);
+}
+
+.switch-table td.own {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.switch-table tbody tr {
+  cursor: pointer;
+}
+
+.switch-table tbody tr:hover td {
+  background: var(--surface2);
+}
+
+.switch-table tr[aria-selected="true"] td,
+.switch-table tr[aria-selected="true"]:hover td {
+  background: var(--accent-soft);
+}
+
+.switch-table tr:focus-visible {
+  outline-offset: -2px;
+}
+
+.switch-about {
+  max-height: 110px;
+  flex: none;
+  margin-top: 14px;
+  padding: 14px 18px;
+  overflow: auto;
+  font-size: 13px;
+}
+
+.switch-about h3 {
+  margin-bottom: 4px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.switch-about h3:empty {
+  display: none;
+}
+
+.switch-insert {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.switch-insert label {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.switch-insert .text {
+  width: 320px;
+}
+
+.switch-status {
+  min-width: 200px;
+  flex: 1;
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}

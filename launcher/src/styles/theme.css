@@ -1,0 +1,26 @@
+/* theme.ts sets the thirteen colours of the picked theme on :root (--bg, --side, --surface, ...). Everything derived
+   from them is here, as Set-UiTheme in release/jaxe.ps1 derives it; its alpha values are in 255ths. */
+:root {
+  --accent-soft: color-mix(in srgb, var(--accent) calc(38 / 255 * 100%), transparent);
+  --accent-faint: color-mix(in srgb, var(--accent) calc(18 / 255 * 100%), transparent);
+  --accent-grad: linear-gradient(90deg, var(--accent2), var(--accent));
+  --accent-grad-down: linear-gradient(180deg, var(--accent), var(--accent2));
+  --row-hover: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) calc(64 / 255 * 100%), transparent),
+    color-mix(in srgb, var(--accent) calc(20 / 255 * 100%), transparent) 45%,
+    color-mix(in srgb, var(--text) calc(12 / 255 * 100%), transparent)
+  );
+  --good: #5cc08a;
+  --warn: #e3b341;
+  --bad: #e5646a;
+  --warn-soft: color-mix(in srgb, var(--warn) calc(31 / 255 * 100%), transparent);
+
+  /* These fonts come with Windows and are not shipped; elsewhere the system's own take their place. */
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  --ease: cubic-bezier(0.33, 1, 0.68, 1);
+  color-scheme: dark;
+}
