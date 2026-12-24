@@ -3313,7 +3313,11 @@ void main() {
             ? f2uSat(clamp(uintBitsToFloat(0x3d800000u) * float(probe_score), 0.0, 1.0) * 255.0)
             : 0u;
         uvec4 uav_180 = table_vsharp(5u, 0x0180u);
+#if defined(JAXE_GFX11) || defined(JAXE_GFX12)
+        fmt_store(uav_180, probe_id, uvec4(val));
+#else
         rawBufStore4(F_BUF_FMT, uav_180, 0u, 0u, probe_id, 0u, uvec4(val));
+#endif
     }
 }
 #else

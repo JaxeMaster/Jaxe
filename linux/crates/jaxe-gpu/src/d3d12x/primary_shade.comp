@@ -1,4 +1,7 @@
 #version 460
+#if defined(JAXE_GFX11) || defined(JAXE_GFX12)
+#extension GL_GOOGLE_include_directive : require
+#endif
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -63,8 +66,16 @@ const uint F_BUF_SCALAR         = 0x00080009u; // dim=BUFFER(9) | SCALAR
 const uint F_BUF_FMT            = 0x00100009u; // dim=BUFFER(9) | FORMAT
 const uint F_BUF_ATOMIC_ADD     = 0x00040029u; // dim=BUFFER(9) | op=ADD(2) | COHERENT
 
-const uint SAMPLER_MAX_LOD      = 0x00c00000u;
-const uint SAMPLER_CUBE_WRAP    = 0x10000000u;
+#ifdef JAXE_GFX12
+#define SAMPLER_MAX_LOD 0x01800000u
+#else
+#define SAMPLER_MAX_LOD 0x00c00000u
+#endif
+#ifdef JAXE_GFX11
+#define SAMPLER_CUBE_WRAP 0x00000000u
+#else
+#define SAMPLER_CUBE_WRAP 0x10000000u
+#endif
 const uvec4 S_CLAMP_LIN_14      = uvec4(0x00000092u, SAMPLER_MAX_LOD, SAMPLER_CUBE_WRAP | 0x04500000u, 0u);
 const uvec4 S_CLAMP_LIN_18      = uvec4(0x00000092u, SAMPLER_MAX_LOD, SAMPLER_CUBE_WRAP | 0x08500000u, 0u);
 const uvec4 S_BORDER_LIN_18     = uvec4(0x000001b6u, SAMPLER_MAX_LOD, SAMPLER_CUBE_WRAP | 0x08500000u, 0u);
@@ -109,10 +120,14 @@ TSharp bindless_tsharp(uint idx) {
 
 uvec4 struct_to_raw(uvec4 d) {
     uint stride = max(bitfieldExtract(d.y, 16, 14), 1u);
+#if defined(JAXE_GFX11) || defined(JAXE_GFX12)
+    return uvec4(d.x, d.y & 65535u, d.z * stride, 0x30016facu);
+#else
     uint w1 = d.y & 0xc000ffffu;
     uint w2 = d.z * stride;
     uint w3 = (d.w & 0xcfffffffu) | RAW_W3_OOB;
     return uvec4(d.x, w1, w2, w3);
+#endif
 }
 
 uint sbuf_u1(uvec4 d, uint off) { return rawBufLoad1(F_BUF_SCALAR, d, 0u, off, 0u, 0u); }
@@ -128,10 +143,49 @@ uvec2 buf_u2(uvec4 d, uint voff) { return rawBufLoad2(F_BUF_RAW, d, voff, 0u, 0u
 uvec3 buf_u3(uvec4 d, uint voff) { return rawBufLoad3(F_BUF_RAW, d, voff, 0u, 0u, 0u); }
 uvec4 buf_u4(uvec4 d, uint voff) { return rawBufLoad4(F_BUF_RAW, d, voff, 0u, 0u, 0u); }
 
+#if defined(JAXE_GFX11) || defined(JAXE_GFX12)
+#include "typed_buffer_gfx12.glsl"
+
+uint typed_offset(TypedBuf b, uvec4 d, uint idx) {
+    return recordOffset(b, idx + bitfieldExtract(d.w, 23, 1) * gl_SubgroupInvocationID);
+}
+
+uint fmt_u1(uvec4 d, uint idx) {
+    TypedBuf b = typedBuf(d, false);
+    uint off = typed_offset(b, d, idx);
+    uint x = rawBufLoad1(F_BUF_FMT, b.desc, off, 0u, 0u, 0u);
+    return b.fillW && off == 0x80000000u ? 0u : x;
+}
+
+float fmt_f1(uvec4 d, uint idx) { return uintBitsToFloat(fmt_u1(d, idx)); }
+
+uvec3 fmt_load(uvec4 d, uint idx, bool xyz) {
+    TypedBuf b = typedBuf(d, false);
+    uint channels = (formatInfo(bitfieldExtract(d.w, 12, 7)) >> 5) & 7u;
+    uvec2 sel = uvec2(d.w >> 3, d.w >> 6) & 7u;
+    bvec2 missing = greaterThanEqual(sel, uvec2(channels + 4u));
+    uvec2 fill = mix(uvec2(0), uvec2(1), equal(sel, uvec2(7)));
+    sel = channels == 0u ? uvec2(0) : mix(sel, fill, missing);
+    b.desc.w = bitfieldInsert(b.desc.w, sel.x | (sel.y << 3), 3, 6);
+    uint off = typed_offset(b, d, idx);
+    uvec3 v = xyz ? rawBufLoad3(F_BUF_FMT, b.desc, off, 0u, 0u, 0u)
+                  : uvec3(rawBufLoad2(F_BUF_FMT, b.desc, off, 0u, 0u, 0u), 0u);
+    if (off == 0x80000000u) {
+        if (b.fillW) v.x = 0u;
+        if (missing.x && fill.x != 0u) v.y = 0u;
+        if (missing.y && fill.y != 0u) v.z = 0u;
+    }
+    return v;
+}
+
+uvec2 fmt_u2(uvec4 d, uint idx) { return fmt_load(d, idx, false).xy; }
+vec3 fmt_f3(uvec4 d, uint idx) { return uintBitsToFloat(fmt_load(d, idx, true)); }
+#else
 float fmt_f1(uvec4 d, uint idx) { return uintBitsToFloat(rawBufLoad1(F_BUF_FMT, d, 0u, 0u, idx, 0u)); }
 uint fmt_u1(uvec4 d, uint idx) { return rawBufLoad1(F_BUF_FMT, d, 0u, 0u, idx, 0u); }
 uvec2 fmt_u2(uvec4 d, uint idx) { return rawBufLoad2(F_BUF_FMT, d, 0u, 0u, idx, 0u); }
 vec3 fmt_f3(uvec4 d, uint idx) { return uintBitsToFloat(rawBufLoad3(F_BUF_FMT, d, 0u, 0u, idx, 0u)); }
+#endif
 
 vec4 sample2D_lz(TSharp t, uvec4 s, vec2 uv) {
     return rawSample(F_SAMPLE_2D_LZ, t, s, vec4(uv, 0.0, 0.0), vec4(0.0), vec4(0.0), vec4(0.0), 0u);
@@ -3271,7 +3325,14 @@ void main() {
             uint wave_sum = subgroupAdd(score);
             if (subgroupElect()) {
                 uvec4 uav_180 = table_vsharp(5u, 0x0180u);
+#if defined(JAXE_GFX11) || defined(JAXE_GFX12)
+                uvec4 atomic_180 = uvec4(uav_180.x, uav_180.y & 0x3fffffffu, uav_180.z,
+                                         (uav_180.w & 0x30000000u) | 0x00016facu);
+                uint atomic_idx = probe_id + bitfieldExtract(uav_180.w, 23, 1) * gl_SubgroupInvocationID;
+                rawBufAtomicAdd(F_BUF_ATOMIC_ADD, atomic_180, 0u, 0u, atomic_idx, 0u, wave_sum);
+#else
                 rawBufAtomicAdd(F_BUF_ATOMIC_ADD, uav_180, 0u, 0u, probe_id, 0u, wave_sum);
+#endif
             }
         }
     }

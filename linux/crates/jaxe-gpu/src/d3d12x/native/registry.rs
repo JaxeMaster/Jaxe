@@ -110,6 +110,20 @@ shaders! {
         lds_dwords: 0,
         uses_raw_desc: true,
     }
+    vehicle_skin4("vehicle.mesh", ["-DJAXE_SKIN4"]) {
+        stage: Mesh,
+        matches: vehicle_skin4_gfx103::matches,
+        architectures: &[Architecture::Rdna4],
+        lds_dwords: 0,
+        uses_raw_desc: true,
+    }
+    vehicle_nodeform("vehicle.mesh", ["-DJAXE_NO_DEFORM"]) {
+        stage: Mesh,
+        matches: vehicle_nodeform_gfx103::matches,
+        architectures: &[Architecture::Rdna4],
+        lds_dwords: 0,
+        uses_raw_desc: true,
+    }
     vehicle_gfx103("vehicle.mesh", ["-DJAXE_GFX103"]) {
         stage: Mesh,
         matches: vehicle::matches,
@@ -618,10 +632,28 @@ shaders! {
         automatic: true,
     }
 
+    irradiance_cache_shade_gfx12("irradiance_cache_shade_verify.comp", ["-DJAXE_GFX12", "-DIRRADIANCE_CACHE_SHADE"]) {
+        stage: Compute(Raw, F32),
+        matches: compute::SHADE,
+        architectures: &[Architecture::Rdna4],
+        lds_dwords: 0,
+        uses_raw_desc: true,
+        automatic: true,
+    }
+
     primary_shade_gfx103("primary_shade.comp", []) {
         stage: Compute(Raw, F32),
         matches: compute::PRIMARY_SHADE,
         architectures: &[Architecture::Rdna2],
+        lds_dwords: 0,
+        uses_raw_desc: true,
+        automatic: true,
+    }
+
+    primary_shade_gfx12("primary_shade.comp", ["-DJAXE_GFX12"]) {
+        stage: Compute(Raw, F32),
+        matches: compute::PRIMARY_SHADE,
+        architectures: &[Architecture::Rdna4],
         lds_dwords: 0,
         uses_raw_desc: true,
         automatic: true,

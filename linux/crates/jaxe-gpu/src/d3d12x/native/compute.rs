@@ -603,5 +603,17 @@ mod tests {
         assert!(shader.architectures == [Architecture::Rdna2]);
         assert!(shader.uses_raw_desc);
         assert!(shader.automatic);
+
+        for name in ["irradiance_cache_shade_gfx12", "primary_shade_gfx12"] {
+            let shader = SHADERS.iter().find(|s| s.name == name).unwrap();
+            assert!(shader.architectures == [Architecture::Rdna4], "{name}");
+            assert!(shader.uses_raw_desc, "{name}");
+            assert!(shader.automatic, "{name}");
+        }
+        for name in ["vehicle_skin4", "vehicle_nodeform"] {
+            let shader = SHADERS.iter().find(|s| s.name == name).unwrap();
+            assert!(shader.architectures == [Architecture::Rdna4], "{name}");
+            assert!(shader.uses_raw_desc, "{name}");
+        }
     }
 }
