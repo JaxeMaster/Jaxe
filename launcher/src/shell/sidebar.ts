@@ -45,12 +45,13 @@ export function sidebar(app: App) {
     ...items.flatMap(({ page, item }) => (page.heading ? [h("h2", { class: "nav-group" }, t(page.heading)), item] : [item])),
   );
 
-  // Buttons for things this launcher cannot do yet stay where they belong and say so.
-  const later = (options: { class: string; label: string; why: string }, ...content: (Node | string)[]) => {
-    const element = h("button", { class: `button ghost ${options.class}`, attrs: { type: "button", "aria-disabled": "true", "aria-label": options.label }, onclick: () => app.toast(options.why, "E946") }, ...content);
-    setTip(element, options.why);
-    return element;
-  };
+  const version = h(
+    "button",
+    { class: "button ghost version", attrs: { type: "button", "aria-label": `${t("ui.version")} ${app.version}` }, onclick: () => app.tool("Switch Version") },
+    h("span", { class: "version-label" }, t("ui.version"), icon("E70D", 12)),
+    h("span", { class: "version-number" }, app.version || "–"),
+  );
+  setTip(version, t("tool.Switch Version"));
   const element = h(
     "aside",
     { class: "sidebar" },
@@ -59,12 +60,8 @@ export function sidebar(app: App) {
     h(
       "footer",
       { class: "sidebar-foot" },
-      later(
-        { class: "version", label: `${t("ui.version")} ${app.version}`, why: t("app.versions") },
-        h("span", { class: "version-label" }, t("ui.version"), icon("E70D", 12)),
-        h("span", { class: "version-number" }, app.version || "–"),
-      ),
-      later({ class: "square update", label: t("tool.Check Updates"), why: t("app.update") }, icon("E895", 16)),
+      version,
+      button({ glyph: "E895", label: t("tool.Check Updates"), look: "ghost", class: "square update", click: () => app.tool("Check Updates") }),
       button({ text: t("ui.fluxerServer"), glyph: "E8BD", look: "ghost", class: "community", click: () => app.open("community") }),
     ),
   );

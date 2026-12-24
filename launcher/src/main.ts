@@ -4,6 +4,8 @@ import { ask } from "./controls/dialog.ts";
 import { startTooltips } from "./controls/tooltip.ts";
 import { openShell, type Place, type Shell } from "./shell/shell.ts";
 import { languageCode, languageTag, setLanguage, t } from "./state/i18n.ts";
+import { FactStore } from "./state/facts.ts";
+import { Jobs } from "./state/jobs.ts";
 import { rows } from "./state/schema.ts";
 import { Settings, type Snapshot, type Update } from "./state/settings.ts";
 import { scaleFor } from "./theme/scale.ts";
@@ -39,6 +41,10 @@ async function start(): Promise<void> {
   let receive: (snapshot: Snapshot) => void = (snapshot) => (early = snapshot);
   let early: Snapshot | undefined;
   await bridge.onSettings((snapshot) => receive(snapshot));
+  const facts = new FactStore({});
+  await bridge.onFact((name, value) => facts.receive(name, value));
+  const jobs = new Jobs();
+  await bridge.onJob((news) => jobs.receive(news));
 
   let boot: Boot;
   try {
@@ -51,6 +57,7 @@ async function start(): Promise<void> {
     return;
   }
 
+  for (const [name, value] of Object.entries(boot.facts)) if (!(name in facts.known)) facts.receive(name, value);
   const settings = new Settings(boot.settings, bridge.save);
   const value = (key: string) => settings.values[key] ?? "";
   applyTheme(value("Theme"));
@@ -59,7 +66,7 @@ async function start(): Promise<void> {
   startTooltips(new AbortController().signal);
 
   let shell: Shell;
-  const open = (place: Place) => openShell(host, { bridge, frame, settings, version: boot.version, rx6000: boot.rx6000, start: place });
+  const open = (place: Place) => openShell(host, { bridge, frame, settings, facts, jobs, version: boot.version, rx6000: boot.rx6000, start: place });
   shell = open({ page: "Play", query: "", scroll: 0 });
   const rescale = startScale(frame, () => value("UiScale"));
 
@@ -90,7 +97,10 @@ async function start(): Promise<void> {
   receive = (snapshot) => settings.receive(snapshot);
   if (early) receive(early);
 
-  frame.onClose(async () => (await settings.flush()) || (await ask(t("app.closeUnsaved"))));
+  frame.onClose(async () => {
+    if (!(await settings.flush()) && !(await ask(t("app.closeUnsaved")))) return false;
+    return !jobs.now || (await ask(t("app.closeWorking")));
+  });
 }
 
 void start();

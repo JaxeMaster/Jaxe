@@ -1,7 +1,6 @@
-// What the launcher knows about its settings. schema/settings.json is made from release/jaxe.ps1 by `pnpm sync`;
-// schema/ported.json names the pages this launcher can already edit. The Rust side reads the same two files.
+// What the launcher knows about its settings. schema/settings.json is made from release/jaxe.ps1 by `pnpm sync`.
+// The Rust side reads the same file.
 import settings from "../../schema/settings.json" with { type: "json" };
-import portedFile from "../../schema/ported.json" with { type: "json" };
 
 export type Kind = "toggle" | "seg" | "combo" | "slider" | "swatch" | "text";
 
@@ -57,5 +56,3 @@ export interface Placed {
 export const rows: ReadonlyMap<string, Placed> = new Map(
   schema.pages.flatMap((page) => page.sections.flatMap((section) => section.rows.map((row) => [row.key, { row, section, page }] as const))),
 );
-
-export const isPorted = (page: Page): boolean => portedFile.pages.includes(page.key);

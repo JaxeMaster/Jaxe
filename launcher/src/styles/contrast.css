@@ -46,7 +46,7 @@
   }
 
   .button:disabled,
-  .play[aria-disabled="true"] {
+  .play:disabled {
     color: GrayText;
   }
 }

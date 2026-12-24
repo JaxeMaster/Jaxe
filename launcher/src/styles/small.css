@@ -13,13 +13,13 @@
 
 /* Beside the narrow panel, a setting's name goes above its control. */
 @container body (860px <= width < 980px) {
-  .with-help:not(.hide-help) .row:not(.read-only) {
+  .with-help:not(.hide-help) .row {
     padding-right: 22px;
     grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
     row-gap: 12px;
   }
 
-  .with-help:not(.hide-help) .row:not(.read-only) .row-text {
+  .with-help:not(.hide-help) .row .row-text {
     margin-right: 0;
   }
 
@@ -73,13 +73,13 @@
     margin-bottom: 18px;
   }
 
-  .row:not(.read-only) {
+  .row {
     padding-right: 22px;
     grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
     row-gap: 12px;
   }
 
-  .row:not(.read-only) .row-text {
+  .row .row-text {
     margin-right: 0;
   }
 

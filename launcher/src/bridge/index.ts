@@ -1,6 +1,6 @@
 import type { Bridge, Frame } from "./types.ts";
 
-export type { Boot, Bridge, Frame, Item } from "./types.ts";
+export type { Boot, Bridge, Frame, Item, JobNews, Question, Refusal } from "./types.ts";
 
 /** The real backend inside the app; sample data in a browser and in the macOS app, which has none. */
 export async function connect(): Promise<{ bridge: Bridge; frame: Frame }> {

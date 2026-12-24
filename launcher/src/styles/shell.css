@@ -242,11 +242,6 @@
   color: var(--accent);
 }
 
-/* What is not ported yet stays in its place, dimmed. */
-.button[aria-disabled="true"] {
-  opacity: 0.6;
-}
-
 /* Title bar */
 .titlebar {
   display: flex;
@@ -628,8 +623,18 @@
   flex: none;
   place-items: center;
   border-radius: 8px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.dock-icon[data-state="ready"] {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.dock-icon[data-state="running"] {
+  background: var(--surface2);
+  color: var(--text);
 }
 
 .dock-text {
@@ -676,7 +681,7 @@
   font-weight: 600;
 }
 
-.dock-more::before {
+.dock-more:not(:empty)::before {
   color: var(--faint);
   content: "   ·   ";
   white-space: pre;
@@ -701,8 +706,19 @@
   color: var(--accentfg);
 }
 
-.play[aria-disabled="true"] {
+.play:disabled {
   opacity: 0.45;
+}
+
+/* The game runs: a neutral button, whose key cap would be drawn for the accent. */
+.play.live {
+  border: 1px solid var(--line2);
+  background: var(--surface2);
+  color: var(--text);
+}
+
+.play.live > :is(.icon, .play-key) {
+  display: none;
 }
 
 .play-text {

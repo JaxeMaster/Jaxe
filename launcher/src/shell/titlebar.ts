@@ -13,10 +13,12 @@ export interface TitlebarOptions {
   /** Called shortly after typing stops, and at once when the box is emptied. */
   search(query: string): void;
   toast(text: string, glyph?: string): void;
+  /** Ends with the window's contents. */
+  signal: AbortSignal;
 }
 
 /** The search box and the window buttons. The rest of the bar moves the window. */
-export function titlebar({ frame, preview, search, toast }: TitlebarOptions) {
+export function titlebar({ frame, preview, search, toast, signal }: TitlebarOptions) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const typed = () => {
     box.classList.toggle("filled", input.value !== "");
@@ -48,7 +50,7 @@ export function titlebar({ frame, preview, search, toast }: TitlebarOptions) {
   frame.onMaximized((maximized) => {
     maximize.replaceChildren(icon(maximized ? "E923" : "E922", 16));
     maximize.setAttribute("aria-label", t(maximized ? "app.restore" : "app.maximize"));
-  });
+  }, signal);
 
   const label = h("span", { class: "preview-label" }, t("app.preview"));
   setTip(label, t("app.previewTip"));

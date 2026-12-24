@@ -3,8 +3,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { afterEach, test } from "node:test";
 import { choiceText, has, hint, helpParagraphs, languageTag, setLanguage, t, upper } from "../src/state/i18n.ts";
 import { rows, schema } from "../src/state/schema.ts";
-import { strings } from "../src/strings.ts";
-import { sources } from "./sources.mjs";
+import { strings } from "../src/strings/index.ts";
+import { rustSources, sources } from "./sources.mjs";
 
 const folder = new URL("../src/locales/", import.meta.url);
 const locales = Object.fromEntries(readdirSync(folder).map((name) => [name.replace(".json", ""), JSON.parse(readFileSync(new URL(name, folder), "utf8"))]));
@@ -22,20 +22,26 @@ test("own texts do not hide texts of the PowerShell launcher", () => {
   assert.deepEqual(Object.keys(strings).filter((key) => keys.has(key.toLowerCase())), []);
 });
 
-test("every text the window asks for exists, and every own text is asked for", () => {
-  const code = sources().join("\n");
-  const asked = [...code.matchAll(/\bt\(\s*"([^"]+)"/g)].map((m) => m[1]);
+test("every text the window and the backend ask for exists, and every own text is asked for", () => {
+  const rust = rustSources().map((file) => file.replace(/#\[cfg\(test\)\]\s*mod tests[^]*$/, ""));
+  const code = [...sources(), ...rust].join("\n");
+  const asked = [...code.matchAll(/\b(?:t\(|text!\()\s*"([^"]+)"/g)].map((m) => m[1]);
   assert.ok(asked.length > 40);
   assert.deepEqual(asked.filter((key) => !has(key)), []);
-  const built = /^app\.(notPorted\.|found\.|none$|missing$|unreadable$)/;
-  const body = code.replace(/export const strings = \{[^]*?\} as const;/, "");
-  assert.deepEqual(Object.keys(strings).filter((key) => !built.test(key) && !body.includes(`"${key}"`)), []);
+  // Keys put together at run time.
+  const built = /^app\.(none|missing|unreadable)$/;
+  assert.deepEqual(Object.keys(strings).filter((key) => !built.test(key) && !code.includes(`"${key}"`)), []);
+});
+
+test("an own text belongs to one file", () => {
+  const dir = new URL("../src/strings/", import.meta.url);
+  const keys = readdirSync(dir).filter((name) => name.endsWith(".json")).flatMap((name) => Object.keys(JSON.parse(readFileSync(new URL(name, dir), "utf8"))));
+  assert.deepEqual(keys.filter((key, i) => keys.indexOf(key) !== i), []);
 });
 
 test("pages, sections, settings, tools and fixes all have their texts", () => {
   const keys = [
     ...schema.pages.flatMap((page) => [`nav.${page.key}`, `page.${page.key}.title`, `page.${page.key}.sub`, ...page.sections.map((s) => `sec.${s.title}`)]),
-    ...schema.pages.filter((page) => !page.settings).map((page) => `app.notPorted.${page.key}`),
     ...[...rows.keys()].flatMap((key) => [`lbl.${key}`, `help.${key}`]),
     ...schema.tools.flatMap(({ name }) => [`tool.${name}`, `tooldesc.${name}`]),
     ...schema.fixes.flatMap(({ key }) => [`fix.${key}.title`, `fix.${key}.desc`]),

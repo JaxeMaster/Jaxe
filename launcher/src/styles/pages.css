@@ -134,59 +134,6 @@
   grid-area: help;
 }
 
-.row.read-only {
-  min-height: 48px;
-  padding-block: 10px;
-}
-
-.row.read-only .row-name {
-  font-size: 13.5px;
-  font-weight: 400;
-}
-
-.row-value {
-  grid-area: control;
-  color: var(--muted);
-  font-weight: 600;
-  text-align: right;
-}
-
-/* What is not here yet */
-.notice {
-  display: flex;
-  gap: 14px;
-  margin-bottom: 26px;
-  padding: 16px 20px;
-  border: 1px solid var(--line2);
-  border-radius: 16px;
-  background: var(--accent-faint);
-  line-height: 20px;
-}
-
-.notice .icon {
-  color: var(--accent);
-}
-
-.notice strong {
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.notice p {
-  margin-top: 3px;
-  color: var(--muted);
-}
-
-.tag {
-  margin-left: 12px;
-  padding: 1px 8px 2px;
-  border-radius: 5px;
-  background: var(--surface3);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-
 /* Tools and fixes */
 .cards {
   display: grid;
@@ -196,8 +143,20 @@
 
 .tool {
   display: flex;
+  align-items: flex-start;
   gap: 16px;
   padding: 16px 18px;
+  text-align: left;
+  transition: border-color 200ms var(--ease), background-color 200ms var(--ease);
+}
+
+.tool:hover:not([aria-disabled="true"]) {
+  border-color: var(--line2);
+  background: var(--surface2);
+}
+
+.tool[aria-disabled="true"] {
+  opacity: 0.6;
 }
 
 .tool-icon {
@@ -211,12 +170,14 @@
   color: var(--accent);
 }
 
-.tool h3 {
+.tool-name {
+  display: block;
   font-size: 14.5px;
   font-weight: 600;
 }
 
-.tool p {
+.tool-about {
+  display: block;
   margin-top: 5px;
   color: var(--muted);
   font-size: 12.5px;

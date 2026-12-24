@@ -103,7 +103,7 @@ export function openSwitchesGuide(app: App): void {
   const body = h(
     "div",
     { class: "switches" },
-    h("p", { class: "guide-note" }, t("sw.note"), " ", t("app.swStock")),
+    h("p", { class: "guide-note" }, t("sw.note")),
     h(
       "div",
       { class: "card switch-table" },

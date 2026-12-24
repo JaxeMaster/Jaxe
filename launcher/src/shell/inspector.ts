@@ -7,8 +7,9 @@ import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { openSwitchesGuide } from "../pages/guides.ts";
 import { choiceText, helpParagraphs, t, upper } from "../state/i18n.ts";
-import { isPorted, rows } from "../state/schema.ts";
-import { availability, changesFor, isChanged, shown } from "../state/values.ts";
+import { availability, baseOf, isChanged } from "../state/rules.ts";
+import { rows } from "../state/schema.ts";
+import { changesFor, shown } from "../state/values.ts";
 
 function valueBox(name: string, text: string, changed: boolean): HTMLElement {
   const value = h("dd", {}, text);
@@ -18,19 +19,21 @@ function valueBox(name: string, text: string, changed: boolean): HTMLElement {
 
 /** The values, the way back to the default and the help of a setting. */
 export function helpDetails(app: App, key: string): HTMLElement[] {
-  const { row, page } = rows.get(key)!;
+  const { row } = rows.get(key)!;
+  const world = app.world();
+  const base = baseOf(row, world);
   const { values, editable } = app.settings;
-  const changed = isChanged(row, values);
+  const changed = isChanged(row, world);
   const parts: HTMLElement[] = [
     h(
       "dl",
       { class: "values" },
       valueBox(t("ui.now"), choiceText(key, shown(row, values)), changed),
-      valueBox(t("ui.default"), choiceText(key, key === "Language" ? "English" : row.base), false),
+      valueBox(t("ui.default"), choiceText(key, key === "Language" ? "English" : base), false),
     ),
   ];
-  if (changed && isPorted(page) && editable && availability(row, values, app.rx6000).enabled) {
-    parts.push(button({ text: t("ui.resetSetting"), glyph: "E777", class: "wide reset", click: () => app.edit(changesFor(row, row.base)) }));
+  if (changed && editable && availability(row, world).enabled) {
+    parts.push(button({ text: t("ui.resetSetting"), glyph: "E777", class: "wide reset", click: () => app.edit(changesFor(row, base)) }));
   }
   parts.push(h("div", { class: "help" }, ...helpParagraphs(key).map((text) => h("p", {}, text))));
   if (key === "Extra") parts.push(button({ text: t("btn.switches"), glyph: "E8FD", click: () => openSwitchesGuide(app) }));

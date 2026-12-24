@@ -1,7 +1,9 @@
-// The launcher without a backend, for a plain browser and for macOS: sample settings that live as long as the page.
+// The launcher without a backend, for a plain browser and for macOS: sample settings that live as long as the page, and
+// the areas' own stand-ins for what the backend does.
+import { previews, type Stage, type World } from "../areas/preview.ts";
 import { defaults, rows } from "../state/schema.ts";
 import type { FileState, SaveError, Snapshot } from "../state/settings.ts";
-import type { Bridge, Frame } from "./types.ts";
+import type { Bridge, Frame, JobNews, Refusal } from "./types.ts";
 
 /** A few changed settings, so counts and dots have something to show. */
 const sample = {
@@ -15,6 +17,8 @@ const sample = {
   D_texture_detail: "full",
 };
 
+class Cancelled extends Error {}
+
 export function previewBridge(): Bridge {
   const values: Record<string, string> = { Ultrawide: "Off", CheckUpdatesOnPlay: "Off" };
   for (const key of rows.keys()) values[key] = defaults[key] ?? "";
@@ -23,12 +27,66 @@ export function previewBridge(): Bridge {
   let state: FileState = "ready";
   let refuse: SaveError | undefined;
   let tell: (snapshot: Snapshot) => void = () => {};
+  let tellFact: (name: string, value: unknown) => void = () => {};
+  let tellJob: (news: JobNews) => void = () => {};
   const snapshot = (): Snapshot => ({ serial, state, values: { ...values } });
+
+  const facts: Record<string, unknown> = Object.assign({}, ...Object.values(previews).map((area) => area.facts));
+  let jobs = 0;
+  let live: { id: number; cancel(): void; answer(number: number, button: number | null): void } | undefined;
+
+  function job(name: string, work: (stage: Stage) => Promise<Awaited<ReturnType<Parameters<World["job"]>[1]>>>): number {
+    if (live) throw { kind: "busy" } satisfies Refusal;
+    const id = ++jobs;
+    let stop: (error: Cancelled) => void = () => {};
+    const stopped = new Promise<never>((_, reject) => (stop = reject));
+    stopped.catch(() => {});
+    let questions = 0;
+    let answered: (button: number | null) => void = () => {};
+    live = { id, cancel: () => stop(new Cancelled()), answer: (number, button) => number === questions && answered(button) };
+    tellJob({ type: "started", id, name });
+    const stage: Stage = {
+      step: (text, part) => tellJob({ type: "step", id, text, part: part ?? null }),
+      ask: (question) => {
+        const answer = new Promise<number | null>((resolve) => (answered = resolve));
+        tellJob({ type: "question", id, number: ++questions, question });
+        return Promise.race([answer, stopped]);
+      },
+      pause: (milliseconds) => Promise.race([new Promise<void>((resolve) => setTimeout(resolve, milliseconds)), stopped]),
+    };
+    const end = (news: Pick<JobNews & { type: "ended" }, "outcome" | "lines" | "text">) => {
+      live = undefined;
+      tellJob({ type: "ended", id, name, ...news });
+      refresh();
+    };
+    // Not before the caller has the number.
+    setTimeout(() => {
+      work(stage).then(
+        (text) => end({ outcome: "done", lines: [], text: text ?? null }),
+        (error: unknown) => {
+          if (error instanceof Cancelled) return end({ outcome: "cancelled", lines: [], text: null });
+          const { lines } = { lines: [], ...(error as Partial<Refusal>) };
+          if (!lines.length) console.error(error);
+          end({ outcome: "failed", lines, text: null });
+        },
+      );
+    });
+    return id;
+  }
+
+  const world: World = {
+    values,
+    change: (changes) => (Object.assign(values, changes), serial++, tell(snapshot()), refresh()),
+    fact: (name, value) => ((facts[name] = value), tellFact(name, value)),
+    job,
+  };
+  const refresh = () => Object.values(previews).forEach((area) => area.refresh?.(world));
 
   // For trying out, from the browser's console, what only another program or a full disk can cause.
   Object.assign(window, {
     jaxePreview: {
-      outside: (changes: Record<string, string>) => (Object.assign(values, changes), serial++, tell(snapshot())),
+      outside: world.change,
+      fact: world.fact,
       state: (next: FileState) => ((state = next), serial++, tell(snapshot())),
       failSaves: (error?: SaveError) => (refuse = error),
       values: () => ({ ...values }),
@@ -37,18 +95,32 @@ export function previewBridge(): Bridge {
 
   return {
     preview: true,
-    boot: async () => ({ version: "preview", rx6000: false, settings: snapshot() }),
+    boot: async () => {
+      refresh();
+      return { version: "2026.12.24.1", rx6000: false, settings: snapshot(), facts: { ...facts } };
+    },
     save: async (changes) => {
       if (refuse) throw refuse;
       Object.assign(values, changes);
       serial++;
+      refresh();
       return snapshot();
     },
     open: async (item) => {
       if (item === "bindings") throw "missing";
       throw "failed";
     },
+    run: async (name, input) => {
+      const at = name.indexOf(".");
+      const action = previews[name.slice(0, at)]?.actions?.[name.slice(at + 1)];
+      if (!action) throw { kind: "unknown" } satisfies Refusal;
+      return (await action(input as never, world)) ?? null;
+    },
+    answer: (id, number, button) => live?.id === id && live.answer(number, button),
+    cancel: () => live?.cancel(),
     onSettings: async (listener) => void (tell = listener),
+    onFact: async (listener) => void (tellFact = listener),
+    onJob: async (listener) => void (tellJob = listener),
   };
 }
 

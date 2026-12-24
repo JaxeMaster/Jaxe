@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
-import ported from "../schema/ported.json" with { type: "json" };
-import { defaults, isPorted, rows, schema } from "../src/state/schema.ts";
+import { defaults, rows, schema } from "../src/state/schema.ts";
 import { themeOf } from "../src/theme/theme.ts";
 import { scaleFor } from "../src/theme/scale.ts";
-import { sources } from "./sources.mjs";
+import { rustSources, sources } from "./sources.mjs";
 
 const src = new URL("../src/", import.meta.url);
 
@@ -24,16 +23,9 @@ test("every row can show its base value", () => {
   }
 });
 
-test("the ported pages and rows exist, and only pages with settings are editable", () => {
-  const editable = schema.pages.filter(isPorted);
-  assert.deepEqual(editable.map((page) => page.key), ported.pages);
-  assert.ok(editable.every((page) => page.settings && page.sections.length));
-  for (const key of ported.rows) assert.ok(key in defaults, key);
-});
-
-test("every ported row has a control kind the window can draw", () => {
+test("every row has a control kind the window can draw", () => {
   const drawn = readFileSync(new URL("pages/row.ts", src), "utf8");
-  for (const { row, page } of rows.values()) if (isPorted(page)) assert.match(drawn, new RegExp(`\\b${row.kind}\\b`), row.key);
+  for (const { row } of rows.values()) assert.match(drawn, new RegExp(`\\b${row.kind}\\b`), row.key);
 });
 
 test("every icon the schema and the window name is shipped", () => {
@@ -42,12 +34,12 @@ test("every icon the schema and the window name is shipped", () => {
   const files = readdirSync(new URL("icons/", src)).filter((name) => name.endsWith(".svg"));
   for (const [glyph, name] of Object.entries(glyphs)) assert.ok(files.includes(`${name}.svg`), `${glyph}: ${name}.svg`);
 
-  const code = sources().join("\n");
+  const code = [...sources(), ...rustSources()].join("\n");
   const used = [
     ...schema.pages.map((page) => page.icon),
     ...schema.tools.map((tool) => tool.icon),
     ...schema.fixes.map((fix) => fix.icon),
-    ...[...code.matchAll(/(?:icon\(|glyph: |, )"(E[0-9A-F]{3})"/g)].map((m) => m[1]),
+    ...[...code.matchAll(/[(\s:]"(E[0-9A-F]{3})"/g)].map((m) => m[1]),
   ];
   assert.deepEqual([...new Set(used)].filter((glyph) => !glyphs[glyph]), []);
   assert.deepEqual(files.filter((name) => !Object.values(glyphs).includes(name.slice(0, -4))), [], "icons nobody uses");

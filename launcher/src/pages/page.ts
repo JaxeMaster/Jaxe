@@ -1,104 +1,128 @@
-// The pages: the finished ones with live settings, the others with what they will hold.
+// The pages: settings in cards, with what the areas add above and between, and the pages the areas make themselves.
 import type { App } from "../app.ts";
+import { each } from "../areas/index.ts";
 import { button } from "../controls/button.ts";
 import { ask } from "../controls/dialog.ts";
+import { setTip } from "../controls/tooltip.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { allCards, type Card } from "../state/entries.ts";
-import { choiceText, t, upper } from "../state/i18n.ts";
-import { isPorted, type Page, type Row } from "../state/schema.ts";
-import { isChanged, resetChanges, shown } from "../state/values.ts";
+import { t, upper } from "../state/i18n.ts";
+import { visible } from "../state/rules.ts";
+import type { Page } from "../state/schema.ts";
+import { resetChanges } from "../state/values.ts";
 import { openKeybindsGuide, openSwitchesGuide } from "./guides.ts";
-import { rowHelp, settingRow, type View } from "./row.ts";
+import { settingRow, type View } from "./row.ts";
 
 export const pageName = (page: Page) => t(`nav.${page.key}`);
 
-function pageHead(title: string, text: string, ...actions: HTMLElement[]): HTMLElement {
+export function pageHead(title: string, text: string, ...actions: HTMLElement[]): HTMLElement {
   return h("header", { class: "page-head" }, h("div", {}, h("h1", {}, title), h("p", {}, text)), actions.length > 0 && h("div", { class: "page-actions" }, ...actions));
 }
 
-function card(title: string, views: readonly View[]): HTMLElement {
-  return h("section", { class: "section" }, h("h2", { class: "eyebrow" }, upper(title)), h("div", { class: "card rows" }, ...views.map((view) => view.element)));
-}
-
-/** A setting of a page that is not ported: what is saved, without a control. */
-function readOnlyRow(app: App, row: Row): View {
-  const value = h("span", { class: "row-value" });
-  const dot = h("span", { class: "dot", attrs: { role: "img", "aria-label": t("ui.changed") } });
-  const own = rowHelp(app, row.key);
-  const element = h(
-    "div",
-    { class: "row read-only", attrs: { "data-key": row.key }, onpointerenter: () => app.describe(row.key) },
-    h("div", { class: "row-text" }, h("div", { class: "row-name" }, dot, h("span", {}, t(`lbl.${row.key}`)))),
-    value,
-    own.more,
-    own.help,
-  );
+/** A heading with a card of rows under it. It is gone while all of its rows are. */
+export function section(title: string, rows: readonly View[]): View {
+  const element = h("section", { class: "section" }, title && h("h2", { class: "eyebrow" }, upper(title)), h("div", { class: "card rows" }, ...rows.map((view) => view.element)));
   return {
     element,
     sync: () => {
-      dot.hidden = !isChanged(row, app.settings.values);
-      value.textContent = choiceText(row.key, shown(row, app.settings.values));
-      own.sync(element);
+      for (const view of rows) view.sync();
+      element.hidden = rows.every((view) => view.element.hidden);
     },
+    close: () => rows.forEach((view) => view.close?.()),
   };
 }
 
-export const rowView = (app: App, page: Page, row: Row): View => (isPorted(page) ? settingRow(app, row) : readOnlyRow(app, row));
-
-/** The box that says a page or a group of cards cannot be used yet. */
-export function notPorted(text: string): HTMLElement {
-  return h("div", { class: "notice" }, icon("E90F", 20), h("div", {}, h("strong", {}, t("app.notPorted")), h("p", {}, text)));
+function toolCard(app: App, { name, id, glyph, text }: Card): View {
+  const key = id.replace(/^Tools\//, "");
+  const [tool] = each("tools", key);
+  let working = false;
+  const element = h(
+    "button",
+    {
+      class: "card tool",
+      attrs: { type: "button" },
+      onclick: async () => {
+        const why = tool?.blocked?.(app);
+        if (!tool || why) return app.toast(why ?? t("app.actionFailed"), "E946");
+        if (working) return;
+        working = true;
+        sync();
+        try {
+          await tool.run(app);
+        } finally {
+          working = false;
+          sync();
+        }
+      },
+    },
+    h("span", { class: "tool-icon" }, icon(glyph, 18)),
+    h("span", { class: "tool-text" }, h("span", { class: "tool-name" }, name), h("span", { class: "tool-about" }, text)),
+  );
+  const sync = () => {
+    const why = tool?.blocked?.(app);
+    element.setAttribute("aria-disabled", String(!tool || working || !!why));
+    setTip(element, why);
+  };
+  return { element, sync };
 }
 
-export function cardGrid(cards: readonly Card[]): HTMLElement {
-  return h(
-    "ul",
-    { class: "cards" },
-    ...cards.map(({ glyph, name, text }) => h("li", { class: "card tool" }, h("span", { class: "tool-icon" }, icon(glyph, 18)), h("div", {}, h("h3", {}, name), h("p", {}, text)))),
-  );
+/** Tools side by side. */
+export function toolGrid(app: App, cards: readonly Card[]): View {
+  const views = cards.map((card) => toolCard(app, card));
+  return {
+    element: h("div", { class: "cards" }, ...views.map((view) => view.element)),
+    sync: () => views.forEach((view) => view.sync()),
+  };
 }
 
 async function resetPage(app: App, page: Page): Promise<void> {
   if (!(await ask(t("msg.resetTab")))) return;
-  app.edit(resetChanges(page.sections.flatMap((section) => section.rows)));
+  app.edit(resetChanges(page.sections.flatMap((s) => s.rows).filter((row) => visible(row, app.world()))));
   app.toast(t("ui.tabReset", pageName(page)), "E777");
 }
 
 function settingsPage(app: App, page: Page): View {
-  const ported = isPorted(page);
-  const views: View[] = [];
-  const sections = page.sections.map((section) => {
-    const own = section.rows.map((row) => rowView(app, page, row));
-    views.push(...own);
-    return card(t(`sec.${section.title}`), own);
-  });
+  const above = each("above", page.key)
+    .flat()
+    .map((extra) => extra(app));
+  const sections = page.sections.map((own) => section(t(`sec.${own.title}`), own.rows.map((row) => settingRow(app, row))));
   const reset = button({ text: t("btn.resetTab"), glyph: "E777", look: "ghost", click: () => void resetPage(app, page) });
-  const actions: HTMLElement[] = [];
+  const actions = each("actions", page.key).flatMap((make) => make(app));
   if (page.key === "System" || page.key === "Controls") {
     actions.push(button({ text: t("btn.controls").replace(/^\?\s*/, ""), glyph: "E765", click: () => openKeybindsGuide(app) }));
   }
   if (page.key === "System") actions.push(button({ text: t("btn.switches"), glyph: "E8FD", click: () => openSwitchesGuide(app) }));
-  if (ported) actions.push(reset);
+  const parts = [...above, ...sections];
   return {
-    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`), ...actions), !ported && notPorted(t("app.notPorted.settings")), ...sections),
+    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`), ...actions, reset), ...parts.map((view) => view.element)),
     sync: () => {
       reset.disabled = !app.settings.editable;
-      for (const view of views) view.sync();
+      for (const view of parts) view.sync();
     },
+    close: () => parts.forEach((view) => view.close?.()),
   };
 }
 
-function cardPage(page: Page): View {
+function toolsPage(app: App): View {
   const groups = Map.groupBy(
-    allCards().filter((item) => item.page === page.key),
+    allCards().filter((item) => item.page === "Tools"),
     (item) => item.group,
   );
-  const parts = [...groups].map(([group, cards]) => h("section", { class: "section" }, group && h("h2", { class: "eyebrow" }, upper(group)), cardGrid(cards)));
+  const grids = [...groups].map(([group, cards]) => ({ group, view: toolGrid(app, cards) }));
   return {
-    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`)), notPorted(t(`app.notPorted.${page.key}`)), ...parts),
-    sync: () => {},
+    element: h("div", {}, ...grids.map(({ group, view }) => h("section", { class: "section" }, h("h2", { class: "eyebrow" }, upper(group)), view.element))),
+    sync: () => grids.forEach(({ view }) => view.sync()),
   };
 }
 
-export const pageView = (app: App, page: Page): View => (page.settings ? settingsPage(app, page) : cardPage(page));
+export function pageView(app: App, page: Page): View {
+  if (page.settings) return settingsPage(app, page);
+  const parts = page.key === "Tools" ? [toolsPage(app)] : each("pages", page.key).map((make) => make(app));
+  const actions = each("actions", page.key).flatMap((make) => make(app));
+  return {
+    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`), ...actions), ...parts.map((view) => view.element)),
+    sync: () => parts.forEach((view) => view.sync()),
+    close: () => parts.forEach((view) => view.close?.()),
+  };
+}

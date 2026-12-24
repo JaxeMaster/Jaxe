@@ -7,11 +7,17 @@ import { schema } from "../state/schema.ts";
 import { isOn } from "../state/values.ts";
 import { tweaks, type Counts } from "./sidebar.ts";
 
-/** The bar at the bottom. Starting the game is not ported, so Play explains instead of pretending. */
-export function dock(app: App) {
+/** For how long the game runs, as the eyebrow of the dock says it. */
+function since(start: number): string {
+  const minutes = Math.floor((Date.now() - start) / 60_000);
+  if (minutes < 1) return t("ui.runJust");
+  return minutes < 60 ? t("ui.runMin", minutes) : t("ui.runHour", Math.floor(minutes / 60), minutes % 60);
+}
+
+/** The bar at the bottom: what Play will start, and Play itself. A running job shows in place of the text. */
+export function dock(app: App, job: HTMLElement, signal: AbortSignal) {
   let first: string | undefined;
-  const why = `${t("app.play")}. ${t("app.playSub")}`;
-  const explain = () => app.toast(why, "E946");
+  const run = () => void app.run("start.play");
   const chip = h("button", { class: "tweak-chip", attrs: { type: "button" }, onclick: () => first && app.show(first) });
   const updates = h("input", {
     attrs: { type: "checkbox" },
@@ -21,38 +27,60 @@ export function dock(app: App) {
   const label = t("tool.Check Updates");
   const check = h("label", { class: "check" }, updates, h("span", { class: "check-box" }, icon("E73E", 14)), h("span", { class: "check-text" }, label === "Check Updates" ? "Check for updates" : label));
   setTip(check, t("ui.checkOnPlayTip"));
+  const playText = h("span", { class: "play-text" });
   const play = h(
     "button",
-    { class: "play", attrs: { type: "button", "aria-disabled": "true", "aria-keyshortcuts": "F5" }, onclick: explain },
+    { class: "play", attrs: { type: "button", "aria-keyshortcuts": "F5" }, onclick: run },
     icon("E768", 21),
-    h("span", { class: "play-text" }, upper(t("btn.play").replace(/\s*-\s*F5$/, ""))),
+    playText,
     h("span", { class: "play-key", attrs: { "aria-hidden": "true" } }, "F5"),
   );
-  setTip(play, why);
-  const status = h("button", { class: "dock-icon", attrs: { type: "button", "aria-label": t("nav.Play") }, onclick: () => app.show("Play") }, icon("E946", 22));
+  const status = h("button", { class: "dock-icon", attrs: { type: "button" }, onclick: () => app.show("Play") });
+  const eyebrow = h("span", { class: "eyebrow" });
+  const [what, how] = [h("strong"), h("span", { class: "dock-more" })];
+  const summary = h("p", { class: "dock-summary" }, what, how);
+  const text = h("div", { class: "dock-text" }, h("div", { class: "dock-head" }, eyebrow, chip), summary);
 
-  return {
-    element: h(
-      "section",
-      { class: "dock", attrs: { "aria-label": t("nav.Play") } },
-      status,
-      h(
-        "div",
-        { class: "dock-text" },
-        h("div", { class: "dock-head" }, h("span", { class: "eyebrow" }, t("footer.launchWith")), chip),
-        h("p", { class: "dock-summary" }, h("strong", {}, t("app.play")), h("span", { class: "dock-more" }, t("app.playSub"))),
-      ),
-      check,
-      play,
-    ),
-    play: explain,
-    sync: (counts: Counts) => {
+  function sync(counts?: Counts): void {
+    if (counts) {
       const total = [...counts.values()].reduce((sum, n) => sum + n, 0);
       first = schema.pages.find((page) => counts.get(page.key))?.key;
       chip.hidden = !total;
       chip.textContent = tweaks(total);
-      updates.checked = isOn(app.settings.values, "CheckUpdatesOnPlay");
-      updates.disabled = !app.settings.editable;
-    },
+    }
+    updates.checked = isOn(app.settings.values, "CheckUpdatesOnPlay");
+    updates.disabled = !app.settings.editable;
+
+    const { launch, game } = app.facts.known;
+    const running = game?.running ?? false;
+    const ready = game?.folder === "ok";
+    const state = running ? "running" : ready ? "ready" : "setup";
+    if (status.dataset.state !== state) {
+      status.dataset.state = state;
+      status.replaceChildren(icon({ running: "E7FC", ready: "E73E", setup: "E7BA" }[state], 20));
+      const name = t({ running: "ui.runTitle", ready: "ui.ready", setup: "ui.setup" }[state]);
+      status.setAttribute("aria-label", name);
+      setTip(status, name);
+    }
+    eyebrow.textContent = running ? upper(`${t("ui.runTitle")}  ·  ${since(game!.since ?? Date.now())}`) : t("footer.launchWith");
+    const [start = "", rest = ""] = (launch?.summary ?? "").split(/\s+\|\s+(.*)/s);
+    what.textContent = start.trim() || t(ready ? "ui.ready" : "ui.setup");
+    how.textContent = rest.trim();
+    setTip(summary, launch?.summary ?? "");
+
+    play.classList.toggle("live", running);
+    playText.textContent = upper(running ? t("ui.runChip") : t("btn.play").replace(/\s*-\s*F5$/, ""));
+    setTip(play, running ? t("ui.runTip") : "");
+    const busy = app.jobs.now !== undefined;
+    play.disabled = busy || app.settings.state === "none";
+    text.hidden = busy;
+  }
+
+  const clock = setInterval(() => app.facts.known.game?.running && sync(), 20_000);
+  signal.addEventListener("abort", () => clearInterval(clock));
+  return {
+    element: h("section", { class: "dock", attrs: { "aria-label": t("nav.Play") } }, status, text, job, check, play),
+    play: () => play.click(),
+    sync,
   };
 }

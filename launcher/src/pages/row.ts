@@ -1,5 +1,6 @@
 // One setting on a page: its name, the first sentence of its help, and its control.
 import type { App } from "../app.ts";
+import { each } from "../areas/index.ts";
 import { button } from "../controls/button.ts";
 import { combo } from "../controls/combo.ts";
 import { segmented, swatches } from "../controls/radio.ts";
@@ -11,7 +12,8 @@ import type { Control, ControlOptions } from "../controls/types.ts";
 import { h, newId } from "../dom.ts";
 import { helpParagraphs, hint, t } from "../state/i18n.ts";
 import type { Row } from "../state/schema.ts";
-import { availability, changesFor, choices, isChanged, isOn, shown } from "../state/values.ts";
+import { availability, isChanged, visible } from "../state/rules.ts";
+import { changesFor, choices, isOn, shown } from "../state/values.ts";
 import { openSwitchesGuide } from "./guides.ts";
 import { helpDetails } from "../shell/inspector.ts";
 
@@ -19,6 +21,8 @@ export interface View {
   element: HTMLElement;
   /** Shows the settings as they are now. */
   sync(): void;
+  /** Ends what it started, before it is taken away. */
+  close?(): void;
 }
 
 function control(app: App, row: Row, options: ControlOptions): Control {
@@ -76,6 +80,7 @@ export function settingRow(app: App, row: Row): View {
   const line = h("p", { class: "row-hint", attrs: { id: about } });
 
   const own = rowHelp(app, row.key);
+  const under = each("under", row.key).map((extra) => extra(app));
 
   const element = h(
     "div",
@@ -84,20 +89,26 @@ export function settingRow(app: App, row: Row): View {
     h("div", { class: "row-control" }, input.element),
     own.more,
     own.help,
+    ...under.map((view) => view.element),
   );
 
   return {
     element,
     sync: () => {
+      const world = app.world();
+      element.hidden = !visible(row, world);
+      if (element.hidden) return;
       const { values, editable } = app.settings;
-      const { enabled, why } = availability(row, values, app.rx6000);
+      const { enabled, why } = availability(row, world);
       const text = why ? t(why) : hint(row.key);
-      dot.hidden = !isChanged(row, values);
+      dot.hidden = !isChanged(row, world);
       line.textContent = text;
       line.hidden = !text;
       input.show(shown(row, values), choices(row, values));
       input.enable(enabled && editable);
       own.sync(element);
+      for (const view of under) view.sync();
     },
+    close: () => under.forEach((view) => view.close?.()),
   };
 }

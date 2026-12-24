@@ -1,6 +1,6 @@
 // The texts, from src/locales/*.json. English is complete; the other languages fall back to it.
 import english from "../locales/en.json" with { type: "json" };
-import { strings } from "../strings.ts";
+import { strings } from "../strings/index.ts";
 import { schema } from "./schema.ts";
 import { withoutStar } from "./values.ts";
 
@@ -47,6 +47,14 @@ export function t(key: string, ...values: (string | number)[]): string {
   const text = find(key) ?? key;
   return values.length ? text.replace(/\{(\d+)\}/g, (all, n) => String(values[Number(n)] ?? all)) : text;
 }
+
+/** A text the backend names: its key and what goes into it, which can be texts again. */
+export interface Text {
+  key: string;
+  args: (string | Text)[];
+}
+
+export const say = ({ key, args }: Text): string => t(key, ...args.map((arg) => (typeof arg === "string" ? arg : say(arg))));
 
 export const upper = (text: string) => text.toLocaleUpperCase(languageTag());
 

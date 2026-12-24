@@ -4,12 +4,19 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { Bridge, Frame } from "./types.ts";
 
+const on = async <T>(event: string, listener: (payload: T) => void) => void (await listen<T>(event, ({ payload }) => listener(payload)));
+
 export const tauriBridge: Bridge = {
   preview: false,
   boot: () => invoke("boot"),
   save: (changes) => invoke("save_settings", { changes }),
   open: (item) => invoke("open_item", { item }),
-  onSettings: async (listener) => void (await listen("settings-changed", (event) => listener(event.payload as Parameters<typeof listener>[0]))),
+  run: (name, input) => invoke("run", { name, input }),
+  answer: (job, number, button) => void invoke("answer", { job, number, button }),
+  cancel: () => void invoke("cancel"),
+  onSettings: (listener) => on("settings-changed", listener),
+  onFact: (listener) => on<{ name: string; value: unknown }>("fact", ({ name, value }) => listener(name, value)),
+  onJob: (listener) => on("job", listener),
 };
 
 export function tauriFrame(): Frame {
@@ -19,9 +26,9 @@ export function tauriFrame(): Frame {
     minimize: () => void window.minimize(),
     toggleMaximize: () => void window.toggleMaximize(),
     close: () => void window.close(),
-    onMaximized: (listener) => {
+    onMaximized: (listener, signal) => {
       const tell = async () => listener(await window.isMaximized());
-      void window.onResized(() => void tell());
+      void window.onResized(() => void tell()).then((stop) => (signal.aborted ? stop() : signal.addEventListener("abort", stop)));
       void tell();
     },
     onClose: (mayClose) =>

@@ -20,11 +20,14 @@ export interface DialogOptions {
   height?: number;
   body: Node;
   buttons: DialogButton[];
+  /** Closes it from outside, with -1. */
+  signal?: AbortSignal;
 }
 
 /** Opens a dialog over the window. Resolves with the index of the button that closed it, -1 for Esc or the cross. */
-export function openDialog({ title, width, height, body, buttons }: DialogOptions): Promise<number> {
+export function openDialog({ title, width, height, body, buttons, signal }: DialogOptions): Promise<number> {
   return new Promise((resolve) => {
+    if (signal?.aborted) return resolve(-1);
     const id = newId("title");
     let answer = -1;
     const close = (index: number) => {
@@ -55,6 +58,7 @@ export function openDialog({ title, width, height, body, buttons }: DialogOption
     if (height) dialog.style.setProperty("--height", `${height}px`);
     document.body.append(dialog);
     dialog.showModal();
+    signal?.addEventListener("abort", () => dialog.open && close(-1));
   });
 }
 

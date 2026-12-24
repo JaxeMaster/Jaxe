@@ -1,0 +1,214 @@
+/* The parts of src/pages/parts.ts, and what a running job shows. */
+.panel {
+  padding: 18px 20px;
+}
+
+.chip {
+  display: inline-block;
+  padding: 1px 8px 2px;
+  border-radius: 5px;
+  background: var(--surface3);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.chip.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chip.good,
+.item-icon.good {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.chip.warn,
+.item-icon.warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.chip.bad,
+.item-icon.bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 14px 24px;
+}
+
+.facts dt {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.facts dd {
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.action-row {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.item-icon {
+  display: grid;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--surface2);
+  color: var(--muted);
+}
+
+.item-icon.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.item-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.item-title {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.item-about {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.item-list > .item {
+  padding: 12px 0;
+}
+
+.item-list > .item + .item {
+  border-top: 1px solid var(--line);
+}
+
+.note {
+  display: flex;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.note > .icon {
+  margin-top: 1px;
+}
+
+.note.warn > .icon {
+  color: var(--warn);
+}
+
+.note.bad > .icon {
+  color: var(--bad);
+}
+
+.note.accent > .icon {
+  color: var(--accent);
+}
+
+.dialog-body > .item-list {
+  overflow: hidden auto;
+}
+
+/* A job in the dock */
+.job {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 18px;
+  margin: 0 22px 0 16px;
+}
+
+.job-line {
+  display: flex;
+  gap: 14px;
+  font-weight: 600;
+}
+
+.job-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-amount {
+  color: var(--muted);
+  font: 12.5px var(--mono);
+}
+
+.job-bar {
+  height: 4px;
+  grid-row: 2;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface3);
+}
+
+.job-bar > span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 150ms linear;
+}
+
+.job-bar.unknown > span {
+  width: 30%;
+  animation: job 1.4s ease-in-out infinite;
+}
+
+@keyframes job {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(340%);
+  }
+}
+
+.job > .button {
+  grid-row: 1 / 3;
+  grid-column: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job-bar.unknown > span {
+    width: 100%;
+    opacity: 0.5;
+  }
+}

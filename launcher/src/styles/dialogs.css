@@ -75,6 +75,20 @@
   color: var(--accent);
 }
 
+.question.warning .question-icon {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.question.error .question-icon {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.question p + p {
+  margin-top: 8px;
+}
+
 .question p {
   padding-top: 2px;
   font-size: 14px;
