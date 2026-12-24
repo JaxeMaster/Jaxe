@@ -677,6 +677,8 @@ pub(crate) enum CopyClass {
 /// How many [`CopyClass`]es there are.
 const COPY_CLASSES: usize = 4;
 
+static JOINT_UPLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A copy the copy queue makes ([`Host::copy_send`]): `len` bytes from
 /// `offset` of upload buffer `from` to offset `at` of buffer `to` in the
 /// card's memory.
@@ -9362,15 +9364,16 @@ impl Host {
     /// behind every compute flight the card may still run: the layer copies
     /// it back behind its writers, and no rule of the title's read so far
     /// orders a CPU write into it against that.
-    fn small_send(&self, number: u64) {
+    fn small_send(&self, number: u64) -> Vec<CopyUp> {
         let _zone = jaxe_tracy::zone!("small_send");
+        let mut pending = Vec::new();
         let owned = if crate::shadow::owned_sends_waiting() {
             crate::shadow::owned_sends(number)
         } else {
             Vec::new()
         };
         if owned.is_empty() {
-            return;
+            return pending;
         }
         let (owned, up): (Vec<_>, Vec<_>) = owned
             .into_iter()
@@ -9391,7 +9394,12 @@ impl Host {
                     len: send.len,
                 })
                 .collect();
-            self.copy_send(number, &copies);
+            // Readback work must retain its position between these sends.
+            if owned.is_empty() && crate::heapfeed::queued() && self.stage_together() {
+                pending = copies;
+            } else {
+                self.copy_send(number, &copies);
+            }
             // Until this submission has finished (it is counted started),
             // whose queue runs behind the copies: the copies they go into,
             // and the upload buffers of their own (an arena's piece is kept
@@ -9404,7 +9412,7 @@ impl Host {
             }
         }
         if owned.is_empty() {
-            return;
+            return pending;
         }
         self.graphics_send(crate::queues::SEND_READBACK, |t| {
             owned
@@ -9463,6 +9471,7 @@ impl Host {
             held.push(send.copy);
         }
         keep_small(number, (lease, list), held);
+        pending
     }
 
     /// A list of the copy queue's for [`Host::copy_send`], open on one of
@@ -9856,6 +9865,13 @@ impl Host {
             && self.signalled[crate::queues::COMPUTE].load(Ordering::Relaxed) == 0
     }
 
+    fn stage_together(&self) -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        !self.direct_uploads
+            && !self.uploads_on_graphics()
+            && *ON.get_or_init(|| std::env::var("JAXE_STAGED_UPLOAD_BATCH").as_deref() == Ok("1"))
+    }
+
     fn upload_kind(&self) -> usize {
         if self.direct_uploads {
             crate::allocators::DIRECT
@@ -9900,12 +9916,14 @@ impl Host {
         }
     }
 
-    /// Common implementation for [`Host::copy_send`] and [`Host::copy_send_same`].
+    /// The last ordered_heap entries are disjoint CPU-owned writes to
+    /// one resource independent of every preceding destination.
     fn copy_send_raw<'a, T: 'a>(
         &self,
         number: u64,
         count: usize,
         same_dest: bool,
+        ordered_heap: usize,
         get: impl Fn(usize) -> (CopyClass, &'a T, &'a ID3D12Resource, u64, u64, u64),
         to_res: impl Fn(&'a T) -> &'a ID3D12Resource,
     ) {
@@ -9917,9 +9935,10 @@ impl Host {
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
             return;
         }
+        let ordinary = count - ordered_heap;
         self.order_uploads(get(0).0, |t| {
             !t.held_written.is_empty()
-                && (0..count)
+                && (0..ordinary)
                     .any(|i| t.held_written.contains(&(to_res(get(i).1).as_raw() as usize)))
         });
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
@@ -9991,11 +10010,21 @@ impl Host {
             RUNS_SCRATCH.with_borrow_mut(|rs| {
                 let t_runs = std::time::Instant::now();
                 places.clear();
-                for i in 0..count {
+                for i in 0..ordinary {
                     let (_, to_ref, _, _, at, len) = get(i);
                     places.push((to_res(to_ref).as_raw() as usize, at, len));
                 }
                 copy_runs_into(places, same_dest, rs);
+                if ordered_heap != 0 {
+                    // Append to the last list. Preserve all prefix splits
+                    // and the removal of superseded writes in that prefix.
+                    rs.runs_data.extend(ordinary..count);
+                    if let Some((_, end)) = rs.run_bounds.last_mut() {
+                        *end = rs.runs_data.len();
+                    } else {
+                        rs.run_bounds.push((0, ordered_heap));
+                    }
+                }
                 let runs_us = t_runs.elapsed().as_micros() as u64;
                 COPY_STATS[3].fetch_add(rs.runs_data.len() as u64, Ordering::Relaxed);
                 COPY_STATS[5].fetch_add(runs_us, Ordering::Relaxed);
@@ -10148,6 +10177,59 @@ impl Host {
         });
     }
 
+    /// The heap planner lends its sources through recording. Only extend
+    /// a dedicated copy batch when the heap cannot alias another write.
+    pub(crate) fn copy_send_heap<'a>(
+        &self,
+        number: u64,
+        before: &'a [CopyUp],
+        to: &'a ID3D12Resource,
+        count: usize,
+        get: impl Fn(usize) -> (&'a ID3D12Resource, u64, u64, u64),
+    ) {
+        let _zone = jaxe_tracy::zone!("copy_send_heap");
+        let mut end = 0;
+        let ordered = count > 0
+            && self.stage_together()
+            && before.iter().all(|c| {
+                matches!(c.class, CopyClass::Taken | CopyClass::Object)
+                    && c.to.as_raw() != to.as_raw()
+            })
+            && (0..count).all(|i| {
+                let (_, _, at, len) = get(i);
+                let fits = len != 0 && at >= end;
+                end = at + len;
+                fits
+            });
+        let prefix = if ordered {
+            if !before.is_empty() {
+                JOINT_UPLOADS.fetch_add(1, Ordering::Relaxed);
+            }
+            before
+        } else {
+            if !before.is_empty() {
+                self.copy_send(number, before);
+            }
+            &[]
+        };
+        self.copy_send_raw(
+            number,
+            prefix.len() + count,
+            prefix.is_empty(),
+            if ordered { count } else { 0 },
+            |i| {
+                if let Some(c) = prefix.get(i) {
+                    (c.class, &c.to, &c.from, c.offset, c.at, c.len)
+                } else {
+                    let (from, offset, at, len) = get(i - prefix.len());
+                    (CopyClass::Heap, to, from, offset, at, len)
+                }
+            },
+            |t| t,
+        );
+    }
+
+    #[cfg(test)]
     pub(crate) fn copy_send_same(
         &self,
         number: u64,
@@ -10160,6 +10242,7 @@ impl Host {
             number,
             copies.len(),
             true,
+            0,
             |i| {
                 let (from, offset, at, len) = copies[i];
                 (class, to, from, offset, at, len)
@@ -10187,6 +10270,7 @@ impl Host {
             number,
             copies.len(),
             false,
+            0,
             |i| {
                 let c = &copies[i];
                 (c.class, &c.to, &c.from, c.offset, c.at, c.len)
@@ -13890,9 +13974,11 @@ impl Host {
         // (`crate::shadow::owned_sends`): up ahead of everything.
         crate::submitzones::to(crate::submitzones::Place::SmallSend);
         let ts0 = std::time::Instant::now();
-        if crate::shadow::owned_sends_waiting() {
-            self.small_send(this_submission);
-        }
+        let pending = if crate::shadow::owned_sends_waiting() {
+            self.small_send(this_submission)
+        } else {
+            Vec::new()
+        };
         SMALL_PARTS[0].fetch_add(ts0.elapsed().as_micros() as u64, Ordering::Relaxed);
         // `JAXE_OBJECT_DIRECT=1`: past the last take of queued object uploads,
         // cut this submission so in-place direct writes decided before it drain
@@ -13905,9 +13991,10 @@ impl Host {
         for list in runs {
             crate::uploadjournal::note(3, list.id(), 0, this_submission);
         }
-        if crate::heapfeed::queued() {
-            crate::heapfeed::send(self, this_submission);
+        if !pending.is_empty() || crate::heapfeed::queued() {
+            crate::heapfeed::send(self, this_submission, &pending);
         }
+        drop(pending);
         SMALL_PARTS[1].fetch_add(ts1.elapsed().as_micros() as u64, Ordering::Relaxed);
         // Tile mappings of reserved buffers (`crate::sparse`): the memory of
         // what the lists of this submission and later ones use, on the
@@ -18945,6 +19032,10 @@ impl Meter {
                     rp[3],
                 );
                 let hs = crate::heapfeed::take_send_profile();
+                let joined = JOINT_UPLOADS.swap(0, Ordering::Relaxed);
+                if joined != 0 {
+                    tracing::info!(joined, "staged heap batches sharing a buffer submission");
+                }
                 let cs =
                     [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| COPY_STATS[i].swap(0, Ordering::Relaxed));
                 let ms = [0, 1, 2, 3, 4, 5, 6].map(|i| MIPS_STATS[i].swap(0, Ordering::Relaxed));

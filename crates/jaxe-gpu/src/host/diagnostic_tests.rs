@@ -1,6 +1,80 @@
 use super::*;
 use crate::queues::GRAPHICS;
 
+/// Run in its own process. An isolated copy queue and the global counters
+/// let us check the submitted lists as well as their GPU-visible results.
+#[test]
+#[ignore = "requires a D3D12 host and isolated queue settings"]
+fn staged_heap_shares_a_copy_submission_with_independent_buffers() {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    let h = host().expect("D3D12");
+    assert!(!h.direct_uploads && !h.uploads_on_graphics());
+    let combined = std::env::var("JAXE_STAGED_UPLOAD_BATCH").as_deref() == Ok("1");
+    const SIZE: u64 = 4096;
+    let (src, ptr) = h.upload_buffer(Pool::Upload, SIZE * 2).unwrap();
+    let dst = h.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let heap = h.uav_buffer(Pool::Copies, SIZE).unwrap();
+    let back = h.read_back_buffer(Pool::ReadBack, SIZE * 2).unwrap();
+    let expected: Vec<_> = (0..SIZE * 2).map(|i| (i ^ (i >> 7)) as u8).collect();
+    // SAFETY: mapped for the entire input before any submission.
+    unsafe {
+        std::ptr::copy_nonoverlapping(expected.as_ptr(), ptr, expected.len());
+        src.Unmap(0, None);
+    }
+    let mut submitted = h.submitted.lock().unwrap();
+    let first = CopyUp {
+        class: CopyClass::Taken, to: dst.clone(), from: src.clone(),
+        offset: 0, at: 0, len: SIZE,
+    };
+    let slices: Vec<_> = (0..SIZE / 64)
+        .map(|i| (&src, SIZE + i * 64, i * 64, 64))
+        .collect();
+    // The heap must stay separate for an aliased destination or when
+    // overlap resolution was disabled and the spans intersect.
+    let before = COPY_STATS[0].load(Ordering::Relaxed);
+    let prefix = std::slice::from_ref(&first);
+    h.copy_send_heap(1, prefix, &dst, 1, |_| (&src, SIZE, 0, SIZE));
+    h.copy_send_heap(1, prefix, &heap, 2, |i| (&src, 0, i as u64 * 64, 128));
+    assert_eq!(COPY_STATS[0].load(Ordering::Relaxed) - before, 4);
+    // Split the prefix across lists with a partial overlap. The heap
+    // goes on the last list and neither part of the prefix can be lost.
+    let second = CopyUp {
+        class: CopyClass::Object,
+        to: dst.clone(),
+        from: src.clone(),
+        offset: SIZE,
+        at: SIZE / 2,
+        len: SIZE / 2,
+    };
+    let before = COPY_STATS[0].load(Ordering::Relaxed);
+    h.copy_send_heap(1, &[first, second], &heap, slices.len(), |i| slices[i]);
+    let calls = COPY_STATS[0].load(Ordering::Relaxed) - before;
+    h.behind_copies(GRAPHICS);
+    let (lease, list) = h.small_list().unwrap();
+    // SAFETY: all source and destination allocations live through the fence.
+    unsafe {
+        list.CopyBufferRegion(&back, 0, &dst, 0, SIZE);
+        list.CopyBufferRegion(&back, SIZE, &heap, 0, SIZE);
+        list.Close().unwrap();
+        lease.closed();
+        let value = h.send_lists(&mut submitted, GRAPHICS, &[Some(list.cast().unwrap())]).unwrap();
+        let event = CreateEventW(None, false, false, None).unwrap();
+        h.fences[GRAPHICS].SetEventOnCompletion(value, event).unwrap();
+        assert_eq!(WaitForSingleObject(event, 10000), WAIT_OBJECT_0);
+        CloseHandle(event).unwrap();
+        h.device.GetDeviceRemovedReason().unwrap();
+        let mut mapped = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut mapped)).unwrap();
+        let got = std::slice::from_raw_parts(mapped.cast::<u8>(), expected.len()).to_vec();
+        back.Unmap(0, None);
+        let mut expected = expected.clone();
+        expected.copy_within(SIZE as usize..(SIZE + SIZE / 2) as usize, (SIZE / 2) as usize);
+        assert_eq!(got, expected);
+    }
+    eprintln!("{}: {} bytes verified, {calls} copy submissions", h.adapter_name(), expected.len());
+    assert_eq!(calls, if combined { 1 } else { 2 });
+}
+
 pub(super) fn sub(resource: &ID3D12Resource, index: u32) -> D3D12_TEXTURE_COPY_LOCATION {
     D3D12_TEXTURE_COPY_LOCATION {
         // SAFETY: the location borrows the resource until CopyTextureRegion returns.

@@ -42,6 +42,8 @@ The two experimental switches can be combined. Off under GPU uploads takes prece
 
 Without the launcher, leaving `JAXE_FEED_DIRECT` unset or setting it to `auto` requests direct feeding on supported devices. Set it to `0` to opt out. The launcher sets `JAXE_FEED_DIRECT=1` in Auto. Staged sets it to 0. Off also sets `JAXE_GPU_UPLOAD=0`. The optional settings use `JAXE_OBJECT_DIRECT=1`, `JAXE_PIECES_DIRECT=1` and `JAXE_UPLOAD_RESERVE_MB` in MiB. Older standalone engines may ignore new switches.
 
+With Staged, `JAXE_STAGED_UPLOAD_BATCH=1` lets ordered, disjoint heap writes share a dedicated copy queue submission with independent buffer uploads. Readback work, aliasing destinations, overlapping heap writes and graphics queue routing keep separate submissions. Unset the switch or set it to `0` to return to separate submissions. This experiment does not select Staged or change the Auto preference.
+
 On Linux, keeping the buffers that nearly every draw reads in video memory saved about 1.0 ms a frame. See [Findings from the Linux build](linux-findings.md) for which buffers can move and which can't.
 
 ## Checks
