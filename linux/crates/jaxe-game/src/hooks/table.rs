@@ -348,6 +348,19 @@ pub(crate) const HOOKS: &[Hooks] = &[Hooks {
     // Both the HeatHaze pass decision (0x17B_D8B4) and its shader flag
     // (0xAA_1241) call this predicate with the current view's haze settings.
     heat_haze: Some(function(0xAA_1290, &[0x56, 0x48, 0x83, 0xEC, 0x20])),
+    // The weather step (0xB0_C990) is the update's one caller. The types are filled in by
+    // 0x236_F3F0 and the blend by 0x237_0DB0; the rain effect reads its override at 0xE5_F923.
+    rain: Some(Rain {
+        update: function(0x237_0F50, &[0x56, 0x48, 0x83, 0xEC, 0x50]),
+        type_count: 0xAB4_5E80,
+        types: 0xAB4_5EB8,
+        blend: 0xAB4_6190,
+        forced: 0xAB4_61CC,
+        overridden: 0xAB4_6418,
+        rain_override: 0x9E6_FFD0,
+        mission: 0x9E4_0E38,
+        atmospheres: 0x856_E340,
+    }),
     // Scaleform UserDataPrimitive::EmitToHAL, before the widget's shapes.
     world_markers: Some(function(0xB8_3390, &[0x48, 0x8B, 0x51, 0x08, 0x49, 0x8B, 0x08])),
     // Cap the distances after the title applies its factors. Keep the

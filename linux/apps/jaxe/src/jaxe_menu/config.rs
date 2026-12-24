@@ -959,6 +959,13 @@ fn set_heat_haze(v: bool, write: Write) {
     write.save(shared::HEAT_HAZE, Some(v));
 }
 
+pub fn rain_fix() -> bool { crate::rain::enabled() }
+fn set_rain_fix(v: bool, write: Write) {
+    if write == Write::Inherit && !crate::rain::available() { return; }
+    crate::rain::set(v);
+    write.save(shared::RAIN_FIX, Some(v));
+}
+
 pub fn taa_mode() -> i32 { TAA_MODE.load(Ordering::Relaxed).clamp(0, 2) }
 
 /// The mode the title is given. An upscaler replaces the title's TAA, but with TAA off the title freezes the noise

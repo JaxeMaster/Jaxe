@@ -763,6 +763,15 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         None => println!("heat haze      toggle needs the retail build"),
     }
     // SAFETY: the retail hook table was checked above, before starting title threads.
+    match hooks.and_then(|h| h.rain).map(|globals| unsafe { crate::rain::place(base, globals) }) {
+        Some(Ok(())) => {
+            crate::rain::set(display.rain_fix);
+            println!("rain fix       {}", if display.rain_fix { "on" } else { "off" });
+        }
+        Some(Err(refused)) => println!("rain fix       unavailable: {refused}"),
+        None => println!("rain fix       off: it needs the retail build"),
+    }
+    // SAFETY: the retail hook table was checked above, before starting title threads.
     if let Some(hook) = hooks.and_then(|h| h.world_markers)
         && let Err(refused) = unsafe { crate::world_markers::place(base, hook) }
     {

@@ -203,6 +203,7 @@ rows! {
     SID_COLOUR_FILTER = 82: colour_filter, set_colour_filter, bool, s => s.display.colour_filter;
     SID_DOF = 49: depth_of_field, set_depth_of_field, bool, s => s.display.depth_of_field;
     SID_HEAT_HAZE = 51: heat_haze, set_heat_haze, bool, s => s.display.heat_haze;
+    SID_RAIN_FIX = 90: rain_fix, set_rain_fix, bool, s => s.display.rain_fix;
     SID_TREE_LOD = 72: tree_lod_distance, set_tree_lod_distance, f32, s => s.display.tree_lod_distance.get() as f32;
     SID_SHOW_ADVANCED = 77: advanced_graphics, set_advanced_graphics, bool, s => s.display.advanced_graphics;
 }

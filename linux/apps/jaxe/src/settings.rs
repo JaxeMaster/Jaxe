@@ -266,6 +266,9 @@ jaxe_core::section! {
         #[title = "Heat haze"]
         #[help = "The shimmer over hot roads and engines."]
         pub heat_haze: bool = true,
+        #[title = "Rain fix"]
+        #[help = "Brings back missing rain in free roam. Missions and cutscenes keep their own weather."]
+        pub rain_fix: bool = true,
         #[title = "Remove the warm tint"]
         #[help = "Takes the yellow-green tint out of the picture."]
         pub colour_filter: bool = false,
@@ -1415,7 +1418,7 @@ fn edited(text: &str, profile: Option<&str>, changes: &[(&str, Option<&toml::Val
     retired::fold_document(&mut document);
     for (key, value) in changes {
         let redundant = profile.is_none()
-            && matches!(*key, "display.vignette" | "display.depth_of_field" | "display.heat_haze")
+            && matches!(*key, "display.vignette" | "display.depth_of_field" | "display.heat_haze" | "display.rain_fix")
             && value.and_then(toml::Value::as_bool) == Some(true);
         set_in(&mut document, profile, key, if redundant { None } else { *value })?;
     }
@@ -2612,19 +2615,23 @@ mod tests {
     }
 
     #[test]
-    fn heat_haze_defaults_on_and_a_profile_can_override_an_inherited_off() {
-        let text = "[display]\nheat_haze = false\n\n[profile.p.display]\nvsync = true\n";
-        let key = crate::jaxe_menu::shared::HEAT_HAZE;
-        let on = [(key, Some(&toml::Value::Boolean(true)))];
+    fn heat_haze_and_rain_fix_default_on_and_a_profile_can_override_an_inherited_off() {
+        use crate::jaxe_menu::shared::{HEAT_HAZE, RAIN_FIX};
+        let effects: [(&'static str, fn(&Display) -> bool); 2] = [(HEAT_HAZE, |d| d.heat_haze), (RAIN_FIX, |d| d.rain_fix)];
+        for (key, shown) in effects {
+            let leaf = key.strip_prefix("display.").unwrap();
+            let text = format!("[display]\n{leaf} = false\n\n[profile.p.display]\nvsync = true\n");
+            let on = [(key, Some(&toml::Value::Boolean(true)))];
 
-        let profile = edited(text, Some("p"), &on).unwrap();
-        let reset = edited(&profile, Some("p"), &[(key, None)]).unwrap();
-        let top = edited(text, None, &on).unwrap();
+            let profile = edited(&text, Some("p"), &on).unwrap();
+            let reset = edited(&profile, Some("p"), &[(key, None)]).unwrap();
+            let top = edited(&text, None, &on).unwrap();
 
-        assert!(resolved(&profile, Some("p"), &[]).settings.display.heat_haze);
-        assert!(!resolved(&reset, Some("p"), &[]).settings.display.heat_haze);
-        assert!(top.parse::<toml::Table>().unwrap()["display"].get("heat_haze").is_none());
-        assert!(resolved(&top, None, &[]).settings.display.heat_haze, "removing the override restores the game's heat haze");
+            assert!(shown(&resolved(&profile, Some("p"), &[]).settings.display), "{key}");
+            assert!(!shown(&resolved(&reset, Some("p"), &[]).settings.display), "{key}");
+            assert!(top.parse::<toml::Table>().unwrap()["display"].get(leaf).is_none(), "{key}");
+            assert!(shown(&resolved(&top, None, &[]).settings.display), "{key}: removing the override turns it back on");
+        }
     }
 
     #[test]

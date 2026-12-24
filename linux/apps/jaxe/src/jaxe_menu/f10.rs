@@ -352,11 +352,25 @@ mod tests {
         crate::settings::install_written(crate::settings::Written { file: file.clone(), profile: None, pinned: Vec::new() });
         config::seed();
         graphics::reload();
+        let title = crate::rain::tests::FakeTitle::placed();
         every_value_has_text_and_every_page_fits();
         letting_go_of_the_pads_chord_turns_no_page();
         the_pause_menus_quit_asks_first_and_back_closes_it();
         a_choice_stops_at_its_ends_and_back_leaves_it();
         a_confirmed_choice_is_queued_and_reset_takes_it_back();
+        the_rain_fix_row_reaches_the_placed_hook_and_the_file(&title, &file);
+    }
+
+    fn the_rain_fix_row_reaches_the_placed_hook_and_the_file(title: &crate::rain::tests::FakeTitle, file: &std::path::Path) {
+        let row = || listed(0).0.into_iter().find(|row| row.title == "Rain fix").expect("a row for the placed hook");
+        let saved = || std::fs::read_to_string(file).unwrap().contains("rain_fix = false");
+        assert_eq!((row().at, title.step(), saved()), (1, 0.75, false));
+        change(|| row().set(0));
+        flush();
+        assert_eq!((row().at, title.step(), saved()), (0, -1.0, true));
+        change(|| row().reset());
+        flush();
+        assert_eq!((row().at, title.step(), saved()), (1, 0.75, false));
     }
 
     fn every_value_has_text_and_every_page_fits() {

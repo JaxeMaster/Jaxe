@@ -149,6 +149,7 @@ rows! {
             "display.vignette" Both Live,
             "display.depth_of_field" Both Live,
             "display.heat_haze" Both Live,
+            "display.rain_fix" Both Live,
             "display.colour_filter" Both Live,
         ],
         "Advanced": [

@@ -51,6 +51,7 @@ keys! {
     RAY_TRACING = crate::settings::RayTracing::KEY;
     SMALL_OBJECTS = crate::settings::SmallObjects::KEY;
     HEAT_HAZE = "display.heat_haze";
+    RAIN_FIX = "display.rain_fix";
     LOD_SCALE = "graphics.lod_scale";
     GRASS_LOD = "graphics.grass_lod";
     MOTION_BLUR = "graphics.motion_blur";
