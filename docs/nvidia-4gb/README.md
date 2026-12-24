@@ -89,8 +89,8 @@ sharp, no error in the log. 0 of 880 picture tiles flicker at the petrol station
 a passing car. Not looked at: night, lamps, rain, water, interiors, cut scenes, a longer session.
 
 Unit tests of this tree: `jaxe-shader` 187 passed, `jaxe-gpu` 577, `jaxe-hle` 304, `jaxe-game` 76, `jaxe-core` 10, `jaxe` 51,
-none failed. Three of them read log output and need `NO_COLOR=1` in a colour terminal. 107 tests are ignored by default; most of
-them need a graphics device or game files. Clippy did not run.
+none failed. Three of them read log output and need `NO_COLOR=1` in a colour terminal. 115 tests are ignored by default and
+did not run; most of them need a D3D12 device. Clippy did not run.
 
 ## Try it
 
