@@ -287,6 +287,9 @@ jaxe_core::section! {
         #[title = "Lens ghosts"]
         #[help = "The faint spots bright lights leave across the picture."]
         pub lens_ghosts: LensLight = LensLight::default(),
+        #[title = "Exposure"]
+        #[help = "Darkens or brightens the world, not the HUD. Each step of 1 halves or doubles its light, 0 is the game's own."]
+        pub exposure: Exposure = Exposure::default(),
         #[title = "Remove the warm tint"]
         #[help = "Takes the yellow-green tint out of the picture."]
         pub colour_filter: bool = false,
@@ -485,6 +488,14 @@ jaxe_core::bounded!(
     strength if (0.0..=1.0).contains(&strength),
     "a strength from 0 to 1",
     slider 0.0 ..= 1.0 by 0.05
+);
+
+jaxe_core::bounded!(
+    /// `display.exposure`, in stops.
+    pub struct Exposure(f32) = 0.0,
+    stops if (-2.0..=2.0).contains(&stops),
+    "an exposure from -2 to 2",
+    slider -2.0 ..= 2.0 by 0.1
 );
 
 jaxe_core::bounded!(

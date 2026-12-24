@@ -735,6 +735,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     let display = &settings.display;
     crate::vignette::set(display.vignette);
     jaxe_gpu::vk::compose::grade::set(display.colour_filter);
+    jaxe_gpu::vk::compose::grade::set_exposure(display.exposure.get());
     if display.colour_filter {
         println!("colour filter  on");
     }

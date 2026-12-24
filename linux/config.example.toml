@@ -30,6 +30,7 @@
 # lens_flare = 0.5               # the lens flare of bright lights and the halos round lamps, from 0 (none) to 1; default: 1; changes live
 # starbursts = 0.5               # the rays round bright lights, from 0 (none) to 1; default: 1; changes live
 # lens_ghosts = 0.5              # the faint spots bright lights leave across the picture, from 0 (none) to 1; default: 1; changes live
+# exposure = 0.5                 # brightens or darkens the world but not the HUD, in stops from -2 to 2 (1 doubles its light); default: 0; changes live
 # colour_filter = true           # remove the warm yellow-green tint (default off, changes live)
 # perf_hud = "full"              # F1 cycles full, frame (compact), fps (one strip), mini (the frame rate alone) and off, and saves the level here; default: off; the benchmark lap runs without it
 # perf_hud_alpha = 0.9           # Panel opacity from 0 to 1; default: 1

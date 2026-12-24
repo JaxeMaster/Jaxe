@@ -17,7 +17,7 @@ use super::gpu_caps;
 use super::graphics::{self, FIRST_SID};
 use super::shared;
 use crate::graphics_ui::{self, GROUPS, KEYS};
-use crate::settings::{AntiAliasing, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail, layout};
+use crate::settings::{AntiAliasing, Exposure, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail, layout};
 use crate::tree_lod;
 
 /// The menu's pages. The last one shows while a loaded mod has settings or hotkeys.
@@ -154,6 +154,10 @@ fn on_off(on: bool) -> String {
 
 fn percent(value: f32) -> String {
     format!("{}%", (value * 100.0).round())
+}
+
+fn stops(value: f32) -> String {
+    format!("{value:+.1} EV")
 }
 
 fn plain(value: f32) -> String {
@@ -364,6 +368,7 @@ fn picture() -> Vec<Row> {
         Some(slider(shared::LENS_FLARE, SID_LENS_FLARE, draft::lens_flare(), LensLight::STEPS, percent, draft::set_lens_flare)),
         Some(slider(shared::STARBURSTS, SID_STARBURSTS, draft::starbursts(), LensLight::STEPS, percent, draft::set_starbursts)),
         Some(slider(shared::LENS_GHOSTS, SID_LENS_GHOSTS, draft::lens_ghosts(), LensLight::STEPS, percent, draft::set_lens_ghosts)),
+        Some(slider(shared::EXPOSURE, SID_EXPOSURE, draft::exposure(), Exposure::STEPS, stops, draft::set_exposure)),
         Some(switch(shared::COLOUR_FILTER, SID_COLOUR_FILTER, draft::colour_filter(), draft::set_colour_filter)),
         Some(switch(shared::ADVANCED_GRAPHICS, SID_SHOW_ADVANCED, draft::advanced_graphics(), draft::set_advanced_graphics)),
     ];

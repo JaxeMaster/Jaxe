@@ -5,7 +5,7 @@
 #include "colour.glsl"
 
 layout(binding = 0) uniform sampler2D plane;
-layout(push_constant) uniform Plane { vec4 rect; vec2 footprint; vec2 size; vec4 key; } pc;
+layout(push_constant) uniform Plane { vec4 rect; vec2 footprint; vec2 size; vec4 key; float exposure; } pc;
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 colour;
 
@@ -81,9 +81,11 @@ void main() {
         shown = encode_pq(shown);
         value.a = 1.0;
     } else if (pq_input) {
-        shown = encode(to_sdr(decode_pq(shown)));
+        shown = encode(to_sdr(decode_pq(shown) * pc.exposure));
     } else if (srgb_view) {
-        shown = encode(shown);
+        shown = encode(shown * pc.exposure);
+    } else if (pc.exposure != 1.0) {
+        shown = encode(decode(shown) * pc.exposure);
     }
     vec3 adjusted = graded && sdr_output ? correct(decode(clamp(shown, 0.0, 1.0))) : shown;
     colour = keyed(adjusted, shown, value.a);
@@ -102,7 +104,7 @@ void sample_texel(inout Average sum, vec4 value, float weight) {
     float cover = weight;
     vec3 light;
     if (pq_input) {
-        light = decode_pq(value.rgb);
+        light = decode_pq(value.rgb) * pc.exposure;
         if (sdr_output) light = to_sdr(light);
     } else if (over) {
         vec3 rgb = clamp(srgb_view ? encode(value.rgb) : value.rgb, 0.0, 1.0);
@@ -118,7 +120,8 @@ void sample_texel(inout Average sum, vec4 value, float weight) {
     } else {
         light = clamp(value.rgb, 0.0, 1.0);
         if (!srgb_view) light = decode(light);
-        if (!sdr_output) light = to_hdr(light);
+        light *= pc.exposure;
+        light = sdr_output ? min(light, 1.0) : to_hdr(light);
     }
     sum.light += light * cover;
     sum.cover += cover;

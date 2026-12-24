@@ -18,7 +18,7 @@
 //! [`Asked::DEFAULT`] when it is missing.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Rec. 709 luminance weights.
 const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
@@ -43,6 +43,30 @@ pub fn enabled() -> bool {
 /// Switches the correction; takes effect from the next composed frame.
 pub fn set(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// `display.exposure` in stops, as f32 bits.
+pub(super) static EXPOSURE: AtomicU32 = AtomicU32::new(0);
+
+pub fn exposure() -> f32 {
+    f32::from_bits(EXPOSURE.load(Ordering::Relaxed))
+}
+
+/// Takes effect on the scene from the next composed frame.
+pub fn set_exposure(stops: f32) {
+    EXPOSURE.store(stops.to_bits(), Ordering::Relaxed);
+}
+
+static SCENE: AtomicBool = AtomicBool::new(true);
+
+/// Whether the title's scene is on show, not the splash in its place.
+pub fn show_scene(shown: bool) {
+    SCENE.store(shown, Ordering::Relaxed);
+}
+
+/// What a plane's light is multiplied by: only the title's scene is exposed, not the splash nor what is drawn over it.
+pub(super) fn light(over: bool, stops: f32) -> f32 {
+    if over || !SCENE.load(Ordering::Relaxed) { 1.0 } else { stops.exp2() }
 }
 
 /// The settings, as `colour.toml` asks for them.
@@ -261,6 +285,15 @@ mod tests {
         let asphalt = only_balance.linear([0.135, 0.1, 0.07]);
         let (r, b) = ratios(asphalt);
         assert!((r - 1.03).abs() < 0.03 && (b - 0.96).abs() < 0.03, "{r} {b}");
+    }
+
+    #[test]
+    fn exposure_counts_in_stops_and_leaves_the_hud_and_the_splash() {
+        assert_eq!([0.0, 1.0, -2.0].map(|stops| light(false, stops)), [1.0, 2.0, 0.25]);
+        assert_eq!(light(true, 2.0), 1.0, "over the scene");
+        show_scene(false);
+        assert_eq!(light(false, 2.0), 1.0, "the splash");
+        show_scene(true);
     }
 
     #[test]

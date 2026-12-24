@@ -45,6 +45,7 @@ keys! {
     FRAME_START = "display.frame_start";
     VIGNETTE = "display.vignette";
     COLOUR_FILTER = "display.colour_filter";
+    EXPOSURE = "display.exposure";
     LENS_FLARE = "display.lens_flare";
     STARBURSTS = "display.starbursts";
     LENS_GHOSTS = "display.lens_ghosts";

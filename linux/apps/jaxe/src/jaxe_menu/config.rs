@@ -13,7 +13,7 @@ use jaxe_gpu::d3d12x::lens::{self, Light};
 use jaxe_gpu::settings::FrameStart;
 use jaxe_gpu::external::dlss::{Active, Preset, Reconstruction};
 use jaxe_probe::Mutex;
-use crate::settings::{AntiAliasing, AspectRatio, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail};
+use crate::settings::{AntiAliasing, AspectRatio, Exposure, FrameGeneration, LensLight, RayTracing, SmallObjects, TextureDetail};
 use jaxe_game::{haptics, pad_effects};
 use crate::tree_lod;
 pub use crate::tree_lod::scale as tree_lod_distance;
@@ -220,6 +220,7 @@ pub(super) fn seed() {
         FRAME_START.store(display.frame_start as i32, Ordering::SeqCst);
         crate::vignette::set(of.vignette());
         jaxe_gpu::vk::compose::grade::set(of.colour_filter());
+        jaxe_gpu::vk::compose::grade::set_exposure(of.exposure());
         crate::vignette::set_lens_flare(display.lens_flare);
         lens::set(Light::Starbursts, of.starbursts());
         lens::set(Light::Ghosts, of.lens_ghosts());
@@ -917,6 +918,9 @@ live! {
         bool, crate::vignette::enabled(), Some, crate::vignette::set;
     COLOUR_FILTER: colour_filter, set_colour_filter,
         bool, jaxe_gpu::vk::compose::grade::enabled(), Some, jaxe_gpu::vk::compose::grade::set;
+    EXPOSURE: exposure, set_exposure,
+        f32 as Exposure, jaxe_gpu::vk::compose::grade::exposure(), |v| Exposure::new(v).ok(),
+        |v: Exposure| jaxe_gpu::vk::compose::grade::set_exposure(v.get());
     LENS_FLARE: lens_flare, set_lens_flare,
         f32 as LensLight, crate::vignette::lens_flare(), |v| LensLight::new(v).ok(), crate::vignette::set_lens_flare;
     STARBURSTS: starbursts, set_starbursts,
@@ -1454,6 +1458,18 @@ mod tests {
             assert_eq!(got, kept, "case {name}");
             assert_eq!(written(got), shown, "case {name}: written");
         }
+    }
+
+    #[test]
+    fn the_exposure_row_reaches_the_compositor_and_is_saved() {
+        let saved = || PENDING.lock().unwrap_or_else(|e| e.into_inner()).changes.remove(shared::EXPOSURE);
+        for (asked, kept) in [(-1.26, -1.3), (0.04, 0.0), (2.0, 2.0)] {
+            set_exposure(asked, Write::Pick);
+            assert_eq!(jaxe_gpu::vk::compose::grade::exposure(), kept as f32);
+            assert_eq!(saved(), Some(Some(toml::Value::Float(kept))));
+        }
+        set_exposure(0.0, Write::Inherit);
+        assert_eq!((exposure(), saved()), (0.0, Some(None)), "reset");
     }
 
     #[test]

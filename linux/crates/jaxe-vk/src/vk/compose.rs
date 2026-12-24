@@ -380,6 +380,7 @@ pub struct Composer {
     /// Whether `colour.toml` asks for a correction at all: the corrected pipelines exist only then.
     can_correct: bool,
     colour_filter: &'static std::sync::atomic::AtomicBool,
+    exposure: &'static std::sync::atomic::AtomicU32,
     unchanged: VkPipeline,
     combine: VkPipeline,
     staging: Mutex<Grids>,
@@ -394,6 +395,7 @@ struct Push {
     footprint: [f32; 2],
     size: [f32; 2],
     key: [f32; 4],
+    exposure: f32,
 }
 
 const PUSH_STAGES: VkFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -407,7 +409,7 @@ enum Composition {
 impl Composer {
     pub fn new(ctx: &'static VkContext, format: VkFormat, output: Output) -> Result<Self, VkError> {
         let grade = Grade::asked().map(Grade::constants);
-        Self::create(ctx, format, output, grade, &grade::ENABLED)
+        Self::create(ctx, format, output, grade, &grade::ENABLED, &grade::EXPOSURE)
     }
 
     #[cfg(feature = "frame-work")]
@@ -418,10 +420,11 @@ impl Composer {
     #[cfg(feature = "frame-work")]
     pub fn for_layers(ctx: &'static VkContext, grade: Option<[u32; 7]>) -> Result<Self, VkError> {
         static FIXED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        static UNEXPOSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if grade.is_some_and(|g| g.into_iter().map(f32::from_bits).any(|v| !v.is_finite() || v.abs() > 16.0)) {
             return Err(VkError::InvalidArgument("invalid recorded colour correction".into()));
         }
-        Self::create(ctx, VK_FORMAT_R8G8B8A8_UNORM, Output::Sdr, grade, &FIXED)
+        Self::create(ctx, VK_FORMAT_R8G8B8A8_UNORM, Output::Sdr, grade, &FIXED, &UNEXPOSED)
     }
 
     fn sampler(ctx: &'static VkContext, filter: u32) -> Result<Sampler<'static>, VkError> {
@@ -454,6 +457,7 @@ impl Composer {
         output: Output,
         grade: Option<[u32; 7]>,
         colour_filter: &'static std::sync::atomic::AtomicBool,
+        exposure: &'static std::sync::atomic::AtomicU32,
     ) -> Result<Self, VkError> {
         let sampler = Self::sampler(ctx, VK_FILTER_LINEAR)?;
         let bindings = [0, 1].map(|binding| VkDescriptorSetLayoutBinding {
@@ -483,6 +487,7 @@ impl Composer {
             graded: [[[[VK_NULL_HANDLE; FILTER_SLOTS]; 2]; 2]; 2],
             can_correct: grade.is_some(),
             colour_filter,
+            exposure,
             unchanged: VK_NULL_HANDLE,
             combine: VK_NULL_HANDLE,
             staging: Mutex::new(Grids::default()),
@@ -719,6 +724,7 @@ impl Composer {
         size: (u32, u32),
         placed: &Placed,
         key: Option<[f32; 4]>,
+        exposure: f32,
     ) {
         self.bind_texture(cmd, 0, view, layout);
         let ctx = self.ctx;
@@ -727,6 +733,7 @@ impl Composer {
             footprint: placed.footprint,
             size: [size.0 as f32, size.1 as f32],
             key: key.unwrap_or([0.0; 4]),
+            exposure,
         };
         unsafe {
             (ctx.dev.cmd_bind_pipeline)(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -783,6 +790,15 @@ impl Composer {
         self.can_correct && self.colour_filter.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    fn light(&self, over: bool) -> f32 {
+        grade::light(over, f32::from_bits(self.exposure.load(std::sync::atomic::Ordering::Relaxed)))
+    }
+
+    /// Whether the scene is drawn with other colours than the title's, which on an HDR10 output takes the grid.
+    fn adjusting(&self) -> bool {
+        self.correcting() || self.light(false) != 1.0
+    }
+
     /// `over`: drawn over the planes beneath (every plane but the first): blended, and an SDR one premultiplied. How
     /// its values are read is its space's, whatever its place.
     fn draw_plane(&self, cmd: VkCommandBuffer, onto: usize, over: bool, plane: &Plane, placed: &Placed) {
@@ -803,6 +819,7 @@ impl Composer {
             (plane.image.desc.width, plane.image.desc.height),
             placed,
             plane.key,
+            self.light(over),
         );
     }
 
@@ -835,9 +852,9 @@ impl Composer {
             }
             _ => None,
         };
-        // The Colour Filter corrects on the grid, so it takes a lone plane off the shortcut. With no grid to draw on
-        // that plane goes out as the title made it.
-        let grid = if lone.is_none() || self.correcting() { self.grid(extent) } else { None };
+        // The Colour Filter and the exposure work on the grid, so they take a lone plane off the shortcut. With no grid
+        // to draw on that plane goes out as the title made it.
+        let grid = if lone.is_none() || self.adjusting() { self.grid(extent) } else { None };
         match (grid, lone) {
             (Some(grid), _) => Ok(HdrComposition { planes: planes.to_vec(), extent, hdr: Hdr::Grid(grid) }),
             (None, Some(plane)) => Ok(HdrComposition { planes: vec![plane], extent, hdr: Hdr::Unchanged }),
@@ -921,7 +938,7 @@ impl Composer {
         let sampling = plane_filter(onto == 1 && self.output == Output::Hdr10, image, &placed);
         stamp(2);
         self.draw(cmd, self.pipelines[onto][1][Space::Srgb as usize][0][sampling], image.default_view,
-            VK_IMAGE_LAYOUT_GENERAL, size, &placed, None);
+            VK_IMAGE_LAYOUT_GENERAL, size, &placed, None, 1.0);
         stamp(3);
         cpu.elapsed().as_nanos() as u64
     }
@@ -1044,6 +1061,7 @@ impl Composer {
                     (held.width, held.height),
                     &whole,
                     None,
+                    1.0,
                 );
             }
             None => {
@@ -1060,6 +1078,7 @@ impl Composer {
                             (plane.image.desc.width, plane.image.desc.height),
                             whole,
                             None,
+                            1.0,
                         );
                     }
                 } else {

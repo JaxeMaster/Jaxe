@@ -157,6 +157,7 @@ rows! {
             "display.lens_flare" Both Live,
             "display.starbursts" Both Live,
             "display.lens_ghosts" Both Live,
+            "display.exposure" Both Live,
             "display.colour_filter" Both Live,
         ],
         "Advanced": [

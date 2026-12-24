@@ -2421,6 +2421,8 @@ pub(crate) fn present_planes(
         let mut frame = crate::frame::context(extent);
         let mut splash_prompt = None;
         let splash = crate::splash::planes(vk.ctx, ui, &mut splash_prompt);
+        // Also for `probe`, which looks for the first screen's own colours.
+        crate::vk::compose::grade::show_scene(splash.is_empty());
         #[cfg(feature = "frame-work")]
         let recording = timing.as_ref().and_then(|(q, _)| q.mark());
         let (present_planes, timing) = if splash.is_empty() {

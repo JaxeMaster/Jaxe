@@ -201,6 +201,7 @@ rows! {
     SID_CONTROLLER_SPEAKER = 66: controller_speaker, set_controller_speaker, bool, s => s.audio.controller_speaker;
     SID_VIGNETTE = 48: vignette, set_vignette, bool, s => s.display.vignette;
     SID_COLOUR_FILTER = 82: colour_filter, set_colour_filter, bool, s => s.display.colour_filter;
+    SID_EXPOSURE = 86: exposure, set_exposure, f32, s => s.display.exposure.get();
     SID_LENS_FLARE = 83: lens_flare, set_lens_flare, f32, s => s.display.lens_flare.get();
     SID_STARBURSTS = 84: starbursts, set_starbursts, f32, s => s.display.starbursts.get();
     SID_LENS_GHOSTS = 85: lens_ghosts, set_lens_ghosts, f32, s => s.display.lens_ghosts.get();
