@@ -107,7 +107,7 @@ pub(crate) fn from_gui(config: Option<&Path>, profile: Option<&str>, gpu: Option
         args.push(format!("--profile={profile}"));
     }
     if let Some(gpu) = gpu {
-        args.extend(run::gpu_settings(gpu).map(|setting| format!("--set={setting}")));
+        args.extend(run::gpu_settings(config, profile, gpu).into_iter().map(|setting| format!("--set={setting}")));
     }
     Cli::try_parse_from(args).map_err(|error| error.to_string())
 }
