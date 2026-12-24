@@ -24,6 +24,7 @@ mod jaxe_menu;
 mod playtime;
 mod policy;
 mod profiling;
+mod rain;
 mod replay;
 #[cfg(feature = "launcher")]
 mod release;

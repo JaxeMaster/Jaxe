@@ -1,5 +1,5 @@
 use super::{Entries, checks};
-use super::{CallSite, Check, Checks};
+use super::{CallSite, Check, Checks, Function};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Vignette {
@@ -41,6 +41,31 @@ impl Checks for AimVignette {
         self.fast.entries(group, "fast", out);
     }
 }
+
+/// The title's dynamic weather update, and the globals that say what the weather is after it.
+#[derive(Debug, Clone, Copy)]
+pub struct Rain {
+    /// Picks the frame's weather types, before the title's weather step computes anything from them.
+    pub update: Function,
+    pub type_count: usize,
+    /// The pointer to the types' records.
+    pub types: usize,
+    /// The type blended from, the one blended to and how far: three words in a row.
+    pub blend: usize,
+    /// The types held in place of the cycle's; -1 for none.
+    pub forced: usize,
+    pub overridden: usize,
+    /// How hard it rains; negative for as hard as the weather around the camera says.
+    pub rain_override: usize,
+    /// A byte, not zero while a mission runs.
+    pub mission: usize,
+    /// The pointer to the manager of the atmospheres missions and cutscenes put on, counted at +4.
+    pub atmospheres: usize,
+}
+
+checks! { Rain { update } ignoring {
+    type_count, types, blend, forced, overridden, rain_override, mission, atmospheres,
+} }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DepthOfField {

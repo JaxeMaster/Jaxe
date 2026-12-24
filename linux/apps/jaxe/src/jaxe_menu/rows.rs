@@ -356,6 +356,7 @@ fn picture() -> Vec<Row> {
         Some(switch(shared::VIGNETTE, SID_VIGNETTE, draft::vignette(), draft::set_vignette)),
         Some(switch(shared::DEPTH_OF_FIELD, SID_DOF, draft::depth_of_field(), draft::set_depth_of_field)),
         crate::heat_haze::available().then(|| switch(shared::HEAT_HAZE, SID_HEAT_HAZE, draft::heat_haze(), draft::set_heat_haze)),
+        crate::rain::available().then(|| switch(shared::RAIN_FIX, SID_RAIN_FIX, draft::rain_fix(), draft::set_rain_fix)),
         Some(switch(shared::COLOUR_FILTER, SID_COLOUR_FILTER, draft::colour_filter(), draft::set_colour_filter)),
         Some(switch(shared::ADVANCED_GRAPHICS, SID_SHOW_ADVANCED, draft::advanced_graphics(), draft::set_advanced_graphics)),
     ];

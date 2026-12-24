@@ -22,6 +22,7 @@
 # depth_of_field = false         # blur outside the camera's focus; default: true; changes apply on the next launch
 # fast_shaders = true            # "auto" (default) swaps in the faster rewrites that suit the card; true swaps in all of them; false none; changes apply on the next launch
 # heat_haze = true               # keep the title's atmospheric distortion from hot air (default on, changes live)
+# rain_fix = true                # bring back missing rain in free roam; missions and cutscenes keep their own weather (default on, changes live)
 # colour_filter = true           # remove the warm yellow-green tint (default off, changes live)
 # perf_hud = "full"              # F1 cycles full, frame (compact), fps (one strip), mini (the frame rate alone) and off, and saves the level here; default: off; the benchmark lap runs without it
 # perf_hud_alpha = 0.9           # Panel opacity from 0 to 1; default: 1
