@@ -502,6 +502,9 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     }.unwrap_or_else(|| unsafe { resolution::apply_asked(base, size, output, plan.memory.series_s) });
     let ultrawide = applied.ultrawide();
     let applied_output = applied.size;
+    if let Some((width, _)) = applied_output {
+        jaxe_gpu::d3d12x::plan_output_width(width);
+    }
     unsafe { jaxe_game::resolution::apply_even_render_size(base, size, applied_output) };
     let prepare_fsr = shared || (!xess && jaxe_hle::modules::fidelityfx::serving());
     let selected = unsafe { resolution::apply_upscaler(base, size, fsr4, display.upscaler, prepare_fsr) };

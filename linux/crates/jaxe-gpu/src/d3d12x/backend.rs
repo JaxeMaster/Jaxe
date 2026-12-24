@@ -2097,6 +2097,7 @@ impl<'a> Recipe<'a> {
 
     pub(super) fn use_title(&mut self) {
         self.program = super::native::fix_low_gi(&self.code, &self.options)
+            .or_else(|| super::wide_tiles::corrected(&self.code, self.stage))
             .map_or(Program::Title, Program::Corrected);
     }
 
