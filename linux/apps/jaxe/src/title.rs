@@ -565,11 +565,17 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     let graphics = plan.graphics.settings;
     unsafe {
         jaxe_game::job_workers::install(base, size);
+        jaxe_game::event_pool::install(base, size);
+        jaxe_game::vehicle_lod_distances::install(base, size);
         jaxe_game::x3d_fixes::install(base, size);
+        jaxe_game::task_delete_sync::install(base, size);
+        jaxe_game::world_clear_sync::install(base, size);
         jaxe_game::watchdog::apply_asked(base, size);
         jaxe_game::weather::apply(base, size);
         jaxe_game::cull_area::apply(base, size);
         jaxe_game::entity_components::install(base, size);
+        jaxe_game::entity_lookup::install(base, size);
+        jaxe_game::leg_ik_bound::install(base, size);
         jaxe_game::console_preset::apply(base, size, graphics.preset.key());
     }
     let sun = plan.graphics.sun;
