@@ -79,7 +79,7 @@ const KEPT: &[Kept] = &[
     // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0xbe018bb119507935,
+        ours: 0xbdb5766967e13de0,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -106,11 +106,11 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
-    // Only the opt-in guarded glass attempt changes the optimizer mask.
-    // The per-program key includes that mask, including on cache hits.
+    // Glass and classified gather trials change the optimizer mask only
+    // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xdc344bcc529d6000,
+        ours: 0xde6b6eb15978d80c,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

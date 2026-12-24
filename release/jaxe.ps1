@@ -1980,11 +1980,23 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($script:updatedHardware -and [object]::ReferenceEquals($hw, $script:classicHardware)) {
         $rxAdapter = $script:updatedHardware
     }
+    # RX6000_AUTO controls adaptive shading independently of RT and uploads.
+    $renderMarker = $null
     if (!$oldEngine -and !$script:IrradianceLimit -and !$script:Rx6700Test -and
-        $rxAdapter.IsAMD -and $rxAdapter.Gen -eq 'RDNA3' -and
-        (Get-GpuGeneration $rxAdapter.Gpu) -eq 'RDNA3' -and
-        (Get-SeriesProfile $rxAdapter $s) -eq 'RX 7000' -and $extra.JAXE_RX7000_AUTO -notin '0','off') {
-        $e.JAXE_RX7000_AUTO = '1'
+        $rxAdapter.IsAMD -and $rxAdapter.Gpu -match '\bRX\s*([67])[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b') {
+        $family = $Matches[1]
+        $series = Get-SeriesProfile $rxAdapter $s
+        if ($family -eq '6' -and $rxAdapter.Gen -eq 'RDNA2' -and $series -eq 'RX 6000') {
+            $renderMarker = 'JAXE_RX6000_RENDER_AUTO'
+        } elseif ($family -eq '7' -and $rxAdapter.Gen -eq 'RDNA3' -and $series -eq 'RX 7000') {
+            $renderMarker = 'JAXE_RX7000_AUTO'
+        }
+    }
+    if ($renderMarker -and $extra[$renderMarker] -notin '0','off') {
+        $e[$renderMarker] = '1'
+        if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and $e.JAXE_RX6000_LIVE_LANES -eq 1) {
+            $e.JAXE_RX6000_GATHER_OPT = '1'
+        }
         $e.JAXE_RT_PACKED_INDICES = '1'
         $e.JAXE_RT_EXACT_PACKED_REUSE = '1'
         if ($s.UploadMode -ne 'Off') { $e.JAXE_STAGED_UPLOAD_BATCH = '1' }

@@ -11,8 +11,11 @@ fn staged_heap_shares_a_copy_submission_with_independent_buffers() {
     use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
     let h = host().expect("D3D12");
     assert!(!h.direct_uploads && !h.uploads_on_graphics());
-    let combined = crate::cardmem::rx7000::options().staged_batch;
-    if cfg!(feature = "bench") && std::env::var("JAXE_RX7000_AUTO").as_deref() != Ok("1") {
+    let combined = crate::cardmem::radeon::options().staged_batch;
+    if cfg!(feature = "bench")
+        && std::env::var("JAXE_RX7000_AUTO").as_deref() != Ok("1")
+        && std::env::var("JAXE_RX6000_RENDER_AUTO").as_deref() != Ok("1")
+    {
         assert_eq!(combined, std::env::var("JAXE_STAGED_UPLOAD_BATCH").as_deref() == Ok("1"));
     }
     const SIZE: u64 = 4096;

@@ -2,9 +2,19 @@
 
 The renderer samples automatically. There is no new gameplay overlay. To inspect a problem later, keep the run log and use the **Quick** page in F10. A controller opens that page directly with **LB + RB + View**. Use the D-pad to move, A to choose, B to close and the bumpers to change pages. The existing View + Menu shortcut still opens settings.
 
+## RX 6000 defaults
+
+On the current engine, Auto or the RX 6000 profile requests exact packed BLAS reuse and packed index reads for RT position copies. The engine requires a discrete AMD RX 6000 model and a matching Navi 2x device ID. This works with either Series S or Series X. The RDNA2 build ordering, four-build limit, position fallback, size handling and shader crash guards stay in place.
+
+Auto still prefers direct uploads. Eligible staged transfers can share a copy submission with independent uploads. Upload mode Off skips the batching default. Check `RX 6000 rendering options` in the log for the device and requested options. Use the counters below for actual reuse.
+
+With AMD crash fix on Auto or On, the launcher also requests a narrower optimizer for two classified lighting shaders, #18 and #19. The engine requires the RX 6000 live-lane and first-lane guards and the regular 196863 shader mask. Only these programs receive a new translation key. Other compute shaders keep their existing settings. If lighting changes, shaders fail to prepare or the driver resets, set `JAXE_RX6000_GATHER_OPT=0` and restart. Keep crash protection on Auto.
+
+To disable this group, set `JAXE_RX6000_RENDER_AUTO=0` in Advanced Switches and remove individual forced values. To disable one option, set `JAXE_RT_PACKED_INDICES=0`, `JAXE_RT_EXACT_PACKED_REUSE=0` or `JAXE_STAGED_UPLOAD_BATCH=0`. Restart after changing switches. The separate `JAXE_RX6000_AUTO` shading control is unchanged.
+
 ## RX 7000 defaults
 
-The current launcher enables all three options on supported discrete AMD Radeon RX 7000 cards using Auto or the RX 7000 profile. This includes desktop and mobile RX 7000 models with either Series S or Series X settings. The engine verifies the selected DirectX adapter. A forced profile alone does not qualify another card. Integrated Radeon graphics, RX 6000, RX 9000 and the legacy engine do not get these defaults.
+The current launcher enables all three options on supported discrete AMD Radeon RX 7000 cards using Auto or the RX 7000 profile. This includes desktop and mobile RX 7000 models with either Series S or Series X settings. The engine verifies the selected DirectX adapter. A forced profile alone does not qualify another card. Integrated Radeon graphics, RX 9000 and the legacy engine do not get these defaults. RX 6000 has its own hardware check above.
 
 Auto still prefers direct uploads. Joint submissions apply only to eligible staged uploads. For a comparison, add `JAXE_RX7000_AUTO=0` to Advanced Switches and restart. Remove any individual forced values as well. To undo just one option, set `JAXE_RT_PACKED_INDICES=0`, `JAXE_RT_EXACT_PACKED_REUSE=0` or `JAXE_STAGED_UPLOAD_BATCH=0`. Remove the override and restart to restore automatic selection. Look for `RX 7000 rendering options` in the engine log. The flags describe eligibility. Check actual hits or combined submissions separately.
 

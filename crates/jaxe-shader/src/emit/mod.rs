@@ -99,6 +99,7 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
+pub use by_hash::gather_opt::{passes as rx6000_gather_passes, set_rx6000_gather_opt};
 pub use by_hash::glass_opt::passes as rx6000_glass_passes;
 pub use by_hash::quad_edges::selected as rx6000_quad_edges;
 pub use by_hash::{amd_lod_fix, code_key, fog_coordinate, rules_for, set_host_rdna3};
@@ -1609,7 +1610,17 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
-    let original = emit_program(c, native, p, st, io, res);
+    // Only the two named compute programs can request this mask. Keep
+    // wave selection and all retries on the normal path after the attempt.
+    let hash = by_hash::current_hash();
+    let program = || emit_program(c, native, p, st, io, res);
+    let original = if native.stage == HwStage::Cs
+        && let Some(passes) = by_hash::gather_opt::passes(hash)
+    {
+        by_hash::glass_opt::with_passes(hash, passes, program).or_else(|_| program())
+    } else {
+        program()
+    };
     // A console wave64 compute program on a host that runs the console's waves (64 lanes,
     // AMD) refused where not every lane runs: once more without its early-outs, then
     // without its skips, as the 32-lane forms below do. Both forms are the program as it

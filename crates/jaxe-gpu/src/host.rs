@@ -3206,7 +3206,8 @@ fn create() -> windows::core::Result<Host> {
         let discrete = discrete_device(&device);
         crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
-        crate::cardmem::rx7000::init(vendor, device_id, discrete, &rx_name);
+        crate::cardmem::radeon::init(vendor, device_id, discrete, &rx_name);
+        jaxe_shader::emit::set_rx6000_gather_opt(crate::cardmem::radeon::options().gather_opt);
         jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         jaxe_shader::emit::set_host_rx6000(
@@ -9827,7 +9828,7 @@ impl Host {
     }
 
     fn stage_together(&self) -> bool {
-        crate::cardmem::rx7000::options().staged_batch
+        crate::cardmem::radeon::options().staged_batch
             && !self.direct_uploads
             && !self.uploads_on_graphics()
     }

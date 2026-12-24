@@ -2,7 +2,7 @@
 //! mapping or infer the original upload from a later read of title memory.
 
 pub(super) fn enabled() -> bool {
-    crate::cardmem::rx7000::options().packed_reuse
+    crate::cardmem::radeon::options().packed_reuse
 }
 
 fn word(bytes: &[u8], at: usize) -> usize {

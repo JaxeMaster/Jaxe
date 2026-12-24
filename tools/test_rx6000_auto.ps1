@@ -134,6 +134,22 @@ try {
                 $hw.VramGB = $gb
                 Test-TextureLaunch $(if ($gb -lt 6) {'1 level down'} elseif ($gb -lt 10) {'full'} else {'default'})
             }
+            # Restore the setting from disk, including the opposite Advanced override.
+            foreach ($choice in 'Off','On') {
+                $s.DepthOfField = $choice
+                foreach ($override in '', 'on', 'off') {
+                    $s.Extra = if ($override) { "JAXE_DOF=$override" } else { '' }
+                    Save-Settings $s
+                    $s = Load-Settings
+                    $want = if ($override) { $override } else { $choice.ToLowerInvariant() }
+                    foreach ($game in $false,$true) {
+                        $map = (Get-Launch $hw $s -ForGame:$game).Env
+                        if ($map.JAXE_DOF -cne $want) { throw "DOF restart $choice / $override / Play=$game" }
+                    }
+                }
+            }
+            $s.Extra = ''
+            $s.DepthOfField = 'Off'
             foreach ($value in 'Off','Auto') {
                 $s.CrashFix = $value
                 Save-Settings $s
@@ -185,10 +201,15 @@ try {
         $device = $hw.Clone()
         $device.Gpu = 'AMD Radeon RX 6700 XT'
         $keys = 'JAXE_RT_PACKED_INDICES','JAXE_RT_EXACT_PACKED_REUSE','JAXE_STAGED_UPLOAD_BATCH'
-        function Assert-RadeonDefaults($want) {
+        function Assert-RadeonDefaults($want, $marker = 'JAXE_RX7000_AUTO') {
             foreach ($play in $true,$false) {
                 $map = (Get-Launch $device $profile -ForGame:$play).Env
-                foreach ($key in @('JAXE_RX7000_AUTO') + $keys) {
+                $gather = $want -and $marker -eq 'JAXE_RX6000_RENDER_AUTO'
+                if (($map.JAXE_RX6000_GATHER_OPT -eq '1') -ne $gather) { throw "Gather default on $($device.Gpu)" }
+                foreach ($other in 'JAXE_RX6000_RENDER_AUTO','JAXE_RX7000_AUTO') {
+                    if ($other -ne $marker -and $map.Contains($other)) { throw "$other leaked to $($device.Gpu)" }
+                }
+                foreach ($key in @($marker) + $keys) {
                     if ($want -and $map[$key] -ne '1') { throw "Missing $key on $($device.Gpu)" }
                     if (!$want -and $map.Contains($key)) { throw "$key leaked to $($device.Gpu)" }
                 }
@@ -265,7 +286,66 @@ try {
         $device.Gen = 'RDNA3'
         $device.IsAMD = $false
         Assert-RadeonDefaults $false
-        Write-Output 'RX 7000 hardware, Play, preparation, profiles and overrides passed'
+        $marker = 'JAXE_RX6000_RENDER_AUTO'
+        $profile.Profile = 'Auto'
+        $profile.Engine = 'Auto'
+        foreach ($model in 'RX 6400','RX6500M','RX 6600 XT','RX 6700S','RX 6750 GRE','RX 6800M','RX 6900 XT','RX 6950 XT') {
+            [void](Update-ProfileAdapter $device @{Gpu="AMD Radeon $model";Kind='discrete';Pci='1002:73df';DedicatedMB=8192})
+            Assert-RadeonDefaults $true $marker
+        }
+        foreach ($rules in 'Classic','Updated') {
+            $profile.ProfileRules = $rules
+            foreach ($console in 'Series S','Series X') {
+                $profile.Console = $console
+                foreach ($mode in 'Auto','Staged') {
+                    $profile.UploadMode = $mode
+                    $profile.Profile = 'RX 6000'
+                    Assert-RadeonDefaults $true $marker
+                    $map = (Get-Launch $device $profile -ForGame).Env
+                    if ($map.JAXE_FEED_DIRECT -ne [int]($mode -eq 'Auto') -or
+                        $map.JAXE_RX6000_LIVE_LANES -ne 1 -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
+                        $map.JAXE_SHADER_OPT -ne 196863) { throw 'RX 6000 feed or guards changed' }
+                }
+            }
+        }
+        $profile.Engine = 'Newest'
+        $profile.UploadMode = 'Off'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.Contains('JAXE_STAGED_UPLOAD_BATCH') -or $map.JAXE_RT_PACKED_INDICES -ne '1' -or
+            $map.JAXE_RT_EXACT_PACKED_REUSE -ne '1') { throw 'RX 6000 Upload Off' }
+        $profile.UploadMode = 'Auto'
+        foreach ($key in $keys) {
+            $profile.Extra = "$key=0"
+            $map = (Get-Launch $device $profile -ForGame).Env
+            foreach ($option in $keys) {
+                if ($map[$option] -ne [int]($option -ne $key)) { throw "RX 6000 override $key changed $option" }
+            }
+        }
+        $profile.Extra = 'JAXE_RX6000_GATHER_OPT=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.JAXE_RX6000_GATHER_OPT -ne '0' -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
+            $map.JAXE_RT_PACKED_INDICES -ne '1') { throw 'Gather opt-out changed glass or RT' }
+        $profile.Extra = 'JAXE_RX6000_AUTO=0'
+        Assert-RadeonDefaults $true $marker
+        $profile.Extra = 'JAXE_RX6000_RENDER_AUTO=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        foreach ($key in $keys + 'JAXE_RX6000_GATHER_OPT') {
+            if ($map.Contains($key)) { throw "RX 6000 opt-out left $key" }
+        }
+        if ($map.JAXE_RX6000_LIVE_LANES -ne 1) { throw 'Rendering opt-out changed crash protection' }
+        $profile.Extra = ''
+        $profile.Engine = 'RX 6000 build'
+        Assert-RadeonDefaults $false
+        $profile.Engine = 'Newest'
+        $profile.Profile = 'Other'
+        Assert-RadeonDefaults $false
+        $profile.Profile = 'RX 6000'
+        foreach ($name in 'RX 60000','RX 7600M XT','RX 9070 XT','Radeon 680M','Radeon Pro W6800') {
+            $device.Gpu = "AMD Radeon $name"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            Assert-RadeonDefaults $false
+        }
+        Write-Output 'RX 6000/7000 hardware, Play, preparation, profiles and overrides passed'
     }
     $selected = $hw.Clone()
     foreach ($name in 'AMD Radeon RX 6700 XT','AMD Radeon RX 9070 XT','AMD Radeon RX 6600M') {

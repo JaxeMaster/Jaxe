@@ -243,6 +243,17 @@ impl Shader {
             }
             if let Ok(t) = &done {
                 // Once per successfully resolved shader, including translation cache hits.
+                if !t.replaced
+                    && self.stage == "compute"
+                    && let Ok(hash) = u64::from_str_radix(&self.hash, 16)
+                    && let Some(passes) = jaxe_shader::emit::rx6000_gather_passes(hash)
+                {
+                    tracing::info!(
+                        hash = %self.hash,
+                        passes,
+                        "RX 6000 classified gather optimizer requested (JAXE_RX6000_GATHER_OPT)"
+                    );
+                }
                 // A custom replacement has its own discard behavior.
                 if !t.replaced
                     && self.stage == "pixel"
