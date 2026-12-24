@@ -9,9 +9,7 @@ use crate::hud::theme::{LINE, MUTED, TEXT};
 use crate::vk::compose::glass::Glass;
 use crate::vk::ffi::VkExtent2D;
 
-/// The launcher's page, its red and a control on the page.
-const PAGE: Colour = Colour(0x11, 0x11, 0x12, 255);
-const ACCENT: Colour = Colour(0xe5, 0x48, 0x4d, 255);
+/// A control on the launcher's page.
 const CONTROL: Colour = Colour(0x27, 0x27, 0x2b, 255);
 const PANEL_BG_ALPHA: u8 = 240;
 
@@ -149,6 +147,8 @@ struct Sheet {
     canvas: Canvas,
     alpha: Vec<u8>,
     scale: f32,
+    /// The launcher theme's.
+    accent: Colour,
 }
 
 impl Sheet {
@@ -161,14 +161,17 @@ impl Sheet {
         if w > extent.width as i32 || h > extent.height as i32 {
             return None;
         }
+        let (accent, page) = crate::hud::skin();
+        let [accent, page] = [accent, page].map(|[r, g, b]| Colour(r, g, b, 255));
         let mut sheet = Sheet {
-            canvas: Canvas::panel(w as usize, h as usize, PAGE, atlas),
+            canvas: Canvas::panel(w as usize, h as usize, page, atlas),
             alpha: vec![0; (w * h) as usize],
             scale,
+            accent,
         };
-        sheet.fill([0.0, 0.0, wide, tall], RADIUS, ACCENT);
+        sheet.fill([0.0, 0.0, wide, tall], RADIUS, accent);
         // What is right of the bar covers the accent again; its left corners are round too, so the bar thins out in them.
-        sheet.fill([3.0, 0.0, wide - 3.0, tall], RADIUS, PAGE);
+        sheet.fill([3.0, 0.0, wide - 3.0, tall], RADIUS, page);
         stroke_rounded_rect(&mut sheet.canvas, &mut sheet.alpha, [0, 0, w, h], RADIUS * scale, scale.max(1.0), LINE.alpha(200));
         Some(sheet)
     }
@@ -186,7 +189,7 @@ impl Sheet {
     fn bar(&mut self, [x, y, w]: [f32; 3], share: f32) {
         self.fill([x, y, w, 4.0], 2.0, CONTROL);
         if share > 0.0 {
-            self.fill([x, y, w * share.min(1.0), 4.0], 2.0, ACCENT);
+            self.fill([x, y, w * share.min(1.0), 4.0], 2.0, self.accent);
         }
     }
 
@@ -216,9 +219,10 @@ pub(crate) fn paint_exit_surface(held: f32, left: u32, extent: VkExtent2D) -> Op
     const WIDE: f32 = 300.0;
     let held = held.clamp(0.0, 1.0);
     let mut card = Sheet::new(WIDE, 58.0, extent)?;
+    let accent = card.accent;
     let (label, time) = if held >= 1.0 { ("Closing the game", String::new()) } else { ("Keep holding to quit", format!("{left} s")) };
     card.text(18.0, 27.0, WIDE - 70.0, Font::Value, label, TEXT, Align::Left);
-    card.text(WIDE - 18.0, 27.0, 50.0, Font::Value, &time, ACCENT, Align::Right);
+    card.text(WIDE - 18.0, 27.0, 50.0, Font::Value, &time, accent, Align::Right);
     card.bar([18.0, 39.0, WIDE - 36.0], held);
     let x = (extent.width as i32 - card.canvas.width as i32) / 2;
     Some(card.place(x, extent.height as i32 / 20, 1.0))
@@ -234,9 +238,9 @@ pub(crate) fn paint_achievement_toast(toast: &ToastView, extent: VkExtent2D) -> 
         return None;
     }
     let mut card = Sheet::new(WIDE, TALL, extent)?;
-    let content = &toast.content;
+    let (content, accent) = (&toast.content, card.accent);
 
-    card.fill(ICON, 8.0, ACCENT.alpha(38));
+    card.fill(ICON, 8.0, accent.alpha(38));
     let icon = ICON.map(|units| card.px(units));
     if !content.icon.as_deref().is_some_and(|path| draw_icon(&mut card, icon, path)) {
         draw_medal(&mut card, icon);
@@ -245,9 +249,9 @@ pub(crate) fn paint_achievement_toast(toast: &ToastView, extent: VkExtent2D) -> 
     let worth = if content.gamerscore == 0 { "Platinum".to_owned() } else { format!("{} G", content.gamerscore) };
     let tag = card.canvas.text_width(Font::Label, &worth, 0) as f32 / card.scale + 14.0;
     let right = WIDE - 16.0;
-    card.fill([right - tag, 13.0, tag, 20.0], 5.0, ACCENT.alpha(56));
-    card.text(right - 7.0, 27.0, tag, Font::Label, &worth, ACCENT, Align::Right);
-    card.text(TEXT_AT, 27.0, right - tag - 8.0 - TEXT_AT, Font::Label, "Achievement unlocked", ACCENT, Align::Left);
+    card.fill([right - tag, 13.0, tag, 20.0], 5.0, accent.alpha(56));
+    card.text(right - 7.0, 27.0, tag, Font::Label, &worth, accent, Align::Right);
+    card.text(TEXT_AT, 27.0, right - tag - 8.0 - TEXT_AT, Font::Label, "Achievement unlocked", accent, Align::Left);
 
     card.text(TEXT_AT, 46.0, right - TEXT_AT, Font::Value, &content.name, TEXT, Align::Left);
     card.text(TEXT_AT, 63.0, right - TEXT_AT, Font::Label, &content.description, MUTED, Align::Left);
@@ -387,7 +391,7 @@ fn draw_medal(card: &mut Sheet, [x, y, side, _]: [i32; 4]) {
     let ribbons = [((17.5, 23.5), (16.0, 33.0)), ((16.0, 33.0), (22.0, 29.5)), ((22.0, 29.5), (28.0, 33.0)), ((28.0, 33.0), (26.5, 23.5))];
     let lines = (0..24).map(|n| (ring(n), ring(n + 1))).chain(ribbons.map(|(a, b)| (at(a.0, a.1), at(b.0, b.1))));
     for (from, to) in lines {
-        draw_segment(&mut card.canvas, &mut card.alpha, from, to, thick, ACCENT);
+        draw_segment(&mut card.canvas, &mut card.alpha, from, to, thick, card.accent);
     }
 }
 
@@ -463,7 +467,7 @@ mod tests {
     #[test]
     fn exit_sign_progress_bar_grows_with_hold_fraction() {
         let extent = VkExtent2D { width: 1920, height: 1080 };
-        let accent = [ACCENT.0, ACCENT.1, ACCENT.2];
+        let (accent, _) = crate::hud::skin();
         let count_accent = |held: f32| {
             let surface = paint_exit_surface(held, 1, extent).unwrap();
             surface.canvas.pixels.iter().filter(|&&p| p == accent).count()

@@ -22,6 +22,12 @@ pub fn set_theme(accent: [u8; 3], page: [u8; 3]) {
     *THEME.lock().unwrap_or_else(|error| error.into_inner()) = Theme { accent, page };
 }
 
+/// The launcher theme's accent and page colours.
+pub(crate) fn theme() -> ([u8; 3], [u8; 3]) {
+    let theme = THEME.lock().unwrap_or_else(|error| error.into_inner());
+    (theme.accent, theme.page)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Menu,

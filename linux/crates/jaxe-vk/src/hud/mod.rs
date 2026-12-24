@@ -26,6 +26,7 @@ use crate::layers::{Layer, Pass};
 #[cfg(test)]
 pub(crate) use glass::sheet::sample as sample_sheet;
 pub use glass::set_theme;
+pub(crate) use glass::theme as skin;
 pub use layout::BenchmarkLayer;
 pub use mod_layer::CardPainter;
 pub(crate) use mod_layer::{Controls, ModOverlay};
