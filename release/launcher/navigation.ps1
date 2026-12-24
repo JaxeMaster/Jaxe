@@ -118,6 +118,21 @@ function Move-NavInd([bool]$now = $false) {
     }
 }
 $uiNavHost.Add_SizeChanged({ Move-NavInd $true })
+# The chosen tab's name runs through the accent colours and settles on the text colour, like the profile cards.
+function Start-NavTextFx($tx) {
+    if ($script:uiNoAnim -or $script:searchActive) { return }
+    $stops = $uiNavHost.FindResource('AccentGradBrush').GradientStops
+    $brush = [Windows.Media.SolidColorBrush]::new($stops[0].Color)
+    $run = [Windows.Media.Animation.ColorAnimationUsingKeyFrames]::new()
+    [void]$run.KeyFrames.Add([Windows.Media.Animation.LinearColorKeyFrame]::new($stops[$stops.Count - 1].Color, [TimeSpan]::FromMilliseconds(280)))
+    [void]$run.KeyFrames.Add([Windows.Media.Animation.LinearColorKeyFrame]::new($uiNavHost.FindResource('TextBrush').Color, [TimeSpan]::FromMilliseconds(750)))
+    # Back to the inherited colour, unless a newer run has taken over this name.
+    $run.Add_Completed({
+        if ([object]::ReferenceEquals($tx.Foreground, $brush)) { $tx.ClearValue([Windows.Controls.TextBlock]::ForegroundProperty) }
+    }.GetNewClosure())
+    $tx.Foreground = $brush
+    $brush.BeginAnimation([Windows.Media.SolidColorBrush]::ColorProperty, $run)
+}
 
 # Only the outgoing and incoming pages change during ordinary navigation.
 function Select-Page($i) {
@@ -147,6 +162,7 @@ function Select-Page($i) {
         $target.NavText.FontWeight = 'SemiBold'
     } finally { $script:uiSetting = $prev }
     Move-NavInd
+    Start-NavTextFx $target.NavText
     $uiScroll.ScrollToTop()
     Start-PageAnim $target.Panel
     if ($target.Key -eq 'Fixes') { Update-FixRows }
