@@ -299,8 +299,8 @@ fn batch_asked() -> bool {
     })
 }
 
-/// Copies of one send batched into fewer (`batched` of `before`, their
-/// bytes), and sends whose copies were all adjacent (no gap bridged).
+/// Input and output ranges, payload bytes, multi-range sends and the
+/// subset of those sends that collapsed to a single range.
 static BATCH: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 const B_BEFORE: usize = 0;
 const B_AFTER: usize = 1;
@@ -1942,6 +1942,8 @@ fn batch_copies(queued: &[Queued], cards_own: &[(usize, usize)], out: &mut Vec<Q
         return;
     }
     let mut i = 0;
+    let mut ranges = 0;
+    let mut bytes = 0;
     while i < queued.len() {
         let first = &queued[i];
         // A run: same upload buffer, contiguous upload offsets, card
@@ -1964,6 +1966,8 @@ fn batch_copies(queued: &[Queued], cards_own: &[(usize, usize)], out: &mut Vec<Q
             up_end = q.offset + q.len;
             j += 1;
         }
+        ranges += 1;
+        bytes += end - first.at;
         if j == i + 1 {
             out.push(Queued {
                 buffer: first.buffer.clone(),
@@ -1974,9 +1978,6 @@ fn batch_copies(queued: &[Queued], cards_own: &[(usize, usize)], out: &mut Vec<Q
                 len: first.len,
             });
         } else {
-            let gap = end - first.at - first.len;
-            BATCH[B_BYTES].fetch_add(gap, Ordering::Relaxed);
-            BATCH[B_FULL].fetch_add(1, Ordering::Relaxed);
             out.push(Queued {
                 buffer: first.buffer.clone(),
                 offset: first.offset,
@@ -2001,12 +2002,40 @@ fn batch_copies(queued: &[Queued], cards_own: &[(usize, usize)], out: &mut Vec<Q
         i = j;
     }
     BATCH[B_BEFORE].fetch_add(queued.len() as u64, Ordering::Relaxed);
-    BATCH[B_AFTER].fetch_add(out.iter().filter(|q| q.len > 0).count() as u64, Ordering::Relaxed);
+    BATCH[B_AFTER].fetch_add(ranges, Ordering::Relaxed);
+    BATCH[B_BYTES].fetch_add(bytes, Ordering::Relaxed);
+    BATCH[B_FULL].fetch_add(u64::from(ranges == 1), Ordering::Relaxed);
     BATCH[B_SENDS].fetch_add(1, Ordering::Relaxed);
 }
 
-/// The batch's line behind [`line`]: sends, copies before and after
-/// batching, the bytes bridged, sends all of whose copies were adjacent.
+#[test]
+#[ignore = "isolated D3D12 host and heap batching counters"]
+fn adjacent_uploads_count_payload_once_and_never_invent_extra_sends() {
+    let host = crate::host::host().expect("D3D12");
+    let buffer = host.uav_buffer(crate::hostmem::Pool::Copies, 512).unwrap();
+    let mut out = Vec::new();
+    let mut check = |ranges: &[(u64, u64)], expected: &[(u64, u64)], counters: [u64; 5]| {
+        let input: Vec<_> = ranges.iter().map(|&(at, len)| Queued {
+            buffer: buffer.clone(), offset: at, data: 0, arena: Some(0), at, len,
+        }).collect();
+        batch_copies(&input, &[], &mut out);
+        let result: Vec<_> = out.iter().filter(|q| q.len > 0).map(|q| (q.at, q.len)).collect();
+        let actual = BATCH.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
+        if batch_asked() {
+            assert_eq!(result, expected);
+            assert_eq!(actual, counters);
+        } else {
+            assert_eq!(result, ranges);
+            assert_eq!(actual, [0; 5]);
+        }
+    };
+    check(&[(0, 64), (64, 128)], &[(0, 192)], [2, 1, 192, 1, 1]);
+    check(&[(0, 64), (65, 128)], &[(0, 64), (65, 128)], [2, 2, 192, 1, 0]);
+    check(&[(0, 64), (64, 128), (256, 64), (320, 128)],
+          &[(0, 192), (256, 192)], [4, 2, 384, 1, 0]);
+}
+
+/// Only multi-range sends that entered batching, before overlap resolution.
 fn batch_line(frames: f64) {
     let c = BATCH
         .each_ref()
@@ -2015,7 +2044,7 @@ fn batch_line(frames: f64) {
         return;
     }
     tracing::debug!(
-        "the fed graphics heap's batched sends per frame: {:.1} sends, {:.1} copies queued -> {:.1} sent, {:.1} bytes bridged inside batches, {:.1} sends with no gap bridged",
+        "the fed graphics heap's batched sends per frame: {:.1} sends, {:.1} copies queued -> {:.1} batched, {:.1} payload bytes, {:.1} sends reduced to one range",
         c[B_SENDS],
         c[B_BEFORE],
         c[B_AFTER],
