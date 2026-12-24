@@ -8,7 +8,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
 if ($errors) { throw $errors[0] }
 $functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
     'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
-    'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
+    'Get-SeriesProfile','Get-GpuGeneration','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'

@@ -25,7 +25,7 @@ foreach ($node in $ast.FindAll({param($n)
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
             $node.Name -notin 'Test-WindowsHdr','Get-UltrawideSize','Show-Tier') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-            $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|FlareChoices|help)$')) {
+            $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|FlareChoices|help|ModCatalog)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }

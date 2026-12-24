@@ -4,7 +4,7 @@ In **Graphics → Memory and stability → Memory management**, choose **Auto** 
 
 | Dedicated memory | Target share of current Windows budget | Streaming pool |
 | --- | ---: | --- |
-| Below 6 GiB | 88% | Starts capped at up to one third of VRAM, keeps the lighter starting texture detail |
+| Below 6 GiB | 88% | Starts capped at up to one third of VRAM (NVIDIA: the launcher fixes it at 2,000 MiB), keeps the lighter starting texture detail |
 | 6 GiB (experimental) | 88% | Starts with a 1,536–2,048 MiB cap, adjusts up to 2,048 MiB |
 | 7–9 GiB | 88% | Starts with the small-card cap, adjusts up to one third of VRAM |
 | 10–11 GiB | 90% | Managed, with slower growth than shrinkage |

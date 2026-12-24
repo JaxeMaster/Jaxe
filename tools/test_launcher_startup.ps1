@@ -14,7 +14,7 @@ if ($Wpf) {
         [IO.File]::WriteAllText("$fixture\winpos.json", '{"Ui":"wpf","WinX":-30000,"WinY":400,"WinW":1480,"WinH":900}')
         # Trim before Show(), skip desktop integration, and let failures reach the test.
         $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
-        $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+        $source = $source.Substring(0, $source.LastIndexOf('$script:uiWin.Show()'))
         $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
         $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''

@@ -70,6 +70,6 @@ python -B .agents/skills/jaxe-performance/scripts/compare.py --activity $run --r
 | Compute wave width | Eligible small native wave32 compute programs on compatible AMD hosts request wave32. Existing mandatory wave sizes take precedence. `JAXE_AUTO_WAVE=0` disables automatic selection. The new translator and decoder versions can require rebuilding existing caches. |
 | Presentation | The native DXGI chain attempts waitable presentation with a queue depth of 2. `JAXE_FRAMES_IN_FLIGHT=1`, `2` or `3` selects a depth. `JAXE_WAITABLE_PRESENT=0` disables the attempt. Frame generation proxies own their pacing. These settings do not set an FPS limit. |
 | Async compute | Eligible RDNA launches allow native compute lists for lighting. Above 16 logical processors the launcher selects five recording workers when no worker override applies. Recording workers are independent of preload workers. The irradiance guard still requires ordered execution. Use `JAXE_ASYNC_COMPUTE=0` for the older RDNA queue policy. |
-| GPU timestamps | `JAXE_CARD_TIMES=0` disables profiling. `sample` selects the default sparse capture. `1` enables the heavier full capture. |
+| GPU timestamps | `JAXE_CARD_TIMES=0` disables profiling. `sample` selects the default sparse capture. `1` enables the heavier full capture. `targets` is the full capture with draws summed by their targets, with the number of draws a frame. |
 
 For a full rollback, return to the previous engine and launcher together. Keep the original data and caches separate when comparing builds.

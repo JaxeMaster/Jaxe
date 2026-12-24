@@ -239,6 +239,8 @@ if ($Wpf) {
             $mesh.Apply.Label.Text -ne (TL 'ui.fixDisable' 'Turn off') -or
             $mesh.Reset.Visibility -ne 'Collapsed' -or $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD' -or
             (Get-Launch $hw $s -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Expected automatic NVIDIA fix on Auto' }
+        $nvEnv = (Get-Launch $hw $s).Env
+        if ($nvEnv.JAXE_FAST_COMPUTE_SHADERS -ne '0908c3a85098c08c' -or $nvEnv.JAXE_NVIDIA_SHADERS -ne 1) { throw 'NVIDIA needs the 32-lane shadow classifiers' }
         foreach ($flag in 'JAXE_STRICT_SHADERS=1','JAXE_DRIVE_BENCH=1') {
             $strict = @{} + $s
             $strict.Extra = "$flag;JAXE_NVIDIA_MESH_GUARD=1"
@@ -266,6 +268,8 @@ if ($Wpf) {
         }
         $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         if ((Get-Launch $hw (Load-Settings)).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'Reset enabled the fix on Intel' }
+        $arcEnv = (Get-Launch $hw (Load-Settings)).Env
+        if ($arcEnv.Contains('JAXE_FAST_COMPUTE_SHADERS') -or $arcEnv.Contains('JAXE_NVIDIA_SHADERS')) { throw 'NVIDIA shaders reached Intel' }
         Set-RebarStatus $nv $system
         if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Reset did not persist' }
         'PASS automatic NVIDIA mesh guard, strict runs, opt-out, restart, profiles, adapter changes and reset'
@@ -290,7 +294,7 @@ foreach ($node in $ast.EndBlock.Statements) {
             'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
             'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|TinyGame|UltraGame|SeriesProfiles)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -404,6 +408,54 @@ try {
     Assert-Pick ((Get-Launch $hw $s).Game.frame_rate -eq '40') 'profile reset respects the low-thread cap'
     $hw.Gpu='NVIDIA GeForce RTX 4080 Laptop GPU'
     Assert-Pick ((Get-Profile $hw $s) -eq 'Low end') 'mobile model with dedicated memory'
+    $rtx = @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU';Gen='Other';VramGB=4;RamGB=28;Threads=16;IsAMD=$false}
+    $n = [ordered]@{}; foreach ($k in $Defaults.Keys) { $n[$k] = $Defaults[$k] }
+    $plain = Get-Launch $rtx $n
+    Assert-Pick ($plain.Env.JAXE_UPSCALER -eq 'fsr') 'NVIDIA without the DLSS model keeps FSR'
+    $n.Upscaler = 'DLSS'
+    Assert-Pick ((Get-Launch $rtx $n).Summary -match 'DLSS needs .+nvngx_dlss\.dll') 'DLSS picked without its model says so'
+    $n.Upscaler = 'Profile'
+    [void][IO.Directory]::CreateDirectory("$Root\dlss"); [IO.File]::WriteAllText("$Root\dlss\nvngx_dlss.dll", '')
+    $auto = Get-Launch $rtx $n
+    Assert-Pick (!$auto.Env.Contains('JAXE_UPSCALER') -and $auto.Game.fsr_version -eq 'default') 'NVIDIA takes DLSS and leaves the engine its FSR fallback'
+    Assert-Pick ($auto.Game.local_shadow_quality -eq 'low') '4 GB NVIDIA uses the Series S local shadows'
+    $n.FrameGen = 'FSR 2x'
+    $fg = Get-Launch $rtx $n
+    Assert-Pick (!$fg.Env.Contains('JAXE_UPSCALER') -and $fg.Env.JAXE_FRAME_GENERATION -eq '2x') 'FSR frame generation keeps DLSS'
+    $n.FrameGen = 'Off'; $n.Upscaler = 'Game'
+    Assert-Pick ((Get-Launch $rtx $n).Env.JAXE_UPSCALER -eq 'off') 'an explicit upscaler still wins'
+    $gtx = @{} + $rtx; $gtx.Gpu = 'NVIDIA GeForce GTX 1650'; $n.Upscaler = 'Profile'
+    Assert-Pick ((Get-Launch $gtx $n).Env.JAXE_UPSCALER -eq 'fsr') 'GTX cannot run DLSS and keeps FSR'
+    $n.Upscaler = 'Profile'
+    $rx = @{Gpu='RX 7600';Gen='RDNA3';VramGB=8;RamGB=16;Threads=12;IsAMD=$true}
+    Assert-Pick ((Get-Launch $rx $n).Env.JAXE_UPSCALER -eq 'fsr') 'Radeon ignores an installed DLSS model'
+    Assert-Pick ('series-s' -in $auto.Cmd -and $auto.Game.resolution -eq '1280x720' -and $auto.Game.upscaler_mode -eq 'performance' -and
+        $auto.Game.frame_rate -eq '30' -and $auto.Game.texture_detail -eq '2 levels down' -and
+        $auto.Game.global_illumination_quality -eq 'medium' -and $auto.Game.hair_gpu_memory_budget -eq 'low') '4 GB NVIDIA tier'
+    $n.D_reflection_quality = 'ultra'
+    Assert-Pick ((Get-Launch $rtx $n).Game.global_illumination_quality -eq 'high') 'Ultra reflections raise Profile lighting on the 4 GB tier too'
+    $n.D_reflection_quality = 'Profile'
+    $n.Console = 'Series X'; $n.Resolution = '1080p'; $n.D_global_illumination_quality = 'high'
+    $own = Get-Launch $rtx $n
+    Assert-Pick ('series-x' -in $own.Cmd -and $own.Game.resolution -eq '1920x1080' -and
+        $own.Game.global_illumination_quality -eq 'high') 'explicit picks override the 4 GB tier'
+    $n.Resolution = 'Monitor'
+    Assert-Pick ((Get-Launch $rtx $n).Game.resolution -eq '2560x1440') 'manual Monitor keeps its size on the 4 GB tier'
+    $n.Console = 'Profile'; $n.Resolution = 'Profile'; $n.D_global_illumination_quality = 'Profile'
+    $rtx.VramGB = 6
+    $six = Get-Launch $rtx $n
+    Assert-Pick ('series-x' -in $six.Cmd -and $six.Game.global_illumination_quality -eq 'medium') '6 GB NVIDIA keeps the lighter tier'
+    $rx.VramGB = 4
+    Assert-Pick ('series-x' -in (Get-Launch $rx $n).Cmd) '4 GB Radeon keeps its tier'
+    Assert-Pick ("$($auto.Cmd)" -match '--stream-budget 2000$') '4 GB NVIDIA gets a pool that loads the world'
+    Assert-Pick ('--stream-budget' -notin @($six.Cmd) + (Get-Launch $rx $n).Cmd) 'other cards keep the automatic pool'
+    $rtx.VramGB = 4
+    foreach ($case in @(@('StreamBudget','3000 MB',' --stream-budget 3000'), @('StreamBudget',"Game's own (6236 MB)",''), @('MemoryManagement','Off',''),
+        @('Extra','JAXE_STREAM_AUTO=1',''), @('Extra','JAXE_STREAM_FLOOR_MB=1500',''), @('Console','Series X',' --stream-budget 2000'))) {
+        $pool = [ordered]@{}; foreach ($k in $n.Keys) { $pool[$k] = $n[$k] }; $pool[$case[0]] = $case[1]
+        Assert-Pick ("$((Get-Launch $rtx $pool).Cmd)" -match "^--console series-[sx]$($case[2])$") "4 GB NVIDIA pool with $($case[0]) $($case[1])"
+    }
+    [IO.Directory]::Delete("$Root\dlss", $true)
     $hw.Gpu='AMD Radeon RX 6700 XT'; $hw.Gen='RDNA2'
     $hw.VideoControllers=@([pscustomobject]@{Name='AMD Radeon RX 7600';PNPDeviceID='PCI\VEN_1002&DEV_7480&SUBSYS_1';DriverVersion='test'})
     $dx = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:7480`t8176`tyes`tAMD Radeon RX 7600")
@@ -451,6 +503,9 @@ try {
     $hw = Get-Hardware
     Initialize-ProfileHardware
     Assert-Pick ($hw.VramGB -eq 4) 'existing streaming policy keeps the prior Windows fallback'
+    $big = $hw.PSObject.Copy(); $big.Gpu = 'NVIDIA GeForce RTX 4090'; $big.IsAMD = $false
+    $launch = Get-Launch $big $s
+    Assert-Pick ('series-x' -in $launch.Cmd -and $launch.Game.resolution -eq '2560x1440') 'an unreadable card size is not the 4 GB tier'
     [IO.File]::WriteAllLines($Ini,[string[]]@('Resolution=936p','UpscaleQuality=Balanced','FrameGen=XeSS 2x',
         'AntiLag=Off','Console=Series S','Hdr=Off','Compile=Complete','FsrVersion=3.1 (FSR 3)'))
     $s = Load-Settings

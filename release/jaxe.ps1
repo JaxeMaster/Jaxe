@@ -603,6 +603,15 @@ $LowGame = @{
     hair_gpu_memory_budget = 'low'; texture_streaming_quality = 'low'; global_illumination_quality = 'medium'
     local_shadow_quality = 'medium'
 }
+# NVIDIA under 6 GB, over the lighter detail. Video memory decides here: past the card's budget every frame waits
+# on the PC's memory.
+$TinyGame = @{
+    # Series S's own value. The lighter detail's medium doubles the local shadow maps.
+    local_shadow_quality = 'low'
+    texture_detail = '2 levels down'; lod_scale = '0.5'; grass_lod = '0.25'; small_cull_threshold = '4'
+    volumetrics_quality = 'low'; directional_shadow_quality = 'low'; reflection_quality = 'low'; particle_quality = 'low'
+    rt_directional_shadows = 'low'; rt_dynamic_shadows = 'off'
+}
 
 # Ultra (maxed PC): Series X base with every Detail setting at its top safe value. Global illumination stays high: at ultra it
 # speckles the reflections with coloured dots.
@@ -617,6 +626,14 @@ $UltraGame = @{
 # choice. Keep the requested output within the supported sizes on smaller displays.
 function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds) {
     $aboveQuality = $bounds.Width -ge 1920 -and $bounds.Width -lt 2880
+    # A size from Windows' capped reading (ClassicVramGB) says 4 GB for every larger card too.
+    if (!$hw.IsAMD -and $hw.Gpu -match 'NVIDIA|GeForce' -and $hw.VramGB -gt 0 -and $hw.VramGB -lt 6 -and !$hw.ClassicVramGB) {
+        # The tier of $TinyGame: render targets, not textures, overflow the card first. Monitor, a manual pick, stays
+        # what every card under 10 GB gets.
+        $display = Get-ProfileDisplay @{} $s $bounds
+        $display.Resolution = '720p'; $display.Quality = 'Performance'; $display.Cap = '30'
+        return $display
+    }
     if ($s.ProfileRules -eq 'Classic') {
         # Older setups used the desktop height for both Profile and Monitor.
         $monitor = if ($bounds.Height -ge 2160 -and $hw.VramGB -ge 10) { 'Game' }
@@ -1505,6 +1522,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $pro = $s.Console -eq 'PS5 Pro' -and !$oldEngine
     $low = $prof -eq 'Low end'
     $ultra = $prof -eq 'Ultra'
+    $nvidia = !$hw.IsAMD -and $hw.Gpu -match 'NVIDIA|GeForce' -and -not $oldEngine
+    $tiny = $nvidia -and !$pro -and $hw.VramGB -gt 0 -and $hw.VramGB -lt 6 -and !$hw.ClassicVramGB
     $e = [ordered]@{}; $opti = $null; $amdnr = $null
     # Clear previous launcher defaults so the title's named Pro preset owns detail.
     # Explicit Detail choices still win, and display and GPU policy stay independent.
@@ -1514,6 +1533,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         # Keep the lighter tier's texture and hair budgets on small cards.
         $game[$k] = if ($pro -and $k -notin 'texture_detail','texture_streaming_quality','hair_gpu_memory_budget') { 'default' }
             elseif ($ultra -and $UltraGame[$k]) { $UltraGame[$k] }
+            elseif ($tiny -and $TinyGame[$k]) { $TinyGame[$k] }
             elseif ($detail[$k]) { $detail[$k] } else { 'default' }
     }
     # The Detail page's picks over the profile's (each written to the game's settings file).
@@ -1546,7 +1566,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $cd = & $pctOf $s.CrowdDensity; if ($cd -ne 100) { $e.JAXE_CROWD_DENSITY = $cd }
     $td = & $pctOf $s.TrafficDensity; if ($td -ne 100) { $e.JAXE_TRAFFIC_DENSITY = $td }
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
-    $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
+    $console = Remove-Star (& $pick $s.Console 'Series X' $(if ($tiny) { 'Series S' } else { 'Series X' }))
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
     $rate = $s.FrameRate
@@ -1559,7 +1579,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         elseif ($res -eq 'Monitor') { $res = $display.Monitor }
         if ($uq -eq 'Profile') { $uq = $display.Quality }
     }
-    $up = & $pick $s.Upscaler 'FSR' 'FSR'
+    $dlss = $nvidia -and $hw.Gpu -match 'RTX' -and [IO.File]::Exists("$Bin\dlss\nvngx_dlss.dll")
+    $auto = if ($dlss) { 'DLSS' } else { 'FSR' }
+    $up = & $pick $s.Upscaler $auto $auto
     # 30 game, 60 shown: the game runs at its own 30 (its clock steps in 1/30 s, so above 30 everything runs fast),
     # FSR frame generation shows 60. Needs an upscaler of ours; frame generation set here unless one was picked.
     $fg30 = $rate -eq '30 game, 60 shown'
@@ -1588,7 +1610,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Keeping FSR/XeSS on with taa = 0 left the picture black, blurry and pixelated (06.14: upscalers need jittered frames).
     if ($taa -in 'Native TAA (no upscaler)', 'Off' -and $fgPick -eq 'Off') { $up = 'Off' }
     if ($up -in 'FSR', 'XeSS') { $e.JAXE_UPSCALER = $up.ToLower() }
-    else { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
+    # DLSS: no switch. The engine then takes DLSS where the card has it and FSR where not; asked for by name it would
+    # leave the game's own upscaler on a card without DLSS.
+    elseif ($up -ne 'DLSS') { $e.JAXE_UPSCALER = 'off' }  # Game or Off: none of ours
     # The render size (upscaler_mode), the FSR version (fsr_version) and the frame generation line (frame_gen) go to
     # the game's settings file, not as switches: the game's F10 menu changes them live and writes them there, and the
     # launcher takes F10's change at its next start (Sync-FromGame); whichever side changed last wins.
@@ -1603,7 +1627,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         default                    { 'default' }
     }
     # Frame generation needs an upscaler of ours (its inputs come from the upscale): FSR unless one is picked.
-    if ($fgPick -ne 'Off' -and $e.JAXE_UPSCALER -notin 'fsr', 'xess') {
+    if ($fgPick -ne 'Off' -and $e.JAXE_UPSCALER -notin 'fsr', 'xess' -and -not ($up -eq 'DLSS' -and $fgPick -eq 'FSR 2x')) {
         # Frame generation takes its inputs from our upscaler. With the upscaler off it runs FSR at native size
         # (quality 1.0: no upscaling, only the frame generation's inputs).
         $native = ($up -eq 'Off')
@@ -1786,9 +1810,19 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($rdna) {
         foreach ($k in 'SMART_TRIM', 'COMPACT_HEAPS', 'VIEW_RESIDENCY', 'OBJECT_DIRECT', 'FAST_COMPUTE_SHADERS', 'COPY_ON_GRAPHICS') { $e["JAXE_$k"] = 1 }
     }
+    # NVIDIA runs 32-lane waves. Without these two sets its driver refuses the shadow tile classifiers (their
+    # translation asks for 64 lanes, 0x80070057) and the ray-traced and sun shadow lists are never written.
+    # Its driver also compiles shaders again on D3D's background threads for minutes into play (eight threads at half a
+    # core each on a Ryzen 9 5900HX). Windows allows turning that off in Developer Mode only, else idle priority.
+    if ($nvidia) {
+        # Only this one of the Radeon replacements also draws right on NVIDIA.
+        $e.JAXE_FAST_COMPUTE_SHADERS = '0908c3a85098c08c'; $e.JAXE_NVIDIA_SHADERS = 1
+        $e.JAXE_D3D12_BACKGROUND = 0; $e.JAXE_D3D_BG_IDLE = 1
+    }
     # Sharing can tint water and grass. Keep the 16 GB rule independent of the lighting selection.
     if ($hw.VramGB -ge 16) { $e.JAXE_ALIAS_SHARE = 0 }
     elseif ($rdna) { $e.JAXE_ALIAS_SHARE = 1 }
+    if ($tiny) { $e.JAXE_COMPACT_HEAPS = 1; $e.JAXE_DLSS_PRESET = 'K' }
     # Allow native compute submissions, including lighting. Preserve the
     # ordered mode when a guard explicitly depends on it.
     if ($rdna) { $e.JAXE_ASYNC_COMPUTE = 1 }
@@ -2034,7 +2068,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         # logging was explicitly requested. The capture still uses full info.
         if (!$env:RUST_LOG -and !$e.JAXE_LOG) { $e.JAXE_LOG = 'info,jaxe_gpu::lighting_probe::budget=warn' }
     }
-    if ($s.ShadowDistance -eq 'low') { $e.JAXE_SHADOW_DISTANCE = 'low' }
+    if ($s.ShadowDistance -eq 'low' -or $tiny) { $e.JAXE_SHADOW_DISTANCE = 'low' }
     if ($s.ShadowCascades -in '1','2','3') { $e.JAXE_SHADOW_CASCADES = $s.ShadowCascades }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
@@ -2075,12 +2109,16 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($s.StreamBudget -match '^\d+$') { $budget = [int]$s.StreamBudget }
     elseif ($s.StreamBudget -match '^(\d+) MB') { $budget = [int]$Matches[1] }
     elseif ($s.StreamBudget -like "Game's own*") { $budget = 0 }
+    # On Auto the engine caps a small card's pool at a third of its memory. On 4 GB (1,123 MB) the world never loads.
+    elseif ($tiny -and "$memoryAuto".Trim() -notin '0','off','false' -and
+        !$e.Contains('JAXE_STREAM_AUTO') -and !$e.Contains('JAXE_STREAM_FLOOR_MB')) { $budget = 2000 }
     if ($budget -gt 0) { $cmd += @('--stream-budget', "$budget") }
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
     $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
+    if ($up -eq 'DLSS' -and !$dlss) { $sum += ', DLSS needs an RTX card, the newest engine and bin\dlss\nvngx_dlss.dll (else FSR)' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
         if ($lightingConflicts) { $sum += " (ignored $($lightingConflicts -join ', '))" }
@@ -7668,14 +7706,14 @@ function TL($key, $en) {
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
-    Console        = "Profile uses Series X. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
+    Console        = "Profile uses Series X, or Series S on NVIDIA cards under 6 GB. PS5 Pro uses the game's ray-traced shadows and needs the newest engine and more video memory. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
-    Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
-    Upscaler       = "Profile uses FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR or XeSS."
-    UpscaleQuality = "Internal render resolution scale before FSR or XeSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR or XeSS, Profile chooses the scale based on your GPU and display."
+    Resolution     = "Classic follows the monitor. Updated fits the display and memory budget, up to 1440p. NVIDIA cards under 6 GB use 720p. Monitor allows up to 4K, capped at 1440p below 10 GB VRAM. Game uses the game's own output size. Auto keeps the last standard height limit on wide monitors."
+    Upscaler       = "Profile uses DLSS on NVIDIA RTX when bin\dlss\nvngx_dlss.dll is there, else FSR. Choose XeSS, the game's own upscaling or Off for native output. Frame generation requires FSR, XeSS or DLSS (with FSR 2x)."
+    UpscaleQuality = "Internal render resolution scale before FSR, XeSS or DLSS upscaling:`n- Native (1.0x): Full output resolution (anti-aliasing only $([char]0x2014) sharpest image, highest GPU cost)`n- Ultra Quality (0.77x / 1.3x scale): Near-native clarity with a modest FPS boost`n- Quality (0.67x / 1.5x scale): 2/3 per axis (1440p -> 960p, 4K -> 1440p) $([char]0x2014) best balance`n- Balanced (0.58x / 1.72x scale): Good middle ground for demanding scenes`n- Performance (0.50x / 2.0x scale): Half resolution per axis (1080p -> 540p, 4K -> 1080p)`n- Ultra Performance (0.33x / 3.0x scale): One-third per axis $([char]0x2014) maximum FPS, softest image`nWith FSR, XeSS or DLSS, Profile chooses the scale based on your GPU and display."
     FsrVersion     = "Auto requests FSR 4.1 for upscaling. The available version depends on the driver. FSR 2x frame generation uses 3.1 outside the RX 9000 series. Choosing 3.1 also requests that version on RX 9000."
     Taa            = "The game's built-in temporal anti-aliasing (TAA).`nDefault: the game's own setting (recommended with FSR or XeSS).`nNative TAA (no upscaler): renders at full output resolution using the game's TAA with FSR and XeSS off (unless frame generation is on).`nOn (TAA 1) / On (TAA 2): forces TAA mode 1 or 2 while keeping your chosen upscaler.`nOff: turns TAA off at native resolution (turns FSR/XeSS off while frame generation is off, since FSR/XeSS needs jittered frames)."
-    FrameRate      = "Classic caps the game at 60 FPS. Updated caps it at 40 FPS below 12 logical processors and 60 FPS otherwise. The 30/60 mode uses frame generation to show extra frames."
+    FrameRate      = "Classic caps the game at 60 FPS. Updated caps it at 40 FPS below 12 logical processors and 60 FPS otherwise. Both cap it at 30 FPS on NVIDIA cards under 6 GB. The 30/60 mode uses frame generation to show extra frames."
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
@@ -7718,7 +7756,7 @@ $help = @{
     D_grass_lod = "How far grass and plants are drawn. Lower is faster."
     D_small_cull_threshold = "Small far objects skipped sooner with higher numbers (faster, more pop-in). 0: all drawn."
     D_directional_shadow_quality = "Sun shadow detail. Big GPU cost at ultra."
-    ShadowDistance = "Low reduces extended shadow distance. Auto uses the game setting."
+    ShadowDistance = "Low reduces extended shadow distance. Auto uses the game setting, or Low on NVIDIA cards under 6 GB."
     ShadowCascades = "Limit the number of sun shadow cascades. Auto keeps the original count."
     D_reflection_quality = "Ultra automatically uses High global illumination and full-resolution reflection filters for car paint. Glass and water have separate switches. May lower FPS. Game build 1.0.2.1 only."
     D_full_size_glass = "Requires Ultra reflections and High global illumination. Traces glass at full render size. Reflected shadows are missing and glass can look blocky. May lower FPS. Profile is off. Restart required. Game build 1.0.2.1 only."
@@ -7759,7 +7797,7 @@ $help = @{
     DirectPieces = 'Experimental. Write streamed geometry directly into video memory when available. Can increase VRAM use.'
     UploadReserve = 'Keep this much local memory budget free when deciding whether to use GPU uploads. A best-effort check at allocation time. Off uses the existing limits.'
     MemoryManagement = 'Auto uses the active discrete GPU''s capacity and Windows memory budget to release idle resources and adjust texture detail under pressure. Off disables this profile. Applies on next launch.'
-    StreamBudget   = "Auto follows memory management. An explicit size fixes the streaming pool. Game's own keeps the original pool size."
+    StreamBudget   = "Auto follows memory management, with a fixed 2000 MB pool on NVIDIA cards under 6 GB. An explicit size fixes the streaming pool. Game's own keeps the original pool size."
     Mods           = "On: every .dll and .asi mod in the mods folder (Tools > Open Mods Folder) loads when the game starts, so mods can be shared without a build of their own. Off: none load (to test whether a mod causes a problem).`nWith the story quicksave mod, F5 saves and F6 loads the active slot. Release both keys for 1 second after returning to gameplay. Binding VISE to either key disables both shortcuts."
     LensEffects = "Choose Soft for gentler glare or Custom to tune it. Native restores the original streaks, ghosts and bloom. Lens flare intensity stays independent. Changes apply the next time you start the game."
     StarburstStrength = "Controls the streaks around bright lights. Each glare pass uses this strength. 0% removes streaks, 100% keeps the original."
@@ -9227,7 +9265,7 @@ function Show-SwitchesGuide {
     $swRows = @(
         ,@('JAXE_FRAME_RATE', '60', 'Frame-rate cap. 0 = uncapped; 30 runs the game at its own 30 so frame generation can show 60. Higher caps cost GPU time.')
         ,@('JAXE_RESOLUTION', '2560x1440', 'Size the picture and HUD render at (WxH). Unset = the game''s own size (4K on Series X). Lower is faster.')
-        ,@('JAXE_UPSCALER', 'fsr', 'Our upscaler: fsr, xess or off. Frame generation needs fsr or xess.')
+        ,@('JAXE_UPSCALER', 'fsr', 'Our upscaler: fsr, xess, dlss or off. Unset = DLSS where the card and its model allow it, else FSR. Frame generation needs one of the three.')
         ,@('JAXE_UPSCALER_SCALE', '0.6667', 'Render scale: 1.0 native, 0.77 Ultra Quality, 0.6667 Quality, 0.58 Balanced, 0.5 Performance, 0.3333 Ultra Performance. Lower = faster, softer.')
         ,@('JAXE_FSR_VERSION', '3.1', 'Forces the FSR version (upscaler and frame generation). Unset = the newest the driver offers.')
         ,@('JAXE_FRAME_GENERATION', '2x', 'Frame generation multiplier, used with JAXE_FRAME_GENERATOR. Smoother motion, not faster game speed; use from about 40 real fps.')
@@ -9246,6 +9284,8 @@ function Show-SwitchesGuide {
         ,@('JAXE_PIECES_DIRECT', '1', 'Testing: uploads written straight into card memory with Resizable BAR / Smart Access Memory instead of a staging copy. Off by default while measured.')
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
+        ,@('JAXE_D3D_BG_IDLE', '1', 'Testing: the driver re-optimizes shaders only on processors nothing else needs. Set by the launcher on NVIDIA cards. 0 turns it off.')
+        ,@('JAXE_NVIDIA_SHADERS', '1', 'NVIDIA only: own versions of the shaders that the driver refuses or runs slowly. Set by the launcher on NVIDIA cards. 0 turns them off. Restart the game.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
         ,@('JAXE_MOTION_DENOISE', '1', 'Off by default (Speckle filter in Settings). Filters dots in motion and in shade. Set 1 for both, motion for the previous filter, spatial for shade alone.')
         ,@('JAXE_FOG_FIX', '0', 'On by default. Reduces light trails in fog and keeps fog tile coordinates as integers on AMD. Set 0 to disable, history for trails only or coords for AMD tile coordinates only.')
@@ -10785,7 +10825,7 @@ Add-Choice $sec 'HDR paper white (nits)' 'HdrPaperWhite' @('100', '150', '200', 
 Add-Choice $sec 'Texture filtering' 'Anisotropy' @('Game', '4x', '8x', '16x', '16x (all textures)')
 Add-Choice $sec 'V-Sync' 'VSync' @('Off', 'On')
 $sec = New-UiSection $pGr 'Upscaling'
-Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'Off')
+Add-Choice $sec 'Upscaler' 'Upscaler' @('Profile', 'Game', 'FSR', 'XeSS', 'DLSS', 'Off')
 Add-Choice $sec 'FSR version' 'FsrVersion' @('Auto', '4.1 (FSR 4)', '3.1 (FSR 3)')
 Add-Choice $sec 'Upscale quality' 'UpscaleQuality' @('Profile', 'Native', 'Ultra Quality', 'Quality', 'Balanced', 'Performance', 'Ultra Performance')
 Add-Choice $sec 'TAA anti-aliasing' 'Taa' @('Default', 'Native TAA (no upscaler)', 'On (TAA 1)', 'On (TAA 2)', 'Off')

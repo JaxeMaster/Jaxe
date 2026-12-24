@@ -24,7 +24,7 @@ foreach ($node in @($ast.EndBlock.Statements) + @($ui.Body.Statements)) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
             'Set-UploadPolicy','Test-MeshGuardGpu','Get-UltrawideSize','Update-FixRows','Test-Fix','Test-ExtraSwitch',
-            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile','Get-GpuGeneration',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects',
             'Select-PlayEngine','Test-FlareEngine','Get-LensEffectsIssue','Test-WantOldEngine') -or

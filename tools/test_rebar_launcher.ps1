@@ -2,8 +2,8 @@
 param([string]$ProbeExe, [switch]$TestUi)
 $ErrorActionPreference = 'Stop'
 $errors = $null
-$ast = [Management.Automation.Language.Parser]::ParseFile(
-    (Resolve-Path "$PSScriptRoot\..\release\jaxe.ps1").Path, [ref]$null, [ref]$errors)
+$source = & "$PSScriptRoot\Export-Launcher.ps1"
+$ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 foreach ($fn in $ast.FindAll({
     param($n)
@@ -127,8 +127,11 @@ if ((Get-RebarDriver $active $fixture).Text -notlike '*date unavailable*') { thr
 if ($TestUi -or $ProbeExe) {
     $s = @{ Theme='Purple'; Language='English' }
     $script:i18n = @{ English=@{} }
-    $source = $ast.Extent.Text
-    $start = $source.IndexOf('Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase')
+    Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+    $start = $source.IndexOf('# ---- the application and its look ----')
+    $end = $source.IndexOf("`n", $source.IndexOf('$script:uiApp.Resources.MergedDictionaries.Add', $start))
+    . ([scriptblock]::Create($source.Substring($start, $end - $start)))
+    $start = $source.IndexOf('$script:uiSetting = $false', $end)
     $end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
     . ([scriptblock]::Create($source.Substring($start, $end - $start)))
     $script:barChip = New-RebarButton
