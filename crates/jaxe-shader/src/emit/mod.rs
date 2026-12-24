@@ -1393,7 +1393,16 @@ fn translate_built(
     let hash = by_hash::hash(c);
     let host = live_quads_host();
     let mode = kills_go_on();
-    if guard_pixel_lanes() && live_kills(p) != 0 {
+    let guarded_kills = if guard_pixel_lanes() { live_kills(p) } else { 0 };
+    if guarded_kills != 0 {
+        // Keep quad neighbors for the texture derivatives after both cuts.
+        // The guarded translation still selects live descriptor lanes and
+        // rejects pixels at helper retirement. Retry the usual guard on error.
+        if guarded_kills == 2 && by_hash::defer_alpha_clip(hash)
+            && let Ok(shader) = lower::with_kills_going_on(|| translate_pixel_guarded(c, native, p))
+        {
+            return Ok(shader);
+        }
         if rx6000_quad_edges(hash)
             && let Some(shader) = by_hash::quad_edges::translate(c, native, hash)
         {
