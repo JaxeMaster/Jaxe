@@ -19,8 +19,8 @@ Fixes marked "only compiled and unit-tested" were in the game builds of the last
 | Stair-step blocks in tiled sun shadows | Patch 3, shadow pairs | only compiled and unit-tested |
 | One shadow program refused by the translator | Patch 4, parked pairs | only compiled and unit-tested |
 | Sunlit surfaces that shadow themselves in squares | Patch 5, split multiply-adds | only compiled and unit-tested |
-| Wrong textures and blocks from the second start on | Patch 6, sampler order | only compiled and unit-tested |
-| Hard vertical edge in the thin clouds | none yet | idea |
+| Wrong textures and blocks from the second start on | Patch 6, sampler order | seen working in the game |
+| Hard vertical edge in the clouds, no clouds left of it | gone with patch 6 | seen working in the game |
 | Squares in the sky while the camera turns | larger typed buffer views, not ported yet | idea |
 
 Patches 1 to 6 and the list `split_folds.rs` are in this branch's code. Patch 7 is not; it lies in `patches`.
@@ -126,11 +126,17 @@ State: **only compiled and unit-tested**.
 
 **Evidence.** GimzzyLarp #40, Revive #109, larpcity #1149 and #2206.
 
-**Test.** Compare pictures from the second start on. The first start rebuilds the saved pipelines and is slow. If wrong pictures persist, the driver's own shader cache may hold the same error. Revive #109 has a further step for that, a marker sampler in each root signature.
+**Seen in the game.** The published tree was started twice. The first start made 1,494 pipelines anew. The second one loaded 2,459 saved ones and made one. Both draw the same picture: the still road at the petrol station differs by 2.6 of 255 on average, and by more than 24 nowhere. The edge in the sky (section 7) is gone in both.
 
-State: **only compiled and unit-tested**.
+**Still open.** Nobody compared the two starts with `JAXE_SAMPLER_ORDER=0`. If wrong pictures come back, the driver's own shader cache may hold the same error. Revive #109 has a further step for that, a marker sampler in each root signature.
 
-## 7. Vertical edge in the sky
+State: **seen working in the game**.
+
+## 7. Vertical edge in the sky (gone)
+
+**Now.** Both starts of the published tree show whole clouds across the picture, and the clouds that were missing on the left are there. The same scene, weather and time of day showed the edge in the last build before it. The sampler order (section 6) is the change that fits: a repeating map read through a clamping sampler loses everything past its border. Other changes came into the build at the same time, so only a run with `JAXE_SAMPLER_ORDER=0` would prove it.
+
+The notes from before the fix follow.
 
 **Seen.** A hard, nearly vertical edge near the middle of the picture. Left of it the sky is clean and each row of pixels is flat. Right of it there is thin haze, and the cirrus clouds are cut at the edge. The edge is 10 to 20 pixels wide at 1920x1200. It leans slightly.
 
@@ -142,12 +148,9 @@ State: **only compiled and unit-tested**.
 - `CS_SkyMain` 348e1e8c414c7eca draws only stars and the milky way over the sky table. It is not the source.
 - No fork thread describes this edge. larpcity #3845 and #4123 are about seams in thick 3D textures, and that fix is in this tree already.
 
-**Best guess.** At the border of the repeating map one side is read with the wrong sampler. This would cut the clouds along a straight line in the world. Two tests in the game settle it:
+**Best guess at that time.** At the border of the repeating map one side is read with the wrong sampler. This would cut the clouds along a straight line in the world.
 
-1. Compare from the second start on with `JAXE_SAMPLER_ORDER` on and off.
-2. Run without the fast replacement of 0908c3a85098c08c (`JAXE_FAST_COMPUTE_SHADERS`). That replacement binds its two samplers by position.
-
-State: **idea**.
+State: **seen working in the game**.
 
 ## 8. Tests
 
@@ -180,7 +183,7 @@ The last two were stopped during their build. So there is **no list for other ho
 ## 10. Open list, best first
 
 1. **Typed buffer views that are too short.** larpcity #5522 (commit e9ff69c1), GimzzyLarp #45. `CS_GenerateRayCoords` 022eb4531da1421b writes more tiles than the view holds, and the rest is dropped. Fog and clouds then keep old content. Upstream lets each typed view reach 4 KiB further, inside its buffer. In this tree: `elements_inside` in `crates/jaxe-gpu/src/descriptor/host.rs`, two callers. State: idea.
-2. **Sky edge:** the two tests in section 7.
+2. **Proof for the sampler order:** two starts with `JAXE_SAMPLER_ORDER=0`, then look at the sky (section 7).
 3. **Patch 7** and the lists for other hosts.
 4. **Upstream fixes for 32-lane hosts that this tree lacks**, all in larpcity:
 

@@ -49,7 +49,7 @@ The use went above the card's 4 GB. So the figure must also count memory that Wi
 - The title keeps textures and other streamed data in one pool with one total.
 - Lowering that total to 2,000 MB left little for textures: about 1,655 MB was other data, so about 345 MB remained for texture detail. The title refused thousands of texture loads per frame.
 - `JAXE_STREAM_KEEP_TOTAL=1` leaves the title's own total (3,977 MB) alone and lowers only the texture categories. The switch was already in the program.
-- State: seen working in the game. The main session saw a sharp world while driving.
+- State: seen working in the game. The pictures of the test drive show a sharp world.
 - Price: about 4,440 to 4,510 MB in use while driving instead of about 3,730 to 4,110 MB in the runs before, and frames of about 80 to 100 ms instead of 60 to 70 ms.
 
 ## What the adaptive memory manager does over budget
@@ -62,7 +62,7 @@ Read from its code (`cardmem/auto.rs`) and from the logs of three drives.
 - At Emergency, a card of up to 6 GB loses two detail levels on every streamed texture, near ones included. The larger of this and the player's setting counts. With "texture detail: 2 levels down" chosen, as in our tests, the manager changes nothing more.
 - So on a 4 GB card it lowers the picture for good and does not solve the shortage. Players who choose full detail will still see blurry near textures.
 
-## My patches
+## The memory patches
 
 | Patch | Switch | What it changes | Saving | State |
 |---|---|---|---|---|
@@ -73,16 +73,16 @@ Read from its code (`cardmem/auto.rs`) and from the logs of three drives.
 | 9 diagnostics | none | More detail in the memory lines | None | seen working in the game |
 | 10 geometry chunks | `JAXE_GEOMETRY_CHUNK_MB` (1 on NVIDIA, else 4) | Maps geometry memory in 1 MB steps | Expected 41 to 66 MB. Geometry was 499 to 548 MB in one run with it and 580 to 600 MB in two runs without, but other things differed too | seen working in the game |
 | 11 graphics heap priority | `JAXE_FED_HEAP_HIGH` (on for NVIDIA) | Asks Windows to keep the title's graphics heap on the card | No memory. Speed gain not measured here | seen working in the game |
-| 12 alias pool | `JAXE_ALIAS_USED` (on for NVIDIA) | Reserves room only for the shared targets the last run really used. Works from the second run with the same settings | Expected 100 to 240 MB | only compiled and unit-tested |
-| 13 list buffers | `JAXE_LIST_TIGHT` (on for NVIDIA) | About 770 lists each hold two or three tiny buffers that take 64 KB each. They now use 4 KB pages | Expected about 90 MB on the card and 48 MB in the PC | only compiled and unit-tested |
+| 12 alias pool | `JAXE_ALIAS_USED` (on for NVIDIA) | Reserves room only for the shared targets the last run really used. Meant to work from the second run with the same settings | **None yet.** The pool stayed at 515 MB on the second start (see below) | seen in the game, has no effect yet |
+| 13 list buffers | `JAXE_LIST_TIGHT` (on for NVIDIA) | About 770 lists each hold two or three tiny buffers that take 64 KB each. They now use 4 KB pages | Measured: the lists' part on the card fell from 121 to 124 MB to 22 MB at the same points of the drive (one run each). The part in the PC's memory stayed at about 108 MB | seen working in the game |
 
 Patches 4 and 5 were part of builds that ran, but I did not check their effect. For 10 and 11 the log shows the switch is active; that is all I saw.
-Patches 12 and 13 are merged, but no log of a run with them existed when I wrote this.
+**Why 12 saves nothing yet:** the list of used targets is filed under a hash of all 644 targets of the pool. Two starts with the same settings gave two different hashes, so the second start found no list of its own and kept room for all. Next step: file each target under its own place and description (`Seen` in `poolheap.rs`), so that a small difference between two starts does not matter.
 Sources: 3 follows the "bandaid" fork; 10 follows kodachromez and dilih; 11 follows TrustNo1/Darner #1180; the idea behind 13 is also in Nerr/larp-nerr #1. All are GPL-3.0-or-later and are named in the code.
 
 **What to watch with 12:** if a target gets a wrong place, there would be coloured dots or lines at water edges, or wrong blocks in shadows and reflections. Compare with `JAXE_ALIAS_USED=0`.
 
-## Tests I ran
+## Tests
 
 | Tests | Code | Result |
 |---|---|---|
@@ -91,7 +91,7 @@ Sources: 3 follows the "bandaid" fork; 10 follows kodachromez and dilih; 11 foll
 
 The 5 ignored tests need a real graphics device. They were not run. The new logic of 13 that has a test is the size rule for the argument buffers; the placing itself has no test.
 
-I did not run the full test suite, a release build or anything on the graphics card. Runs in the game were done by the main session.
+The full unit test suites of the changed library crates ran later, on the published tree, and passed.
 
 ## What could go next, from about 4,400 to 3,370 MB
 
@@ -99,8 +99,8 @@ I did not run the full test suite, a release build or anything on the graphics c
 |---|---:|---|---|
 | 1. Ray tracing off | 364 to 392 (392 measured between two older runs) | Lighting changes | seen working in the game |
 | 2. Move geometry unused for some seconds to PC memory in 64 KB tiles, and back when a draw names it | 250 to 400 | Most work. Late reads over the bus. Based on one captured frame | idea |
-| 3. Alias pool, patch 12 | 100 to 240 | See above | only compiled and unit-tested |
-| 4. List buffers, patch 13 | about 90 | Low | only compiled and unit-tested |
+| 3. Alias pool, patch 12 | 100 to 240 | Its list must first survive a restart, see above | only written in that form |
+| 4. List buffers, patch 13 | done: about 100 measured | Low | seen working in the game |
 | 5. Interface surfaces at half size, with their depth | 48 to 96 | Softer interface. Halving only the colour breaks it. Effects that use screen positions must be checked | idea |
 | 6. DLSS preset E instead of K | 40 to 90, a rough guess | Different picture | idea |
 | 7. Low priority for large copies of title buffers that stay idle | about 50 | Windows moves them out first. No lower figure in the log | idea |

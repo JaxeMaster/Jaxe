@@ -73,11 +73,13 @@ Once the card gets faster, the wait for the recorders becomes the next limit. Th
 
 | # | Change | Switch | Gain | State |
 |---|---|---|---|---|
-| 1 | A pipeline that a title thread waits for may use the compiler's memory reserve. Before, slow background compiles held the only permit. Not on AMD. | none, always on | Measured: waits of up to 17 s before, none over 0.8 s since, although the limit fell to one permit again in six runs. No A/B run. | seen working in the game |
+| 1 | A pipeline that a title thread waits for may use the compiler's memory reserve. Before, slow background compiles held the only permit. Not on AMD. | none, always on | Measured: waits of up to 17 s before, none over 0.8 s in the runs after it, although the limit fell to one permit again in six runs. No A/B run. | seen working in the game |
 | 2 | A title thread gives up its core after 16 refused requests for streaming memory in a row. | none, always on | Measured: refused requests fell from 0.3 to 1.1 million a second to at most 51,000. No fps gain claimed. | seen working in the game |
 | 3 | Leaves out the driver's Reflex sleep and keeps its markers. | `JAXE_REFLEX_SLEEP=0` | Expected: steadier frames, about one frame more latency. No fps while the card is the limit. | only compiled and unit-tested |
 | 4 | Raises title threads that ask for idle or lowest priority to one step below normal. | `JAXE_TITLE_PRIO_FLOOR=1` | Expected: earlier streaming, no fps. | only written (it compiles in the evening build, but its unit test has not run and the switch was never set in a run) |
 | 5 | Light stand-in for ray tracing off. | `JAXE_AMBIENT=0.8`, only with `JAXE_RT=off` | Expected: gives back the light in the shade. It costs some card time, amount unknown. | only compiled and unit-tested |
+
+**One long freeze is left.** The check of the published tree stood still for 6.8 s: a compute program was compiled at its first use, and the driver needed that long for it. The test profile compiles compute programs at their first use (`JAXE_LAZY_COMPUTE=1`); the launcher's default for this PC compiles them before the game starts. The finished program is saved, so it does not happen again.
 
 Sources: change 2 takes its threshold from GhostX. Change 3 follows larpcity/larp. Change 4 follows larp #996 and Darner #921. Change 5 is ported from saka-at/vicity #27 (GPL-3.0-or-later).
 
