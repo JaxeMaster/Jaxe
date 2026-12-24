@@ -23,6 +23,7 @@ toml.workspace = true
 thiserror.workspace = true
 anyhow.workspace = true
 memchr.workspace = true
+object = { workspace = true, features = ["elf"] }
 tracing.workspace = true
 blake3.workspace = true
 libc.workspace = true

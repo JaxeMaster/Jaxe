@@ -13,6 +13,7 @@ use jaxe_core::callback as callbacks;
 mod config;
 mod draw2d;
 mod events;
+mod exports;
 mod fibers;
 mod input_ext;
 mod native_watch;
@@ -114,7 +115,7 @@ use api::hooks::{
 };
 use api::layers::TextureLayersApi;
 use api::programs::ProgramsApi;
-use api::{ABI_VERSION, ENTRY_SYMBOL, EntryFn, HostApi, LogLevel, ModCallbacks};
+use api::{ABI_VERSION, EntryFn, HostApi, LogLevel, ModCallbacks};
 
 const MAX_LOG_BYTES: usize = 8192;
 const MAX_TOAST_BYTES: usize = 1024;
@@ -1639,10 +1640,11 @@ enum Entry {
 }
 
 impl Entry {
-    fn find(library: &Library, path: &Path) -> Option<Self> {
-        match unsafe { library.get::<EntryFn>(ENTRY_SYMBOL) } {
+    /// The entry of a mod that calls its host `host` ([`exports::host`]).
+    fn find(library: &Library, path: &Path, host: &str) -> Option<Self> {
+        match unsafe { library.get::<EntryFn>(format!("{host}_mod_entry").as_bytes()) } {
             Ok(entry) => Some(Self::Native(*entry)),
-            Err(_) => compat::Legacy::find(library, path).map(Self::Legacy),
+            Err(_) => compat::Legacy::find(library, path, host).map(Self::Legacy),
         }
     }
 }
@@ -1784,7 +1786,12 @@ impl<'a> InitEnv<'a> {
         dir.to_str().unwrap_or_default().clone_into(&mut self.title_dir);
     }
 
+    #[cfg(test)]
     fn init(&mut self, package: &DiscoveredMod, entry: Entry) -> std::result::Result<Loaded, String> {
+        self.init_for(events::HOST, package, entry)
+    }
+
+    fn init_for(&mut self, host: &str, package: &DiscoveredMod, entry: Entry) -> std::result::Result<Loaded, String> {
         let mod_id = package.id.as_str();
         let mod_dir = package.dir.as_path();
         let data_dir_path = packages::mod_data_dir(self.root, mod_id)
@@ -1795,7 +1802,7 @@ impl<'a> InitEnv<'a> {
         self.next_owner_id = self.next_owner_id.saturating_add(1);
 
         let calls = Callbacks::pending();
-        let events = self.session.events_bus.client(calls.clone());
+        let events = self.session.events_bus.client(calls.clone()).for_host(host);
         let ctx = Box::new(ModContext {
             calls: calls.clone(),
             identity: LoadedMod {
@@ -2347,15 +2354,17 @@ impl InitEnv<'_> {
         let failure = |why: &dyn std::fmt::Display| format!("failed to open {}: {why}", path.display());
         let copy = library_copy(path).map_err(|why| failure(&why))?;
         let image = copy.as_ref().map_or(path, |file| file.path());
+        let functions = exports::functions(image);
+        let host = exports::host(&functions)?.unwrap_or(events::HOST);
         let library = unsafe { Library::open(Some(image), RTLD_NOW | RTLD_LOCAL) }
             .map(ManuallyDrop::new)
             .map_err(|why| failure(&why))?;
         if let Some(copy) = copy {
             let _resident = ManuallyDrop::new(copy.into_file());
         }
-        let entry = Entry::find(&library, path)
+        let entry = Entry::find(&library, path, host)
             .ok_or_else(|| "missing symbol jaxe_mod_entry (and no supported legacy entrypoint)".to_owned())?;
-        self.init(package, entry)
+        self.init_for(host, package, entry)
     }
 }
 

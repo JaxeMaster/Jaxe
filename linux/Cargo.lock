@@ -2610,6 +2610,7 @@ dependencies = [
  "libc",
  "libloading",
  "memchr",
+ "object",
  "rico",
  "serde",
  "serde_json",

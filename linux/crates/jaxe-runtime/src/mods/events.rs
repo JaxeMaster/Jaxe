@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
@@ -10,6 +11,9 @@ const MAX_NAME_LEN: usize = 128;
 const MAX_PAYLOAD_LEN: usize = 32768;
 const MAX_RECURSION_DEPTH: u8 = 16;
 const MAX_QUEUED: usize = 256;
+
+/// What this host's own events start with (`jaxe:hud.level`).
+pub(super) const HOST: &str = "jaxe";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmitError {
@@ -43,6 +47,8 @@ pub(super) struct Bus(Arc<Mutex<State>>);
 pub(super) struct Client {
     owner: Arc<Callbacks>,
     bus: Bus,
+    /// What the mod calls its host: [`HOST`], unless it was built for another one.
+    host: Arc<str>,
 }
 
 impl Bus {
@@ -50,6 +56,7 @@ impl Bus {
         Client {
             owner,
             bus: self.clone(),
+            host: HOST.into(),
         }
     }
 
@@ -165,6 +172,12 @@ impl Bus {
 }
 
 impl Client {
+    /// The same for a mod that calls its host `host`: it sends and hears this host's events under
+    /// that name (`<host>:hud.level`).
+    pub(super) fn for_host(self, host: &str) -> Self {
+        Self { host: host.into(), ..self }
+    }
+
     pub(super) unsafe fn api(&self) -> EventsApi {
         EventsApi {
             ctx: std::ptr::from_ref(self) as usize,
@@ -184,11 +197,15 @@ impl Client {
         }
         state.next = state.next.checked_add(1)?;
         let handle = state.next;
+        let (wanted, host) = (name.to_owned(), self.host.clone());
         let subscription = Some(Arc::new(Subscription {
             handle,
             owner: self.owner.clone(),
-            topic: name.into(),
-            listener: Box::new(listener),
+            topic: rehosted(name, &self.host, HOST).into(),
+            listener: Box::new(move |event, payload| {
+                let event = if wanted == "*" { rehosted(event, HOST, &host) } else { Cow::Borrowed(&*wanted) };
+                listener(&event, payload);
+            }),
         }));
         if let Some(slot) = state.listeners.iter_mut().find(|s| s.is_none()) {
             *slot = subscription;
@@ -220,7 +237,8 @@ impl Client {
         if flags & !(DEFERRED | EXCLUDE_SELF) != 0 || !valid(name, payload) {
             return Err(EmitError::Invalid);
         }
-        let message = match name {
+        let name = rehosted(name, &self.host, HOST);
+        let message = match &*name {
             "jaxe:hud.step" => Message::Hud(Some(
                 payload
                     .trim()
@@ -258,6 +276,14 @@ impl Client {
             .queue
             .retain(|(sender, _)| sender.as_ref().is_none_or(|s| !Arc::ptr_eq(s, &self.owner)));
         true
+    }
+}
+
+/// `name` as an event of the host `to`, if it is one of the host `from`; any other name as it is.
+fn rehosted<'a>(name: &'a str, from: &str, to: &str) -> Cow<'a, str> {
+    match name.strip_prefix(from) {
+        Some(event) if from != to && event.starts_with(':') => Cow::Owned(format!("{to}{event}")),
+        _ => Cow::Borrowed(name),
     }
 }
 
@@ -364,6 +390,33 @@ mod tests {
         let replacement = api_a.subscribe("other", record, ptr_a).unwrap();
         assert_ne!(replacement, h_a_wild);
         assert!(!api_a.unsubscribe(h_a_wild));
+    }
+
+    #[test]
+    fn a_mod_for_another_host_sends_and_hears_this_host_s_events_under_that_host_s_name() {
+        let bus = Bus::default();
+        let own = bus.client(Arc::default());
+        let other = bus.client(Arc::default()).for_host("other");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        for (client, topic) in [(&own, "jaxe:hud.level"), (&own, "*"), (&other, "other:hud.level"), (&other, "jaxe:hud.level"), (&other, "*")] {
+            let heard = heard.clone();
+            client.subscribe(topic, move |name, _| heard.lock().unwrap().push(format!("{topic} {name}"))).unwrap();
+        }
+        let heard = || {
+            bus.drain();
+            std::mem::take(&mut *heard.lock().unwrap())
+        };
+        let level = ["jaxe:hud.level jaxe:hud.level", "* jaxe:hud.level", "other:hud.level other:hud.level", "jaxe:hud.level jaxe:hud.level", "* other:hud.level"];
+
+        bus.emit_host("jaxe:hud.level", "Off");
+        assert_eq!(heard(), level);
+        other.emit("other:hud.query", "", 0).unwrap();
+        assert_eq!(heard(), level);
+        // What mods tell each other, and what only looks like that host's.
+        for topic in ["wear:ready", "otherwise:ready", "other"] {
+            other.emit(topic, "", 0).unwrap();
+            assert_eq!(heard(), [format!("* {topic}"), format!("* {topic}")]);
+        }
     }
 
     #[test]

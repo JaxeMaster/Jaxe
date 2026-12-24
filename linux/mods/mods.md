@@ -44,7 +44,7 @@ Each mod is either a package folder containing `mod.toml` + its `.so`, or a loos
         └── <mod-id>.log           # asynchronous per-mod log output
 ```
 
-Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked package directories and libraries resolving outside their package folder are rejected. A failing manifest, missing dependency, failed `dlopen`, or refused init is isolated to that mod (and its dependents) and shown in the Launcher's **Mods** tab (and logs) without stopping other mods.
+Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked package directories and libraries resolving outside their package folder are rejected. A failing manifest, missing dependency, failed `dlopen`, or refused init is isolated to that mod (and its dependents) and shown in the Launcher's **Mods** tab (and logs) without stopping other mods. A library built for another host of the same mod interface loads as it is, if it exports exactly one `<host>_mod_entry` (or the older `<host>_mod_v2` / `<host>_mod_v1`); the `<host>:` events it sends and hears are then this host's `jaxe:` events.
 
 ### 3. Managing Mods, Settings, and Hotkeys
 
