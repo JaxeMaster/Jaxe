@@ -1153,91 +1153,41 @@ pub fn play_mod_clip(rate: u32, channels: u16, samples: &[f32], gain: f32) -> Op
     Some(Box::new(sink))
 }
 
-/// Registers the host audio chime played whenever an achievement unlocks in-game.
+/// Plays a short sound with each achievement message.
 pub fn install_achievement_chime() {
     jaxe_win32::achievements::on_unlock(play_achievement_chime);
 }
 
+/// Two soft wooden taps, the second a fourth higher: the strike, its body and the short ring after it.
+fn achievement_chime(rate: u32) -> Vec<f32> {
+    let tap = |t: f32, pitch: f32| {
+        if t < 0.0 {
+            return 0.0;
+        }
+        let tone = |ratio: f32, fade: f32| (std::f32::consts::TAU * pitch * ratio * t).sin() * (-t * fade).exp();
+        // A bar of wood sounds at 1 : 3.9 : 9.2, the higher the shorter.
+        (t / 0.002).min(1.0) * (tone(1.0, 11.0) + 0.28 * tone(3.93, 38.0) + 0.10 * tone(9.24, 90.0))
+    };
+    let frames = rate * 6 / 10;
+    (0..frames)
+        .flat_map(|n| {
+            let t = n as f32 / rate as f32;
+            let end = ((0.6 - t) / 0.08).clamp(0.0, 1.0);
+            let (first, second) = (tap(t, 392.0), tap(t - 0.11, 523.25));
+            [0.9 * first + 0.7 * second, 0.7 * first + 0.9 * second].map(|v| v * end * 0.34)
+        })
+        .collect()
+}
+
 fn play_achievement_chime() {
-    let _ = std::thread::Builder::new()
-        .name("jaxe-ach-chime".into())
-        .spawn(|| {
-            const RATE: u32 = 48_000;
-            const CHANNELS: u16 = 2;
-            const DURATION_S: f32 = 1.15;
-            let frames = (RATE as f32 * DURATION_S) as usize;
-            let mut samples = vec![0.0f32; frames * usize::from(CHANNELS)];
-            let tau = std::f32::consts::TAU;
-
-            // Fast fluid D-maj9 glassy swell + subtle warm sub bloom (no slow 2-note doorbell cadence)
-            let notes: [(f32, f32, f32, f32, f32); 4] = [
-                // (start_s, freq_hz, decay, amp, pan [-1..1])
-                (0.000, 587.33, 6.2, 0.34, -0.25),  // D5 warm anchor
-                (0.045, 880.00, 5.4, 0.32, 0.22),   // A5 fifth
-                (0.095, 1174.66, 4.4, 0.30, -0.14), // D6 octave clarity
-                (0.140, 1479.98, 2.9, 0.36, 0.12),  // F#6 / glassy major bloom
-            ];
-
-            for i in 0..frames {
-                let t = i as f32 / RATE as f32;
-                let tail_fade = if t > DURATION_S - 0.10 {
-                    let u = ((DURATION_S - t) / 0.10).clamp(0.0, 1.0);
-                    u * u * (3.0 - 2.0 * u)
-                } else {
-                    1.0
-                };
-
-                // Subtle low velvet thump on arrival for physical presence
-                let sub_env = (t / 0.004).min(1.0) * (-t * 14.0).exp();
-                let sub = sub_env * 0.22 * (tau * (146.83 - 35.0 * (-t * 25.0).exp()) * t).sin();
-
-                let mut left = sub;
-                let mut right = sub;
-
-                for &(start, freq, decay, amp, pan) in &notes {
-                    if t < start {
-                        continue;
-                    }
-                    let dt = t - start;
-                    let attack = (dt / 0.008).min(1.0);
-                    let env = attack * (-dt * decay).exp();
-                    let shimmer_env = attack * (-dt * (decay * 2.2)).exp();
-
-                    // Gentle stereo detune gives a modern spatial sheen instead of flat mono tones
-                    let base_l = (tau * (freq - 0.8) * dt).sin();
-                    let base_r = (tau * (freq + 0.8) * dt).sin();
-                    let overtone_l = 0.24 * (tau * (freq * 2.0 - 1.2) * dt).sin();
-                    let overtone_r = 0.24 * (tau * (freq * 2.0 + 1.2) * dt).sin();
-                    let bite = 0.09 * shimmer_env * (tau * freq * 3.0 * dt).sin();
-
-                    let voice_l = env * (base_l + overtone_l) + bite;
-                    let voice_r = env * (base_r + overtone_r) + bite;
-
-                    let gain_l = amp * (1.0 - pan * 0.35);
-                    let gain_r = amp * (1.0 + pan * 0.35);
-                    left += voice_l * gain_l;
-                    right += voice_r * gain_r;
-                }
-
-                // Soft bloom halo at 1760 Hz for airy finish
-                if t >= 0.140 {
-                    let dt = t - 0.140;
-                    let halo_env = (dt / 0.06).min(1.0) * (-dt * 2.4).exp();
-                    let halo = halo_env * 0.08 * (tau * 1760.0 * dt).sin();
-                    left += halo;
-                    right += halo;
-                }
-
-                samples[i * 2] = (left * tail_fade * 0.48).clamp(-0.9, 0.9);
-                samples[i * 2 + 1] = (right * tail_fade * 0.48).clamp(-0.9, 0.9);
-            }
-            let Some(sink) = open_clip(RATE, CHANNELS, &samples, 0.85, "achievement") else {
-                return;
-            };
-            sink.start();
-            std::thread::sleep(std::time::Duration::from_millis(1350));
-            drop(sink);
-        });
+    let _ = std::thread::Builder::new().name("jaxe-ach-chime".into()).spawn(|| {
+        const RATE: u32 = 48_000;
+        let Some(sink) = open_clip(RATE, 2, &achievement_chime(RATE), 0.85, "achievement") else {
+            return;
+        };
+        sink.start();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    });
 }
 
 pub fn open_mod_stream(
@@ -1713,6 +1663,15 @@ pub(crate) mod pw_native;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_achievement_sound_is_short_and_never_clips_or_clicks_at_its_ends() {
+        let sound = achievement_chime(48_000);
+        assert_eq!(sound.len(), 2 * 28_800);
+        let peak = sound.iter().fold(0.0f32, |most, v| most.max(v.abs()));
+        assert!((0.15..0.9).contains(&peak), "{peak}");
+        assert!(sound[..2].iter().chain(&sound[sound.len() - 2..]).all(|v| v.abs() < 0.001));
+    }
 
     #[test]
     fn pcm_conversion_and_clamping() {

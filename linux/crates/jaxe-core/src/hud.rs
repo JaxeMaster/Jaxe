@@ -93,6 +93,8 @@ pub struct Toast {
     pub description: String,
     pub gamerscore: u32,
     pub icon: Option<String>,
+    /// How many are unlocked with this one, and how many there are.
+    pub tally: (usize, usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,8 +102,6 @@ pub struct ToastView {
     pub content: std::sync::Arc<Toast>,
     /// Visual opacity `0.0..=1.0`.
     pub alpha: f32,
-    /// Vertical slide offset factor `0.0` (in place) .. `1.0` (off-screen).
+    /// How far to the side it still is, from `1.0` to `0.0` in place.
     pub slide: f32,
-    /// Remaining bar fraction `1.0` -> `0.0` shrinking toward the center during hold.
-    pub progress: f32,
 }
