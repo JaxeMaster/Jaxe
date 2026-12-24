@@ -69,10 +69,18 @@ else {
         $at60 = 100 * @($fps | Where-Object { $_ -ge 58 }).Count / $fps.Count
         $worstMs = $p99[-1]
         $out += ('avg {0:N1} fps | 1% low {1:N1} | 5% low {2:N1} | seconds at 58+ fps {3:N0}% | worst p99 frame {4:N1} ms | {5} s | deaths {6}' -f $avg, $low1, $low5, $at60, $worstMs, $fps.Count, $deaths)
-        $cpu = ($rows | ForEach-Object { [double]$_.process_cpu_pct } | Measure-Object -Average).Average
+        # A stale snapshot leaves this cell blank. Casting it to double would
+        # count the entire missing sample as zero, especially during stalls.
+        $cpu = ($rows | ForEach-Object {
+            $value = 0.0
+            if ([double]::TryParse($_.process_cpu_pct, [Globalization.NumberStyles]::Float,
+                    [Globalization.CultureInfo]::InvariantCulture, [ref]$value) -and
+                    $value -ge 0 -and $value -le 100) { $value }
+        } | Measure-Object -Average).Average
+        $cpuText = if ($null -eq $cpu) { 'N/A' } else { '{0:N0}%' -f $cpu }
         $prep = ($rows | ForEach-Object { [double]$_.preparing_ms } | Measure-Object -Average).Average
         $gw = ($rows | ForEach-Object { [double]$_.gpu_wait_ms } | Measure-Object -Average).Average
-        $out += ('host: preparing {0:N1} ms, waiting for card {1:N1} ms, process CPU {2:N0}%' -f $prep, $gw, $cpu)
+        $out += ('host: preparing {0:N1} ms, waiting for card {1:N1} ms, process CPU {2}' -f $prep, $gw, $cpuText)
         if ($currentView -and $validView -and !$deaths -and (Test-Path -LiteralPath $done) -and ($lines -match 'finished.*unix=') -and
             !($lines -match '(stopped|failed).*unix=')) {
             $comparison = Save-CpuTrial $Dir $Root $avg $low1

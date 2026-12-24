@@ -36,7 +36,13 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     $done | Set-Content -LiteralPath $launch.Env.JAXE_DRIVE_DONE
     $rows = foreach ($second in 100..125) {
         $value = if ($second -lt 105) { 1 } elseif ($second -eq 105) { $Low } else { $Fps }
-        "$($second * 1000),$value,24,80,10,5"
+        # Both zero and 42 are genuine readings. The other rows have no usable CPU sample.
+        $cpu = switch ($Ending) {
+            'legacy' { if ($second -eq 118) { '0.0' } elseif ($second -eq 119) { '42.0' } else { '' } }
+            'oldlens' { if ($second -eq 118) { 'NaN' } elseif ($second -eq 119) { 'bad' } else { '' } }
+            default { '80' }
+        }
+        "$($second * 1000),$value,24,$cpu,10,5"
     }
     @('unix_ms,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms') + $rows |
         Set-Content -LiteralPath (Join-Path $logs.FullName 'perf-test.csv')
@@ -45,6 +51,11 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     function Stop-Process { }
     function Start-Sleep { }
     & $watch -Dir $dir -Root $Root -Quiet
+    if ($Ending -in 'legacy', 'oldlens', 'finished') {
+        $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
+        $expected = switch ($Ending) { 'legacy' { '21%' } 'oldlens' { 'N/A' } default { '80%' } }
+        if (!$result.Contains("process CPU $expected")) { throw "Expected CPU $expected in $result" }
+    }
     if ($Ending -in 'cut', 'cleanup') {
         $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
         if ($result -notmatch 'Unscored drive' -or $result -match 'avg [0-9]') { throw "Scored an invalid camera ($Ending)" }
