@@ -64,6 +64,22 @@ pub(crate) fn wanted() -> bool {
     choice() != Choice::Off && !FAILED.load(Ordering::Relaxed)
 }
 
+/// Why glass that is wanted is not drawn on a swapchain; `None` where it is. `elsewhere`: a frame generation finishes the
+/// frames off the graphics queue. `readable`: the images were made to be read back.
+pub(crate) fn kept_off(elsewhere: bool, output: Output, format: VkFormat, readable: bool) -> Option<&'static str> {
+    if elsewhere {
+        Some("this frame generation finishes its frames elsewhere")
+    } else if output != Output::Sdr {
+        Some("HDR is on")
+    } else if !matches!(format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_R8G8B8A8_UNORM) {
+        Some("the screen takes no 8-bit colours")
+    } else if !readable {
+        Some("the screen's images cannot be read back")
+    } else {
+        None
+    }
+}
+
 /// Says in the log, once for each change, whether the panels are glass, and what keeps them solid.
 pub(crate) fn note(solid: Option<&'static str>) {
     static SAID: Mutex<Option<Option<&'static str>>> = Mutex::new(None);
@@ -149,9 +165,7 @@ pub(crate) struct Panes<'a> {
 impl Composer {
     /// Whether this composer can draw glass; makes its pipelines the first time.
     pub(crate) fn glass_ready(&self) -> bool {
-        self.output == Output::Sdr
-            && matches!(self.format, VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_R8G8B8A8_UNORM)
-            && self.glass_pipelines().is_some()
+        kept_off(false, self.output, self.format, true).is_none() && self.glass_pipelines().is_some()
     }
 
     fn glass_pipelines(&self) -> Option<&Pipelines> {
@@ -328,6 +342,23 @@ mod tests {
         assert_eq!(read_choice(Some("0")), Choice::Off);
         assert_eq!(read_choice(Some("off")), Choice::Off);
         assert_eq!(read_choice(Some("fg")), Choice::WithGeneration);
+    }
+
+    #[test]
+    fn what_keeps_the_panels_solid_is_named_as_it_is() {
+        let (eight, ten) = (VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_A2B10G10R10_UNORM_PACK32);
+        // Images that glass is not drawn on are not made to be read back, whatever keeps it off.
+        let cases = [
+            ("glass", (false, Output::Sdr, eight, true), None),
+            ("AMD's frame generation", (true, Output::Sdr, eight, false), Some("this frame generation finishes its frames elsewhere")),
+            ("NVIDIA's off the graphics queue", (true, Output::Sdr, eight, true), Some("this frame generation finishes its frames elsewhere")),
+            ("HDR", (false, Output::Hdr10, ten, false), Some("HDR is on")),
+            ("SDR in ten bits", (false, Output::Sdr, ten, false), Some("the screen takes no 8-bit colours")),
+            ("no copies from the screen", (false, Output::Sdr, eight, false), Some("the screen's images cannot be read back")),
+        ];
+        for (case, (elsewhere, output, format, readable), want) in cases {
+            assert_eq!(kept_off(elsewhere, output, format, readable), want, "{case}");
+        }
     }
 
     #[test]

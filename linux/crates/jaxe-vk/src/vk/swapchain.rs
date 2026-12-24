@@ -1372,12 +1372,12 @@ impl SwapchainPresenter {
         let presenting = chain.amd.as_mut().map(|fg| fg.configure(swapchain));
         // Decided by what the swapchain is, not by what this one frame does, so a panel never changes its look between
         // two frames. A generator that has none to show for a while keeps the panels solid.
+        let elsewhere = chain.amd.is_some() || self.dlssg.as_ref().is_some_and(|g| !g.finishes_on_graphics());
+        let kept_off = super::compose::glass::kept_off(elsewhere, self.output, self.format.format, active.glass);
         let solid = if !super::compose::glass::wanted() {
             Some("switched off, or it could not be made")
-        } else if !active.glass {
-            Some("the screen's images cannot be read back")
-        } else if chain.amd.is_some() || self.dlssg.as_ref().is_some_and(|g| !g.finishes_on_graphics()) {
-            Some("this frame generation finishes its frames elsewhere")
+        } else if kept_off.is_some() {
+            kept_off
         } else if active.warp.is_some() || active.paced_warp.is_some() {
             Some("frame warp is on")
         } else if self.dlssg.is_some() && !super::compose::glass::with_generation() {
