@@ -6,7 +6,7 @@ import { setTip } from "../controls/tooltip.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { openSwitchesGuide } from "../pages/guides.ts";
-import { choiceText, helpParagraphs, t, upper } from "../state/i18n.ts";
+import { choiceText, helpParagraphs, t } from "../state/i18n.ts";
 import { availability, baseOf, isChanged } from "../state/rules.ts";
 import { rows } from "../state/schema.ts";
 import { changesFor, shown } from "../state/values.ts";
@@ -46,7 +46,6 @@ export function inspector(app: App) {
   let key: string | undefined;
 
   const idle = () => [
-    h("span", { class: "inspector-icon" }, icon("E946", 22)),
     h("h2", { class: "inspector-title idle" }, t("ui.helpTitle")),
     h("p", { class: "inspector-idle" }, t("ui.helpIdle")),
     h(
@@ -64,7 +63,7 @@ export function inspector(app: App) {
     const placed = key ? rows.get(key) : undefined;
     if (!placed) return body.replaceChildren(...idle());
     body.replaceChildren(
-      h("p", { class: "inspector-page" }, upper(t(`nav.${placed.page.key}`))),
+      h("p", { class: "inspector-page" }, t(`nav.${placed.page.key}`)),
       h("h2", { class: "inspector-title" }, t(`lbl.${key}`)),
       ...helpDetails(app, key!),
     );

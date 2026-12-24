@@ -4,7 +4,7 @@ import { each } from "../areas/index.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { allCards, searchEntries } from "../state/entries.ts";
-import { t, upper } from "../state/i18n.ts";
+import { t } from "../state/i18n.ts";
 import { visible } from "../state/rules.ts";
 import { schema } from "../state/schema.ts";
 import { searcher } from "../state/search.ts";
@@ -36,7 +36,7 @@ export function resultsFor(app: App): (query: string) => View {
       return h(
         "section",
         { class: "section" },
-        h("h2", { class: "result-page" }, icon(page.icon, 15), `${upper(pageName(page))}   ${count}`),
+        h("h2", { class: "result-page" }, icon(page.icon, 15), `${pageName(page)}   ${count}`),
         own.length > 0 && h("div", { class: "card rows" }, ...own.map((view) => view.element)),
         ...parts.map((view) => view.element),
       );

@@ -1,13 +1,12 @@
 // The parts the areas build their cards and dialogs from, so all of them look alike. Styles: src/styles/parts.css.
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
-import { upper } from "../state/i18n.ts";
 
 type Child = Node | string | false | null | undefined;
 
 /** A heading with a padded card under it. */
 export function panel(title: string, ...children: Child[]): HTMLElement {
-  return h("section", { class: "section" }, title !== "" && h("h2", { class: "eyebrow" }, upper(title)), h("div", { class: "card panel" }, ...children));
+  return h("section", { class: "section" }, title !== "" && h("h2", { class: "eyebrow" }, title), h("div", { class: "card panel" }, ...children));
 }
 
 export type Tone = "plain" | "good" | "warn" | "bad" | "accent";

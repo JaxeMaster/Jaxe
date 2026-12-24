@@ -7,7 +7,7 @@ import { setTip } from "../controls/tooltip.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { allCards, type Card } from "../state/entries.ts";
-import { t, upper } from "../state/i18n.ts";
+import { t } from "../state/i18n.ts";
 import { visible } from "../state/rules.ts";
 import type { Page } from "../state/schema.ts";
 import { resetChanges } from "../state/values.ts";
@@ -22,7 +22,7 @@ export function pageHead(title: string, text: string, ...actions: HTMLElement[])
 
 /** A heading with a card of rows under it. It is gone while all of its rows are. */
 export function section(title: string, rows: readonly View[]): View {
-  const element = h("section", { class: "section" }, title && h("h2", { class: "eyebrow" }, upper(title)), h("div", { class: "card rows" }, ...rows.map((view) => view.element)));
+  const element = h("section", { class: "section" }, title && h("h2", { class: "eyebrow" }, title), h("div", { class: "card rows" }, ...rows.map((view) => view.element)));
   return {
     element,
     sync: () => {
@@ -111,7 +111,7 @@ function toolsPage(app: App): View {
   );
   const grids = [...groups].map(([group, cards]) => ({ group, view: toolGrid(app, cards) }));
   return {
-    element: h("div", {}, ...grids.map(({ group, view }) => h("section", { class: "section" }, h("h2", { class: "eyebrow" }, upper(group)), view.element))),
+    element: h("div", {}, ...grids.map(({ group, view }) => h("section", { class: "section" }, h("h2", { class: "eyebrow" }, group), view.element))),
     sync: () => grids.forEach(({ view }) => view.sync()),
   };
 }

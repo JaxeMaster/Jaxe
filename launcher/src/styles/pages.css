@@ -3,7 +3,7 @@
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 16px 24px;
-  margin: 8px 0 26px;
+  margin: 6px 0 24px;
 }
 
 .page-head > :first-child {
@@ -11,13 +11,13 @@
 }
 
 .page-head h1 {
-  font: 600 32px/1.33 var(--display);
+  font: 600 28px/1.3 var(--display);
 }
 
 .page-head p {
-  margin: 6px 0 0 1px;
+  margin-top: 4px;
   color: var(--muted);
-  font-size: 14.5px;
+  font-size: 14px;
 }
 
 .page-actions {
@@ -31,7 +31,7 @@
 }
 
 .section > .eyebrow {
-  margin: 0 0 10px 4px;
+  margin: 0 0 10px 1px;
 }
 
 .section:last-child {
@@ -42,43 +42,42 @@
 .row {
   position: relative;
   display: grid;
-  min-height: 70px;
+  min-height: 66px;
   align-items: center;
   grid-template: "text control more" auto "help help help" auto / minmax(0, 1fr) auto auto;
-  padding: 14px 18px 14px 22px;
+  padding: 12px 18px 12px 20px;
 }
 
-.row + .row {
-  border-top: 1px solid var(--line);
-}
-
-.row:first-child,
-.row:first-child::before {
-  border-radius: 15px 15px 0 0;
-}
-
-.row:last-child,
-.row:last-child::before {
-  border-radius: 0 0 15px 15px;
-}
-
-.row:only-child,
-.row:only-child::before {
-  border-radius: 15px;
+/* The line above a row, in from the card's edges. */
+.row + .row::after {
+  position: absolute;
+  inset: 0 18px auto 20px;
+  height: 1px;
+  background: var(--line);
+  content: "";
 }
 
 .row::before {
   position: absolute;
   inset: 0;
-  background: var(--row-hover);
+  background: var(--hover);
   content: "";
   opacity: 0;
-  transition: opacity 380ms var(--ease);
+  transition: opacity 160ms var(--ease);
+}
+
+.row:first-child::before {
+  border-top-left-radius: var(--r3);
+  border-top-right-radius: var(--r3);
+}
+
+.row:last-child::before {
+  border-bottom-left-radius: var(--r3);
+  border-bottom-right-radius: var(--r3);
 }
 
 .row:hover::before {
   opacity: 1;
-  transition-duration: 160ms;
 }
 
 .row > * {
@@ -99,16 +98,16 @@
 }
 
 .dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   flex: none;
-  margin: 1px 10px 0 0;
+  margin: 1px 9px 0 0;
   border-radius: 50%;
   background: var(--accent);
 }
 
 .row-hint {
-  margin-top: 4px;
+  margin-top: 3px;
   overflow: hidden;
   color: var(--muted);
   font-size: 12.5px;
@@ -138,20 +137,19 @@
 .cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .tool {
   display: flex;
   align-items: flex-start;
-  gap: 16px;
-  padding: 16px 18px;
+  gap: 14px;
+  padding: 15px 18px 16px;
   text-align: left;
-  transition: border-color 200ms var(--ease), background-color 200ms var(--ease);
+  transition: background-color 160ms var(--ease);
 }
 
 .tool:hover:not([aria-disabled="true"]) {
-  border-color: var(--line2);
   background: var(--surface2);
 }
 
@@ -160,14 +158,9 @@
 }
 
 .tool-icon {
-  display: grid;
-  width: 40px;
-  height: 40px;
   flex: none;
-  place-items: center;
-  border-radius: 7px;
-  background: var(--accent-soft);
   color: var(--accent);
+  line-height: 0;
 }
 
 .tool-name {
@@ -178,7 +171,7 @@
 
 .tool-about {
   display: block;
-  margin-top: 5px;
+  margin-top: 4px;
   color: var(--muted);
   font-size: 12.5px;
   line-height: 18px;
@@ -188,10 +181,10 @@
 .result-page {
   display: flex;
   align-items: center;
-  margin: 6px 0 12px 4px;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 700;
+  margin: 6px 0 10px 1px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
   white-space: pre;
 }
 

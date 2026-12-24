@@ -7,7 +7,7 @@ import { schema } from "../state/schema.ts";
 import { isOn } from "../state/values.ts";
 import { tweaks, type Counts } from "./sidebar.ts";
 
-/** For how long the game runs, as the eyebrow of the dock says it. */
+/** For how long the game runs, as the dock says it. */
 function since(start: number): string {
   const minutes = Math.floor((Date.now() - start) / 60_000);
   if (minutes < 1) return t("ui.runJust");
@@ -36,10 +36,9 @@ export function dock(app: App, job: HTMLElement, signal: AbortSignal) {
     h("span", { class: "play-key", attrs: { "aria-hidden": "true" } }, "F5"),
   );
   const status = h("button", { class: "dock-icon", attrs: { type: "button" }, onclick: () => app.show("Play") });
-  const eyebrow = h("span", { class: "eyebrow" });
-  const [what, how] = [h("strong"), h("span", { class: "dock-more" })];
-  const summary = h("p", { class: "dock-summary" }, what, how);
-  const text = h("div", { class: "dock-text" }, h("div", { class: "dock-head" }, eyebrow, chip), summary);
+  const title = h("strong", { class: "dock-title" });
+  const summary = h("p", { class: "dock-summary" });
+  const text = h("div", { class: "dock-text" }, h("div", { class: "dock-head" }, title, chip), summary);
 
   function sync(counts?: Counts): void {
     if (counts) {
@@ -62,11 +61,12 @@ export function dock(app: App, job: HTMLElement, signal: AbortSignal) {
       status.setAttribute("aria-label", name);
       setTip(status, name);
     }
-    eyebrow.textContent = running ? upper(`${t("ui.runTitle")}  ·  ${since(game!.since ?? Date.now())}`) : t("footer.launchWith");
-    const [start = "", rest = ""] = (launch?.summary ?? "").split(/\s+\|\s+(.*)/s);
-    what.textContent = start.trim() || t(ready ? "ui.ready" : "ui.setup");
-    how.textContent = rest.trim();
-    setTip(summary, launch?.summary ?? "");
+    const all = launch?.summary ?? "";
+    const [start = "", rest = ""] = all.split(/\s+\|\s+(.*)/s);
+    if (running) title.textContent = `${t("ui.runTitle")}  ·  ${since(game!.since ?? Date.now())}`;
+    else title.textContent = start.trim() || t(ready ? "ui.ready" : "ui.setup");
+    summary.textContent = running ? all : rest.trim();
+    setTip(text, all);
 
     play.classList.toggle("live", running);
     playText.textContent = upper(running ? t("ui.runChip") : t("btn.play").replace(/\s*-\s*F5$/, ""));

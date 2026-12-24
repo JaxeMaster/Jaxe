@@ -1,50 +1,31 @@
-/* Buttons: the accent wipes in from the left on hover. */
 .button {
-  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  min-height: 38px;
-  padding: 0 16px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
   background: var(--surface2);
   color: var(--text);
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  transition:
-    color 200ms var(--ease),
-    border-color 200ms var(--ease);
-}
-
-.button > * {
-  position: relative;
-}
-
-.button.normal::before {
-  position: absolute;
-  inset: -1px;
-  background: var(--accent);
-  clip-path: inset(0 100% 0 0);
-  content: "";
-  transition: clip-path 200ms var(--ease);
+  transition: background-color 160ms var(--ease);
 }
 
 .button.normal:hover:enabled {
-  border-color: var(--accent);
-  color: var(--accentfg);
+  background: var(--surface3);
 }
 
-.button.normal:hover:enabled::before {
-  clip-path: inset(0);
-  transition-duration: 280ms;
+/* On a card, which has nearly the same colour. */
+.card .button.normal:not(:hover) {
+  background: color-mix(in srgb, var(--surface2), var(--surface3));
 }
 
 .button:active:enabled {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 .button:disabled {
@@ -53,7 +34,6 @@
 
 .button.ghost {
   padding: 0 12px;
-  border-color: transparent;
   background: none;
   color: var(--muted);
 }
@@ -64,26 +44,16 @@
 }
 
 .button.accent {
-  border-color: transparent;
   background: var(--accent);
   color: var(--accentfg);
 }
 
-.button.accent::before {
-  position: absolute;
-  inset: -1px;
-  background: #fff;
-  content: "";
-  opacity: 0;
-  transition: opacity 200ms var(--ease);
-}
-
-.button.accent:hover:enabled::before {
-  opacity: 0.14;
+.button.accent:hover:enabled {
+  background: color-mix(in srgb, var(--accent), #fff 12%);
 }
 
 .button.square {
-  width: 42px;
+  width: 38px;
   flex: none;
   padding: 0;
 }
@@ -92,8 +62,8 @@
 .toggle {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
-  border-radius: 14px;
+  gap: 12px;
+  border-radius: 12px;
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 600;
@@ -109,11 +79,11 @@
 
 .toggle-track {
   position: relative;
-  width: 50px;
-  height: 28px;
+  width: 42px;
+  height: 24px;
   flex: none;
   border: 1px solid var(--line2);
-  border-radius: 14px;
+  border-radius: 12px;
   background: var(--surface3);
   transition:
     background-color 180ms,
@@ -133,8 +103,8 @@
   position: absolute;
   top: 3px;
   left: 3px;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: var(--muted);
   transition: transform 180ms var(--ease);
@@ -142,7 +112,7 @@
 
 .toggle[aria-checked="true"] .toggle-knob {
   background: var(--accentfg);
-  transform: translateX(22px);
+  transform: translateX(18px);
 }
 
 /* A few choices side by side */
@@ -152,9 +122,9 @@
   grid-auto-flow: column;
   min-width: var(--least);
   max-width: 100%;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
   background: var(--surface2);
 }
 
@@ -166,25 +136,24 @@
   position: relative;
   min-height: 32px;
   margin: 0 1px;
-  padding: 0 10px;
-  border-radius: 8px;
+  padding: 0 12px;
+  border-radius: 6px;
   color: var(--muted);
   font-size: 12.5px;
   font-weight: 600;
   transition:
-    background-color 250ms var(--ease),
+    background-color 160ms var(--ease),
     color 120ms;
 }
 
 .seg-item:hover:enabled {
   background-color: var(--surface3);
   color: var(--text);
-  transition-duration: 120ms;
 }
 
 .seg-item[aria-checked="true"],
 .seg-item[aria-checked="true"]:hover {
-  background: var(--accent-grad);
+  background: var(--accent);
   color: var(--accentfg);
 }
 
@@ -252,19 +221,19 @@
 /* Drop-down list */
 .combo-box {
   position: relative;
-  width: 380px;
+  width: 340px;
   max-width: 100%;
 }
 
 .combo {
   display: flex;
   width: 100%;
-  height: 40px;
+  height: 38px;
   align-items: center;
   gap: 10px;
   padding: 0 14px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
   background: var(--surface2);
   color: var(--text);
   font-size: 13px;
@@ -310,9 +279,9 @@
   padding: 5px;
   overflow: hidden auto;
   border: 1px solid var(--line2);
-  border-radius: 7px;
+  border-radius: var(--r2);
   background: var(--surface);
-  box-shadow: 0 6px 22px rgb(0 0 0 / 50%);
+  box-shadow: 0 6px 22px rgb(0 0 0 / 40%);
   color: var(--text);
   font-size: 13px;
   animation: appear 120ms;
@@ -340,7 +309,7 @@
 /* Slider */
 .slider-row {
   display: flex;
-  width: 380px;
+  width: 340px;
   max-width: 100%;
   align-items: center;
 }
@@ -349,12 +318,12 @@
   height: 30px;
   min-width: 0;
   flex: 1;
-  border-radius: 7px;
+  border-radius: var(--r2);
   appearance: none;
   background: none;
   cursor: pointer;
   /* The fill ends under the middle of the thumb. */
-  --end: calc(10px + (100% - 20px) * var(--part, 0));
+  --end: calc(9px + (100% - 18px) * var(--part, 0));
 }
 
 .slider:disabled {
@@ -362,15 +331,15 @@
 }
 
 .slider::-webkit-slider-runnable-track {
-  height: 5px;
-  border-radius: 2.5px;
+  height: 4px;
+  border-radius: 2px;
   background: linear-gradient(90deg, var(--accent) var(--end), var(--surface3) var(--end));
 }
 
 .slider::-webkit-slider-thumb {
-  width: 20px;
-  height: 20px;
-  margin-top: -7.5px;
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
   border: 4px solid var(--accent);
   border-radius: 50%;
   appearance: none;
@@ -393,8 +362,8 @@
   min-width: 0;
   min-height: 38px;
   padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r2);
   background: var(--surface2);
   color: var(--text);
   cursor: text;
@@ -424,7 +393,7 @@
 
 .switches-row {
   display: flex;
-  width: 380px;
+  width: 340px;
   max-width: 100%;
   gap: 10px;
 }
@@ -454,7 +423,7 @@
   flex: none;
   place-items: center;
   border: 1px solid var(--line2);
-  border-radius: 6px;
+  border-radius: var(--r1);
   background: var(--surface2);
   color: transparent;
 }
@@ -482,9 +451,8 @@
 kbd {
   display: inline-block;
   padding: 2px 7px;
-  border: 1px solid var(--line2);
-  border-bottom-width: 2px;
-  border-radius: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--r1);
   background: var(--surface3);
   color: var(--muted);
   font-size: 11px;

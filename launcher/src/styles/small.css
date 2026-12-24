@@ -160,22 +160,16 @@
   }
 
   .dock {
-    margin: 10px 16px 14px;
+    margin: 10px 16px 14px 24px;
   }
 }
 
 @container app (width < 760px) {
   .play {
-    min-width: 150px;
+    min-width: 120px;
   }
 
-  .play-text {
-    margin-right: 0;
-  }
-
-  .play-key,
-  .dock-more,
-  .dock-head .eyebrow {
+  .play-key {
     display: none;
   }
 
@@ -196,7 +190,7 @@
 
   .nav-item,
   .nav-pill {
-    height: 34px;
+    height: 33px;
   }
 
   .search {
@@ -213,26 +207,21 @@
   }
 
   .page-head h1 {
-    font-size: 26px;
+    font-size: 24px;
   }
 
   .dock {
     margin-block: 8px 10px;
-    padding: 6px 6px 6px 12px;
-    border-radius: 14px;
+    padding: 6px 6px 6px 10px;
   }
 
   .dock-icon {
-    width: 36px;
-    height: 36px;
-  }
-
-  .dock-more {
-    display: none;
+    width: 34px;
+    height: 34px;
   }
 
   .play {
-    height: 44px;
+    height: 40px;
   }
 
   .toast {

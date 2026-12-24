@@ -4,7 +4,7 @@ import { button } from "../controls/button.ts";
 import { openDialog } from "../controls/dialog.ts";
 import { setTip } from "../controls/tooltip.ts";
 import { h, newId } from "../dom.ts";
-import { t, upper } from "../state/i18n.ts";
+import { t } from "../state/i18n.ts";
 import { schema } from "../state/schema.ts";
 import { switchValue, withSwitch } from "../state/values.ts";
 
@@ -107,7 +107,7 @@ export function openSwitchesGuide(app: App): void {
     h(
       "div",
       { class: "card switch-table" },
-      h("table", { attrs: { role: "grid" } }, h("thead", {}, h("tr", {}, ...["sw.colName", "app.swAdded", "sw.colDesc"].map((key) => h("th", { attrs: { scope: "col" } }, upper(t(key)))))), table),
+      h("table", { attrs: { role: "grid" } }, h("thead", {}, h("tr", {}, ...["sw.colName", "app.swAdded", "sw.colDesc"].map((key) => h("th", { attrs: { scope: "col" } }, t(key))))), table),
     ),
     h("div", { class: "card switch-about" }, name, text),
     h("div", { class: "switch-insert" }, h("label", { attrs: { for: label } }, t("sw.value")), input, insertButton, status),
