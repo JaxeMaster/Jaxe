@@ -466,6 +466,8 @@ struct HostTexture {
     resource: ID3D12Resource,
     bytes: u64,
     tiles: Option<Box<crate::host::mip_tiles::Tiles>>,
+    /// `crate::texheap::heap_of` it.
+    heap: u64,
 }
 
 /// A host texture of the registry.
@@ -713,17 +715,42 @@ impl Hosted {
                          footprints were worked out from (said once; counted)"
                     );
                 }
-                ALIVE[0].fetch_add(1, Relaxed);
-                ALIVE[1].fetch_add(bytes, Relaxed);
-                let sized = &ALIVE_BY[size_class(bytes)];
-                sized[0].fetch_add(1, Relaxed);
-                sized[1].fetch_add(bytes, Relaxed);
-                MADE[self.kind].fetch_add(1, Relaxed);
+                self.count_made(bytes);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
-                Some(HostTexture { resource: texture, bytes, tiles })
+                let heap = crate::texheap::heap_of(&texture);
+                Some(HostTexture { resource: texture, bytes, tiles, heap })
             })
             .as_ref()
             .map(|t| &t.resource)
+    }
+
+    fn count_made(&self, bytes: u64) {
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[self.kind].fetch_add(1, Relaxed);
+    }
+
+    /// `texture`, of its description and `bytes` in another heap, to take its place once its texels are copied there
+    /// (`crate::mips`' compaction).
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        let mut moved = self.twin();
+        let m = Arc::get_mut(&mut moved).expect("made here, held here alone");
+        m.rest = self.rest;
+        m.bound_at = AtomicU64::new(self.bound_at.load(Relaxed));
+        #[cfg(feature = "diagnostics")]
+        m.present.store(self.present.load(Relaxed), Relaxed);
+        m.count_made(bytes);
+        let heap = crate::texheap::heap_of(&texture);
+        let _ = m.made.set(Some(HostTexture { resource: texture, bytes, tiles: None, heap }));
+        moved
+    }
+
+    /// The heap it is in (`crate::texheap::heap_of`); 0: none, or not made.
+    pub(crate) fn heap(&self) -> u64 {
+        self.made.get().and_then(Option::as_ref).map_or(0, |t| t.heap)
     }
 
     /// The texture if it was made.
@@ -793,7 +820,7 @@ impl Hosted {
     /// after its first copy: the copy is on the queue, and every submission
     /// sent before it has finished (the host's one queue runs them in
     /// order).
-    fn copied_before_any_reader(&self) -> bool {
+    pub(crate) fn copied_before_any_reader(&self) -> bool {
         let sent = self.sent.load(Relaxed);
         sent != 0 && crate::host::finished() + 1 >= sent
     }

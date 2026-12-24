@@ -1297,7 +1297,7 @@ fn claim(p: &Pending) -> bool {
 /// made" line after it never came).
 fn make_here(p: &Pending) {
     HERE_NOW.fetch_add(1, Ordering::Relaxed);
-    p.make(None);
+    super::compile::awaited_here(|| p.make(None));
     HERE_NOW.fetch_sub(1, Ordering::Relaxed);
     MADE_HERE.fetch_add(1, Ordering::Relaxed);
     finished(p);

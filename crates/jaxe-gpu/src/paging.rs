@@ -354,7 +354,8 @@ fn pending_fence_trims_only_empty_card_heaps_and_still_waits() {
     // upload heap alive indefinitely. The live resource must survive both.
     cardmem::auto::paging_stall();
     cardmem::auto::tick(1);
-    let due = cardmem::auto::trim_ms().max(host::now_ms() + 1000);
+    // Past the longest an upload heap waits (`heaps::ram_spare_ms`).
+    let due = cardmem::auto::trim_ms().max(host::now_ms() + 60_000);
     host::trim_empty_heaps_over_budget(due);
     assert_eq!(heaps::counts()[3], before[3] - 2, "regular sweep must still release idle uploads");
     assert!(!cardmem::auto::take_urgent_trim());

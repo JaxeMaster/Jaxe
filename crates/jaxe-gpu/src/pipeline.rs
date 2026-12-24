@@ -1131,7 +1131,7 @@ mod offline;
 pub use blobs::repair::{Repair, repair_pipelines};
 pub(crate) use make::take_longest_wait;
 mod opening;
-mod samplers;
+pub(crate) mod samplers;
 mod wait_rank;
 
 /// Has the blobs' writer append to the lists of the title's creations
@@ -1157,6 +1157,11 @@ pub fn stacks_at_stall(dump: fn()) {
 /// creates, in `dir` (a folder of the cache) across runs.
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
     blobs::use_pipeline_cache(dir);
+}
+
+/// That folder, if any.
+pub(crate) fn cache_dir() -> Option<&'static std::path::PathBuf> {
+    blobs::dir()
 }
 
 /// The title's watchdog heartbeat is at `at` (`jaxe_loader::watchdog_heartbeat`):

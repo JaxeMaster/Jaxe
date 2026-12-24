@@ -1565,6 +1565,8 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             params: feature.params as *mut Params,
             layout: ngx.layout,
         };
+        // Else its card time counts as the title's barriers, the mark before it.
+        crate::cardzones::own(list, "layer: DLSS");
         let result = {
             let _held = lock();
             map.set_resource(c"Color", color);

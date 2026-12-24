@@ -253,6 +253,11 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("fast-cs"),
         &repo.join("target").join("shader-replace").join("fast-cs"),
     );
+    // NVIDIA's own set, every stage (`JAXE_NVIDIA_SHADERS=1`, which the launcher sets on NVIDIA).
+    replacements_in(
+        &repo.join("shaders").join("replace").join("nvidia"),
+        &repo.join("target").join("shader-replace").join("nvidia"),
+    );
 }
 
 /// Keep optional temporal filters separate from the standard and Radeon packs.
@@ -412,6 +417,7 @@ fn replacements_in(sources: &Path, out: &Path) {
                 Some(("gather-verify", "JAXE_VERIFY_GATHER"))
             }
             "7c649c422f6208e4.pixel" => Some(("soft-bloom", "JAXE_SOFT_BLOOM")),
+            "191ecaed66eea3b1.compute" => Some(("nvidia", "JAXE_SPLIT_FMA")),
             _ => None,
         };
         if let Some((folder, define)) = extra {

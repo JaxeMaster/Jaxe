@@ -695,3 +695,25 @@ fn ultra_selects_spatial_glass_and_prepass_rules_even_with_disabled_overrides() 
     }
     assert_eq!(at(0x2288), [0.99f32.to_bits()]);
 }
+
+/// CS_ShadowTileBalanceRTCost (7b2c3c1db2298f44): its loop's end is clamped to the last of
+/// the 12 registers it reads before the test that enters the loop, on 32-lane hosts only.
+#[test]
+fn the_shadow_tile_balance_loop_ends_at_its_last_register() {
+    let (len, fnv) = (11648, 0xeb7c_72a6_9ce3_49c3);
+    let rules: Vec<_> =
+        crate::emit::lower::with_forced_wave32(|| code_rules_for(len, fnv).collect());
+    let made: Vec<_> = rules
+        .iter()
+        .map(|r| (r.from, r.to - r.from, r.every_host, text(r.words).join(" ")))
+        .collect();
+    assert_eq!(
+        made,
+        [
+            (0x114c, 4, false, "v_min_u32 v29, 11, v29".to_owned()),
+            (0x116c, 4, false, "v_cmp_gt_u32 vcc, v28, v29".to_owned()),
+        ]
+    );
+    let mut key = Feed(blake3::Hasher::new());
+    assert!(crate::emit::lower::with_forced_wave32(|| feed_code(&mut key, len, fnv)));
+}

@@ -111,6 +111,7 @@ mod lower;
 pub use lower::reused_inputs;
 pub mod optics;
 mod made;
+mod mesh_plan;
 mod own_bits;
 mod probe;
 mod rect;
@@ -127,9 +128,10 @@ use crate::native::{HwStage, NativeProgram, RootType};
 use crate::{ShaderError, io, ir, resource, structure};
 
 pub use lower::{
-    bvh_fences_enabled, coherent_views_enabled, heap_first_lane, heap_nonuniform_programs,
-    host_is_amd, host_is_amd_vendor, host_uses_wave32, separate_texture_size_handles, set_host_amd,
-    set_host_max_wave, set_host_rdna, set_host_rdna2,
+    USER_ZERO, bvh_fences_enabled, coherent_views_enabled, heap_first_lane,
+    heap_nonuniform_programs, host_is_amd, host_is_amd_vendor, host_uses_wave32,
+    separate_texture_size_handles, set_host_amd, set_host_max_wave, set_host_rdna, set_host_rdna2,
+    set_host_user_zero,
 };
 pub use rect::rect_list_gs;
 pub use sampler::StaticSampler;
@@ -230,6 +232,27 @@ fn windows_switch(name: &str) -> bool {
 pub fn uniform_loads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| windows_switch("JAXE_UNIFORM_LOADS"))
+}
+
+static HOST_MESH_FOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether to run mesh programs as one wave ([`mesh_fold`]): on NVIDIA
+/// alone, whose waves are always of 32 lanes.
+pub fn set_host_mesh_fold(on: bool) {
+    HOST_MESH_FOLD.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a mesh program declares its own vertex and primitive counts, not the declared maxima
+/// ([`mesh_plan`]), and runs its 64 to 128 threads in one wave that loops over the console's
+/// waves, so that what the whole group shares is made once instead of once a wave
+/// (`bitcode/opt/mesh_fold.rs`). A program of another form keeps the maxima and its waves, above
+/// all one whose counts follow from the thread's index: nothing here proves them equal in every
+/// wave. The picture is the same. The shader cache keys the mesh programs on it
+/// ([`by_hash::rules_for`]). From bandaid.
+fn mesh_fold() -> bool {
+    HOST_MESH_FOLD.load(std::sync::atomic::Ordering::Relaxed)
+        && host_uses_wave32()
+        && shader_opt() & bitcode::opt::MODULE != 0
 }
 
 /// Whether the clean-up ([`bitcode::opt::NEW`]) moves what does not change in this program's

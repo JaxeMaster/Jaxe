@@ -598,6 +598,13 @@ pub struct MipCounts {
     /// shortfall (rdx, bytes) is covered, adding what it saves to the i64
     /// at rcx; does nothing for a shortfall of 0. Four register arguments.
     pub lower_caps: Function,
+    /// `mem_stream_pressure_reserve_update_q()`: sets `reserve`, 0 without
+    /// pressure, else rising from 1 byte to about the pool's budget in one
+    /// second. No argument. Its one caller, the cap pass @0x1401B2DE1, does
+    /// not read what it returns and enters the lowering step right after,
+    /// which counts `reserve` as memory in use. Detoured in every build
+    /// (`jaxe_gpu::pager::calm_reserve`).
+    pub reserve_update: Function,
     /// `tex_stream_records_expire_q(map)`: ages every record and releases
     /// the handle of each whose age reached its timeout, through
     /// `release`. One argument.
@@ -2051,6 +2058,12 @@ const HOOKS: &[Hooks] = &[Hooks {
         lower_caps: Function {
             rva: 0x3E4_5000,
             entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
+        // push rsi; sub rsp, 40h.
+        reserve_update: Function {
+            rva: 0x3E4_46E0,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x40],
             rip_relative: &[],
         },
         // push r15, r14, r13.

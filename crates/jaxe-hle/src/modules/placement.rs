@@ -1020,6 +1020,11 @@ pub extern "system" fn SetThreadGroupAffinity(
 /// 50 ms on a 6-core host (2 % with the clamp). Time critical (15) and the
 /// background mode calls pass as asked.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
+    let priority = if title_prio_floor() {
+        raised_title_priority(priority)
+    } else {
+        priority
+    };
     let priority = if let Some(maximum) = title_prio_clamp() {
         clamped_title_priority(priority, maximum)
     } else {
@@ -1073,6 +1078,40 @@ fn clamped_title_priority(priority: i32, maximum: i32) -> i32 {
     match priority {
         15 | 0x10000 | 0x20000 => priority,
         _ => priority.min(maximum),
+    }
+}
+
+/// `JAXE_TITLE_PRIO_FLOOR=1`: the title's idle and lowest threads run at below
+/// normal. On a PC the layer's workers and other programs want the processors
+/// too; with all of them busy an idle thread runs once in seconds, and so does
+/// what waits for it (the streaming pager is one, the reference found). From
+/// larp pull request 996 through Darner 1ce7cc4c4 (GPL-3.0-or-later).
+fn title_prio_floor() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("JAXE_TITLE_PRIO_FLOOR")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if on {
+            tracing::info!("title threads at idle or lowest run at below normal (JAXE_TITLE_PRIO_FLOOR)");
+        }
+        on
+    })
+}
+
+fn raised_title_priority(priority: i32) -> i32 {
+    match priority {
+        -15..=-2 => -1,
+        _ => priority,
+    }
+}
+
+#[test]
+fn only_idle_and_lowest_title_priorities_are_raised() {
+    for low in [-15, -2] {
+        assert_eq!(raised_title_priority(low), -1);
+    }
+    for keep in [-1, 0, 1, 2, 15, 0x10000, 0x20000] {
+        assert_eq!(raised_title_priority(keep), keep);
     }
 }
 

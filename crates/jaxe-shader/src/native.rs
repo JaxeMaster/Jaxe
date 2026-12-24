@@ -180,6 +180,44 @@ pub fn full_size_reflections_enabled() -> bool {
     FULL_SIZE_REFLECTIONS.load(std::sync::atomic::Ordering::Acquire)
 }
 
+// Set with the host device, before the first translation or pipeline cache lookup.
+static NVIDIA_SHADOW_PAIRS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Run the tiled shadow programs `by_hash/nvidia_shadow_pairs.rs` names as lane pairs.
+pub fn set_nvidia_shadow_pairs(on: bool) {
+    NVIDIA_SHADOW_PAIRS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn nvidia_shadow_pairs() -> bool {
+    NVIDIA_SHADOW_PAIRS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+// Set like the one above.
+static NVIDIA_SPLIT_FMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Split the fused multiply-adds of the programs `by_hash/nvidia_split_fma.rs` names.
+pub fn set_nvidia_split_fma(on: bool) {
+    NVIDIA_SPLIT_FMA.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn nvidia_split_fma() -> bool {
+    NVIDIA_SPLIT_FMA.load(std::sync::atomic::Ordering::Acquire)
+}
+
+// Set like the one above.
+static NO_LAMP_CONTACT_SHADOWS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Leave out the contact shadows of lamps in the programs `by_hash/lamp_contact.rs` names.
+pub fn set_no_lamp_contact_shadows(on: bool) {
+    NO_LAMP_CONTACT_SHADOWS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub(crate) fn no_lamp_contact_shadows() -> bool {
+    NO_LAMP_CONTACT_SHADOWS.load(std::sync::atomic::Ordering::Acquire)
+}
+
 // Selected once by the replacement loader before translation starts. The original
 // RX 6000 set expects the packed class byte from both screen-space tracers.
 static LIT_SHADOW_ATLAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

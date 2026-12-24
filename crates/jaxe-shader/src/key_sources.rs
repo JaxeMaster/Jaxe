@@ -45,7 +45,7 @@ const KEPT: &[Kept] = &[
     // rules_for. Ordinary translations retain the v2026.12.20.1 fingerprint.
     Kept {
         path: "emit/bitcode/opt.rs",
-        ours: 0x7503872b22a8c7eb,
+        ours: 0x348e601ec9329880,
         upstream: include_str!("../key-sources/v2026.12.20.1/emit/bitcode/opt.rs.txt"),
         upstream_fnv: 0x04338ce8b84ce098,
     },
@@ -58,7 +58,7 @@ const KEPT: &[Kept] = &[
     // Preserve the RX 6000 guard in the v2026.12.22.3 baseline below.
     Kept {
         path: "emit/bitcode/pairs.rs",
-        ours: 0x4ec22beaaec11e20,
+        ours: 0xf97a8067afc59567,
         upstream: include_str!("../key-sources/v2026.12.14.1/emit/bitcode/pairs.rs.txt"),
         upstream_fnv: 0xcdf1daf6711d467d,
     },
@@ -71,15 +71,22 @@ const KEPT: &[Kept] = &[
     // Tag 20 includes those offsets when enabled. The original RX pack keeps its old keys.
     Kept {
         path: "native.rs",
-        ours: 0xcd7841d329db3287,
+        ours: 0x98290a24278da86a,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
     // RX 6000 quad edges and glass optimization: rules_for includes each
     // trial's source only for selected programs.
+    // The rounded point samples (here and in emit/lower.rs) key only the programs their list names (tag 22).
+    // The NVIDIA shadow pairs and halves (here and in native.rs) key only the programs their lists name (tags 3 and 6).
+    // The split multiply-adds (here and in native.rs, emit/lower.rs) key only the programs their list names (tag 24).
+    // The lamps' contact shadows (here and in native.rs) key only the programs their rows name (tag 1).
+    // The zero added to user-data rows (here and in emit/lower.rs, emit/mod.rs and bitcode/opt.rs) keys only
+    // NVIDIA's graphics programs (tag 23).
+    // The loops folded in split programs (emit/lower.rs) key only the programs their list names (tag 30).
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0xbe018bb119507935,
+        ours: 0x23b65fa60a95e01e,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -94,7 +101,7 @@ const KEPT: &[Kept] = &[
     // built in memory and never uses the normal shader translation cache.
     Kept {
         path: "emit/lower.rs",
-        ours: 0x519c3daa38faf7ab,
+        ours: 0xc4ef69835588e8e2,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -106,11 +113,19 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
+    // The fold of mesh programs into one wave (here, in emit/mod.rs, emit/lower.rs, emit/by_hash.rs and the two
+    // optimizer files) keys only NVIDIA's mesh programs, with its own two files.
+    Kept {
+        path: "emit/shader.rs",
+        ours: 0xc313839257ec4c32,
+        upstream: include_str!("../key-sources/v2026.12.22.3/emit/shader.rs.txt"),
+        upstream_fnv: 0x5deb40122648860d,
+    },
     // Only the opt-in guarded glass attempt changes the optimizer mask.
     // The per-program key includes that mask, including on cache hits.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xdc344bcc529d6000,
+        ours: 0x964f03644a673663,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
@@ -221,8 +236,10 @@ mod every_translator_file {
                 }
             }
         }
-        // The road pass is included directly in the road program's rules_for hash.
+        // The road pass is included directly in the road program's rules_for hash, the mesh fold in the mesh programs'.
         let tables = |f: &str| f.starts_with("emit/by_hash/") || f.starts_with("emit/sites/")
+            || f == "emit/mesh_plan.rs"
+            || f == "emit/bitcode/opt/mesh_fold.rs"
             || f == "emit/bitcode/opt/ped_search.rs"
             || f == "emit/bitcode/opt/road.rs";
         let missing: Vec<_> = files

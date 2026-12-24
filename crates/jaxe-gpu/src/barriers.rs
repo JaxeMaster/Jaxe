@@ -250,6 +250,12 @@ fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
+/// The title layouts in which shaders may write a texture as unordered
+/// access: a depth texture in one needs its colour twin.
+pub(crate) fn unordered_layout(layout: u32) -> bool {
+    matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS)
+}
+
 /// One side of a title texture entry on the host: the layout, access and
 /// sync of the title's `(layout, access, sync)` (the module's notes say why
 /// each). `depth_unordered`: the texture is a depth texture the title also
@@ -1349,8 +1355,19 @@ impl Read {
     fn texture(&mut self, r: &TextureRecord) {
         use windows::core::Interface;
         let resource = r.resource as crate::object::This;
+        // The first entry with unordered access on either side makes a depth
+        // texture's twin: one out of it may be recorded ahead of the one
+        // into it, by another thread.
+        let unordered = r.layout.iter().any(|&l| unordered_layout(l))
+            || r.access.iter().any(|&a| a & ACCESS_UNORDERED_ACCESS != 0);
         let Some((copy, twin)) = (!resource.is_null())
-            .then(|| crate::resource::host_side(resource))
+            .then(|| {
+                if unordered {
+                    crate::resource::twinned(resource)
+                } else {
+                    crate::resource::host_side(resource)
+                }
+            })
             .flatten()
         else {
             self.refused += 1;
@@ -1386,6 +1403,9 @@ impl Read {
                 access: r.access,
             });
             let [from, to] = r.layout;
+            if r.layout.contains(&LAYOUT_UNORDERED_ACCESS) {
+                twin.entered.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if to == LAYOUT_UNORDERED_ACCESS
                 && !matches!(from, LAYOUT_UNORDERED_ACCESS | LAYOUT_UNDEFINED)
             {

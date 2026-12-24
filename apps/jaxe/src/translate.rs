@@ -185,6 +185,12 @@ pub fn run(
     {
         jaxe_shader::emit::set_host_max_wave(n);
     }
+    // A dumped shader with the view heap's slots the game has (`descriptor::host::PORTABLE_VIEWS`),
+    // so that it can stand in for the program there.
+    if std::env::var_os("JAXE_EMIT_DUMP").is_some() {
+        jaxe_shader::emit::set_view_heap_limit(999_999);
+        jaxe_shader::emit::set_view_title_limit(606_782);
+    }
     let dll = validate.then(Validator::default_path).flatten();
     if validate {
         Validator::load(dll.as_deref()).map_err(anyhow::Error::msg)?;

@@ -88,9 +88,13 @@ unsafe impl Send for Made {}
 static MADE: OnceLock<Mutex<Made>> = OnceLock::new();
 
 /// Makes the title's samplers in their order. Called right after the device
-/// is made, before anything else has a static sampler.
+/// is made, before anything else has a static sampler. `JAXE_SAMPLER_ORDER=0`
+/// leaves them out, and reads the blobs written without an order again.
 pub(crate) fn prime(device: &ID3D12Device) {
-    if crate::host::on_wine() || !nvidia(device) {
+    if std::env::var("JAXE_SAMPLER_ORDER").as_deref() == Ok("0")
+        || crate::host::on_wine()
+        || !nvidia(device)
+    {
         return;
     }
     let mut roots = Vec::with_capacity(TITLE.len());
@@ -158,8 +162,8 @@ fn raised_tag(samplers: &[StaticSampler], floor: Option<u32>) -> Vec<u8> {
     }
 }
 
-/// [`places`] without `JAXE_ANISOTROPY`'s tag.
-fn ordered_places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
+/// [`places`] without `JAXE_ANISOTROPY`'s tag: the title's pipelines have their samplers at the title's level.
+pub(crate) fn ordered_places(device: &ID3D12Device, samplers: &[StaticSampler]) -> Vec<u8> {
     let Some(made) = MADE.get().filter(|_| !samplers.is_empty()) else {
         return Vec::new();
     };
@@ -287,7 +291,7 @@ fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12Ro
         AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[2] as i32),
         AddressW: D3D12_TEXTURE_ADDRESS_MODE(w[3] as i32),
         MipLODBias: f32::from_bits(w[4]),
-        MaxAnisotropy: host_anisotropy(w[0], w[5]),
+        MaxAnisotropy: w[5],
         ComparisonFunc: D3D12_COMPARISON_FUNC(w[6] as i32),
         BorderColor: D3D12_STATIC_BORDER_COLOR(w[7] as i32),
         MinLOD: f32::from_bits(w[8]),

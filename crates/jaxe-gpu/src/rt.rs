@@ -241,10 +241,15 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+/// `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off). The indirect light
+/// has a stand-in then if one is asked for (`crate::ambient`).
+pub(crate) fn switched_off() -> bool {
+    std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = jaxe_tracy::zone!("ray tracing: set-up");
-    // `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off).
-    if std::env::var("JAXE_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")) {
+    if switched_off() {
         tracing::info!("host ray tracing: off (JAXE_RT=off)");
         return None;
     }

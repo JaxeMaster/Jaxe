@@ -3020,6 +3020,8 @@ fn create() -> windows::core::Result<Host> {
         }
         // The high-performance adapter with enhanced barriers (#852).
         let (device, dynamic_depth_bias) = create_host_device()?;
+        // Before the upscalers, our own passes or the title's pipelines make a static sampler.
+        crate::pipeline::samplers::prime(&device);
         // The rest of the making takes a few ms where the driver is well ([`DeviceMade`]).
         let making = std::time::Instant::now();
         let _ = DEVICE_MADE_AT.set(making);
@@ -3202,6 +3204,30 @@ fn create() -> windows::core::Result<Host> {
         let (vendor, device_id) = desc.as_ref().map_or((0, 0), |d| (d.VendorId, d.DeviceId));
         crate::rt::adapter(vendor, device_id);
         crate::shader_replace::set_ray_binning_adapter(vendor, device_id);
+        // `JAXE_NVIDIA_USER_ZERO=0`: graphics programs read user data at literal rows on NVIDIA
+        // too, as on every other card (`jaxe_shader::emit::USER_ZERO` says why they do not).
+        jaxe_shader::emit::set_host_user_zero(
+            vendor == 0x10de && std::env::var("JAXE_NVIDIA_USER_ZERO").as_deref() != Ok("0"),
+        );
+        jaxe_shader::native::set_nvidia_shadow_pairs(
+            vendor == 0x10de && std::env::var("JAXE_NVIDIA_SHADOW_PAIRS").as_deref() != Ok("0"),
+        );
+        jaxe_shader::native::set_nvidia_split_fma(
+            vendor == 0x10de && std::env::var("JAXE_NVIDIA_SPLIT_FMA").as_deref() != Ok("0"),
+        );
+        // Off until its picture has been checked in the game.
+        jaxe_shader::emit::set_host_mesh_fold(
+            vendor == 0x10de && std::env::var("JAXE_NVIDIA_MESH_FOLD").as_deref() == Ok("1"),
+        );
+        // `JAXE_LAMP_CONTACT_SHADOWS`: 0 leaves the contact shadows of lamps out, 1 keeps them. Unset, an
+        // NVIDIA card leaves them out unless the title's own upscaler runs, the one that hides their grain.
+        jaxe_shader::native::set_no_lamp_contact_shadows(
+            match std::env::var("JAXE_LAMP_CONTACT_SHADOWS").as_deref() {
+                Ok("0") => true,
+                Ok("1") => false,
+                _ => vendor == 0x10de && crate::dlss::wanted(),
+            },
+        );
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
         let discrete = discrete_device(&device);
         crate::cardmem::auto::init(bytes, discrete);
@@ -16299,7 +16325,16 @@ impl HostList {
         let (buffer, data) = self
             .budget
             .get_or_init(|| {
-                let (b, d) = host()?.shared_buffer(Pool::Bind, 256)?;
+                let host = host()?;
+                if !crate::heaps::copies::lists_packed(host) {
+                    let (b, d) = host.shared_buffer(Pool::Bind, 256)?;
+                    return Some((b, d as usize));
+                }
+                let (b, d) = host.shared_scratch(Pool::Bind, 256)?;
+                // SAFETY: the mapping of 256 bytes, in no submission yet. A
+                // piece holds what its last taker left, and the first
+                // submission counts these words before it zeroes them.
+                unsafe { d.write_bytes(0, 256) };
                 Some((b, d as usize))
             })
             .as_ref()?;
@@ -16374,7 +16409,9 @@ impl HostList {
         if !draw_fast() {
             self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
         }
-        let buffer = host()?.uav_buffer(Pool::Bind, 256)?;
+        let host = host()?;
+        let buffer = crate::heaps::copies::list_buffer(host, 256)
+            .or_else(|| host.uav_buffer(Pool::Bind, 256))?;
         name(&buffer, || "indirect budget".to_owned());
         Some(buffer)
     }
@@ -16470,30 +16507,29 @@ impl HostList {
     /// list. Smaller buffers replaced mid-list stay alive until
     /// [`HostList::reset`].
     pub(crate) fn indirect_scratch(&self, size: u64) -> Option<ID3D12Resource> {
-        let needed = size.max(64 << 10);
         let mut slot = self.indirect_args.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((buffer, cap)) = &*slot
-            && *cap >= needed
+            && *cap >= size
         {
             return Some(buffer.clone());
         }
         let prev = slot.as_ref().map_or(0, |(_, cap)| *cap);
-        let alloc = prev
-            .saturating_mul(2)
-            .max(needed)
-            .next_multiple_of(64 << 10);
+        let host = host()?;
+        let alloc = arguments_room(prev, size, crate::heaps::copies::lists_packed(host));
         // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
         // of it before the execution it is for fetches there.
-        let host = host()?;
-        let buffer = crate::heaps::buffer(
-            &host.device,
-            crate::heaps::Kind::Card,
-            Pool::Bind,
-            alloc,
-            D3D12_RESOURCE_STATE_COMMON,
-            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        )
-        .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
+        let buffer = crate::heaps::copies::list_buffer(host, alloc)
+            .or_else(|| {
+                crate::heaps::buffer(
+                    &host.device,
+                    crate::heaps::Kind::Card,
+                    Pool::Bind,
+                    alloc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+            })
+            .or_else(|| host.uav_buffer(Pool::Bind, alloc))?;
         name(&buffer, || format!("indirect arguments {alloc:#x}"));
         let old = slot.replace((buffer.clone(), alloc));
         drop(slot);
@@ -16583,6 +16619,7 @@ impl HostList {
     /// list and view, `crate::draw`'s `Seen`; root views, vertex buffers
     /// and the heap pass ask at their every use).
     pub(crate) fn hold_copy(&self, shadow: &std::sync::Arc<crate::shadow::Shadow>) -> bool {
+        shadow.note_held();
         let copy = std::sync::Arc::as_ptr(shadow) as usize;
         // (A copy is its own line of memory at least: the bits above 6.)
         let lately = &self.held_lately[(copy >> 6) % HELD_LATELY];
@@ -20955,7 +20992,8 @@ impl Host {
             }
         };
         crate::hostmem::heap(pool, &heap);
-        crate::residency::set_heap(&self.device, &heap, crate::residency::Priority::Elevated);
+        // Its one user is the fed graphics heap (`Shadow::fed_copy`).
+        crate::residency::set_heap(&self.device, &heap, crate::residency::for_fed_heap(self.adapter_ids()));
         let buffer = self.uav_buffer_from(&heap, 0, size)?;
         note_buffer("unordered access, over a heap of its own", &buffer, size);
         Some((buffer, heap))
@@ -21020,6 +21058,31 @@ pub(crate) fn placed_uav_desc(size: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_R
         Flags: flags,
         ..Default::default()
     }
+}
+
+/// The bytes of a list's next argument buffer ([`HostList::indirect_scratch`]):
+/// room for `size`, at least twice the last one's (`prev`). In 4 KiB pages
+/// where lists are `packed` and it stays under 64 KiB, else in steps of that.
+fn arguments_room(prev: u64, size: u64, packed: bool) -> u64 {
+    const STEP: u64 = 64 << 10;
+    let room = prev.saturating_mul(2).max(size).max(1);
+    if packed && room < STEP {
+        room.next_multiple_of(4 << 10)
+    } else {
+        room.next_multiple_of(STEP)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_lists_arguments_grow_from_one_page_only_where_packed() {
+    const K: u64 = 1 << 10;
+    let packed = |prev, size| arguments_room(prev, size, true);
+    assert_eq!([packed(0, 96), packed(4 * K, 4 * K + 96)], [4 * K, 8 * K]);
+    assert_eq!([packed(0, 20 * K + 4), packed(32 * K, 33 * K)], [24 * K, 64 * K]);
+    assert_eq!([packed(0, 61 * K), packed(0, 64 * K + 4)], [64 * K, 128 * K]);
+    let before = |prev, size| arguments_room(prev, size, false);
+    assert_eq!([before(0, 96), before(64 * K, 65 * K)], [64 * K, 128 * K]);
 }
 
 /// For adapters without device-removed data (the software one): the last

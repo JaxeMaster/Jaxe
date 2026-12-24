@@ -2721,6 +2721,60 @@ pub fn stream_band_choice(blake3_hex: &str, base: usize) {
     }
 }
 
+/// `mem_stream_pressure_reserve_update_q` as it was, and where the title
+/// keeps the reserve it sets.
+static PRESSURE_RESERVE: AtomicUsize = AtomicUsize::new(0);
+static PRESSURE_RESERVE_AT: AtomicUsize = AtomicUsize::new(0);
+
+/// In place of `mem_stream_pressure_reserve_update_q()`: the function as it
+/// was sets the reserve, then the layer keeps it small
+/// (`jaxe_hle::pager::calm_reserve`). No argument; its caller does not read
+/// what it returns.
+extern "system" fn pressure_reserve_set() {
+    // SAFETY: the function as it was.
+    let original: extern "system" fn() =
+        unsafe { std::mem::transmute(PRESSURE_RESERVE.load(Ordering::Acquire)) };
+    original();
+    jaxe_hle::pager::calm_reserve(PRESSURE_RESERVE_AT.load(Ordering::Relaxed));
+}
+
+/// Detours the title's pressure reserve in the image at `base`
+/// ([`pressure_reserve_set`]) where the layer has a rule for it
+/// (`jaxe_hle::pager::reserve_pct`) and it is a build we have it for. Call
+/// with the host device made, before the title runs.
+pub fn pressure_reserve(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "under pressure the title may give up the whole pool's textures";
+    if jaxe_hle::pager::reserve_pct().is_none() {
+        return;
+    }
+    let Some(m) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
+        tracing::warn!("hook: none for this build (stream pressure reserve): {WITHOUT}");
+        return;
+    };
+    let f = m.reserve_update;
+    PRESSURE_RESERVE_AT.store(base + m.reserve, Ordering::Relaxed);
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet.
+    match unsafe {
+        jaxe_loader::detour(
+            base + f.rva,
+            f.entry,
+            f.rip_relative,
+            pressure_reserve_set as *const () as usize,
+            &PRESSURE_RESERVE,
+        )
+    } {
+        Ok(()) => tracing::debug!(
+            "hook: mem_stream_pressure_reserve_update_q at title+{:#x} (stream pressure reserve)",
+            f.rva
+        ),
+        Err(e) => tracing::warn!(
+            "hook: mem_stream_pressure_reserve_update_q at title+{:#x} not placed: {e}; {WITHOUT}",
+            f.rva
+        ),
+    }
+}
+
 /// `frame_settings_mgr_apply` and `frame_settings_mgr_update` as they were.
 static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "diagnostics")]

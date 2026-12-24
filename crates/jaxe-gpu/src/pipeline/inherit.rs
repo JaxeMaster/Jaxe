@@ -98,6 +98,14 @@ impl Drop for Guard {
     }
 }
 
+/// Whether a title thread waits for the pipeline this worker is making.
+pub(super) fn awaited() -> bool {
+    // SAFETY: reads the calling thread ID.
+    let me = Some(unsafe { GetCurrentThreadId() });
+    let jobs = JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    jobs.values().any(|job| job.worker == me && job.waiters > 0)
+}
+
 pub(super) fn enter(p: &super::make::Pending, worker: bool) -> Option<Guard> {
     enabled().then(|| Guard::enter(std::ptr::from_ref(p) as usize, worker))
 }

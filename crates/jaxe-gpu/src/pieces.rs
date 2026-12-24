@@ -36,10 +36,10 @@
 //!   the tail.
 //! - **A large buffer's memory** is where its pieces lie. The buffer is a
 //!   reserved one (`crate::sparse`, class `Geometry`), its memory mapped in
-//!   chunks of [`CHUNK`]: a piece holds the chunks it lies on from its
+//!   chunks of [`chunk`]: a piece holds the chunks it lies on from its
 //!   making until its space is free again, and a chunk no piece holds is
 //!   unmapped after the reserved buffers' idle time. So the card holds the
-//!   pieces' bytes on [`CHUNK`], not [`LARGE`] bytes a buffer: a drive as a
+//!   pieces' bytes on [`chunk`], not [`LARGE`] bytes a buffer: a drive as a
 //!   Series S had 611 MB of pieces in four large buffers, 1,024 MB. Pieces
 //!   are placed first fit, which keeps them low and the chunks few. Where
 //!   the host cannot do it (`crate::sparse` has from which tier and why)
@@ -135,6 +135,44 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;
+
+/// The chunk of this run: `JAXE_GEOMETRY_CHUNK_MB` (1, 2 or 4), or 1 MiB on
+/// an NVIDIA card and [`CHUNK`] on any other. A smaller one holds less of the
+/// card's memory beyond the live pieces, for more mappings. From
+/// nerr-kodachrome (kodachromez) patch 15 by way of dilih's `pieces.rs`,
+/// GPL-3.0-or-later.
+fn chunk(host: &crate::host::Host) -> u64 {
+    static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        let nvidia = host.adapter_ids().is_some_and(|(vendor, _)| vendor == 0x10de);
+        let asked = std::env::var("JAXE_GEOMETRY_CHUNK_MB").ok();
+        let chunk = chunk_of(asked.as_deref(), nvidia);
+        tracing::info!(
+            mib = chunk >> 20,
+            "pieces: the large buffers' memory mapped in chunks of this size (JAXE_GEOMETRY_CHUNK_MB)"
+        );
+        chunk
+    })
+}
+
+fn chunk_of(asked: Option<&str>, nvidia: bool) -> u64 {
+    match asked.map(str::trim) {
+        Some("1") => 1 << 20,
+        Some("2") => 2 << 20,
+        Some("4") => CHUNK,
+        _ if nvidia => 1 << 20,
+        _ => CHUNK,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_geometry_chunk_is_small_on_nvidia_and_as_asked() {
+    assert_eq!((chunk_of(None, true), chunk_of(None, false)), (1 << 20, CHUNK));
+    assert_eq!((chunk_of(Some("4"), true), chunk_of(Some(" 2 "), false)), (CHUNK, 2 << 20));
+    assert_eq!(chunk_of(Some("3"), false), CHUNK);
+}
+
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -491,7 +529,7 @@ impl State {
         let sparse = if large && mapped.is_none() {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(host),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );

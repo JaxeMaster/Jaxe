@@ -235,6 +235,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::descriptor::View;
 use crate::texevents::{Hosted, Shape};
 
+mod compact;
+
 /// The bit every handle has set and no address has.
 pub const HANDLE: u64 = 1 << 62;
 
@@ -2470,7 +2472,8 @@ impl Store {
         } else {
             0
         };
-        let deadline = unseen_deadline(kept_frame, tier, s.reuses, view);
+        let deadline = unseen_deadline(kept_frame, tier, s.reuses, view)
+            .or_else(|| keeps_in_free().then(|| crate::frame::current() + IN_FREE_FRAMES));
         self.tick += 1;
         (s.since, s.bytes, s.tier, s.deadline) = (self.tick, bytes, tier, deadline);
         self.kept.insert((tier, self.tick), name);
@@ -2509,11 +2512,12 @@ impl Store {
         // card's target, a session's kept textures filled a 16 GB card where the fork's held near 6 GB.
         let cap = kept_cap();
         self.limit = kept_limit(f.target(), cap);
-        if cap.is_none() {
+        let in_free = keeps_in_free();
+        if cap.is_none() && !in_free {
             // Evict only reusable entries. A zero limit means unlimited.
             self.limit >>= crate::cardmem::auto::level().saturating_sub(1);
         }
-        if view_residency().enabled {
+        if view_residency().enabled || in_free {
             self.evict_unseen(frame);
         }
         self.trim_to_limit(frame);
@@ -2528,7 +2532,10 @@ impl Store {
         let Some([heaps, taken]) = crate::texheap::bytes() else {
             return;
         };
-        let goal = smart_trim_goal(asked, heaps, smart_trim());
+        let mut goal = smart_trim_goal(asked, heaps, smart_trim());
+        if in_free {
+            goal = goal.min(IN_FREE_FLOOR);
+        }
         let mut free = heaps.saturating_sub(taken) + going;
         while free < goal {
             let Some(bytes) = self.drop_oldest(frame) else {
@@ -2579,6 +2586,11 @@ impl Store {
     /// the store (counted): its bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
+        self.dropped(name, frame)
+    }
+
+    /// `name`'s texture, no longer in [`Store::kept`], leaves the store (counted): its bytes.
+    fn dropped(&mut self, name: Name, frame: u64) -> Option<u64> {
         let s = self.by_name.remove(&name)?;
         if let Some(deadline) = s.deadline {
             self.evict_at.remove(&(deadline, s.since));
@@ -2609,6 +2621,7 @@ pub(crate) fn submission() {
     if TRIMMED_FRAME.load(Relaxed) == frame {
         return;
     }
+    compact::frame(frame);
     if with_mips(|m| {
         m.store.trim();
         m.store.looked == frame
@@ -2700,6 +2713,8 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    /// The texture its levels are read from while the drain has not sent their copy to another heap (`compact`).
+    moved_from: Option<Arc<Hosted>>,
 }
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
@@ -2765,6 +2780,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
             objects: 0,
             unsent: None,
             sent: false,
+            moved_from: None,
         })),
     };
     let mut ops = Vec::new();
@@ -3098,6 +3114,7 @@ pub(crate) fn sent_group(handles: &[u64]) {
             {
                 l.unsent = None;
                 l.sent = true;
+                l.moved_from = None;
             }
         }
     });
@@ -3174,7 +3191,7 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
                 add(IMAGES_UPLOAD, 1);
                 Some(Got::Image(plan.image(bytes)))
             }
-            None if l.sent => Some(Got::Card(hosted, plan)),
+            None if l.sent => Some(Got::Card(l.moved_from.clone().unwrap_or(hosted), plan)),
             None => {
                 premise(NOT_READ, || {
                     format!(
@@ -3789,6 +3806,39 @@ fn smart_trim_goal(asked: u64, heaps: u64, smart: bool) -> u64 {
     }
 }
 
+/// Whether [`Store::trim`] keeps textures in the free space the heaps have past
+/// [`IN_FREE_FLOOR`], and leaves [`kept_limit`] whole at every pressure level. What is required
+/// alone passes a 4 GB card's target, so the goal by the use is never met: every kept texture went in the frame it
+/// was kept, though 360 MB of the heaps' 807 stood free, while the title placed 800 textures a second in a still
+/// scene. `JAXE_KEEP_IN_FREE` (`1`, `0`); unset, on for a card under 6 GiB that is not AMD's.
+fn keeps_in_free() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("JAXE_KEEP_IN_FREE").ok();
+        let on = crate::host::host()
+            .is_some_and(|h| keeps_in_free_on(asked.as_deref(), h.is_amd(), h.adapter_memory()));
+        tracing::info!(on, "kept mip levels: kept in the heaps' free space under pressure (JAXE_KEEP_IN_FREE)");
+        on
+    })
+}
+
+/// The frames a texture kept so stays unused, those [`unseen_deadline`] exempts too: a heap goes back to the system
+/// only when it is empty, and one with nothing but kept textures would else stay for good.
+const IN_FREE_FRAMES: u64 = 240;
+
+/// The free space kept textures leave in the heaps then. [`crate::cardmem::Figures::reserve`], 256 MB on a 4 GB card,
+/// was more than the heaps had free for most of a drive (85 to 242 MB), so nothing was kept; with 85 to 139 MB free,
+/// at most 5 textures in ten seconds needed a heap made past the target.
+const IN_FREE_FLOOR: u64 = 64 << 20;
+
+fn keeps_in_free_on(asked: Option<&str>, amd: bool, dedicated: u64) -> bool {
+    match asked.map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !amd && (1..6 << 30).contains(&dedicated),
+    }
+}
+
 /// Priority tiers in [`Store::kept`] (lower tier dropped first):
 /// - `TIER_FINE` (0): evictable fine-detail single-slice 2D textures (and every
 ///   texture when both `JAXE_SMART_TRIM` and `JAXE_VIEW_RESIDENCY` are off).
@@ -3972,6 +4022,18 @@ mod kept_limit_tests {
         assert_eq!(kept_limit(7680 << 20, None), 320 << 20);
         assert_eq!(kept_limit(u64::MAX, None), 512 << 20);
         assert_eq!(kept_limit(7680 << 20, Some(1024 << 20)), 1024 << 20);
+    }
+
+    #[test]
+    fn kept_in_free_space_by_the_card_unless_asked() {
+        use super::keeps_in_free_on as on;
+        let gb = |n: u64| n << 30;
+        assert!(on(None, false, 3965 << 20));
+        assert!(!on(None, true, gb(4)));
+        assert!(!on(None, false, gb(6)));
+        assert!(!on(None, false, 0));
+        assert!(!on(Some("0"), false, gb(4)));
+        assert!(on(Some("1"), true, gb(16)));
     }
 
     #[test]

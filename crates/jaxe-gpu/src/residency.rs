@@ -20,7 +20,8 @@
 //!   the card heaps of placed buffers, and the heaps placed targets lie in:
 //!   the alias pool's heap of targets (or its one heap, where it has one,
 //!   `crate::poolheap`) and the heaps of the targets the title places
-//!   (`crate::texheap`).
+//!   (`crate::texheap`); on an NVIDIA card the fed graphics heap too
+//!   ([`for_fed_heap`]).
 //! - [`Priority::Elevated`] (between `NORMAL` and `HIGH`): textures and
 //!   buffers shaders write, and buffers in the card's memory the CPU maps;
 //!   the alias pool's heaps of other textures and of buffers (what its
@@ -177,6 +178,19 @@ pub(crate) fn for_alias_heap_flags(flags: u32) -> Priority {
     } else {
         Priority::Critical
     }
+}
+
+/// The tier of the fed graphics heap (`crate::heapfeed`), which the shaders
+/// of every frame read: critical on an NVIDIA card. Windows counts elevated
+/// as `NORMAL`, so a card over its budget moves this heap to the PC's memory
+/// with the cold textures, and it stays there (Darner PR #1180, the source of
+/// this, GPL-3.0-or-later: 2.9 ms a frame on an RTX 5070 with 12 GB).
+/// `JAXE_FED_HEAP_HIGH=1` or `0` decides on any card.
+pub(crate) fn for_fed_heap(ids: Option<(u32, u32)>) -> Priority {
+    let nvidia = ids.is_some_and(|(vendor, _)| vendor == 0x10de);
+    let high = std::env::var("JAXE_FED_HEAP_HIGH").map_or(nvidia, |v| flag_on(Some(&v)));
+    tracing::info!(high, "residency: the fed graphics heap's tier (JAXE_FED_HEAP_HIGH)");
+    if high { Priority::Critical } else { Priority::Elevated }
 }
 
 /// The raw value of `priority` for a heap made by another's code (D3D12

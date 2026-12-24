@@ -2247,7 +2247,10 @@ impl HostHeap {
             // whose lists that fill would be sent behind: there the slot
             // waits and the next submission makes copy and slot
             // (`super::stated_late`).
-            let waiting = if for_draw {
+            // The heap pass is no draw: it comes for the slot's buffer.
+            let waiting = if by == By::Draw
+                || by == By::HeapPass && !crate::perf_flags::lazy_twins()
+            {
                 None
             } else {
                 view.waiting_texture()
@@ -2270,7 +2273,7 @@ impl HostHeap {
                 by == By::Drain
             });
             if let Some(texture) = waiting {
-                super::wait_for(texture, handle);
+                super::wait_for(&view, texture, handle);
                 // A statement recorded between the question above and the
                 // slot's waiting found no slot to make the copy for
                 // (`crate::texevents` `feed`): asked again now that the
@@ -2283,7 +2286,7 @@ impl HostHeap {
                     super::stated_late(texture);
                 }
             }
-            let later = !for_draw && (view.is_buffer() || waiting.is_some());
+            let later = waiting.is_some() || !for_draw && view.is_buffer();
             let next_made = if later { 0 } else { key };
             made[index as usize] = next_made;
             #[cfg(feature = "diagnostics")]
@@ -2580,7 +2583,7 @@ macro_rules! once {
 }
 
 /// A view description from its words, with the format as the host has it.
-fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+pub(crate) fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     let mut words = *words;
     words[0] = crate::resource::pc_format(words[0]);
     // SAFETY: 40 bytes in the host's layout.
@@ -2591,7 +2594,7 @@ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
     }
 }
 
-fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+pub(crate) fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
     let mut words = *words;
     words[0] = crate::resource::pc_format(words[0]);
     // SAFETY: 40 bytes in the host's layout.
@@ -4112,7 +4115,7 @@ impl TextureSide {
                 }
             }
             View::Unordered(resource, ..) => {
-                match crate::resource::host_side(*resource as crate::object::This) {
+                match crate::resource::twinned(*resource as crate::object::This) {
                     Some((copy, twin)) => TextureSide {
                         copy: Some(copy),
                         twin,

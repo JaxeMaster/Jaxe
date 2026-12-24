@@ -1708,6 +1708,37 @@ pub(crate) fn taken_copies() -> [u64; 2] {
     std::array::from_fn(|i| TAKEN_LIVE[i].load(Ordering::Relaxed))
 }
 
+/// For a line: the copies of title buffers by kind (how many, their MB, and of them the MB no list held for 10 s), and
+/// the largest. Title memory holds the bytes of a buffer object's and of a mirrored copy; of the others the copy is the
+/// only holder (`owned` ones lie mostly in the alias pool's heap and take no memory of their own).
+pub(crate) fn copies_report() {
+    use std::fmt::Write;
+    let mut kinds: BTreeMap<&str, [u64; 3]> = BTreeMap::new();
+    let mut all = Vec::new();
+    for s in buffers().values().filter_map(|e| e.shadow.as_ref()).filter(|s| !s.fed && !s.pieces) {
+        let kind = match (s.uploaded.is_some(), s.taken, s.owned) {
+            (true, ..) => "object",
+            (_, true, _) => "taken",
+            (_, _, true) => "owned",
+            _ => "mirrored",
+        };
+        let (bytes, idle) = (s.host_shape().0, crate::host::long_ago(s.used.load(Ordering::Relaxed), 10_000, 1));
+        let k = kinds.entry(kind).or_default();
+        (k[0], k[1], k[2]) = (k[0] + 1, k[1] + bytes, k[2] + if idle { bytes } else { 0 });
+        all.push((bytes, kind, idle, s.start));
+    }
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    let mut top = String::new();
+    for (bytes, kind, idle, start) in all.iter().take(40) {
+        let _ = write!(top, " {}KiB {kind}{} {start:#x} |", bytes >> 10, if *idle { " idle" } else { "" });
+    }
+    let by = kinds.iter().fold(String::new(), |mut by, (kind, [count, bytes, idle])| {
+        let _ = write!(by, " {kind} {count}, {} MB, {} idle |", bytes >> 20, idle >> 20);
+        by
+    });
+    tracing::info!("title memory copies by kind:{by} largest:{top}");
+}
+
 /// Copies of buffer objects of `crate::bufobj` ([`Shadow::uploaded_copy`]): how
 /// many, and their buffers' bytes in the card's memory. Not among
 /// [`OWNED_LIVE`].
@@ -2326,6 +2357,11 @@ impl Shadow {
     /// The copy's own number (see the field).
     pub(crate) fn id(&self) -> u64 {
         self.id
+    }
+
+    /// A list holds the copy (`HostList::hold_copy`), for [`copies_report`].
+    pub(crate) fn note_held(&self) {
+        crate::host::note_used(&self.used);
     }
 
     /// An answer of [`find`] the bind path kept (`crate::draw`) is used again: a window's use is noted

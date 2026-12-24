@@ -200,7 +200,11 @@ float fadd(float a, float b) { precise float r = a + b; return r; }
 float fsub(float a, float b) { precise float r = a - b; return r; }
 float fmul(float a, float b) { precise float r = a * b; return r; }
 float fneg(float a) { precise float r = -0.0f - a; return r; }
+#ifdef JAXE_SPLIT_FMA // NVIDIA: by_hash/nvidia_split_fma.rs says why
+float fmad(float a, float b, float c) { precise float p = a * b; precise float r = p + c; return r; }
+#else
 float fmad(float a, float b, float c) { precise float r = mad(a, b, c); return r; }
+#endif
 // v_mul_legacy_f32: 0 times anything is +0.
 float mul_legacy(float a, float b) { precise float p = a * b; return (a == 0.0f || b == 0.0f) ? 0.0f : p; }
 // v_max_f32 / v_min_f32: -0 orders below +0.

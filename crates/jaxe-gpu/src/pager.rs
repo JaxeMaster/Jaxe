@@ -424,6 +424,135 @@ pub(crate) fn in_stream_pause() -> bool {
     auto::in_pause()
 }
 
+/// `JAXE_STREAM_RESERVE_PCT=<1..100>`: the most of a lowered pool, in percent, that the title's pressure reserve may
+/// claim while the game plays ([`calm_reserve`]); 100 leaves the title's rule and only logs it. Unset: 12 on an NVIDIA
+/// card, and on any other the title's code is left as it is.
+pub fn reserve_pct() -> Option<u64> {
+    static PCT: OnceLock<Option<u64>> = OnceLock::new();
+    *PCT.get_or_init(|| {
+        let asked = std::env::var("JAXE_STREAM_RESERVE_PCT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        let nvidia = || {
+            let ids = crate::host::host().and_then(|h| h.adapter_ids());
+            ids.is_some_and(|(vendor, _)| vendor == 0x10de)
+        };
+        let pct = asked
+            .map(|pct| pct.clamp(1, 100))
+            .or_else(|| nvidia().then_some(12))?;
+        tracing::info!(
+            "streamed memory: the title's pressure reserve claims {pct}% of a lowered pool at most \
+             (JAXE_STREAM_RESERVE_PCT)"
+        );
+        Some(pct)
+    })
+}
+
+/// How long the pressure reserve takes to fall from its most to nothing, and how often the log says how it went.
+const RESERVE_FALL: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The title's pressure reserve as the layer left it at the last cap pass, and for the log the passes counted since
+/// its last line, the first of them at `from`.
+#[derive(Default)]
+struct Reserve {
+    kept: u64,
+    title: u64,
+    at: Option<std::time::Instant>,
+    from: Option<std::time::Instant>,
+    passes: u32,
+    pressed: u32,
+    began: u32,
+    title_most: u64,
+    kept_most: u64,
+}
+
+impl Reserve {
+    /// The reserve for the cap pass at `now`, in which the title set `title`: at most `pct` percent of `budget`, and
+    /// at least the last pass's less its fall since. The title's with 100, and with none, which is not counted.
+    fn step(&mut self, title: u64, budget: u64, pct: Option<u64>, now: std::time::Instant) -> u64 {
+        self.kept = match pct {
+            Some(pct) if pct < 100 => {
+                let most = budget / 100 * pct;
+                let since = self
+                    .at
+                    .map_or(RESERVE_FALL, |at| now - at)
+                    .min(RESERVE_FALL);
+                let fall = most * since.as_millis() as u64 / RESERVE_FALL.as_millis() as u64;
+                title
+                    .min(most)
+                    .max(self.kept.min(most).saturating_sub(fall))
+            }
+            _ => title,
+        };
+        if pct.is_some() {
+            self.passes += 1;
+            self.pressed += u32::from(title != 0);
+            self.began += u32::from(title != 0 && self.title == 0);
+            self.title_most = self.title_most.max(title);
+            self.kept_most = self.kept_most.max(self.kept);
+        }
+        (self.title, self.at) = (title, Some(now));
+        self.kept
+    }
+}
+
+/// The title has set its pressure reserve, eight bytes at `at`, for the cap pass on this thread. The pass's lowering
+/// step comes next and counts the reserve as memory in use.
+///
+/// While hand-outs are refused the title raises the reserve from nothing to the whole pool within one second, and
+/// drops it to nothing in the first frame without a refusal. With a lowered pool, which what the title wants keeps
+/// full, that is a cycle: the pass lowers nearly every texture, then lets them all rise until the pool is full and the
+/// next hand-out is refused. Here a lowered pool's reserve stays at [`reserve_pct`] of it and takes [`RESERVE_FALL`]
+/// to go: the next loads find room, and the rest of the textures stay. In the title's streaming and menu pauses its
+/// rule stands, as what it waits for there has to come in.
+///
+/// The cycle was found, and a limit or a slow fall proposed, in larpcity/larp issue #3237 (comment of 2026-12-09,
+/// 14:42 UTC).
+pub fn calm_reserve(at: usize) {
+    if let Some(pct) = reserve_pct() {
+        keep_reserve(at, pct);
+    }
+}
+
+fn keep_reserve(at: usize, pct: u64) {
+    static RESERVE: Mutex<Option<Reserve>> = Mutex::new(None);
+    let lowered = LOWERED.load(Relaxed);
+    let plays = lowered != 0 && lowered < OWN.load(Relaxed) & !0xFFFF && !auto::in_pause();
+    // SAFETY: the title's reserve and pool budget, eight bytes each in its image; the pass that calls is the only one
+    // that uses the reserve.
+    let (set, budget) = unsafe {
+        (
+            (at as *const u64).read_volatile(),
+            (title().budget as *const u64).read_volatile(),
+        )
+    };
+    let now = std::time::Instant::now();
+    let mut reserve = RESERVE.lock().unwrap_or_else(|e| e.into_inner());
+    let r = reserve.get_or_insert_default();
+    let kept = r.step(set, budget, plays.then_some(pct), now);
+    if kept != set {
+        // SAFETY: as above.
+        unsafe { (at as *mut u64).write_volatile(kept) };
+    }
+    if r.passes != 0 && now - *r.from.get_or_insert(now) >= RESERVE_FALL {
+        tracing::info!(
+            began = r.began,
+            pressed = r.pressed,
+            passes = r.passes,
+            title_mb = r.title_most >> 20,
+            kept_mb = r.kept_most >> 20,
+            pool_mb = budget >> 20,
+            "streamed memory: pressure reserve"
+        );
+        *r = Reserve {
+            kept: r.kept,
+            title: r.title,
+            at: r.at,
+            ..Default::default()
+        };
+    }
+}
+
 fn is_small_card(physical: u64) -> bool {
     physical != 0 && physical < 10 << 30
 }
@@ -1600,6 +1729,18 @@ unsafe fn chunk(map: *mut u8, i: usize) -> *mut u64 {
     unsafe { map.add(16 + 24 * i).cast::<u64>() }
 }
 
+/// Refusals in a row on one thread before each further one gives the core away. The title's threads ask again at once
+/// for as long as the pool is full (830,000 times a second in one run), each time under its pager's lock. A yield and
+/// not a sleep: GhostX, whose threshold this is, froze play for up to 4 s with a 1 ms wait (rounded up to the timer).
+const REFUSAL_BURST: u32 = 16;
+
+/// Notes how the calling thread's hand-out ended; whether its refusals in a row are past [`REFUSAL_BURST`].
+fn refused_on(done: bool) -> bool {
+    thread_local!(static ROW: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    ROW.set(if done { 0 } else { ROW.get().saturating_add(1) });
+    ROW.get() > REFUSAL_BURST
+}
+
 /// In place of `xmem_pager_alloc_resource_map(cmds, map)`: every chunk of
 /// the map gets its memory (the destination of each written in the map,
 /// the map's base the first chunk's), or none does. True if they did.
@@ -1617,6 +1758,10 @@ pub unsafe fn alloc_map(map: *mut u8) -> bool {
     // look or a change of the pause that came while it ran, or loans taken
     // back, are not left to the next hand-out or release (review on #2203).
     t.settle();
+    drop(t);
+    if refused_on(done) {
+        std::thread::yield_now();
+    }
     done
 }
 
@@ -2058,6 +2203,58 @@ mod tests {
     use std::sync::Mutex;
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn the_pressure_reserve_stays_small_and_falls_slowly() {
+        let (pool, most) = (2000 * MIB, 240 * MIB);
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let mut r = Reserve::default();
+        // Under pressure: the title's ramp as long as it is small, then no further.
+        assert_eq!(r.step(1, pool, Some(12), at(0)), 1);
+        assert_eq!(r.step(100 * MIB, pool, Some(12), at(50)), 100 * MIB);
+        assert_eq!(r.step(pool, pool, Some(12), at(1000)), most);
+        // The title drops it at once. Here it goes over ten seconds, and new pressure takes it up again.
+        assert_eq!(r.step(0, pool, Some(12), at(6000)), most / 2);
+        assert_eq!(r.step(pool, pool, Some(12), at(6050)), most);
+        assert_eq!(r.step(0, pool, Some(12), at(16_050)), 0);
+        // In a pause the title's rule, not counted; after it no more than the most.
+        assert_eq!(r.step(pool, pool, None, at(17_000)), pool);
+        assert_eq!(r.step(0, pool, Some(12), at(17_000)), most);
+        assert_eq!((r.passes, r.pressed, r.began), (7, 4, 2));
+        assert_eq!((r.title_most, r.kept_most), (pool, most));
+        // With 100 the title's rule, counted.
+        assert_eq!(r.step(pool, pool, Some(100), at(17_050)), pool);
+        assert_eq!(r.step(0, pool, Some(100), at(17_100)), 0);
+        assert_eq!((r.began, r.kept_most), (3, pool));
+    }
+
+    #[test]
+    fn the_pressure_reserve_is_kept_only_while_a_lowered_pool_plays() {
+        let pool = 2000 * MIB;
+        let _serial = title_of_statics(pool, pool);
+        let reserve = AtomicU64::new(0);
+        let left = |set| {
+            reserve.store(set, Relaxed);
+            keep_reserve(reserve.as_ptr() as usize, 12);
+            reserve.load(Relaxed)
+        };
+        assert_eq!(left(pool), 240 * MIB);
+        assert!(left(0) > 230 * MIB);
+        T_PAUSE.store(STREAMING_PAUSE, Relaxed);
+        assert_eq!((left(pool), left(0)), (pool, 0));
+        T_PAUSE.store(0, Relaxed);
+        LOWERED.store(OWN.load(Relaxed), Relaxed);
+        assert_eq!((left(pool), left(0)), (pool, 0));
+    }
+
+    #[test]
+    fn only_a_long_row_of_refusals_gives_the_core_away_and_a_hand_out_ends_it() {
+        assert!((0..REFUSAL_BURST).all(|_| !refused_on(false)));
+        assert!(refused_on(false));
+        assert!(!refused_on(true));
+        assert!(!refused_on(false));
+    }
 
     #[test]
     fn pressure_floor_requires_consecutive_samples_and_recovers_in_steps() {

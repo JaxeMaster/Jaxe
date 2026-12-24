@@ -32,14 +32,88 @@
 
 #include <atomic>
 #include <cstring>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 // {5C2E8E1B-93F4-4B0C-A6D1-3E7F0B2A9C44}
 static const GUID PIECE = { 0x5c2e8e1b, 0x93f4, 0x4b0c, { 0xa6, 0xd1, 0x3e, 0x7f, 0x0b, 0x2a, 0x9c, 0x44 } };
 
+// What is taken of each heap of the pools of textures that are no targets, for `jaxe_gpu::mips`' compaction
+// (`JAXE_TEX_COMPACT=1`; after bandaid's fork of larp, GPL-3.0-or-later).
+struct Tracked {
+    struct Held {
+        UINT64 taken;
+        int pool;
+    };
+    std::mutex lock;
+    std::unordered_map<ID3D12Heap*, Held> heaps;
+    // The piece that emptied a heap, and when: it goes back `EMPTY_KEPT_MS` later, and the heap with it.
+    std::vector<std::pair<ULONGLONG, D3D12MA::Allocation*>> emptied;
+};
+
+// ghostx's fork of larp (GPL-3.0-or-later) saw the title read inside a heap 5.0 and 5.4 s after it went back, which
+// removed the device, and keeps empty heaps this long.
+static const ULONGLONG EMPTY_KEPT_MS = 10000;
+
+// A texture's piece of a tracked heap: its private data in the allocation's place.
+struct Piece final : IUnknown {
+    std::atomic<ULONG> refs{1};
+    Tracked* const tracked;
+    D3D12MA::Allocation* const allocation;
+    const int pool;
+
+    Piece(Tracked* t, D3D12MA::Allocation* a, int p) : tracked(t), allocation(a), pool(p) {
+        std::lock_guard<std::mutex> g(t->lock);
+        Tracked::Held& held = t->heaps[a->GetHeap()];
+        held.taken += a->GetSize();
+        held.pool = p;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** out) override {
+        *out = nullptr;
+        if (!IsEqualIID(riid, IID_IUnknown) && !IsEqualIID(riid, PIECE)) return E_NOINTERFACE;
+        AddRef();
+        *out = this;
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG left = --refs;
+        if (left != 0) return left;
+        bool emptied = false;
+        {
+            std::lock_guard<std::mutex> g(tracked->lock);
+            auto held = tracked->heaps.find(allocation->GetHeap());
+            held->second.taken -= allocation->GetSize();
+            if (held->second.taken == 0) {
+                emptied = true;
+                tracked->heaps.erase(held);
+                tracked->emptied.emplace_back(GetTickCount64(), allocation);
+            }
+        }
+        if (!emptied) allocation->Release();
+        delete this;
+        return 0;
+    }
+};
+
+// `texture`'s piece of a tracked heap, with a reference; null: it has none.
+static Piece* piece_of(ID3D12Resource* texture) {
+    IUnknown* held = nullptr;
+    UINT size = sizeof held;
+    if (FAILED(texture->GetPrivateData(PIECE, &size, &held)) || !held) return nullptr;
+    void* piece = nullptr;
+    held->QueryInterface(PIECE, &piece);
+    held->Release();
+    return static_cast<Piece*>(piece);
+}
+
 struct Heaps {
     D3D12MA::Allocator* allocator;
+    // Null: not tracked.
+    Tracked* tracked;
     // Legacy (pool_count == 3): [0] non-targets, [1] targets, [2] 4 KiB small non-targets.
     // Size-segregated (pool_count == 5, ported from victory-bogdy V2.4, GPL-3.0-or-later):
     //   [0] medium non-RT (<= 1 MiB, 64 KiB aligned) -> block / 2
@@ -82,7 +156,7 @@ static UINT64 block_for_pool(UINT64 block, int pool) {
 // pools topped at `block` bytes when `segregated != 0`); the heaps of targets with `target_priority`
 // (0: none set).
 extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
-                                          INT32 segregated, INT32 target_priority, Heaps** heaps) {
+                                          INT32 segregated, INT32 target_priority, INT32 track, Heaps** heaps) {
     *heaps = nullptr;
     D3D12MA::ALLOCATOR_DESC desc = {};
     desc.pDevice = device;
@@ -110,6 +184,7 @@ extern "C" HRESULT jaxe_d3d12ma_create(ID3D12Device* device, IDXGIAdapter* adapt
         if (made.allocator) made.allocator->Release();
         return hr;
     }
+    if (track) made.tracked = new Tracked;
     *heaps = new Heaps(made);
     return S_OK;
 }
@@ -204,6 +279,23 @@ static bool on_4k(ID3D12Device* device, D3D12_RESOURCE_DESC* desc, D3D12_RESOURC
     return false;
 }
 
+// The texture of `desc` in `state` at `piece`, of pool `pool` (-1: a heap of its own), which it holds from then on; the
+// piece goes back where the texture cannot be made.
+static HRESULT made_in(Heaps* heaps, ID3D12Device* device, D3D12MA::Allocation* piece, int pool,
+                       const D3D12_RESOURCE_DESC* desc, D3D12_RESOURCE_STATES state, ID3D12Resource** texture) {
+    IUnknown* held = piece;
+    if (heaps->tracked && pool >= 0 && pool != 1) held = new Piece(heaps->tracked, piece, pool);
+    HRESULT hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr, IID_PPV_ARGS(texture));
+    if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(PIECE, held);
+    // The texture holds the piece now; where it does not, this gives the piece back.
+    held->Release();
+    if (FAILED(hr) && *texture) {
+        (*texture)->Release();
+        *texture = nullptr;
+    }
+    return hr;
+}
+
 // A texture of `desc` in `state`, placed in a piece of `info`'s size and alignment (what the device
 // answered for `desc`) of a heap, of the pool of the textures on 4 KiB with `on_small`; `how` as
 // `jaxe_d3d12ma_texture`'s, without the 4.
@@ -256,15 +348,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         }
     }
     if (FAILED(hr)) return hr;
-    hr = device->CreatePlacedResource(piece->GetHeap(), piece->GetOffset(), desc, state, nullptr, IID_PPV_ARGS(texture));
-    if (SUCCEEDED(hr)) hr = (*texture)->SetPrivateDataInterface(PIECE, piece);
-    // The texture holds the piece now; where it does not, this gives the piece back.
-    piece->Release();
-    if (FAILED(hr) && *texture) {
-        (*texture)->Release();
-        *texture = nullptr;
-    }
-    return hr;
+    return made_in(heaps, device, piece, *how == 2 ? -1 : pool_idx, desc, state, texture);
 }
 
 // A texture of `asked` in `state`, placed in a piece of a heap; `bytes` is the piece's size. With
@@ -305,6 +389,81 @@ extern "C" void jaxe_d3d12ma_bytes(Heaps* heaps, UINT64* all, UINT64* taken) {
     *taken = own.Stats.AllocationBytes;
 }
 
+struct HeapUse {
+    ID3D12Heap* heap;
+    UINT64 size;
+    UINT64 taken;
+    UINT64 pool;
+};
+
+// The tracked heaps with a piece taken, `cap` at most: their count. Those empty for `EMPTY_KEPT_MS` go back here.
+extern "C" UINT32 jaxe_d3d12ma_heaps(Heaps* heaps, HeapUse* out, UINT32 cap) {
+    Tracked* t = heaps->tracked;
+    if (!t) return 0;
+    std::vector<D3D12MA::Allocation*> due;
+    UINT32 count = 0;
+    {
+        std::lock_guard<std::mutex> g(t->lock);
+        const ULONGLONG now = GetTickCount64();
+        auto until = t->emptied.begin();
+        for (; until != t->emptied.end() && now - until->first >= EMPTY_KEPT_MS; ++until) due.push_back(until->second);
+        t->emptied.erase(t->emptied.begin(), until);
+        for (const auto& [heap, held] : t->heaps) {
+            if (count == cap) break;
+            out[count++] = HeapUse{ heap, heaps->sizes[held.pool], held.taken, static_cast<UINT64>(held.pool) };
+        }
+    }
+    for (D3D12MA::Allocation* piece : due) piece->Release();
+    return count;
+}
+
+// The tracked heap `texture` is placed in; null: none.
+extern "C" ID3D12Heap* jaxe_d3d12ma_heap_of(ID3D12Resource* texture) {
+    Piece* piece = piece_of(texture);
+    if (!piece) return nullptr;
+    ID3D12Heap* heap = piece->allocation->GetHeap();
+    piece->Release();
+    return heap;
+}
+
+// A texture as `old`, in `state`, placed in a heap of its pool that has more taken than `old`'s, with no heap made for
+// it; `bytes` is the piece's size. Fails where none has room.
+extern "C" HRESULT jaxe_d3d12ma_relocate(Heaps* heaps, ID3D12Device* device, ID3D12Resource* old,
+                                         D3D12_RESOURCE_STATES state, ID3D12Resource** texture, UINT64* bytes) {
+    *texture = nullptr;
+    *bytes = 0;
+    Piece* from = piece_of(old);
+    if (!from) return E_FAIL;
+    const int pool = from->pool;
+    ID3D12Heap* const heap = from->allocation->GetHeap();
+    from->Release();
+    const D3D12_RESOURCE_DESC desc = old->GetDesc();
+    const D3D12_RESOURCE_ALLOCATION_INFO info = allocation_info(device, &desc);
+    if (info.SizeInBytes == UINT64_MAX) return E_INVALIDARG;
+    D3D12MA::ALLOCATION_DESC in = {};
+    in.CustomPool = heaps->pools[pool];
+    in.Flags = static_cast<D3D12MA::ALLOCATION_FLAGS>(D3D12MA::ALLOCATION_FLAG_STRATEGY_MIN_MEMORY |
+                                                      D3D12MA::ALLOCATION_FLAG_NEVER_ALLOCATE);
+    D3D12MA::Allocation* piece = nullptr;
+    const HRESULT hr = heaps->allocator->AllocateMemory(&in, &info, &piece);
+    if (FAILED(hr)) return hr;
+    bool fuller = false;
+    {
+        std::lock_guard<std::mutex> g(heaps->tracked->lock);
+        const auto taken = [&](ID3D12Heap* h) {
+            auto held = heaps->tracked->heaps.find(h);
+            return held == heaps->tracked->heaps.end() ? 0 : held->second.taken;
+        };
+        fuller = taken(piece->GetHeap()) > taken(heap);
+    }
+    if (!fuller) {
+        piece->Release();
+        return E_FAIL;
+    }
+    *bytes = info.SizeInBytes;
+    return made_in(heaps, device, piece, pool, &desc, state, texture);
+}
+
 // The pools' heaps: their count and bytes (a pass over them, for a line said now and then). What
 // `jaxe_d3d12ma_bytes` counts beyond these bytes is in heaps of one texture.
 extern "C" void jaxe_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
@@ -316,4 +475,15 @@ extern "C" void jaxe_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) 
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
     }
+}
+
+// One pool's heaps: their count, their bytes and the bytes of them in pieces taken; false past the last pool.
+extern "C" BOOL jaxe_d3d12ma_pool(Heaps* heaps, UINT32 pool, UINT64* figures) {
+    if (pool >= static_cast<UINT32>(heaps->pool_count)) return FALSE;
+    D3D12MA::Statistics s = {};
+    heaps->pools[pool]->GetStatistics(&s);
+    figures[0] = s.BlockCount;
+    figures[1] = s.BlockBytes;
+    figures[2] = s.AllocationBytes;
+    return TRUE;
 }

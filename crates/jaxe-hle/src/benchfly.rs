@@ -7,9 +7,10 @@
 //! and holds the camera at the start for `JAXE_DRIVE_SETTLE` seconds (60,
 //! or 0 for no warmup). Then it flies at `JAXE_DRIVE_SPEED` m/s (20) or
 //! `JAXE_DRIVE_STEP` m per frame, `JAXE_DRIVE_UP` m above the waypoints,
-//! for `JAXE_DRIVE_LAPS` laps (2). The presented viewport must match the
-//! requested position, direction and field of view. Unsupported builds
-//! refuse the drive. The route hash distinguishes the camera policy.
+//! for `JAXE_DRIVE_LAPS` laps (2). `JAXE_DRIVE_HOLD` seconds (0) pass before the camera
+//! is taken, for pictures of the place the save starts at. The presented
+//! viewport must match the requested position, direction and field of view.
+//! Unsupported builds refuse the drive. The route hash distinguishes the camera policy.
 //!
 //! `JAXE_DRIVE_CAMERA=0` explicitly requests the legacy player-warp route
 //! for reproduction. That mode uses the title's physics and can collide.
@@ -540,8 +541,18 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     log.say(&format!("player -> {}", seen.summary()));
     seen.checked()
         .map_err(|why| format!("STOP: player structure not plausible: {why}"))?;
+    let hold = number("JAXE_DRIVE_HOLD", 0.0, 0.0, 300.0);
+    if hold > 0.0 {
+        log.say(&format!("the player's own view for {hold} s"));
+        sleep(Duration::from_secs_f32(hold));
+    }
     match clock(12, 0) {
         Ok(line) | Err(line) => log.say(&format!("clock 12 0 freeze -> {line}")),
+    }
+    if var("JAXE_DRIVE_WEATHER").is_some() {
+        match weather(number("JAXE_DRIVE_WEATHER", 0.0, 0.0, 16.0) as u32) {
+            Ok(line) | Err(line) => log.say(&format!("weather -> {line}")),
+        }
     }
     let mut flight = if plan.detached {
         log.say("detached camera v2, route heading, pitch -8 deg, vertical FOV 60 deg, depth of field off, player left in place");
@@ -1125,6 +1136,40 @@ fn matrix_setter(image: &Image, entity: usize) -> Result<Setter, String> {
         known,
         expected,
     })
+}
+
+/// `JAXE_DRIVE_WEATHER=<index>`: that base weather set at once and held, the way the title's script native
+/// does it, so that compared runs have the same sky. The function and its table are from larp-dilih's
+/// `weather_pick.rs` (Skodar, GPL-3.0-or-later). `JAXE_WEATHER_FIX=0` keeps the weather fix from letting go of it.
+fn weather(index: u32) -> Result<String, String> {
+    const SET_NOW: u64 = 0x1_4237_1e60;
+    const SET_NOW_ENTRY: [u8; 6] = [0x56, 0x57, 0x48, 0x83, 0xec, 0x28];
+    const COUNT: u64 = 0x1_4ab4_5e80;
+    const TYPES: u64 = 0x1_4ab4_5eb8;
+    const TYPE_STRIDE: usize = 0x38;
+    let image = title_image()?;
+    let set = image
+        .at(SET_NOW, SET_NOW_ENTRY.len())
+        .filter(|&at| read_array(at) == Some(SET_NOW_ENTRY))
+        .ok_or("this build has another function where the weather's setter should be")?;
+    let word = |at: usize| read_array::<4>(at).map(u32::from_le_bytes);
+    let count = image.at(COUNT, 4).and_then(word).unwrap_or(0);
+    let name = image
+        .at(TYPES, 8)
+        .and_then(read_array::<8>)
+        .filter(|_| index < count)
+        .and_then(|table| word(usize::from_le_bytes(table) + index as usize * TYPE_STRIDE))
+        .ok_or_else(|| format!("no base weather {index} of {count}"))?;
+    let ran = titlecalls::run_on_main("weather", CALL_WAIT, move || {
+        // SAFETY: the title's own function, known by its first bytes, on the title's main thread; the index lies in
+        // its table.
+        let set: extern "system" fn(i32, i32) = unsafe { std::mem::transmute(set) };
+        set(index as i32, 0);
+    })?;
+    Ok(format!(
+        "base weather {index} of {count} (name 0x{name:08x}) set and held (frame {})",
+        ran.frame
+    ))
 }
 
 /// The clock set to `hour`:`minute`:00 and frozen (its interval 0), on the main thread.

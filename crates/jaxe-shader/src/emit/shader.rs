@@ -313,6 +313,9 @@ pub(crate) struct Shader {
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     lds: Option<V>,
+    /// A mesh shader that declares its program's own counts, to be folded into one wave
+    /// ([`super::mesh_fold`]).
+    pub fold_mesh: bool,
     main: V,
     pub entry: usize,
     pub(super) live_lanes: Option<super::live_lanes::LiveLanes>,
@@ -406,6 +409,7 @@ impl Shader {
             wave_size: None,
             lds_dwords: 0,
             lds: None,
+            fold_mesh: false,
             main,
             entry,
             live_lanes: None,
@@ -942,6 +946,18 @@ impl Shader {
         let passes = super::shader_opt() & super::bitcode::opt::MODULE;
         if passes != 0 {
             self.m.optimise(passes);
+            if self.fold_mesh {
+                let Some([threads, 1, 1]) = self.threads else {
+                    return None;
+                };
+                if self.lds.is_some()
+                    || threads % 32 != 0
+                    || !self.m.fold_mesh_waves(threads / 32, self.t.i32, passes)
+                {
+                    return None;
+                }
+                self.threads = Some([32, 1, 1]);
+            }
             if self.threads.is_some() && self.mesh.is_none() {
                 // Merge sibling copies before the split duplicates any join blocks.
                 if super::probe::place(super::by_hash::current_hash()) {

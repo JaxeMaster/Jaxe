@@ -262,6 +262,18 @@ pub(crate) fn upload_ahead() -> bool {
     env_bool(&ON, "JAXE_UPLOAD_AHEAD", "upload ahead")
 }
 
+/// A depth texture's colour twin is made when something first needs it, not
+/// with the texture's host copy (`JAXE_LAZY_TWINS=0`: with it). The title
+/// writes unordered access views of its whole pool of local shadow maps when
+/// it makes them, 266 MB of twins, and takes few of them into that access.
+/// Not on AMD, which keeps making them at once.
+#[inline]
+pub(crate) fn lazy_twins() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    !jaxe_shader::emit::host_is_amd_vendor()
+        && env_bool(&ON, "JAXE_LAZY_TWINS", "depth twins made at their first use")
+}
+
 #[inline]
 pub(crate) fn packed_shaders() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

@@ -4036,9 +4036,11 @@ impl State {
     ) -> u32 {
         use jaxe_shader::emit::{
             USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+            USER_ZERO,
         };
-        // Set between the parts of a large dispatch (`group_base`).
-        if kind == USER_GROUP_BASE {
+        // Set between the parts of a large dispatch (`group_base`); added to the row of every
+        // other user-data read (`USER_ZERO`).
+        if kind == USER_GROUP_BASE || kind == USER_ZERO {
             return 0;
         }
         // The pixels of the quad the draw enables ([`State::quad_pipeline`]).
@@ -5877,7 +5879,62 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
+        // The stand-in for the traced indirect light (`JAXE_AMBIENT`, with `JAXE_RT=off`).
+        if crate::ambient::on()
+            && ![x, y, z].contains(&0)
+            && let Some(role) = p.stages.first().and_then(|s| crate::ambient::role(&s.shader.hash))
+            && self.ambient(list, p, role)
+        {
+            self.host_compute_lost();
+        }
         DISPATCHED.add(1);
+    }
+
+    /// After a dispatch of `p`, one of the title's programs the stand-in for the traced indirect
+    /// light follows (`crate::ambient`, `role`): the views it takes, from the tables the dispatch
+    /// read, and two slots of the bound view heap for its own. Whether it recorded anything
+    /// (it set its own compute root signature and pipeline then).
+    fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
+        use crate::ambient::{DEPTH, LIGHT, RADIANCE, Role};
+        if !crate::ambient::ready(role) {
+            return false;
+        }
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return false;
+        };
+        // The title's view at a place the program reads as `kind`.
+        let roots = self.roots_ref(true);
+        let view_at = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            t.used.iter().find(|u| u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))?;
+            let Some(&Root::Table(table)) = roots.get(usize::from(slot)) else {
+                return None;
+            };
+            crate::descriptor::view(table + u64::from(offset) * 4)
+        };
+        let at = if role == Role::Resolve { LIGHT } else { RADIANCE };
+        let Some(image) = crate::ambient::image(role, view_at(ResourceType::Uav, at).as_ref()) else {
+            return false;
+        };
+        let depth = match role {
+            Role::Resolve => match crate::ambient::depth(view_at(ResourceType::Srv, DEPTH).as_ref(), image.size) {
+                Some(depth) => Some(depth),
+                None => return false,
+            },
+            Role::Radiance => None,
+        };
+        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This)) else {
+            return false;
+        };
+        let Some(host) = heap.host() else {
+            return false;
+        };
+        let heap_key = std::ptr::from_ref(heap) as usize;
+        let (Some(srv), Some(uav)) = (self.single(heap_key, host), self.single(heap_key, host)) else {
+            once!("indirect light's stand-in: no free slot in the view heap, not run");
+            return false;
+        };
+        let slots = [srv, uav].map(|i| (host.cpu(i), host.gpu_handle(i)));
+        crate::ambient::after(list, role, &image, depth.as_ref(), slots)
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -6032,7 +6089,7 @@ impl State {
     /// `capture::draw_bytes` (`frame-<n>-bytes.txt`).
     ///
     /// `arguments`: an indirect execution's record, read with the first
-    /// named stage. Of a dispatch only that is read.
+    /// named stage.
     #[cfg(feature = "diagnostics")]
     fn draw_bytes(&self, list: &HostList, arguments: Option<crate::capture::ByteView>) {
         let Some(wanted) = crate::capture::bytes_wanted() else {
@@ -6054,14 +6111,7 @@ impl State {
                 continue;
             }
             let follows: Vec<&crate::capture::Follow> = entries.flat_map(|w| &w.follows).collect();
-            let (notes, mut views) = if p.compute {
-                (
-                    vec!["a dispatch: only its arguments are read".to_owned()],
-                    Vec::new(),
-                )
-            } else {
-                self.bytes_of(stage, &follows)
-            };
+            let (notes, mut views) = self.bytes_of(stage, &follows, p.compute);
             if let Some(arguments) = arguments.take() {
                 views.insert(0, arguments);
             }
@@ -6080,6 +6130,7 @@ impl State {
         &self,
         stage: &crate::pipeline::host::Stage,
         follows: &[&crate::capture::Follow],
+        compute: bool,
     ) -> (Vec<String>, Vec<crate::capture::ByteView>) {
         use crate::capture::ByteView;
         // The host buffer, the offset in it, what it is, and the bytes of
@@ -6129,7 +6180,7 @@ impl State {
                     continue;
                 }
                 let name = format!("root{slot} {what}");
-                let Some(&Root::View(address, size)) = self.roots_ref(false).get(usize::from(slot))
+                let Some(&Root::View(address, size)) = self.roots_ref(compute).get(usize::from(slot))
                 else {
                     notes.push(format!("{name}: not set"));
                     continue;
@@ -6178,7 +6229,7 @@ impl State {
         {
             let kind = format!("{:?}", u.kind).to_ascii_lowercase();
             let name = format!("s{}+{} {kind}", u.slot, u.table_offset_dwords);
-            let Some(Root::Table(table)) = self.roots_ref(false).get(usize::from(u.slot)) else {
+            let Some(Root::Table(table)) = self.roots_ref(compute).get(usize::from(u.slot)) else {
                 notes.push(format!("{name}: table not set"));
                 continue;
             };
@@ -6220,7 +6271,7 @@ impl State {
             if let RootType::Other(_) = u.root {
                 continue;
             }
-            let v = self.user_value(false, u.slot, u.root, u.dword);
+            let v = self.user_value(compute, u.slot, u.root, u.dword);
             let index = if u.root == RootType::Table { v / 32 } else { v };
             let Some(view) = heap
                 .and_then(|h| h.handle(index))
@@ -6294,7 +6345,7 @@ impl State {
                     notes.push(format!("{spec}: the program has no such user data"));
                     continue;
                 };
-                let v = u64::from(self.user_value(false, u.slot, u.root, u.dword));
+                let v = u64::from(self.user_value(compute, u.slot, u.root, u.dword));
                 let slot = v & pick.slot_mask;
                 let picked = heap
                     .and_then(|h| h.handle(slot as u32))

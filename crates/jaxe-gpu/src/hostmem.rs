@@ -506,6 +506,8 @@ pub(crate) fn second() {
     }
     WRITTEN.store(now, Ordering::Relaxed);
     textures::report();
+    crate::shadow::copies_report();
+    tracing::info!("buffer heaps: {}", crate::heaps::by_kind());
     if (trace || crate::shadow::pressure_enabled())
         && let Some(f) = crate::cardmem::figures()
     {
@@ -568,7 +570,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) -> String {
     );
     format!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}",
+         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}",
         if passed {
             ", as the card's use passes its budget"
         } else {
@@ -608,6 +610,7 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) -> String {
             0 => String::new(),
             n => format!("; {n} objects not counted (they took no private data)"),
         },
+        crate::resource::twins_line(),
         crate::cardmem::line(&a, kept)
     )
 }

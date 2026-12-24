@@ -148,10 +148,16 @@ pub(crate) fn on() -> bool {
     jaxe_tracy::ON || capture()
 }
 
-/// Whether a draw is marked by its pipeline and not by its targets.
+/// Whether a draw is marked by its pipeline and not by its targets
+/// (`JAXE_CARD_TIMES=targets`: the sums by pass, with the draws of each).
 #[inline(always)]
 pub(crate) fn draws_by_pipeline() -> bool {
-    capture()
+    capture() && !by_targets()
+}
+
+fn by_targets() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_CARD_TIMES").is_ok_and(|v| v == "targets"))
 }
 
 /// Marks a list keeps: one timestamp each and one at the close. By
@@ -212,6 +218,8 @@ struct Stamps {
 struct Mark {
     scope: Option<&'static str>,
     name: Cow<'static, str>,
+    /// Draws or dispatches under it ([`by_targets`] only, else 1).
+    calls: u32,
 }
 
 #[derive(Default)]
@@ -342,6 +350,10 @@ pub(crate) fn mark(list: &HostList, what: u64, name: impl FnOnce() -> Cow<'stati
     let key = (what ^ scope.map_or(0, |s| (s.as_ptr() as u64).rotate_left(32))) | 1;
     if previous != key {
         marked(&list.list, &list.zones, key, scope, name());
+    } else if by_targets()
+        && let Some(last) = list.zones.marks().marks.last_mut()
+    {
+        last.calls += 1;
     }
 }
 
@@ -410,7 +422,11 @@ fn marked(
         // SAFETY: an open list and its own heap.
         unsafe { list.EndQuery(&stamps.heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
     }
-    m.marks.push(Mark { scope, name });
+    m.marks.push(Mark {
+        scope,
+        name,
+        calls: 1,
+    });
 }
 
 /// At the close of `list`, behind everything recorded into it: the last
@@ -477,6 +493,7 @@ static READ_BACKS: [Mutex<Sum>; 2] = [const {
         stretches: 0,
         ticks: 0,
         longest: 0,
+        calls: 0,
     })
 }; 2];
 
@@ -881,6 +898,7 @@ struct Sum {
     stretches: u64,
     ticks: u64,
     longest: u64,
+    calls: u64,
 }
 
 /// [`Sum`]s by mark name, per host queue.
@@ -900,6 +918,7 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.stretches += 1;
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
+        s.calls += u64::from(mark.calls);
     }
 }
 
@@ -1127,11 +1146,16 @@ pub(crate) fn report() {
             }
         }
         all.extend(sums.into_iter().map(|(name, s)| {
+            let calls = if by_targets() {
+                format!(", {:.0} calls", s.calls as f64 / frames)
+            } else {
+                String::new()
+            };
             (
                 ms(s.ticks) / frames,
                 s.stretches as f64 / frames,
                 ms(s.longest),
-                format!("{name}{tag}"),
+                format!("{name}{tag}{calls}"),
             )
         }));
         let mut gap = |s: Sum, name: String| {

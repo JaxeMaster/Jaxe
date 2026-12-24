@@ -1120,15 +1120,14 @@ impl View {
     }
 
     /// The texture object the view is of, if that texture has no host copy
-    /// yet (`crate::resource::host_waits`): a slot written with such a
-    /// view is left null until the texture is first used.
+    /// yet (`crate::resource::host_waits`): a slot written with such a view
+    /// is left null until the texture is first used. For an unordered view
+    /// of a depth texture also if it has no colour twin yet
+    /// (`crate::resource::unordered_waits`), until the twin is made.
     fn waiting_texture(&self) -> Option<usize> {
         match *self {
-            View::Shader(r, _) | View::Unordered(r, _, _)
-                if crate::resource::host_waits(r as This) =>
-            {
-                Some(r)
-            }
+            View::Shader(r, _) if crate::resource::host_waits(r as This) => Some(r),
+            View::Unordered(r, _, _) if crate::resource::unordered_waits(r as This) => Some(r),
             _ => None,
         }
     }
@@ -1228,11 +1227,13 @@ pub(crate) fn texture_made(resource: usize) {
         .push(resource);
 }
 
-/// The slot at `handle` was written with a view of texture `resource`,
-/// which has no host copy: it waits for one.
-fn wait_for(resource: usize, handle: u64) {
+/// The slot at `handle` was written with `view`, of texture `resource`,
+/// which has no host copy, or not the twin `view` is of: it waits for it
+/// ([`View::waiting_texture`]).
+fn wait_for(view: &View, resource: usize, handle: u64) {
     /// A texture with more slots waiting than this is in use for all we
-    /// know (its views are being copied about): its host copy is made.
+    /// know (its views are being copied about): its host copy is made. Not a
+    /// twin: a slot of one is read only behind the barrier that makes it.
     const MOST: usize = 64;
     let many = {
         let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
@@ -1242,10 +1243,10 @@ fn wait_for(resource: usize, handle: u64) {
         }
         slots.len() > MOST
     };
-    if many {
+    if many && crate::resource::host_waits(resource as This) {
         // Makes it, and notes it made.
         let _ = crate::resource::host_copy(resource as This);
-    } else if !crate::resource::host_waits(resource as This) {
+    } else if view.waiting_texture().is_none() {
         // Made by another thread since the slot was looked at: that making
         // may have been taken by `make_waiting` before this slot was noted.
         texture_made(resource);
@@ -1277,11 +1278,16 @@ pub(crate) fn make_waiting() {
             let Some((heap, index)) = shader_slot(handle) else {
                 continue;
             };
-            let same = match view(handle) {
-                Some(View::Shader(r, _) | View::Unordered(r, _, _)) => r == resource,
-                _ => false,
+            let view = match view(handle) {
+                Some(view @ (View::Shader(r, _) | View::Unordered(r, _, _))) if r == resource => {
+                    view
+                }
+                _ => continue,
             };
-            if same && let Some(Some(host)) = heap.host.get() {
+            if matches!(view, View::Unordered(..)) && view.waiting_texture().is_some() {
+                // The texture was made, this view's twin was not.
+                wait_for(&view, resource, handle);
+            } else if let Some(Some(host)) = heap.host.get() {
                 host.mirror(index, handle, true);
             }
         }

@@ -556,14 +556,14 @@ fn retire(kind: usize, heap: Heap) {
 /// Ported from a fork of this layer, GPL-3.0-or-later.
 pub(crate) fn trim_empty(now: u64, regular_idle_ms: Option<u64>, urgent: bool) -> (usize, u64) {
     let mut released = Vec::new();
+    // On an AMD card the PC's heaps go with the card's, as before.
+    let pc_idle_ms = crate::host::host()
+        .is_some_and(|h| !h.is_amd())
+        .then(|| ram_spare_ms(crate::host::available_physical_ram()));
     {
         let mut pools = pools();
         for (kind, pool) in pools.iter_mut().enumerate() {
-            let min_idle_ms = if urgent && is_card_kind(kind) {
-                0
-            } else if let Some(idle) = regular_idle_ms {
-                idle
-            } else {
+            let Some(min_idle_ms) = trim_idle_ms(kind, regular_idle_ms, urgent, pc_idle_ms) else {
                 continue;
             };
             for (i, slot) in pool.heaps.iter_mut().enumerate() {
@@ -593,6 +593,19 @@ pub(crate) fn trim_empty(now: u64, regular_idle_ms: Option<u64>, urgent: bool) -
     (count, bytes)
 }
 
+/// How long an empty heap of `kind` waits in [`trim_empty`]; `None`: this sweep leaves the kind alone. A heap in the
+/// PC's memory takes nothing from the card, so it waits `pc_idle_ms`, as [`release_idle`] has it: past the card's budget
+/// for a whole drive, a spare heap of 128 MB there went back at a sweep and was made again seconds later, 32 times in
+/// 212 s.
+fn trim_idle_ms(kind: usize, regular_idle_ms: Option<u64>, urgent: bool, pc_idle_ms: Option<u64>) -> Option<u64> {
+    let card = is_card_kind(kind);
+    if urgent && card {
+        return Some(0);
+    }
+    let idle = regular_idle_ms?;
+    Some(if card { idle } else { idle.max(pc_idle_ms.unwrap_or(0)) })
+}
+
 fn release(kind: usize, heap: Heap) {
     let place = if is_card_kind(kind) {
         crate::hostmem::Place::Card
@@ -602,6 +615,26 @@ fn release(kind: usize, heap: Heap) {
     crate::hostmem::heap_of_pieces_gone(place, heap.size);
     COUNT[3].fetch_add(1, Ordering::Relaxed);
     drop(heap);
+}
+
+/// By kind ([`Kind`]), for a line: the heaps, their MB and the MB of them free.
+pub(crate) fn by_kind() -> String {
+    const NAMES: [&str; KINDS] = [
+        "card", "upload", "read-back", "shared", "fixed tiles", "owned copies", "uploaded copies", "tight owned",
+        "tight uploaded",
+    ];
+    let mut said = Vec::new();
+    for (name, pool) in NAMES.iter().zip(pools().iter()) {
+        let (count, bytes, free) = pool
+            .heaps
+            .iter()
+            .flatten()
+            .fold((0u64, 0u64, 0u64), |(n, b, f), h| (n + 1, b + h.size, f + h.free_bytes));
+        if count > 0 {
+            said.push(format!("{name} {count} of {} MB, {} free", bytes >> 20, free >> 20));
+        }
+    }
+    said.join("; ")
 }
 
 static IDLE_RELEASES: AtomicU64 = AtomicU64::new(0);
@@ -922,6 +955,16 @@ mod release_tests {
         let f = Figures { budget: 8 << 30, system: 12 << 30, used: 8 << 30 };
         assert!(!may_defer(1, &pending, Some(f)));
         assert_eq!(pending.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_full_card_leaves_the_pcs_spare_heaps_to_the_pcs_memory() {
+        let (card, upload) = (Kind::Card as usize, Kind::Upload as usize);
+        assert_eq!(trim_idle_ms(card, Some(0), false, Some(60_000)), Some(0));
+        assert_eq!(trim_idle_ms(upload, Some(0), false, Some(60_000)), Some(60_000));
+        assert_eq!(trim_idle_ms(upload, Some(0), false, None), Some(0));
+        assert_eq!(trim_idle_ms(card, None, true, Some(60_000)), Some(0));
+        assert_eq!(trim_idle_ms(upload, None, true, Some(60_000)), None);
     }
 
     #[test]

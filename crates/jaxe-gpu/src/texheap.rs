@@ -47,7 +47,7 @@ use std::ffi::c_void;
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATES, ID3D12Resource,
+    D3D12_RESOURCE_DESC, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATES, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4,
@@ -62,6 +62,7 @@ unsafe extern "C" {
         block: u64,
         segregated: i32,
         target_priority: i32,
+        track: i32,
         heaps: *mut *mut c_void,
     ) -> HRESULT;
     fn jaxe_d3d12ma_texture(
@@ -77,6 +78,26 @@ unsafe extern "C" {
     ) -> HRESULT;
     fn jaxe_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn jaxe_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
+    fn jaxe_d3d12ma_heaps(heaps: *mut c_void, out: *mut HeapUse, cap: u32) -> u32;
+    fn jaxe_d3d12ma_heap_of(texture: *mut c_void) -> u64;
+    fn jaxe_d3d12ma_relocate(
+        heaps: *mut c_void,
+        device: *mut c_void,
+        old: *mut c_void,
+        state: i32,
+        texture: *mut *mut c_void,
+        bytes: *mut u64,
+    ) -> HRESULT;
+}
+
+/// A heap of a pool of textures that are no targets: its address, its bytes, those in pieces taken, its pool.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HeapUse {
+    pub(crate) heap: u64,
+    pub(crate) size: u64,
+    pub(crate) taken: u64,
+    pub(crate) pool: u64,
 }
 
 /// Default heap size of the texture pools (when `JAXE_COMPACT_HEAPS` and
@@ -150,6 +171,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                         block,
                         i32::from(segregated),
                         target_priority,
+                        i32::from(compacting()),
                         &mut allocator,
                     )
                     .ok()?;
@@ -240,6 +262,27 @@ pub(crate) fn texture(
     Some(unsafe { ID3D12Resource::from_raw(texture) })
 }
 
+unsafe extern "C" {
+    fn jaxe_d3d12ma_pool(heaps: *mut c_void, pool: u32, figures: *mut u64) -> i32;
+}
+
+/// By pool (`d3d12ma/shim.cpp` `Heaps`), for a line: the heaps, their MB and the MB of them taken.
+pub(crate) fn by_pool() -> String {
+    const NAMES: [&str; 5] = ["medium", "targets", "4 KiB", "large", "xlarge"];
+    let Some(Some(allocator)) = ALLOCATOR.get() else {
+        return String::new();
+    };
+    let mut said = Vec::new();
+    for (pool, name) in NAMES.iter().enumerate() {
+        let mut f = [0u64; 3];
+        // SAFETY: the allocator is live for the run; the figures are ours.
+        if unsafe { jaxe_d3d12ma_pool(allocator.raw, pool as u32, f.as_mut_ptr()) } != 0 {
+            said.push(format!("{name} {} of {} MB, {} taken", f[0], f[1] >> 20, f[2] >> 20));
+        }
+    }
+    said.join("; ")
+}
+
 /// The bytes of the heaps on the card and, of them, those in pieces taken
 /// (the allocator's own counts); `None` before the first texture. A piece
 /// given back is free space of its heap, for the next texture: the heap
@@ -266,6 +309,58 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
         jaxe_d3d12ma_bytes(allocator.raw, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+/// `JAXE_TEX_COMPACT=1`: `crate::mips` moves the textures of the emptiest heaps into the free space of the others.
+pub(crate) fn compacting() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_TEX_COMPACT").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The heaps with a piece taken while [`compacting`]. Those empty for ten seconds go back to the system here.
+pub(crate) fn heaps() -> Vec<HeapUse> {
+    let Some(Some(allocator)) = ALLOCATOR.get() else {
+        return Vec::new();
+    };
+    let mut heaps = vec![HeapUse::default(); 1024];
+    // SAFETY: the allocator is live for the run; the call writes `len` entries at most.
+    let count = unsafe { jaxe_d3d12ma_heaps(allocator.raw, heaps.as_mut_ptr(), heaps.len() as u32) };
+    heaps.truncate(count as usize);
+    heaps
+}
+
+/// The heap of [`heaps`] that holds `texture`; 0: none.
+pub(crate) fn heap_of(texture: &ID3D12Resource) -> u64 {
+    if !compacting() {
+        return 0;
+    }
+    // SAFETY: a live resource.
+    unsafe { jaxe_d3d12ma_heap_of(texture.as_raw()) }
+}
+
+/// A texture as `old`, a copy's destination, in a heap that has more taken than `old`'s, and its bytes; none: no such
+/// heap has room.
+pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option<(ID3D12Resource, u64)> {
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let mut texture = std::ptr::null_mut();
+    let mut bytes = 0;
+    // SAFETY: the allocator, the device and the texture are live; the out pointers are ours.
+    let made = unsafe {
+        jaxe_d3d12ma_relocate(
+            allocator.raw,
+            host.device.as_raw(),
+            old.as_raw(),
+            D3D12_RESOURCE_STATE_COPY_DEST.0,
+            &mut texture,
+            &mut bytes,
+        )
+    };
+    if made.is_err() || texture.is_null() {
+        return None;
+    }
+    crate::made::at("texture moved to a fuller heap", bytes);
+    // SAFETY: a reference the call gave us.
+    Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
 }
 
 /// Whether the device's answers for a placed texture's description are kept (`d3d12ma/shim.cpp`, from larp

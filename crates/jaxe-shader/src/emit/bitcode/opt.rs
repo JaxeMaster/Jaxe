@@ -50,6 +50,7 @@
 //! Which passes run is `emit::shader_opt()` (`JAXE_SHADER_OPT`), part of
 //! the translation and so of the shader cache's key.
 
+mod mesh_fold;
 mod ped_search;
 mod place;
 mod road;
@@ -1247,6 +1248,20 @@ impl Module {
             TypeDef::Int(bits) => Some(bits),
             _ => None,
         }
+    }
+
+    /// Each `cbufferLoadLegacy` on `handle`: its literal row, and the value added to that row
+    /// (`None` for a literal row alone).
+    #[cfg(test)]
+    pub(crate) fn cbuffer_rows(&self, handle: V) -> Vec<(i64, Option<V>)> {
+        (0..self.insts.len() as u32)
+            .filter_map(|i| self.call_args(V::Inst(i), "dx.op.cbufferLoadLegacy.i32"))
+            .filter(|args| args[1] == handle)
+            .map(|args| match self.op_of(args[2]) {
+                Some(&Op::Bin(Bin::Add, row, x)) => (self.int_value(row).unwrap(), Some(x)),
+                _ => (self.int_value(args[2]).unwrap(), None),
+            })
+            .collect()
     }
 
     /// An integer constant's width and value (the bits of that width).
@@ -3733,10 +3748,27 @@ impl Module {
         }
     }
 
+    /// A read of the user data at a literal row, or at one plus the dword the host sets to 0
+    /// (`lower::USER_ZERO`; row 0 plus it folds to the dword).
     fn userdata_row(&self, v: V) -> bool {
-        matches!(self.call_args(v, "dx.op.cbufferLoadLegacy.i32"), Some([_, h, row])
-            if self.singleton_binding(*h) == Some((0, u64::from(USER_DATA_SPACE), 2))
-                && self.int_k(*row).is_some())
+        let row = |v: V| match self.call_args(v, "dx.op.cbufferLoadLegacy.i32") {
+            Some(&[_, h, row])
+                if self.singleton_binding(h) == Some((0, u64::from(USER_DATA_SPACE), 2)) =>
+            {
+                Some(row)
+            }
+            _ => None,
+        };
+        let literal = |v: V| self.int_k(v).is_some();
+        row(v).is_some_and(|at| {
+            let zero = match self.op_of(at) {
+                Some(&Op::Bin(Bin::Add, a, b)) if literal(a) => b,
+                Some(&Op::Bin(Bin::Add, a, b)) if literal(b) => a,
+                _ => at,
+            };
+            literal(at)
+                || matches!(self.op_of(zero), Some(&Op::Extract(r, _)) if row(r).is_some_and(literal))
+        })
     }
 
     /// A literal slot of a table whose start the host supplied in b0.
@@ -13375,6 +13407,13 @@ mod pr3145_tests {
 
     #[test]
     fn post_shift_fixed_table_offset_hoists_duplicate_t252_loads() {
+        for zero in [None, Some(0), Some(1)] {
+            post_shift_fixed_table_offset(zero);
+        }
+    }
+
+    /// With the table's user-data row a literal 0, or that many rows plus `lower::USER_ZERO`.
+    fn post_shift_fixed_table_offset(zero: Option<u32>) {
         let mut s = crate::emit::shader::Shader::new(false);
         let entry = s.entry;
         let left = s.m.new_block();
@@ -13390,7 +13429,14 @@ mod pr3145_tests {
         let k20 = s.m.i32(20);
         let m1 = s.m.i8(1);
         let undef = s.m.undef(i32t);
-        let cbuf = s.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[ud_h, k0]);
+        let mut row = k0;
+        if let Some(n) = zero {
+            let two = s.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[ud_h, k2]);
+            let zero = s.m.extract(entry, two, 1);
+            let n = s.m.i32(n);
+            row = s.m.bin(entry, Bin::Add, n, zero);
+        }
+        let cbuf = s.op(entry, "cbufferLoadLegacy.i32", Attr::ReadOnly, s.t.cbuf_ret, 59, &[ud_h, row]);
         let tbl_base = s.m.extract(entry, cbuf, 0);
         let cond = s.m.cmp(entry, pred::NE, tbl_base, k0);
         let t252 = s.root_srv_handle(SLOT_TABLES);

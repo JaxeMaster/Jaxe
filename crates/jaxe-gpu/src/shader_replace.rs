@@ -448,6 +448,56 @@ fn fast_compute_mode() -> FastComputeMode {
     parse_fast_compute_mode(std::env::var("JAXE_FAST_COMPUTE_SHADERS").ok().as_deref())
 }
 
+const NVIDIA_DIR: &str = "nvidia";
+
+/// NVIDIA's own replacements (`nvidia\`, every stage) over the others: programs its driver refuses as translated
+/// (they ask for 64-lane waves) or draws slowly. How many were read, and how many refused.
+fn nvidia_overlay(dir: &Path, files: &mut Files) -> (u64, u64) {
+    let (mut read, mut refused) = (0, 0);
+    // `JAXE_NVIDIA_SPLIT_FMA=0` (see host.rs) keeps the shared form of the one replaced program it is for.
+    let joined = std::env::var("JAXE_NVIDIA_SPLIT_FMA").as_deref() == Ok("0");
+    for entry in std::fs::read_dir(dir.join(NVIDIA_DIR)).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "dxil")
+            || joined && path.file_name().is_some_and(|n| n == "191ecaed66eea3b1.compute.dxil")
+        {
+            continue;
+        }
+        match load(&path) {
+            Ok((key, file)) => {
+                files.insert(key, file);
+                read += 1;
+            }
+            Err(why) => {
+                refused += 1;
+                tracing::warn!(file = %path.display(), "NVIDIA shader replacement refused: {why}; the translation is used");
+            }
+        }
+    }
+    (read, refused)
+}
+
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn nvidia_overlay_reads_every_file_and_wins_over_the_shared_shaders() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let (mut files, _) = read(&dir).unwrap();
+    // The shared folder has this one too, for 64-lane waves.
+    assert!(files.contains_key(&("b8f3f7979d6bbc50".to_owned(), "compute")));
+    let (read, refused) = nvidia_overlay(&dir, &mut files);
+    assert!(read > 0 && refused == 0);
+    for (hash, stage) in [
+        ("4e9b58cc637d9272", "compute"),
+        ("b8f3f7979d6bbc50", "compute"),
+        ("191ecaed66eea3b1", "compute"),
+        ("adc5c689b0552cc2", "mesh"),
+        ("64ea0f3428db6a24", "pixel"),
+    ] {
+        let from = files[&(hash.to_owned(), stage)].path.parent().unwrap();
+        assert!(from.ends_with(NVIDIA_DIR), "{hash}.{stage} from {}", from.display());
+    }
+}
+
 fn apply_fast_compute_overlay<T>(
     files: &mut HashMap<(String, &'static str), T>,
     mode: &FastComputeMode,
@@ -1079,6 +1129,11 @@ fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), S
             }
         }
     }
+    if std::env::var("JAXE_NVIDIA_SHADERS").as_deref() == Ok("1") {
+        let (read, bad) = nvidia_overlay(dir, &mut files);
+        refused += bad;
+        tracing::info!(read, refused = bad, "JAXE_NVIDIA_SHADERS: NVIDIA shader replacements loaded");
+    }
     for path in declarations {
         let name = path
             .file_name()
@@ -1632,6 +1687,11 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             tracing::warn!(hash, "FinalGather requires AMD and standard descriptor limits, using translation");
             return None;
         }
+    }
+    if jaxe_shader::emit::host_is_amd_vendor()
+        && file.path.parent().and_then(Path::file_name).is_some_and(|d| d == NVIDIA_DIR)
+    {
+        return None;
     }
     let original = file;
     let file = if let Some(counter) = file.measured.as_deref() {

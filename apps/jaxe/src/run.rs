@@ -331,6 +331,7 @@ pub fn run(
     jaxe_gpu::session::boot("device");
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
+    crate::hooks::pressure_reserve(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     // Full-size car paint and optional glass and water reflections (see jaxe_hle::reflections).
     // SAFETY: the mapped title image; no title thread runs yet.

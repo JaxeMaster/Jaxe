@@ -56,6 +56,9 @@ enum Val {
 
 pub(crate) struct Lowered {
     pub dxil: Vec<u8>,
+    /// For tests: the user-data loads before the clean-up (`Module::cbuffer_rows`).
+    #[cfg(test)]
+    user_rows: Vec<(i64, Option<V>)>,
     /// Bit n: immediate sampler n is used for comparisons.
     pub cmp_samplers: u64,
     pub root_cbvs: Vec<u8>,
@@ -102,6 +105,8 @@ enum Stop {
     /// and those of the first where each console wave can answer for itself
     /// ([`Lower::gone`]).
     Ask(Vec<usize>, Vec<usize>, Vec<usize>),
+    /// A mesh program that cannot be folded into one wave: redo with the declared maxima.
+    NoFold,
     Fail(ShaderError),
 }
 
@@ -396,13 +401,16 @@ pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered,
     let inputs = ImmutableInputs::build(parts.p);
     let mut bad = HashMap::new();
     let (mut ask, mut together, mut wavewise) = (HashSet::new(), HashSet::new(), HashSet::new());
+    let mut fold = !relay_b && super::mesh_fold();
     loop {
         // The kills are counted for the attempt that stands, not for each one tried.
         LIVE_QUADS.set([0; 2]);
         if !bad.is_empty() || !ask.is_empty() || !together.is_empty() || !wavewise.is_empty() {
             REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
-        let lower = Lower::new(parts, &inputs, &bad, &ask, &together, &wavewise, relay_b);
+        let lower = Lower::new(
+            parts, &inputs, &bad, &ask, &together, &wavewise, relay_b, fold,
+        );
         match lower.run() {
             Ok(l) => return Ok(l),
             Err(Stop::Retry(v, why)) => {
@@ -436,6 +444,7 @@ pub(super) fn lower_for_binding(parts: &Parts, relay_b: bool) -> Result<Lowered,
                     });
                 }
             }
+            Err(Stop::NoFold) => fold = false,
             Err(Stop::Fail(e)) => return Err(e),
         }
     }
@@ -510,6 +519,15 @@ enum Numeric {
     Uint,
     Sint,
     Float,
+}
+
+/// Whether the console's immediate sampler with words 0 and 2 (`SQ_IMG_SAMP_WORD0-3`) takes a
+/// point sample by rounding its scaled coordinate, from one level: its truncation bit (word 0,
+/// bit 27) clear, point magnification and minification (word 2, bits 20-23), and a point mip
+/// filter or none (word 2, bits 26-27): a linear one blends two levels, and the move is sized
+/// for one.
+fn point_rounds(word0: u32, word2: u32) -> bool {
+    word0 & (1 << 27) == 0 && word2 >> 20 & 0xF == 0 && word2 >> 26 & 3 <= 1
 }
 
 /// A GFX10 buffer format (the unified format of typed buffer loads): the
@@ -759,6 +777,9 @@ struct Lower<'a> {
     /// `s_barrier` is followed by the output counts, and the shared-memory dword the request
     /// is kept in (the next one: whether the request's own path exported a primitive).
     mesh_counts: Option<(usize, u32)>,
+    /// Mesh with [`super::mesh_fold`]: where the program's own counts are made, in place of
+    /// `mesh_counts`.
+    mesh_plan: Option<super::mesh_plan::Plan>,
     /// SSA operands of SetMeshOutputCounts, dominating the exact path's exports.
     mesh_limits: Option<(V, V)>,
     /// With [`Lower::mesh_counts`]: the IR blocks the allocation request dominates, which the
@@ -931,6 +952,8 @@ struct Lower<'a> {
     /// The queries of the sites with a candidate body, by site ordinal
     /// ([`rayquery::OpenQuery`]).
     ray_queries: HashMap<u32, rayquery::OpenQuery>,
+    /// The [`USER_ZERO`] dword once loaded ([`Self::user_at`]).
+    user_zero: Option<V>,
 }
 
 /// The round mode of 16-bit float results (MODE bits 3:2: 0 nearest even, 3 toward zero)
@@ -2779,8 +2802,35 @@ pub fn set_host_amd(on: bool) {
     HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// `RootType::Other` code of a user-data dword the host sets to 0. Every other user-data read
+/// of a graphics stage adds it to its row on NVIDIA ([`Lower::user_at`]), so the driver cannot
+/// know the row when it compiles the program: its drivers (seen on generations 20 to 50, 566 to
+/// 621) return stale words for some reads of root constants at a row the code names, in pixel
+/// programs of mesh-shader pipelines (objects drawn black, grey or flashing). Ported from LARP
+/// 038c34ec (cafeoh, #433, GPL-3.0-or-later). (Not in `shader.rs` with the other codes: the
+/// text of that file keys every cached translation.)
+pub const USER_ZERO: u32 = super::shader::USER_QUAD_MASK + 1;
+
+static HOST_USER_ZERO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether graphics programs add [`USER_ZERO`] to their user-data rows.
+pub fn set_host_user_zero(on: bool) {
+    HOST_USER_ZERO.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether a program of `stage` adds [`USER_ZERO`] to its user-data rows (no compute program
+/// does).
+pub(super) fn user_zero_wanted(stage: HwStage) -> bool {
+    let on = HOST_USER_ZERO.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let on = TEST_USER_ZERO.get().unwrap_or(on);
+    on && stage != HwStage::Cs
+}
+
 #[cfg(test)]
 thread_local! {
+    /// Tests: what [`set_host_user_zero`] said, on this thread (`None`: as set).
+    static TEST_USER_ZERO: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Tests: the host's vendor for [`host_is_amd`] on this thread (`None`: as set).
     pub(crate) static TEST_HOST_AMD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     static TEST_HEAP_NONUNIFORM: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
@@ -3605,6 +3655,7 @@ impl<'a> Lower<'a> {
         together: &'a HashSet<usize>,
         wavewise: &'a HashSet<usize>,
         relay_b: bool,
+        fold: bool,
     ) -> Self {
         let p = x.p;
         let phi_at = &inputs.phi_at;
@@ -3868,6 +3919,7 @@ impl<'a> Lower<'a> {
         }
         let mut no_barrier = HashSet::new();
         let (mut mesh_counts, mut alloc_region) = (None, HashSet::new());
+        let mut mesh_plan = None;
         if let StageIo::Ms(ms) = &x.native.io {
             if mesh_wave32() && !x.native.wave64 {
                 s.wave_size = Some(32);
@@ -3917,11 +3969,21 @@ impl<'a> Lower<'a> {
                     alloc_region.insert(b);
                 }
             }
+            if fold
+                && let [a] = alloc[..]
+                && let Some((all, once)) = every_thread_blocks(x.st).zip(once_per_thread(x.st))
+                && idom[a] != a
+                && all.get(idom[a]).copied().unwrap_or(false)
+                && once[idom[a]]
+            {
+                mesh_plan = super::mesh_plan::plan(p, a, idom[a], GS_ALLOC_REQ);
+            }
             // RET-B writes fixed 128-lane packets to a buffer. Only native mesh outputs
             // need the exact-count analysis that reserves LDS and marks export blocks.
             // `JAXE_MESH_COUNTS=exact`: the first block after the request that every thread
             // passes once, with a barrier ahead of every export the request does not dominate.
             if !relay_b
+                && mesh_plan.is_none()
                 && mesh_counts_exact()
                 && let [a] = alloc[..]
                 && s.lds_dwords + 2 <= MESH_GROUP_DWORDS
@@ -4092,6 +4154,7 @@ impl<'a> Lower<'a> {
             relay: None,
             no_barrier,
             mesh_counts,
+            mesh_plan,
             mesh_limits: None,
             alloc_region,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
@@ -4166,6 +4229,7 @@ impl<'a> Lower<'a> {
             round16: round16(p),
             mode16: Some(0),
             ray_queries: HashMap::new(),
+            user_zero: None,
         }
     }
 
@@ -4925,6 +4989,10 @@ impl<'a> Lower<'a> {
                 i += 1;
             }
             self.close_span();
+            if let Some(plan) = self.mesh_plan.filter(|plan| plan.block == b) {
+                self.mesh_planned_counts(plan)
+                    .map_err(|why| unsupported(p.blocks[b].offset, why))?;
+            }
             self.mask_ok = self.mask_data == MaskData::Console;
             if self.lds_meet.as_ref().is_some_and(|(_, meet)| meet[b].exit) {
                 let left = self.lds_left.exit.get(b).copied().unwrap_or(false);
@@ -4968,11 +5036,24 @@ impl<'a> Lower<'a> {
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
         let wave_size = self.s.wave_size;
+        #[cfg(test)]
+        let user_rows = self
+            .user_data
+            .map_or_else(Vec::new, |h| self.s.m.cbuffer_rows(h));
         let dxil = {
             let _zone = jaxe_tracy::zone!("shader: write DXIL");
-            self.s.try_finish().ok_or_else(|| unsupported(0, "unsafe optimized discard mask"))?
+            let folds = self.mesh_plan.is_some();
+            self.s.try_finish().ok_or_else(|| {
+                if folds {
+                    Stop::NoFold
+                } else {
+                    unsupported(0, "unsafe optimized discard mask")
+                }
+            })?
         };
         Ok(Lowered {
+            #[cfg(test)]
+            user_rows,
             wave_size,
             cmp_samplers,
             root_cbvs,
@@ -5426,7 +5507,16 @@ impl<'a> Lower<'a> {
             }
         };
         let entry = self.s.entry;
-        let row = self.s.m.i32(index / 4);
+        let mut row = self.s.m.i32(index / 4);
+        let zero = RootType::Other(USER_ZERO);
+        if user_zero_wanted(self.x.native.stage) && self.user_reads[&index].root != zero {
+            let z = match self.user_zero {
+                Some(z) => z,
+                None => self.host_word(zero, 0, 0),
+            };
+            self.user_zero = Some(z);
+            row = self.s.m.bin(entry, Bin::Add, row, z);
+        }
         let r = self.s.op(
             entry,
             "cbufferLoadLegacy.i32",
@@ -6249,6 +6339,16 @@ impl<'a> Lower<'a> {
             46,
             &[a, b, c],
         )
+    }
+
+    /// The console's fused multiply-add; a multiply and an add in the programs
+    /// `by_hash::NVIDIA_SPLIT_FMA` names.
+    fn fused(&mut self, a: V, b: V, c: V) -> V {
+        if !super::by_hash::current_lowering().split_fma {
+            return self.fmad(a, b, c);
+        }
+        let m = self.s.m.bin(self.cur, Bin::Mul, a, b);
+        self.s.m.bin(self.cur, Bin::Add, m, c)
     }
 
     fn rcp_quantized(&self, inst: &Inst) -> bool {
@@ -7897,8 +7997,9 @@ impl<'a> Lower<'a> {
             self.relay = Some(Box::new(super::relay::Relay::begin(&mut self.s, flat)?));
             return Ok(());
         }
-        if self.mesh_counts.is_some() {
-            // (both after the barrier that follows the request: `mesh_counts_now`)
+        if self.mesh_counts.is_some() || self.mesh_plan.is_some() {
+            // (both after the barrier that follows the request: `mesh_counts_now`, or at the
+            // exit of the plan's block: `mesh_planned_counts`)
             return Ok(());
         }
         let e = self.s.entry;
@@ -7954,6 +8055,30 @@ impl<'a> Lower<'a> {
         self.s.m.store(c, at, m0);
         let flag = self.s.m.element(c, lds, flag);
         self.s.m.store(c, flag, z);
+        Ok(())
+    }
+
+    /// With [`super::mesh_fold`], at the exit of the plan's block: the program's own counts
+    /// (within the declared maxima). Every thread makes the same two values there, so no
+    /// barrier. The request's own path writes its culled primitive like any other export.
+    fn mesh_planned_counts(&mut self, plan: super::mesh_plan::Plan) -> Result<(), Why> {
+        let mesh = self.s.mesh.ok_or("mesh counts outside a mesh program")?;
+        let threads = self.s.threads.expect("mesh")[0];
+        let (v, p) = (self.i32_of(plan.vertices)?, self.i32_of(plan.primitives)?);
+        let c = self.cur;
+        let mut within = |x: V, max: u32| {
+            let max = self.s.m.i32(max);
+            let below = self.s.m.cmp(c, pred::IULT, x, max);
+            self.s.m.select(c, below, x, max)
+        };
+        // Lane n writes vertex n and primitive n alone.
+        let v = within(v, mesh.max_vertices.min(threads));
+        let p = within(p, mesh.max_primitives.min(threads));
+        self.mesh_limits = Some((v, p));
+        self.s.fold_mesh = true;
+        let void = self.s.t.void;
+        self.s
+            .op(c, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
         Ok(())
     }
 
@@ -12321,7 +12446,7 @@ impl<'a> Lower<'a> {
             "v_fma_f32" | "v_fmaak_f32" | "v_fmamk_f32" => {
                 // shortcut: DXIL has no fused f32 multiply-add; FMad lets the driver fuse.
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = self.fmad(a, bb, cc);
+                let r = self.fused(a, bb, cc);
                 float(self, r)
             }
             "v_div_scale_f32" => {
@@ -12487,7 +12612,7 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let r = match name {
-                    "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_fmac_f32" => self.fused(a, bb, acc),
                     "v_mac_f32" => {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
@@ -15284,6 +15409,78 @@ impl<'a> Lower<'a> {
                     }
                 }
             }
+            // A point sampler of the console with its truncation bit clear (word 0, bit 27) rounds
+            // the scaled coordinate to nearest-even on a grid of a texel, then drops the fraction;
+            // the host's (D3D's) truncates. Mesa's RADV reads the bit so (commit 58f25098), but its
+            // message's 1/64 grid does not fit the hardware: PC RDNA2 (gfx1036) point samples read
+            // back a grid of 1/256 of a texel, D3D's 8 subtexel bits, and (5 - 1/128) / 32 reads
+            // texel 4 there, which a 1/64 grid would round to 5. On NVIDIA, u = n * (1 / w) a few
+            // ULPs above an edge reads the texel before it, where the console rounds to the one
+            // after.
+            //
+            // For the programs `by_hash::ROUNDED_POINT_SAMPLES` names (each entry says which of its
+            // samples read at edges and what the texel before breaks), the coordinates move up by
+            // 1/512 of a texel of the level the host reads, half that grid step. That moves only
+            // coordinates within 1/512 of a texel below an edge, which a rounding grid of 1/256 or
+            // coarser sends to the texel after it; a coordinate further below reads what it read
+            // before. Every other program truncates as the host does: the grid of the console's own
+            // part is not measured. Unnormalised coordinates, implicit levels, cubes, gathers,
+            // samplers with a linear mip filter, and samplers from the heap or chosen by control
+            // flow are left alone.
+            if op == 62
+                && super::by_hash::current_lowering().rounded_points
+                && !*unorm
+                && kind != 5
+                && let Source::Constant(w) = ss
+                && let [w0, w1, w2, w3, ..] = w[..]
+                && point_rounds(w0, w2)
+            {
+                let (i32t, f32t) = (self.s.t.i32, self.s.t.f32);
+                let dims = self.s.m.named_struct("dx.types.Dimensions", vec![i32t; 4]);
+                let zero = self.s.m.i32(0);
+                let sampler = super::StaticSampler::from_words([w0, w1, w2, w3]);
+                // The level the host's sampler reads: the named one (0 for `_lz`) plus the
+                // sampler's bias, within the sampler's levels, rounded half up (D3D's point mip
+                // filter), within the view's. It is level 0, with nothing to compute, when the
+                // sampler's levels are 0 to 0 (as without a mip filter) or for `_lz` with no
+                // bias up and no least level above 0.
+                let named_level = name == "image_sample_l";
+                let mip = if sampler.max_lod == 0.0 && sampler.min_lod == 0.0
+                    || !named_level && sampler.mip_lod_bias <= 0.0 && sampler.min_lod == 0.0
+                {
+                    zero
+                } else {
+                    let bias = self.s.m.f32(sampler.mip_lod_bias.to_bits());
+                    let biased = if named_level {
+                        let lod = addr_packed(self, coord_base, coords)?;
+                        let lod = to_float(self, lod);
+                        self.s.m.bin(c, Bin::Add, lod, bias)
+                    } else {
+                        bias
+                    };
+                    let hi = self.s.m.f32(sampler.max_lod.to_bits());
+                    let lo = self.s.m.f32(sampler.min_lod.to_bits());
+                    let lod = self.binary(36, biased, hi); // min
+                    let lod = self.binary(35, lod, lo); // max
+                    let half = self.s.m.f32(0.5f32.to_bits());
+                    let lod = self.s.m.bin(c, Bin::Add, lod, half);
+                    // The sampler's bounds are nonnegative, so conversion floors the level.
+                    let mip = self.s.m.cast(c, Cast::FpToUi, lod, i32t);
+                    let base = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, zero]);
+                    let levels = self.s.m.extract(c, base, 3);
+                    let one = self.s.m.i32(1);
+                    let last = self.s.m.bin(c, Bin::Sub, levels, one);
+                    self.s.op(c, "binary.i32", Attr::ReadNone, i32t, 40, &[mip, last]) // UMin
+                };
+                let d = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[h, mip]);
+                let step = self.s.m.f32((1.0f32 / 512.0).to_bits());
+                for (k, slot) in cs.iter_mut().enumerate().take(spatial) {
+                    let n = self.s.m.extract(c, d, k as u32);
+                    let n = self.s.m.cast(c, Cast::UiToFp, n, f32t);
+                    let by = self.s.m.bin(c, Bin::SDiv, step, n);
+                    *slot = self.s.m.bin(c, Bin::Add, *slot, by);
+                }
+            }
             let mut args = vec![h, sh];
             args.extend(&cs);
             let clamp = if has_cl {
@@ -16691,7 +16888,7 @@ impl<'a> Lower<'a> {
         guard: Option<V>,
     ) -> Result<Option<V>, Why> {
         let Some(mesh) = self.s.mesh else { return Ok(guard) };
-        let limit = if self.mesh_counts.is_some() {
+        let limit = if self.mesh_counts.is_some() || self.mesh_plan.is_some() {
             let (v, p) = self.mesh_limits.ok_or("mesh export before exact counts")?;
             if primitive { p } else { v }
         } else {
@@ -17073,12 +17270,18 @@ impl<'a> Lower<'a> {
         let (p, st) = (self.x.p, self.x.st);
         // A group program with an `s_barrier` folds its loops too ([`super::loop_fold_barriers`]):
         // a lane that left the program at the jump's limit never reached the barrier after the
-        // loop, and the group's other lanes waited there for it.
+        // loop, and the group's other lanes waited there for it. So does a program whose console
+        // waves are two host waves that meet at barriers of this translation: with a way out to
+        // the program's end in a loop before a meeting, NVIDIA's compiler did not keep a half's
+        // lanes together, and the halves read words from before they met (CS_DepthProcessingHBO
+        // 2f03a2df10503cef: wrong tile flags and depths, flickering dark 16x16 boxes in the sun).
         let barrier = || {
             !self.s.pixel
-                && p.blocks
-                    .iter()
-                    .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier"))
+                && (self.split_lds
+                    || self.exchange.is_some()
+                    || p.blocks
+                        .iter()
+                        .any(|blk| blk.insts.iter().any(|i| i.name() == "s_barrier")))
         };
         if !super::loop_fold() && !(super::loop_fold_barriers() && barrier()) {
             return;
@@ -17879,6 +18082,96 @@ mod int_image_load_tests {
         );
     }
 
+    /// A pixel program that writes user data 3 to 6 (root constants, on two rows) to its target,
+    /// lowered for a host that wants [`super::USER_ZERO`] or not.
+    fn lower_user_data_ps(zero: bool) -> super::Lowered {
+        let mut words: Vec<u32> = (0..4).map(|i| vop1(0x001, 4 + i, 3 + u16::from(i))).collect();
+        words.extend_from_slice(&[0xF800_180F, 0x0706_0504, S_ENDPGM]); // exp mrt0 v4..v7
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 8,
+            layout: vec![RootParam {
+                root: RootType::Constants,
+                table_offset_dwords: 0,
+                sgprs: 8,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: Vec::new(),
+            io: StageIo::Ps {
+                inputs: Vec::new(),
+                input_addr: 0,
+                db_shader_control: 0,
+                cb_shader_mask: 0xf,
+                patches: Vec::new(),
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res =
+            resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let target = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        super::TEST_USER_ZERO.set(Some(zero));
+        let lowered = super::lower(&super::Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: vec![target],
+            prims: Vec::new(),
+            mesh_stride: 0,
+            unused_texcoords: &[],
+        });
+        super::TEST_USER_ZERO.set(None);
+        lowered.expect("lower")
+    }
+
+    #[test]
+    fn user_data_rows_of_an_nvidia_pixel_program_add_the_host_zero() {
+        let zero = |l: &super::Lowered| {
+            let root = RootType::Other(crate::emit::USER_ZERO);
+            l.user_data.iter().filter(|u| u.root == root).count()
+        };
+        // The zero is loaded once, at the row after the constants, and added to every other row.
+        let on = lower_user_data_ps(true);
+        assert_eq!(zero(&on), 1, "{:?}", on.user_data);
+        let &[(2, None), (0, Some(z)), ref rest @ ..] = &on.user_rows[..] else {
+            panic!("{:?}", on.user_rows)
+        };
+        assert_eq!(rest, [(1, Some(z)); 3]);
+        let off = lower_user_data_ps(false);
+        assert_eq!(zero(&off), 0, "{:?}", off.user_data);
+        assert_eq!(off.user_rows, [(0, None), (1, None), (1, None), (1, None)]);
+    }
+
+    #[test]
+    fn user_zero_leaves_a_compute_program_as_it_was() {
+        let dxil = [false, true].map(|on| {
+            super::TEST_USER_ZERO.set(Some(on));
+            let dxil = emit_image_load_cs(&[vop1(0x006, 0, 256 + 5)]);
+            super::TEST_USER_ZERO.set(None);
+            dxil
+        });
+        assert_eq!(dxil[0], dxil[1]);
+    }
+
     const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
         0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
     }
@@ -18148,6 +18441,25 @@ mod int_image_load_tests {
         assert!(emit(false, false, false, 18) == emit(false, false, true, 18));
         // s10 is the buffer's record count. Both AMD paths need the workaround.
         assert!(emit(true, true, false, 10) == emit(true, false, false, 10));
+    }
+
+    #[test]
+    fn fused_multiply_adds_are_split_only_in_the_programs_that_ask() {
+        use super::super::by_hash::{Lowering, enter_lowering};
+
+        let fmad = |split_fma, code: &[u32]| {
+            let _scope = enter_lowering(Lowering {
+                split_fma,
+                ..Default::default()
+            });
+            let names = dxil_names(&emit_image_load_cs(code));
+            names.iter().any(|n| n == "dx.op.tertiary.f32")
+        };
+        // v_fma_f32 v0, v5, v3, v4 and v_fmac_f32 v0, v5, v3
+        for code in [&vop3(0x14b, 0, 256 + 5, 256 + 3, 256 + 4)[..], &[vop2(0x2b, 0, 3, 256 + 5)]] {
+            assert!(fmad(false, code));
+            assert!(!fmad(true, code));
+        }
     }
 
     #[test]

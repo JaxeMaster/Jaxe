@@ -801,6 +801,7 @@ impl HostPipeline {
         // signature is made.
         let mut ranges: Vec<Box<D3D12_DESCRIPTOR_RANGE1>> = Vec::new();
         let mut samplers = Vec::new();
+        let mut sampler_places = Vec::new();
         let mut bound = Vec::new();
         for &(shader, visibility, quad) in &stages {
             let translated = translation(shader, quad)?;
@@ -914,6 +915,10 @@ impl HostPipeline {
                     });
                 }
             }
+            sampler_places.extend(super::samplers::ordered_places(
+                &host.device,
+                &t.static_samplers,
+            ));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
                     Filter: D3D12_FILTER(s.filter as i32),
@@ -933,7 +938,7 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        let (root, root_blob) =
+        let (root, mut root_blob) =
             match root_signature(&host.device, &params, &samplers, compute.is_some()) {
                 Ok(root) => root,
                 Err(e) => {
@@ -942,6 +947,8 @@ impl HostPipeline {
                     return None;
                 }
             };
+        // From here on the serialized root signature only names the pipeline's blob.
+        root_blob.extend(sampler_places);
         // Each private UAV is accessed only for its exact shader pair. The PSO
         // cache hashes the selected bytes, while the shader cache stays clean.
         let probe = mesh.zip(find("pixel")).and_then(|(ms, ps)| {

@@ -41,6 +41,15 @@
 //! buffers. A member made after the layout, or whose description is not
 //! the one laid out, gets memory of its own as before (counted).
 //!
+//! **Only what is used has room.** The title makes an object for whatever its
+//! settings may ask: a drive at low settings used 460 of the 644, 757 of
+//! 1,469 MB, all of them before the world was up, in a heap of 515 MB with
+//! room for every one. So on an NVIDIA card a run notes the members it gives
+//! a host copy ([`Seen`]), and the next one with the same members sizes the
+//! heap by those. Another member gets a place in it where the rule above
+//! leaves one, else memory of its own when it is used after all.
+//! `JAXE_ALIAS_USED=0`: room for all, nothing noted.
+//!
 //! A placed resource holds its heap (private data), so a layout whose
 //! reservation the title freed is dropped here and its heap goes with the
 //! last resource in it.
@@ -60,7 +69,7 @@
 //! is reserved by asking: a copy made and let go unused (another thread's
 //! was stored first) leaves nothing behind.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -105,6 +114,49 @@ struct Layout {
     placement: u64,
     heaps: Vec<ID3D12Heap>,
     places: HashMap<usize, Place>,
+    seen: Option<Seen>,
+}
+
+/// The members of a layout that a run used, by their offset in the
+/// reservation: a line `<layout> <offset>` each in [`SEEN_FILE`], beside the
+/// pipeline cache.
+struct Seen {
+    layout: u64,
+    members: HashSet<usize>,
+    file: std::fs::File,
+}
+
+const SEEN_FILE: &str = "alias-pool-used.txt";
+
+impl Seen {
+    /// `None` where the card's runs keep room for all, or there is no file.
+    fn open(host: &crate::host::Host, layout: u64) -> Option<Self> {
+        let on = match std::env::var("JAXE_ALIAS_USED").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => host.adapter_ids().is_some_and(|(vendor, _)| vendor == 0x10de),
+        };
+        let path = crate::pipeline::cache_dir().filter(|_| on)?.join(SEEN_FILE);
+        let members = seen_in(&std::fs::read_to_string(&path).unwrap_or_default(), layout);
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
+        Some(Self { layout, members, file })
+    }
+
+    fn note(&mut self, offset: usize) {
+        if self.members.insert(offset) {
+            // (One not written is noted by a later run.)
+            let line = format!("{:016x} {offset:x}\n", self.layout);
+            let _ = std::io::Write::write_all(&mut self.file, line.as_bytes());
+        }
+    }
+}
+
+fn seen_in(text: &str, layout: u64) -> HashSet<usize> {
+    text.lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(of, _)| u64::from_str_radix(of, 16) == Ok(layout))
+        .filter_map(|(_, offset)| usize::from_str_radix(offset, 16).ok())
+        .collect()
 }
 
 #[derive(Default)]
@@ -340,8 +392,11 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64,
     }
     let layout = s
         .layouts
-        .iter()
+        .iter_mut()
         .find(|l| l.range == range && l.placement == placement)?;
+    if let Some(seen) = &mut layout.seen {
+        seen.note(address - range.0);
+    }
     let Some(place) = layout.places.get(&address) else {
         COUNT[LATE].fetch_add(1, Relaxed);
         return None;
@@ -372,6 +427,46 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
     } else {
         1
     }
+}
+
+/// Each member's offset in its heap, and what each heap holds (from, to, the
+/// member), for members of `(size, alignment, heap)`: largest first, each at
+/// the lowest offset (0, or the end of one placed) where everything placed
+/// that it would overlap shares a page with it. Those not in `used` come after
+/// the others, and have an offset only if they fit into what the others take.
+#[allow(clippy::type_complexity)]
+fn pack(
+    items: &[(u64, u64, usize)],
+    shares: &[Vec<bool>],
+    used: &[bool],
+    heaps_n: usize,
+) -> (Vec<Option<u64>>, Vec<Vec<(u64, u64, usize)>>) {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&i| (!used[i], std::cmp::Reverse(items[i].0), i));
+    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
+    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
+    let mut offsets = vec![None; items.len()];
+    for i in order {
+        let (size, alignment, heap) = items[i];
+        let (there, ends) = (&mut placed[heap], &mut ends[heap]);
+        let top = if used[i] { u64::MAX } else { ends[ends.len() - 1] };
+        let spot = ends
+            .iter()
+            .map(|&end| end.next_multiple_of(alignment))
+            .find(|&at| {
+                at + size <= top
+                    && there
+                        .iter()
+                        .all(|&(from, to, j)| to <= at || from >= at + size || shares[i][j])
+            });
+        let Some(at) = spot else { continue };
+        offsets[i] = Some(at);
+        there.push((at, at + size, i));
+        if let Err(spot) = ends.binary_search(&(at + size)) {
+            ends.insert(spot, at + size);
+        }
+    }
+    (offsets, placed)
 }
 
 /// The layout of reservation `range`, the pool's `placement`th, for
@@ -492,35 +587,33 @@ fn lay_out(
             }
         }
     }
-    // Largest first, each at the lowest offset (0, or the end of one
-    // placed) where everything placed that it would overlap shares a page
-    // with it.
-    let mut order: Vec<usize> = (0..ones.len()).collect();
-    order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
-    let heaps_n = if one_heap { 1 } else { 3 };
-    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
-    let mut ends: Vec<Vec<u64>> = vec![vec![0]; heaps_n];
-    let mut offsets = vec![0u64; ones.len()];
-    for &i in &order {
-        let one = &ones[i];
-        let there = &mut placed[one.heap];
-        let at = ends[one.heap]
-            .iter()
-            .map(|&end| end.next_multiple_of(one.alignment))
-            .find(|&at| {
-                there
-                    .iter()
-                    .all(|&(from, to, j)| to <= at || from >= at + one.size || shares[i][j])
-            })
-            .unwrap_or(0);
-        offsets[i] = at;
-        there.push((at, at + one.size, i));
-        let end = at + one.size;
-        let ends = &mut ends[one.heap];
-        if let Err(spot) = ends.binary_search(&end) {
-            ends.insert(spot, end);
-        }
+    // Which layout this is, for the list of the members used: where the title
+    // has them and what they are.
+    let mut key = std::hash::DefaultHasher::new();
+    for o in &ones {
+        let d = &o.desc;
+        let extent = (d.Width, d.Height, d.DepthOrArraySize, d.MipLevels);
+        let is = (d.Dimension.0, extent, d.Format.0, d.SampleDesc.Count, d.Flags.0);
+        std::hash::Hash::hash(&(o.address - range.0, is), &mut key);
     }
+    let seen = Seen::open(host, std::hash::Hasher::finish(&key));
+    let own: u64 = ones.iter().map(|o| o.size).sum();
+    let mut used: Vec<bool> = ones
+        .iter()
+        .map(|o| seen.as_ref().is_some_and(|s| s.members.contains(&(o.address - range.0))))
+        .collect();
+    let used_of = |used: &[bool]| -> u64 {
+        ones.iter().zip(used).filter(|u| *u.1).map(|u| u.0.size).sum()
+    };
+    // No list, or that of a run that ended before the world was up (the
+    // members a drive used came to half of the bytes): room for all.
+    if used_of(&used) < own / 3 {
+        used.fill(true);
+    }
+    let heaps_n = if one_heap { 1 } else { 3 };
+    let sizes: Vec<(u64, u64, usize)> =
+        ones.iter().map(|o| (o.size, o.alignment, o.heap)).collect();
+    let (offsets, placed) = pack(&sizes, &shares, &used, heaps_n);
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
         [D3D12_HEAP_FLAG_NONE; 3]
     } else {
@@ -585,14 +678,14 @@ fn lay_out(
         held += desc.SizeInBytes;
         heaps.push(heap);
     }
-    let own: u64 = ones.iter().map(|o| o.size).sum();
     COUNT[LAID_OUT].fetch_add(1, Relaxed);
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
-    tracing::debug!(
+    tracing::info!(
         "alias pool: {:#x}+{:#x} laid out on the host: {} members of {} with pages under them, {} MB with memory of its \
-         own each, {} MB in {} heap(s), members overlapping only where the title has them share a page",
+         own each, {} MB in {} heap(s), members overlapping only where the title has them share a page; room for {} of \
+         {} MB (JAXE_ALIAS_USED), {} without a place",
         range.0,
         range.1 - range.0,
         ones.len(),
@@ -600,19 +693,20 @@ fn lay_out(
         own >> 20,
         held >> 20,
         heaps.len(),
+        used.iter().filter(|u| **u).count(),
+        used_of(&used) >> 20,
+        offsets.iter().filter(|at| at.is_none()).count(),
     );
     let places = ones
         .iter()
-        .enumerate()
-        .map(|(i, o)| {
-            (
-                o.address,
-                Place {
-                    heap: o.heap,
-                    offset: offsets[i],
-                    desc: o.desc,
-                },
-            )
+        .zip(&offsets)
+        .filter_map(|(o, &offset)| {
+            let place = Place {
+                heap: o.heap,
+                offset: offset?,
+                desc: o.desc,
+            };
+            Some((o.address, place))
         })
         .collect();
     Ok(Layout {
@@ -620,7 +714,39 @@ fn lay_out(
         placement,
         heaps,
         places,
+        seen,
     })
+}
+
+#[cfg(test)]
+mod used_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_of_one_layout_and_a_torn_line_is_left_out() {
+        let text = "00000000000000aa 10000\n00000000000000bb 20000\n00000000000000aa 3\u{0}\n\
+                    00000000000000aa 400000";
+        assert_eq!(seen_in(text, 0xaa), HashSet::from([0x10000, 0x400000]));
+        assert_eq!(seen_in("", 0xaa), HashSet::new());
+    }
+
+    #[test]
+    fn the_heap_is_as_large_as_those_used_and_only_sharers_overlap() {
+        // 0 and 1 share, 2 shares with 0, 3 with none.
+        let shared = [(0, 1), (0, 2)];
+        let shares: Vec<Vec<bool>> = (0..4)
+            .map(|i| (0..4).map(|j| shared.contains(&(i.min(j), i.max(j)))).collect())
+            .collect();
+        let items = [(8, 1, 0), (4, 1, 0), (4, 1, 0), (2, 1, 0)];
+        let top = |held: &[Vec<(u64, u64, usize)>]| held[0].iter().map(|p| p.1).max();
+        let (all, held) = pack(&items, &shares, &[true; 4], 1);
+        assert_eq!(all, [Some(0), Some(0), Some(4), Some(8)]);
+        assert_eq!(top(&held), Some(10));
+        // Without 2 and 3: 2 finds room beside 1 under the same end, 3 finds none.
+        let (some, held) = pack(&items, &shares, &[true, true, false, false], 1);
+        assert_eq!(some, [Some(0), Some(0), Some(4), None]);
+        assert_eq!(top(&held), Some(8));
+    }
 }
 
 /// The size and alignment of a texture of `desc` made castable to `casts`,

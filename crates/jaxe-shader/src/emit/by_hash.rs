@@ -21,7 +21,7 @@
 //! - Rules by the program's own hash ([`Rule`], [`WHOLE`], [`IDLE_LDS_READS`], and the
 //!   lowering lists [`ALIKE`], [`HALF_WAVE_LDS`], [`BATCHED_LANE_READS`], [`COUNTED_VIEWS`],
 //!   [`CHOSEN_SAMPLERS`], [`OWN_BARRIERS`], [`ORDERED_VIEWS`], [`EXCHANGED_ADDS`],
-//!   [`BOUNDED_SCALAR_READS`], [`STRIPPED_GONE`], [`LIT_SHADOW_BYTES`]): a
+//!   [`BOUNDED_SCALAR_READS`], [`ROUNDED_POINT_SAMPLES`], [`STRIPPED_GONE`], [`LIT_SHADOW_BYTES`]): a
 //!   form chosen for the program in `emit`, or a lowering detail ([`rule`], [`idle_lds_reads`],
 //!   [`lowering`], [`stripped_gone`]: the lists' analyses are general, the lists say for which
 //!   programs they are on). The key is the hash a program is known by ([`hash`]): the first 16 hex digits of the BLAKE3 of
@@ -64,6 +64,8 @@ pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     code_rules_for(code.len(), code_key(code))
 }
 
+/// Rules that leave out the contact shadows of lamps ([`crate::native::set_no_lamp_contact_shadows`]).
+const LAMP_CONTACT: &[Code] = include!("by_hash/lamp_contact.rs");
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
 mod fog_fix;
 pub(super) mod glass_opt;
@@ -180,6 +182,11 @@ fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
         .chain(lod_fades().iter().map(|(_, code)| code))
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
+        .chain(if crate::native::no_lamp_contact_shadows() {
+            LAMP_CONTACT
+        } else {
+            &[]
+        })
         .chain(fog_fix::history(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
@@ -521,6 +528,16 @@ pub(super) enum Rule {
 
 const WHOLE: &[(u64, Rule)] = include!("by_hash/whole.rs");
 
+/// Programs with [`Rule::LanePairs`] on an NVIDIA host alone ([`crate::native::set_nvidia_shadow_pairs`]).
+const NVIDIA_SHADOW_PAIRS: &[u64] = include!("by_hash/nvidia_shadow_pairs.rs");
+
+/// Programs without their [`WHOLE`] entry, and with [`STRIPPED_GONE`]'s marks, where [`NVIDIA_SHADOW_PAIRS`] applies.
+const NVIDIA_SHADOW_HALVES: &[u64] = include!("by_hash/nvidia_shadow_halves.rs");
+
+/// Split programs whose loops are folded because the translation adds barriers (`lower`'s `fold_limits`). Listed for
+/// the cache key alone: what the cache holds for them from before that change must not be used.
+const SPLIT_FOLDS: &[u64] = include!("by_hash/split_folds.rs");
+
 /// Programs whose LDS reads stay inside the group's memory in the lanes outside EXEC
 /// (`lower::with_idle_lds_reads`). Each of them runs on a host of 32-lane waves in a form that
 /// leaves skips or early-outs out, so that every lane walks to the group barriers its LDS
@@ -630,6 +647,17 @@ pub(super) fn lit_shadow_byte(offset: usize) -> bool {
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+/// Programs whose point samples through an immediate sampler that rounds (truncation bit clear)
+/// move their coordinates up by half the console's grid step, so the host reads the texel the
+/// console rounds to at an edge (`lower`, `point_rounds`). Each entry's comment says which
+/// samples read at texel edges and what reading the texel before them breaks. Larp 332aebdd,
+/// a905289e and ac74f011 (GPL-3.0).
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+
+/// Programs whose fused multiply-adds are a multiply and an add on an NVIDIA host
+/// ([`crate::native::set_nvidia_split_fma`]).
+const NVIDIA_SPLIT_FMA: &[u64] = include!("by_hash/nvidia_split_fma.rs");
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -652,6 +680,10 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// [`ROUNDED_POINT_SAMPLES`].
+    pub rounded_points: bool,
+    /// [`NVIDIA_SPLIT_FMA`].
+    pub split_fma: bool,
     pub shared_texture_sizes: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
@@ -674,6 +706,8 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
+        split_fma: crate::native::nvidia_split_fma() && NVIDIA_SPLIT_FMA.contains(&h),
         shared_texture_sizes: SHARED_TEXTURE_SIZES.contains(&h),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(
@@ -698,6 +732,8 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            rounded_points: false,
+            split_fma: false,
             shared_texture_sizes: false,
             uint_buffer: None,
         }) };
@@ -741,7 +777,7 @@ pub(super) fn stripped_gone(c: &Container) -> bool {
 }
 
 fn stripped_gone_of(h: u64) -> bool {
-    STRIPPED_GONE.contains(&h)
+    STRIPPED_GONE.contains(&h) || nvidia_shadow_halves(h, crate::native::nvidia_shadow_pairs())
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -763,7 +799,57 @@ fn rule_of(h: u64) -> Option<Rule> {
     {
         return Some(Rule::WaveWide);
     }
+    if nvidia_shadow_pair(h, crate::native::nvidia_shadow_pairs()) {
+        return Some(Rule::LanePairs);
+    }
+    if nvidia_shadow_halves(h, crate::native::nvidia_shadow_pairs()) {
+        return None;
+    }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
+}
+
+fn nvidia_shadow_pair(h: u64, selected: bool) -> bool {
+    selected && NVIDIA_SHADOW_PAIRS.contains(&h)
+}
+
+fn nvidia_shadow_halves(h: u64, selected: bool) -> bool {
+    selected && NVIDIA_SHADOW_HALVES.contains(&h)
+}
+
+#[test]
+fn nvidia_shadow_pairs_are_selected_only_when_asked_and_have_no_other_rule() {
+    for &h in NVIDIA_SHADOW_PAIRS {
+        assert!(nvidia_shadow_pair(h, true) && !nvidia_shadow_pair(h, false));
+        assert!(WHOLE.iter().all(|e| e.0 != h));
+    }
+    assert!(!nvidia_shadow_pair(0x804b_342c_b4b9_d1e9, true));
+}
+
+#[test]
+fn nvidia_shadow_halves_leave_out_a_lane_pair_rule_only_when_asked() {
+    for &h in NVIDIA_SHADOW_HALVES {
+        assert!(nvidia_shadow_halves(h, true) && !nvidia_shadow_halves(h, false));
+        assert!(WHOLE.contains(&(h, Rule::LanePairs)) && !STRIPPED_GONE.contains(&h));
+        assert!(!NVIDIA_SHADOW_PAIRS.contains(&h));
+    }
+}
+
+#[test]
+fn lamp_contact_rules_only_make_a_branch_unconditional_and_only_when_asked() {
+    let count = |r: &Code| code_rules_for(r.len, r.fnv).count();
+    for rule in LAMP_CONTACT {
+        let &[word] = rule.words else {
+            panic!("one word")
+        };
+        // s_branch forward, inside the program
+        assert_eq!((word >> 16, rule.to), (0xbf82, rule.from + 4));
+        assert!((1..0x8000).contains(&(word & 0xffff)));
+        assert!(rule.to + 4 * ((word & 0xffff) as usize) < rule.len);
+        assert_eq!(count(rule), 0);
+    }
+    crate::native::set_no_lamp_contact_shadows(true);
+    assert!(LAMP_CONTACT.iter().all(|r| count(r) == 1));
+    crate::native::set_no_lamp_contact_shadows(false);
 }
 
 /// [`rules_for`] of a program no table names.
@@ -790,11 +876,27 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let program = super::translated_program(&c).ok();
     if let Some(program) = program {
         any |= feed_code(&mut f, program.code.len(), code_key(&program.code));
+        // Mesh programs run as one wave (`super::mesh_fold`).
+        if program.stage == crate::native::HwStage::Ms && super::mesh_fold() {
+            f.0.update(b"mesh-fold-v1");
+            f.0.update(include_bytes!("mesh_plan.rs"));
+            f.0.update(include_bytes!("bitcode/opt/mesh_fold.rs"));
+            any = true;
+        }
         // Heat haze off: only the programs it patches key apart ([`crate::native::heathaze`]).
         if let Some((at, word)) = program.heat_haze_patch() {
             f.u64(9);
             f.usize(at);
             f.u32(word);
+            any = true;
+        }
+        // Graphics programs whose user-data rows add the host's zero (`lower::USER_ZERO`).
+        if super::lower::user_zero_wanted(program.stage) {
+            f.u64(23);
+            any = true;
+        }
+        if super::lower::host_max_wave() == 32 && SPLIT_FOLDS.contains(&h) {
+            f.u64(30);
             any = true;
         }
     }
@@ -840,6 +942,8 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             ordered_views,
             exchanged_adds,
             bounded_scalar_reads,
+            rounded_points,
+            split_fma,
             shared_texture_sizes,
             uint_buffer,
             optics,
@@ -869,6 +973,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         if bounded_scalar_reads {
             f.u64(9);
+        }
+        if rounded_points {
+            f.u64(22);
+        }
+        if split_fma {
+            f.u64(24);
         }
         if optics != super::optics::Rule::NATIVE {
             f.u64(10);

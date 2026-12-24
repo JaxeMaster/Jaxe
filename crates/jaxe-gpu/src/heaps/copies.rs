@@ -154,18 +154,50 @@ pub(crate) fn buffer(kind: Kind, len: u64) -> Option<ID3D12Resource> {
             Kind::UploadedCopy => Kind::TightUploaded,
             _ => unreachable!(),
         };
-        if let Some(resource) = place(host, pages, bytes - padding, padding) {
+        if let Some(resource) = place(host, pages, Pool::Copies, bytes - padding, padding) {
             return Some(resource);
         }
         if TIGHT_RETRIES.fetch_add(1, Ordering::Relaxed) == 0 {
             tracing::warn!("tight copy placement failed, retrying on 64 KiB");
         }
     }
-    let result = place(host, kind, bytes, padding);
+    let result = place(host, kind, Pool::Copies, bytes, padding);
     if result.is_none() && FALLBACK.fetch_add(1, Ordering::Relaxed) == 0 {
         tracing::warn!("copy slot placement unavailable, using existing allocation path");
     }
     result
+}
+
+/// Whether what each list keeps for its indirect work (the budget, the
+/// clamped arguments) is packed: on for an NVIDIA card, `JAXE_LIST_TIGHT=1`
+/// or `0` decides on any. Some 770 lists hold them for the whole run, and a
+/// committed or ordinary placed buffer takes 64 KiB for a budget of 256
+/// bytes. Placing the budget is koolaid's small-buffers-placed (by way of
+/// Nerr/larp-nerr #1, GPL-3.0-or-later: making each one committed held
+/// frames up), its 4 KiB page is ours.
+pub(crate) fn lists_packed(host: &Host) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let nvidia = host.adapter_ids().is_some_and(|(vendor, _)| vendor == 0x10de);
+        let asked = std::env::var("JAXE_LIST_TIGHT").map_or(nvidia, |v| reuse_enabled(Some(&v)));
+        let on = asked && enabled() && tight(host);
+        tracing::info!(on, "lists' indirect budgets and arguments on 4 KiB pages (JAXE_LIST_TIGHT)");
+        on
+    })
+}
+
+/// A buffer of `len` bytes that shaders write and one list keeps
+/// ([`lists_packed`]); `None`: not packed or not under 64 KiB, the caller
+/// makes it as before.
+pub(crate) fn list_buffer(host: &Host, len: u64) -> Option<ID3D12Resource> {
+    let bytes = len.next_multiple_of(PAGE);
+    if bytes >= STEP || !lists_packed(host) {
+        return None;
+    }
+    // What a piece given back is cleared from ([`record`]).
+    ZERO.get_or_init(|| host.uav_buffer(Pool::Copies, LARGEST))
+        .as_ref()?;
+    place(host, Kind::TightUploaded, Pool::Bind, bytes, STEP - bytes)
 }
 
 /// Keep the old 64 KiB zero extension for unbounded root CBVs/SRVs.
@@ -224,8 +256,8 @@ struct Allocation {
     padding: u64,
 }
 
-fn place(host: &Host, kind: Kind, bytes: u64, padding: u64) -> Option<ID3D12Resource> {
-    let slot = super::tiles(&host.device, kind, Pool::Copies, bytes)?;
+fn place(host: &Host, kind: Kind, pool: Pool, bytes: u64, padding: u64) -> Option<ID3D12Resource> {
+    let slot = super::tiles(&host.device, kind, pool, bytes)?;
     let resource = match kind {
         Kind::OwnedCopy | Kind::TightOwned => {
             host.owned_title_buffer_as(bytes, Some((slot.heap(), slot.at())), kind.tight())?

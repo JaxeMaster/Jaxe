@@ -363,11 +363,31 @@ fn mark(api: &Api, frame: u64, kind: Kind) {
     }
 }
 
+fn sleep_wanted(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off" | "false"))
+}
+
+/// `JAXE_REFLEX_SLEEP=0` leaves the driver's sleep out and keeps the markers.
+/// One frame then waits in the card's queue, so a tick the processor holds up
+/// no longer leaves the card without work, for about a frame more latency.
+/// From larpcity/larp 531e793 (`LARP_REFLEX_SLEEP`, GPL-3.0-or-later; the
+/// measurements are in its issue 4642).
+fn sleep_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = sleep_wanted(std::env::var("JAXE_REFLEX_SLEEP").ok().as_deref());
+        if !on {
+            tracing::info!("Reflex: no sleep before a game tick (JAXE_REFLEX_SLEEP=0), markers only");
+        }
+        on
+    })
+}
+
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else { return };
-    {
+    if sleep_on() {
         let _zone = jaxe_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         // SAFETY: the host device.
@@ -487,4 +507,14 @@ pub(crate) fn line() {
         NOT_RUN.swap(0, Relaxed),
         REFUSED.swap(0, Relaxed),
     );
+}
+
+#[test]
+fn the_sleep_is_left_out_only_when_asked() {
+    for on in [None, Some(""), Some("1"), Some("on")] {
+        assert!(sleep_wanted(on));
+    }
+    for off in ["0", " 0 ", "off", "false"] {
+        assert!(!sleep_wanted(Some(off)));
+    }
 }
