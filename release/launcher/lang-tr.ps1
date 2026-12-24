@@ -64,6 +64,7 @@ play.detect|Bu PC i\u00e7in en iyi ayarlar\u0131 alg\u0131la
 play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
 play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
+ui.polarisAuto|Otomatik Polaris uyumlulu\u011fu (deneysel).
 ui.profLowNote|10 GB alt\u0131 VRAM, 15 GB alt\u0131 RAM veya baz\u0131 mobil ekran kartlar\u0131nda ayr\u0131nt\u0131 d\u00fczeyi azal\u0131r.
 ui.smallCard|Ekran kart\u0131 belle\u011fi s\u0131n\u0131rl\u0131. Series S bellek kullan\u0131m\u0131n\u0131 azaltabilir.
 ui.seriesSNoFg|Series S, kare \u00fcretimi kapal\u0131

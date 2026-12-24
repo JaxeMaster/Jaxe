@@ -51,6 +51,13 @@ pub enum ShaderError {
 /// upstream release's text here ([`key_sources`]), so that a translation
 /// cache made by that release stays good.
 pub fn sources() -> &'static [&'static str] {
+    // The compatibility backend has its own identity, including every
+    // translator source without the native backend's compatibility aliases.
+    if emit::polaris() {
+        static POLARIS_SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+        return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
+            .chain([include_str!("emit/mesh_emu.rs")]).collect());
+    }
     static SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     SOURCES.get_or_init(|| {
         OWN_SOURCES

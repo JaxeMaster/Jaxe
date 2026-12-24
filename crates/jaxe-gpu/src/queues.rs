@@ -97,6 +97,12 @@ pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
 /// there it measured +3.0% fps, 1% lows +1.4% (RX 7900 XTX, 2026-12-08).
 /// `JAXE_ASYNC_COMPUTE=0`: a second direct queue, as before.
 pub(crate) fn hw_compute() -> bool {
+    // Legacy textures retain their state across lists. A COMPUTE list cannot
+    // transition from a pixel-readable state left by a DIRECT list. Keep the
+    // second queue and its fences, but use DIRECT for both queues and preludes.
+    if crate::barriers::legacy::enabled() {
+        return false;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = !one() && std::env::var_os("JAXE_ASYNC_COMPUTE").is_none_or(|v| v != "0");

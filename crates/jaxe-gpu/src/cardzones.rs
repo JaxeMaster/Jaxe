@@ -157,7 +157,19 @@ pub(crate) fn draws_by_pipeline() -> bool {
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if capture() { 4095 } else { 255 }
+    if !capture() {
+        return 255;
+    }
+    // The opt-in legacy trace marks preparation, compute, unpack and the
+    // end of each unpack. Keep native and ordinary captures at their old size.
+    static MESH_TIMES: OnceLock<bool> = OnceLock::new();
+    if crate::barriers::legacy::enabled()
+        && *MESH_TIMES.get_or_init(|| std::env::var("JAXE_POLARIS_TIMES").as_deref() == Ok("1"))
+    {
+        16383
+    } else {
+        4095
+    }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -401,7 +413,9 @@ fn marked(
     if !m.on {
         return;
     }
-    if m.marks.len() == limit() {
+    // Always use the capacity of this list's allocated heap. Reserve two
+    // timestamps for closing and probing the read-back.
+    if m.marks.len() + 2 >= m.stamps.as_ref().unwrap().count as usize {
         FULL.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -887,10 +901,26 @@ struct Sum {
 static SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] =
     [const { Mutex::new(None) }; 2];
 
+pub(crate) const MESH_PREP: &str = "Polaris mesh indirect preparation";
+pub(crate) const MESH_COMPUTE: &str = "Polaris mesh compute";
+pub(crate) const MESH_UNPACK: &str = "Polaris mesh unpack draw";
+
+// Keep even small phases that would fall outside the sampled top ten.
+// Direct dispatches do not have an indirect preparation phase.
+fn mesh_phases(sums: &std::collections::HashMap<String, Sum>) -> Option<[Sum; 3]> {
+    let phases = [MESH_PREP, MESH_COMPUTE, MESH_UNPACK]
+        .map(|name| sums.get(name).copied().unwrap_or_default());
+    phases.iter().any(|s| s.stretches != 0).then_some(phases)
+}
+
 /// Adds a landed list's stretches to the sums of `queue`.
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut sums = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let sums = sums.get_or_insert_with(Default::default);
+    add_stretches(sums, marks, t);
+}
+
+fn add_stretches(sums: &mut std::collections::HashMap<String, Sum>, marks: &[Mark], t: &[u64]) {
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
         let s = match sums.get_mut(mark.name.as_ref()) {
@@ -901,6 +931,29 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
     }
+}
+
+#[test]
+fn polaris_stretches_split_repeated_draws_and_skip_native_work() {
+    let mut sums = std::collections::HashMap::new();
+    let run = |names: &[&'static str], t: &[u64], sums: &mut _| {
+        let marks: Vec<_> = names
+            .iter()
+            .map(|&name| Mark {
+                name: name.into(),
+                scope: None,
+            })
+            .collect();
+        add_stretches(sums, &marks, t);
+    };
+    run(&["draws: pixel test"], &[0, 100], &mut sums);
+    assert!(mesh_phases(&sums).is_none());
+    run(&[MESH_COMPUTE, MESH_UNPACK, "draws"], &[0, 3, 10, 90], &mut sums);
+    assert_eq!(mesh_phases(&sums).unwrap().map(|s| s.ticks), [0, 3, 7]);
+    run(&[MESH_PREP, MESH_COMPUTE, MESH_UNPACK], &[0, 2, 6, 12], &mut sums);
+    let phases = mesh_phases(&sums).unwrap();
+    assert_eq!(phases.map(|s| s.ticks), [2, 7, 13]);
+    assert_eq!(phases.map(|s| s.stretches), [1, 2, 2]);
 }
 
 /// The name of the time on a queue between its lists ([`between`]).
@@ -1066,6 +1119,22 @@ pub(crate) fn report() {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        if crate::barriers::legacy::enabled()
+            && let Some([prep, compute, unpack]) = mesh_phases(&sums)
+        {
+            tracing::info!(
+                queue,
+                sampled = sampled() && !jaxe_tracy::ON,
+                prep_ms = ms(prep.ticks),
+                compute_ms = ms(compute.ticks),
+                unpack_ms = ms(unpack.ticks),
+                prep_intervals = prep.stretches,
+                compute_intervals = compute.stretches,
+                unpack_intervals = unpack.stretches,
+                dropped_marks = FULL.load(Ordering::Relaxed),
+                "Polaris mesh GPU totals across marked lists"
+            );
+        }
         let mut rt: Vec<_> = sums
             .iter()
             .filter(|(name, _)| name.starts_with("layer: RT "))

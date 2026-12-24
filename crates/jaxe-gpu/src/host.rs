@@ -3019,7 +3019,26 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // The high-performance adapter with enhanced barriers (#852).
-        let (device, dynamic_depth_bias) = create_host_device()?;
+        let (device, dynamic_depth_bias, legacy) = select_host_device()?;
+        // A hardware probe and normal Play must never force the fallback.
+        // An explicitly requested drive in a bench build exercises the same
+        // initialization as Auto on a device missing enhanced barriers.
+        #[cfg(any(test, feature = "bench"))]
+        let (dynamic_depth_bias, legacy) = if force_polaris_drive(
+            std::env::var("JAXE_SMOKE_POLARIS").ok().as_deref(),
+            std::env::var("JAXE_DRIVE_BENCH").ok().as_deref(),
+            std::env::var("JAXE_POLARIS_AUTO").ok().as_deref(),
+        ) {
+            tracing::warn!("Forcing Polaris renderer for the benchmark drive");
+            (false, true)
+        } else {
+            (dynamic_depth_bias, legacy)
+        };
+        if legacy {
+            crate::barriers::legacy::enable(&device);
+            jaxe_shader::emit::set_polaris();
+            tracing::warn!("Polaris experimental legacy D3D12 barriers selected");
+        }
         // The rest of the making takes a few ms where the driver is well ([`DeviceMade`]).
         let making = std::time::Instant::now();
         let _ = DEVICE_MADE_AT.set(making);
@@ -3096,13 +3115,14 @@ fn create() -> windows::core::Result<Host> {
         // Native 16-bit operations, for the translator's rounding of 16-bit float
         // results where `JAXE_SHADER_OPT` asks for it (`jaxe_shader::emit::OPT_NATIVE_F16`).
         let mut o4 = D3D12_FEATURE_DATA_D3D12_OPTIONS4::default();
-        let native16 = device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS4,
-                (&raw mut o4).cast(),
-                size_of_val(&o4) as u32,
-            )
-            .is_ok()
+        let native16 = !legacy
+            && device
+                .CheckFeatureSupport(
+                    D3D12_FEATURE_D3D12_OPTIONS4,
+                    (&raw mut o4).cast(),
+                    size_of_val(&o4) as u32,
+                )
+                .is_ok()
             && o4.Native16BitShaderOpsSupported.as_bool();
         jaxe_shader::emit::set_host_native_16bit(native16);
         tracing::info!(
@@ -3174,8 +3194,11 @@ fn create() -> windows::core::Result<Host> {
         // RDNA: an AMD card running waves of both 32 and 64 lanes (GCN runs 64 only). The card's own
         // float instructions give the console's results there (v_max_f32 keeps the order of -0 and
         // +0), so the shaders are translated with them.
-        let rdna =
-            is_amd && wave_widths_known && o1.WaveLaneCountMin == 32 && o1.WaveLaneCountMax == 64;
+        let rdna = !legacy
+            && is_amd
+            && wave_widths_known
+            && o1.WaveLaneCountMin == 32
+            && o1.WaveLaneCountMax == 64;
         jaxe_shader::emit::set_host_rdna(rdna);
         if rdna {
             tracing::info!(
@@ -3186,7 +3209,7 @@ fn create() -> windows::core::Result<Host> {
         }
         // AMD RDNA 2 under Windows, by what its driver lacks: byte offset views
         // (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see `crate::byteviews`).
-        let rdna2 = is_amd && {
+        let rdna2 = is_amd && !legacy && {
             let mut options = [0i32; 4];
             device
                 .CheckFeatureSupport(
@@ -3387,6 +3410,114 @@ fn fallback_checks_the_device_luid_and_rejects_warp() -> windows::core::Result<(
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
+    unsafe { select_host_device() }.map(|(device, bias, _)| (device, bias))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Route {
+    Native(bool),
+    Fallback,
+    Reject,
+}
+
+#[cfg(any(test, feature = "bench"))]
+fn force_polaris_drive(force: Option<&str>, drive: Option<&str>, auto: Option<&str>) -> bool {
+    force == Some("1") && drive == Some("1") && !matches!(auto, Some("0" | "off"))
+}
+
+#[test]
+fn polaris_smoke_requires_an_explicit_drive_and_respects_opt_out() {
+    assert!(force_polaris_drive(Some("1"), Some("1"), Some("1")));
+    assert!(!force_polaris_drive(None, Some("1"), Some("1")));
+    assert!(!force_polaris_drive(Some("1"), None, Some("1")));
+    assert!(!force_polaris_drive(Some("1"), Some("1"), Some("0")));
+    assert!(!force_polaris_drive(Some("1"), Some("1"), Some("off")));
+}
+
+fn adapter_route(
+    vendor: u32,
+    name: &str,
+    result: &windows::core::Result<bool>,
+    allow: bool,
+) -> Route {
+    match result {
+        Ok(bias) => Route::Native(*bias),
+        Err(e)
+            if allow
+                && polaris(vendor, name)
+                && e.code() == DXGI_ERROR_UNSUPPORTED
+                && e.message() == MISSING_BARRIERS =>
+        {
+            Route::Fallback
+        }
+        Err(_) => Route::Reject,
+    }
+}
+
+fn legacy_list_available(device: &ID3D12Device) -> bool {
+    crate::allocators::closed_list(crate::allocators::DIRECT, device)
+        .and_then(|list| list.cast::<ID3D12GraphicsCommandList7>())
+        .is_ok()
+}
+
+#[test]
+fn polaris_requires_explicit_feature_absence_and_never_preempts_native() {
+    let absent = check_barrier_support(Ok(false)).map(|_| false);
+    let failed = Err(windows::core::Error::new(
+        DXGI_ERROR_UNSUPPORTED,
+        "query failed",
+    ));
+    let old = "AMD Radeon RX 580 2048SP";
+    assert_eq!(adapter_route(0x1002, old, &absent, true), Route::Fallback);
+    assert_eq!(adapter_route(0x1002, old, &absent, false), Route::Reject);
+    assert_eq!(adapter_route(0x1002, old, &failed, true), Route::Reject);
+    for card in ["RX 6700 XT", "RX 7900 XT", "RX 9070 XT"] {
+        assert_eq!(adapter_route(0x1002, card, &absent, true), Route::Reject);
+        assert_eq!(
+            adapter_route(0x1002, card, &Ok(true), true),
+            Route::Native(true)
+        );
+    }
+}
+
+fn polaris(vendor: u32, name: &str) -> bool {
+    if vendor != 0x1002 {
+        return false;
+    }
+    let name = name.to_ascii_uppercase();
+    let Some((_, model)) = name.split_once("RX") else {
+        return false;
+    };
+    let model = model.split_ascii_whitespace().next().unwrap_or("");
+    let digits = model.strip_suffix(['X', 'D', 'M']).unwrap_or(model);
+    matches!(digits.as_bytes(), [b'4' | b'5', b'5'..=b'9', b'0'])
+}
+
+#[test]
+fn polaris_auto_excludes_newer_and_non_amd_cards() {
+    for name in ["RX 480", "AMD Radeon RX 580 2048SP", "RX590 GME", "RX 560X"] {
+        assert!(polaris(0x1002, name));
+        assert!(!polaris(0x10de, name));
+    }
+    for name in [
+        "RX 5500 XT",
+        "RX 5700",
+        "RX 6800",
+        "RX 7900 XT",
+        "RX 9070 XT",
+        "Vega 56",
+    ] {
+        assert!(!polaris(0x1002, name));
+    }
+}
+
+// Probe and Play share preference order. Only Play publishes the chosen backend.
+unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, bool)> {
+    let mut fallback = None;
+    let allow_legacy = !matches!(
+        std::env::var("JAXE_POLARIS_AUTO").as_deref(),
+        Ok("0" | "off")
+    );
     let mut last_err: Option<windows::core::Error> = None;
     if let Ok(factory) =
         unsafe { CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0)) }
@@ -3441,27 +3572,32 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
                         Ok(dev)
                     });
             match created {
-                Ok(dev) => match enhanced_barriers(&dev) {
-                    Ok(dynamic_depth_bias) => {
-                        tracing::info!(
-                            adapter = %name,
-                            vendor = format_args!("{vendor:#06x}"),
-                            vram_mb,
-                            "host device: selected high-performance adapter"
-                        );
-                        return Ok((dev, dynamic_depth_bias));
+                Ok(dev) => {
+                    let result = enhanced_barriers(&dev);
+                    let route = adapter_route(vendor, &name, &result, allow_legacy);
+                    if let Route::Native(bias) = route {
+                        tracing::info!(adapter = %name, vendor = format_args!("{vendor:#06x}"),
+                            vram_mb, "host device: selected high-performance adapter");
+                        return Ok((dev, bias, false));
                     }
-                    Err(e) => {
-                        tracing::info!(
-                            adapter = %name,
-                            vendor = format_args!("{vendor:#06x}"),
-                            vram_mb,
-                            error = %e,
-                            "host device: skipping adapter without enhanced barriers"
-                        );
-                        last_err = Some(e);
+                    if route == Route::Fallback
+                        && fallback.is_none()
+                        && desc.as_ref().is_some_and(|d| {
+                            let luid = unsafe { dev.GetAdapterLuid() };
+                            d.AdapterLuid.LowPart == luid.LowPart
+                                && d.AdapterLuid.HighPart == luid.HighPart
+                        })
+                        && legacy_list_available(&dev)
+                    {
+                        tracing::info!(adapter = %name, "host device: holding Polaris fallback");
+                        fallback = Some(dev);
+                        continue;
                     }
-                },
+                    let e = result.unwrap_err();
+                    tracing::info!(adapter = %name, vendor = format_args!("{vendor:#06x}"),
+                        vram_mb, error = %e, "host device: skipping adapter without enhanced barriers");
+                    last_err = Some(e);
+                }
                 Err(e) => {
                     tracing::info!(
                         adapter = %name,
@@ -3475,6 +3611,9 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
             }
         }
     }
+    if let Some(device) = fallback {
+        return Ok((device, false, true));
+    }
     let mut device: Option<ID3D12Device> = None;
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
         .map_err(|e| last_err.clone().unwrap_or(e))?;
@@ -3483,8 +3622,27 @@ pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device
     check_hardware_device(&device, None)?;
     // The fallback is real hardware. Its feature check is more specific
     // than a previous adapter's failure (possibly even a software device).
-    let dynamic_depth_bias = enhanced_barriers(&device)?;
-    Ok((device, dynamic_depth_bias))
+    let result = enhanced_barriers(&device);
+    if allow_legacy && result.is_err() {
+        // Factory6 enumeration may be unavailable on older Windows builds.
+        let desc = unsafe {
+            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())?
+                .GetDesc1()?
+        };
+        let name = String::from_utf16_lossy(&desc.Description);
+        if adapter_route(
+            desc.VendorId,
+            name.trim_end_matches(char::from(0)),
+            &result,
+            true,
+        ) == Route::Fallback
+            && legacy_list_available(&device)
+        {
+            return Ok((device, false, true));
+        }
+    }
+    Ok((device, result?, false))
 }
 
 const MISSING_BARRIERS: &str =
@@ -3587,6 +3745,7 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    legacy_buffers: Mutex<crate::barriers::legacy::Buffers>,
     pub(crate) stages: crate::barriers::Stages,
     pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
@@ -9012,6 +9171,7 @@ impl Host {
                 .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
                 .flatten();
             Ok(HostList {
+                legacy_buffers: Mutex::default(),
                 stages: Default::default(),
                 local_shadow: Default::default(),
                 list,
@@ -14699,6 +14859,15 @@ impl Host {
 }
 
 impl HostList {
+    pub(crate) fn legacy_buffer_use(&self, buffer: &ID3D12Resource, who: crate::askwhy::Who) {
+        if crate::barriers::legacy::enabled() {
+            self.legacy_buffers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .use_buffer(&self.list, buffer, who);
+        }
+    }
+
     /// The timestamp heap and its read-back buffer (diagnostics, timing on).
     #[cfg(feature = "diagnostics")]
     fn stamps(&self) -> Option<&(ID3D12QueryHeap, ID3D12Resource)> {
@@ -14862,6 +15031,12 @@ impl HostList {
         }
         // After everything else the list records.
         self.own_back();
+        if crate::barriers::legacy::enabled() {
+            self.legacy_buffers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish(&self.list);
+        }
     }
 
     fn close_native(&self) {
@@ -14944,6 +15119,12 @@ impl HostList {
     /// submission finished (a host list is submitted again only after
     /// that), and with the list closed.
     pub(crate) fn reset(&self) {
+        if crate::barriers::legacy::enabled() {
+            self.legacy_buffers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
+        }
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         self.finish_pending_close();
@@ -20841,6 +21022,12 @@ impl Host {
         placement: Option<(&ID3D12Heap, u64)>,
         tight: bool,
     ) -> Option<ID3D12Resource> {
+        if crate::barriers::legacy::enabled() {
+            return match placement {
+                Some((heap, offset)) => self.uav_buffer_from_as(heap, offset, size, tight),
+                None => self.uav_buffer(Pool::Copies, size),
+            };
+        }
         let device = self.device.cast::<ID3D12Device10>().ok()?;
         let desc = D3D12_RESOURCE_DESC1 {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,

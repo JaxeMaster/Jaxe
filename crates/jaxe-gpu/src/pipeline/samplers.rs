@@ -282,7 +282,7 @@ fn words(s: &StaticSampler) -> Words {
 
 fn root_with(device: &ID3D12Device, w: &Words) -> windows::core::Result<ID3D12RootSignature> {
     let sampler = D3D12_STATIC_SAMPLER_DESC {
-        Filter: D3D12_FILTER(w[0] as i32),
+        Filter: crate::barriers::legacy::filter(D3D12_FILTER(w[0] as i32)),
         AddressU: D3D12_TEXTURE_ADDRESS_MODE(w[1] as i32),
         AddressV: D3D12_TEXTURE_ADDRESS_MODE(w[2] as i32),
         AddressW: D3D12_TEXTURE_ADDRESS_MODE(w[3] as i32),

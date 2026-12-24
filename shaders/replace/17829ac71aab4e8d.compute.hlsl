@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // 17829ac71aab4e8d, compute: CS_RTDistantShadowTraceTemporalUpsample4X32_Tiled. For one pixel of
 // each 2 x 2 of a tile, a ray from the pixel's position, moved off the surface and 4096 back along
 // a uniform direction L, traced along L through one structure and, where it has no hit there,
@@ -2352,7 +2356,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(32, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

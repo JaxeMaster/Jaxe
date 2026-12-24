@@ -241,6 +241,29 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_DRIVE_BENCH=1 and JAXE_SMOKE_POLARIS=1"]
+fn polaris_smoke_disables_host_rt_and_uses_direct_lists() {
+    let h = host().expect("D3D12 device");
+    assert!(crate::barriers::legacy::enabled());
+    if std::env::var_os("JAXE_FSR_PATH").is_some() {
+        let versions = crate::ffx::prepare().expect("load the drive's FidelityFX runtime");
+        assert!(!versions.contains("upscaler versions none"), "{versions}");
+        eprintln!("{versions}");
+    }
+    assert!(jaxe_shader::emit::polaris());
+    assert!(!h.dynamic_depth_bias);
+    assert_eq!(crate::queues::compute_type(), D3D12_COMMAND_LIST_TYPE_DIRECT);
+    let kind = crate::queues::allocator_kind(crate::queues::COMPUTE);
+    assert_eq!(kind, crate::allocators::DIRECT);
+    let list = h.new_list_for(kind).unwrap();
+    // SAFETY: this list belongs to the test's live host device.
+    assert_eq!(unsafe { list.list.GetType() }, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    list.close();
+    assert!(make_ready().is_none());
+    assert_eq!(TIER.load(Ordering::Relaxed), 0);
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = jaxe_tracy::zone!("ray tracing: set-up");
     // `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off).
@@ -249,6 +272,12 @@ fn make_ready() -> Option<Ready> {
         return None;
     }
     let host = host()?;
+    // Device creation selects the renderer. A forced Polaris run on a DXR
+    // device must follow the same no-structure path as actual Polaris.
+    if crate::barriers::legacy::enabled() {
+        tracing::info!("host ray tracing: off (Polaris legacy renderer)");
+        return None;
+    }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: a plain query into a struct of its size.
     let asked = unsafe {

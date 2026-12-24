@@ -191,6 +191,65 @@ try {
             }
         }
     }
+    & {
+        $profile = @{} + $Defaults
+        $profile.Profile = 'Auto'
+        $profile.Extra = ''
+        $device = $hw.Clone()
+        foreach ($model in '580 2048SP','9070 XT') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            $device.Threads = 24
+            foreach ($ram in 16,22,23,62) {
+                $device.RamGB = $ram
+                $map = (Get-Launch $device $profile -ForGame).Env
+                if ($map.JAXE_DSTORAGE_WORKERS -ne 8) { throw "Storage workers on $model" }
+                if ($map.Contains('JAXE_LAZY_COMPUTE') -ne ($ram -ge 23) -or
+                    ($ram -ge 23 -and [string]$map.JAXE_LAZY_COMPUTE -ne '0')) {
+                    throw "Compute preload on $model at $ram GB"
+                }
+                if ($map.Contains('JAXE_POLARIS_AUTO') -ne ($model -eq '580 2048SP')) { throw "Wrong renderer for $model" }
+            }
+            $profile.Extra = 'JAXE_LAZY_COMPUTE=1'
+            if ((Get-Launch $device $profile -ForGame).Env.JAXE_LAZY_COMPUTE -ne '1') { throw 'Lost preload override' }
+            $profile.Extra = ''
+        }
+        $device = $hw.Clone()
+        foreach ($model in '460','470','480','550','560','570','580 2048SP','590 GME') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            if ((Get-SeriesProfile $device $profile) -ne 'RX 400/500') { throw "Missed Polaris $model" }
+            foreach ($play in $true,$false) {
+                $map = (Get-Launch $device $profile -ForGame:$play).Env
+                if ($map.JAXE_POLARIS_AUTO -ne '1') { throw "Polaris Auto missing on $model" }
+                $profile.Extra = 'JAXE_POLARIS_AUTO=0'
+                if ((Get-Launch $device $profile -ForGame:$play).Env.JAXE_POLARIS_AUTO -ne '0') { throw 'Polaris opt-out' }
+                $profile.Extra = ''
+                if ($map.JAXE_RX6000_RENDER_AUTO -or $map.JAXE_RX7000_AUTO) { throw "RDNA preset on $model" }
+            }
+        }
+        $savedClassic = $script:classicHardware
+        $savedUpdated = $script:updatedHardware
+        try {
+            $script:classicHardware = $device
+            $script:updatedHardware = $device.Clone()
+            $script:updatedHardware.Gpu = 'AMD Radeon RX 9070 XT'
+            $script:updatedHardware.Gen = 'RDNA4'
+            if ((Get-Launch $device $profile -ForGame).Env.Contains('JAXE_POLARIS_AUTO')) {
+                throw 'Stale Classic adapter enabled legacy mode on RDNA4'
+            }
+        } finally {
+            $script:classicHardware = $savedClassic
+            $script:updatedHardware = $savedUpdated
+        }
+        foreach ($model in '5500 XT','5700 XT','5800','Vega 56','7900 XT','9070 XT','6700 XT') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            $profile.Extra = 'JAXE_POLARIS_AUTO=1'
+            if ((Get-Launch $device $profile -ForGame).Env.Contains('JAXE_POLARIS_AUTO')) { throw "Stale Polaris setting on $model" }
+            if ((Get-GpuGeneration "AMD Radeon RX $model") -eq 'Polaris') { throw "Polaris leaked to $model" }
+        }
+    }
     # Re-evaluate the selected engine and card for preparation as well as Play.
     $guards = @{} + $Defaults
     & {

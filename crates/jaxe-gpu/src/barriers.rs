@@ -87,6 +87,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
+pub(crate) mod legacy;
 use crate::host::HostList;
 
 // D3D12_BARRIER_SYNC bits.
@@ -1704,6 +1705,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    if legacy::enabled() {
+        return legacy::record(list7, globals, textures);
+    }
     let mut groups = [
         D3D12_BARRIER_GROUP::default(),
         D3D12_BARRIER_GROUP::default(),
@@ -4676,6 +4680,19 @@ mod alias_zero_tests {
 /// on all of `dst` (an open list; `dst` is borrowed from the caller).
 pub(crate) fn buffer_wait(list: &HostList, dst: &ID3D12Resource, sync: [u32; 2], access: [u32; 2]) {
     use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER;
+    if legacy::enabled() {
+        list.note_gpu_work();
+        list.legacy_buffer_use(
+            dst,
+            match access[1] {
+                ACCESS_COPY_DEST => crate::askwhy::Who::CopyDest,
+                ACCESS_UNORDERED_ACCESS => crate::askwhy::Who::RootUav,
+                _ => crate::askwhy::Who::RootSrv,
+            },
+        );
+        unsafe { list.list.ResourceBarrier(&[legacy::uav()]) };
+        return;
+    }
     let barrier = Buffer {
         sync,
         access,
