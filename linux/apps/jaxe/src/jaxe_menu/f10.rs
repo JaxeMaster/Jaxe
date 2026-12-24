@@ -387,13 +387,21 @@ fn sheet(page: usize, rows: &[Setting], count: usize, at: usize, edit: Option<us
             ("", Some(why)) => Some((why.to_owned(), Tone::Later)),
             (note, _) => Some((note.to_owned(), Tone::Now)),
         },
-        hint: chosen.filter(|row| row.locked.is_none()).map(|_| hint(&["Home", "Y"], "Reset to default")),
+        hint: chosen.filter(|row| row.locked.is_none() && edit.is_none()).map(|_| hint(&["Home", "Y"], "Reset to default")),
     };
-    let hints = if edit.is_some() {
-        vec![hint(&["Left", "Right"], "Choose"), hint(&["Enter", "A"], "Set"), hint(&["Esc", "B"], "Cancel")]
-    } else {
-        vec![hint(&["Up", "Down"], "Move"), hint(&["Left", "Right"], "Page"), hint(&["Enter", "A"], "Change"), hint(&["Esc", "B"], "Close")]
-    };
+    // Only the keys that do something on this row now.
+    let mut hints = Vec::new();
+    if edit.is_none() {
+        hints.extend([hint(&["Up", "Down"], "Move"), hint(&["Left", "Right"], "Page")]);
+    } else if chosen.is_some_and(|row| row.steps > 1) {
+        hints.push(hint(&["Left", "Right"], "Choose"));
+    }
+    match chosen {
+        Some(row) if row.locked.is_some() => {}
+        Some(_) => hints.push(hint(&["Enter", "A"], if edit.is_some() { "Set" } else { "Change" })),
+        None => hints.push(hint(&["Enter", "A"], "Quit")),
+    }
+    hints.push(hint(&["Esc", "B"], if edit.is_some() { "Cancel" } else { "Close" }));
     Sheet {
         tabs: TABS[..rows::tabs()].iter().map(|name| (*name).to_owned()).collect(),
         tab: page,
@@ -447,6 +455,7 @@ mod tests {
         letting_go_of_the_pads_chord_turns_no_page();
         the_pause_menus_quit_asks_first_and_back_closes_it();
         a_choice_stops_at_its_ends_and_back_leaves_it();
+        the_keys_named_are_the_ones_that_do_something();
         a_confirmed_choice_is_queued_and_reset_takes_it_back();
         the_rain_fix_row_reaches_the_placed_hook_and_the_file(&title, &file);
     }
@@ -554,6 +563,36 @@ mod tests {
         menu.act(BACK);
         assert_eq!(menu.edit, None);
         assert!(!CHANGED.load(Ordering::Acquire));
+    }
+
+    fn the_keys_named_are_the_ones_that_do_something() {
+        for page in 0..rows::tabs() {
+            let (rows, count) = listed(page);
+            for at in 0..count {
+                let row = rows.get(at);
+                for edit in [None, Some(row.map_or(0, |row| row.at))] {
+                    if edit.is_some() && row.is_some_and(|row| row.locked.is_some() || row.press.is_some()) {
+                        continue;
+                    }
+                    let does = |keys: &[u32]| {
+                        keys.iter().any(|&key| {
+                            let mut menu = Menu { page, edit, ..Menu::new() };
+                            menu.cursor[page] = at;
+                            menu.act(key);
+                            (menu.page, menu.cursor[page], menu.edit, menu.press, menu.note) != (page, at, edit, false, "")
+                        })
+                    };
+                    let sheet = sheet(page, &rows, count, at, edit, "");
+                    let named = |key| sheet.hints.iter().chain(&sheet.card.hint).any(|hint| hint.keys.contains(&key));
+                    let case = format!("page {page}, {}, editing: {}", row.map_or("Quit", |row| &row.title), edit.is_some());
+                    assert_eq!(named("Left"), does(&[LEFT, RIGHT]), "Left and Right: {case}");
+                    assert_eq!(named("Home"), does(&[RESET]), "Home: {case}");
+                    // Confirming the quit question ends the title.
+                    assert_eq!(named("Enter"), row.is_none() || does(&[CONFIRM]), "Enter: {case}");
+                }
+            }
+        }
+        CHANGED.store(false, Ordering::Release);
     }
 
     fn a_confirmed_choice_is_queued_and_reset_takes_it_back() {

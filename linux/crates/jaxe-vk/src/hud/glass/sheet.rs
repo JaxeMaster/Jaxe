@@ -118,15 +118,16 @@ impl Pen {
                     let (radius, one, accent) = (6.0 * self.scale, self.one() as f32, self.accent);
                     self.paint.outline(area, radius, one, accent, 255);
                 }
-                let choice = match control.kind {
-                    Kind::Choice { at, of } if of > 1 && !control.locked => Some((at, of)),
-                    _ => None,
-                };
-                if let Some((at, of)) = choice {
-                    let more = |yes: bool, accent| if yes { accent } else { DIM };
-                    let (left, right) = (self.px(FIELD[0] + 11) as f32, self.px(FIELD[1] - 20) as f32);
-                    self.text(left, span, f32::MAX, "<", more(at > 0, self.accent));
-                    self.text(right, span, f32::MAX, ">", more(at + 1 < of, self.accent));
+                // Until Enter was pressed, Left and Right turn the page.
+                if let Kind::Choice { at, of } = control.kind
+                    && live
+                {
+                    if at > 0 {
+                        self.text(self.px(FIELD[0] + 11) as f32, span, f32::MAX, "<", self.accent);
+                    }
+                    if at + 1 < of {
+                        self.text(self.px(FIELD[1] - 20) as f32, span, f32::MAX, ">", self.accent);
+                    }
                 }
                 let room = (FIELD[1] - FIELD[0] - 56) as f32 * self.scale;
                 let middle = (FIELD[0] + FIELD[1]) as f32 / 2.0 * self.scale;
@@ -388,6 +389,22 @@ mod tests {
         // Right of the card, and between the card and the rule under it, nothing but the ground shows.
         let ground = p.pixels[(TOP + 100) * p.width + 792];
         assert!((TOP + 40..FOOT - 60).all(|y| p.pixels[y * p.width + CARD[1] + 5] == ground));
+    }
+
+    #[test]
+    fn arrows_stand_beside_a_value_only_while_left_and_right_change_it() {
+        let arrows = |editing, at| {
+            let mut sheet = sample();
+            let Line::Setting { control, .. } = &mut sheet.lines[1] else { panic!() };
+            (control.editing, control.kind) = (editing, Kind::Choice { at, of: 5 });
+            let p = draw(&sheet, 1.0);
+            let row = (TOP + PITCH + PITCH / 2) * p.width;
+            [FIELD[0] + 11, FIELD[1] - 20].map(|x| p.pixels[row + x..row + x + 10].iter().any(|&pixel| pixel != p.pixels[row + x - 3]))
+        };
+        assert_eq!(arrows(false, 3), [false, false], "Left and Right turn the page");
+        assert_eq!(arrows(true, 3), [true, true]);
+        assert_eq!(arrows(true, 0), [false, true], "nothing comes before the first");
+        assert_eq!(arrows(true, 4), [true, false], "nothing comes after the last");
     }
 
     #[test]

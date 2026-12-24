@@ -65,13 +65,10 @@ impl Row {
         (self.text)(at)
     }
 
-    /// Whether it is on at `at`, for a setting that is only on or off.
+    /// Whether it is on at `at`, for a setting that is only off or on.
     pub fn switch(&self, at: usize) -> Option<bool> {
-        if self.steps != 2 || self.press.is_some() {
-            return None;
-        }
-        let (first, second) = (self.text(0), self.text(1));
-        ((first == "Off" && second == "On") || (first == "On" && second == "Off")).then(|| self.text(at) == "On")
+        let switch = self.steps == 2 && self.press.is_none() && self.text(0) == "Off" && self.text(1) == "On";
+        switch.then_some(at == 1)
     }
 
     pub fn set(&self, at: usize) {
@@ -618,6 +615,18 @@ fn waits(key: &str) -> Option<(String, bool)> {
         shared::OUTPUT => (!config::picked_output_changes_live()).then(config::live_output).and_then(|(w, h)| later(&format!("{w}x{h}"))),
         _ => None,
     }
+}
+
+/// Right takes the next value, and must not move a switch's knob to the left.
+#[test]
+fn only_a_list_from_off_to_on_is_a_switch() {
+    let switch = |options: [&str; 2]| {
+        let kind = ConfigKind::Choice { value: 0, default: 0, options: options.map(String::from).to_vec() };
+        let row = mod_setting(ModConfigRow { id: 1, key: "key".into(), label: "Label".into(), description: String::new(), kind });
+        [row.switch(0), row.switch(1)]
+    };
+    assert_eq!(switch(["Off", "On"]), [Some(false), Some(true)]);
+    assert_eq!(switch(["On", "Off"]), [None, None]);
 }
 
 /// Every value name comes from the launcher's own list, so the two never differ.
