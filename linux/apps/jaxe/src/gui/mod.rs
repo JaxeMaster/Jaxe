@@ -1102,6 +1102,9 @@ impl App {
                     }
                     Said::Event(Event::Note { text }) => state.output.line(&text),
                     Said::Event(Event::Phase { phase, state: stage, code }) => {
+                        if (phase, stage) == (Phase::Title, Stage::Started) {
+                            jaxe_gui::controller::title_running(true);
+                        }
                         if (phase, stage) == (Phase::Shaders, Stage::Finished) && !app.get_stopping() {
                             state.shaders.finish(&app, code.is_some_and(|c| c != 0));
                         }
@@ -1165,6 +1168,8 @@ impl App {
         let mut scored = None;
         let closing = {
             let mut state = self.state.borrow_mut();
+            // A run that is stopped or fails can end without the title's Finished event.
+            jaxe_gui::controller::title_running(false);
             state.activity = Activity::Idle;
             state.watch = None;
             state.progress = 0.0;
@@ -2068,6 +2073,7 @@ impl App {
                     me.app().invoke_stop();
                 }
             }
+            jaxe_gui::controller::window_hidden();
             CloseRequestResponse::HideWindow
         });
     }
@@ -2382,6 +2388,69 @@ mod tests {
         assert!(dirty);
         assert_eq!(app.state.borrow().activity, Activity::Playing);
         assert!(!app.state.borrow().closing);
+    }
+
+    /// Home after a controller pressed Play, with the focus on Stop, which takes Play's place. Returned with one more
+    /// press, passed on as the worker does, that says how often the game was stopped.
+    fn started_with_a_controller() -> (Rc<App>, impl Fn() -> u32) {
+        use jaxe_gui::{controller::{self, Action}, navigation::dispatch};
+        let (surface, folder, _file, app) = settings_window("", None, "Graphics");
+        app.app().set_page(Page::Home);
+        app.app().set_ready(true);
+        let started = Rc::downgrade(&app);
+        app.app().on_play(move || {
+            let app = started.upgrade().unwrap();
+            app.state.borrow_mut().activity = Activity::Playing;
+            app.show_activity();
+        });
+        let stops = Rc::new(std::cell::Cell::new(0));
+        let count = stops.clone();
+        app.app().on_stop(move || count.set(count.get() + 1));
+        controller::window_event(&app.ui, &winit::event::WindowEvent::Focused(true));
+        settled(&surface);
+        let ui = app.ui.clone_strong();
+        let press = move || {
+            let _kept = &folder;
+            if controller::listens() {
+                dispatch(&ui, Action::Activate);
+                settled(&surface);
+            }
+            stops.get()
+        };
+        // The first press takes the focus.
+        press();
+        press();
+        assert!(app.app().get_activity() == Shown::Playing);
+        (app, press)
+    }
+
+    #[test]
+    fn a_controller_cancels_a_start_but_never_ends_the_running_game() {
+        // Arrange
+        let (app, press) = started_with_a_controller();
+
+        // Act
+        let preparing = press();
+        app.feed.said.lock().unwrap().push(Said::Event(Event::Phase { phase: Phase::Title, state: Stage::Started, code: None }));
+        app.drain();
+        let running = press();
+        app.finished(Done::Played, false, false);
+
+        // Assert
+        assert_eq!((preparing, running), (1, 1));
+        assert!(jaxe_gui::controller::listens(), "the launcher answers again after the game");
+    }
+
+    #[test]
+    fn a_closed_launcher_leaves_the_controller_to_the_game() {
+        // Arrange
+        let (app, press) = started_with_a_controller();
+
+        // Act
+        app.ui.window().dispatch_event(WindowEvent::CloseRequested);
+
+        // Assert
+        assert_eq!(press(), 0);
     }
 
     #[test]
