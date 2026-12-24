@@ -27,7 +27,7 @@ const PAGES: &[(&str, &[Section])] = &[
     ("Detail", &[
         ("Textures and world", &[
             "display.texture_detail", "display.texture_filtering", "graphics.lod_scale", "graphics.grass_lod",
-            "display.tree_lod_distance", "display.small_objects",
+            "display.tree_lod_distance", "display.crowd_density", "display.traffic_density", "display.small_objects",
         ]),
         ("Lighting and shadows", &[
             "display.load_ray_tracing", "display.ray_tracing", "display.ray_traced_reflections",

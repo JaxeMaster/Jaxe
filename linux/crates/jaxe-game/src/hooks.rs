@@ -95,6 +95,7 @@ pub struct Hooks {
     pub recycle_buckets: Option<Function>,
     pub release_dependencies: Option<Function>,
     pub shadows: Option<Shadows>,
+    pub population: Option<Population>,
     pub depth_of_field: Option<DepthOfField>,
     pub glass_scene: Option<GlassScene>,
     pub slot2: Option<Slot2>,
@@ -325,7 +326,7 @@ impl Hooks {
                 site.entries(group, entry, &mut out);
             }
         }
-        groups!(shadows, tree_lod, depth_of_field, glass_scene, slot2, place_count, title_writes, frame_trace);
+        groups!(shadows, population, tree_lod, depth_of_field, glass_scene, slot2, place_count, title_writes, frame_trace);
         out
     }
 

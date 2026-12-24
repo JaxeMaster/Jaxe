@@ -346,6 +346,12 @@ jaxe_core::section! {
         #[title = "Tree detail distance"]
         #[help = "How far out trees keep their detail. 1 is the game's own."]
         pub tree_lod_distance: TreeDistance = TreeDistance::default(),
+        #[title = "Crowd density (%)"]
+        #[help = "How many people walk about. 100 is the game's own. Lower takes work off the processor in busy streets."]
+        pub crowd_density: Density = Density::default(),
+        #[title = "Traffic density (%)"]
+        #[help = "How many cars drive and stand about. 100 is the game's own."]
+        pub traffic_density: Density = Density::default(),
         #[title = "HDR"]
         #[help = "For an HDR monitor, with HDR switched on in the desktop."]
         pub hdr: bool = false,
@@ -496,6 +502,14 @@ jaxe_core::bounded!(
     stops if (-2.0..=2.0).contains(&stops),
     "an exposure from -2 to 2",
     slider -2.0 ..= 2.0 by 0.1
+);
+
+jaxe_core::bounded!(
+    /// `display.crowd_density` and `display.traffic_density`, in percent of the title's own.
+    pub struct Density(u32) = crate::population::OWN,
+    percent if percent <= 150,
+    "a percentage from 0 to 150",
+    slider 0.0 ..= 150.0 by 5.0
 );
 
 jaxe_core::bounded!(

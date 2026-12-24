@@ -550,7 +550,7 @@ fn setting_rule(key: &str) -> Option<Rule> {
         // Exports from before graphics.lod_scale and graphics.grass_lod carry these keys; they stay readable.
         "display.detail_distance" | "display.grass_distance" => Rule::Choice(&["full", "three_quarters", "half", "quarter"]),
         crate::settings::SmallObjects::KEY => Rule::Choice(crate::settings::SmallObjects::NAMES),
-        "display.tree_lod_distance" | "display.minimap_zoom" => Rule::Unsigned,
+        "display.tree_lod_distance" | "display.minimap_zoom" | "display.crowd_density" | "display.traffic_density" => Rule::Unsigned,
         "display.hud_scale" => Rule::Number,
         "display.hud_placement" => Rule::Choice(&["edges", "centered"]),
         "display.gamma" | "display.fov_third_person_foot" | "display.fov_third_person_vehicle"

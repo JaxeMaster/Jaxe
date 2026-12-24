@@ -763,6 +763,15 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
         Some(Err(refused)) => println!("heat haze      toggle unavailable: {refused}"),
         None => println!("heat haze      toggle needs the retail build"),
     }
+    let (crowd, traffic) = (display.crowd_density.get(), display.traffic_density.get());
+    if (crowd, traffic) != (crate::population::OWN, crate::population::OWN) {
+        // SAFETY: the retail hook table was checked above, before starting title threads.
+        match hooks.and_then(|h| h.population).map(|sites| unsafe { crate::population::place(base, sites, crowd, traffic) }) {
+            Some(Ok(())) => println!("density        crowd {crowd}%, traffic {traffic}%"),
+            Some(Err(refused)) => println!("density        stays the game's own: {refused}"),
+            None => println!("density        stays the game's own: changing it needs the retail build"),
+        }
+    }
     // SAFETY: the retail hook table was checked above, before starting title threads.
     match hooks.and_then(|h| h.rain).map(|globals| unsafe { crate::rain::place(base, globals) }) {
         Some(Ok(())) => {

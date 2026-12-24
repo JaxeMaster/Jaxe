@@ -68,6 +68,16 @@ checks! { Rain { update } ignoring {
     type_count, types, blend, forced, overridden, rain_override, mission, atmospheres,
 } }
 
+/// The getters of the factors the title multiplies its ambient people and vehicles by. Each takes nothing and returns a
+/// float.
+#[derive(Debug, Clone, Copy)]
+pub struct Population {
+    pub crowd: [Function; 3],
+    pub traffic: [Function; 2],
+}
+
+checks! { Population { crowd, traffic } }
+
 #[derive(Debug, Clone, Copy)]
 pub struct DepthOfField {
     pub mode_store: usize,

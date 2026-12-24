@@ -145,6 +145,8 @@ rows! {
             "graphics.lod_scale" Both Live,
             "graphics.grass_lod" Both Live,
             "display.tree_lod_distance" Both Live,
+            "display.crowd_density" Launcher NextLaunch,
+            "display.traffic_density" Launcher NextLaunch,
             "display.small_objects" Both Live,
         ],
         "Effects": [

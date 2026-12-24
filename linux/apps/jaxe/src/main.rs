@@ -22,6 +22,7 @@ mod mods_folder;
 mod openxbl;
 mod jaxe_menu;
 mod playtime;
+mod population;
 mod policy;
 mod profiling;
 mod rain;
