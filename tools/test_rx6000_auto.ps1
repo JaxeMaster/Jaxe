@@ -204,6 +204,8 @@ try {
         function Assert-RadeonDefaults($want, $marker = 'JAXE_RX7000_AUTO') {
             foreach ($play in $true,$false) {
                 $map = (Get-Launch $device $profile -ForGame:$play).Env
+                $gather = $want -and $marker -eq 'JAXE_RX6000_RENDER_AUTO'
+                if (($map.JAXE_RX6000_GATHER_OPT -eq '1') -ne $gather) { throw "Gather default on $($device.Gpu)" }
                 foreach ($other in 'JAXE_RX6000_RENDER_AUTO','JAXE_RX7000_AUTO') {
                     if ($other -ne $marker -and $map.Contains($other)) { throw "$other leaked to $($device.Gpu)" }
                 }
@@ -319,11 +321,17 @@ try {
                 if ($map[$option] -ne [int]($option -ne $key)) { throw "RX 6000 override $key changed $option" }
             }
         }
+        $profile.Extra = 'JAXE_RX6000_GATHER_OPT=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.JAXE_RX6000_GATHER_OPT -ne '0' -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
+            $map.JAXE_RT_PACKED_INDICES -ne '1') { throw 'Gather opt-out changed glass or RT' }
         $profile.Extra = 'JAXE_RX6000_AUTO=0'
         Assert-RadeonDefaults $true $marker
         $profile.Extra = 'JAXE_RX6000_RENDER_AUTO=0'
         $map = (Get-Launch $device $profile -ForGame).Env
-        foreach ($key in $keys) { if ($map.Contains($key)) { throw "RX 6000 opt-out left $key" } }
+        foreach ($key in $keys + 'JAXE_RX6000_GATHER_OPT') {
+            if ($map.Contains($key)) { throw "RX 6000 opt-out left $key" }
+        }
         if ($map.JAXE_RX6000_LIVE_LANES -ne 1) { throw 'Rendering opt-out changed crash protection' }
         $profile.Extra = ''
         $profile.Engine = 'RX 6000 build'

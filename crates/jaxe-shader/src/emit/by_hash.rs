@@ -66,6 +66,7 @@ pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
 mod fog_fix;
+pub(super) mod gather_opt;
 pub(super) mod glass_opt;
 pub(super) mod quad_edges;
 pub use fog_fix::fog_coordinate;
@@ -909,6 +910,12 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     if defer_alpha_clip(h) {
         f.0.update(b"rx6000-defer-alpha-clip-v1");
+        any = true;
+    }
+    if let Some(passes) = gather_opt::passes(h) {
+        f.0.update(b"rx6000-gather-opt-v1");
+        f.u32(passes);
+        f.0.update(include_bytes!("by_hash/gather_opt.rs"));
         any = true;
     }
     if let Some(passes) = glass_opt::passes(h) {

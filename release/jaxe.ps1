@@ -1994,6 +1994,9 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     if ($renderMarker -and $extra[$renderMarker] -notin '0','off') {
         $e[$renderMarker] = '1'
+        if ($renderMarker -eq 'JAXE_RX6000_RENDER_AUTO' -and $e.JAXE_RX6000_LIVE_LANES -eq 1) {
+            $e.JAXE_RX6000_GATHER_OPT = '1'
+        }
         $e.JAXE_RT_PACKED_INDICES = '1'
         $e.JAXE_RT_EXACT_PACKED_REUSE = '1'
         if ($s.UploadMode -ne 'Off') { $e.JAXE_STAGED_UPLOAD_BATCH = '1' }

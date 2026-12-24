@@ -6,6 +6,7 @@ pub(crate) struct Options {
     pub(crate) packed_positions: bool,
     pub(crate) packed_reuse: bool,
     pub(crate) staged_batch: bool,
+    pub(crate) gather_opt: bool,
 }
 
 static OPTIONS: OnceLock<Options> = OnceLock::new();
@@ -54,6 +55,7 @@ fn resolve(selected: Option<Series>, bench: bool, read: impl Fn(&str) -> bool) -
         return Options::default();
     }
     Options {
+        gather_opt: selected == Some(Series::Rx6000) && read("JAXE_RX6000_GATHER_OPT"),
         packed_positions: read("JAXE_RT_PACKED_INDICES"),
         packed_reuse: read("JAXE_RT_EXACT_PACKED_REUSE"),
         staged_batch: (bench || selected.is_some()) && read("JAXE_STAGED_UPLOAD_BATCH"),
@@ -146,10 +148,15 @@ mod tests {
             packed_positions: true,
             packed_reuse: true,
             staged_batch: true,
+            gather_opt: false,
         };
         let rx6 = "JAXE_RX6000_RENDER_AUTO";
         let rx7 = "JAXE_RX7000_AUTO";
         for (series, other) in [(Series::Rx6000, rx7), (Series::Rx7000, rx6)] {
+            let all = Options {
+                gather_opt: series == Series::Rx6000,
+                ..all
+            };
             let on = |key: &str| key != other;
             assert_eq!(resolve(Some(series), false, on), all);
             assert_eq!(resolve(None, true, on), Options::default());
@@ -159,6 +166,13 @@ mod tests {
                 Options::default()
             );
             for (key, expected) in [
+                (
+                    "JAXE_RX6000_GATHER_OPT",
+                    Options {
+                        gather_opt: false,
+                        ..all
+                    },
+                ),
                 (
                     "JAXE_RT_PACKED_INDICES",
                     Options {
