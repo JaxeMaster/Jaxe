@@ -572,6 +572,21 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
         guard: plan.god,
     };
     jaxe_gpu::dlssfg::watch_drive();
+    if plan.detached {
+        // Publishing the pose schedules it for the title's next viewport update.
+        // A player frame can still be in flight, especially with zero settle.
+        // Keep the route at its origin until a matching view reaches Present.
+        let began = Instant::now();
+        let first = wait_for_detached_view(
+            CALL_WAIT,
+            jaxe_gpu::dlssfg::drive_camera,
+            camera::matches,
+        )?;
+        log.say(&format!(
+            "detached camera ready recorded={} presented={} after {} ms",
+            first.recorded, first.presented, began.elapsed().as_millis()
+        ));
+    }
     let route_hash = if plan.detached {
         blake3::hash(format!("camera-v2|{pts}|{}", plan.up).as_bytes())
     } else {
@@ -1532,6 +1547,49 @@ impl FlyShared {
     }
 }
 
+const MAX_VIEW_AGE: Duration = Duration::from_millis(500);
+
+fn wait_for_detached_view(
+    timeout: Duration,
+    mut read: impl FnMut() -> Option<jaxe_gpu::dlssfg::DriveCamera>,
+    matches: impl Fn(&jaxe_gpu::dlssfg::DriveCamera) -> bool,
+) -> Result<jaxe_gpu::dlssfg::DriveCamera, String> {
+    let start = Instant::now();
+    loop {
+        if let Some(view) = read()
+            && view.when.elapsed() <= MAX_VIEW_AGE
+            && matches(&view)
+        {
+            return Ok(view);
+        }
+        if start.elapsed() >= timeout {
+            return Err("STOP: detached camera did not reach the starting viewport".into());
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn zero_settle_waits_for_the_first_matching_present_and_fails_if_absent() {
+    let view = jaxe_gpu::dlssfg::DriveCamera {
+        recorded: 7,
+        presented: 8,
+        when: Instant::now(),
+        position: [1., 2., 3.],
+        forward: [1., 0., 0.],
+        fov_degrees: 60.,
+    };
+    let player = jaxe_gpu::dlssfg::DriveCamera { fov_degrees: 37., ..view };
+    let stale = jaxe_gpu::dlssfg::DriveCamera { when: view.when - Duration::from_secs(1), ..view };
+    let mut samples = [None, Some(player), Some(stale), Some(view)].into_iter();
+    let accepts = |v: &jaxe_gpu::dlssfg::DriveCamera| v.fov_degrees == 60.;
+    let first = wait_for_detached_view(CALL_WAIT, || samples.next().flatten(), accepts).unwrap();
+    assert_eq!(first.when, view.when);
+    assert_eq!(first.fov_degrees, 60.);
+    assert!(wait_for_detached_view(Duration::ZERO, || Some(player), accepts).is_err());
+    assert!(wait_for_detached_view(Duration::ZERO, || None, accepts).is_err());
+}
+
 /// Install the route on the main thread. The player setter is legacy-only.
 fn fly_start(
     route: &Route,
@@ -1827,7 +1885,7 @@ impl ViewCheck {
         self.total += 1;
         let Some(c) = camera.filter(|c| {
             c.position.iter().all(|n| n.is_finite())
-                && now.saturating_duration_since(c.when) <= Duration::from_millis(500)
+                && now.saturating_duration_since(c.when) <= MAX_VIEW_AGE
                 && self.last != Some((c.recorded, c.presented))
         }) else {
             self.missing += 1;
