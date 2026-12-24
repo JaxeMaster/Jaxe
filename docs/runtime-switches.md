@@ -73,7 +73,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_CAPTURE_WORLD` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CAPTURE_WORLD_EVERY` | [capture.rs](../crates/jaxe-gpu/src/capture.rs) |
 | `JAXE_CARD_BUDGET_MB` | [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_CARD_CLOCK` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_CARD_CLOCK` | [host.rs](../crates/jaxe-gpu/src/host.rs), [clock_tests.rs](../crates/jaxe-gpu/src/host/clock_tests.rs) |
 | `JAXE_CARD_HEAP_MB` | [heaps.rs](../crates/jaxe-gpu/src/heaps.rs) |
 | `JAXE_CARD_TIMES` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs), [stage.rs](../crates/jaxe-gpu/src/descriptor/stage.rs), [framewaits.rs](../crates/jaxe-gpu/src/framewaits.rs), [heapfeed.rs](../crates/jaxe-gpu/src/heapfeed.rs), [tablefill.rs](../crates/jaxe-gpu/src/tablefill.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_CARD_TIMES_ALL` | [cardzones.rs](../crates/jaxe-gpu/src/cardzones.rs) |
@@ -382,7 +382,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_PED_SKINNING_FIX` | [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [ped_skinning.rs](../crates/jaxe-shader/tests/ped_skinning.rs) |
 | `JAXE_PERF_CORNER` | [overlay.rs](../crates/jaxe-gpu/src/overlay.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERF_KEY` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs) |
-| `JAXE_PERF_LOG` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs), [perflog.rs](../crates/jaxe-gpu/src/perflog.rs), [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_PERF_LOG` | [clock_tests.rs](../crates/jaxe-gpu/src/host/clock_tests.rs), [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs), [perflog.rs](../crates/jaxe-gpu/src/perflog.rs), [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERF_OVERLAY` | [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs), [perf.rs](../crates/jaxe-gpu/src/overlay/perf.rs), [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_PERSISTENT_TABLES` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_PHONE_LIGHT` | [phone.rs](../crates/jaxe-gpu/src/phone.rs) |

@@ -2311,28 +2311,24 @@ fn presents_ahead_line() {
     (p.presents, p.air, p.call, p.land) = (0, (0, 0), (0, 0), (0, 0, 0));
 }
 
+#[cfg(all(test, feature = "bench"))]
+mod clock_tests;
+
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the busy share in percent and completed idle time.
-fn card_clock_line(frames: f64, ms: f64) -> (f64, u64) {
+fn card_clock_line(frames: f64, ms: f64, previous: &mut bool) -> (f64, u64) {
     let raw = CARD_CLOCK_US
         .each_ref()
         .map(|c| c.swap(0, Ordering::Relaxed));
-    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
-    let busy = if ms > 0.0 {
-        (100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
+    let waits = Host::card_clock_held_enabled();
+    let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2 && (crate::overlay::shown() || waits);
+    // Ignore the partial interval when the panel reopens. A zero idle
+    // counter without active watchers is not evidence of full occupancy.
+    let complete = std::mem::replace(previous, sampled) && sampled;
+    let card = clock_sample(raw, frames, ms, complete, waits);
+    let crate::perflog::Card { busy, idle, behind, stood, both, graphics, compute } = card;
     crate::draw::vrs::sample(busy, ms, stood);
-    crate::perflog::card(crate::perflog::Card {
-        busy,
-        idle,
-        behind,
-        stood,
-        both,
-        graphics,
-        compute,
-    });
+    crate::perflog::card(card);
     tracing::debug!(
         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest while the title \
@@ -2342,6 +2338,43 @@ fn card_clock_line(frames: f64, ms: f64) -> (f64, u64) {
         busy
     );
     (busy, raw[0])
+}
+
+fn clock_sample(
+    raw: [u64; 6],
+    frames: f64,
+    ms: f64,
+    complete: bool,
+    waits: bool,
+) -> crate::perflog::Card {
+    let [idle, behind, stood, both, graphics, compute] = raw.map(|us| us as f64 / 1000.0 / frames);
+    let valid = complete && ms.is_finite() && ms > 0.0 && frames.is_finite() && frames > 0.0;
+    let measured = |value| if valid { value } else { f64::NAN };
+    crate::perflog::Card {
+        busy: measured((100.0 * (1.0 - idle / ms)).clamp(0.0, 100.0)),
+        idle: measured(idle),
+        behind: measured(behind),
+        // The submitting thread measures its own wait independently.
+        stood,
+        both: measured(both),
+        graphics: if waits { measured(graphics) } else { f64::NAN },
+        compute: if waits { measured(compute) } else { f64::NAN },
+    }
+}
+
+#[test]
+fn full_queue_samples_keep_busy_idle_and_submit_times_separate() {
+    let raw = [30_000, 12_000, 60_000, 420_000, 2_100, 1_500];
+    let card = clock_sample(raw, 30.0, 20.0, true, true);
+    assert_eq!((card.busy, card.idle, card.stood, card.both), (95., 1., 2., 14.));
+    assert_eq!((card.graphics, card.compute), (0.07, 0.05));
+    let partial = clock_sample(raw, 30.0, 20.0, false, true);
+    assert!(partial.busy.is_nan() && partial.both.is_nan() && partial.graphics.is_nan());
+    assert_eq!(partial.stood, 2.);
+    let panel = clock_sample([0; 6], 30.0, 20.0, true, false);
+    assert_eq!(panel.busy, 100.);
+    assert!(panel.graphics.is_nan() && panel.compute.is_nan());
+    assert!(clock_sample(raw, 30.0, 0., true, true).busy.is_nan());
 }
 
 /// Of the preparing: title memory copies (microseconds, bytes), since the
@@ -18679,21 +18712,11 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        let (busy, idle_us) = card_clock_line(frames, ms);
+        let (busy, idle_us) = card_clock_line(frames, ms, &mut self.sampled_gpu);
         if let Some(trace) = &mut self.trace {
             trace.idle_taken += idle_us;
         }
-        // No idle measurements while the queue clock is off. Skip the first
-        // partial interval when the panel reopens.
-        let sampled = CLOCK_WATCHERS.load(Ordering::Relaxed) == 2
-            && (crate::overlay::shown() || Host::card_clock_held_enabled());
-        let hud_busy = if sampled && self.sampled_gpu {
-            busy
-        } else {
-            f64::NAN
-        };
-        self.sampled_gpu = sampled;
-        crate::overlay::perf::second(hud_busy, ms);
+        crate::overlay::perf::second(busy, ms);
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         copy_line(frames);

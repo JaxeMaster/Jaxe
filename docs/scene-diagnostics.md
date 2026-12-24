@@ -2,6 +2,12 @@
 
 The renderer samples automatically. There is no new gameplay overlay. To inspect a problem later, keep the run log and use the **Quick** page in F10. A controller opens that page directly with **LB + RB + View**. Use the D-pad to move, A to choose, B to close and the bumpers to change pages. The existing View + Menu shortcut still opens settings.
 
+## Read the queue clock
+
+Bench CSV files use `NaN` for unavailable GPU queue measurements. Exclude these values when summarizing load. `submit_stood_ms` is measured separately and remains available. A measured 100% means the queue watchers observed no idle time during the interval. It does not measure shader utilization.
+
+For continuous queue samples, set `JAXE_CARD_CLOCK=1` on both sides of a comparison before launch. The clock adds work to submissions. With only the overlay visible, the two cross-queue wait columns are unavailable. The first interval when sampling resumes is incomplete. RX 6000 automatic VRS returns to native shading on missing readings. Manual VRS choices stay unchanged.
+
 ## Revisit a slow area
 
 1. While playing, select **Bookmark this scene**. This records the current world position locally and sends a performance marker. An unreadable player position leaves the previous list intact.
