@@ -35,6 +35,18 @@ fn literal(value: &CStr) -> Vec<u32> {
         .collect()
 }
 
+/// The entry point `w` under `name`. The name's length in words, and so the instruction's, may change with it.
+fn renamed_entry(w: &[u32], name: &CStr) -> Vec<u32> {
+    // The word with the closing NUL ends the old name.
+    let old = w[3..].iter().take_while(|word| !word.to_le_bytes().contains(&0)).count() + 1;
+    let mut args = w[1..3].to_vec();
+    args.extend(literal(name));
+    args.extend_from_slice(&w[3 + old..]);
+    let mut out = Vec::new();
+    inst(&mut out, OP_ENTRY_POINT, &args);
+    out
+}
+
 struct Kernel {
     next: u32,
     dynamic: bool,
@@ -379,9 +391,7 @@ pub fn matrix_int8(words: &[u32]) -> Option<(usize, Vec<u32>)> {
         match opcode(w) {
             OP_MEMORY_MODEL => inst(&mut header, OP_MEMORY_MODEL, &[0, MEM_MODEL_VULKAN]),
             OP_ENTRY_POINT => {
-                header.extend_from_slice(&w[..3]);
-                header.extend(literal(&entry(pass)));
-                header.extend_from_slice(&w[12..]);
+                header.extend(renamed_entry(w, &entry(pass)));
             }
             _ => header.extend_from_slice(w),
         }
@@ -832,5 +842,26 @@ impl Kernel {
         }
         self.body.extend(instructions[cursor..].concat());
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_renamed_entry_point_keeps_its_interface_and_states_its_new_length() {
+        for pass in [1, 11] {
+            let name = CString::new(format!("fsr4_model_v07_fp8_no_scale_pass{pass}")).unwrap();
+            for new in [entry(pass), c"abc".into(), c"abcd".into()] {
+                let mut old = Vec::new();
+                inst(&mut old, OP_ENTRY_POINT, &[&[5, 2][..], &literal(&name), &[3, 4, 5, 6]].concat());
+                let made = renamed_entry(&old, &new);
+                assert_eq!((made[0] >> 16) as usize, made.len(), "{new:?}: the stated length");
+                assert_eq!(made[..3], [(made.len() as u32) << 16 | OP_ENTRY_POINT, 5, 2]);
+                assert_eq!(made[3..made.len() - 4], literal(&new), "{new:?}");
+                assert_eq!(made[made.len() - 4..], [3, 4, 5, 6], "{new:?}: the interface");
+            }
+        }
     }
 }
