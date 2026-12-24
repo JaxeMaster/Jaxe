@@ -16,7 +16,8 @@ export const ADMIN_HTML = `<!doctype html>
 <main>
   <h1>jaxe tester keys</h1>
   <p class="muted">Testers, admins and moderators with a key may send more crash reports and feedback from the
-  launcher (Tools &gt; Tester Key), each posted in full with their name.</p>
+  launcher (Tools &gt; Tester Key), each posted in full with their name. Newer launchers take no key: testers log in
+  with Fluxer there.</p>
 
   <section id="login" hidden>
     <form id="loginForm" autocomplete="on">

@@ -268,6 +268,9 @@ $Version = if (Test-Path -LiteralPath "$Root\version.txt") { $v = (Get-Content -
 $ReportUrl = 'https://jaxe-report-relay.jaxe-reports.workers.dev/v1/report'
 $BuiltinReportUrl = $ReportUrl
 if ($env:JAXE_REPORT_URL -match '^https://') { $ReportUrl = $env:JAXE_REPORT_URL }
+# The ports of 127.0.0.1 a Fluxer login may come back to. Fluxer only takes the addresses registered with its
+# application (tools\report-relay\README.md), so a change here needs one there.
+$LoginPorts = 28461, 38461, 47861
 function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [Windows.Forms.MessageBox]::Show($text, 'jaxe', $buttons, $icon) }
 # The Detail page marks the top quality choice with a star (U+2605); the game and the saved values never see it.
 function Remove-Star($v) { ([string]$v) -replace ('^' + [char]0x2605 + '\s*'), '' }
@@ -442,7 +445,7 @@ $Defaults = [ordered]@{
     FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
-    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'On'; AddSpotify = 'On'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
+    CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; TesterName = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'On'; AddSpotify = 'On'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Off'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
     AmdNrEnabled = 'Off'; AmdNrProxy = 'winmm.dll'; AmdNrMenuKey = 'Home (default)'; AmdNrSpoofing = 'Off (Recommended)'
     AmdNrFgMode = 'Off'; AmdNrDynamicMfg = 'Off'; AmdNrMfgTargetFps = 'Auto'; AmdNrFgPacing = 'Auto'
     AmdNrRayRegen = 'Off'; AmdNrRrPreRdna4 = 'Auto'; AmdNrRrPathTraced = 'Auto'; AmdNrRrSkinSmooth = 'Auto'; AmdNrRrStability = 'Auto'
@@ -6306,7 +6309,7 @@ function Protect-ReportSecrets([string]$text) {
     if (!$script:reportPrivateFields) {
         $sensitive = 'TOKEN|SECRET|PASS|PWD|CREDENTIAL|AUTH|COOKIE|KEY|WEBHOOK|URL|URI|SESSION|COOP_(?:PEER|BIND|NAME)'
         $scalar = '[-+]?\d{1,10}(?:\.\d{1,8})?|on|off|auto|true|false|yes|no|default|exact|native|low|medium|high|ultra|fsr|xess|dlss|info|debug|warn|error|trace'
-        $fields = 'shaderDirectory|TesterKey|X-Jaxe-Tester|Authorization|(?:api|access|private)[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|client[_-]?secret'
+        $fields = 'shaderDirectory|TesterKey|TesterName|X-Jaxe-Tester|Authorization|(?:api|access|private)[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|client[_-]?secret'
         $private = "(?:JAXE_\w*(?:$sensitive)\w*|$fields)[\x22']?[ \t]*[=:]"
         $custom = "JAXE_\w+[\x22']?[ \t]*=(?![ \t]*(?:$scalar)[ \t]*(?:[;\r\n]|$))"
         $script:reportPrivateFields = [regex]::new("(\b(?:$private|$custom))[^\r\n]*", 'IgnoreCase, CultureInvariant, Compiled')
@@ -7047,7 +7050,7 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
         $client.Timeout = [TimeSpan]::FromSeconds(25)
         $req = New-Object Net.Http.HttpRequestMessage([Net.Http.HttpMethod]::Post, $ReportUrl)
         [void]$req.Headers.TryAddWithoutValidation('User-Agent', "jaxe-launcher/$Version")
-        # A tester's key (Tools > Tester Key): this PC may send more reports, each posted in full.
+        # A tester's login (Tools > Tester Login): this PC may send more reports, each posted in full.
         if ($s.TesterKey -and $ReportUrl -eq $BuiltinReportUrl) { [void]$req.Headers.TryAddWithoutValidation('X-Jaxe-Tester', ([string]$s.TesterKey).Trim()) }
         $req.Headers.ExpectContinue = $false
         $req.Content = $form
@@ -7080,6 +7083,99 @@ function Invoke-ReportUpload($kind, $message, $withLogs, $session, $exitSummary,
     }
     $out
 }
+# One call to the relay's login. Returns its JSON answer, or { ok = false; error } when there is none. Never throws.
+function Invoke-RelayCall([string]$method, [string]$url, $body, [string]$version) {
+    $client = $null; $req = $null; $resp = $null
+    try {
+        Add-Type -AssemblyName System.Net.Http
+        $client = New-Object Net.Http.HttpClient
+        $client.Timeout = [TimeSpan]::FromSeconds(40)  # The relay asks Fluxer up to four times, 8 s each at most.
+        $req = New-Object Net.Http.HttpRequestMessage((New-Object Net.Http.HttpMethod $method), $url)
+        [void]$req.Headers.TryAddWithoutValidation('User-Agent', "jaxe-launcher/$version")
+        $req.Headers.ExpectContinue = $false
+        if ($body) { $req.Content = New-Object Net.Http.StringContent(($body | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, 'application/json') }
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $answer = $null
+        try { $answer = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json } catch { }
+        if ($answer -and ($answer.ok -or $answer.error)) { return $answer }
+        [pscustomobject]@{ ok = $false; error = "http $([int]$resp.StatusCode)" }
+    } catch { [pscustomobject]@{ ok = $false; error = 'offline' } }
+    finally { foreach ($x in $resp, $req, $client) { if ($x) { $x.Dispose() } } }
+}
+# Logs in with Fluxer in the user's browser (OAuth2 with PKCE) and returns the relay's answer: ok, key and name, or an
+# error word. Fluxer sends the browser back to a port of this PC, with a code that only works with the verifier made
+# here. Runs in the background; $wait.Stop ends it. $page is what the browser shows at the end.
+function Invoke-FluxerLogin([string]$base, [string]$version, [int[]]$ports, $wait, [string]$page) {
+    $config = Invoke-RelayCall 'GET' "$base/v1/login" $null $version
+    if (!$config.ok) { return $config }
+    if ("$($config.authorize)" -notmatch '^https://' -or "$($config.client_id)" -notmatch '^\d+$') { return [pscustomobject]@{ ok = $false; error = 'login_off' } }
+    $listener = $null
+    foreach ($port in $ports) {
+        $try = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port)
+        try { $try.ExclusiveAddressUse = $true; $try.Start(); $listener = $try; break } catch { Write-Verbose "Port $port is taken" }
+    }
+    if (!$listener) { return [pscustomobject]@{ ok = $false; error = 'login_ports' } }
+    $code = $null
+    try {
+        $text = { param([byte[]]$bytes) [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_') }
+        $random = New-Object byte[] 64
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($random) } finally { $rng.Dispose() }
+        $verifier = & $text $random[0..31]
+        $state = & $text $random[32..63]
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $challenge = & $text ($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($verifier))) } finally { $sha.Dispose() }
+        $redirect = "http://127.0.0.1:$port/callback"
+        Start-Process -FilePath ("$($config.authorize)?response_type=code&client_id=$($config.client_id)&scope=identify" +
+            "&redirect_uri=$([Uri]::EscapeDataString($redirect))&state=$state&code_challenge=$challenge&code_challenge_method=S256")
+        $html = [Text.Encoding]::UTF8.GetBytes('<!doctype html><meta charset="utf-8"><title>jaxe</title><p style="font:18px system-ui;margin:15vh auto;max-width:30em;text-align:center">' + [Net.WebUtility]::HtmlEncode($page))
+        $until = [DateTime]::UtcNow.AddMinutes(5)
+        while (!$code) {
+            if ($wait.Stop) { return [pscustomobject]@{ ok = $false; error = 'login_stopped' } }
+            if ([DateTime]::UtcNow -gt $until) { return [pscustomobject]@{ ok = $false; error = 'login_timeout' } }
+            if (!$listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
+            $peer = $listener.AcceptTcpClient()
+            try {
+                # (Browsers also open connections they send nothing on, and ask for an icon.)
+                $peer.ReceiveTimeout = 2000; $peer.SendTimeout = 2000
+                $stream = $peer.GetStream(); $buffer = New-Object byte[] 16384; $have = 0; $head = ''
+                while ($have -lt $buffer.Length -and !$head.Contains("`r`n`r`n")) {
+                    $n = $stream.Read($buffer, $have, $buffer.Length - $have)
+                    if ($n -le 0) { break }
+                    $have += $n; $head = [Text.Encoding]::ASCII.GetString($buffer, 0, $have)
+                }
+                $query = @{}
+                if ($head -match '^GET /callback\?(\S+) HTTP/1') {
+                    foreach ($pair in $Matches[1].Split('&')) { $k, $v = $pair -split '=', 2; $query["$k"] = [Uri]::UnescapeDataString("$v") }
+                }
+                # Anything without this login's state is not from it.
+                $ours = $query.state -ceq $state
+                if ($ours) { $code = if ($query.code) { $query.code } else { '-' } }
+                $size = if ($ours) { $html.Length } else { 0 }
+                $top = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $(if ($ours) { '200 OK' } else { '404 Not Found' })`r`nContent-Type: text/html; charset=utf-8`r`nContent-Length: $size`r`nReferrer-Policy: no-referrer`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n")
+                $stream.Write($top, 0, $top.Length)
+                if ($ours) { $stream.Write($html, 0, $html.Length) }
+            } catch { Write-Verbose 'A connection without a request' }
+            finally { $peer.Close() }
+        }
+    } catch { return [pscustomobject]@{ ok = $false; error = 'login_browser' } }
+    finally { $listener.Stop() }
+    if ($code -eq '-') { return [pscustomobject]@{ ok = $false; error = 'login_denied' } }
+    Invoke-RelayCall 'POST' "$base/v1/login" @{ code = $code; verifier = $verifier; redirect_uri = $redirect } $version
+}
+function Get-LoginErrorText([string]$why) {
+    switch ($why) {
+        'not_tester' { TL 'lg.notTester' 'You are logged in, but this Fluxer account does not have the Tester role in the jaxe community.' }
+        'login_off' { TL 'lg.off' 'Logging in with Fluxer is not available yet.' }
+        'login_denied' { TL 'lg.denied' 'The login was cancelled in the browser.' }
+        'login_timeout' { TL 'lg.timeout' 'No answer from the browser. Try again.' }
+        'login_ports' { (TL 'lg.ports' 'Another program uses the ports the login needs ({0}). Close it and try again.') -f ($LoginPorts -join ', ') }
+        'login_browser' { TL 'lg.browser' 'The browser could not be opened.' }
+        'too_many_logins' { TL 'lg.many' 'Too many logins from this connection. Try again in an hour.' }
+        'offline' { TL 'lg.offline' 'The report service cannot be reached. Check your connection.' }
+        default { (TL 'lg.failed' 'The login did not work ({0}). Try again later.') -f $why }
+    }
+}
 # What to tell the user after Send-Report.
 function Get-ReportResultText($r) {
     if ($r.Ok -and $r.Duplicate) { return 'This crash has already been reported. Your occurrence was counted. No need to resend.' }
@@ -7087,8 +7183,8 @@ function Get-ReportResultText($r) {
     switch ($r.Error) {
         'prepare' { TL 'msg.reportPrepare' 'Could not prepare the report. Check that the log files are readable and there is space in the temporary folder.' }
         'timeout' { TL 'msg.reportTimeout' 'The report service did not confirm delivery within 25 seconds.' }
-        'rate_limited' { TL 'msg.reportRate' 'Not sent. This connection or tester key has reached its hourly or daily report limit.' }
-        'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: the tester key (Tools > Tester Key) is not valid. Check it, or clear it to send as everyone does.' }
+        'rate_limited' { TL 'msg.reportRate' 'Not sent. This connection or tester has reached its hourly or daily report limit.' }
+        'bad_tester_key' { TL 'msg.reportBadKey' 'Not sent: your tester login has ended. Log in again or log out under Tools > Tester Login, then send again.' }
         'daily_limit' {
             $reset = [DateTime]::UtcNow.Date.AddDays(1).ToLocalTime().ToString('g')
             (TL 'msg.reportBusy' 'Not sent. The shared daily report limit has been reached. It resets at 00:00 UTC.') + "`n" + ((TL 'msg.reportReset' 'Your local reset time is {0}.') -f $reset)
@@ -9449,31 +9545,59 @@ function Show-FeedbackDialog {
     $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Tb.Focus() })
     [void]$dlg.Win.ShowDialog()
 }
-# Tools > Tester Key: the key a tester got from the developers, kept in jaxe.ini and sent with every report from this PC.
-function Show-TesterKeyDialog {
-    $dlg = New-UiDialog (TL 'tk.title' 'Tester key') 540
+# Tools > Tester Login: whoever has the Tester role in the Fluxer community logs in, and the relay lifts the limits for
+# this PC. TesterKey in jaxe.ini holds what the relay gave for the login (jxt_fx_...). It is never shown. Earlier
+# launchers had a key typed in there: one still set keeps working until it is removed or replaced by a login.
+function Set-TesterLogin([string]$key, [string]$name) { Read-Form; $s.TesterKey = $key; $s.TesterName = $name; Save-Settings $s }
+function Show-TesterLoginDialog {
+    $loggedIn = "$($s.TesterKey)" -clike 'jxt_fx_*'
+    $dlg = New-UiDialog (TL 'lg.title' 'Tester login') 540
     $sp = New-Stack
-    $state = if ($s.TesterKey) { TL 'tk.set' 'A tester key is set on this PC.' } else { TL 'tk.none' 'No tester key is set on this PC.' }
-    $note = New-Tb (TL 'tk.note' "Only if the developers gave you one: paste your tester key (it starts with jxt_). Reports from this PC then go with it.") 13 'MutedBrush' -Wrap
-    $stt = New-Chip $state $(if ($s.TesterKey) { 'GoodSoftBrush' } else { 'Surface2Brush' }) $(if ($s.TesterKey) { 'GoodBrush' } else { 'MutedBrush' }); $stt.Margin = '0,12,0,0'; $stt.HorizontalAlignment = 'Left'
-    $tb = New-Object Windows.Controls.TextBox; $tb.Text = [string]$s.TesterKey; $tb.MaxLength = 100; $tb.Margin = '0,14,0,0'; $tb.FontFamily = Sty 'Mono'
-    $msg = New-Tb '' 12.5 'BadBrush'; $msg.Margin = '0,8,0,0'
-    [void](Add-Kids $sp @($note, $stt, $tb, $msg))
+    $state = if ($loggedIn) { (TL 'lg.as' 'Logged in with Fluxer as {0}') -f $s.TesterName } elseif ($s.TesterKey) { TL 'lg.old' 'This PC still uses an earlier tester key' } else { TL 'lg.none' 'Not logged in' }
+    $about = New-Tb (TL 'lg.note' 'Testers in the jaxe Fluxer community can send more reports, each posted in full with their name. Log in with the Fluxer account that has the Tester role. jaxe only learns which account it is.') 13 'MutedBrush' -Wrap
+    $stt = New-Chip $state $(if ($s.TesterKey) { 'GoodSoftBrush' } else { 'Surface2Brush' }) $(if ($s.TesterKey) { 'GoodBrush' } else { 'MutedBrush' }); $stt.Margin = '0,14,0,0'; $stt.HorizontalAlignment = 'Left'
+    $msg = New-Tb '' 12.5 'BadBrush' -Wrap; $msg.Margin = '0,10,0,0'
+    [void](Add-Kids $sp @($about, $stt, $msg))
     [void]$dlg.Body.Children.Add($sp)
-    $dlg.Win.Tag = @{ Tb = $tb; Msg = $msg }
+    # (Closing the window ends a login that still waits for the browser.)
+    $dlg.Win.Tag = @{ Msg = $msg; Relay = ($BuiltinReportUrl -replace '/v1/report$', ''); Wait = [hashtable]::Synchronized(@{ Stop = $false }) }
+    $dlg.Win.Add_Closed({ $this.Tag.Wait.Stop = $true })
     if ($s.TesterKey) {
-        $rm = Add-DialogButton $dlg (TL 'tk.remove' 'Remove') 'BtnGhost' { $w = [Windows.Window]::GetWindow($this); Read-Form; $s.TesterKey = ''; Save-Settings $s; $w.Close(); Show-Msg (TL 'tk.removed' 'Tester key removed.') | Out-Null } 'E74D'
+        [void](Add-DialogButton $dlg $(if ($loggedIn) { TL 'lg.out' 'Log out' } else { TL 'lg.remove' 'Remove key' }) 'BtnGhost' {
+            $w = [Windows.Window]::GetWindow($this); $key = $s.TesterKey; $relay = $w.Tag.Relay
+            Set-TesterLogin '' ''; $w.Close()
+            # This PC forgets the login either way. One the relay was not told about ends there when it goes unused.
+            if ($key -clike 'jxt_fx_*') {
+                [void](Invoke-Background { param($url, $key, $version) Invoke-RelayCall 'POST' $url @{ key = $key } $version } @("$relay/v1/logout", $key, $Version) 10 -Functions 'Invoke-RelayCall')
+            }
+            Show-Msg (TL 'lg.outDone' 'Logged out. Reports from this PC now have the normal limits.') | Out-Null
+        })
     }
-    [void](Add-DialogButton $dlg (TL 'tk.cancel' 'Cancel') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
-    $sv = Add-DialogButton $dlg (TL 'tk.save' 'Save') 'BtnAccent' {
-        $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
-        $v = $parts.Tb.Text.Trim()
-        if ($v -notmatch '^jxt_[A-Za-z0-9_-]{16,100}$') { $parts.Msg.Text = (TL 'tk.bad' 'That is no tester key: it starts with jxt_.'); return }
-        Read-Form; $s.TesterKey = $v; Save-Settings $s; $w.Close()
-        Show-Msg (TL 'tk.saved' 'Tester key saved. Reports from this PC now go with it.') | Out-Null
+    [void](Add-DialogButton $dlg (TL 'ui.close' 'Close') 'Btn' { [Windows.Window]::GetWindow($this).Close() })
+    if (!$loggedIn) {
+        $go = Add-DialogButton $dlg (TL 'lg.go' 'Log in with Fluxer') 'BtnAccent' {
+            $w = [Windows.Window]::GetWindow($this); $parts = $w.Tag
+            $this.IsEnabled = $false
+            Res $parts.Msg 'Foreground' 'MutedBrush'
+            $parts.Msg.Text = TL 'lg.wait' 'Continue in your browser. This window waits up to 5 minutes. Close it to cancel.'
+            $r = Invoke-Background {
+                param($base, $version, $ports, $wait, $page)
+                Invoke-FluxerLogin $base $version $ports $wait $page
+            } @($parts.Relay, $Version, $LoginPorts, $parts.Wait, (TL 'lg.page' 'Go back to the jaxe launcher to see the result. You can close this tab.')) 390 -Functions 'Invoke-RelayCall', 'Invoke-FluxerLogin'
+            if ($script:closing -or !$w.IsVisible) { return }
+            $this.IsEnabled = $true
+            [void]$w.Activate()
+            if ($r -and $r.ok -and "$($r.key)" -cmatch '^jxt_fx_[A-Za-z0-9_-]{16,90}$') {
+                $name = "$($r.name)" -replace '[^\w#]', ''
+                Set-TesterLogin $r.key $name; $w.Close()
+                Show-Msg ((TL 'lg.done' 'Logged in as {0}. Reports from this PC now have the tester limits.') -f $name) | Out-Null
+                return
+            }
+            Res $parts.Msg 'Foreground' 'BadBrush'
+            $parts.Msg.Text = Get-LoginErrorText $(if ($r -and $r.error) { $r.error } else { 'unknown' })
+        }
+        $go.IsDefault = $true
     }
-    $sv.IsDefault = $true
-    $dlg.Win.Add_ContentRendered({ [void]$this.Tag.Tb.Focus() })
     [void]$dlg.Win.ShowDialog()
 }
 
@@ -11963,7 +12087,7 @@ Add-Tool 'Diagnostics and support' 'E74E' 'Save Logs' "Save the full logs and se
 Add-Tool 'Diagnostics and support' 'E8A5' 'Open Logs' "Every run writes a log and the exact settings it used. Attach these when reporting a problem." { New-Item -ItemType Directory -Force "$Root\logs" | Out-Null; Start-Process "$Root\logs" }
 if ($ReportUrl) {
     Add-Tool 'Diagnostics and support' 'ED15' 'Send Feedback' "Write to the developers of this jaxe build: a problem, a wish, what works well. The newest logs and settings can go with it (your user name, the PC's name and network addresses are taken out)." { Show-FeedbackDialog }
-    Add-Tool 'Diagnostics and support' 'E8D7' 'Tester Key' "Only for testers, admins and moderators who got a tester key from the developers: this PC may then send more reports, each in full and with the tester's name. Leave it empty otherwise." { Show-TesterKeyDialog }
+    Add-Tool 'Diagnostics and support' 'E8D7' 'Tester Login' "Only for testers: log in with the Fluxer account that has the Tester role in the jaxe community. This PC may then send more reports, each in full and with your name." { Show-TesterLoginDialog }
 }
 Add-Tool 'Diagnostics and support' 'E81C' 'Switch Version' "Choose a GitHub release to install or roll back to. View dates, download sizes and release notes." { Show-ReleaseSelector }
 Add-Tool 'Diagnostics and support' 'E895' 'Check Updates' "Look for a newer release. Your settings, saves, shader cache and logs stay." { Check-Update }

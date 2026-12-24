@@ -6,20 +6,22 @@
 // before anything reaches the channel. Nothing is stored but short-lived counters (addresses only as salted hashes)
 // and the tester keys.
 //
+// This file takes the reports; login.js logs testers in with Fluxer (/v1/login), admin.js is the admin page.
+//
 // POST /v1/report   multipart/form-data
 //   meta   JSON: { kind: "crash" | "feedback", version, gpu, cpu, vram_gb, ram_gb, os, profile, lang,
 //                  signature (16 hex, crash), summary (crash headline), message (the user's words),
 //                  launcher_version, engine_sha256, run_mode, started_utc (optional crash fields) }
 //   logs   optional .zip of text logs (flat; .log .err .txt .ini entries only)
-//   header X-Jaxe-Tester (optional): a tester key (made on the admin page, /admin). A known key gets the tester
-//          limits instead of the address's, every report in full and its tester's name on the message; an
-//          unknown one is refused (bad_tester_key), so a tester notices a mistyped key.
+//   header X-Jaxe-Tester (optional): a tester key (made on the admin page, /admin, or by logging in with Fluxer).
+//          A known key gets the tester limits instead of the address's, every report in full and its tester's
+//          name on the message; an unknown one is refused (bad_tester_key), so a tester notices a mistyped key.
 // Answers JSON: { ok: true, id, duplicate } or { ok: false, error }.
 
 import { ADMIN_CSS, ADMIN_HTML, ADMIN_JS } from './admin.js';
+import { findLogin, handleLogin, login, loginConfig, openLogins, readRole } from './login.js';
+import { DAY_MS, fail, fromLauncher, HOUR_MS, json, randomToken, sha256Hex } from './util.js';
 
-const DAY_MS = 86_400_000;
-const HOUR_MS = 3_600_000;
 // A crash signature past its full reports only posts a one-line count at these totals.
 const MILESTONES = new Set([5, 10, 25, 50, 100, 250, 500, 1000]);
 const ZIP_ENTRY_NAME = /^[\w .()+-]{1,120}\.(log|err|txt|ini)$/i;
@@ -40,20 +42,6 @@ function limits(env) {
         testerPerHour: num(env.TESTER_PER_HOUR, 30),
         testerPerDay: num(env.TESTER_PER_DAY, 200),
     };
-}
-
-
-function json(status, body) {
-    return new Response(JSON.stringify(body), {
-        status,
-        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-    });
-}
-const fail = (status, error) => json(status, { ok: false, error });
-
-async function sha256Hex(text) {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 // Control and invisible characters (zero width, direction overrides, line separators), built from their numbers so
@@ -230,17 +218,21 @@ export const TESTER_NAME = /^[A-Za-z0-9_.-]{1,32}(#\d{1,6})?$/;
 export const FLUXER_ID = /^(\d{5,25})?$/;
 export const TESTER_KEY = /^jxt_[A-Za-z0-9_-]{16,100}$/;
 
-export function newTesterKey() {
-    const bytes = crypto.getRandomValues(new Uint8Array(24));
-    return 'jxt_' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+export const newTesterKey = () => `jxt_${randomToken()}`;
 
 // One tester-key request: the tester's limits for a known key; an unknown key counts against the address (so
-// guessing keys costs the same as sending reports).
-export function admitKey(store, testers, keyHash, ipHash, now, lim) {
+// guessing keys costs the same as sending reports). A key from a Fluxer login whose role is due for a look is not
+// counted yet: { check } names the user, and the Worker asks again with the role it read (ask.role).
+export function admitKey(store, testers, logins, ask, now) {
+    const { keyHash, ipHash, limits: lim } = ask;
     const name = testers.byHash(keyHash);
-    if (!name) return { ok: admitAddress(store, ipHash, now, lim), known: false };
-    return { ok: admitTester(store, name, now, lim), known: true, name };
+    if (name) return { ok: admitTester(store, name, now, lim), known: true, name };
+    const found = findLogin(logins, keyHash, ask.role, now);
+    if (found?.check) return { check: found.fluxerId };
+    // (All PCs of one user share their limits. No admin-made name has a colon.)
+    if (found?.trusted) return { ok: admitTester(store, `fx:${found.fluxerId}`, now, lim), known: true, name: found.name };
+    // A login Fluxer could not confirm for days: taken as anybody's report.
+    return { ok: admitAddress(store, ipHash, now, lim), known: Boolean(found) };
 }
 
 // Failed admin logins: 10 an hour per address, then the address waits; 50 an hour from everywhere together,
@@ -302,18 +294,21 @@ export function adminAction(store, testers, ask, now) {
     }
 }
 
-// Everything the Durable Object is asked, over a counter store and a tester table (SQL in the Durable Object,
-// maps in the tests).
-export function handleAsk(store, testers, ask, now) {
+// Everything the Durable Object is asked, over a counter store and the tables of testers and Fluxer logins.
+export function handleAsk(store, testers, logins, ask, now) {
     switch (ask.op) {
         case 'address':
             return { status: 200, body: { ok: admitAddress(store, ask.ipHash, now, ask.limits) } };
         case 'key':
-            return { status: 200, body: admitKey(store, testers, ask.keyHash, ask.ipHash, now, ask.limits) };
+            return { status: 200, body: admitKey(store, testers, logins, ask, now) };
         case 'report':
             return { status: 200, body: admitReport(store, ask.signature, now, ask.limits, Boolean(ask.tester)) };
         case 'admin':
             return adminAction(store, testers, ask, now);
+        case 'login.try':
+        case 'login.add':
+        case 'login.end':
+            return { status: 200, body: handleLogin(store, logins, ask, now) };
         default:
             return { status: 400, body: { ok: false, error: 'bad_op' } };
     }
@@ -330,6 +325,7 @@ export class Limiter {
             'CREATE TABLE IF NOT EXISTS testers (name TEXT PRIMARY KEY, fluxer_id TEXT NOT NULL, key TEXT NOT NULL, ' +
                 'key_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL)',
         );
+        this.logins = openLogins(sql);
         this.swept = 0;
         const one = (q, ...args) => sql.exec(q, ...args).toArray()[0];
         this.store = {
@@ -360,9 +356,10 @@ export class Limiter {
         const now = Date.now();
         if (now - this.swept > HOUR_MS) {
             this.sql.exec('DELETE FROM hits WHERE exp < ?', now);
+            this.logins.sweep(now);
             this.swept = now;
         }
-        const r = handleAsk(this.store, this.testers, ask, now);
+        const r = handleAsk(this.store, this.testers, this.logins, ask, now);
         return Response.json(r.body, { status: r.status });
     }
 }
@@ -382,7 +379,7 @@ export function renderMessage(meta, id, admit, hasLogs, tester = '') {
         const build = legacy ? `launcher ${meta.version} (run version unknown)` : `run ${meta.version}`;
         return `**Crash \`${meta.signature}\`** reported **${admit.seen}x** today. Latest: ${build}, ${meta.gpu || 'unknown card'}.`;
     }
-    const title = (meta.kind === 'crash' ? 'Crash report' : 'Feedback') + (tester ? ` from tester ${cleanLine(tester, 32)}` : '');
+    const title = (meta.kind === 'crash' ? 'Crash report' : 'Feedback') + (tester ? ` from tester ${cleanLine(tester, 39)}` : '');
     const sig = meta.signature ? ` \`${meta.signature}\`${admit.seen > 1 ? ` (#${admit.seen} today)` : ''}` : '';
     const profile = meta.profile ? `  (profile ${meta.profile})` : '';
     const facts = [];
@@ -483,13 +480,12 @@ export default {
     async fetch(request, env) {
         const url = new URL(request.url);
         if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return admin(request, env, url);
+        if (url.pathname === '/v1/login' || url.pathname === '/v1/logout') return login(request, env, url, askLimiter);
         if (url.pathname !== '/v1/report') {
             return url.pathname === '/' ? new Response('jaxe report relay\n') : fail(404, 'not_found');
         }
         if (request.method !== 'POST') return fail(405, 'method');
-        // The launcher is no browser: a request a web page made (it carries Origin) is not one of ours.
-        if (request.headers.has('origin')) return fail(403, 'forbidden');
-        if (!/^jaxe-launcher\/[\w.+-]{1,32}$/.test(request.headers.get('user-agent') || '')) return fail(403, 'forbidden');
+        if (!fromLauncher(request)) return fail(403, 'forbidden');
         if (!env.FLUXER_WEBHOOK_URL) return fail(503, 'not_configured');
         if (!(request.headers.get('content-type') || '').toLowerCase().startsWith('multipart/form-data')) return fail(415, 'content_type');
 
@@ -504,9 +500,13 @@ export default {
         const key = (request.headers.get('x-jaxe-tester') || '').trim().slice(0, 128);
         let admitted;
         try {
-            admitted = key
-                ? await askLimiter(env, { op: 'key', keyHash: await sha256Hex(key), ipHash, limits: lim })
-                : await askLimiter(env, { op: 'address', ipHash, limits: lim });
+            if (key) {
+                const ask = { op: 'key', keyHash: await sha256Hex(key), ipHash, limits: lim };
+                admitted = await askLimiter(env, ask);
+                if (admitted.check) admitted = await askLimiter(env, { ...ask, role: await readRole(loginConfig(env), admitted.check) });
+            } else {
+                admitted = await askLimiter(env, { op: 'address', ipHash, limits: lim });
+            }
         } catch {
             return fail(503, 'unavailable');
         }

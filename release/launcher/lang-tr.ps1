@@ -639,7 +639,7 @@ msg.commitLimit|Windows bellek ay\u0131rma s\u0131n\u0131r\u0131na ula\u015ft\u0
 msg.crashSend|Oyun beklenmedik bi\u00e7imde kapand\u0131.\n\nGeli\u015ftiricilere bir \u00e7\u00f6kme raporu g\u00f6nderilsin mi? Rapor, bilgisayar bilgilerini ve varsa son g\u00fcnl\u00fckleri ve ayarlar\u0131 i\u00e7erir. G\u00f6rev ve konum g\u00f6r\u00fcnebilir. Kullan\u0131c\u0131 ad\u0131, bilgisayar ad\u0131 ve a\u011f adresleri kald\u0131r\u0131l\u0131r.
 ui.btn.sendReport|Rapor g\u00f6nder
 ui.btn.saveLogs|G\u00fcnl\u00fc\u011f\u00fc kaydet
-msg.reportBadKey|G\u00f6nderilmedi: test anahtar\u0131 (Ara\u00e7lar > Test Anahtar\u0131) ge\u00e7erli de\u011fil. Kontrol et ya da herkes gibi g\u00f6ndermek i\u00e7in temizle.
+msg.reportBadKey|G\u00f6nderilmedi: test giri\u015fin sona erdi. Ara\u00e7lar > Test Giri\u015fi b\u00f6l\u00fcm\u00fcnden yeniden giri\u015f yap veya \u00e7\u0131k\u0131\u015f yap, sonra tekrar g\u00f6nder.
 msg.crashRetry|Yeniden deneyebilir veya g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydedebilirsin.
 msg.crashSaveFailed|G\u00fcnl\u00fckler masa\u00fcst\u00fcne kaydedilsin mi?
 msg.reportPrepare|Rapor haz\u0131rlanamad\u0131. G\u00fcnl\u00fcklerin okunabildi\u011fini ve ge\u00e7ici klas\u00f6rde yer oldu\u011funu kontrol edin.
@@ -647,7 +647,7 @@ msg.reportTimeout|Rapor hizmeti 25 saniye i\u00e7inde teslimi onaylamad\u0131.
 msg.reportReset|Yerel saatle s\u0131f\u0131rlanma zaman\u0131 {0}.
 msg.reportBusy|G\u00f6nderilmedi. Ortak g\u00fcnl\u00fck rapor s\u0131n\u0131r\u0131na ula\u015f\u0131ld\u0131. S\u0131n\u0131r 00:00 UTC'de s\u0131f\u0131rlan\u0131r.
 msg.reportFail|Teslim onaylanamad\u0131 ({0}). Ara\u00e7lar > G\u00fcnl\u00fckleri Kaydet g\u00fcnl\u00fckleri masa\u00fcst\u00fcne kaydeder.
-msg.reportRate|G\u00f6nderilmedi. Bu ba\u011flant\u0131 veya test anahtar\u0131 saatlik ya da g\u00fcnl\u00fck rapor s\u0131n\u0131r\u0131na ula\u015ft\u0131.
+msg.reportRate|G\u00f6nderilmedi. Bu ba\u011flant\u0131 veya test\u00e7i saatlik ya da g\u00fcnl\u00fck rapor s\u0131n\u0131r\u0131na ula\u015ft\u0131.
 msg.reportSent|G\u00f6nderildi. Te\u015fekk\u00fcrler!
 nav.Controls|Kontroller
 nav.Fixes|D\u00fczeltmeler
@@ -882,16 +882,28 @@ sw.JAXE_WARM_COMPUTE|16 GB+ VRAM ve 24 GB+ RAM'li AMD PC'lerde ertelenmi\u015f c
 sw.JAXE_WEATHER_FIX|Dinamik hava ve mevsim d\u00f6ng\u00fcs\u00fc d\u00fczeltmesi (varsay\u0131lan a\u00e7\u0131k). 0 kapat\u0131r.
 sw.JAXE_XMA_PRIORITY|XMA \u00e7\u00f6z\u00fcc\u00fc i\u015f par\u00e7ac\u0131\u011f\u0131n\u0131n \u00f6nceli\u011fi: -2 ile 2 aras\u0131. Verilmezse ses s\u0131n\u0131f\u0131 ve zaman-kritik \u00f6ncelik.
 sw.JAXE_XMA_THREADS|Ses: XMA \u00e7\u00f6zme i\u015flemini 1-8 i\u015f par\u00e7ac\u0131\u011f\u0131na b\u00f6ler (varsay\u0131lan 1).
-tk.bad|Bu ge\u00e7erli bir test anahtar\u0131 de\u011fil: jxt_ ile ba\u015flar.
+lg.as|Fluxer ile {0} olarak giri\u015f yap\u0131ld\u0131
+lg.browser|Taray\u0131c\u0131 a\u00e7\u0131lamad\u0131.
+lg.denied|Giri\u015f taray\u0131c\u0131da iptal edildi.
+lg.done|{0} olarak giri\u015f yap\u0131ld\u0131. Bu PC'den raporlar art\u0131k test s\u0131n\u0131rlar\u0131yla gider.
+lg.failed|Giri\u015f ba\u015far\u0131s\u0131z oldu ({0}). Daha sonra tekrar dene.
+lg.go|Fluxer ile giri\u015f yap
+lg.many|Bu ba\u011flant\u0131dan \u00e7ok fazla giri\u015f yap\u0131ld\u0131. Bir saat sonra tekrar dene.
+lg.notTester|Giri\u015f yapt\u0131n ama bu Fluxer hesab\u0131n\u0131n jaxe toplulu\u011funda Tester rol\u00fc yok.
+lg.none|Giri\u015f yap\u0131lmad\u0131
+lg.note|jaxe Fluxer toplulu\u011fundaki test\u00e7iler daha fazla rapor g\u00f6nderebilir. Her biri tam ayr\u0131nt\u0131 ve adlar\u0131yla payla\u015f\u0131l\u0131r. Tester rol\u00fc olan Fluxer hesab\u0131nla giri\u015f yap. jaxe yaln\u0131zca hangi hesap oldu\u011funu \u00f6\u011frenir.
+lg.off|Fluxer ile giri\u015f hen\u00fcz kullan\u0131lam\u0131yor.
+lg.offline|Rapor hizmetine ula\u015f\u0131lam\u0131yor. Ba\u011flant\u0131n\u0131 kontrol et.
+lg.old|Bu PC h\u00e2l\u00e2 eski bir test anahtar\u0131 kullan\u0131yor
+lg.out|\u00c7\u0131k\u0131\u015f yap
+lg.outDone|\u00c7\u0131k\u0131\u015f yap\u0131ld\u0131. Bu PC'den raporlar art\u0131k normal s\u0131n\u0131rlarla gider.
+lg.page|Sonucu g\u00f6rmek i\u00e7in jaxe ba\u015flat\u0131c\u0131s\u0131na d\u00f6n. Bu sekmeyi kapatabilirsin.
+lg.ports|Giri\u015fin kulland\u0131\u011f\u0131 ba\u011flant\u0131 noktalar\u0131 ({0}) ba\u015fka bir programda. Onu kapat\u0131p tekrar dene.
+lg.remove|Anahtar\u0131 kald\u0131r
+lg.timeout|Taray\u0131c\u0131dan yan\u0131t gelmedi. Tekrar dene.
+lg.title|Test giri\u015fi
+lg.wait|Taray\u0131c\u0131nda devam et. Bu pencere en fazla 5 dakika bekler. \u0130ptal etmek i\u00e7in kapat.
 tk.cancel|\u0130ptal
-tk.none|Bu PC'de ayarl\u0131 bir test anahtar\u0131 yok.
-tk.note|Yaln\u0131zca geli\u015ftiriciler sana verdiyse: test anahtar\u0131n\u0131 yap\u0131\u015ft\u0131r (jxt_ ile ba\u015flar). Bu PC'den g\u00f6nderilen raporlar bu anahtarla gider.
-tk.remove|Kald\u0131r
-tk.removed|Test anahtar\u0131 kald\u0131r\u0131ld\u0131.
-tk.save|Kaydet
-tk.saved|Test anahtar\u0131 kaydedildi. Bu PC'den raporlar art\u0131k bununla gider.
-tk.set|Bu PC'de bir test anahtar\u0131 ayarl\u0131.
-tk.title|Test anahtar\u0131
 tool.Create Desktop Shortcut|Masa\u00fcst\u00fc K\u0131sayolu Olu\u015ftur
 tool.Get AMD-NR Launcher|AMD-NR Launcher \u0130ndir
 tool.Get AMD-NR Mochi|AMD-NR Mochi \u0130ndir
@@ -900,7 +912,7 @@ tool.Get Custom Radio|\u00d6zel Radyo \u0130ndir
 tool.Open AMD-NR Folder|AMD-NR Klas\u00f6r\u00fcn\u00fc A\u00e7
 tool.Send Feedback|Geri Bildirim G\u00f6nder
 tool.Start Benchmark Preset|K\u0131yaslama \u00d6n Ayar\u0131n\u0131 Ba\u015flat
-tool.Tester Key|Test Anahtar\u0131
+tool.Tester Login|Test Giri\u015fi
 tool.Update DirectX|DirectX'i G\u00fcncelle
 tool.Update Kerosene|Kerosene'i G\u00fcncelle
 tool.Update Multiplayer|\u00c7ok Oyunculuyu G\u00fcncelle
@@ -913,7 +925,7 @@ tooldesc.Get Custom Radio|Custom Radio Station topluluk modunu (kunaiss) GitHub 
 tooldesc.Open AMD-NR Folder|\u0130ndirilen AMD-NR Paketi, Mochi \u00e7al\u0131\u015fma zaman\u0131 ve model ara\u00e7lar\u0131n\u0131 i\u00e7eren amdnr\\ klas\u00f6r\u00fcn\u00fc a\u00e7ar.
 tooldesc.Send Feedback|Bu jaxe derlemesinin geli\u015ftiricilerine yaz: bir sorun, bir istek veya iyi \u00e7al\u0131\u015fan bir \u015fey. En yeni g\u00fcnl\u00fckler ve ayarlar eklenebilir (kullan\u0131c\u0131 ad\u0131n, PC ad\u0131 ve a\u011f adresleri \u00e7\u0131kar\u0131l\u0131r).
 tooldesc.Start Benchmark Preset|Derlemeleri ve PC'leri kar\u015f\u0131la\u015ft\u0131rmak i\u00e7in oyunu sabit k\u0131yaslama ayarlar\u0131yla (Series X, 1080p, yerel FSR, 60 fps, kare \u00fcretimi yok, mod men\u00fcs\u00fc yok) bir kez ba\u015flat\u0131r. Kendi ayarlar\u0131n de\u011fi\u015fmez. K\u0131sayol: jaxe.ps1 -NoGui -Benchmark.
-tooldesc.Tester Key|Yaln\u0131zca geli\u015ftiricilerden test anahtar\u0131 alan test\u00e7iler, y\u00f6neticiler ve moderat\u00f6rler i\u00e7indir: bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve test\u00e7i ad\u0131yla g\u00f6nderebilir. Aksi halde bo\u015f b\u0131rak.
+tooldesc.Tester Login|Yaln\u0131zca test\u00e7iler i\u00e7indir: jaxe toplulu\u011funda Tester rol\u00fc olan Fluxer hesab\u0131nla giri\u015f yap. Bu PC daha fazla raporu tam ayr\u0131nt\u0131 ve ad\u0131nla g\u00f6nderebilir.
 tooldesc.Update DirectX|bin\\D3D12 i\u00e7indeki DirectX 12 Agility SDK'y\u0131 denetler ve onar\u0131r (her a\u00e7\u0131l\u0131\u015fta da denetlenir).
 tooldesc.Update Kerosene|Kerosene'i (Modlar > Kerosene men\u00fcs\u00fc) denetler ve onar\u0131r; yeni s\u00fcr\u00fcm \u00e7\u0131kt\u0131\u011f\u0131nda haber verir.
 tooldesc.Update Multiplayer|En yeni FasterMP s\u00fcr\u00fcm\u00fcn\u00fc al\u0131r (\u00e7evrimi\u00e7i \u00e7ok oyunculu, Modlar > \u00c7ok oyunculu). Her a\u00e7\u0131l\u0131\u015fta kendili\u011finden de g\u00fcncellenir.
