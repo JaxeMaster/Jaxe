@@ -53,6 +53,9 @@ fn main() {
     shader("combine_hdr", "compose/pixel.frag", &["-DCOMBINE", "-DHDR"]);
     shader("combine_comp", "compose/combine.comp", &[]);
     shader("combine_comp_hdr", "compose/combine.comp", &["-DHDR"]);
+    shader("glass", "compose/glass.frag", &[]);
+    shader("glass_down", "compose/glass.frag", &["-DDOWN"]);
+    shader("glass_blur", "compose/glass.frag", &["-DBLUR"]);
     for taps in -1..=5 {
         shader(&format!("plane{taps}"), "compose/plane.frag", &[&format!("-DTAPS={taps}")]);
     }

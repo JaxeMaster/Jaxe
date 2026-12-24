@@ -49,6 +49,66 @@ pub enum Row {
 pub struct Panel {
     pub columns: usize,
     pub rows: Vec<Row>,
+    /// The same page for a painter that draws controls instead of text.
+    pub sheet: Option<Sheet>,
+}
+
+/// The lines of settings a sheet shows at once.
+pub const LINES: usize = 19;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sheet {
+    pub tabs: Vec<String>,
+    pub tab: usize,
+    /// At most `LINES`.
+    pub lines: Vec<Line>,
+    pub card: Card,
+    /// Where the cursor is in the page, such as "3 / 28".
+    pub place: String,
+    /// The keys and what they do.
+    pub hints: Vec<Hint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    Group(String),
+    Setting { label: String, chosen: bool, control: Control, when: Option<(String, Tone)> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub kind: Kind,
+    pub text: String,
+    /// Being changed now.
+    pub editing: bool,
+    pub locked: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The value at `at` of `of`.
+    Choice { at: usize, of: usize },
+    /// How far along its track, of 1000.
+    Slider(u16),
+    Switch(bool),
+    /// Something to confirm, or keys to press.
+    Button,
+}
+
+/// What the chosen setting does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    pub title: String,
+    pub help: String,
+    pub applies: Option<(String, Tone)>,
+    pub note: Option<(String, Tone)>,
+    pub hint: Option<Hint>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    pub keys: Vec<&'static str>,
+    pub does: &'static str,
 }
 
 /// The press that closes the menu is still down for a while after; the mouse and the look keys wait it out.

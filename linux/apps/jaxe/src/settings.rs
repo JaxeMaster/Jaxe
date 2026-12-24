@@ -2268,6 +2268,10 @@ pub fn install(settings: &Settings, decided: &Decided) {
         s.display.ray_tracing_shown(),
         crate::release::name(),
     );
+    if let Ok(preferences) = crate::gui::preferences::Preferences::load() {
+        let (accent, page) = preferences.colours();
+        jaxe_gpu::hud::set_theme(accent, page);
+    }
     jaxe_gpu::switch_frame_generation(s.display.frame_generation == FrameGeneration::Fsr);
     jaxe_gpu::vk::framegen::mfg::tune(s.display.mfg_lean.0, s.display.mfg_decisive.0);
     INSTALLED.install(s);

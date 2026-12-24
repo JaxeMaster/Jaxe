@@ -2557,6 +2557,12 @@ impl Generator {
         props.optimalTilingFeatures & need == need
     }
 
+    /// Every frame it shows is finished on the graphics queue, where more can be drawn over it: not so for AMD's FSR,
+    /// whose generated frames may be finished on the compute queue.
+    pub(crate) fn finishes_on_graphics(&self) -> bool {
+        self.mode != Mode::Fsr
+    }
+
     pub(crate) fn can_async_fsr(
         &self,
         surface: VkSurfaceFormatKHR,

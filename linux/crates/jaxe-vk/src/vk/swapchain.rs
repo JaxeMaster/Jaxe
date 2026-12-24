@@ -491,6 +491,8 @@ struct Active {
     dedicated_present: bool,
     /// The swapchain images were created with `VK_SHARING_MODE_CONCURRENT` including `ctx.compute_queue()`.
     concurrent_with_compute: bool,
+    /// The images can be copied from and the composer has what glass panels take.
+    glass: bool,
 }
 
 pub struct SwapchainPresenter {
@@ -852,6 +854,11 @@ impl SwapchainPresenter {
             || self.format.colorSpace != chosen_format.colorSpace;
         let next_composer = (format_changed || self.active.is_none())
             .then(|| Composer::new(self.ctx, chosen_format.format, self.output)).transpose()?;
+        // Glass panels read the finished picture back out of the swapchain's image.
+        let glass = super::compose::glass::wanted()
+            && !stands
+            && caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT != 0
+            && next_composer.as_ref().or(self.active.as_ref().map(|active| &active.composer)).is_some_and(Composer::glass_ready);
         let dedicated_present_family = (self.dlssg.is_some() && !stands)
             .then(|| self.ctx.framegen_present_queue())
             .flatten()
@@ -882,7 +889,7 @@ impl SwapchainPresenter {
             imageArrayLayers: 1,
             imageUsage: VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                | if self.dlssg.is_some() || neural.is_some() { VK_IMAGE_USAGE_TRANSFER_SRC_BIT } else { 0 },
+                | if self.dlssg.is_some() || neural.is_some() || glass { VK_IMAGE_USAGE_TRANSFER_SRC_BIT } else { 0 },
             imageSharingMode: if concurrent_families.is_some() {
                 VK_SHARING_MODE_CONCURRENT
             } else {
@@ -992,6 +999,7 @@ impl SwapchainPresenter {
             refresh,
             dedicated_present: dedicated,
             concurrent_with_compute,
+            glass,
         });
         self.format = chosen_format;
         self.composite_alpha = composite_alpha;
@@ -1362,6 +1370,24 @@ impl SwapchainPresenter {
         let generated_images = &self.held[1..];
         let sdr_output = self.format.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
         let presenting = chain.amd.as_mut().map(|fg| fg.configure(swapchain));
+        // Decided by what the swapchain is, not by what this one frame does, so a panel never changes its look between
+        // two frames. A generator that has none to show for a while keeps the panels solid.
+        let solid = if !super::compose::glass::wanted() {
+            Some("switched off, or it could not be made")
+        } else if !active.glass {
+            Some("the screen's images cannot be read back")
+        } else if chain.amd.is_some() || self.dlssg.as_ref().is_some_and(|g| !g.finishes_on_graphics()) {
+            Some("this frame generation finishes its frames elsewhere")
+        } else if active.warp.is_some() || active.paced_warp.is_some() {
+            Some("frame warp is on")
+        } else if self.dlssg.is_some() && !super::compose::glass::with_generation() {
+            Some("frame generation is on and this start keeps them solid with it")
+        } else {
+            None
+        };
+        super::compose::glass::note(solid);
+        let glass = solid.is_none();
+        self.layers.set_glass(glass);
         self.layers.prepare(self.ctx, cmd, slot, self.extent, frame);
         let title_has_ui = planes.len() == 2;
         let mut overlays = self.layers.planes().peekable();
@@ -1439,6 +1465,7 @@ impl SwapchainPresenter {
                 extent: self.extent,
                 format: self.format.format,
                 pq: hdr10,
+                glass,
                 shown: if chain.amd.is_some() {
                     Some(jaxe_win32::vk_thunk::dll_presents())
                 } else {
@@ -1470,6 +1497,20 @@ impl SwapchainPresenter {
                 perf_hud,
                 layered: self.layers.surface(),
                 banners: &banners,
+            };
+            let panes = if glass {
+                let hud_pane = self.hud.pane().map(|mut pane| {
+                    pane.hud.query = query.as_ref().map(|query| query.pool());
+                    pane
+                });
+                composer.prepare_panes(self.extent, hud_pane.into_iter().chain(self.layers.menu()))
+            } else {
+                None
+            };
+            // The glass panels, onto a finished frame that is ready to be presented.
+            let draw_panes = |target: &Backbuffer, timed: bool| {
+                let target = (target.image, target.view, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                composer.record_panes(cmd, target, self.extent, panes.as_ref()?, timed)
             };
             let mut scene_copy = Some(picture.image);
             let drawn = if let (Some(warp), Some(split)) = (&mut active.warp, warped.as_ref()) {
@@ -1511,6 +1552,11 @@ impl SwapchainPresenter {
                 )
             };
             let drawn = std::cell::Cell::new(drawn);
+            // A generator that is handed the scene alone composes each frame it shows, and the panels follow there.
+            let composes_each = generation.is_some() && over.is_some();
+            if !composes_each && let Some(cost) = draw_panes(image, true) {
+                drawn.set(Some(cost));
+            }
             if let (Some(generation), Some(dlssg)) = (generation.take(), self.dlssg.as_mut()) {
                 let targets: Vec<_> = generated_images.iter().map(|a| active.images[a.index as usize].image).collect();
                 let pair = active.paced_warp.as_mut().filter(|_| super::dlssg::warp_enabled())
@@ -1584,6 +1630,9 @@ impl SwapchainPresenter {
                             cmd, (source, VK_IMAGE_LAYOUT_GENERAL),
                             (target.image, target.view, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR), self.extent, over,
                         );
+                        if let Some(cost) = draw_panes(target, k == generated_images.len()) {
+                            drawn.set(Some(cost));
+                        }
                     });
                     let made = dlssg.record(cmd, slot, generation, scene_copy, &targets,
                         combine.as_ref().map(|draw| draw as &dyn Fn(usize, VkImageView, f32)));
@@ -1593,6 +1642,7 @@ impl SwapchainPresenter {
                     recorded = Some((ready, values, made));
                 }
             }
+            drop(panes);
             if let Some(draw) = drawn.get() {
                 hud.cpu_ns = hud.cpu_ns.map(|prepare| prepare + draw);
                 hud_query = true;

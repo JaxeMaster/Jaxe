@@ -6,6 +6,7 @@ use crate::hud::encode;
 use crate::hud::font::{self, Font};
 use crate::hud::paint::{Align, Canvas, Colour};
 use crate::hud::theme::{LINE, MUTED, TEXT};
+use crate::vk::compose::glass::Glass;
 use crate::vk::ffi::VkExtent2D;
 
 /// The launcher's page, its red and a control on the page.
@@ -13,6 +14,70 @@ const PAGE: Colour = Colour(0x11, 0x11, 0x12, 255);
 const ACCENT: Colour = Colour(0xe5, 0x48, 0x4d, 255);
 const CONTROL: Colour = Colour(0x27, 0x27, 0x2b, 255);
 const PANEL_BG_ALPHA: u8 = 240;
+
+type Painted = ((u32, u32), [f32; 4], Vec<[u8; 4]>, Option<Glass>);
+
+struct Order {
+    panel: Arc<jaxe_core::f10::Panel>,
+    extent: (u32, u32),
+}
+
+impl Order {
+    fn is(&self, panel: &Arc<jaxe_core::f10::Panel>, extent: (u32, u32)) -> bool {
+        Arc::ptr_eq(&self.panel, panel) && self.extent == extent
+    }
+}
+
+#[derive(Default)]
+struct Easel {
+    /// Asked for and not begun.
+    next: Option<Order>,
+    begun: Option<Order>,
+    /// The last picture made; `None` where it could not be.
+    done: Option<(Order, Option<Painted>)>,
+}
+
+static EASEL: Mutex<Easel> = Mutex::new(Easel { next: None, begun: None, done: None });
+static ORDERED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn painter() {
+    let lock = || EASEL.lock().unwrap_or_else(|error| error.into_inner());
+    let mut easel = lock();
+    loop {
+        let Some(order) = easel.next.take() else {
+            easel = ORDERED.wait(easel).unwrap_or_else(|error| error.into_inner());
+            continue;
+        };
+        let (panel, extent) = (order.panel.clone(), order.extent);
+        easel.begun = Some(order);
+        drop(easel);
+        let painted = std::panic::catch_unwind(|| crate::hud::menu::paint_glass(&panel, extent)).ok();
+        easel = lock();
+        if let Some(order) = easel.begun.take() {
+            easel.done = Some((order, painted));
+        }
+    }
+}
+
+/// The F10 menu's picture for glass, painted on a thread of its own so that no frame waits for it: `None` until it is
+/// there, and `Some(None)` where it could not be painted.
+pub(crate) fn menu_picture(panel: &Arc<jaxe_core::f10::Panel>, extent: VkExtent2D) -> Option<Option<Painted>> {
+    static THREAD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let there = *THREAD.get_or_init(|| std::thread::Builder::new().name("menu painter".into()).spawn(painter).is_ok());
+    if !there {
+        return Some(None);
+    }
+    let extent = (extent.width, extent.height);
+    let mut easel = EASEL.lock().unwrap_or_else(|error| error.into_inner());
+    if easel.done.as_ref().is_some_and(|(order, _)| order.is(panel, extent)) {
+        return easel.done.take().map(|(_, painted)| painted);
+    }
+    if ![&easel.next, &easel.begun].into_iter().flatten().any(|order| order.is(panel, extent)) {
+        easel.next = Some(Order { panel: panel.clone(), extent });
+        ORDERED.notify_one();
+    }
+    None
+}
 
 pub enum Notice {
     /// The F10 menu.
@@ -36,15 +101,25 @@ impl Notice {
         }
     }
 
-    pub(crate) fn paint(&self, extent: VkExtent2D) -> Option<((u32, u32), [f32; 4], Vec<[u8; 4]>)> {
+    /// Whether the notice has a picture for glass; the others stay solid.
+    pub(crate) fn takes_glass(&self) -> bool {
+        matches!(self, Self::Menu(_))
+    }
+
+    /// The notice's size, place and pixels, and for `glass` what it asks of the blur behind it.
+    pub(crate) fn paint(&self, extent: VkExtent2D, glass: bool) -> Option<Painted> {
         let surface = match self {
-            Self::Menu(panel) => return Some(crate::hud::menu::paint(panel, (extent.width, extent.height))),
+            Self::Menu(panel) if glass => return Some(crate::hud::menu::paint_glass(panel, (extent.width, extent.height))),
+            Self::Menu(panel) => {
+                let (size, placement, pixels) = crate::hud::menu::paint(panel, (extent.width, extent.height));
+                return Some((size, placement, pixels, None));
+            }
             Self::Exit(held, left) => paint_exit_surface(*held, *left, extent),
             Self::Toast(toast) => paint_achievement_toast(toast, extent),
         }?;
         let pixels = encode::plane_pixels(&surface.canvas, 255, PANEL_BG_ALPHA, Some(&surface.alpha));
         let size = (surface.canvas.width as u32, surface.canvas.height as u32);
-        Some((size, surface.placement(extent), pixels))
+        Some((size, surface.placement(extent), pixels, None))
     }
 }
 
@@ -356,6 +431,34 @@ fn dist_to_segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_is_painted_beside_the_frames_and_the_newest_panel_wins() {
+        let panel = |tab| {
+            let mut sheet = crate::hud::sample_sheet();
+            sheet.tab = tab;
+            Arc::new(jaxe_core::f10::Panel { columns: 76, rows: Vec::new(), sheet: Some(sheet) })
+        };
+        let extent = VkExtent2D { width: 1280, height: 720 };
+        let wait = |panel: &Arc<_>| {
+            let from = std::time::Instant::now();
+            loop {
+                if let Some(painted) = menu_picture(panel, extent) {
+                    return painted.expect("it paints");
+                }
+                assert!(from.elapsed() < std::time::Duration::from_secs(20), "it never came");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        let panels = [panel(0), panel(1), panel(2)];
+        for panel in &panels {
+            assert!(menu_picture(panel, extent).is_none(), "no frame waits");
+        }
+        let (size, _, pixels, glass) = wait(&panels[2]);
+        let straight = crate::hud::menu::paint_glass(&panels[2], (1280, 720));
+        assert!(size == straight.0 && pixels == straight.2 && glass.is_some());
+        assert!(wait(&panels[0]).2 != pixels);
+    }
 
     #[test]
     fn exit_sign_progress_bar_grows_with_hold_fraction() {

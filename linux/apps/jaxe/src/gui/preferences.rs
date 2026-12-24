@@ -17,6 +17,17 @@ const THEMES: [(&str, Theme); 7] = [
     ("slate", Theme::Slate),
 ];
 
+/// Each theme's accent and page colours in `kit.slint`, for the panels in the game.
+const COLOURS: [([u8; 3], [u8; 3]); THEMES.len()] = [
+    ([0xe5, 0x48, 0x4d], [0x11, 0x11, 0x12]),
+    ([0xb6, 0x9c, 0xf5], [0x12, 0x10, 0x15]),
+    ([0x5b, 0x9d, 0xf5], [0x0e, 0x11, 0x17]),
+    ([0x3d, 0xbe, 0x8b], [0x0f, 0x13, 0x11]),
+    ([0xd9, 0xa8, 0x4e], [0x13, 0x12, 0x0f]),
+    ([0xe2, 0x6b, 0xb0], [0x13, 0x10, 0x18]),
+    ([0xc8, 0xcd, 0xd5], [0x12, 0x13, 0x14]),
+];
+
 #[derive(Serialize, Deserialize)]
 struct Stored {
     #[serde(default = "yes")]
@@ -114,6 +125,11 @@ impl Preferences {
         THEMES.iter().position(|(name, _)| *name == self.stored.theme).unwrap_or(0)
     }
 
+    /// The theme's accent and page colours.
+    pub fn colours(&self) -> ([u8; 3], [u8; 3]) {
+        COLOURS[self.theme_index()]
+    }
+
     pub fn set_notify_updates(&mut self, enabled: bool) -> Result<(), Failure> {
         self.update(|stored| stored.notify_updates = enabled)
     }
@@ -163,6 +179,17 @@ fn read(file: &Path) -> Result<Stored, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panels_in_the_game_take_the_launchers_colours() {
+        let kit = include_str!("../../../../crates/jaxe-gui/ui/kit.slint");
+        for ((name, _), (accent, page)) in THEMES.iter().zip(COLOURS) {
+            let line = kit.lines().find(|line| line.contains(&format!("<InkColours> {name}:"))).expect(name);
+            let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+            assert!(line.contains(&format!(" accent: {},", hex(accent))), "{name}");
+            assert!(line.contains(&format!(" page: {},", hex(page))), "{name}");
+        }
+    }
 
     #[test]
     fn a_theme_is_kept_and_an_unknown_one_is_red() {

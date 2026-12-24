@@ -5,6 +5,7 @@ use super::image::{NativeImage, RenderUse};
 use jaxe_probe::Mutex;
 
 pub mod floating;
+pub(crate) mod glass;
 pub mod grade;
 mod layers;
 pub(crate) mod warp;
@@ -386,6 +387,8 @@ pub struct Composer {
     phase_layers: Mutex<Vec<Grids>>,
     limit: u32,
     grids: Mutex<Grids>,
+    glass: std::sync::OnceLock<Option<glass::Pipelines>>,
+    glass_images: glass::Images,
 }
 
 #[repr(C)]
@@ -489,6 +492,8 @@ impl Composer {
             phase_layers: Mutex::new(Vec::new()),
             limit: ctx.properties.limits.max_image_dimension2_d,
             grids: Mutex::new(Grids::default()),
+            glass: std::sync::OnceLock::new(),
+            glass_images: glass::Images::default(),
         };
         let vertex = ctx.shader(&builtin!("quad"))?;
         match output {
@@ -563,6 +568,14 @@ impl Composer {
 
     pub fn format(&self) -> VkFormat {
         self.format
+    }
+
+    fn destroy_pipelines(&self, pipelines: impl IntoIterator<Item = VkPipeline>) {
+        for p in pipelines {
+            if p != VK_NULL_HANDLE {
+                unsafe { (self.ctx.dev.destroy_pipeline)(self.ctx.device, p, std::ptr::null()) };
+            }
+        }
     }
 
     fn pipeline<const N: usize>(
@@ -1087,16 +1100,12 @@ impl Composer {
 
 impl Drop for Composer {
     fn drop(&mut self) {
-        let (dev, device) = (&self.ctx.dev, self.ctx.device);
-        unsafe {
-            let pipelines = self.pipelines.into_iter().flatten().flatten().flatten().flatten();
-            let graded = self.graded.into_iter().flatten().flatten().flatten();
-            for p in pipelines.chain(graded).chain([self.unchanged, self.combine]) {
-                if p != VK_NULL_HANDLE {
-                    (dev.destroy_pipeline)(device, p, std::ptr::null());
-                }
-            }
-        }
+        let pipelines = self.pipelines.into_iter().flatten().flatten().flatten().flatten();
+        let graded = self.graded.into_iter().flatten().flatten().flatten();
+        let glass = self.glass.get().and_then(Option::as_ref).map(glass::Pipelines::all);
+        self.destroy_pipelines(
+            pipelines.chain(graded).chain([self.unchanged, self.combine]).chain(glass.into_iter().flatten()),
+        );
     }
 }
 
