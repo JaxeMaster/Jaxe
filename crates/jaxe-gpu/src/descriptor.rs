@@ -277,19 +277,22 @@ pub fn view_slot_freed(handle: u64) {
 /// from its record, which names no view (null), and lets the resource go.
 /// The lists that could pick the slot by an index have run by then, which
 /// is all the slot held the resource for, and no view is written in it
-/// until the pool has it again. A slot that showed a texture of
-/// `crate::texevents`' registry was made so just before
-/// (`crate::texevents::slot_returning`); this is for every other: without
-/// it a slot that showed a texture object held it until the pool handed the
+/// until the pool has it again. Registry holds refresh the slot before
+/// releasing their texture. Otherwise a texture object could stay held until the pool handed the
 /// slot out again. The title releases every render-size target at a change
 /// of its settings and makes the new ones while the old slots still wait
 /// here, so in other slots, and the old targets' memory stayed.
 pub(crate) fn view_slot_returning(handle: u64) {
+    if crate::texevents::slot_returning(handle) {
+        return;
+    }
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
-        && (host.keeps(index) || jaxe_shader::emit::host_is_amd_vendor())
+        && (jaxe_shader::emit::host_is_amd_vendor() || host.keeps(index))
     {
-        mirror_now(handle);
+        // The published host is already known here. AMD always drains the
+        // slot, including empty slots without a retained resource.
+        host.mirror_by(index, handle, host::By::Drain);
     }
 }
 
