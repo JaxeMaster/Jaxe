@@ -462,19 +462,20 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_RT` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_BUILD_BARRIERS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_CURRENT_FRAME` | [current.rs](../crates/jaxe-gpu/src/rt/current.rs) |
-| `JAXE_RT_EXACT_PACKED_REUSE` | [packed.rs](../crates/jaxe-gpu/src/pieces/packed.rs) |
+| `JAXE_RT_EXACT_PACKED_REUSE` | [rx7000.rs](../crates/jaxe-gpu/src/cardmem/rx7000.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FAST_BUILD` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FAST_TRACE` | [rtfast.rs](../crates/jaxe-gpu/src/rtfast.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_FULL_TLAS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_MIN_T` | [lighting.rs](../crates/jaxe-gpu/src/lighting.rs), [rayquery.rs](../crates/jaxe-shader/src/emit/rayquery.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_NO_UPDATE` | [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_RT_PACKED_INDICES` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
+| `JAXE_RT_PACKED_INDICES` | [rx7000.rs](../crates/jaxe-gpu/src/cardmem/rx7000.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RT_POSITIONS_MB` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_RT_WHOLE` | [sparse.rs](../crates/jaxe-gpu/src/sparse.rs) |
 | `JAXE_RX6000_AUTO` | [rx6000.rs](../crates/jaxe-gpu/src/cardmem/rx6000.rs) |
 | `JAXE_RX6000_GLASS_OPT` | [pipeline.rs](../crates/jaxe-gpu/src/pipeline.rs), [glass_opt.rs](../crates/jaxe-shader/src/emit/by_hash/glass_opt.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RX6000_LIVE_LANES` | [shader_cache.rs](../crates/jaxe-gpu/src/shader_cache.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RX6000_QUAD_EDGES` | [pipeline.rs](../crates/jaxe-gpu/src/pipeline.rs), [quad_edges.rs](../crates/jaxe-shader/src/emit/by_hash/quad_edges.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [rx6000_live.rs](../crates/jaxe-shader/tests/rx6000_live.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_RX7000_AUTO` | [rx7000.rs](../crates/jaxe-gpu/src/cardmem/rx7000.rs), [diagnostic_tests.rs](../crates/jaxe-gpu/src/host/diagnostic_tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SAMPLER_FEEDBACK` | [frame_work.rs](../crates/jaxe-gpu/src/frame_work.rs) |
 | `JAXE_SAVE_IDENTITIES` | [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SCREENSHOTS` | [screenshot.rs](../crates/jaxe-gpu/src/screenshot.rs) |
@@ -508,7 +509,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SPLIT_JOINS` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs) |
 | `JAXE_SPLIT_UNREAD` | [indirect.rs](../crates/jaxe-gpu/src/indirect.rs) |
 | `JAXE_STACKS` | [stacks.rs](../crates/jaxe-loader/src/stacks.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_STAGED_UPLOAD_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs), [diagnostic_tests.rs](../crates/jaxe-gpu/src/host/diagnostic_tests.rs) |
+| `JAXE_STAGED_UPLOAD_BATCH` | [rx7000.rs](../crates/jaxe-gpu/src/cardmem/rx7000.rs), [diagnostic_tests.rs](../crates/jaxe-gpu/src/host/diagnostic_tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STAGE_BARRIERS` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
 | `JAXE_STALL_S` | [stall.rs](../crates/jaxe-gpu/src/stall.rs) |
 | `JAXE_STARBURST` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |

@@ -3203,8 +3203,10 @@ fn create() -> windows::core::Result<Host> {
         crate::rt::adapter(vendor, device_id);
         crate::shader_replace::set_ray_binning_adapter(vendor, device_id);
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
-        crate::cardmem::auto::init(bytes, discrete_device(&device));
+        let discrete = discrete_device(&device);
+        crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
+        crate::cardmem::rx7000::init(vendor, device_id, discrete, &rx_name);
         jaxe_shader::emit::set_host_rdna3(device_id, &rx_name);
         let rx6000 = crate::cardmem::rx6000::init(&rx_name, is_amd);
         jaxe_shader::emit::set_host_rx6000(
@@ -9825,13 +9827,9 @@ impl Host {
     }
 
     fn stage_together(&self) -> bool {
-        static ON: OnceLock<bool> = OnceLock::new();
-        // The combined route showed additional long frames. Keep ordinary
-        // builds on separate submissions, even with a stale experiment flag.
-        cfg!(feature = "bench")
+        crate::cardmem::rx7000::options().staged_batch
             && !self.direct_uploads
             && !self.uploads_on_graphics()
-            && *ON.get_or_init(|| std::env::var("JAXE_STAGED_UPLOAD_BATCH").as_deref() == Ok("1"))
     }
 
     fn upload_kind(&self) -> usize {

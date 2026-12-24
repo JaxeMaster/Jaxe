@@ -347,7 +347,7 @@ public static CpuLayout Parse(byte[] records, int bytes, ulong allowed) {
 function Get-GpuGeneration([string]$name) {
     switch -Regex ($name) {
         'RX\s*9\d{3}' { 'RDNA4'; break }
-        'RX\s*7\d{3}' { 'RDNA3'; break }
+        '\bRX\s*7[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b' { 'RDNA3'; break }
         'RX\s*6\d{3}' { 'RDNA2'; break }
         'Radeon\s*(8\d{2}0S|8\d0M)' { 'RDNA3.5'; break }
         default { 'Other' }
@@ -361,8 +361,9 @@ function Update-ProfileAdapter($hw, $result) {
     if ($result.Kind -eq 'discrete' -and $result.State -eq 'shared') { return $false }
     $gb = if ($result.Kind -eq 'discrete') { [Math]::Round($result.DedicatedMB / 1024.0) } else { 0 }
     if (!$gb -and $result.Kind -eq 'discrete') { return $false }
-    if ($hw.Gpu -eq $result.Gpu -and $hw.VramGB -eq $gb) { return $false }
     $vendor,$device = $result.Pci -split ':'
+    if ($hw.Gpu -eq $result.Gpu -and $hw.VramGB -eq $gb -and
+        $hw.IsAMD -eq ($vendor -eq '1002') -and $hw.Gen -eq (Get-GpuGeneration $result.Gpu)) { return $false }
     $drivers = @($hw.VideoControllers | Where-Object { $_.PNPDeviceID -like "PCI\VEN_$vendor&DEV_$device&*" })
     $hw.Gpu = $result.Gpu
     $hw.Gen = Get-GpuGeneration $hw.Gpu
@@ -1972,6 +1973,21 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
                 } else { $cpuPolicy = $plan.Profile + ' overridden' }
             }
         }
+    }
+    # Keep Classic's detail settings. For these defaults use the probed
+    # adapter when available, then recheck the selected device in the engine.
+    $rxAdapter = $hw
+    if ($script:updatedHardware -and [object]::ReferenceEquals($hw, $script:classicHardware)) {
+        $rxAdapter = $script:updatedHardware
+    }
+    if (!$oldEngine -and !$script:IrradianceLimit -and !$script:Rx6700Test -and
+        $rxAdapter.IsAMD -and $rxAdapter.Gen -eq 'RDNA3' -and
+        (Get-GpuGeneration $rxAdapter.Gpu) -eq 'RDNA3' -and
+        (Get-SeriesProfile $rxAdapter $s) -eq 'RX 7000' -and $extra.JAXE_RX7000_AUTO -notin '0','off') {
+        $e.JAXE_RX7000_AUTO = '1'
+        $e.JAXE_RT_PACKED_INDICES = '1'
+        $e.JAXE_RT_EXACT_PACKED_REUSE = '1'
+        if ($s.UploadMode -ne 'Off') { $e.JAXE_STAGED_UPLOAD_BATCH = '1' }
     }
     # Default to the guard only on the current NVIDIA Play path. The engine
     # verifies the actual DXGI adapter even if the launcher probe was stale.

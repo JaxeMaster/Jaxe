@@ -637,7 +637,7 @@ fn only_navi2x_limits_parallel_rt_builds() {
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
-    let packed = std::env::var("JAXE_RT_PACKED_INDICES").as_deref() == Ok("1");
+    let packed = crate::cardmem::rx7000::options().packed_positions;
     let triangles = if packed {
         triangle_pass(device, true).or_else(|| triangle_pass(device, false))
     } else {

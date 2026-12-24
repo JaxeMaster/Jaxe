@@ -177,6 +177,96 @@ try {
     }
     # Re-evaluate the selected engine and card for preparation as well as Play.
     $guards = @{} + $Defaults
+    & {
+        $profile = @{} + $guards
+        $profile.Profile = 'Auto'
+        $profile.Extra = ''
+        $profile.Engine = 'Newest'
+        $device = $hw.Clone()
+        $device.Gpu = 'AMD Radeon RX 6700 XT'
+        $keys = 'JAXE_RT_PACKED_INDICES','JAXE_RT_EXACT_PACKED_REUSE','JAXE_STAGED_UPLOAD_BATCH'
+        function Assert-RadeonDefaults($want) {
+            foreach ($play in $true,$false) {
+                $map = (Get-Launch $device $profile -ForGame:$play).Env
+                foreach ($key in @('JAXE_RX7000_AUTO') + $keys) {
+                    if ($want -and $map[$key] -ne '1') { throw "Missing $key on $($device.Gpu)" }
+                    if (!$want -and $map.Contains($key)) { throw "$key leaked to $($device.Gpu)" }
+                }
+            }
+        }
+        foreach ($model in 'RX 7600','RX7600M XT','RX 7700S','RX 7700 XT','RX 7800 XT','RX 7900 GRE','RX 7900 XTX') {
+            $probe = @{Gpu="AMD Radeon $model";Kind='discrete';Pci='1002:7480';DedicatedMB=8192}
+            [void](Update-ProfileAdapter $device $probe)
+            Assert-RadeonDefaults $true
+        }
+        foreach ($rules in 'Classic','Updated') {
+            $profile.ProfileRules = $rules
+            foreach ($console in 'Series S','Series X') {
+                $profile.Console = $console
+                foreach ($mode in 'Auto','Staged') {
+                    $profile.UploadMode = $mode
+                    $profile.Profile = 'RX 7000'
+                    Assert-RadeonDefaults $true
+                    $map = (Get-Launch $device $profile -ForGame).Env
+                    if ($map.JAXE_FEED_DIRECT -ne [int]($mode -eq 'Auto')) { throw 'Upload preference changed' }
+                }
+            }
+        }
+        foreach ($key in $keys) {
+            $profile.Extra = "$key=0"
+            $map = (Get-Launch $device $profile -ForGame).Env
+            foreach ($option in $keys) {
+                if ($map[$option] -ne [int]($option -ne $key)) { throw "Override $key changed $option" }
+            }
+        }
+        $profile.Extra = ''
+        $profile.UploadMode = 'Off'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.Contains('JAXE_STAGED_UPLOAD_BATCH') -or $map.JAXE_GPU_UPLOAD -ne 0 -or
+            $map.JAXE_RT_PACKED_INDICES -ne '1' -or $map.JAXE_RT_EXACT_PACKED_REUSE -ne '1') { throw 'Upload Off' }
+        $profile.UploadMode = 'Auto'
+        $profile.Extra = 'JAXE_RX7000_AUTO=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        foreach ($key in $keys) { if ($map.Contains($key)) { throw "Group opt-out left $key" } }
+        $profile.Extra = ''
+        $profile.Profile = 'Auto'
+        & {
+            # Classic keeps its detail settings, while defaults must follow the engine probe.
+            $oldClassic = $script:classicHardware
+            $oldUpdated = $script:updatedHardware
+            try {
+                $script:classicHardware = $device
+                $script:updatedHardware = $device.Clone()
+                $script:updatedHardware.Gpu = 'AMD Radeon RX 9070 XT'
+                $script:updatedHardware.Gen = 'RDNA4'
+                Assert-RadeonDefaults $false
+                $device = $script:updatedHardware
+                $script:updatedHardware = $script:classicHardware
+                $script:classicHardware = $device
+                Assert-RadeonDefaults $true
+            } finally {
+                $script:classicHardware = $oldClassic
+                $script:updatedHardware = $oldUpdated
+            }
+        }
+        $profile.Profile = 'Other'
+        Assert-RadeonDefaults $false
+        $profile.Profile = 'RX 7000'
+        $profile.Engine = 'RX 6000 build'
+        Assert-RadeonDefaults $false
+        $profile.Engine = 'Newest'
+        foreach ($name in 'AMD Radeon RX 79000','AMD Radeon 780M','AMD Radeon 890M','AMD Radeon RX 6600M','AMD Radeon RX 9070 XT','NVIDIA GeForce RTX 4070') {
+            $device.Gpu = $name
+            $device.Gen = Get-GpuGeneration $name
+            $device.IsAMD = $name.StartsWith('AMD')
+            Assert-RadeonDefaults $false
+        }
+        $device.Gpu = 'AMD Radeon RX 7900 XT'
+        $device.Gen = 'RDNA3'
+        $device.IsAMD = $false
+        Assert-RadeonDefaults $false
+        Write-Output 'RX 7000 hardware, Play, preparation, profiles and overrides passed'
+    }
     $selected = $hw.Clone()
     foreach ($name in 'AMD Radeon RX 6700 XT','AMD Radeon RX 9070 XT','AMD Radeon RX 6600M') {
         $probe = @{Gpu=$name; Kind='discrete'; DedicatedMB=8192; Pci='1002:0000'}

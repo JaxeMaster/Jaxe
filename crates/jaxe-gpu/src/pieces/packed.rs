@@ -2,8 +2,7 @@
 //! mapping or infer the original upload from a later read of title memory.
 
 pub(super) fn enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var("JAXE_RT_EXACT_PACKED_REUSE").as_deref() == Ok("1"))
+    crate::cardmem::rx7000::options().packed_reuse
 }
 
 fn word(bytes: &[u8], at: usize) -> usize {

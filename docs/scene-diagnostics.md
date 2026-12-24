@@ -2,6 +2,12 @@
 
 The renderer samples automatically. There is no new gameplay overlay. To inspect a problem later, keep the run log and use the **Quick** page in F10. A controller opens that page directly with **LB + RB + View**. Use the D-pad to move, A to choose, B to close and the bumpers to change pages. The existing View + Menu shortcut still opens settings.
 
+## RX 7000 defaults
+
+The current launcher enables all three options on supported discrete AMD Radeon RX 7000 cards using Auto or the RX 7000 profile. This includes desktop and mobile RX 7000 models with either Series S or Series X settings. The engine verifies the selected DirectX adapter. A forced profile alone does not qualify another card. Integrated Radeon graphics, RX 6000, RX 9000 and the legacy engine do not get these defaults.
+
+Auto still prefers direct uploads. Joint submissions apply only to eligible staged uploads. For a comparison, add `JAXE_RX7000_AUTO=0` to Advanced Switches and restart. Remove any individual forced values as well. To undo just one option, set `JAXE_RT_PACKED_INDICES=0`, `JAXE_RT_EXACT_PACKED_REUSE=0` or `JAXE_STAGED_UPLOAD_BATCH=0`. Remove the override and restart to restore automatic selection. Look for `RX 7000 rendering options` in the engine log. The flags describe eligibility. Check actual hits or combined submissions separately.
+
 ## Read the queue clock
 
 Bench CSV files use `NaN` for unavailable GPU queue measurements. Exclude these values when summarizing load. `submit_stood_ms` is measured separately and remains available. A measured 100% means the queue watchers observed no idle time during the interval. It does not measure shader utilization.
@@ -56,8 +62,8 @@ python -B .agents/skills/jaxe-performance/scripts/compare.py --activity $run --r
 | BC7 uploads | Cache up to 64 MiB or 512 upload-ready entries for 64 KiB to 4 MiB copies. The key includes committed content, layout and footprints. Set `JAXE_BC7_ROWS=0` to skip this cache. |
 | Texture uploads | Prefer shorter jobs within the first eight waiting reads of a frame. Older jobs retain priority. The GPU submission order and drain fallback stay intact. |
 | Geometry and descriptors | By default, the engine can reuse a completed static BLAS across submissions when its destination, geometry and immutable sources still match. Changes or uncertain ownership trigger a rebuild. Set `JAXE_STATIC_BLAS_REUSE=0` to disable cross-call reuse. Within a batch, identical vertex and index decodes can still share output. A command list can reuse an identical descriptor group after view checks. |
-| Packed BLAS inputs | Experimental, off by default. `JAXE_RT_EXACT_PACKED_REUSE=1` checks the aligned reads of the format 53 index decoder against a snapshot of the original placed upload. This can admit a mesh whose worst-case size estimate exceeds the upload. The check costs CPU time and temporary memory. All cross-call reuse conditions still apply. In a bench build, compare `rt_packed_checks` with `rt_packed_hits` for completed reuse. Unset the switch and restart to restore the conservative check. |
-| RT position copies | Experimental, off by default. `JAXE_RT_PACKED_INDICES=1` changes the shader that reads triangle indices for position copies. Leave this unset when isolating BLAS reuse. |
+| Packed BLAS inputs | `JAXE_RT_EXACT_PACKED_REUSE=1` checks the aligned reads of the format 53 index decoder against a snapshot of the original placed upload. This can admit a mesh whose worst-case size estimate exceeds the upload. The check costs CPU time and temporary memory. All cross-call reuse conditions still apply. In a bench build, compare `rt_packed_checks` with `rt_packed_hits` for completed reuse. |
+| RT position copies | `JAXE_RT_PACKED_INDICES=1` changes the shader that reads triangle indices for position copies. Keep it fixed when isolating BLAS reuse. |
 | Compiler workers | While a pipeline is awaited, reserve up to a quarter of larger pools from speculative work. Requested pipelines still run. |
 | AVX-512 | Eligible BC6/7 payloads use 16-lane arithmetic on compatible x86-64 CPUs. `JAXE_BCPACK_AVX512=0` disables the path. |
 | GPU decompression | Enabled by default for eligible 256 KiB to 2 MiB BC1 outputs. The CPU decodes entropy and folds long reference chains into checkpoints so GPU reconstruction stays within 64 reads per component. Unsupported streams, queue contention and device errors use the CPU. Set `JAXE_GPU_BCPACK=0` to disable. |
