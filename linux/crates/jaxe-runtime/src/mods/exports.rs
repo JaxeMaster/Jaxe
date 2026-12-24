@@ -61,12 +61,31 @@ pub(super) fn host(functions: &[String]) -> Result<Option<&str>, String> {
     }
 }
 
+/// Why the library at `path` cannot be a mod, if its exports tell.
+pub(super) fn refusal(path: &Path) -> Option<String> {
+    let functions = functions(path);
+    match host(&functions) {
+        Err(why) => Some(why),
+        Ok(None)
+            if functions
+                .iter()
+                .any(|name| name == "vise_core_bootstrap" || name == "vise_plugin_init") =>
+        {
+            Some("belongs to VISE; switch VISE on at the top of the Mods page instead".to_owned())
+        }
+        Ok(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    use crate::mods::{HostServices, InitEnv, discover_packages, input, save_enabled_override};
+    use crate::mods::{
+        HostServices, InitEnv, ModStatus, discover_packages, input, last_failure, missing_library,
+        save_enabled_override,
+    };
 
     use super::*;
 
@@ -98,7 +117,7 @@ mod tests {
 
     /// Libraries built with the published header, loaded as at a start.
     #[test]
-    fn a_library_loads_by_its_own_or_one_other_host_s_entry() {
+    fn a_library_loads_by_its_own_or_one_other_host_s_entry_or_says_why_not() {
         const EVENTS: &str = r#"
             static const jaxe_host_api_t *api;
             static void heard(uintptr_t user, jaxe_utf8_t name, jaxe_utf8_t payload) { api->log(api->ctx, JAXE_LOG_INFO, name); }
@@ -108,13 +127,16 @@ mod tests {
                     && host->events.emit(host->events.ctx, JAXE_UTF8_LIT("other:hud.query"), JAXE_UTF8_LIT(""), 0);
             }"#;
         let dir = tempfile::tempdir().unwrap();
-        let build = |library: &Path, code: &str| {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let gone = elsewhere.path().join("libgone.so.1");
+        let build = |library: &Path, code: &str, link: &[&str]| {
             let mut cc = Command::new("cc")
                 .args(["-shared", "-fPIC", "-I"])
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../jaxe-mod/include"))
                 .arg("-o")
                 .arg(library)
                 .args(["-x", "c", "-"])
+                .args(link)
                 .stdin(Stdio::piped())
                 .spawn()
                 .expect("invoke cc");
@@ -126,6 +148,12 @@ mod tests {
                 .unwrap();
             assert!(cc.wait().unwrap().success(), "{code}");
         };
+        build(
+            &gone,
+            "int gone(void) { return 1; }",
+            &["-Wl,-soname,libgone.so.1"],
+        );
+
         let cases = [
             (
                 "own-first",
@@ -148,27 +176,59 @@ mod tests {
                 "int other_mod_entry;",
                 Err("missing symbol jaxe_mod_entry"),
             ),
+            (
+                "vise",
+                "void vise_core_bootstrap(void) {}",
+                Err("belongs to VISE; switch VISE on"),
+            ),
+            (
+                "too-new",
+                "ENTRY(jaxe_mod_entry) { return host->size >= sizeof *host + 8; }",
+                Err("it may need a newer Jaxe"),
+            ),
+            (
+                "says-why",
+                "ENTRY(jaxe_mod_entry) { host->log(host->ctx, JAXE_LOG_ERROR, JAXE_UTF8_LIT(\"unknown title\\nat 7\")); return false; }",
+                Err("mod refused initialization: unknown title"),
+            ),
+            (
+                "needs-gone",
+                "int gone(void); ENTRY(jaxe_mod_entry) { return gone(); }",
+                Err("needs the library libgone.so.1, which"),
+            ),
         ];
         for (id, code, _) in cases {
-            build(&dir.path().join(format!("{id}.so")), code);
+            let link = ["-x", "none", gone.to_str().unwrap()];
+            build(
+                &dir.path().join(format!("{id}.so")),
+                code,
+                if id == "needs-gone" { &link } else { &[] },
+            );
             save_enabled_override(dir.path(), id, true).unwrap();
         }
+        drop(elsewhere);
 
-        let mut env = InitEnv::new(
-            dir.path(),
-            0x10000,
-            0x1000,
-            0,
-            HostServices::noop(),
-            input::InputState::new(),
-        );
+        let env = || {
+            InitEnv::new(
+                dir.path(),
+                0x10000,
+                0x1000,
+                0,
+                HostServices::noop(),
+                input::InputState::new(),
+            )
+        };
+        let mut start = env();
         let mut loaded = Vec::new();
         let plan = discover_packages(dir.path());
         for (id, _, want) in cases {
             let package = plan.all.iter().find(|package| package.id == id).unwrap();
-            let got = env
-                .open(package, package.library.as_deref().unwrap())
-                .map(|instance| loaded.push(instance));
+            let got = match &package.status {
+                ModStatus::Failed(why) => Err(why.clone()),
+                _ => start
+                    .open(package, package.library.as_deref().unwrap())
+                    .map(|instance| loaded.push(instance)),
+            };
             match want {
                 Ok(()) => assert_eq!(got, Ok(()), "{id}"),
                 Err(why) => assert!(
@@ -177,10 +237,35 @@ mod tests {
                 ),
             }
         }
-        env.finish(loaded, false, |_| Ok(()))
+        start
+            .finish(loaded, false, |_| Ok(()))
             .unwrap()
             .shutdown(false);
         let heard = std::fs::read_to_string(dir.path().join(".jaxe/logs/other.log")).unwrap();
         assert_eq!(heard, "[INFO] other:hud.level\n");
+
+        // A start that gives up on the title keeps no mod, whatever each one said.
+        assert!(
+            env()
+                .load(plan, true, |_| anyhow::bail!("another title"))
+                .is_err()
+        );
+        let why = |id: &str| last_failure(dir.path(), &dir.path().join(format!("{id}.so")));
+        assert_eq!(
+            why("own-first").as_deref(),
+            Some("Jaxe could not start any mod: another title")
+        );
+        assert_eq!(
+            why("says-why").as_deref(),
+            Some("mod refused initialization: unknown title")
+        );
+
+        let older =
+            "/usr/lib/libc.so.6: version `GLIBC_2.99' not found (required by /mods/.jaxe-mod-1)";
+        let why = missing_library(older, Path::new("/mods/.jaxe-mod-1"));
+        assert_eq!(
+            why.as_deref(),
+            Some("needs GLIBC_2.99, which is newer than this system's /usr/lib/libc.so.6")
+        );
     }
 }

@@ -48,7 +48,7 @@ Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked 
 
 ### 3. Managing Mods, Settings, and Hotkeys
 
-- **Enable / disable mods (Jaxe Launcher → Mods):** See every mod in the folder (name, version, author, description, or why it cannot load) and toggle it on or off. Newly discovered mods start disabled by default; toggles save to `.jaxe/state.toml` and take effect on the next launch.
+- **Enable / disable mods (Jaxe Launcher → Mods):** See every mod in the folder (name, version, author, description, or why it does not load: switched off, made for Windows, part of VISE, or what failed at the last start) and toggle it on or off. Newly discovered mods start disabled by default; toggles save to `.jaxe/state.toml` and take effect on the next launch.
 - **Live settings and hotkeys (F10 → Mods):** While mods are loaded, the F10 menu has a **Mods** page with each mod's typed settings (`bool`, `int`, `float`, `choice`, `button`) and hotkeys under its own name:
   - **Hotkeys:** Shows each registered action with its current keyboard and gamepad bindings. Any binding shared by two or more actions is flagged with `[Conflict]`; all conflicting actions still fire until rebound. Select a hotkey row to capture a new key combo or gamepad chord (`Esc` cancels, `Backspace` clears), persisted to `.jaxe/hotkeys.toml`.
   - **Settings:** Edit typed settings live, persisted immediately to `.jaxe/config/<mod-id>.toml`. `Y` or `Home` puts the selected setting or hotkey back to its default.

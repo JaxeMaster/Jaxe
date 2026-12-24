@@ -61,7 +61,7 @@ pub use callbacks::Callback;
 pub use config::ConfigKind;
 pub use saved_settings::{SavedSetting, SavedValue, save_setting, saved_settings};
 pub use input_ext::{PAD_MASK_LEFT_TRIGGER, PAD_MASK_RIGHT_TRIGGER};
-pub use last_load::{LastLoad, last_loads};
+pub use last_load::{LastLoad, last_failure, last_loads};
 pub use packages::{
     DiscoveredMod, HookCollision, ModFile, ModStatus, PackagePlan, data_dir,
     discover as discover_packages, inventory, save_enabled_override, switched_on,
@@ -115,7 +115,7 @@ use api::hooks::{
 };
 use api::layers::TextureLayersApi;
 use api::programs::ProgramsApi;
-use api::{ABI_VERSION, EntryFn, HostApi, LogLevel, ModCallbacks};
+use api::{ABI_MINOR, ABI_VERSION, EntryFn, HostApi, LogLevel, ModCallbacks};
 
 const MAX_LOG_BYTES: usize = 8192;
 const MAX_TOAST_BYTES: usize = 1024;
@@ -453,6 +453,8 @@ struct ModContext {
     data_dir: String,
     mod_dir: String,
     title_dir: String,
+    /// The last line the mod logged while it started: why it refused, if it does.
+    last_words: Mutex<String>,
     commands: commands::Pending,
     draw2d: draw2d::Client,
     input: input::Client,
@@ -752,6 +754,10 @@ unsafe extern "C" fn log_ffi(ctx: usize, level: u8, msg: Utf8) {
     let Some(text) = (unsafe { msg.text(MAX_LOG_BYTES) }) else {
         return;
     };
+    if !c.calls.active() {
+        let line = text.lines().next().unwrap_or_default().chars().take(200).collect();
+        *c.last_words.lock().unwrap_or_else(|e| e.into_inner()) = line;
+    }
     c.session.log_worker
         .write_line(&c.identity.id, LogLevel::from_u8(level), text);
 }
@@ -1813,6 +1819,7 @@ impl<'a> InitEnv<'a> {
             data_dir,
             mod_dir: mod_dir.to_string_lossy().into_owned(),
             title_dir: self.title_dir.clone(),
+            last_words: Mutex::default(),
             commands: Mutex::new(Some(Vec::new())),
             draw2d,
             input: self.session.input_state.client(owner_id),
@@ -1858,8 +1865,13 @@ impl<'a> InitEnv<'a> {
         if let Err(reason) = result {
             drop(commands);
             loaded.ctx.close(&self.session, None);
+            let why = std::mem::take(&mut *loaded.ctx.last_words.lock().unwrap_or_else(|e| e.into_inner()));
             let _resident_api = ManuallyDrop::new(loaded);
-            return Err(reason);
+            return Err(if why.is_empty() {
+                format!("{reason} without a reason; it may need a newer Jaxe (this one has mod interface {ABI_VERSION}.{ABI_MINOR})")
+            } else {
+                format!("{reason}: {why}")
+            });
         }
         loaded.commands = commands;
         loaded.ctx.calls.publish();
@@ -2347,7 +2359,11 @@ impl InitEnv<'_> {
         if apply_patches {
             record.write();
         }
-        self.finish(loaded, apply_patches, before_apply)
+        self.finish(loaded, apply_patches, before_apply).inspect_err(|why| {
+            if apply_patches {
+                record.none_loaded(&format!("Jaxe could not start any mod: {why:#}"));
+            }
+        })
     }
 
     fn open(&mut self, package: &DiscoveredMod, path: &Path) -> std::result::Result<Loaded, String> {
@@ -2358,7 +2374,7 @@ impl InitEnv<'_> {
         let host = exports::host(&functions)?.unwrap_or(events::HOST);
         let library = unsafe { Library::open(Some(image), RTLD_NOW | RTLD_LOCAL) }
             .map(ManuallyDrop::new)
-            .map_err(|why| failure(&why))?;
+            .map_err(|why| missing_library(&why.to_string(), image).unwrap_or_else(|| failure(&why)))?;
         if let Some(copy) = copy {
             let _resident = ManuallyDrop::new(copy.into_file());
         }
@@ -2366,6 +2382,17 @@ impl InitEnv<'_> {
             .ok_or_else(|| "missing symbol jaxe_mod_entry (and no supported legacy entrypoint)".to_owned())?;
         self.init_for(host, package, entry)
     }
+}
+
+/// The plain reason in a `dlopen` error about a library that `image` needs: this system has none, or
+/// an older one.
+fn missing_library(error: &str, image: &Path) -> Option<String> {
+    if let Some((library, _)) = error.split_once(": cannot open shared object file: No such file") {
+        return (Path::new(library) != image).then(|| format!("needs the library {library}, which this system does not have"));
+    }
+    let (library, error) = error.split_once(": version `")?;
+    let (version, _) = error.split_once("' not found")?;
+    Some(format!("needs {version}, which is newer than this system's {library}"))
 }
 
 /// Starts the helper that starts programs for mods, if `folder` holds any to load. Called before
@@ -2422,6 +2449,9 @@ pub unsafe fn load(
     ensure!(MODS.get().is_none(), "native mods already loaded");
     // Before any mod starts, and so before the card opens: see `programs`.
     let plan = discover_packages(folder);
+    for off in plan.all.iter().filter(|package| package.status == ModStatus::Disabled) {
+        tracing::info!(mod_id = off.id, "mods: switched off, so it does not load; its switch is on the launcher's Mods page");
+    }
     if plan.load_order.is_empty() {
         return Ok(());
     }
