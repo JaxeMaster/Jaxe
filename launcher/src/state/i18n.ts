@@ -1,0 +1,77 @@
+// The texts, from src/locales/*.json. English is complete; the other languages fall back to it.
+import english from "../locales/en.json" with { type: "json" };
+import { strings } from "../strings.ts";
+import { schema } from "./schema.ts";
+import { withoutStar } from "./values.ts";
+
+type Texts = Record<string, string>;
+
+const files: Record<string, () => Promise<{ default: Texts }>> = {
+  es: () => import("../locales/es.json", { with: { type: "json" } }),
+  pt: () => import("../locales/pt.json", { with: { type: "json" } }),
+  fr: () => import("../locales/fr.json", { with: { type: "json" } }),
+  ru: () => import("../locales/ru.json", { with: { type: "json" } }),
+  de: () => import("../locales/de.json", { with: { type: "json" } }),
+  tr: () => import("../locales/tr.json", { with: { type: "json" } }),
+  zhs: () => import("../locales/zhs.json", { with: { type: "json" } }),
+  zht: () => import("../locales/zht.json", { with: { type: "json" } }),
+  ko: () => import("../locales/ko.json", { with: { type: "json" } }),
+  ja: () => import("../locales/ja.json", { with: { type: "json" } }),
+};
+
+// PowerShell looks texts up without regard to case, and the languages rely on it (opt.Off also names "off").
+const table = (texts: Texts) => new Map(Object.entries(texts).map(([key, text]) => [key.toLowerCase(), text]));
+
+const fallback = table({ ...english, ...strings });
+let current = new Map<string, string>();
+let code = "en";
+
+export const languageCode = () => code;
+/** For the page's lang attribute and for upper case. */
+export const languageTag = () => ({ zhs: "zh-Hans", zht: "zh-Hant" })[code] ?? code;
+
+/** Switches to a language by the name jaxe.ini has for it. An unknown name is English. */
+export async function setLanguage(name: string): Promise<void> {
+  const next = schema.languages.find((l) => l.name.toLowerCase() === name.toLowerCase())?.code ?? "en";
+  const texts = next === "en" ? undefined : (await files[next]!()).default;
+  current = table(texts ?? {});
+  code = next;
+}
+
+const find = (key: string) => current.get(key.toLowerCase()) ?? fallback.get(key.toLowerCase());
+
+export const has = (key: string) => find(key) !== undefined;
+
+/** The text for a key with {0}, {1}, ... filled in. An unknown key shows as itself. */
+export function t(key: string, ...values: (string | number)[]): string {
+  const text = find(key) ?? key;
+  return values.length ? text.replace(/\{(\d+)\}/g, (all, n) => String(values[Number(n)] ?? all)) : text;
+}
+
+export const upper = (text: string) => text.toLocaleUpperCase(languageTag());
+
+/** A choice as a control shows it: Get-OptDisplay and Get-SliderText. The values themselves are English. */
+export function choiceText(key: string, value: string): string {
+  if (key === "Extra") return value || t("ui.empty");
+  if (key === "Theme" || key === "Language") return value;
+  if (key === "AmdNrQuickNr" && value === "On") return "AMD-NR";
+  if (key === "AmdNrQuickNr" && value === "Native Mochi") return t("nr.native");
+  if (key === "CameraFov" && value !== "Default") return `${value}×`;
+  if (code === "en") return value;
+  const plain = withoutStar(value);
+  const text = find(`opt.${plain}`) ?? plain;
+  return plain === value ? text : `★ ${text}`;
+}
+
+/** The line under a setting's name: the first sentence of its help. */
+export function hint(key: string): string {
+  const line = (find(`help.${key}`) ?? "").split("\n")[0]!.trim();
+  const sentence = /^(.+?[.!?])(\s|$)/.exec(line)?.[1];
+  return sentence && sentence.length >= 16 ? sentence : line;
+}
+
+export const helpParagraphs = (key: string) =>
+  (find(`help.${key}`) ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
