@@ -12,6 +12,8 @@ pub struct Settings {
     pub style: Style,
     pub key_binds: KeyBinds,
     pub mouse_tune: Option<Place>,
+    /// `input.mouse_invert_y`; the tuning file's `turn_invert_y` asks for the same.
+    pub mouse_invert_y: bool,
     pub rico: Rico,
 }
 

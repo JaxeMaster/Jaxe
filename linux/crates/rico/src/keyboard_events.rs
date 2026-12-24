@@ -5402,6 +5402,7 @@ mod tests {
             style: crate::settings::Style::Western,
             key_binds: crate::settings::KeyBinds::BuiltIn,
             mouse_tune: None,
+            mouse_invert_y: false,
             rico: crate::settings::Rico::default(),
         });
         REORDER_STATE.device_changes.store(0, Ordering::Relaxed);

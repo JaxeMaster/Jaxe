@@ -677,6 +677,9 @@ jaxe_core::section! {
         #[title = "Mouse sensitivity, aiming"]
         #[help = "How fast it turns while you aim."]
         pub mouse_aim_sensitivity: Sensitivity = Sensitivity::default(),
+        #[title = "Invert mouse up and down"]
+        #[help = "Moving the mouse up looks down."]
+        pub mouse_invert_y: bool = false,
         #[title = "DualSense triggers"]
         #[help = "A DualSense's triggers resist and vibrate as the game asks: off, they stay free."]
         pub adaptive_triggers: bool = true,
@@ -2253,6 +2256,7 @@ pub fn install(settings: &Settings, decided: &Decided) {
         style: s.input.style,
         key_binds: s.input.key_binds.clone(),
         mouse_tune: s.input.mouse_tune.clone(),
+        mouse_invert_y: s.input.mouse_invert_y,
         rico: s.dev.rico.clone(),
     });
     let gpus = crate::run::driver::gpus();

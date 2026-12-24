@@ -173,6 +173,7 @@ rows! {
         "Mouse": [
             "input.mouse_sensitivity" Both NextLaunch,
             "input.mouse_aim_sensitivity" Both NextLaunch,
+            "input.mouse_invert_y" Both NextLaunch,
             "input.mouse_tune" Launcher NextLaunch,
         ],
         "Controller": [

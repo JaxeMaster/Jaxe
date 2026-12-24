@@ -49,7 +49,7 @@ const PAGES: &[(&str, &[Section])] = &[
     ]),
     ("Controls", &[
         ("Input", &["input.keyboard_mouse", "input.key_binds", "title.first_person"]),
-        ("Mouse", &["input.mouse_sensitivity", "input.mouse_aim_sensitivity", "input.mouse_tune"]),
+        ("Mouse", &["input.mouse_sensitivity", "input.mouse_aim_sensitivity", "input.mouse_invert_y", "input.mouse_tune"]),
         ("Controller", &[
             "input.adaptive_triggers", "input.trigger_strength", "input.rumble_strength", "input.haptics_strength",
             "audio.controller_speaker", "input.light_bar_color", "input.light_bar_level", "input.light_bar_brightness",
