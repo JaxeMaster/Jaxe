@@ -383,7 +383,7 @@ impl App {
             let detail = error.strip_prefix(&format!("{}: ", snapshot.file().display())).unwrap_or(error);
             app.set_config_error(s(detail));
             app.set_repair_key(s(snapshot.repair.as_ref().map_or("", |(key, _)| key)));
-            app.set_profiles(view::model(view::profiles(snapshot)));
+            app.set_profiles(view::refill(app.get_profiles(), view::profiles(snapshot)));
             post(|app| app.fill_setups());
             let check_items = view::checks(snapshot);
             let is_ready = snapshot.loaded.as_ref().is_ok_and(|loaded| loaded.plan.is_ok());
@@ -684,7 +684,7 @@ impl App {
         } else {
             self.settings.set_vec(items);
         }
-        app.set_groups(strings(groups));
+        app.set_groups(view::refill(app.get_groups(), groups.into_iter().map(s).collect()));
         app.set_group(s(&group));
         app.set_show_diagnostics(state.diagnostics);
         app.set_settings_query(s(&state.query));
@@ -2500,6 +2500,55 @@ mod tests {
         app.ui.show().unwrap();
         app.app().set_page(Page::Settings);
         (surface, folder, file, app)
+    }
+
+    #[test]
+    fn picking_a_group_or_a_series_keeps_the_items_shown_so_their_motion_plays() {
+        // Arrange
+        let (surface, _folder, _file, app) = settings_window("", None, "Graphics");
+        app.ui.global::<Ink>().set_motion(true);
+        settled(&surface);
+        // The middle row of the highlight behind the sidebar's tabs, read just left of their icons.
+        let highlight = || {
+            let frame = surface.frame();
+            let shown = |y: &usize| {
+                let p = frame[y * WIDTH as usize + 24];
+                p.r.abs_diff(0x1e) <= 1 && p.g.abs_diff(0x1e) <= 1 && p.b.abs_diff(0x21) <= 1
+            };
+            let rows: Vec<usize> = (60..HEIGHT as usize - 120).filter(shown).collect();
+            (rows[0] + rows[rows.len() - 1]) / 2
+        };
+        let play = |time: u64| {
+            let start = std::time::Instant::now();
+            let mut path = vec![highlight()];
+            while start.elapsed() < std::time::Duration::from_millis(time) {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+                path.push(highlight());
+            }
+            path
+        };
+        let first = *play(400).last().unwrap();
+        let groups: Vec<_> = app.app().get_groups().iter().collect();
+        let model = app.app().get_groups();
+        let far = groups.iter().rev().find(|group| *group != "Graphics").unwrap().clone();
+
+        // Act
+        app.app().invoke_select_group(far);
+        let path = play(500);
+
+        // Assert
+        assert!(model == app.app().get_groups(), "the tabs were made anew");
+        let last = *path.last().unwrap();
+        assert!(first.abs_diff(last) > 60, "{first} to {last}");
+        let between = path.iter().filter(|&&y| y.abs_diff(first) > 8 && y.abs_diff(last) > 8).count();
+        assert!(between > 2, "it jumped: {path:?}");
+
+        let setups = app.ui.global::<jaxe_gui::Setups>();
+        app.fill_setups();
+        let series = setups.get_series();
+        app.state.borrow_mut().profile = Some("rx9000".to_owned());
+        app.fill_setups();
+        assert!(series == setups.get_series(), "the cards were made anew");
     }
 
     #[test]

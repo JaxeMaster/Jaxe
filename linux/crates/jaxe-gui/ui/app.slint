@@ -1,5 +1,5 @@
 // `jaxe gui`. Rust fills the App global from the settings, the plan of a run and what is installed.
-import { Ink, Motion, Theme, Locale, Pressable, Glyph, Action, ActionKind, Card, Toggle, Select, Slider, Pill, PillVariant, Icon, TextLink, MonoText, TextField, PrimaryButton, Segmented, Row, Tab, IconButton, PageTitle, SectionTitle, BodyText, Caption } from "kit.slint";
+import { Ink, Motion, Theme, Locale, Pressable, Glyph, Action, ActionKind, Card, Toggle, Select, Slider, Pill, PillVariant, Icon, TextLink, MonoText, TextField, ColourRun, RowWash, PrimaryButton, Segmented, Row, Tab, IconButton, PageTitle, SectionTitle, BodyText, Caption } from "kit.slint";
 import { ModsPage, Mods, ModRow } from "mods.slint";
 export { Mods, ModRow }
 import { Setups, SeriesRow, SlotsCard } from "setups.slint";
@@ -379,11 +379,15 @@ component QuickSettingsPicker inherits Pressable {
         border-width: Ink.focus-visible && parent.has-focus ? 2px : 1px;
         border-color: Ink.focus-visible && parent.has-focus ? Ink.focus : Ink.line.transparentize(15%);
         animate background { duration: Motion.quick; easing: Motion.ease-hover; enabled: Ink.motion; }
+        property <bool> lit: App.free && (parent.hovered || root.menu-open);
+        property <color> fg: self.lit ? Ink.accent : App.free ? Ink.text : Ink.disabled;
+        property <color> icon-fg: self.lit ? Ink.accent : App.free ? Ink.muted : Ink.disabled;
+        animate fg, icon-fg { duration: Motion.quick; easing: Motion.ease-hover; enabled: Ink.motion; }
         HorizontalLayout {
             alignment: center; padding-left: Ink.space-3; padding-right: Ink.space-3; spacing: Ink.space-2;
-            VerticalLayout { alignment: center; Glyph { name: "sliders"; colour: App.free ? Ink.muted : Ink.disabled; width: Ink.icon-size; height: Ink.icon-size; } }
-            Text { text: "Quick settings"; color: App.free ? Ink.text : Ink.disabled; font-size: Ink.body-size; font-weight: Ink.semibold; vertical-alignment: center; }
-            VerticalLayout { alignment: center; Glyph { name: "chevron-down"; colour: App.free ? Ink.muted : Ink.disabled; width: Ink.icon-size; height: Ink.icon-size; } }
+            VerticalLayout { alignment: center; Glyph { name: "sliders"; colour: icon-fg; width: Ink.icon-size; height: Ink.icon-size; } }
+            Text { text: "Quick settings"; color: fg; font-size: Ink.body-size; font-weight: Ink.semibold; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Glyph { name: "chevron-down"; colour: icon-fg; width: Ink.icon-size; height: Ink.icon-size; } }
         }
     }
     menu := PopupWindow {
@@ -840,7 +844,7 @@ component SavedField inherits TextField {
 
 // One setting: title with its layer, one help line, and the control in the fixed right-hand column. The row grows
 // for a custom value or a wide path field.
-component SettingRow inherits Rectangle {
+component SettingRow inherits TouchArea {
     in property <SettingItem> item;
     in property <bool> divider: true;
     in property <bool> picked;
@@ -854,6 +858,7 @@ component SettingRow inherits Rectangle {
         x: -Ink.space-4; width: parent.width + Ink.space-4 * 2; border-radius: Ink.control-radius;
         background: root.picked ? Ink.selected : transparent;
     }
+    RowWash { x: -Ink.space-4; width: parent.width + Ink.space-4 * 2; height: parent.height; border-radius: Ink.control-radius; on: root.has-hover; }
     if root.divider: Rectangle { y: parent.height - 1px; height: 1px; background: Ink.line-soft; }
     // The text spans the row with room kept for the control, so a wrapped help line measures its height at the
     // width it really has; the control column sits over that room.
@@ -2338,6 +2343,7 @@ component CleanupModal inherits Rectangle {
 global Shell {
     out property <color> side: Ink.well;
     out property <length> side-width: 228px;
+    out property <length> tab-radius: 11px;
 }
 
 // The jaxe badge: a rounded square in the accent with the j, then "jaxe" and a small accent plus.
@@ -2361,23 +2367,83 @@ component SideGroup inherits Text {
     height: 30px; vertical-alignment: bottom;
 }
 
+// The selected tab's shape: a soft fill with the accent along its rounded left edge.
+component TabHighlight inherits Rectangle {
+    Rectangle { x: 0px; width: Shell.tab-radius; clip: true;
+        Rectangle { x: 0px; width: root.width; height: root.height; border-radius: Shell.tab-radius; background: Ink.accent; }
+    }
+    Rectangle { x: 3px; width: parent.width - 3px; border-radius: Shell.tab-radius; background: Ink.control; }
+}
+
+// The one highlight behind the sidebar's tabs, which glides to the tab picked. The selected tab says where it is; it
+// jumps there when it was hidden or when only the layout moved.
+global Glide {
+    // The top of the list the tabs are in, on the window.
+    in property <length> base;
+    in property <bool> shown;
+    property <length> from;
+    property <length> to;
+    property <bool> moving;
+    property <duration> started;
+    property <duration> seen;
+    property <float> left: root.moving ? 1 - clamp((animation-tick() - root.started) / 280ms, 0, 1) : 0;
+    out property <length> y: root.to + (root.from - root.to) * root.left * root.left * root.left;
+    out property <length> height: 36px;
+    out property <bool> running: root.moving;
+    // Hidden since it was last placed.
+    in-out property <bool> placed;
+    public function place(at: length, tall: length) {
+        root.to = at; root.height = tall;
+    }
+    public function pick(at: length, tall: length) {
+        if Ink.motion && root.placed && at != root.to {
+            root.from = root.y;
+            root.started = animation-tick();
+            root.seen = root.started;
+            root.moving = true;
+        }
+        root.placed = true;
+        root.place(at, tall);
+    }
+    // Before each frame while it moves: a long frame does not eat the way, as in Run.
+    public function step() {
+        if animation-tick() - root.seen > 40ms { root.started += animation-tick() - root.seen - 16ms; }
+        root.seen = animation-tick();
+        if animation-tick() - root.started >= 280ms { root.moving = false; }
+    }
+}
+
 component SideItem inherits Pressable {
     in property <string> label;
     in property <string> icon;
     in property <bool> selected;
     in property <string> count;
     height: 36px;
-    feedback-radius: Ink.control-radius;
+    feedback: false;
+    feedback-radius: Shell.tab-radius;
     accessible-role: tab; accessible-label: Locale.t(root.label); accessible-item-selected: root.selected;
+    property <length> place: root.absolute-position.y - Glide.base;
+    init => { if root.selected { Glide.place(root.place, root.height); Glide.placed = true; } }
+    changed place => { if root.selected { Glide.place(root.place, root.height); } }
+    changed selected => { if root.selected { Glide.pick(root.place, root.height); name-run.play(); } }
+    // Chosen again: the name runs once more.
+    changed clicks => { if root.selected { name-run.play(); } }
+    name-run := ColourRun {}
+    property <bool> lit: root.hovered && !root.selected;
     Rectangle {
-        border-radius: Ink.control-radius;
-        background: root.selected ? Ink.accent.transparentize(85%) : transparent;
-        border-width: root.selected ? 1px : 0px; border-color: Ink.accent.transparentize(70%);
-        if root.selected: Rectangle { x: 0px; width: 3px; height: 18px; border-radius: 1.5px; background: Ink.accent; }
+        border-radius: Shell.tab-radius; background: Ink.raised;
+        opacity: root.lit ? 1 : 0;
+        animate opacity { duration: root.lit ? 150ms : 250ms; easing: Motion.ease-cubic; enabled: Ink.motion; }
+    }
+    // Without motion the tab draws its own highlight, so a still picture never depends on the glide.
+    if root.selected && !Ink.motion: TabHighlight {}
+    Rectangle {
         HorizontalLayout {
+            x: root.hovered ? 3px : 0px; width: parent.width;
+            animate x { duration: root.hovered ? 180ms : 250ms; easing: Motion.ease-cubic; enabled: Ink.motion; }
             padding-left: Ink.space-3 + 2px; padding-right: Ink.space-3; spacing: Ink.space-3;
-            VerticalLayout { alignment: center; Glyph { name: root.icon; colour: root.selected ? Ink.text : Ink.muted; } }
-            Text { text: Locale.t(root.label); color: root.selected ? Ink.text : Ink.muted; font-size: Ink.label-size;
+            VerticalLayout { alignment: center; Glyph { name: root.icon; colour: root.selected || root.lit ? Ink.text : Ink.muted; } }
+            Text { text: Locale.t(root.label); color: root.selected ? name-run.colour : root.lit ? Ink.text : Ink.muted; font-size: Ink.label-size;
                 font-weight: root.selected ? Ink.semibold : Ink.regular; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
             if root.count != "": Text { text: root.count; color: Ink.disabled; font-size: 12px; vertical-alignment: center; }
         }
@@ -2391,6 +2457,10 @@ component ModsItem inherits SideItem {
 component Sidebar inherits Rectangle {
     width: Shell.side-width;
     background: Shell.side;
+    // Whether the page shown has a tab; a search has none.
+    property <bool> any-tab: App.page == Page.home || App.page == Page.mods || App.page == Page.updates || App.page == Page.fixes
+        || App.main-tab == 3 || (App.page == Page.settings && !App.settings-searching && App.groups.length > 0);
+    changed any-tab => { if !root.any-tab { Glide.placed = false; } }
     Rectangle { x: parent.width - 1px; width: 1px; background: Ink.line-soft; }
     pure function group-icon(g: string) -> string {
         return g == "Graphics" ? "monitor" : g == "Detail" ? "contrast" : g == "Frame generation" ? "gauge"
@@ -2403,7 +2473,16 @@ component Sidebar inherits Rectangle {
             vertical-stretch: 1;
             min-height: 120px; max-height: 100000px;
             content-height: nav.preferred-height;
+            if Ink.motion: TabHighlight {
+                x: Ink.space-3; width: parent.width - Ink.space-3 * 2; y: Glide.y; height: Glide.height;
+                opacity: root.any-tab ? 1 : 0;
+                animate opacity { duration: 150ms; easing: linear; enabled: Ink.motion; }
+            }
+            Timer { interval: 8ms; running: Glide.running; triggered => { Glide.step(); } }
             nav := VerticalLayout {
+                init => { Glide.base = self.absolute-position.y; }
+                property <length> top: self.absolute-position.y;
+                changed top => { Glide.base = self.top; }
                 padding-left: Ink.space-3; padding-right: Ink.space-3; spacing: 2px;
                 SideItem { label: "Play"; icon: "play"; selected: App.page == Page.home; activate => { App.navigate(Page.home); } }
                 HorizontalLayout { padding-left: Ink.space-3; padding-top: Ink.space-2; SideGroup { text: Locale.t("Settings"); } }
@@ -2469,12 +2548,19 @@ component TopBar inherits Rectangle {
 
 component Eyebrow inherits Text { color: Ink.disabled; font-size: 12px; font-weight: Ink.semibold; letter-spacing: 0.6px; }
 
-component QuickRow inherits Rectangle {
+component QuickRow inherits TouchArea {
+    // The first and last row round their wash to the card's corners.
+    in property <bool> first;
     in property <string> icon;
     in property <string> title;
     in property <string> detail;
     in property <bool> divider: true;
     min-height: 68px;
+    RowWash {
+        x: 1px; y: root.first ? 1px : 0px; width: parent.width - 2px; height: parent.height - self.y - (root.divider ? 0px : 1px); on: root.has-hover;
+        border-top-left-radius: root.first ? Ink.card-radius - 1px : 0px; border-top-right-radius: self.border-top-left-radius;
+        border-bottom-left-radius: root.divider ? 0px : Ink.card-radius - 1px; border-bottom-right-radius: self.border-bottom-left-radius;
+    }
     if root.divider: Rectangle { y: parent.height - 1px; height: 1px; background: Ink.line-soft; }
     HorizontalLayout {
         padding-left: Ink.space-4; padding-right: Ink.space-4; padding-top: Ink.space-3; padding-bottom: Ink.space-3; spacing: Ink.space-4;
@@ -2536,7 +2622,7 @@ component PlayPage inherits Rectangle {
                     VerticalLayout { spacing: Ink.space-3; horizontal-stretch: 1; alignment: start;
                         Eyebrow { text: Locale.t("QUICK SETUP"); }
                         Card { VerticalLayout {
-                            QuickRow { icon: "activity"; title: "Detect best settings for this PC"; detail: "Reads this PC's graphics card and picks the profile, upscaler and frame-rate cap that suit it.";
+                            QuickRow { first: true; icon: "activity"; title: "Detect best settings for this PC"; detail: "Reads this PC's graphics card and picks the profile, upscaler and frame-rate cap that suit it.";
                                 Action { label: "Detect now"; icon: "activity"; enabled: Setups.free && App.free; activate => { Setups.detect(); } } }
                             QuickRow { icon: "gauge"; title: "Test fps (benchmark)"; detail: "Starts the game once with fixed benchmark settings to measure fps. Your own settings stay as they are.";
                                 HorizontalLayout { spacing: Ink.space-2;
