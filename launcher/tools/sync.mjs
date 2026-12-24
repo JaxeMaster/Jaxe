@@ -1,0 +1,81 @@
+// Regenerates schema/settings.json and src/locales/*.json from release/jaxe.ps1 and release/launcher/*.ps1.
+//
+//   pnpm sync           writes the files
+//   pnpm sync --check   only reports files that are out of date (exit code 1)
+//
+// Run it after a change to the PowerShell launcher's settings, texts or themes. tests/sync.test.mjs runs the check.
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { runScript } from "./powershell.mjs";
+
+const launcher = join(dirname(fileURLToPath(import.meta.url)), "..");
+const release = join(launcher, "..", "release");
+
+/** Everything the PowerShell launcher declares, read from its source. */
+export function extract() {
+  const dir = mkdtempSync(join(tmpdir(), "jaxe-sync-"));
+  try {
+    const out = join(dir, "launcher.json");
+    runScript(join(launcher, "tools", "extract.ps1"), ["-Release", release, "-Out", out]);
+    return JSON.parse(readFileSync(out, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Two spaces, with lists of plain values and small objects on one line, so a changed choice is a one-line diff.
+function format(value, indent = "") {
+  const flat = JSON.stringify(value);
+  if (value === null || typeof value !== "object") return flat;
+  const items = Array.isArray(value) ? value : Object.values(value);
+  const plain = items.every((v) => v === null || typeof v !== "object");
+  if (!items.length || (plain && Array.isArray(value))) return Array.isArray(value) ? `[${items.map((v) => JSON.stringify(v)).join(", ")}]` : "{}";
+  const deeper = `${indent}  `;
+  const lines = Array.isArray(value)
+    ? value.map((v) => deeper + format(v, deeper))
+    : Object.entries(value).map(([k, v]) => `${deeper}${JSON.stringify(k)}: ${format(v, deeper)}`);
+  const [open, close] = Array.isArray(value) ? "[]" : "{}";
+  return `${open}\n${lines.join(",\n")}\n${indent}${close}`;
+}
+
+/** The generated files by path, relative to launcher/. */
+export function generate() {
+  const { locales, ...schema } = extract();
+  const files = { "schema/settings.json": `${format(schema)}\n` };
+  for (const [code, texts] of Object.entries(locales)) {
+    const sorted = Object.fromEntries(Object.entries(texts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+    files[`src/locales/${code}.json`] = `${JSON.stringify(sorted, null, 2)}\n`;
+  }
+  return files;
+}
+
+/** The files on disk that differ from what the source gives now. */
+export function stale(files = generate()) {
+  const names = Object.keys(files).filter((name) => {
+    const path = join(launcher, name);
+    return !existsSync(path) || readFileSync(path, "utf8").replaceAll("\r\n", "\n") !== files[name];
+  });
+  const extra = readdirSync(join(launcher, "src", "locales"))
+    .map((name) => `src/locales/${name}`)
+    .filter((name) => !(name in files));
+  return [...names, ...extra];
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const files = generate();
+  const changed = stale(files);
+  if (process.argv.includes("--check")) {
+    if (changed.length) {
+      console.error(`Out of date: ${changed.join(", ")}. Run "pnpm sync" in launcher/.`);
+      process.exit(1);
+    }
+    console.log("The schema and the translations match release/jaxe.ps1.");
+  } else {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(launcher, name), text);
+    console.log(changed.length ? `Updated ${changed.join(", ")}` : "Nothing changed.");
+    const orphans = changed.filter((name) => !(name in files));
+    if (orphans.length) console.log(`Not made from the source any more, delete: ${orphans.join(", ")}`);
+  }
+}
