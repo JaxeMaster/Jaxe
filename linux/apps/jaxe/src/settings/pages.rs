@@ -18,7 +18,10 @@ const PAGES: &[(&str, &[Section])] = &[
             "display.upscaler", "display.fsr4_model", "display.upscaler_quality", "display.dlss_preset",
             "display.ray_reconstruction", "display.ray_regeneration", "display.anti_aliasing",
         ]),
-        ("Frame rate", &["display.frame_interval", "display.frame_latency"]),
+        ("Frame rate", &[
+            "display.frame_interval", "display.frame_latency", "display.paused_fps", "display.loading_fps",
+            "display.background_fps",
+        ]),
         ("Memory and stability", &["run.keep_free", "run.compile_keep_free", "run.swap_max"]),
     ]),
     ("Detail", &[

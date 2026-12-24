@@ -46,6 +46,9 @@ static ROWS: Mutex<Vec<Item>> = Mutex::new(Vec::new());
 pub(super) const LISTED: &[&str] = &[
     "title.first_person",
     "display.frame_latency",
+    "display.paused_fps",
+    "display.loading_fps",
+    "display.background_fps",
     "display.hud",
     "display.hdr_peak",
     "display.hdr_ui_white",

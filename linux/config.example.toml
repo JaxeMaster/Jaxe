@@ -15,6 +15,9 @@
 # fullscreen = true              # default: false
 # frame_start = "present_timed"  # what holds a frame's beginning: "off", "present_timed" or "anti_lag" (AMD Anti-Lag 2); default: "anti_lag"
 # frame_latency = 2              # frames the card may still be drawing: 2 records the next frame while the card draws the one before, at one frame more latency, and runs with frame_start "off" or "present_timed" ("anti_lag" steps aside); default: 1
+# paused_fps = 60                # the most frames a second in the pause menu, the map and the title's settings: 15, 30, 60, 90 or 120; default: 0 (the monitor's refresh rate); changes apply on the next launch
+# loading_fps = 60               # the same in the start menu and until the world is there; default: 0 (the usual cap); changes apply on the next launch
+# background_fps = 15            # the most frames a second while another window has the keyboard: 5, 15, 30 or 60; default: 0 (no cap); changes apply on the next launch
 # refresh_slots = true           # frame generation presents one frame per refresh, mid-slot, so a compositor that keeps only the newest frame (niri) shows them all; default: false
 # upscaler = "fsr4"              # "title" (the title's own), "fsr4", "fsr3" or "off"; default: "title"; FSR needs AMD's DLLs: jaxe setup fsr4
 # upscaler_quality = "quality"   # "native", "ultra_quality", "quality", "balanced", "performance" or "ultra_performance"; default: "quality"

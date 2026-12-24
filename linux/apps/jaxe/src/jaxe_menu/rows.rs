@@ -299,6 +299,9 @@ fn picture() -> Vec<Row> {
         ),
         Some(switch(shared::REFRESH_SLOTS, SID_REFRESH_SLOTS, draft::refresh_slots(), draft::set_refresh_slots)),
         listed("display.frame_latency"),
+        listed("display.paused_fps"),
+        listed("display.loading_fps"),
+        listed("display.background_fps"),
     ];
 
     let far = |key, sid, now, range, set: fn(f32)| {

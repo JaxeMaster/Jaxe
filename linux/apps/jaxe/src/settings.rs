@@ -213,6 +213,15 @@ jaxe_core::section! {
         #[title = "Frames in flight"]
         #[help = "1 shows your moves soonest. 2 can raise the frame rate, one frame later."]
         pub frame_latency: FrameLatency = FrameLatency::default(),
+        #[title = "Frame rate while paused"]
+        #[help = "The most in the pause menu, the map and the game's settings. Off: as many as the monitor shows."]
+        pub paused_fps: RestFps = RestFps(0),
+        #[title = "Frame rate while loading"]
+        #[help = "The most in the start menu and until you are in the world. Off keeps the usual cap."]
+        pub loading_fps: RestFps = RestFps(0),
+        #[title = "Frame rate in the background"]
+        #[help = "The most while you use another window, so the card and processor rest. The game keeps running."]
+        pub background_fps: BackgroundFps = BackgroundFps(0),
         #[title = "Render scale (game's own)"]
         #[help = "For the game's own upscaler: 0.5 to 1.0 of the output size, in place of the upscale quality."]
         pub render_scale: Option<RenderScale> = None,
@@ -403,6 +412,12 @@ picked!(
     /// `display.texture_filtering`: the title's anisotropic samplers filter at this level or their own, whichever is higher.
     TextureFiltering [1 => "Game's own", 4 => "4x", 8 => "8x", 16 => "16x"]
 );
+
+picked!(
+    /// `display.paused_fps` and `display.loading_fps`.
+    RestFps [0 => "Off", 15 => "15 FPS", 30 => "30 FPS", 60 => "60 FPS", 90 => "90 FPS", 120 => "120 FPS"]
+);
+picked!(BackgroundFps [0 => "Off", 5 => "5 FPS", 15 => "15 FPS", 30 => "30 FPS", 60 => "60 FPS"]);
 
 picked!(RecordingThreads [5 => "5", 6 => "6", 7 => "7", 8 => "8"]);
 
@@ -2194,6 +2209,11 @@ fn gpu_settings(
         }),
         frame_start: s.display.frame_start,
         frame_latency: s.display.frame_latency,
+        rest: jaxe_gpu::settings::RestCaps {
+            paused: s.display.paused_fps.0,
+            loading: s.display.loading_fps.0,
+            background: s.display.background_fps.0,
+        },
         texture_filtering: s.display.texture_filtering.0,
         discard: jaxe_gpu::settings::Discard {
             zero: s.dev.discard_zero,

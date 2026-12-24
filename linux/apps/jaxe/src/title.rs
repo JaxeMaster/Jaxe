@@ -517,7 +517,7 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
     let output = (report.output[0], report.output[1]);
     let renderer = crate::frame_input::session(
         jaxe_gpu::frame::DisplayState { listed_wide: applied.listed_wide, interval_ms: interval },
-        scaling, display.upscaler, output,
+        scaling, display.upscaler, output, hooks.is_some().then_some(base),
     ).begin().context("a renderer is already active")?;
     let boot_render = scaling.reserve(output, plan.display.menu.is_some());
     let render = if shared && fsr4_applied {

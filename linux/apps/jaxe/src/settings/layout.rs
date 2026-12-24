@@ -88,6 +88,9 @@ rows! {
             "display.frame_start" Both Live,
             "display.frame_warp" Launcher NextLaunch,
             "display.frame_latency" Both NextLaunch,
+            "display.paused_fps" Both NextLaunch,
+            "display.loading_fps" Both NextLaunch,
+            "display.background_fps" Both NextLaunch,
         ],
         "Picture": [
             "display.gamma" Both Live,

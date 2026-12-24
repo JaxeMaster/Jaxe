@@ -59,6 +59,7 @@ pub struct Settings {
     pub frame_start: FrameStart,
     /// `display.frame_latency`: how many frames may be on the card at once (see [`FrameLatency`]).
     pub frame_latency: FrameLatency,
+    pub rest: RestCaps,
     /// `display.texture_filtering`: the least anisotropy of the title's anisotropic samplers; 1 leaves them at their own.
     pub texture_filtering: u32,
     pub discard: Discard,
@@ -296,6 +297,14 @@ jaxe_core::choices!(Dlss {
     Dlss::M => "Preset M",
 });
 
+/// `display.paused_fps`, `display.loading_fps` and `display.background_fps`: the most frames a second meanwhile, 0 for no cap.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestCaps {
+    pub paused: u32,
+    pub loading: u32,
+    pub background: u32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Hdr {
     pub on: bool,
@@ -356,6 +365,7 @@ impl Settings {
             dlssg: None,
             frame_start: FrameStart::default(),
             frame_latency: FrameLatency::default(),
+            rest: RestCaps::default(),
             texture_filtering: 16,
             discard: Discard::default(),
             marks: false,
