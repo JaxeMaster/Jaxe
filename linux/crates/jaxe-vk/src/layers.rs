@@ -189,7 +189,8 @@ pub(crate) fn frame_bytes(width: u32, height: u32, available: usize) -> Option<u
 pub(crate) struct Stack {
     scene: Vec<Layer<Arc<[u8]>>>,
     surface: Layer<Weak<LayeredFrame>>,
-    banners: [Layer<Notice>; 3],
+    /// Each with whether it was asked for glass; one that could not be painted for it is solid, until the menu changes.
+    banners: [Layer<(Notice, bool)>; 3],
     extent: (u32, u32),
     /// The F10 menu is painted for the glass the composer draws behind it.
     glass: bool,
@@ -240,7 +241,8 @@ impl Stack {
         for (layer, notice) in self.banners.iter_mut().zip(panels.banners) {
             layer.prepare(pass, |layer| {
                 let notice = notice?;
-                let painted = |i: &Image<Notice>| i.key.matches(&notice) && i.area.glass.is_some() == (glass && notice.takes_glass());
+                let glass = glass && notice.takes_glass();
+                let painted = |i: &Image<(Notice, bool)>| i.key.0.matches(&notice) && i.key.1 == glass;
                 if !resized && layer.current.as_ref().is_some_and(painted) {
                     return layer.current.take();
                 }
@@ -250,12 +252,12 @@ impl Stack {
                         // The solid panel rather than none.
                         Some(None) => notice.paint(pass.extent, false),
                         // The picture before it stays until this one is painted.
-                        None => return layer.current.take().filter(|i| !resized && matches!(i.key, Notice::Menu(_))),
+                        None => return layer.current.take().filter(|i| !resized && matches!(i.key.0, Notice::Menu(_))),
                     },
                     _ => notice.paint(pass.extent, glass),
                 };
-                let (size, placement, pixels, glass) = painted?;
-                layer.upload(pass, notice, Area { glass, ..Area::full(placement) }, 28, size, pixels.as_flattened())
+                let (size, placement, pixels, behind) = painted?;
+                layer.upload(pass, (notice, glass), Area { glass: behind, ..Area::full(placement) }, 28, size, pixels.as_flattened())
             });
         }
         let mut frames = frame
@@ -359,5 +361,44 @@ fn layered_retired_images_stay_alive_until_their_last_using_slot_recycles() {
     present(1, 16);
     assert!(first.upgrade().is_none());
     assert!(next.upgrade().is_some());
+    stack.destroy();
+}
+
+/// Where sums are checked, one that overflows stops the painter for glass and not the one for the solid panel.
+#[cfg(debug_assertions)]
+#[test]
+fn a_menu_that_cannot_be_painted_for_glass_is_painted_solid_once() {
+    use jaxe_core::f10::{Panel, Row, Span, Tone};
+    static MENU: std::sync::LazyLock<Arc<Panel>> = std::sync::LazyLock::new(|| {
+        let span = |column, text: &str| Span { column, text: text.into(), tone: Tone::Text };
+        Arc::new(Panel { columns: 8, rows: vec![Row::Text(vec![span(0, "jaxe"), span(usize::MAX, "")])], sheet: None })
+    });
+    let ctx = VkContext::global().unwrap();
+    let frame = crate::frame::FrameContext {
+        panels: Some(|| Panels { surface: None, banners: [Some(Notice::Menu(MENU.clone())), None, None] }),
+        ..Default::default()
+    };
+    let mut stack = Stack::new(1);
+    stack.set_glass(true);
+    let uploads = |stack: &mut Stack| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        stack.banners[0].staging[0] = None;
+        let extent = VkExtent2D { width: 640, height: 360 };
+        ctx.submit_one_shot(ctx.graphics_queue(), |cmd| {
+            stack.prepare(ctx, cmd, 0, extent, &frame);
+            Ok(())
+        })
+        .unwrap();
+        stack.banners[0].staging[0].is_some()
+    };
+    let from = std::time::Instant::now();
+    while !uploads(&mut stack) {
+        assert!(from.elapsed() < std::time::Duration::from_secs(20), "it never came");
+    }
+    assert!(stack.banners()[0].is_some(), "the solid panel is shown");
+    let again = (0..30).filter(|_| uploads(&mut stack)).count();
+    assert_eq!(again, 0, "presents that painted and uploaded it again");
+    stack.set_glass(false);
+    assert!(uploads(&mut stack) && !uploads(&mut stack), "without glass it is asked for once more");
     stack.destroy();
 }
