@@ -59,6 +59,8 @@ pub struct Settings {
     pub frame_start: FrameStart,
     /// `display.frame_latency`: how many frames may be on the card at once (see [`FrameLatency`]).
     pub frame_latency: FrameLatency,
+    /// `display.texture_filtering`: the least anisotropy of the title's anisotropic samplers; 1 leaves them at their own.
+    pub texture_filtering: u32,
     pub discard: Discard,
     /// `dev.marks`: per-call GPU breadcrumbs (`VK_AMD_buffer_marker`) and hung-call sampler.
     pub marks: bool,
@@ -354,6 +356,7 @@ impl Settings {
             dlssg: None,
             frame_start: FrameStart::default(),
             frame_latency: FrameLatency::default(),
+            texture_filtering: 16,
             discard: Discard::default(),
             marks: false,
             fast_shaders: Some(true),

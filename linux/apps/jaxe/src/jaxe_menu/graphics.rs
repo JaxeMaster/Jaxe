@@ -51,6 +51,7 @@ pub(super) const LISTED: &[&str] = &[
     "display.hdr_ui_white",
     "display.render_scale",
     "display.load_ray_tracing",
+    "display.texture_filtering",
     "input.keyboard_mouse",
     "input.background_gamepad",
     "input.buttons.a",

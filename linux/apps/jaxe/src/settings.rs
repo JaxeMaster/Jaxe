@@ -307,6 +307,9 @@ jaxe_core::section! {
         #[title = "Texture detail"]
         #[help = "Each level down takes about three quarters off the nearest textures' memory on the card."]
         pub texture_detail: TextureDetail = TextureDetail::Full,
+        #[title = "Texture filtering"]
+        #[help = "Keeps roads, ground and walls sharp when seen at a flat angle. The game's own is 2x to 8x."]
+        pub texture_filtering: TextureFiltering = TextureFiltering(16),
         #[title = "Prepare ray tracing"]
         #[help = "Off saves video memory, and ray tracing stays off for the whole session."]
         pub load_ray_tracing: bool = true,
@@ -395,6 +398,11 @@ macro_rules! picked {
         jaxe_core::choices!($name { $($name($value) => $label),+ });
     };
 }
+
+picked!(
+    /// `display.texture_filtering`: the title's anisotropic samplers filter at this level or their own, whichever is higher.
+    TextureFiltering [1 => "Game's own", 4 => "4x", 8 => "8x", 16 => "16x"]
+);
 
 picked!(RecordingThreads [5 => "5", 6 => "6", 7 => "7", 8 => "8"]);
 
@@ -2186,6 +2194,7 @@ fn gpu_settings(
         }),
         frame_start: s.display.frame_start,
         frame_latency: s.display.frame_latency,
+        texture_filtering: s.display.texture_filtering.0,
         discard: jaxe_gpu::settings::Discard {
             zero: s.dev.discard_zero,
             poison: s.dev.discard_poison.clone(),

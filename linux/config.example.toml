@@ -21,6 +21,7 @@
 # vignette = false               # false removes both the vignette and the screen colour gradient; default: true
 # depth_of_field = false         # blur outside the camera's focus; default: true; changes apply on the next launch
 # fast_shaders = true            # "auto" (default) swaps in the faster rewrites that suit the card; true swaps in all of them; false none; changes apply on the next launch
+# texture_filtering = 8          # anisotropic filtering of the title's textures, at this level or their own if higher: 1 (the title's own), 4, 8 or 16; default: 16; changes apply on the next launch
 # heat_haze = true               # keep the title's atmospheric distortion from hot air (default on, changes live)
 # rain_fix = true                # bring back missing rain in free roam; missions and cutscenes keep their own weather (default on, changes live)
 # lens_flare = 0.5               # the lens flare of bright lights and the halos round lamps, from 0 (none) to 1; default: 1; changes live

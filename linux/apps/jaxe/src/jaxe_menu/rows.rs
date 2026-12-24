@@ -309,6 +309,7 @@ fn picture() -> Vec<Row> {
     };
     let detail = [
         Some(numbered(shared::TEXTURE_DETAIL, SID_TEX_DETAIL, draft::texture_detail(), 2, value_name::<TextureDetail>, draft::set_texture_detail)),
+        listed("display.texture_filtering"),
         Some(far(shared::LOD_SCALE, SID_LOD, draft::lod_scale(), config::LOD_STEPS, draft::set_lod_scale)),
         Some(far(shared::GRASS_LOD, SID_GRASS, draft::grass_lod(), config::GRASS_STEPS, draft::set_grass_lod)),
         tree_lod::available().then(|| {

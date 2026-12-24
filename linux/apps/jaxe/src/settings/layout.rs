@@ -138,6 +138,7 @@ rows! {
         ],
         "Detail": [
             "display.texture_detail" Both Live,
+            "display.texture_filtering" Both NextLaunch,
             "graphics.lod_scale" Both Live,
             "graphics.grass_lod" Both Live,
             "display.tree_lod_distance" Both Live,
