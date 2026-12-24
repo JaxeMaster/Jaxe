@@ -57,9 +57,10 @@ Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked 
 
 ## Writing a Native Mod (ABI v1)
 
-A working native mod lives alongside this guide:
+Working native mods live alongside this guide:
 
 - [`mods/example-mod/`](example-mod/) — Minimal Rust mod with `declare_mod!`, typed settings (`bool`, `float`, `choice`, `button`), a hotkey action (`Ctrl+F7`), toasts, an overlay badge, and `tick`.
+- [`mods/kerosene/`](kerosene/) — Kerosene, a C++ mod menu written for Windows, ported: natives, script fibers, overlay, input and detours over the C ABI.
 
 ### Package Manifest (`mod.toml`)
 
