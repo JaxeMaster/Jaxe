@@ -55,6 +55,12 @@ pub fn install(settings: Settings, title: jaxe_game::settings::Settings) {
     SETTINGS.install(settings);
 }
 
+/// These settings without the title's and the loader's.
+#[cfg(test)]
+pub(crate) fn install_alone(settings: Settings) {
+    SETTINGS.install(settings);
+}
+
 pub fn settings() -> &'static Settings {
     SETTINGS.get_or_install(Settings::default)
 }

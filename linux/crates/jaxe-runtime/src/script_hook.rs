@@ -1621,18 +1621,30 @@ pub unsafe fn install_asked(base: usize, info: &jaxe_pe::ImageInfo, sample: fn()
                 tracing::error!("script tour: off: script hook not installed: {why:#}");
                 crate::route::lost(format_args!("script hook not installed: {why:#}"));
             }
-            InstallLoss::Seat => {
-                tracing::error!("keyboard and mouse: the player's seat is not read: script hook not installed: {why:#}")
-            }
-            InstallLoss::Asi => {
-                tracing::error!("asi: off: script hook not installed: {why:#}")
-            }
-            InstallLoss::Camera => {
-                tracing::warn!("frame generation: no camera for AMD: script hook not installed: {why:#}")
+            loss @ (InstallLoss::Seat | InstallLoss::Asi | InstallLoss::Camera) => {
+                // A preloaded script extender (VISE) can hold the script entry until a mod moves it: the mods' own
+                // install then takes these along (`ensure_mod_tick`).
+                let _ = MISSED.set(Missed { seat, camera });
+                match loss {
+                    InstallLoss::Seat => {
+                        tracing::error!("keyboard and mouse: the player's seat is not read: script hook not installed: {why:#}")
+                    }
+                    InstallLoss::Asi => tracing::error!("asi: off: script hook not installed: {why:#}"),
+                    _ => tracing::warn!("frame generation: no camera for AMD: script hook not installed: {why:#}"),
+                }
             }
         },
     }
 }
+
+/// What the start asked of the script hook and did not get, because the hook could not go in then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Missed {
+    seat: bool,
+    camera: bool,
+}
+
+static MISSED: OnceLock<Missed> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InstallLoss {
@@ -1859,11 +1871,29 @@ unsafe fn install(
 /// # Safety
 /// The title image is mapped and no title thread has started.
 pub(crate) unsafe fn ensure_mod_tick(base: usize, info: &jaxe_pe::ImageInfo) -> Result<()> {
-    if HOOK.get().is_none() {
-        // SAFETY: caller's contract.
-        unsafe { install(base, info, Modes { downtown: false, route_startup: false, seat: false, flight: false, camera: false }, None)? };
+    if HOOK.get().is_some() {
+        return Ok(());
     }
-    Ok(())
+    let modes = |Missed { seat, camera }| Modes { downtown: false, route_startup: false, seat, flight: false, camera };
+    let missed = MISSED.get().copied().unwrap_or_default();
+    if missed != Missed::default() {
+        // SAFETY: caller's contract.
+        match unsafe { install(base, info, modes(missed), None) } {
+            Ok(()) => {
+                tracing::info!(
+                    seat = missed.seat,
+                    camera = missed.camera,
+                    "script hook: in with the mods; what was off for want of it at the start works after all"
+                );
+                return Ok(());
+            }
+            // The hook itself was made and could not be written: a second try would find it made and do no better.
+            Err(why) if HOOK.get().is_some() => return Err(why),
+            Err(why) => tracing::warn!("script hook: not with the player's seat and camera, trying for the mods alone: {why:#}"),
+        }
+    }
+    // SAFETY: caller's contract.
+    unsafe { install(base, info, modes(Missed::default()), None) }
 }
 
 pub(crate) fn known_natives() -> impl Iterator<Item = (&'static str, u64, usize)> {
@@ -2229,6 +2259,61 @@ mod tests {
                 want,
                 "case {case}"
             );
+        }
+    }
+
+    /// VISE's jump holds the script entry at the start and a mod takes it off before the mods' own install.
+    #[test]
+    #[ignore = "title: needs the title's game_scarlett_master.exe in config.toml's game, and a process of its own"]
+    fn the_seat_and_camera_come_with_the_mods_when_the_entry_was_taken_at_the_start() {
+        let game = jaxe_core::paths::configured("game").expect("game in config.toml");
+        let exe = std::fs::read(game.join("game_scarlett_master.exe")).expect("the executable");
+        let info = jaxe_pe::ImageInfo::parse(&exe).unwrap();
+        let size = info.size_of_image as usize;
+        // SAFETY: a new private mapping of the image's size, kept for the process, filled from the file.
+        let base = unsafe {
+            let at = libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0);
+            assert_ne!(at, libc::MAP_FAILED);
+            let image = std::slice::from_raw_parts_mut(at.cast::<u8>(), size);
+            image[..0x1000].copy_from_slice(&exe[..0x1000]);
+            for s in &info.sections {
+                let (rva, from, len) = (s.rva as usize, s.file_offset as usize, s.file_size.min(s.virtual_size) as usize);
+                image[rva..rva + len].copy_from_slice(&exe[from..from + len]);
+            }
+            at as usize
+        };
+        // SAFETY: inside that mapping, which nothing runs.
+        let head = |bytes: &[u8]| unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (base + SCRIPT_INTERPRET) as *mut u8, bytes.len());
+        };
+        let mut jump = [0x90u8; SCRIPT_INTERPRET_HEAD.len()];
+        jump[..14].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0, 0x60, 0x79, 0xd1, 0x6a, 0xdb, 0x7f, 0, 0]);
+        rico::settings::install(rico::settings::Settings {
+            keyboard_mouse: true,
+            style: rico::settings::Style::Western,
+            key_binds: rico::settings::KeyBinds::BuiltIn,
+            mouse_tune: None,
+            rico: Default::default(),
+        });
+        crate::settings::install_alone(crate::settings::Settings { frame_generation: true, ..Default::default() });
+
+        head(&jump);
+        // SAFETY: the mapping above; no title thread exists.
+        unsafe { install_asked(base, &info, || 0) };
+        assert!(HOOK.get().is_none());
+        assert_eq!(MISSED.get(), Some(&Missed { seat: true, camera: true }));
+        // Still taken: the mods learn it as before, and nothing is half in.
+        // SAFETY: as above.
+        assert!(unsafe { ensure_mod_tick(base, &info) }.is_err());
+        assert!(HOOK.get().is_none());
+
+        head(&SCRIPT_INTERPRET_HEAD);
+        // SAFETY: as above.
+        unsafe { ensure_mod_tick(base, &info) }.unwrap();
+        let hook = HOOK.get().unwrap();
+        assert!(hook.seat && hook.camera && !hook.flight && !hook.downtown);
+        for native in [Native::PlayerPedId, Native::GetSelectedPedWeapon, Native::IsGameplayCamRendering] {
+            assert_ne!(hook.handlers[native as usize], 0, "{native:?}");
         }
     }
 
