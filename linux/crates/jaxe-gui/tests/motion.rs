@@ -107,18 +107,33 @@ fn a_long_frame_after_the_click_does_not_eat_the_motion() {
     let stage = Stage::new(true);
     let (play, fixes) = (common::tab_center(&stage.ui, "Play"), common::tab_center(&stage.ui, "Fixes"));
 
-    // The page picked takes longer to build than the whole glide.
+    // The page picked takes long to fill, and then longer to build than the whole glide.
     stage.click(fixes);
+    std::thread::sleep(Duration::from_millis(60));
     stage.surface.frame();
     std::thread::sleep(Duration::from_millis(400));
     let frames = stage.play(Duration::from_millis(1000));
 
     let path: Vec<f32> = frames.iter().filter_map(|f| highlight(f)).collect();
-    let between = path.iter().filter(|&&y| y > play.1 + 8.0 && y < fixes.1 - 8.0).count();
-    assert!(between > 3, "it jumped: {path:?}");
+    assert!(path[0] < (play.1 + fixes.1) / 2.0, "it jumped: {path:?}");
     assert!((path.last().unwrap() - fixes.1).abs() <= 2.0);
-    assert!(frames.iter().filter(|f| saturated(f, fixes) > 20).count() > 3, "the name's run was missed");
+    assert!(saturated(&frames[0], fixes) > 20, "the name's run was missed");
     assert_eq!(saturated(frames.last().unwrap(), fixes), 0);
+}
+
+#[test]
+fn a_slow_frame_rate_does_not_stretch_the_motion() {
+    let stage = Stage::new(true);
+    let fixes = common::tab_center(&stage.ui, "Fixes");
+    stage.click(fixes);
+    // Frames 60 ms apart or more: the first two may be waited for, and the rest have to do for the whole run.
+    let last_of = |frames: usize| {
+        (0..frames).map(|_| { std::thread::sleep(Duration::from_millis(60)); stage.surface.frame() }).last().unwrap()
+    };
+
+    let glided = highlight(&last_of(8)).expect("a highlight");
+    assert!((glided - fixes.1).abs() <= 2.0, "the glide of 280 ms is at {glided} after 480 ms, Fixes at {}", fixes.1);
+    assert_eq!(saturated(&last_of(8), fixes), 0, "the name's run of 750 ms goes on after 960 ms");
 }
 
 #[test]

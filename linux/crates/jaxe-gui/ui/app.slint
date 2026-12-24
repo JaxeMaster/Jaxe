@@ -1949,7 +1949,6 @@ component TabHighlight inherits Rectangle {
 global Glide {
     // The top of the list the tabs are in, on the window.
     in property <length> base;
-    in property <bool> shown;
     property <length> from;
     property <length> to;
     property <bool> moving;
@@ -1974,9 +1973,9 @@ global Glide {
         root.placed = true;
         root.place(at, tall);
     }
-    // Before each frame while it moves: a long frame does not eat the way, as in Run.
+    // Before each frame while it moves: a long frame as it begins does not eat the way, as in Run.
     public function step() {
-        if animation-tick() - root.seen > 40ms { root.started += animation-tick() - root.seen - 16ms; }
+        if animation-tick() - root.seen > 40ms && root.seen - root.started < 32ms { root.started += animation-tick() - root.seen - 16ms; }
         root.seen = animation-tick();
         if animation-tick() - root.started >= 280ms { root.moving = false; }
     }

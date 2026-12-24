@@ -185,7 +185,8 @@ export component Pressable inherits FocusScope {
 }
 
 // One run of an animation, `t` from 0 to 1. The clock is read only while it runs, so nothing is redrawn at rest. When
-// a frame takes long, such as the first one of a page just opened, the run waits for it instead of missing that part.
+// a frame takes long as it begins, such as the first one of a page just opened, the run waits for it instead of missing
+// that part. After that it keeps real time, so that a slow frame rate does not stretch it.
 export component Run inherits Rectangle {
     width: 0px; height: 0px;
     in property <duration> length;
@@ -199,7 +200,7 @@ export component Run inherits Rectangle {
     }
     // Timers fire before a frame is drawn, and at once after a long one.
     Timer { interval: 8ms; running: root.running; triggered => {
-        if animation-tick() - root.seen > 40ms { root.started += animation-tick() - root.seen - 16ms; }
+        if animation-tick() - root.seen > 40ms && root.seen - root.started < 32ms { root.started += animation-tick() - root.seen - 16ms; }
         root.seen = animation-tick();
         if animation-tick() - root.started >= root.length { root.running = false; }
     } }
