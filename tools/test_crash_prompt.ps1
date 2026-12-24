@@ -103,6 +103,11 @@ try {
                        'Error: Jaxe requires D3D12 enhanced barriers (0x887A0005).') {
         if (Get-LaunchDiagnosis $other) { throw "Incorrect barrier diagnosis for $other" }
     }
+    foreach ($other in 'shader cache: could not be written: There is not enough space on the disk. (os error 112)',
+                       "Error: writing C:\cache\image.tmp`n`nCaused by:`n    Access is denied. (os error 5)",
+                       'Error: unsupported image: machine 0x14c') {
+        if (Get-LaunchDiagnosis $other) { throw "Incorrect startup diagnosis for $other" }
+    }
     $commit = 'streamed memory: the host refused to commit pages of the arena; the hand-out is refused error=Windows (os error 1455)'
     foreach ($case in @(
         @{ Log="$unsupported (build 0123456789abcdef)"; Match='unsupported.*0123456789abcdef' },
@@ -112,6 +117,8 @@ try {
         @{ Log='Error: no replacement shaders: none of these folders exists: bin\shader-replace'; Match='shader-replace' },
         @{ Log="Error: the replacement shaders' folder custom cannot be read: error"; Match='JAXE_SHADER_REPLACE' },
         @{ Log="The D3D12 SDK version configuration of the host exe is invalid. (0x887E0003)`nError: no D3D12 device"; Match='bin\\D3D12' },
+        @{ Log='Error: unsupported image: expected PE32+, found Pe32'; Match='64-bit' },
+        @{ Log="Error: writing C:\cache\image.tmp`n`nCaused by:`n    Localized text. (os error 112)"; Match='full.*112' },
         @{ Log=$unsupported; Match='unsupported.*game build' },
         @{ Log="win32_error=1455 len=0xb0000 streamed memory: the host refused to commit pages of the arena`nmemory allocation of 4507122 bytes failed"; Match='commit limit.*1455' },
         @{ Log="$commit`n memory allocation of 3998691 bytes failed"; Match='commit limit.*1455' }
