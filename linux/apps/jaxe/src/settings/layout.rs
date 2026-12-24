@@ -148,6 +148,7 @@ rows! {
             "display.crowd_density" Launcher NextLaunch,
             "display.traffic_density" Launcher NextLaunch,
             "display.small_objects" Both Live,
+            "display.sun_shadow_cascades" Launcher NextLaunch,
         ],
         "Effects": [
             "graphics.motion_blur" Both Live,

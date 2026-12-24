@@ -32,6 +32,7 @@ const PAGES: &[(&str, &[Section])] = &[
         ("Lighting and shadows", &[
             "display.load_ray_tracing", "display.ray_tracing", "display.ray_traced_reflections",
             "display.ray_traced_lighting", "display.ray_traced_shadows", "display.radiance_cache",
+            "display.sun_shadow_cascades",
         ]),
         ("Camera and picture", &[
             "graphics.motion_blur", "graphics.motion_blur_scale", "display.vignette", "display.depth_of_field",

@@ -540,7 +540,7 @@ fn setting_rule(key: &str) -> Option<Rule> {
         "display.upscaler" => Rule::Choice(&["title", "fsr4", "fsr3", "dlss", "xess", "off"]),
         "display.frame_start" => Rule::Choice(&["off", "present_timed", "gpu_timed", "gpu_wait", "anti_lag"]),
         "display.frame_latency" | "display.paused_fps" | "display.loading_fps" | "display.background_fps"
-        | "display.texture_filtering" => Rule::Unsigned,
+        | "display.texture_filtering" | "display.sun_shadow_cascades" => Rule::Unsigned,
         // Exports from before display.frame_start carry this key; they stay readable.
         "dev.anti_lag" => Rule::Bool,
         "display.upscaler_quality" => Rule::Choice(&QUALITIES),

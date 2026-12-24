@@ -593,6 +593,18 @@ fn prepare(plan: LaunchPlan<'_>, bytes: Vec<u8>) -> Result<Option<Prepared>> {
             unsafe { crate::shadows::place(base, sites, sun) }
                 .map_err(|why| anyhow::anyhow!("could not install directional shadows: {why}"))?;
         }
+        let cascades = settings.display.sun_shadow_cascades.0;
+        if cascades != 0 {
+            if sun.needs_hooks() {
+                println!("sun cascades   the game's own: the chosen sun shadows need them");
+            } else {
+                // SAFETY: all retail sites were verified before starting title threads.
+                match unsafe { crate::shadows::limit_cascades(base, sites.most, cascades) } {
+                    Ok(()) => println!("sun cascades   {cascades} at most"),
+                    Err(refused) => println!("sun cascades   the game's own: {refused}"),
+                }
+            }
+        }
         sun.map_fields(&mut fields);
         tracing::info!(?sun, "directional shadows at startup");
     } else if sun.needs_hooks() {

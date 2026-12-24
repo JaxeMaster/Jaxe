@@ -46,6 +46,8 @@ pub struct Shadows {
     pub depth: CallSite,
     pub restriction: CallSite,
     pub restriction_writer: (usize, &'static [u8]),
+    /// The load of the most cascades the title may choose, into ecx.
+    pub most: (usize, &'static [u8; 6]),
     pub fit: CallSite,
     pub publish: CallSite,
 }
@@ -297,6 +299,7 @@ impl Checks for Shadows {
         self.depth.entries(group, "depth", out);
         self.restriction.entries(group, "restriction", out);
         self.restriction_writer.entries(group, "restriction_writer", out);
+        (self.most.0, self.most.1 as &[u8]).entries(group, "most", out);
         self.fit.entries(group, "fit", out);
         self.publish.entries(group, "publish", out);
     }

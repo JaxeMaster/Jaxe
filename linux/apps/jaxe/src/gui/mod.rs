@@ -595,6 +595,7 @@ impl App {
                         matches!(display.perf_hud, jaxe_core::hud::Level::Off | jaxe_core::hud::Level::Mini)
                     }
                     "display.hud_config" => !display.hud,
+                    "display.sun_shadow_cascades" => crate::shadows::Preset::from_graphics(&loaded.resolved.settings.graphics).needs_hooks(),
                     "display.radiance_cache" => !display.load_ray_tracing
                         || display.ray_tracing == crate::settings::RayTracing::Minimal
                         || (display.ray_tracing == crate::settings::RayTracing::Custom && !display.ray_traced_lighting),

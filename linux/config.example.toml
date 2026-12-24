@@ -27,6 +27,7 @@
 # texture_filtering = 8          # anisotropic filtering of the title's textures, at this level or their own if higher: 1 (the title's own), 4, 8 or 16; default: 16; changes apply on the next launch
 # crowd_density = 50             # how many people walk about, in percent of the title's own, 0 to 150; default: 100; changes apply on the next launch
 # traffic_density = 50           # the same for driving and parked cars; default: 100; changes apply on the next launch
+# sun_shadow_cascades = 2        # the most shadow maps the sun gets, so its shadows end closer to the camera; 0 (default) is the title's own number; no effect with sun shadows on high or ultra, or with long shadows; changes apply on the next launch
 # heat_haze = true               # keep the title's atmospheric distortion from hot air (default on, changes live)
 # rain_fix = true                # bring back missing rain in free roam; missions and cutscenes keep their own weather (default on, changes live)
 # lens_flare = 0.5               # the lens flare of bright lights and the halos round lamps, from 0 (none) to 1; default: 1; changes live

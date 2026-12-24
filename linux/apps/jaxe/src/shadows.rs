@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use jaxe_game::hooks::Shadows;
 use jaxe_gpu::d3d12x::{self, SunMaps};
-use jaxe_loader::detour::{DetourError, call_site};
+use jaxe_loader::detour::{DetourError, call_site, patch};
 use jaxe_game::graphics_settings::{Field, Graphics, Quality, Value};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -400,6 +400,20 @@ pub(crate) unsafe fn place(base: usize, sites: Shadows, preset: Preset) -> Resul
     Ok(())
 }
 
+/// The title takes the smaller of what the scene asks for and its own maximum, and never fewer than two. Only that
+/// maximum changes, so the count is one it chooses itself. Left out with [`Preset::needs_hooks`]: those fit the third
+/// and fourth cascade, which would then be missing.
+///
+/// # Safety
+/// As [`place`].
+pub(crate) unsafe fn limit_cascades(base: usize, (at, code): (usize, &[u8; 6]), most: u32) -> Result<(), DetourError> {
+    // `mov ecx, most` ; `nop`, for `mov ecx, [rip + maximum]`.
+    let mut new = [0xB9, 0, 0, 0, 0, 0x90];
+    new[1..5].copy_from_slice(&most.to_le_bytes());
+    // SAFETY: the caller's.
+    unsafe { patch(base + at, code, &new) }
+}
+
 pub(crate) unsafe fn small_light_occlusion(base: usize, size: usize) -> anyhow::Result<()> {
     const MESH: usize = 0x022_7afd;
     const BOX: usize = 0x022_90b3;
@@ -438,6 +452,25 @@ mod tests {
         assert!(Preset::from_graphics(&graphics).needs_hooks());
         assert_eq!(Preset::for_precompile(&graphics, &exe), Preset::default());
         assert_eq!(Preset::for_precompile(&graphics, &dir.path().join("missing.exe")), Preset::default());
+    }
+
+    #[test]
+    fn a_limit_caps_the_count_the_title_chooses() {
+        // The title's choice at +0x9806be, its maximum in the page, then `mov eax, edi` ; `ret`.
+        let load = [0x8B, 0x0D, 0x17, 0, 0, 0];
+        let mut code = [0xCC; 48];
+        let title = [&[0x57, 0x89, 0xC8, 0xBF, 2, 0, 0, 0][..], &load, &[
+            0x39, 0xC8, 0x0F, 0x4C, 0xC8, 0x83, 0xF8, 0x02, 0x0F, 0x4D, 0xF9, 0x89, 0xF8, 0x5F, 0xC3,
+        ]].concat();
+        code[..title.len()].copy_from_slice(&title);
+        code[14 + 0x17..][..4].copy_from_slice(&4u32.to_le_bytes());
+        let base = jaxe_linux::mem::code(&code).unwrap().as_ptr() as usize;
+        // SAFETY: the code above, which only this test runs.
+        let count = |asked| unsafe { std::mem::transmute::<usize, extern "win64" fn(u32) -> u32>(base) }(asked);
+        assert_eq!([1, 2, 3, 4, 5].map(count), [2, 2, 3, 4, 4]);
+        // SAFETY: as above.
+        unsafe { limit_cascades(base, (8, &load), 2) }.unwrap();
+        assert_eq!([1, 2, 3, 4, 5].map(count), [2; 5]);
     }
 
     #[test]

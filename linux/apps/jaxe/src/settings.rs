@@ -352,6 +352,9 @@ jaxe_core::section! {
         #[title = "Traffic density (%)"]
         #[help = "How many cars drive and stand about. 100 is the game's own."]
         pub traffic_density: Density = Density::default(),
+        #[title = "Sun shadow cascades"]
+        #[help = "2 leaves out the sun's far shadow maps, so shadows end closer to the camera. Has no effect with sun shadows on High or Ultra, or with long shadows."]
+        pub sun_shadow_cascades: SunCascades = SunCascades(0),
         #[title = "HDR"]
         #[help = "For an HDR monitor, with HDR switched on in the desktop."]
         pub hdr: bool = false,
@@ -420,6 +423,11 @@ macro_rules! picked {
 picked!(
     /// `display.texture_filtering`: the title's anisotropic samplers filter at this level or their own, whichever is higher.
     TextureFiltering [1 => "Game's own", 4 => "4x", 8 => "8x", 16 => "16x"]
+);
+
+picked!(
+    /// `display.sun_shadow_cascades`: the most the sun gets. The title itself chooses between 2 and 4.
+    SunCascades [0 => "Game's own", 2 => "2"]
 );
 
 picked!(
