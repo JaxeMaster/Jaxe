@@ -1,0 +1,368 @@
+//! `jaxe.ini` on disk, shared with the PowerShell launcher and the player's editor: every save starts from what the
+//! file holds at that moment, and changes made elsewhere are noticed.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::Serialize;
+
+use crate::ini::Document;
+use crate::schema::schema;
+use crate::settings::{Settings, apply};
+
+/// How long another program may keep the file before a read or write gives up.
+const PATIENCE: Duration = Duration::from_secs(2);
+/// A file changed this recently may still be being written: `Set-Content` empties it first and fills it after.
+const SETTLED: Duration = Duration::from_secs(1);
+const PAUSE: Duration = Duration::from_millis(40);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    Ready,
+    /// There is no `jaxe.ini`. The PowerShell launcher makes it at its first start, with settings picked for this
+    /// PC, and only does that while the file does not exist. So this launcher never creates it.
+    Missing,
+    Unreadable,
+}
+
+/// What the window is told about the settings. Later ones have a higher `serial`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Snapshot {
+    pub serial: u64,
+    pub state: State,
+    pub values: BTreeMap<String, String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SaveError {
+    /// The window asked for something it may not set. Nothing was saved.
+    Refused,
+    Missing,
+    /// Another program kept the file open or kept changing it.
+    Busy,
+    Failed,
+}
+
+#[derive(Default)]
+struct Seen {
+    serial: u64,
+    stamp: Option<(SystemTime, u64)>,
+    bytes: Option<Vec<u8>>,
+}
+
+pub struct Store {
+    path: PathBuf,
+    seen: Mutex<Seen>,
+}
+
+impl Store {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            seen: Mutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn load(&self) -> Snapshot {
+        self.look(&mut self.lock())
+    }
+
+    /// A snapshot if the file has changed since the last one. Compares size and time first, because reading a file
+    /// can make another program's write to it fail.
+    pub fn poll(&self) -> Option<Snapshot> {
+        let mut seen = self.lock();
+        if stamp(&self.path) == seen.stamp {
+            return None;
+        }
+        let before = seen.bytes.take();
+        let snapshot = self.look(&mut seen);
+        (seen.bytes != before || snapshot.state == State::Unreadable).then_some(snapshot)
+    }
+
+    /// Saves changes the window asks for. All of them must be allowed, or none is saved.
+    pub fn save(&self, changes: &BTreeMap<String, String>) -> Result<Snapshot, SaveError> {
+        let changes: Vec<(String, String)> = changes
+            .iter()
+            .map(|(k, v)| schema().accept(k, v).map(|v| (k.clone(), v)))
+            .collect::<Option<_>>()
+            .ok_or(SaveError::Refused)?;
+        let mut seen = self.lock();
+        write(&self.path, &changes)?;
+        Ok(self.look(&mut seen))
+    }
+
+    fn look(&self, seen: &mut Seen) -> Snapshot {
+        // The time first: a change made while reading then shows at the next poll.
+        seen.stamp = stamp(&self.path);
+        seen.serial += 1;
+        let (state, bytes) = match read(&self.path) {
+            Ok(Some(bytes)) => (State::Ready, Some(bytes)),
+            Ok(None) => (State::Missing, None),
+            Err(_) => (State::Unreadable, None),
+        };
+        let settings = Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default());
+        let values = schema()
+            .visible()
+            .map(|key| (key.to_owned(), settings.get(key).to_owned()))
+            .collect();
+        seen.bytes = bytes;
+        Snapshot {
+            serial: seen.serial,
+            state,
+            values,
+        }
+    }
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Another program has the file open: ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION.
+fn is_busy(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// The file's bytes once nobody is writing it; `None` when there is no file.
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let start = Instant::now();
+    let mut last: Option<Vec<u8>> = None;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let old = stamp(path)
+                    .is_some_and(|(changed, _)| changed.elapsed().is_ok_and(|age| age > SETTLED));
+                let same = last.as_ref() == Some(&bytes) && !bytes.is_empty();
+                if old || same || start.elapsed() > PATIENCE {
+                    return Ok(Some(bytes));
+                }
+                last = Some(bytes);
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) if !is_busy(&e) || start.elapsed() > PATIENCE => return Err(e),
+            Err(_) => last = None,
+        }
+        sleep(PAUSE);
+    }
+}
+
+fn write(path: &Path, changes: &[(String, String)]) -> Result<(), SaveError> {
+    let failed = |e: io::Error| {
+        if is_busy(&e) {
+            SaveError::Busy
+        } else {
+            SaveError::Failed
+        }
+    };
+    // A link stays a link: its target is what gets replaced.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    for _ in 0..5 {
+        let before = read(path).map_err(failed)?.ok_or(SaveError::Missing)?;
+        let mut doc = Document::decode(&before);
+        apply(&mut doc, changes);
+        let after = doc.encode();
+        if after == before {
+            return Ok(());
+        }
+        if replace(path, &before, &after).map_err(failed)? {
+            return Ok(());
+        }
+    }
+    Err(SaveError::Busy)
+}
+
+/// Puts a complete new file in place of the old one, so a crash or a full drive never leaves half a file. False when
+/// another program saved in the meantime: its changes must go in first.
+fn replace(path: &Path, before: &[u8], after: &[u8]) -> io::Result<bool> {
+    let temp = path.with_extension(format!("ini.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut file = File::create(&temp)?;
+        file.write_all(after)?;
+        file.sync_all()?;
+        drop(file);
+        let start = Instant::now();
+        loop {
+            if fs::read(path).is_ok_and(|now| now != before) {
+                return Ok(false);
+            }
+            match fs::rename(&temp, path) {
+                Ok(()) => return Ok(true),
+                Err(e) if !is_busy(&e) || start.elapsed() > PATIENCE => return Err(e),
+                Err(_) => sleep(PAUSE),
+            }
+        }
+    })();
+    if !matches!(result, Ok(true)) {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A folder of its own for each test, removed afterwards.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let name = format!(
+                "jaxe-store-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            let path = std::env::temp_dir().join(name);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn ini(&self) -> PathBuf {
+            self.0.join("jaxe.ini")
+        }
+        fn store(&self, text: &str) -> Store {
+            fs::write(self.ini(), text).unwrap();
+            Store::new(self.ini())
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn picks(changes: &[(&str, &str)]) -> BTreeMap<String, String> {
+        changes
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_program_changed_since() {
+        let dir = Folder::new();
+        let store = dir.store("Theme=Red\r\nVSync=Off\r\nNewer=1\r\n");
+        store.load();
+        fs::write(dir.ini(), "Theme=Gold\r\nVSync=Off\r\nNewer=2\r\n").unwrap();
+        let snapshot = store.save(&picks(&[("VSync", "On")])).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.ini()).unwrap(),
+            "\u{feff}Theme=Gold\r\nVSync=On\r\nNewer=2\r\n"
+        );
+        assert_eq!(
+            (&*snapshot.values["Theme"], &*snapshot.values["VSync"]),
+            ("Gold", "On")
+        );
+        assert_eq!(
+            fs::read_dir(&dir.0).unwrap().count(),
+            1,
+            "no temporary file stays"
+        );
+    }
+
+    #[test]
+    fn a_change_from_outside_is_noticed_once_and_an_own_save_is_not() {
+        let dir = Folder::new();
+        let store = dir.store("Theme=Red\r\n");
+        let first = store.load();
+        assert_eq!(store.poll(), None);
+        store.save(&picks(&[("Theme", "Santos")])).unwrap();
+        assert_eq!(store.poll(), None);
+        fs::write(dir.ini(), "Theme=Midnight\r\n").unwrap();
+        let seen = store.poll().expect("the change");
+        assert_eq!(seen.values["Theme"], "Midnight");
+        assert!(seen.serial > first.serial);
+        assert_eq!(store.poll(), None);
+    }
+
+    #[test]
+    fn a_missing_file_is_reported_and_never_created() {
+        let dir = Folder::new();
+        let store = Store::new(dir.ini());
+        assert_eq!(store.load().state, State::Missing);
+        assert_eq!(
+            store.save(&picks(&[("Theme", "Gold")])),
+            Err(SaveError::Missing)
+        );
+        assert!(!dir.ini().exists());
+        fs::write(dir.ini(), "Theme=Gold\r\n").unwrap();
+        assert_eq!(store.poll().expect("the new file").state, State::Ready);
+        fs::remove_file(dir.ini()).unwrap();
+        assert_eq!(store.poll().expect("the removal").state, State::Missing);
+    }
+
+    #[test]
+    fn one_refused_change_saves_nothing() {
+        let dir = Folder::new();
+        let store = dir.store("Theme=Red\r\n");
+        let changes = picks(&[("Theme", "Gold"), ("TesterKey", "x")]);
+        assert_eq!(store.save(&changes), Err(SaveError::Refused));
+        assert_eq!(fs::read_to_string(dir.ini()).unwrap(), "Theme=Red\r\n");
+    }
+
+    #[test]
+    fn private_keys_stay_in_the_file_and_out_of_the_snapshot() {
+        let dir = Folder::new();
+        let store = dir.store("TesterKey=jxt_private\r\nGameDir=C:\\Games\r\nTheme=Red\r\n");
+        let snapshot = store.save(&picks(&[("Theme", "Gold")])).unwrap();
+        let sent = serde_json::to_string(&snapshot).unwrap();
+        assert!(!sent.contains("jxt_private") && !sent.contains("Games"));
+        assert!(
+            fs::read_to_string(dir.ini())
+                .unwrap()
+                .contains("TesterKey=jxt_private\r\n")
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_being_written_is_read_when_it_is_complete() {
+        let dir = Folder::new();
+        let store = dir.store("");
+        let path = dir.ini();
+        let writer = std::thread::spawn(move || {
+            sleep(PAUSE * 3);
+            fs::write(path, "Theme=Slate\r\n").unwrap();
+        });
+        assert_eq!(store.load().values["Theme"], "Slate");
+        writer.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_file_is_written_through_the_link() {
+        let dir = Folder::new();
+        let real = dir.0.join("real.ini");
+        fs::write(&real, "Theme=Red\r\n").unwrap();
+        std::os::unix::fs::symlink(&real, dir.ini()).unwrap();
+        Store::new(dir.ini())
+            .save(&picks(&[("Theme", "Gold")]))
+            .unwrap();
+        assert!(fs::symlink_metadata(dir.ini()).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(real).unwrap(), "\u{feff}Theme=Gold\r\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_leaves_the_file_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Folder::new();
+        let store = dir.store("Theme=Red\r\n");
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).unwrap();
+        let result = store.save(&picks(&[("Theme", "Gold")]));
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result, Err(SaveError::Failed));
+        assert_eq!(fs::read_to_string(dir.ini()).unwrap(), "Theme=Red\r\n");
+    }
+}
