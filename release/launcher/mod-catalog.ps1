@@ -38,6 +38,7 @@ $ModCatalog = [ordered]@{
 }
 $AddonDir = Join-Path $Root 'addons'
 $AddonCheckHours = 6
+$script:pausedAddonDownloads = @{}
 
 # In the background: the newest release's file. The Contractor has pre-releases only (Pre).
 $AddonCheck = {
@@ -67,7 +68,11 @@ $AddonFetch = {
         $file = "$New\download"
         $web = New-Object Net.WebClient; $web.Headers.Add('User-Agent', 'jaxe-launcher')
         try { $web.DownloadFile($Url, $file) } finally { $web.Dispose() }
-        if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Sha) { throw 'the download does not match its checksum' }
+        # Windows PowerShell wraps OpenRead errors in a generic Get-FileHash read error.
+        $stream = [IO.File]::OpenRead($file)
+        try { $hash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+        finally { $stream.Dispose() }
+        if ($hash -ne $Sha) { throw 'the download does not match its checksum' }
         $place = {
             param($entry)
             foreach ($m in $Map) {
@@ -99,7 +104,11 @@ $AddonFetch = {
         }
         if (!$count) { throw 'the mod is packed differently now: it needs a Jaxe update' }
         [pscustomobject]@{ Files = $count }
-    } catch { [pscustomobject]@{ Why = $_.Exception.GetBaseException().Message } }
+    } catch {
+        $errorDetail = $_.Exception.GetBaseException()
+        # HRESULT_FROM_WIN32(ERROR_VIRUS_INFECTED / ERROR_VIRUS_DELETED).
+        [pscustomobject]@{ Why = $errorDetail.Message; Blocked = $errorDetail.HResult -in 0x800700E1,0x800700E2 }
+    }
 }
 
 function Get-AddonVersion($key) {
@@ -146,7 +155,7 @@ function Set-Addon($key, $on) {
     }
     $ok
 }
-# Installs a mod, or its newer release. Returns '' or why not. An installed copy stays when anything fails.
+# Returns '' on success, a security warning object on a block, or the ordinary failure text.
 function Install-Addon($key, [switch]$Pinned) {
     $m = $ModCatalog[$key]
     $r = if ($Pinned -and $m.Pin) { [pscustomobject]$m.Pin } else { Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25 }
@@ -160,6 +169,17 @@ function Install-Addon($key, [switch]$Pinned) {
         try {
             $x = Invoke-Background $AddonFetch @($r.Url, $r.Sha, $r.Name, $m.Map, $new) 3600
             if (!$x) { return 'the download did not finish' }
+            if ($x.Blocked) {
+                # Play must not keep fetching the same blocked download, even after restart.
+                $script:pausedAddonDownloads[$key] = $true
+                try {
+                    [void][IO.Directory]::CreateDirectory($dir)
+                    [IO.File]::WriteAllText("$dir\jaxe-blocked-download.txt", $r.Name)
+                } catch { Write-Verbose $_ }
+                $text = 'Windows blocked {0} ({1}). Automatic downloads for this mod are paused. Keep protection on and check your antivirus history.'
+                if (!$NoGui) { $text = TL 'msg.addonBlocked' $text }
+                return [pscustomobject]@{ Blocked = $true; Why = $text -f $m.Name, $r.Name }
+            }
             if ($x.Why) { return $x.Why }
             if (Test-AddonGameOpen) { return 'the game is running' }
             if ($have -and !(Set-Addon $key $false)) { return 'its old files are in use' }
@@ -169,6 +189,8 @@ function Install-Addon($key, [switch]$Pinned) {
             try { [IO.Directory]::Move("$new\files", "$dir\files") }
             catch { if ([IO.Directory]::Exists($old)) { [IO.Directory]::Move($old, "$dir\files") }; throw }
             [IO.File]::WriteAllText("$dir\version.txt", $r.Tag)
+            $script:pausedAddonDownloads.Remove($key)
+            try { [IO.File]::Delete("$dir\jaxe-blocked-download.txt") } catch { Write-Verbose $_ }
             if ([IO.Directory]::Exists($old)) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         } catch { return $_.Exception.GetBaseException().Message }
         finally { if ([IO.Directory]::Exists($new)) { Remove-Item -LiteralPath $new -Recurse -Force -ErrorAction SilentlyContinue } }
@@ -214,10 +236,19 @@ function Set-Addons($s, $viseIn) {
         $have = Get-AddonVersion $key
         $stamp = [IO.FileInfo]::new("$AddonDir\$key\checked.txt")
         $due = !$stamp.Exists -or ([DateTime]::UtcNow - $stamp.LastWriteTimeUtc).TotalHours -ge $AddonCheckHours
-        if (!$have -or ($s.AddAutoUpdate -eq 'On' -and $due)) {
+        $download = !$have -or ($s.AddAutoUpdate -eq 'On' -and $due)
+        if ($download -and ($script:pausedAddonDownloads[$key] -or [IO.File]::Exists("$AddonDir\$key\jaxe-blocked-download.txt"))) {
+            if (!$have) { continue }
+            $download = $false
+        }
+        if ($download) {
             $fail = Install-Addon $key -Pinned:(!$have)
             Update-AddonButton $key
             if ($script:closing) { return $false }
+            if ($fail.Blocked) {
+                Show-Msg $fail.Why 'OK' 'Warning' | Out-Null
+                if (!$have) { continue }
+            }
             # One that is on by default is not worth a message at every start without a connection.
             if ($fail -and !$have -and $ModCatalog[$key].Pin) { continue }
             if ($fail -and !$have) { $said += "$name could not be installed: $fail."; continue }
@@ -237,6 +268,7 @@ function Update-Addon($key) {
     if ($script:closing) { return }
     Update-AddonButton $key
     $now = Get-AddonVersion $key
+    if ($fail.Blocked) { Show-Msg $fail.Why 'OK' 'Warning' | Out-Null; return }
     if ($fail) { Show-Msg "$name could not be $(if ($had) { 'updated' } else { 'installed' }): $fail." 'OK' 'Warning' | Out-Null; return }
     $text = if ($had -eq $now) { "$name $now is the newest." } else { "$name $now is installed." }
     if ($s[$key] -ne 'On') { $text += ' Turn it on to use it.' }

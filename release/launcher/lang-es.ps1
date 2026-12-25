@@ -254,6 +254,7 @@ tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
 tool.Delete Mod|Eliminar mod
 tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
 btn.deleteMod|Eliminar
+msg.addonBlocked|Windows bloque\u00f3 {0} ({1}). Las descargas autom\u00e1ticas de este mod est\u00e1n en pausa. Mant\u00e9n activa la protecci\u00f3n y consulta el historial del antivirus.
 msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
 msg.closeModGame|Cierra el juego primero.
 msg.noModFiles|No hay mods DLL ni ASI.
