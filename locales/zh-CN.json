@@ -175,6 +175,7 @@
     "menu.identity.about": "切换存档会重新启动游戏。请先保存。在启动器中创建或重命名存档配置。",
     "menu.identity.label": "存档配置",
     "menu.binding.home": "按 Home 恢复 {0}。",
+    "menu.binding.icons": "按键图标在下次启动时更新。",
     "menu.binding.reset": "已恢复 {0} 的默认按键。",
     "menu.binding.shared": "与 {0} 共用。",
     "menu.binding.file.skipped": "bindings.ini：第 {0} 行无法识别，已跳过。",

@@ -171,6 +171,7 @@
     "menu.identity.about": "Zmiana profilu uruchamia grę ponownie. Najpierw zapisz grę. Profile możesz tworzyć i nazywać w programie startowym.",
     "menu.identity.label": "Profil zapisów",
     "menu.binding.home": "Home przywraca {0}.",
+    "menu.binding.icons": "Ikony zmienią się po ponownym uruchomieniu.",
     "menu.binding.reset": "Przywrócono domyślne przypisanie dla {0}.",
     "menu.binding.shared": "Używane też przez {0}.",
     "menu.binding.file.skipped": "bindings.ini, niezrozumiałe i pominięte wiersze: {0}",

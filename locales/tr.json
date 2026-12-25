@@ -172,6 +172,7 @@
     "menu.identity.about": "Profil değiştirmek oyunu yeniden başlatır. Önce kaydedin. Profilleri başlatıcıdan oluşturup adlandırın.",
     "menu.identity.label": "Kayıt profili",
     "menu.binding.home": "Home ile {0} geri yüklenir.",
+    "menu.binding.icons": "Tuş simgeleri sonraki başlatmada değişir.",
     "menu.binding.reset": "{0} için varsayılan tuş geri yüklendi.",
     "menu.binding.shared": "{0} ile ortak.",
     "menu.binding.file.skipped": "bindings.ini, anlaşılamayan ve atlanan satırlar: {0}",

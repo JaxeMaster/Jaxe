@@ -175,6 +175,7 @@
     "menu.identity.about": "Profilwechsel startet das Spiel neu. Vorher speichern. Profile im Launcher erstellen und umbenennen.",
     "menu.identity.label": "Spielstandprofil",
     "menu.binding.home": "Pos1 stellt {0} wieder her.",
+    "menu.binding.icons": "Tastensymbole wechseln beim nächsten Start.",
     "menu.binding.reset": "Standardbelegung für {0} wiederhergestellt.",
     "menu.binding.shared": "Auch belegt mit {0}.",
     "menu.binding.file.skipped": "bindings.ini, nicht verstanden und übersprungen: Zeile {0}",

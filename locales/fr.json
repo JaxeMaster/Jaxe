@@ -175,6 +175,7 @@
     "menu.identity.about": "Changer de profil redémarre le jeu. Sauvegardez avant. Créez et renommez les profils dans le lanceur.",
     "menu.identity.label": "Profil de sauvegarde",
     "menu.binding.home": "La touche Début rétablit {0}.",
+    "menu.binding.icons": "Les icônes changent au prochain démarrage.",
     "menu.binding.reset": "Commande par défaut rétablie pour {0}.",
     "menu.binding.shared": "Aussi utilisé par {0}.",
     "menu.binding.file.skipped": "bindings.ini, lignes non comprises et ignorées : {0}",

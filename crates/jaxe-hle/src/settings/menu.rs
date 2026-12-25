@@ -1604,7 +1604,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
     }
 }
 
-fn show_controls(s: &State) {
+fn controls_panel(s: &State) -> Panel {
     let list = control_rows();
     let at = s.menu.cursor[TAB_CONTROLS].min(list.len().saturating_sub(1));
     let top = s.menu.top[TAB_CONTROLS];
@@ -1687,7 +1687,11 @@ fn show_controls(s: &State) {
             text.push(' ');
             text.push_str(&jaxe_core::i18n::format("menu.binding.shared", &[&shared]));
         }
+        text.push(' ');
+        text.push_str(jaxe_core::i18n::text("menu.binding.icons"));
         text
+    } else if list.get(at) == Some(&ControlRow::Prompts) {
+        jaxe_core::i18n::text("menu.binding.icons").to_owned()
     } else {
         "Takes effect immediately and saves to bindings.ini. Hotkeys: F8 auto-center, F11 lock, [/] sens.".to_owned()
     };
@@ -1737,17 +1741,17 @@ fn show_controls(s: &State) {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    present(Panel {
+    Panel {
         columns: COLUMNS,
         rows,
-    });
+    }
 }
 
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &State) {
     let page = s.menu.page;
     if page == TAB_CONTROLS {
-        show_controls(s);
+        present(controls_panel(s));
         return;
     }
     if page == TAB_HUD {
@@ -3377,6 +3381,52 @@ mod flare_tests {
 mod display_tests {
     use super::*;
     use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
+
+    /// The text of F10 > Controls with the cursor on `row`.
+    fn controls_text(s: &mut State, row: ControlRow) -> String {
+        s.menu.page = TAB_CONTROLS;
+        s.menu.cursor[TAB_CONTROLS] = control_rows().iter().position(|&r| r == row).unwrap();
+        keep_cursor_in_view(s);
+        let lines = controls_panel(s).rows.into_iter().map(|row| {
+            let spans: Vec<_> = row.spans.iter().map(|s| s.text.to_string()).collect();
+            spans.join(" ")
+        });
+        lines.collect::<Vec<_>>().join(" ")
+    }
+
+    fn bind_row(key: &str) -> ControlRow {
+        ControlRow::Bind(mnk::CONTROLS.iter().position(|c| c.key == key).unwrap())
+    }
+
+    #[test]
+    fn a_rebind_row_says_the_button_icons_follow_at_the_next_start() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "settings::menu::display_tests::",
+                "a_rebind_row_says_the_button_icons_follow_at_the_next_start"
+            ),
+            Some(b"Y = T\nLB = T\nnonsense\n"),
+            &[],
+        ) else {
+            return;
+        };
+        jaxe_core::i18n::set_language(Some("en"));
+        load(path.with_file_name("settings.ini"));
+        let mut locked = state();
+        let s = locked.as_mut().unwrap();
+        const NEXT_START: &str = "Button icons change at the next start.";
+        const NOW: &str = "Takes effect immediately";
+        for row in [bind_row("Y"), ControlRow::Prompts] {
+            let text = controls_text(s, row);
+            assert!(text.contains(NEXT_START) && !text.contains(NOW), "{text}");
+        }
+        let text = controls_text(s, bind_row("Y"));
+        assert!(text.contains("Shared with Weapon wheel (LB) (T)."), "{text}");
+        // The page also shows what of the file did not count.
+        assert!(text.contains("not understood and skipped: 3"), "{text}");
+        let text = controls_text(s, ControlRow::InvertY);
+        assert!(text.contains(NOW) && !text.contains(NEXT_START), "{text}");
+    }
 
     #[test]
     fn camera_taps_and_reconfirming_the_saved_choice_change_the_live_view() {
