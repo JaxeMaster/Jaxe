@@ -276,6 +276,7 @@ msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vu
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
+msg.viseBusy|No se pudo quitar VISE para el multijugador. Cierra los programas que usan sus archivos y vuelve a intentarlo.
 msg.visePatchMismatch|Esta versi\u00f3n de VISE no tiene un parche multijugador compatible. Desactiva el multijugador para usar el men\u00fa.
 msg.viseMinimum|Se requiere VISE {0} o posterior. Actualiza VISE en Herramientas.
 msg.viseConflict|Se omiti\u00f3 VISE. Jaxe no pudo verificar bin\\{0} y lo dej\u00f3 intacto. Si pertenece a otro mod, desactiva VISE o mueve el archivo fuera de bin antes de usar VISE.

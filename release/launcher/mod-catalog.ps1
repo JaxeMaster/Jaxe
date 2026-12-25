@@ -231,11 +231,11 @@ function Get-AddonBlock($key, $s, $viseIn, [switch]$Deploy) {
             if (!$script:activeViseVersion -or $script:activeViseVersion -lt [version]$minimum) {
                 $reason = 'VISE {0} or newer required. Use Tools > Update VISE.'
                 if ($script:i18n) { $reason = TL 'msg.viseMinimum' $reason }
-                return $reason -f $minimum
+                return ($reason -f $minimum).TrimEnd('.')
             }
             if ($phone) {
                 foreach ($dir in "$Root\mods","$Bin\mods") {
-                    if (Get-ChildItem -LiteralPath $dir -File -Filter 'phonemod*' -ErrorAction SilentlyContinue |
+                    if (Get-ChildItem -LiteralPath $dir -File -Force -Filter 'phonemod*' -ErrorAction SilentlyContinue |
                         Where-Object { $_.Extension -in '.dll','.asi' }) { return 'move the old phonemod DLL or ASI out of the mods folder first' }
                 }
             } elseif (!$script:activeViseLuau) { return 'vise-luau.asi is missing. Update VISE' }
@@ -250,6 +250,7 @@ function Get-AddonBlock($key, $s, $viseIn, [switch]$Deploy) {
 # Before the game starts: every mod in or out. $viseIn: VISE's files are in place for this start.
 # $false: the player chose not to start without a mod their save needs.
 function Set-Addons($s, $viseIn) {
+    $script:deployedModVersions = @()
     $said = @()
     foreach ($key in $ModCatalog.Keys) {
         $m = $ModCatalog[$key]
@@ -319,6 +320,10 @@ function Set-Addons($s, $viseIn) {
                 return $false
             }
             $said += "$name could not be put in place: close programs that use the Jaxe folder."
+        } elseif ($key -in 'AddPandaMart','AddHustling') {
+            # Save Logs can identify the deployed package without copying arbitrary tag text.
+            $version = Get-AddonVersion $key
+            if ($version -match '\Av?[0-9]{1,6}(\.[0-9]{1,6}){0,3}\z') { $script:deployedModVersions += "$name $version" }
         }
     }
     if ($said) { Show-Msg ("These mods are not in this start:`n`n" + ($said -join "`n")) 'OK' 'Warning' | Out-Null }

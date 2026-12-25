@@ -2922,11 +2922,15 @@ function Remove-ViseLoaders($bundle) {
         try {
             if (![IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)) { continue }
             if (Test-ViseLoader $name (Get-Sha256 $path) $bundle) { [IO.File]::Delete($path) }
-        } catch { $script:viseNote += "; could not verify or remove $name" }
+        } catch {
+            $script:viseRemoveFailed = $true
+            $script:viseNote += "; could not verify or remove $name"
+        }
     }
 }
 
 function Set-Vise($on, [switch]$Multiplayer) {
+    $script:viseRemoveFailed = $false
     $script:activeViseVersion = $null
     $script:activeViseLuau = $false
     $script:viseConflict = $null
@@ -5076,15 +5080,20 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
     $viseDeployed = $viseOn -and (Set-Vise $true -Multiplayer:($s.Multiplayer -eq 'On'))
-    if ($viseOn -and !$viseDeployed -and -not $script:closing) {
+    if (!$viseOn) { [void](Set-Vise $false) }
+    if ($script:closing) { return }
+    if ($s.Multiplayer -eq 'On' -and !$viseDeployed -and $script:viseRemoveFailed) {
+        $busy = 'Could not remove VISE for multiplayer. Close programs using its files and retry.'
+        if ($script:i18n) { $busy = TL 'msg.viseBusy' $busy }
+        Show-Msg $busy 'OK' 'Warning' | Out-Null
+        return
+    }
+    if ($viseOn -and !$viseDeployed) {
         if ($script:viseConflict) { Show-Msg $script:viseWhy 'OK' 'Warning' | Out-Null }
         else { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
     }
-    if (-not $viseOn) {
-        [void](Set-Vise $false)
-        if ($s.ModMenu -eq 'On' -and $script:uiReadyForMsg -and !$script:closing) {
-            Show-Msg (TL 'msg.viseMultiplayer' 'VISE was skipped because the multiplayer compatibility file is missing. Turn off Multiplayer or restore the complete Jaxe release to use the menu.') 'OK' 'Warning' | Out-Null
-        }
+    elseif (!$viseOn -and $s.ModMenu -eq 'On' -and $script:uiReadyForMsg) {
+        Show-Msg (TL 'msg.viseMultiplayer' 'VISE was skipped because the multiplayer compatibility file is missing. Turn off Multiplayer or restore the complete Jaxe release to use the menu.') 'OK' 'Warning' | Out-Null
     }
     # The window was closed while it waited for the mod menu's download: no game is started from a closed launcher.
     if ($script:closing) { return }
@@ -5309,6 +5318,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             elseif ($TuneInput -and $_.Name -eq 'JAXE_INPUT_SCRIPT') { "JAXE_INPUT_SCRIPT=$TuneInput" }
             else { Protect-ReportSecrets "$($_.Name)=$($_.Value)" }
         }) +
+        @($script:deployedModVersions | Where-Object { $_ } | ForEach-Object { "deployed mod: $_" }) +
         @($(if ($viseOn) { Get-ViseInfo $viseDeployed } elseif ($s.ModMenu -eq 'On') { 'vise: left out (multiplayer compatibility file is missing)' } else { 'vise: off' })) |
         Set-Content -LiteralPath "$Root\logs\settings-$stamp.txt"
     # Keep snapshots outside the six recent files and the automatic report upload. No GUI means no choice list.

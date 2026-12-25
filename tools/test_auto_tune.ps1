@@ -488,6 +488,16 @@ try {
     [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.9.10"}')
     $p = Start-Game $mp $hw
     if (!$p -or (Test-Path $proxy) -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Multiplayer deployed an unpatched VISE core' }
+    # A previous single-player launch may still have the real loader locked.
+    $mp.Multiplayer = 'Off'
+    [void](Start-Game $mp $hw)
+    $mp.Multiplayer = 'On'
+    $lock = [IO.File]::Open($proxy, 'Open', 'Read', 'Read')
+    try {
+        $count = $runs.Count
+        if ((Start-Game $mp $hw) -or $runs.Count -ne $count) { throw 'Started multiplayer with a locked VISE proxy' }
+    } finally { $lock.Dispose() }
+    if (!(Start-Game $mp $hw) -or (Test-Path $proxy)) { throw 'Multiplayer retry after unlocking VISE failed' }
     $mp.Multiplayer = 'Off'
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null

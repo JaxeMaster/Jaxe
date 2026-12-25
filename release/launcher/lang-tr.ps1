@@ -308,6 +308,7 @@ msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e
 msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek i\u00e7in yeniden deneyin.
 msg.benchSave|Performans testi durdu. SARC0015 kayd\u0131 haz\u0131rlanamad\u0131. bench/save i\u00e7eren tam paketi yaz\u0131labilir bir klas\u00f6re \u00e7\u0131kar\u0131n ve oyun klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.viseMultiplayer|\u00c7ok oyunculu mod i\u00e7in uyumluluk dosyas\u0131 eksik oldu\u011fundan VISE atland\u0131. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n veya tam Jaxe paketini geri y\u00fckleyin.
+msg.viseBusy|\u00c7ok oyunculu mod i\u00e7in VISE kald\u0131r\u0131lamad\u0131. Dosyalar\u0131n\u0131 kullanan programlar\u0131 kapat\u0131p tekrar deneyin.
 msg.visePatchMismatch|Bu VISE s\u00fcr\u00fcm\u00fc i\u00e7in uyumlu \u00e7ok oyunculu yamas\u0131 yok. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n.
 msg.viseMinimum|VISE {0} veya \u00fczeri gerekiyor. Ara\u00e7lar b\u00f6l\u00fcm\u00fcnden VISE s\u00fcr\u00fcm\u00fcn\u00fc g\u00fcncelleyin.
 msg.viseConflict|VISE atland\u0131. Jaxe bin\\{0} dosyas\u0131n\u0131 do\u011frulayamad\u0131\u011f\u0131 i\u00e7in de\u011fi\u015ftirmedi. Dosya ba\u015fka bir moda aitse VISE'\u0131 kapat veya VISE'\u0131 kullanmadan \u00f6nce dosyay\u0131 bin klas\u00f6r\u00fcnden \u00e7\u0131kar.

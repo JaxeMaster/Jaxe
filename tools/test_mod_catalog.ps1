@@ -178,7 +178,7 @@ try {
     Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v8' -and $script:notice -match 'complete') 'incomplete plugin leaves the good package intact'
     $s.AddPandaMart = 'Off'
     $s.AddHustling = 'On'
-    $script:release = New-Release 'h1' @{
+    $script:release = New-Release '1.7.1' @{
         'VICEHUSTLING-1.7.1\bin\plugins\drug-inv.asi' = 'asi'
         'VICEHUSTLING-1.7.1\bin\scripts\drug_dealer.luau' = 'script'
     }
@@ -191,9 +191,14 @@ try {
     $script:activeViseVersion = [version]'0.9.10'
     [void](Set-Addons $s $true)
     Assert ((Test-Path "$Bin\plugins\drug-inv.asi") -and (Test-Path "$Bin\scripts\drug_dealer.luau")) 'Vice Hustling deploys both parts'
+    Assert ($script:deployedModVersions -contains 'Vice Hustling 1.7.1') 'record only successfully deployed mod versions'
+    $s.Multiplayer = 'On'
+    [void](Set-Addons $s $true)
+    Assert (!$script:deployedModVersions -and !(Test-Path "$Bin\plugins\drug-inv.asi")) 'clear deployed versions for multiplayer'
+    $s.Multiplayer = 'Off'
     $script:release = New-Release 'h2' @{ 'VICEHUSTLING-2\bin\plugins\drug-inv.asi' = 'alone' }
     Update-Addon 'AddHustling'
-    Assert ((Get-AddonVersion 'AddHustling') -eq 'h1' -and $script:notice -match 'both') 'refuse a plugin without scripts'
+    Assert ((Get-AddonVersion 'AddHustling') -eq '1.7.1' -and $script:notice -match 'both') 'refuse a plugin without scripts'
 } finally {
     if (!$RealRoot -and [IO.Path]::GetFileName($Root) -match '^jaxe-catalog-[a-f0-9]{32}$') { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue }
 }
