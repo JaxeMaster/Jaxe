@@ -1539,6 +1539,7 @@ dependencies = [
  "chrono",
  "regex",
  "rfd",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

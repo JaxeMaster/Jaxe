@@ -22,6 +22,8 @@ export interface Stage {
   ask(question: Question): Promise<number | null>;
   /** Waits. Throws when the player cancels. */
   pause(milliseconds: number): Promise<void>;
+  /** Ends the job as `Stop::Cancelled` does: the player said no. */
+  cancel(): never;
 }
 
 export interface World {

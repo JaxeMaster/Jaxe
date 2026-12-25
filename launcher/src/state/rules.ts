@@ -5,6 +5,7 @@ import { rules as fixes } from "../areas/fixes/rules.ts";
 import { rules as hardware } from "../areas/hardware/rules.ts";
 import { rules as neural } from "../areas/neural/rules.ts";
 import { rules as play } from "../areas/play/rules.ts";
+import { rules as shaders } from "../areas/shaders/rules.ts";
 import type { Known } from "./facts.ts";
 import type { Row } from "./schema.ts";
 import { availability as basic, isChanged as differs, isCounted, same, shown as saved, type Availability, type Values } from "./values.ts";
@@ -28,7 +29,7 @@ export interface Rules {
   counts?(row: Row, world: World): boolean | undefined;
 }
 
-const all: readonly Rules[] = [hardware, play, fixes, addons, neural];
+const all: readonly Rules[] = [hardware, play, fixes, addons, neural, shaders];
 
 export function availability(row: Row, world: World): Availability {
   for (const rules of all) {

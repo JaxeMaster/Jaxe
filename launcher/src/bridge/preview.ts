@@ -53,6 +53,9 @@ export function previewBridge(): Bridge {
         return Promise.race([answer, stopped]);
       },
       pause: (milliseconds) => Promise.race([new Promise<void>((resolve) => setTimeout(resolve, milliseconds)), stopped]),
+      cancel: () => {
+        throw new Cancelled();
+      },
     };
     const end = (news: Pick<JobNews & { type: "ended" }, "outcome" | "lines" | "text">) => {
       live = undefined;

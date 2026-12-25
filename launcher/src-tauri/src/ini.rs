@@ -44,6 +44,11 @@ impl Document {
         text.into_bytes()
     }
 
+    /// The lines that mean something, in their order: a key can be there more than once.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.lines.iter().filter_map(|line| entry(line))
+    }
+
     /// A key's value. PowerShell compares keys without case, and the last line with a key counts.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.lines
