@@ -1,5 +1,6 @@
-// The tester login (launcher: Tools > Tester Login). Whoever has a tester role in the Fluxer community gets the tester
-// limits by logging in with that account. Nobody handles a key: the one made here stays inside the launcher.
+// The tester login, for launchers that offer it. Whoever has a tester role in the Fluxer community gets the tester
+// limits by logging in with that account. Nobody handles a key: the one made here stays inside the launcher. The keys
+// made on the admin page (worker.js) work with or without it.
 //
 // Fluxer's OAuth2 only tells who somebody is (scope identify): no scope shows a member's roles. So the
 // application's bot, a member of the community, reads them. The client secret and the bot token stay in this

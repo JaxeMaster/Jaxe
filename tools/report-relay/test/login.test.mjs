@@ -15,6 +15,7 @@ const ROLE = '1500000000000000003';
 const USER = '1500000000000000004';
 const REDIRECT = 'http://127.0.0.1:28461/callback';
 const VERIFIER = 'v'.repeat(43);
+const SAVED_KEY = 'jxt_savedbeforetheupdate01';
 const HOUR = 3_600_000;
 
 let fluxer;
@@ -65,12 +66,13 @@ function giveCode(code, user = USER) {
     fluxer.codes.set(code, { user, redirect: REDIRECT, challenge: createHash('sha256').update(VERIFIER).digest('base64url') });
 }
 
-function makeEnv(extra = {}) {
+function makeEnv(extra = {}, before = () => {}) {
     const db = new DatabaseSync(':memory:');
     const exec = (q, ...args) => {
         const rows = db.prepare(q).all(...args);
         return { toArray: () => rows };
     };
+    before({ exec });
     const limiter = new Limiter({ storage: { sql: { exec } } });
     return {
         FLUXER_WEBHOOK_URL: HOOK,
@@ -125,6 +127,26 @@ test('the login is off while a setting is missing or malformed', async () => {
         assert.equal(await report(env), 'ok');
     }
     assert.equal((await call(makeEnv({ FLUXER_TESTER_ROLE_IDS: 'Tester' }), '/v1/login')).error, 'login_off');
+});
+
+test('keys from the admin page work with the login off and on, also on a relay from before the login', async () => {
+    for (const off of [{ FLUXER_CLIENT_ID: '', FLUXER_CLIENT_SECRET: '', FLUXER_BOT_TOKEN: '', FLUXER_TESTER_ROLE_IDS: '' }, {}]) {
+        const env = makeEnv({ ADMIN_PASSWORD: 'correct horse', ...off }, ({ exec }) => {
+            // The live relay's table with a key given out before the update.
+            exec('CREATE TABLE testers (name TEXT PRIMARY KEY, fluxer_id TEXT NOT NULL, key TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL)');
+            exec('INSERT INTO testers VALUES (?, ?, ?, ?, ?)', 'Saved', '', SAVED_KEY, createHash('sha256').update(SAVED_KEY).digest('hex'), 1);
+        });
+        const headers = { origin: 'https://relay.test', authorization: 'Bearer correct horse' };
+        const added = await call(env, '/admin/api', { op: 'add', name: 'Fresh' }, { headers });
+        const fresh = added.testers.find((t) => t.name === 'Fresh').key;
+        for (const [key, name] of [[SAVED_KEY, 'Saved'], [fresh, 'Fresh']]) {
+            // More than an address may send, each marked with the tester's name.
+            for (let i = 0; i < 5; i++) assert.equal(await report(env, key), 'ok');
+            assert.match(posts.at(-1), new RegExp(`^\\*\\*Feedback from tester ${name}\\*\\*`));
+        }
+        assert.equal(await report(env, `${fresh}x`), 'bad_tester_key');
+        assert.equal(fluxer.looks, 0);
+    }
 });
 
 test('a tester gets a key that lifts the limits and names them; Fluxer tokens are revoked', async () => {

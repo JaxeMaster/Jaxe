@@ -3,8 +3,8 @@
 // The launcher is open source, so it can hold no secret: it posts crash reports and feedback here, and only this
 // Worker knows the channel's webhook URL (the FLUXER_WEBHOOK_URL secret). Everything a client sends is untrusted:
 // it is rate limited per address, checked against a fixed schema, cut to size and rendered inside code blocks
-// before anything reaches the channel. Nothing is stored but short-lived counters (addresses only as salted hashes)
-// and the tester keys.
+// before anything reaches the channel. Nothing is stored but short-lived counters (addresses only as salted hashes),
+// the tester keys and who logged in as a tester (Fluxer ID, tag, a hash of the login's key).
 //
 // This file takes the reports; login.js logs testers in with Fluxer (/v1/login), admin.js is the admin page.
 //

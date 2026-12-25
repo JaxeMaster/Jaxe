@@ -58,18 +58,19 @@ and use Tools > Send Feedback.
 
 ## Tester login
 
-Whoever has a tester role in the Fluxer community logs in with that account: launcher, Tools > Tester Login > Log in
-with Fluxer. Nothing is typed in or handed out. Their PCs may then send 30 reports an hour and 200 a day, all PCs of one
-member together (`TESTER_PER_HOUR` / `TESTER_PER_DAY`). Every report is posted in full (also repeats of a known crash),
-outside the channel's daily cap, and marked "from tester <Fluxer tag>". Until the steps here are done the login answers
-"not available yet" and nothing else changes.
+A launcher can let whoever has a tester role in the Fluxer community log in with that account, instead of asking for a
+key. `release/jaxe.ps1` has no login: it takes a tester key (next section). Keys and logins work side by side.
+
+The PCs of a member who logged in may send 30 reports an hour and 200 a day, all of them together (`TESTER_PER_HOUR` /
+`TESTER_PER_DAY`). Every report is posted in full (also repeats of a known crash), outside the channel's daily cap, and
+marked "from tester <Fluxer tag>". Until the steps here are done the login answers `login_off` and nothing else changes.
 
 Fluxer's OAuth2 has no scope that shows a member's roles, so it takes two things: the login (scope `identify`) says who
 it is, and the application's bot, a member of the community, reads that member's roles.
 
 Set up once, by somebody with Manage Community there:
 
-1. Fluxer: User Settings > Applications > create one. Add these redirect addresses exactly (the launcher uses the first
+1. Fluxer: User Settings > Applications > create one. Add these redirect addresses exactly (a launcher uses the first
    free port):
 
    ```
@@ -99,10 +100,10 @@ for 7 days; then those reports count as anybody's. `npx wrangler tail` shows why
 403: the bot is not in the community). The Worker keeps the member's Fluxer ID, tag and a hash of the login's key until 90 days
 after the last look. It revokes the member's own Fluxer token right after reading who they are.
 
-### The login's calls, for another launcher
+### The login's calls, for a launcher
 
-All calls to the relay need the `User-Agent` `jaxe-launcher/<version>` and no `Origin`, so they come from the program
-(in Tauri: Rust), not from a web view. `release/jaxe.ps1` has a working copy (`Invoke-FluxerLogin`).
+These calls and the reports need the `User-Agent` `jaxe-launcher/<version>` and no `Origin`, so they come from the program
+(in Tauri: Rust), not from a web view.
 
 1. `GET /v1/login` answers `{ ok, authorize, client_id }`, or `{ ok: false, error: "login_off" }`.
 2. Listen on 127.0.0.1 at the first free port of 28461, 38461, 47861. Make a random `state` and a PKCE `verifier` (43 to
@@ -118,10 +119,11 @@ All calls to the relay need the `User-Agent` `jaxe-launcher/<version>` and no `O
    `X-Jaxe-Tester`. `name` is the Fluxer tag to show. When a report answers `bad_tester_key`, the login has ended.
 7. To log out, forget the key and `POST /v1/logout` with JSON `{ key }`.
 
-## Tester keys (earlier launchers)
+## Tester keys
 
-Launchers from before the tester login take a personal key under Tools > Tester Key, with the same limits. Newer ones
-have no field for it. A key set before the update keeps working until it is removed on that PC or on the admin page.
+Testers, admins and moderators can get a personal key, whether the login is set up or not. It lifts the per-address
+limits for their PC: 30 reports an hour and 200 a day per key, every report posted in full (also repeats of a known
+crash), outside the channel's daily cap, and marked "from tester <name>" in the channel.
 
 Keys are managed on the relay's admin page, `https://<the Worker's address>/admin`, from any browser (phone too).
 It asks for the `ADMIN_PASSWORD` secret (10 characters or more; set it with `npx wrangler secret put
@@ -133,8 +135,8 @@ ADMIN_PASSWORD`; without it the page is off). There you can:
 - make a new key for someone (the old one stops working at once) or remove them;
 - export the list (name, Fluxer ID, key, date) as CSV or JSON.
 
-A key is per person, not per PC, so a tester can use it on several PCs; a wrong key is refused, so a typo shows up at
-the first report.
+The tester enters the key in the launcher under Tools > Tester Key. A key is per person, not per PC, so a tester can
+use it on several PCs; a wrong key is refused, so a typo shows up at the first report.
 
 The keys live in the Worker's Durable Object (Cloudflare stores it encrypted) and only the page shows them. The
 page sends the password with each request (never a cookie), takes calls only from itself, and runs under a strict
