@@ -1,0 +1,9 @@
+fluxer.svg is the logo of Fluxer (https://fluxer.com), unchanged.
+
+Copyright Fluxer Platform AB. Licensed under the Creative Commons Attribution-ShareAlike 4.0 International License
+(CC BY-SA 4.0): https://creativecommons.org/licenses/by-sa/4.0/
+Source: https://github.com/fluxerapp/fluxer, fluxer_app/src/media/images/fluxer-logo-color.svg
+
+The Fluxer name and logo are trademarks of Fluxer Platform AB, used under its trademark policy
+(https://fluxer.com/trademark) for the link to the community's server and for the login with a Fluxer account.
+jaxe is not made, endorsed or supported by Fluxer.

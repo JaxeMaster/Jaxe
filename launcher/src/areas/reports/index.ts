@@ -77,7 +77,7 @@ async function testerLogin(app: App): Promise<void> {
   const body = h("div", { class: "reports-form" }, h("p", { class: "reports-note" }, t("reports.testerNote")), h("div", {}, chip(loginText(tester), known ? "good" : "plain")));
   const buttons: (DialogButton & { job?: string })[] = [{ text: t("ui.close") }];
   if (known) buttons.unshift({ text: t(loggedIn ? "reports.logOut" : "reports.removeKey"), glyph: "E711", job: "reports.logout" });
-  if (!loggedIn) buttons.push({ text: t("reports.logIn"), glyph: "E77B", look: "accent", first: true, job: "reports.login" });
+  if (!loggedIn) buttons.push({ text: t("reports.logIn"), glyph: "fluxer", look: "accent", first: true, job: "reports.login" });
   const job = buttons[await openDialog({ title: t("reports.testerTitle"), width: 540, body, buttons })]?.job;
   if (job) await app.job(job);
 }

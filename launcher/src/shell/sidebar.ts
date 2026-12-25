@@ -63,7 +63,7 @@ export function sidebar(app: App) {
       { class: "sidebar-foot" },
       version,
       button({ glyph: "E895", label: t("tool.Check Updates"), look: "ghost", class: "square update", click: () => app.tool("Check Updates") }),
-      button({ text: t("ui.fluxerServer"), glyph: "E8BD", look: "ghost", class: "community", click: () => app.open("community") }),
+      button({ text: t("ui.fluxerServer"), glyph: "fluxer", look: "ghost", class: "community", click: () => app.open("community") }),
     ),
   );
 

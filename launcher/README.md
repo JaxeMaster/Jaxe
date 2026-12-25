@@ -119,5 +119,5 @@ How the two sides talk:
 GPL-3.0-or-later, like the rest of jaxe. The structure, the build setup, the save queue in `src/state/settings.ts` and
 the text matching in `src/state/search.ts` come from the launcher of [vicity](https://github.com/saka-at/vicity)
 (GPL-3.0-or-later). Backend files that take parts from there name them at their top. The icons are Microsoft's Fluent UI
-System Icons under the MIT licence, see `src/icons/LICENSE.txt`. Segoe UI and Cascadia Mono come with Windows and are
-not shipped.
+System Icons under the MIT licence, see `src/icons/LICENSE.txt`. Fluxer's logo is by Fluxer Platform AB under CC BY-SA
+4.0, see `src/icons/FLUXER.txt`. Segoe UI and Cascadia Mono come with Windows and are not shipped.

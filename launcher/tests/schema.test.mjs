@@ -30,7 +30,7 @@ test("every row has a control kind the window can draw", () => {
 
 test("every icon the schema and the window name is shipped", () => {
   const source = readFileSync(new URL("icons/index.ts", src), "utf8");
-  const glyphs = Object.fromEntries([...source.matchAll(/\b([0-9A-F]{4}): "(\w+)"/g)].map((m) => [m[1], m[2]]));
+  const glyphs = Object.fromEntries([...source.matchAll(/\b([0-9A-F]{4}|fluxer): "(\w+)"/g)].map((m) => [m[1], m[2]]));
   const files = readdirSync(new URL("icons/", src)).filter((name) => name.endsWith(".svg"));
   for (const [glyph, name] of Object.entries(glyphs)) assert.ok(files.includes(`${name}.svg`), `${glyph}: ${name}.svg`);
 
@@ -39,7 +39,7 @@ test("every icon the schema and the window name is shipped", () => {
     ...schema.pages.map((page) => page.icon),
     ...schema.tools.map((tool) => tool.icon),
     ...schema.fixes.map((fix) => fix.icon),
-    ...[...code.matchAll(/[(\s:]"(E[0-9A-F]{3})"/g)].map((m) => m[1]),
+    ...[...code.matchAll(/[(\s:]"(E[0-9A-F]{3}|fluxer)"/g)].map((m) => m[1]),
   ];
   assert.deepEqual([...new Set(used)].filter((glyph) => !glyphs[glyph]), []);
   assert.deepEqual(files.filter((name) => !Object.values(glyphs).includes(name.slice(0, -4))), [], "icons nobody uses");

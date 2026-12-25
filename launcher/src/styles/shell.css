@@ -230,10 +230,6 @@
   font-size: 12.5px;
 }
 
-.community .icon {
-  color: var(--accent);
-}
-
 /* Title bar */
 .titlebar {
   display: flex;
