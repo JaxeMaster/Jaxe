@@ -403,6 +403,35 @@ test("Ctrl+Shift+F8 turns the own theme off at once, also when the backend refus
   }
 });
 
+test("the number keys open the pages on every keyboard, but not the keypad's other functions", () => {
+  const stop = new AbortController();
+  const page = new EventTarget();
+  const [added, shown] = [globalThis.addEventListener, globalThis.document];
+  globalThis.addEventListener = () => {};
+  globalThis.document = { addEventListener: page.addEventListener.bind(page), querySelector: () => null };
+  globalThis.HTMLInputElement = globalThis.HTMLTextAreaElement = class {};
+  const opened = [];
+  try {
+    startKeyboard({ show: (key) => opened.push(key) }, stop.signal);
+    const press = (key, code, more) => page.dispatchEvent(Object.assign(new Event("keydown", { cancelable: true }), { key, code, ctrlKey: false, shiftKey: false, ...more }));
+    press("3", "Digit3");
+    press('"', "Digit3");
+    press("3", "Numpad3");
+    assert.deepEqual(opened, ["Detail", "Detail", "Detail"]);
+    press("PageDown", "Numpad3");
+    press("3", "Digit3", { shiftKey: true });
+    press("9", "Digit9");
+    press("a", "KeyA");
+    assert.equal(opened.length, 3);
+  } finally {
+    stop.abort();
+    globalThis.addEventListener = added;
+    globalThis.document = shown;
+    delete globalThis.HTMLInputElement;
+    delete globalThis.HTMLTextAreaElement;
+  }
+});
+
 test("the editor shows what a theme's look brings, and the colours it has set itself", () => {
   const theme = { name: "Mine", base: "Red", shape: { look: "redline" } };
   assert.deepEqual([startOf(theme).get("cardRadius"), startOf(theme).get("solid"), startOf({ ...theme, shape: {} }).get("cardRadius")], [3, "#cf333a", undefined]);

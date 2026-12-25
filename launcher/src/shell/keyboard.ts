@@ -49,7 +49,9 @@ export function startKeyboard(shortcuts: Shortcuts, signal: AbortSignal): void {
       if (ctrl && key === "Tab") return own(() => shortcuts.step(shift ? -1 : 1));
       if (ctrl && !alt && !shift && (letter === "f" || letter === "k")) return own(shortcuts.search);
       if (isTyping(event) || ctrl || shift || alt || meta) return;
-      const page = /^[1-8]$/.test(key) ? schema.pages[Number(key) - 1] : undefined;
+      // The row above the letters by its place: a French keyboard types a digit there with Shift only.
+      const digit = /^Digit([1-8])$/.exec(event.code)?.[1] ?? /^[1-8]$/.exec(key)?.[0];
+      const page = digit ? schema.pages[Number(digit) - 1] : undefined;
       if (page) own(() => shortcuts.show(page.key));
     },
     { signal },

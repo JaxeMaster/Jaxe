@@ -117,7 +117,11 @@
     display: none;
   }
 
+  /* Without a scrollbar, the last icons fade where the list goes on. */
   .nav {
+    padding-bottom: var(--s16);
+    scroll-padding-bottom: var(--s16);
+    mask-image: linear-gradient(#000 calc(100% - var(--s16)), transparent);
     scrollbar-width: none;
   }
 

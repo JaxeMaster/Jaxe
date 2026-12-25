@@ -30,7 +30,7 @@ test("every text the window and the backend ask for exists, and every own text i
   assert.ok(asked.length > 40);
   assert.deepEqual(asked.filter((key) => !has(key)), []);
   // Keys put together at run time. theme.test.mjs looks at those of the themes.
-  const built = /^(app\.(none|missing|unreadable)|themes\.(group|token|choice)\..+)$/;
+  const built = /^(app\.(none|missing|unreadable)|sec\..+|themes\.(group|token|choice)\..+)$/;
   assert.deepEqual(Object.keys(strings).filter((key) => !built.test(key) && !code.includes(`"${key}"`)), []);
 });
 
@@ -44,7 +44,7 @@ test("pages, sections, settings, tools and fixes all have their texts", () => {
   const keys = [
     ...schema.pages.flatMap((page) => [`nav.${page.key}`, `page.${page.key}.title`, `page.${page.key}.sub`, ...page.sections.map((s) => `sec.${s.title}`)]),
     ...[...rows.keys()].flatMap((key) => [`lbl.${key}`, `help.${key}`]),
-    ...schema.tools.flatMap(({ name }) => [`tool.${name}`, `tooldesc.${name}`]),
+    ...schema.tools.flatMap(({ name, group }) => [`tool.${name}`, `tooldesc.${name}`, `sec.${group}`]),
     ...schema.fixes.flatMap(({ key }) => [`fix.${key}.title`, `fix.${key}.desc`]),
   ];
   assert.deepEqual(keys.filter((key) => !has(key)), []);
@@ -109,4 +109,15 @@ test("the hint is the first sentence of the help, unless that is only a word or 
     assert.ok(first.startsWith(hint(key)) && hint(key).length > 0, key);
   }
   assert.equal(hint("Window"), "Fullscreen uses Borderless.");
+});
+
+test("a hint does not end inside brackets, in any language", async () => {
+  for (const { name } of schema.languages) {
+    await setLanguage(name);
+    const open = [...rows.keys()].filter((key) => hint(key).split("(").length !== hint(key).split(")").length);
+    assert.deepEqual(open, [], name);
+  }
+  await setLanguage("Deutsch");
+  assert.equal(hint("AmdNrMfgTargetFps"), "Ziel-Bildrate des Monitors für Dynamisches MFG (z. B. 120, 144, 165 oder 240 Hz).");
+  assert.equal(hint("Console"), "Das Profil verwendet Series X.");
 });

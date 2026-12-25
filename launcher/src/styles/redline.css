@@ -272,6 +272,8 @@
       background: var(--bg);
     }
 
+    .page-head h1::before,
+    .eyebrow::before,
     .titlebar::before,
     .titlebar::after,
     .play::before,

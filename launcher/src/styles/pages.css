@@ -122,6 +122,11 @@
   white-space: nowrap;
 }
 
+.row-hint.whole {
+  overflow: visible;
+  white-space: normal;
+}
+
 .row-control {
   display: flex;
   min-width: 0;

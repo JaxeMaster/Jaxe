@@ -101,7 +101,8 @@ function sliderText(key: string, value: string): string {
 /** The line under a setting's name: the first sentence of its help. */
 export function hint(key: string): string {
   const line = (find(`help.${key}`) ?? "").split("\n")[0]!.trim();
-  const sentence = /^(.+?[.!?])(\s|$)/.exec(line)?.[1];
+  // Not a point inside brackets: "(e.g. 120 Hz)".
+  const sentence = /^((?:\([^)]*\)|[^(])+?[.!?])(\s|$)/.exec(line)?.[1];
   return sentence && sentence.length >= 16 ? sentence : line;
 }
 

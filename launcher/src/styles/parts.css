@@ -62,8 +62,10 @@
   gap: var(--s8);
 }
 
+/* What does not fit beside the text goes below it. */
 .item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s14);
 }
@@ -86,7 +88,7 @@
 
 .item-text {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 12em;
 }
 
 .item-title {

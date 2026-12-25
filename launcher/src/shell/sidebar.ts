@@ -16,10 +16,13 @@ export const tweaks = (count: number) => `${count} ${t(count === 1 ? "footer.twe
 /** Whether there was a window before: one that is built again in another language only has other words. */
 let opened = false;
 
-/** Start-NavTextFx: the name of the picked page runs through the accent colours and settles on its own. */
+/**
+ * Start-NavTextFx: the name of the picked page runs through the accent colours and settles on its own. Not in Redline: there
+ * it is on a mark in the accent colour and could not be read meanwhile.
+ */
 function run(name: HTMLElement): void {
   const root = document.documentElement;
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.animations === "off") return;
+  if (root.dataset.look === "redline" || matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.animations === "off") return;
   const speed = Number(getComputedStyle(root).getPropertyValue("--speed")) || 1;
   // Without a last colour it ends at the one the name has. A newer run takes the place of an older one.
   name.animate({ color: ["var(--accent2)", "var(--accent)"], offset: [0, 280 / 750] }, 750 / speed);

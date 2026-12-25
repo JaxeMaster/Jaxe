@@ -120,6 +120,8 @@ export function settingRow(app: App, row: Row): View {
       name.textContent = t(`lbl.${row.key}`);
       line.textContent = text;
       line.hidden = !text;
+      // Why a setting is as it is shows in full; only a hint has its long form in the help.
+      line.classList.toggle("whole", !!why);
       input.show(shown(row, world), choices(row, values));
       input.enable(enabled && editable);
       own.sync(element);

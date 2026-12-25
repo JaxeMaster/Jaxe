@@ -34,5 +34,9 @@
   "app.actionFailed": "That did not work.",
   "app.working": "Working",
   "app.closeWorking": "The launcher is still working. Stop it and close?",
-  "app.previewOnly": "This is a preview. It only works in the app, with jaxe installed."
+  "app.previewOnly": "This is a preview. It only works in the app, with jaxe installed.",
+  "sec.Saves": "Saves",
+  "sec.Settings": "Settings",
+  "sec.Mods and add-ons": "Mods and add-ons",
+  "sec.Diagnostics and support": "Diagnostics and support"
 }
