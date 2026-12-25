@@ -1,6 +1,6 @@
 //! Adjacent, single-record indirect calls on a legacy list. Observation and
 //! execution both use the same filter. Never delay a call across a list cut.
-use super::{BYTES, Scratch};
+use super::Scratch;
 use crate::host::transition;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -16,7 +16,7 @@ pub(crate) enum Mode {
 fn select(legacy: bool, value: Option<&str>) -> Mode {
     match (legacy, value) {
         (true, Some("observe")) => Mode::Observe,
-        (true, Some("1")) => Mode::Execute,
+        (true, None | Some("1" | "auto" | "on" | "")) => Mode::Execute,
         _ => Mode::Off,
     }
 }
@@ -133,18 +133,19 @@ impl Scratch {
         mut bind: impl FnMut(Phase) -> bool,
     ) -> bool {
         let cap = self.capacity(layout.group_bytes);
-        if !self.paired || cap == 0 || !bind(Phase::Prepare) {
+        let Some(second) = self.pair_output() else { return false };
+        if cap == 0 || !bind(Phase::Prepare) {
             return false;
         }
         let common = D3D12_RESOURCE_STATE_COMMON;
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         let input = srv | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-        // SAFETY: each output slice retains the full per-draw capacity.
+        // SAFETY: each independent output retains the full per-draw capacity.
         // Each prep writes 32 bytes at most. Both sets of commands are
         // consumed before scratch returns to the shared COMMON state.
         unsafe {
-            let out = self.output.GetGPUVirtualAddress();
+            let outputs = [self.output.GetGPUVirtualAddress(), second.GetGPUVirtualAddress()];
             let base = self.indirect.GetGPUVirtualAddress();
             list.ResourceBarrier(&[transition(&self.indirect, common, uav)]);
             list.SetComputeRootSignature(&self.prep.0);
@@ -161,17 +162,21 @@ impl Scratch {
             list.ResourceBarrier(&[
                 transition(&self.indirect, uav, input),
                 transition(&self.output, common, uav),
+                transition(second, common, uav),
             ]);
             let computed = bind(Phase::Compute);
             if computed {
                 for i in 0..2u64 {
                     list.SetComputeRootUnorderedAccessView(
                         layout.output_uav,
-                        out + i * u64::from(BYTES),
+                        outputs[i as usize],
                     );
                     list.ExecuteIndirect(&self.dispatch, 1, &self.indirect, i * 32, None, 0);
                 }
-                list.ResourceBarrier(&[transition(&self.output, uav, srv)]);
+                list.ResourceBarrier(&[
+                    transition(&self.output, uav, srv),
+                    transition(second, uav, srv),
+                ]);
             }
             let drawn = computed && bind(Phase::Unpack);
             if drawn {
@@ -181,13 +186,14 @@ impl Scratch {
                 for i in 0..2u64 {
                     list.SetGraphicsRootShaderResourceView(
                         layout.vertices_srv,
-                        out + i * u64::from(BYTES),
+                        outputs[i as usize],
                     );
                     list.ExecuteIndirect(&self.draw, 1, &self.indirect, 16 + i * 32, None, 0);
                 }
             }
             list.ResourceBarrier(&[
                 transition(&self.output, if computed { srv } else { uav }, common),
+                transition(second, if computed { srv } else { uav }, common),
                 transition(&self.indirect, input, common),
             ]);
             drawn
@@ -200,11 +206,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pairing_requires_legacy_and_explicit_opt_in() {
+    fn pairing_defaults_to_legacy_only_and_respects_opt_out() {
         for value in [None, Some("0"), Some("1"), Some("observe"), Some("yes")] {
             assert_eq!(select(false, value), Mode::Off);
         }
-        assert_eq!(select(true, None), Mode::Off);
+        assert_eq!(select(true, None), Mode::Execute);
+        assert_eq!(select(true, Some("0")), Mode::Off);
+        assert_eq!(select(true, Some("off")), Mode::Off);
         assert_eq!(select(true, Some("yes")), Mode::Off);
         assert_eq!(select(true, Some("observe")), Mode::Observe);
         assert_eq!(select(true, Some("1")), Mode::Execute);

@@ -1635,6 +1635,14 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
         }
         let mut host = HostTexture::new(texture, layout);
         host.filled = fills(&r.desc);
+        // texture_at creates internal read views in COMMON. A matching
+        // render target may appear after we create this copy. Track these
+        // views from the first use so even a later alias copy transitions
+        // COPY_DEST -> shader read, then back to COMMON at list close.
+        if crate::barriers::legacy::enabled() && host.filled && r.host.placed.load(Relaxed) {
+            debug_assert_eq!(layout, crate::barriers::LAYOUT_COMMON);
+            host.rest = Some(0);
+        }
         host.pooled = is_pooled;
         if !casts.is_empty() {
             use crate::formatviews::{N, add};
@@ -3958,3 +3966,6 @@ fn unmap_retires_unique_copy_and_pins_live_descriptor_and_borrow() {
     // SAFETY: the legacy reference remains valid while the object exists.
     assert_eq!(unsafe { pin.GetDesc() }.Width, 2048);
 }
+
+#[cfg(test)]
+mod alias_tests;

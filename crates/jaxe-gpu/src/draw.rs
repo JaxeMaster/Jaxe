@@ -7006,7 +7006,12 @@ impl State {
         let Some(s) = crate::mesh_emu::Scratch::get() else {
             return false;
         };
-        let cap = s.capacity(emu.info.group_bytes());
+        let mut cap = s.capacity(emu.info.group_bytes());
+        let chunks = if indirect.is_some() { s.chunks } else { 1 };
+        if chunks > 1 {
+            // Each map slice is a raw root SRV at a 16-byte boundary.
+            cap &= !3;
+        }
         if cap == 0 {
             return false;
         }
@@ -7037,10 +7042,11 @@ impl State {
         unsafe {
             let out = s.output.GetGPUVirtualAddress();
             let args_base = s.indirect.GetGPUVirtualAddress();
-            let map = args_base + crate::mesh_emu::MAP_OFFSET;
+            let map = args_base + u64::from(chunks) * crate::mesh_emu::ARG_BYTES;
             if let Some((args, counter, mut params)) = indirect {
                 params[2] = cap;
                 params[3] = emu.info.max_primitives;
+                params[7] = chunks - 1;
                 l.ResourceBarrier(&[transition(&s.indirect, common, uav)]);
                 l.SetComputeRootSignature(&s.prep.0);
                 l.SetPipelineState(&s.prep.1);
@@ -7060,7 +7066,15 @@ impl State {
             ]);
             // A failed bind can end the loop before any output was produced.
             let mut output_state = uav;
-            let complete = record_mesh_chunks(&DRAWN, total, cap, |base, n| {
+            // The true group count lives on the GPU. Record a bounded
+            // number of command pairs, consuming each output before reuse.
+            let work = if indirect.is_some() { chunks * cap } else { total };
+            let complete = record_mesh_chunks(&DRAWN, work, cap, |base, n| {
+                let at = if chunks > 1 {
+                    u64::from(base / cap) * crate::mesh_emu::ARG_BYTES
+                } else {
+                    0
+                };
                 if !self.bind_pass::<true>(list, p, false) {
                     return false;
                 }
@@ -7082,11 +7096,12 @@ impl State {
                     );
                 }
                 if let Some(i) = emu.cs_map_param {
-                    l.SetComputeRootShaderResourceView(i, map);
+                    let offset = if chunks > 1 { u64::from(base) * 4 } else { 0 };
+                    l.SetComputeRootShaderResourceView(i, map + offset);
                 }
                 mark(crate::cardzones::MESH_COMPUTE);
                 if indirect.is_some() {
-                    l.ExecuteIndirect(&s.dispatch, 1, &s.indirect, 0, None, 0);
+                    l.ExecuteIndirect(&s.dispatch, 1, &s.indirect, at, None, 0);
                 } else {
                     l.Dispatch(n, 1, 1);
                 }
@@ -7108,7 +7123,7 @@ impl State {
                     );
                     mark(crate::cardzones::MESH_UNPACK);
                     if indirect.is_some() {
-                        l.ExecuteIndirect(&s.draw, 1, &s.indirect, 16, None, 0);
+                        l.ExecuteIndirect(&s.draw, 1, &s.indirect, at + 16, None, 0);
                     } else {
                         l.DrawInstanced(n * emu.info.max_primitives * 3, 1, 0, 0);
                     }
@@ -10977,4 +10992,9 @@ fn window_mask_is_limited_to_the_distant_window_pixel_program() {
     assert!(window_mask("pixel", "a09dcf112c9345a7"));
     assert!(!window_mask("compute", "a09dcf112c9345a7"));
     assert!(!window_mask("pixel", "a09dcf112c9345a6"));
+}
+
+#[cfg(test)]
+pub(crate) fn read_placed_srv(list: &HostList, view: &View) {
+    let _ = readable(list, ResourceType::Srv, view, None);
 }

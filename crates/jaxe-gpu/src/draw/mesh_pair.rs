@@ -2,7 +2,7 @@
 //! pipeline and list state at replay, before either draw has been consumed.
 use super::*;
 use crate::mesh_emu::{
-    MAP_OFFSET, Scratch,
+    ARG_BYTES, Scratch,
     pairs::{Layout, Mode, Phase, Result as Outcome},
 };
 
@@ -37,7 +37,7 @@ impl State {
         if mode == Mode::Observe {
             return Outcome::Observed;
         }
-        let Some(s) = Scratch::get().filter(|s| s.paired) else {
+        let Some(s) = Scratch::get().filter(|s| s.pair_output().is_some()) else {
             return Outcome::Scratch;
         };
         // One allocation, no counter, same graphics bindings. Each X word
@@ -105,7 +105,7 @@ impl State {
                         if let Some(i) = emu.cs_map_param {
                             list.list.SetComputeRootShaderResourceView(
                                 i,
-                                s.indirect.GetGPUVirtualAddress() + MAP_OFFSET,
+                                s.indirect.GetGPUVirtualAddress() + ARG_BYTES,
                             );
                         }
                         mark(crate::cardzones::MESH_COMPUTE);
