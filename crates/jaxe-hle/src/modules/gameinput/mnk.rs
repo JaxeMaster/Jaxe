@@ -1655,6 +1655,64 @@ fn a_valid_or_missing_file_is_loaded_without_a_notice_or_a_copy() {
 }
 
 #[test]
+fn environment_overrides_stay_out_of_the_file_until_the_player_changes_that_setting() {
+    const FILE: &[u8] = b"Enabled = on\nMouseSensitivity = 0.003\nInvertY = off\n\
+        VehicleAutoCenter = auto\nMenuMouse = on\nPrompts = auto\nMoveUp = P\n";
+    let Some(path) = alone(
+        "modules::gameinput::mnk::environment_overrides_stay_out_of_the_file_until_the_player_changes_that_setting",
+        Some(FILE),
+        &[
+            ("JAXE_MNK", "0"),
+            ("JAXE_MOUSE_SENS", "0.006"),
+            ("JAXE_MOUSE_INVERT_Y", "1"),
+            ("JAXE_VEHICLE_AUTO_CENTER", "off"),
+            ("JAXE_MENU_MOUSE", "0"),
+            ("JAXE_PROMPTS", "keys"),
+        ],
+    ) else {
+        return;
+    };
+    let file = || parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let settings = |b: &Bindings| {
+        let sens = (b.mouse_sensitivity * 1000.0).round();
+        (b.enabled, sens, b.invert_y, b.vehicle_auto_center, b.menu_mouse, b.prompts)
+    };
+    use AutoCenterMode::{Auto, Off};
+    let live = (false, 6.0, true, Off, false, PromptMode::Keyboard);
+    assert_eq!(settings(&current()), live);
+
+    rebind_control("Y", b'E').unwrap();
+    assert_eq!(file().keys_for("Y"), [b'E']);
+    assert_eq!(settings(&file()), (true, 3.0, false, Auto, true, PromptMode::Auto));
+    assert_eq!(settings(&current()), live, "the overrides still act");
+
+    // The very setting, changed: saved, here and in later saves. The others stay the file's.
+    update(|b| b.menu_mouse = true).unwrap();
+    update(|b| b.enabled = false).unwrap();
+    rebind_control("Y", b'F').unwrap();
+    assert_eq!(settings(&file()), (false, 3.0, false, Auto, true, PromptMode::Auto));
+
+    reset_defaults().unwrap();
+    assert_eq!(settings(&file()), settings(&Bindings::default()));
+    assert_eq!(file().keys_for("MoveUp"), [b'W']);
+}
+
+#[test]
+fn turning_the_keyboard_off_without_an_override_is_saved() {
+    let Some(path) = alone(
+        "modules::gameinput::mnk::turning_the_keyboard_off_without_an_override_is_saved",
+        Some(b"Enabled = on\n"),
+        &[],
+    ) else {
+        return;
+    };
+    update(|b| b.enabled = false).unwrap();
+    rebind_control("Y", b'E').unwrap();
+    let file = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert!(!file.enabled && !enabled());
+}
+
+#[test]
 fn portable_bindings_restore_multiple_and_unbound_keys_and_reject_bad_imports() {
     let dir = std::env::temp_dir().join(format!("jaxe-bindings-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
@@ -1699,7 +1757,10 @@ fn reset_one_action_preserves_neighbor_and_ignores_aircraft_overlaps() {
 
 struct LiveStore {
     path: PathBuf,
+    /// What acts: the file with this start's environment variables over it.
     bindings: Arc<Bindings>,
+    /// What the file says.
+    saved: Bindings,
     refused: Option<Refused>,
 }
 
@@ -1786,7 +1847,8 @@ fn store() -> &'static Mutex<LiveStore> {
                 Bindings::default()
             }
         };
-        // Explicit environment variables override the file on startup.
+        let saved = bindings.clone();
+        // Explicit environment variables override the file for this start only.
         if let Some(v) = std::env::var_os("JAXE_MNK") {
             if v == "0" {
                 bindings.enabled = false;
@@ -1821,6 +1883,7 @@ fn store() -> &'static Mutex<LiveStore> {
         Mutex::new(LiveStore {
             path,
             bindings: Arc::new(bindings),
+            saved,
             refused,
         })
     })
@@ -1849,13 +1912,18 @@ pub(crate) fn current() -> Arc<Bindings> {
 /// Mutates the live bindings in place, persists to `bindings.ini`, and returns
 /// the file path saved to (or an error message if disk write failed; live
 /// changes still take effect).
-pub(crate) fn update(f: impl FnOnce(&mut Bindings)) -> Result<PathBuf, String> {
+///
+/// `f` runs on the live set and on what the file says, which differ where an environment
+/// variable covers the file for this start (`JAXE_MNK=0` is not `Enabled = off`). So `f` sets
+/// values and does not derive them from the set it is given.
+pub(crate) fn update(f: impl Fn(&mut Bindings)) -> Result<PathBuf, String> {
     let mut guard = store().lock().unwrap_or_else(|e| e.into_inner());
     let mut next = (*guard.bindings).clone();
     f(&mut next);
     sync_fast_cache(&next);
-    let text = next.to_ini();
     guard.bindings = Arc::new(next);
+    f(&mut guard.saved);
+    let text = guard.saved.to_ini();
     let path = guard.path.clone();
     // The save drops what was skipped, so the player's version is copied first, or stays.
     if matches!(guard.refused, Some(Refused::Lines(_) | Refused::File)) {
