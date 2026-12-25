@@ -454,9 +454,9 @@ pub fn mods(cases: &mut Vec<Case>, offline: &Pages) {
 
 pub fn orders(cases: &mut Vec<Case>, pages: &Pages) {
     let mut add = |name, files| cases.push(Case::new(name, "order", pages, files));
-    add("order: nothing there", &[]);
+    add("order, nothing there", &[]);
     add(
-        "order: the file first, then the folders",
+        "order, the file first, then the folders",
         &[
             (
                 "mods/order.ini",
@@ -472,7 +472,7 @@ pub fn orders(cases: &mut Vec<Case>, pages: &Pages) {
         ],
     );
     add(
-        "order: a host loads the plugins of its folder itself",
+        "order, a host loads the plugins of its folder itself",
         &[
             ("mods/ViceHook.dll", ""),
             ("mods/c.asi", ""),
@@ -480,20 +480,20 @@ pub fn orders(cases: &mut Vec<Case>, pages: &Pages) {
         ],
     );
     add(
-        "order: a mod twice",
+        "order, a mod twice",
         &[("mods/order.ini", "a.dll=on\nA.DLL=off\n")],
     );
     add(
-        "order: a line that is no rule",
+        "order, a line that is no rule",
         &[("mods/order.ini", "a.dll\n")],
     );
-    add("order: a path", &[("mods/order.ini", "..\\a.dll=on\n")]);
+    add("order, a path", &[("mods/order.ini", "..\\a.dll=on\n")]);
     add(
-        "order: neither on nor off",
+        "order, neither on nor off",
         &[("mods/order.ini", "a.dll=yes\n")],
     );
-    add("order: another ending", &[("mods/order.ini", "a.exe=on\n")]);
-    add("order: a separator in a name", &[("mods/a,b.dll", "")]);
+    add("order, another ending", &[("mods/order.ini", "a.exe=on\n")]);
+    add("order, a separator in a name", &[("mods/a,b.dll", "")]);
 }
 
 pub fn deletions(cases: &mut Vec<Case>, pages: &Pages) {

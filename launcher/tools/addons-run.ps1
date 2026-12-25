@@ -10,11 +10,26 @@ param(
 . (Join-Path $PSScriptRoot 'source.ps1')
 # The functions have a $dir of their own, and what they call would see that one.
 $Prepared = $Dir
+$slash = [string][IO.Path]::DirectorySeparatorChar
+$isWindowsPc = $slash -eq '\'
 
 # The functions write their paths with \, which .NET takes for a part of a name outside Windows. In texts that are not
 # patterns it becomes /.
 function Convert-Paths($ast) {
-    $texts = $ast.FindAll({ param($n)
+    $texts = if (!$isWindowsPc) { Find-Paths $ast }
+    $text = $ast.Extent.Text
+    foreach ($t in @($texts | Sort-Object { $_.Extent.StartOffset } -Descending)) {
+        $at = $t.Extent.StartOffset - $ast.Extent.StartOffset
+        $text = $text.Substring(0, $at) + $t.Extent.Text.Replace('\', '/') + $text.Substring($at + $t.Extent.Text.Length)
+    }
+    if (!$isWindowsPc) { $text = $text.Replace('earnedit_(icons|sounds)\\', 'earnedit_(icons|sounds)/').Replace('lib\\earnedit', 'lib/earnedit') }
+    $text.Replace('[Net.WebRequest]::Create(', 'New-WebPage(').Replace('New-Object Net.WebClient', 'New-WebClient').
+        Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(', 'Move-ToBin(').Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(', 'Move-ToBin(').
+        Replace('New-Object Windows.Controls.ListBox', 'New-ListBox').Replace('[Windows.Window]::GetWindow($this).Close()', '$script:closed = $true').
+        Replace("`$env:LOCALAPPDATA${slash}jaxe", "`$Root${slash}shared")
+}
+function Find-Paths($ast) {
+    $ast.FindAll({ param($n)
         if ($n -isnot [Management.Automation.Language.StringConstantExpressionAst] -and $n -isnot [Management.Automation.Language.ExpandableStringExpressionAst]) { return $false }
         for ($p = $n; $p.Parent -and $p -ne $ast; $p = $p.Parent) {
             $q = $p.Parent
@@ -25,15 +40,6 @@ function Convert-Paths($ast) {
         }
         $true
     }, $true)
-    $text = $ast.Extent.Text
-    foreach ($t in @($texts | Sort-Object { $_.Extent.StartOffset } -Descending)) {
-        $at = $t.Extent.StartOffset - $ast.Extent.StartOffset
-        $text = $text.Substring(0, $at) + $t.Extent.Text.Replace('\', '/') + $text.Substring($at + $t.Extent.Text.Length)
-    }
-    $text.Replace('[Net.WebRequest]::Create(', 'New-WebPage(').Replace('New-Object Net.WebClient', 'New-WebClient').Replace('earnedit_(icons|sounds)\\', 'earnedit_(icons|sounds)/').Replace('lib\\earnedit', 'lib/earnedit').
-        Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(', 'Move-ToBin(').Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(', 'Move-ToBin(').
-        Replace('New-Object Windows.Controls.ListBox', 'New-ListBox').Replace('[Windows.Window]::GetWindow($this).Close()', '$script:closed = $true').
-        Replace('$env:LOCALAPPDATA/jaxe', '$Root/shared')
 }
 $functions = 'Get-Sha256', 'Remove-OldMods', 'Remove-BundledScripts', 'Test-ViseTree', 'Restore-ViseTree', 'Install-ViseTree', 'Update-Vise', 'Get-Vise', 'Read-ViseMenuProfile',
     'Get-ViseMenuKey', 'Initialize-ViseMenuKey', 'Set-StoryQuicksave', 'Test-ViseLoader', 'Remove-ViseLoaders', 'Set-Vise', 'Get-ViseInfo', 'Get-Sixm', 'Set-Sixm', 'Remove-OldSixm',
@@ -57,7 +63,8 @@ foreach ($name in $functions + @($values | ForEach-Object { "`$$_" })) {
 Set-StrictMode -Off
 $env:TEMP = [IO.Path]::GetTempPath()
 
-# PowerShell's own cmdlets for files take 100 ms and more for each call outside Windows.
+# PowerShell's own cmdlets for files take 100 ms and more for each call outside Windows. There the real ones are used.
+if (!$isWindowsPc) {
 function Copy-Item {
     [CmdletBinding()]
     param([Parameter(ParameterSetName = 'P')][string]$Path, [Parameter(ParameterSetName = 'L')][string]$LiteralPath, [Parameter(Position = 0)][string]$Destination, [switch]$Recurse, [switch]$Force)
@@ -90,6 +97,23 @@ function New-Item([Parameter(Position = 0)][string[]]$Path, $ItemType, [switch]$
 }
 function Test-Path([Parameter(Position = 0)][string]$LiteralPath, $PathType) {
     ([IO.File]::Exists($LiteralPath) -and $PathType -ne 'Container') -or ([IO.Directory]::Exists($LiteralPath) -and $PathType -ne 'Leaf')
+}
+# /E, with files of the same size and time left alone; /XC /XN /XO: only files that are not there.
+function robocopy($from, $to) {
+    $global:LASTEXITCODE = 0
+    if (![IO.Directory]::Exists($from)) { $global:LASTEXITCODE = 16; return }
+    $skip = @{ '/XD' = @(); '/XF' = @() }; $in = ''
+    foreach ($a in $args) { if ("$a" -match '^/') { $in = "$a" } elseif ($skip.ContainsKey($in)) { $skip[$in] += "$a" } }
+    foreach ($f in @(Get-ChildItem -LiteralPath $from -Recurse -File)) {
+        $rel = $f.FullName.Substring((Resolve-Path -LiteralPath $from).ProviderPath.Length).TrimStart('/')
+        $dirs = @($rel -split '/' | Select-Object -SkipLast 1)
+        if ($f.Name -in $skip['/XF'] -or @($dirs | Where-Object { $_ -in $skip['/XD'] })) { continue }
+        $target = "$to/$rel"
+        if ([IO.File]::Exists($target) -and ($args -contains '/XC' -or (Test-SameAddonFile $f.FullName $target))) { continue }
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        [IO.File]::Copy($f.FullName, $target, $true)
+    }
+}
 }
 # What only Windows, the window or the network has.
 function Get-Process { }
@@ -140,7 +164,11 @@ function Save-Page([string]$url, [string]$to) {
     if ($page.claims) { $claims[$to] = $page.claims } else { $claims.Remove($to) }
 }
 function Invoke-WebRequest([Parameter(Position = 0)]$Uri, $OutFile, [switch]$UseBasicParsing, $Headers, $TimeoutSec) { Save-Page $Uri $OutFile }
-function Invoke-RestMethod([Parameter(Position = 0)]$Uri, $Headers, $TimeoutSec) { ConvertFrom-Json (Get-Page $Uri).text -NoEnumerate }
+function Invoke-RestMethod([Parameter(Position = 0)]$Uri, $Headers, $TimeoutSec) {
+    # Windows PowerShell never takes a list apart here.
+    $whole = if ($PSVersionTable.PSVersion.Major -ge 6) { @{ NoEnumerate = $true } } else { @{} }
+    ConvertFrom-Json (Get-Page $Uri).text @whole
+}
 function New-WebPage($url) {
     $page = [pscustomobject]@{ AllowAutoRedirect = $true; UserAgent = ''; Timeout = 0; Url = $url }
     $page | Add-Member ScriptMethod GetResponse {
@@ -158,26 +186,9 @@ function Get-FileHash([string]$LiteralPath, $Algorithm) {
     $sha = [Security.Cryptography.SHA256]::Create(); $file = [IO.File]::OpenRead($LiteralPath)
     try { [pscustomobject]@{ Hash = [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '') } } finally { $file.Dispose(); $sha.Dispose() }
 }
-# /E, with files of the same size and time left alone; /XC /XN /XO: only files that are not there.
-function robocopy($from, $to) {
-    $global:LASTEXITCODE = 0
-    if (![IO.Directory]::Exists($from)) { $global:LASTEXITCODE = 16; return }
-    $skip = @{ '/XD' = @(); '/XF' = @() }; $in = ''
-    foreach ($a in $args) { if ("$a" -match '^/') { $in = "$a" } elseif ($skip.ContainsKey($in)) { $skip[$in] += "$a" } }
-    foreach ($f in @(Get-ChildItem -LiteralPath $from -Recurse -File)) {
-        $rel = $f.FullName.Substring((Resolve-Path -LiteralPath $from).ProviderPath.Length).TrimStart('/')
-        $dirs = @($rel -split '/' | Select-Object -SkipLast 1)
-        if ($f.Name -in $skip['/XF'] -or @($dirs | Where-Object { $_ -in $skip['/XD'] })) { continue }
-        $target = "$to/$rel"
-        if ([IO.File]::Exists($target) -and ($args -contains '/XC' -or (Test-SameAddonFile $f.FullName $target))) { continue }
-        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
-        [IO.File]::Copy($f.FullName, $target, $true)
-    }
-}
-
-foreach ($case in (Get-Content -LiteralPath "$Dir/cases.json" -Raw | ConvertFrom-Json)) {
-    $Root = "$Prepared/ps/$($case.name)"; $Bin = "$Root/bin"
-    $ViseDir = "$Root/vise"; $SixmDir = "$Root/sixm"; $KeroseneDir = "$Root/kerosene"; $AddonDir = "$Root/addons"
+foreach ($case in ([IO.File]::ReadAllText("$Dir/cases.json") | ConvertFrom-Json)) {
+    $Root = "$Prepared${slash}ps${slash}$($case.name)"; $Bin = "$Root${slash}bin"
+    $ViseDir = "$Root${slash}vise"; $SixmDir = "$Root${slash}sixm"; $KeroseneDir = "$Root${slash}kerosene"; $AddonDir = "$Root${slash}addons"
     $said = New-Object Collections.ArrayList
     $answers = @($case.answers)
     $viseNote = ''; $viseWhy = 'it is not available (offline?).'; $viseConflict = $null; $viseChecked = $false; $viseLoaderHashes = $null
