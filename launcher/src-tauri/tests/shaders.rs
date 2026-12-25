@@ -1,11 +1,9 @@
 //! The shader archive, the cache and shader packs as the PowerShell launcher handles them: `tools/shaders.ps1` runs the
 //! real functions of `release/jaxe.ps1` on the same files. Needs PowerShell, as tests/parity.rs does.
-#![cfg(unix)]
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Cursor, Write};
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -110,9 +108,9 @@ fn prepare_inventory(t: &Test) {
     full("links");
     let links = t.dir().join("cases/inventory/links");
     let other = t.file("elsewhere/x", "mine");
-    symlink(&other, links.join(format!("shaders/00/{}", hex("2", 62)))).unwrap();
+    testing::link(&other, &links.join(format!("shaders/00/{}", hex("2", 62))));
     fs::remove_dir_all(links.join("images")).unwrap();
-    symlink(t.dir().join("elsewhere"), links.join("images")).unwrap();
+    testing::link(&t.dir().join("elsewhere"), &links.join("images"));
     fs::create_dir_all(t.dir().join("cases/inventory/empty")).unwrap();
 }
 
@@ -220,14 +218,27 @@ const PACKS: [&[&str]; 18] = [
     &["shader-replace//x.dxil"],
 ];
 
+#[cfg(windows)]
+const ENGINE: &str = r#"using System;
+class Program {
+    static int Main(string[] a) {
+        if (System.IO.Directory.Exists(a[1])) { Console.WriteLine("installed"); return 0; }
+        Console.Error.WriteLine("no folder");
+        return 1;
+    }
+}"#;
+
 fn prepare_packs(t: &Test) {
     for (i, names) in PACKS.iter().enumerate() {
         t.file(&format!("cases/packs/{i:02}.zip"), zip(names));
     }
+    #[cfg(unix)]
     testing::program(
         &t.dir().join("cases/packs/jaxe/bin/jaxe.exe"),
         "test -d \"$2\" && echo installed || { echo 'no folder' >&2; exit 1; }",
     );
+    #[cfg(windows)]
+    t.file("cases/packs/jaxe/bin/jaxe.exe", testing::compiled(ENGINE));
 }
 
 #[test]
@@ -250,7 +261,7 @@ fn both_launchers_treat_the_cache_archives_and_packs_the_same() {
     );
 
     // The temporary folder of macOS is behind a link, and both launchers leave out a cache behind one.
-    let cases = fs::canonicalize(cases).unwrap();
+    let cases = testing::real(&cases);
     let archive = cases.join("archive");
     let dir = cases.to_str().unwrap();
     testing::script("shaders.ps1", &["-Cases", dir, "-Tag", TAG]);

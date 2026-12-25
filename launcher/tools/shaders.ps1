@@ -11,8 +11,10 @@ $Cases = (Resolve-Path -LiteralPath $Cases).ProviderPath
 
 # .NET takes a backslash for a part of the name outside Windows. A replacement that finds nothing is an error, so a
 # changed function is noticed.
+$isWindowsPc = [IO.Path]::DirectorySeparatorChar -eq '\'
 function Import-Function([string]$name, [hashtable]$paths = @{}) {
     $text = (Find-Function $name).Extent.Text
+    if ($isWindowsPc) { $paths = @{} }
     foreach ($path in $paths.Keys) {
         if (!$text.Contains($path)) { throw "$name has no $path" }
         $text = $text.Replace($path, $paths[$path])
@@ -34,8 +36,8 @@ $ExeMain = Join-Path $Cases 'archive/engine.exe'
 . (Import-Function 'Initialize-ShaderTransfer')
 Initialize-ShaderTransfer
 $dir = Join-Path $Cases 'archive'
-$out = [JaxeShaderTransfer]::Transfer("$dir/cache", "$dir/powershell.jaxeshaders", $Tag, $false)
-$in = [JaxeShaderTransfer]::Transfer("$dir/powershell", "$dir/launcher.jaxeshaders", $Tag, $true)
+$out = [JaxeShaderTransfer]::Transfer((Join-Path $dir 'cache'), (Join-Path $dir 'powershell.jaxeshaders'), $Tag, $false)
+$in = [JaxeShaderTransfer]::Transfer((Join-Path $dir 'powershell'), (Join-Path $dir 'launcher.jaxeshaders'), $Tag, $true)
 Write-Json "$dir/counts.json" @($out, $in)
 
 # inventory\<case>: a cache each.
@@ -56,7 +58,7 @@ foreach ($name in 'Merge-Tree', 'Initialize-Cache') { . (Import-Function $name) 
 $Version = '1.2.3'
 foreach ($case in Get-ChildItem -LiteralPath (Join-Path $Cases 'move') -Directory) {
     $Root = Join-Path $case.FullName 'jaxe'
-    $Cache = Join-Path $case.FullName 'local/jaxe/cache'
+    $Cache = [IO.Path]::GetFullPath((Join-Path $case.FullName 'local/jaxe/cache'))
     $s = @{ CacheDir = '' }
     Initialize-Cache
 }
