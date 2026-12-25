@@ -122,6 +122,17 @@ test("a switch is found by its name: its row of the guide, and the setting that 
   assert.ok(find("frame-rate cap uncapped").includes("Switches/JAXE_FRAME_RATE"), "and by what the guide says about it");
 });
 
+test("the card of the assistants is found by its name, by an assistant and by mcp, in both languages", async () => {
+  for (const [language, own] of [["English", ["AI assistants", "add it by hand"]], ["Deutsch", ["KI-Assistenten"]]]) {
+    await setLanguage(language);
+    for (const query of ["mcp", "Claude Code", "codex", ...own]) assert.equal(find(query)[0], "System/assistants", query);
+  }
+  await setLanguage("English");
+  assert.equal(find("mcp server")[0], "System/assistants");
+  assert.ok(!find("RT").includes("System/assistants"));
+  assert.equal(find("server")[0], "Multiplayer", "not what only mentions one");
+});
+
 test("the cards of the Play page are found", async () => {
   assert.equal(find("game folder")[0], "Play/folder");
   assert.equal(find("auto tune")[0], "Play/quick");
@@ -137,7 +148,7 @@ test("the cards of the Play page are found", async () => {
   await setLanguage("English");
   // Each has something to show in the results.
   const results = readFileSync(new URL("../src/pages/results.ts", import.meta.url), "utf8");
-  for (const { id, page } of allCards()) if (page === "Play") assert.ok(results.includes(`"${id}":`), id);
+  for (const { id } of allCards()) if (/^(Play|System)\//.test(id)) assert.ok(results.includes(`"${id}":`), id);
 });
 
 test("the best hit is first: the name before the help, a whole word before a part, the start of the name before its middle", () => {

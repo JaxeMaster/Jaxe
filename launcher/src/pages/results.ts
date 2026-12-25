@@ -4,6 +4,7 @@ import type { App } from "../app.ts";
 import { hardwareCard } from "../areas/hardware/card.ts";
 import { each } from "../areas/index.ts";
 import { switchesFor } from "../areas/launch/switches.ts";
+import { assistantsCard } from "../areas/mcp/card.ts";
 import { folderCard } from "../areas/play/folder.ts";
 import { quickSetup } from "../areas/play/index.ts";
 import { profileSection } from "../areas/play/profiles.ts";
@@ -21,14 +22,15 @@ import { pageName, toolGrid } from "./page.ts";
 import { item, itemList } from "./parts.ts";
 import { settingRow, type View } from "./row.ts";
 
-/** The cards of the Play page as that page shows them, by their ids in the search. */
-const playCards: Record<string, (app: App) => View> = {
+/** The cards of Play and System as their page shows them, by their ids in the search. */
+const pageCards: Record<string, (app: App) => View> = {
   "Play/folder": folderCard,
   "Play/hardware": hardwareCard,
   "Play/profiles": profileSection,
   "Play/quick": quickSetup,
   "Play/session": sessionCard,
   "Play/setups": setupsCard,
+  "System/assistants": assistantsCard,
 };
 
 /** The switches that were found, each with the way to its row in the guide. */
@@ -44,10 +46,15 @@ function cardViews(app: App, page: Page, found: readonly Card[]): View[] {
   if (!found.length) return [];
   if (page.key === "Tools") return [toolGrid(app, found)];
   if (page.key === "Play") {
-    const views = found.flatMap(({ id }) => (playCards[id] ? [playCards[id](app)] : []));
+    const views = found.flatMap(({ id }) => (pageCards[id] ? [pageCards[id](app)] : []));
     return [{ element: h("div", { class: "play-page" }, ...views.map((view) => view.element)), sync: () => views.forEach((view) => view.sync()), close: () => views.forEach((view) => view.close?.()) }];
   }
-  if (page.key === "System") return [switchList(app, found)];
+  if (page.key === "System") {
+    const switches = found.filter(({ id }) => !pageCards[id]);
+    const views = found.flatMap(({ id }) => (pageCards[id] ? [pageCards[id](app)] : []));
+    if (!switches.length) return views;
+    return switches[0] === found[0] ? [switchList(app, switches), ...views] : [...views, switchList(app, switches)];
+  }
   return each("cards", page.key).map((make) => make(app, found));
 }
 
@@ -57,8 +64,9 @@ export function resultsFor(app: App): (query: string) => View {
   const search = searcher(searchEntries(cards));
 
   return (query) => {
-    // The guide lists a switch only on a PC with a graphics card it is for.
+    // The guide lists a switch only on a PC with a graphics card it is for, and the assistants are there once known.
     const listed = new Set(switchesFor(app.facts.known.hardware?.generation).map(({ name }) => `Switches/${name}`));
+    if (app.facts.known.mcp?.clients.length) listed.add("System/assistants");
     const groups = foundByPage(search(query), cards, (card) => card.page !== "System" || listed.has(card.id)).map((found) => group(app, found));
     const summary = h("p", { attrs: { role: "status" } });
     return {
