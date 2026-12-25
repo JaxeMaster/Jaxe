@@ -5827,6 +5827,16 @@ impl State {
             lost_draw(self.pipeline, Miss::Reflection);
             return;
         }
+        // The stand-in for the traced indirect light (`JAXE_AMBIENT`, with `JAXE_RT=off`): in place of
+        // the resolve, which without rays only blends leftovers of memory with its own last frame.
+        let ambient = (crate::ambient::on() && ![x, y, z].contains(&0))
+            .then(|| p.stages.first().and_then(|s| crate::ambient::role(&s.shader.hash)))
+            .flatten();
+        if ambient == Some(crate::ambient::Role::Resolve) && self.ambient(list, p, crate::ambient::Role::Resolve) {
+            self.host_compute_lost();
+            DISPATCHED.add(1);
+            return;
+        }
         #[cfg(feature = "diagnostics")]
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
@@ -5879,20 +5889,15 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
-        // The stand-in for the traced indirect light (`JAXE_AMBIENT`, with `JAXE_RT=off`).
-        if crate::ambient::on()
-            && ![x, y, z].contains(&0)
-            && let Some(role) = p.stages.first().and_then(|s| crate::ambient::role(&s.shader.hash))
-            && self.ambient(list, p, role)
-        {
+        if ambient == Some(crate::ambient::Role::Radiance) && self.ambient(list, p, crate::ambient::Role::Radiance) {
             self.host_compute_lost();
         }
         DISPATCHED.add(1);
     }
 
     /// After a dispatch of `p`, one of the title's programs the stand-in for the traced indirect
-    /// light follows (`crate::ambient`, `role`): the views it takes, from the tables the dispatch
-    /// read, and two slots of the bound view heap for its own. Whether it recorded anything
+    /// light follows (`crate::ambient`, `role`), or in place of it (the resolve): the views it
+    /// takes, from the tables the dispatch reads, and two slots of the bound view heap for its own. Whether it recorded anything
     /// (it set its own compute root signature and pipeline then).
     fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
         use crate::ambient::{DEPTH, LIGHT, RADIANCE, Role};
@@ -5922,6 +5927,17 @@ impl State {
             },
             Role::Radiance => None,
         };
+        let mut others: Vec<crate::ambient::Seen> = Vec::new();
+        if role == Role::Resolve {
+            for u in t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                let view = view_at(ResourceType::Uav, (u.slot, u.table_offset_dwords));
+                if let Some(other) = view.as_ref().and_then(crate::ambient::other_image)
+                    && !std::iter::once(&image).chain(&others).any(|s| std::sync::Arc::ptr_eq(&s.texture, &other.texture))
+                {
+                    others.push(other);
+                }
+            }
+        }
         let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This)) else {
             return false;
         };
@@ -5934,7 +5950,15 @@ impl State {
             return false;
         };
         let slots = [srv, uav].map(|i| (host.cpu(i), host.gpu_handle(i)));
-        crate::ambient::after(list, role, &image, depth.as_ref(), slots)
+        if !crate::ambient::after(list, role, &image, depth.as_ref(), slots) {
+            return false;
+        }
+        let others: Vec<_> = others
+            .into_iter()
+            .filter_map(|o| self.single(heap_key, host).map(|i| (o, (host.cpu(i), host.gpu_handle(i)))))
+            .collect();
+        crate::ambient::wipe(list, &others);
+        true
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of

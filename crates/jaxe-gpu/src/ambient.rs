@@ -6,9 +6,10 @@
 //! With `JAXE_RT=off` the dispatches of the programs translated with host ray queries are
 //! dropped (`crate::rt`), so the title's screen probes never learn what their rays would have
 //! found: its resolve of their diffuse light (`CS_ScreenProbes_TemporalResolve`, [`Role::Resolve`])
-//! leaves black walls indoors and blocks of whatever the probes' memory held. Right after that
-//! program the light it wrote is raised to an estimate, and what it left is bounded by a
-//! multiple of the estimate ([`MOST`]).
+//! leaves black walls indoors and blocks of whatever the probes' memory held, and it blends its
+//! own last frame in, so that one wrong value stays: at 736x416 every surface went white. In
+//! place of that program an estimate is written into its image, and its other images (more light
+//! and what it keeps of the last frame) are set to zero ([`wipe`]).
 //!
 //! The estimate is worked out from the frame: the light the visible surfaces send out, which
 //! the title keeps for its own screen traces (`CS_CacheScreenSpaceRadiance`, [`Role::Radiance`],
@@ -90,8 +91,6 @@ const NEAR: f32 = 0.1;
 const TAN_Y: f32 = 0.45;
 /// How fast the slow mean follows the picture's, a share a frame.
 const FOLLOW: f32 = 0.04;
-/// What the resolve left is kept up to this multiple of the estimate.
-const MOST: f32 = 4.0;
 /// The creases' shade: its strength and its radius in metres.
 const SHADE: [f32; 2] = [1.0, 0.6];
 
@@ -209,7 +208,7 @@ fn depth_format(
 
 /// A texture the stand-in uses, as checked: its host copy, the format it is viewed in, its size.
 pub(crate) struct Seen {
-    texture: Arc<crate::resource::HostTexture>,
+    pub(crate) texture: Arc<crate::resource::HostTexture>,
     format: DXGI_FORMAT,
     pub(crate) size: [u32; 2],
 }
@@ -301,8 +300,39 @@ pub(crate) fn depth(depth: Option<&View>, size: [u32; 2]) -> Option<Seen> {
     })
 }
 
+/// Another image the resolve writes, from the title's view `image`: one 2D texture in a format
+/// [`wipe`] writes.
+pub(crate) fn other_image(image: &View) -> Option<Seen> {
+    let used = crate::descriptor::host::texture_use(image)?;
+    let (View::Unordered(_, _, words), Some(copy), None) =
+        (used.placed.as_ref().unwrap_or(image), used.side.copy, used.side.twin)
+    else {
+        return None;
+    };
+    // SAFETY: a live resource.
+    let desc = unsafe { copy.texture.GetDesc() };
+    let view = words.as_ref().map(crate::descriptor::host::uav_desc)?;
+    // SAFETY: the member the dimension names.
+    let first = view.ViewDimension == D3D12_UAV_DIMENSION_TEXTURE2D
+        && unsafe { view.Anonymous.Texture2D.MipSlice } == 0;
+    (first && wiped_as(view.Format).is_some()).then_some(Seen {
+        texture: copy,
+        format: view.Format,
+        size: [desc.Width as u32, desc.Height],
+    })
+}
+
+/// Which of the two [`wipe`] passes writes `format`.
+fn wiped_as(format: DXGI_FORMAT) -> Option<usize> {
+    match format {
+        DXGI_FORMAT_R32_UINT | DXGI_FORMAT_R16_UINT | DXGI_FORMAT_R8_UINT => Some(0),
+        DXGI_FORMAT_R16_FLOAT | DXGI_FORMAT_R8G8_UNORM | DXGI_FORMAT_R11G11B10_FLOAT => Some(1),
+        _ => None,
+    }
+}
+
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=9, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=8, b0), DescriptorTable(SRV(t0)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -313,7 +343,6 @@ const SOURCE: &str = r#"
 cbuffer Set : register(b0) {
     float level; float strength; float radius; float near;
     float tan_y; uint width; uint height; float follow;
-    float most;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out, then (at CELLS) the slow mean, its a 1 once a mean was
@@ -410,9 +439,6 @@ void gather(uint3 at : SV_DispatchThreadID) {
 #ifdef RAISE
 RWTexture2D<uint> light : register(u0);
 // R9G9B9E5 in a 32-bit integer: nine bits a colour, a shared exponent biased by 15.
-float3 unpack(uint v) {
-    return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
-}
 uint pack(float3 c) {
     c = clamp(c, 0.0, 65408.0);
     float top = max(c.r, max(c.g, c.b));
@@ -426,7 +452,7 @@ uint pack(float3 c) {
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
     if (at.x >= width || at.y >= height) return;
-    // The title's light as it is until a keep and a gather have run.
+    // The image as it is until a keep and a gather have run.
     if (cells[CELLS].a == 0.0 || points[READY].x == 0.0) return;
     float2 size = float2(width, height);
     int2 p = int2(at.xy);
@@ -477,24 +503,20 @@ void raise(uint3 at : SV_DispatchThreadID) {
     found = clamp(found, 0.2 * all, 2.5 * all);
     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
     found = (isnan(found) || isinf(found)) ? 0.0 : max(found, 0.0);
-    float3 was = unpack(light[p]);
-    was = (isnan(was) || isinf(was)) ? 0.0 : max(was, 0.0);
-    // Magenta and violet left by the probes' memory (green far under red and blue, or blue
-    // over 2.5 times green and over red): dropped. The sky's light keeps green above 0.4 of
-    // blue and sunsets keep blue low, so neither is touched.
-    if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
-    if (was.b > 2.5 * was.g && was.b > was.r && was.b > 0.02) was = 0.0;
-    // What the program left counts as far as it can be true.
-    float top = max(dot(found, LUMA) * most, 1e-6);
-    float has = dot(was, LUMA);
-    was *= min(1.0, top / max(has, 1e-6));
-    light[p] = pack(max(was, found));
+    light[p] = pack(found);
 }
+#endif
+
+#ifdef WIPE
+RWTexture2D<WIPE> image : register(u0);
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void wipe(uint3 at : SV_DispatchThreadID) { image[at.xy] = 0; }
 #endif
 "#;
 
 /// The root constants' count, as `SOURCE` declares them.
-const WORDS: usize = 9;
+const WORDS: usize = 8;
 const CELLS: u64 = 64 * 36;
 /// Bytes of the cells' buffer (light, mean, places) and of the points' (and their flag).
 const CELL_BYTES: u64 = (2 * CELLS + 1) * 16;
@@ -507,6 +529,8 @@ struct Pass {
     place: ID3D12PipelineState,
     gather: ID3D12PipelineState,
     raise: ID3D12PipelineState,
+    /// For images of integers and of the other formats.
+    wipe: [ID3D12PipelineState; 2],
     /// Zero at their making (a committed buffer's memory), which the passes' guards read as
     /// nothing written yet.
     cells: ID3D12Resource,
@@ -520,7 +544,7 @@ unsafe impl Sync for Pass {}
 /// The passes, compiled from `SOURCE` (the root signature is in the code).
 fn programs(
     device: &ID3D12Device,
-) -> windows::core::Result<(ID3D12RootSignature, [ID3D12PipelineState; 5])> {
+) -> windows::core::Result<(ID3D12RootSignature, [ID3D12PipelineState; 7])> {
     let mut root: Option<ID3D12RootSignature> = None;
     let mut pipeline = |part: &str, entry| -> windows::core::Result<ID3D12PipelineState> {
         let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"))?;
@@ -546,6 +570,8 @@ fn programs(
         pipeline("PLACE", s!("place"))?,
         pipeline("GATHER", s!("gather"))?,
         pipeline("RAISE", s!("raise"))?,
+        pipeline("WIPE uint", s!("wipe"))?,
+        pipeline("WIPE float4", s!("wipe"))?,
     ];
     Ok((root.ok_or_else(windows::core::Error::empty)?, made))
 }
@@ -578,7 +604,7 @@ fn build() -> Option<Pass> {
         );
         return None;
     }
-    let made = programs(&host.device).and_then(|(root, [keep, mean, place, gather, raise])| {
+    let made = programs(&host.device).and_then(|(root, [keep, mean, place, gather, raise, whole, other])| {
         let buffer = |bytes| {
             host.uav_buffer(crate::hostmem::Pool::RayTracing, bytes)
                 .ok_or_else(windows::core::Error::empty)
@@ -590,6 +616,7 @@ fn build() -> Option<Pass> {
             place,
             gather,
             raise,
+            wipe: [whole, other],
             cells: buffer(CELL_BYTES)?,
             points: buffer(POINT_BYTES)?,
         })
@@ -705,7 +732,6 @@ pub(crate) fn after(
     words[5] = size[0];
     words[6] = size[1];
     words[7] = FOLLOW.to_bits();
-    words[8] = MOST.to_bits();
     crate::cardzones::own(list, "layer: the indirect light's stand-in");
     let l = &list.list;
     crate::barriers::compute_uav_wait(list);
@@ -742,6 +768,39 @@ pub(crate) fn after(
         tracing::info!(?role, size = ?image.size, level, "indirect light's stand-in: first run after the title's program");
     }
     true
+}
+
+/// Right after [`after`] stood in for the resolve in `list`: sets `images`, the program's other
+/// ones, to zero, each with a free slot of the set heap for its view.
+pub(crate) fn wipe(
+    list: &HostList,
+    images: &[(Seen, (D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_GPU_DESCRIPTOR_HANDLE))],
+) {
+    let (Some(pass), Some(host)) = (pass(), host()) else {
+        return;
+    };
+    for (image, (cpu, gpu)) in images {
+        let Some(kind) = wiped_as(image.format) else {
+            continue;
+        };
+        let uav = D3D12_UNORDERED_ACCESS_VIEW_DESC {
+            Format: image.format,
+            ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        list.keep(&image.texture.texture);
+        // SAFETY: a free slot of the set heap; the title's program was about to write the
+        // texture the same way; [`after`] set the root signature.
+        unsafe {
+            host.device
+                .CreateUnorderedAccessView(&image.texture.texture, None, Some(&uav), *cpu);
+            list.list.SetComputeRootDescriptorTable(2, *gpu);
+            list.list.SetPipelineState(&pass.wipe[kind]);
+            list.list
+                .Dispatch(image.size[0].div_ceil(8), image.size[1].div_ceil(8), 1);
+        }
+    }
+    crate::barriers::compute_uav_wait(list);
 }
 
 #[cfg(test)]
