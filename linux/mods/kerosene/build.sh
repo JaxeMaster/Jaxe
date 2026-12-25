@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-commit=b7c889337af42b31fd467815cd65faa8f42b17cd # 0.14.5-alpha
+commit=b811081d50ae3c2062f5ef79d50c26043cdca6e1 # 0.15.0-alpha
 url=${KEROSENE_SRC:-https://github.com/ACDevkit/Kerosene}
 src=$PWD/target/src
 out=$PWD/target/kerosene

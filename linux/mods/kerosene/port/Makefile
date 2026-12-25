@@ -40,6 +40,9 @@ out/mock_host: test/mock_host.cpp test/run_guarded.h
 out/guard_test: test/guard_test.cpp guard.cpp test/run_guarded.h
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/guard_test.cpp guard.cpp -o $@ -pthread
 
+out/vehicles_test: test/vehicles_test.cpp vehicles.cpp guard.cpp host.h test/run_guarded.h
+	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/vehicles_test.cpp vehicles.cpp guard.cpp -o $@ -pthread
+
 out/services_test: test/services_test.cpp services.cpp fonts.cpp fonts.h
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/services_test.cpp services.cpp fonts.cpp -o $@ -pthread
 
@@ -55,9 +58,10 @@ vise-test: out/vise_test
 FONT ?= $(firstword $(shell fc-list -f '%{file}\n' 2>/dev/null | grep -i '\.ttf$$'))
 out/spawn_test: test/spawn_test.cpp $(OBJS)
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/spawn_test.cpp $(OBJS) -o $@ -pthread -ldl
-check: all out/mock_host out/guard_test out/services_test out/spawn_test
+check: all out/mock_host out/guard_test out/services_test out/spawn_test out/vehicles_test
 	./out/spawn_test
 	./out/guard_test
+	./out/vehicles_test
 	./out/services_test $(FONT)
 	./out/mock_host $(MOD)
 

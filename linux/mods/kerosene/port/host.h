@@ -25,5 +25,9 @@ void room();                                  // from jaxe_mod_entry: its hook o
 void tick();                                  // script thread, every frame: its hook's work
 void close();
 }  // namespace vise
+namespace vehicles {                          // handling, plates and siren traffic (vehicles.cpp)
+void tick();                                  // script thread, every frame
+void close();
+}  // namespace vehicles
 bool savesWarned();                           // savesWarn's last word
 }  // namespace kj
