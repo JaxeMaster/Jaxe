@@ -664,7 +664,10 @@ mod with_an_engine {
         let mut server = install.server("Play");
         let started = server.data("start_game", json!({}));
         assert_eq!(started["state"], "running", "{started}");
-        assert!(root.join("started").is_file());
+        // "running" says that it began, not how far it is.
+        wait_for("the game writes its file", || {
+            root.join("started").is_file()
+        });
         let status = server.data("status", json!({}));
         assert_eq!(
             (&status["running"], &status["starting"]),
