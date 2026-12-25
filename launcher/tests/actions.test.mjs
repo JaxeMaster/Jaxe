@@ -89,7 +89,8 @@ test("every action that runs without the settings is one the window has and the 
     assert.ok(window.includes(`"${name}"`), `${name} is not run by the window`);
     assert.ok(backend(area).includes(`"${action}"`), `${name} is not an action of ${area}`);
   }
-  const shell = readFileSync(new URL("../src/shell/shell.ts", import.meta.url), "utf8");
+  // Git may check it out with the line ends of Windows.
+  const shell = readFileSync(new URL("../src/shell/shell.ts", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   assert.match(shell, /const run = runner\(\{ bridge, settings,/, "the window runs its actions through this");
   assert.match(shell, /const app: App = \{[^}]*\n    run,\n    job: async \(name, input\) => \{\n      const id = await run</, "jobs too");
 });
