@@ -10,7 +10,7 @@ use chrono::{DateTime, Local};
 use serde::Serialize;
 
 use super::slots::{self, name_of};
-use super::{Place, import, tree};
+use super::{Place, header, import, tree};
 use crate::ctx::Ctx;
 use crate::text;
 use crate::text::Arg;
@@ -26,6 +26,14 @@ pub struct Source {
     pub path: PathBuf,
     pub date: SystemTime,
     pub slots: String,
+    pub story: Vec<Story>,
+}
+
+/// A story slot, and what its save says about itself when that can be read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Story {
+    pub slot: String,
+    pub about: Option<header::About>,
 }
 
 /// Where other launchers may be.
@@ -139,6 +147,7 @@ pub fn others(place: &Place, homes: &Homes) -> Vec<Source> {
                 found.push(Source {
                     name: Arg::Plain(label(&root, title)),
                     slots: names(&slots),
+                    story: details(&slots),
                     path,
                     date,
                 });
@@ -178,6 +187,7 @@ pub fn backups(place: &Place) -> Vec<Source> {
                 found.push(Source {
                     name: Arg::Text(name.clone()),
                     slots: names(&slots),
+                    story: details(&slots),
                     path,
                     date,
                 });
@@ -197,6 +207,18 @@ fn names(slots: &[slots::Slot]) -> String {
     } else {
         names.join(", ")
     }
+}
+
+/// The story slots with what the newest complete version of each says.
+fn details(slots: &[slots::Slot]) -> Vec<Story> {
+    let now = SystemTime::now();
+    let story = slots.iter().filter(|slot| slots::is_story(&slot.name));
+    story
+        .map(|slot| Story {
+            slot: slot.name.clone(),
+            about: header::read(&slot.version, &slot.name, now),
+        })
+        .collect()
 }
 
 /// The launcher's name after its folder.
@@ -232,13 +254,42 @@ struct Item {
     name: Arg,
     date: String,
     slots: String,
+    /// The story slots one by one. Empty when there is none.
+    story: Vec<Slot>,
     path: String,
+}
+
+/// What the window shows of a story slot.
+#[derive(Serialize)]
+struct Slot {
+    slot: String,
+    about: Option<About>,
+}
+
+#[derive(Serialize)]
+struct About {
+    /// Text from a file: the window shows it as text.
+    title: String,
+    /// With one decimal.
+    percent: f32,
+    saved: String,
+    autosave: bool,
 }
 
 #[derive(Serialize)]
 pub struct List {
     list: u64,
     items: Vec<Item>,
+}
+
+/// With one decimal, and 100 only for a game that is complete.
+fn tenths(percent: f32) -> f32 {
+    let rounded = (percent * 10.0).round() / 10.0;
+    if percent < 100.0 {
+        rounded.min(99.9)
+    } else {
+        rounded
+    }
 }
 
 /// Remembers a list and returns it as the window gets it.
@@ -256,12 +307,25 @@ pub fn show(place: Place, restore: bool, sources: Vec<Source>) -> List {
     if shown.1.len() > LISTS {
         shown.1.remove(0);
     }
+    let about = |about: header::About| About {
+        title: about.title,
+        percent: tenths(about.percent),
+        saved: DateTime::<Local>::from(about.saved)
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+        autosave: about.autosave,
+    };
+    let slot = |story: Story| Slot {
+        slot: story.slot,
+        about: story.about.map(about),
+    };
     let item = |source: Source| Item {
         name: source.name,
         date: DateTime::<Local>::from(source.date)
             .format("%Y-%m-%d %H:%M:%S")
             .to_string(),
         slots: source.slots,
+        story: source.story.into_iter().map(slot).collect(),
         path: source.path.display().to_string(),
     };
     List {
@@ -279,4 +343,23 @@ pub fn picked(list: u64, item: usize) -> Option<(Place, PathBuf, bool)> {
         list.paths.get(item)?.clone(),
         list.restore,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tenths;
+
+    #[test]
+    fn a_game_that_is_almost_complete_does_not_show_as_complete() {
+        for (percent, shown) in [
+            (0.0, 0.0),
+            (2.97, 3.0),
+            (70.29, 70.3),
+            (99.94, 99.9),
+            (99.96, 99.9),
+            (100.0, 100.0),
+        ] {
+            assert!((tenths(percent) - shown).abs() < 1e-4, "{percent}");
+        }
+    }
 }

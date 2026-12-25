@@ -102,6 +102,8 @@ pub struct Slot {
     pub date: SystemTime,
     /// `v6` when a newer version is incomplete and this one is used instead.
     pub recovered: Option<String>,
+    /// The folder of the version that counts.
+    pub version: PathBuf,
 }
 
 /// Why a version cannot be used.
@@ -159,6 +161,7 @@ pub fn read(profile: &Path, latest: bool) -> Done<Vec<Slot>> {
             name: name.to_owned(),
             date,
             recovered: (number != versions[0]).then(|| format!("v{number}")),
+            version: folder.join(format!("v{number}")),
         });
     }
     Ok(slots)

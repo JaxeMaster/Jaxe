@@ -142,6 +142,37 @@
   overflow-wrap: anywhere;
 }
 
+.saves-story {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  margin: 2px 0;
+  font-size: var(--f13);
+}
+
+.saves-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--s16);
+}
+
+.saves-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.saves-title .chip {
+  margin-left: var(--s8);
+}
+
+.saves-about {
+  color: var(--muted);
+  font-size: var(--f12-5);
+  font-variant-numeric: tabular-nums;
+}
+
 .saves-path {
   color: var(--faint);
   font-size: var(--f12);

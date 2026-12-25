@@ -354,6 +354,102 @@ fn a_slot_that_never_finished_a_save_stops_no_backup_export_or_restore_of_the_ot
 }
 
 #[test]
+fn a_list_says_what_each_story_save_is_and_changes_nothing() {
+    use super::header::tests::header;
+    use chrono::{DateTime, Local};
+
+    let world = World::new("details");
+    let account = account_in(&world.other.join("saves"));
+    let saved = SystemTime::now() - Duration::from_secs(3600);
+    let seconds = saved
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let story = |name: &str, version: u32, raw: Vec<u8>| {
+        slot(&account, name, version, "");
+        put(account.join(format!("{name}~f3a9/v{version}/0")), raw);
+    };
+    story(
+        "SARC0003",
+        2,
+        header("SARC0003", "Gone\r\nFishing", 2.97, seconds),
+    );
+    story(
+        "SARC0015",
+        7,
+        header("SARC0015", "(Autosave) Company Cars", 70.29, seconds),
+    );
+    // A newer version that is incomplete, and a staged one, are not the save the game loads.
+    let other = header("SARC0015", "Not this one", 99.0, seconds);
+    put(account.join("SARC0015~f3a9/v8/0"), &other);
+    put(account.join("SARC0015~f3a9/v8/manifest"), "half");
+    put(account.join("SARC0015~f3a9/v9.new/0"), &other);
+    // The save of another slot, and one that is no story save.
+    story(
+        "SARC0004",
+        1,
+        header("SARC0003", "Day Release", 5.0, seconds),
+    );
+    let mut kind = header("SARC0005", "Day Release", 5.0, seconds);
+    kind[0x8] = 2;
+    story("SARC0005", 1, kind);
+
+    let before = content(world.test.dir());
+    let homes = sources::Homes {
+        known: vec![world.other.clone()],
+        around: None,
+        apps: vec![],
+    };
+    let found = sources::others(&world.place, &homes);
+    let list = sources::show(world.place.clone(), false, found);
+    let list = serde_json::to_value(list).unwrap();
+    assert_eq!(content(world.test.dir()), before);
+
+    let item = &list["items"][0];
+    assert_eq!(
+        item["slots"],
+        "SARC0002, SARC0003, SARC0004, SARC0005, SARC0015"
+    );
+    let time = DateTime::<Local>::from(saved).format("%Y-%m-%d %H:%M");
+    let about = |title: &str, percent: f64, autosave: bool| serde_json::json!({ "title": title, "percent": percent, "saved": time.to_string(), "autosave": autosave });
+    let expected = serde_json::json!([
+        { "slot": "SARC0002", "about": null },
+        { "slot": "SARC0003", "about": about("Gone Fishing", 3.0, false) },
+        { "slot": "SARC0004", "about": null },
+        { "slot": "SARC0005", "about": null },
+        { "slot": "SARC0015", "about": about("(Autosave) Company Cars", 70.3, true) },
+    ]);
+    let story = item["story"].as_array().unwrap();
+    for (found, expected) in story.iter().zip(expected.as_array().unwrap()) {
+        assert_eq!(found["slot"], expected["slot"]);
+        assert_eq!(
+            found["about"].is_null(),
+            expected["about"].is_null(),
+            "{found}"
+        );
+        for name in ["title", "saved", "autosave"] {
+            assert_eq!(found["about"][name], expected["about"][name], "{found}");
+        }
+        let percent = |about: &Value| about["percent"].as_f64().unwrap_or(-1.0);
+        assert!(
+            (percent(&found["about"]) - percent(&expected["about"])).abs() < 1e-4,
+            "{found}"
+        );
+    }
+    assert_eq!(story.len(), 5);
+
+    // Saves with only the player's settings have no story to tell.
+    let player = install("details-player");
+    let place = place(&player).unwrap();
+    let old = place.auto().join("save-20200101-000000-000/saves");
+    slot(&account_in(&old), "Player", 1, "settings");
+    let list = sources::show(place.clone(), true, sources::backups(&place));
+    let list = serde_json::to_value(list).unwrap();
+    assert_eq!(list["items"][0]["slots"], "Player");
+    assert_eq!(list["items"][0]["story"], serde_json::json!([]));
+}
+
+#[test]
 fn a_slot_with_an_incomplete_newest_version_is_backed_up_with_the_one_before() {
     let world = World::new("recovered-backup");
     let account = account_in(&world.place.saves());
@@ -364,6 +460,7 @@ fn a_slot_with_an_incomplete_newest_version_is_backed_up_with_the_one_before() {
     let slots = slots::read(&account_in(&backups[0].path), false).unwrap();
     let story = slots.iter().find(|slot| slot.name == "SARC0001").unwrap();
     assert_eq!(story.recovered.as_deref(), Some("v3"));
+    assert!(story.version.ends_with("SARC0001~f3a9/v3"));
 }
 
 #[test]
@@ -605,6 +702,9 @@ fn the_window_gets_a_list_and_only_an_item_of_it_can_be_picked() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["name"]["key"], "saves.beforeImport");
     assert_eq!(items[0]["slots"], "SARC0001");
+    // A save that says nothing about itself is named by its slot.
+    let story = serde_json::json!([{ "slot": "SARC0001", "about": null }]);
+    assert_eq!(items[0]["story"], story);
 
     let number = list["list"].as_u64().unwrap();
     assert!(sources::picked(number, 1).is_none() && sources::picked(number + 1, 0).is_none());

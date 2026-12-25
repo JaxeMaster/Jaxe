@@ -5,6 +5,7 @@
 //! `backups\<title>\{save-<time>,auto\save-<time>}\{saves,storage,no-storage}`.
 
 mod backup;
+mod header;
 mod import;
 mod migrate;
 mod portable;

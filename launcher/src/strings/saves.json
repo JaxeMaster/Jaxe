@@ -19,6 +19,8 @@
   "saves.replaceConfirm": "Back up and replace the active save with {0}?",
   "saves.beforeImport": "Before import or restore",
   "saves.beforeLaunch": "Before launch",
+  "saves.autosave": "Autosave",
+  "saves.complete": "{0} complete",
   "saves.outdated": "The saves changed since this list was made. Open it again.",
   "saves.imported": "Save imported.",
   "saves.restored": "Save restored.",
