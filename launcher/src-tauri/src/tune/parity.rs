@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use cases::{
-    Cases, Folder, List, Reading, Results, Run, Tune, Tuned, laps, list, logs, presets, tunes,
+    Cases, Folder, List, OWN, Reading, Results, Run, Tune, Tuned, laps, list, logs, presets, tunes,
     write_lap,
 };
 
@@ -342,6 +342,12 @@ fn tune_runs_saves_and_reports_what_powershell_does() {
             expected.seconds,
             "{name}: seconds"
         );
+        if OWN.contains(&name) {
+            // The same runs for the same time. What comes of them is different on purpose.
+            continue;
+        }
+        let stays = |run: &Run| run.exits_at.is_none();
+        assert!(case.runs.iter().all(stays), "{name} belongs to OWN");
         if expected.problem.is_some() {
             assert!(runs.is_err() && expected.files.is_empty(), "{name}");
             assert_eq!(list(&test.settings()), case.settings, "{name}");

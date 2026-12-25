@@ -190,10 +190,138 @@ fn a_run_that_changes_nothing_leaves_the_undo_of_the_one_before() {
     let (first, saved) = (changes(), list(&test.settings()));
     assert!(!first.as_array().unwrap().is_empty() && saved != before);
 
-    let (stopped, stopped_there) = case("no log");
+    let (stopped, stopped_there) = case("no speed");
     assert_eq!(tune(stopped, stopped_there), "play.tuneStopped");
     assert_eq!((changes(), list(&test.settings())), (first, saved));
 
     action(&test.ctx, "undo", serde_json::Value::Null).unwrap();
     assert_eq!(list(&test.settings()), before);
+}
+
+#[test]
+fn a_step_whose_game_ended_or_never_arrived_cannot_win_and_the_report_says_why() {
+    let ended = ("tune.stopped.ended", "tune.gameEnded");
+    let late = ("tune.stopped.late", "tune.tooLong");
+    // With the line of the report for the step that stopped it, as far as it does not name the settings.
+    let reasons = [
+        ("no log", ended, "after 3 s"),
+        ("crashed on the way", ended, "after 33 s"),
+        ("crashed after a good reading", ended, "after 63 s"),
+        ("crashed in a later step", ended, "after 63 s"),
+        ("crashed on the last stretch", ended, "after 108 s"),
+        ("only the menu", late, "within 7 minutes"),
+    ];
+    assert_eq!(reasons.map(|(name, ..)| name), OWN);
+    for (name, (head, line), why) in reasons {
+        let (case, expected) = case(name);
+        let test = install(
+            &format!("tune-own-{}", name.replace(' ', "-")),
+            &case.settings,
+        );
+        let (stand, display) = stand(case, expected, Box::new(|| {}));
+        let steps = Steps::new(&test.settings(), case.generation, &display);
+        let runs = auto::run(&Script::default(), &stand, steps, case.target).unwrap();
+        assert_eq!(runs.won, None, "{name}");
+        assert_eq!(runs.results.len(), case.runs.len(), "{name}");
+        let report = auto::finish(&test.ctx, runs, case.target);
+        let keys: Vec<_> = report.lines.iter().map(|line| line.key.as_str()).collect();
+        assert_eq!((keys[0], keys[keys.len() - 2]), (head, line), "{name}");
+        let last = format!("run-{}.log.err", case.runs.len());
+        let told = report.lines[keys.len() - 2].english();
+        assert!(
+            told.contains(why) && told.ends_with(&last),
+            "{name}: {told}"
+        );
+        let file = fs::read_dir(test.install.logs()).unwrap().next().unwrap();
+        let file = fs::read_to_string(file.unwrap().path()).unwrap();
+        assert!(file.contains(&told), "{name}: {file}");
+        // Nothing is kept, and nothing to undo.
+        assert_eq!(list(&test.settings()), case.settings, "{name}");
+        assert_eq!(test.facts()["tune"]["changes"], serde_json::json!([]));
+    }
+    // `jaxe.ps1` takes the log of a game that crashed for a result, and keeps its settings.
+    for name in [
+        "crashed after a good reading",
+        "crashed on the last stretch",
+    ] {
+        let (_, there) = case(name);
+        assert!(
+            there.saves > 0 && there.told[1].starts_with("Kept: "),
+            "{name}"
+        );
+    }
+    let (_, there) = case("crashed in a later step");
+    assert!(there.saves > 0 && there.told[1].contains("(median 70 fps"));
+}
+
+/// Remembers what the dock was told.
+#[derive(Default)]
+struct Dock {
+    script: Script,
+    steps: std::sync::Mutex<Vec<(String, Option<f64>)>>,
+}
+
+impl Ui for Dock {
+    fn step(&self, text: crate::text::Text, part: Option<f64>) {
+        self.steps.lock().unwrap().push((text.english(), part));
+    }
+
+    fn ask(&self, question: crate::ui::Question) -> Option<usize> {
+        self.script.ask(question)
+    }
+
+    fn toast(&self, glyph: &'static str, text: crate::text::Text) {
+        self.script.toast(glyph, text);
+    }
+
+    fn pick(&self, pick: crate::ui::Pick) -> Option<PathBuf> {
+        self.script.pick(pick)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.script.cancelled()
+    }
+}
+
+#[test]
+fn the_dock_names_the_step_its_number_and_what_it_is_doing() {
+    // Three of five steps: the third is fast enough.
+    let (case, expected) = case("FSR 3.1 is faster");
+    let test = install("tune-dock", &case.settings);
+    let (stand, display) = stand(case, expected, Box::new(|| {}));
+    let steps = Steps::new(&test.settings(), case.generation, &display);
+    let dock = Dock::default();
+    auto::run(&dock, &stand, steps, case.target).unwrap();
+    let told = dock.steps.lock().unwrap().clone();
+    let texts: Vec<_> = told.iter().map(|(text, _)| text.as_str()).collect();
+    let first = "the profile's detail, FSR Quality";
+    assert_eq!(
+        texts[..3],
+        [
+            format!("Step 1 of up to 5, starting the game: {first}"),
+            format!("Step 1 of up to 5, loading your save: {first}"),
+            format!("Step 1 of up to 5, measuring: {first}"),
+        ]
+    );
+    let closing = format!("Step 1 of up to 5, closing the game: {first}");
+    let closed = texts.iter().position(|text| **text == closing).unwrap();
+    let second =
+        "Step 2 of up to 5, starting the game: the profile's detail with FSR 3.1, FSR Quality";
+    assert_eq!(texts[closed + 1], second);
+    let last = "draw distance 0.75, grass 0.5, FSR Quality with FSR 3.1";
+    assert_eq!(
+        *texts.last().unwrap(),
+        format!("Step 3 of up to 5, closing the game: {last}")
+    );
+    // Only the measuring has a known length, and it never runs backwards within a step.
+    let parts: Vec<_> = told[2..closed]
+        .iter()
+        .map(|(_, part)| part.unwrap())
+        .collect();
+    assert!(
+        parts.len() > 10 && parts.is_sorted() && parts[0] >= 0.0 && *parts.last().unwrap() < 1.0
+    );
+    for (text, part) in &told {
+        assert_eq!(part.is_some(), text.contains(", measuring: "), "{text}");
+    }
 }

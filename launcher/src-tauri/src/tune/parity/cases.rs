@@ -168,14 +168,24 @@ pub fn logs() -> Vec<String> {
     ]
 }
 
-/// A run that reads this frame rate and ends by itself.
+/// A run that reads this frame rate, and stands in the world until it is closed.
 fn at(fps: f64) -> Run {
     Run {
         log: Some(log(NOON, fps, 1500, 48)),
-        exits_at: Some(0),
         ..Run::default()
     }
 }
+
+/// The cases in which a game ended by itself or never got into the world. `jaxe.ps1` scores what their logs have by
+/// then, and keeps the settings of a game that crashed. Here such a step cannot win, and `only_here` has what it says.
+pub const OWN: [&str; 6] = [
+    "no log",
+    "crashed on the way",
+    "crashed after a good reading",
+    "crashed in a later step",
+    "crashed on the last stretch",
+    "only the menu",
+];
 
 fn defaults(changes: &[(&str, &str)]) -> List {
     let mut settings = testing::ctx("tune-parity-defaults").settings();
@@ -337,6 +347,34 @@ pub fn tunes() -> Vec<Tune> {
             vec![Run {
                 exits_at: Some(31),
                 ..running(log(NOON, 70.0, 3000, 20))
+            }],
+        ),
+        rx6000(
+            "crashed after a good reading",
+            &[],
+            vec![Run {
+                exits_at: Some(60),
+                ..running(log(NOON, 70.0, 3000, 60))
+            }],
+        ),
+        rx6000(
+            "crashed in a later step",
+            &[],
+            vec![
+                at(45.0),
+                Run {
+                    exits_at: Some(60),
+                    ..running(log(NOON, 70.0, 3000, 60))
+                },
+            ],
+        ),
+        // In the world from the 8th second, gone in the 5 seconds before the 108th.
+        rx6000(
+            "crashed on the last stretch",
+            &[],
+            vec![Run {
+                exits_at: Some(105),
+                ..running(log(NOON, 70.0, 3000, 100))
             }],
         ),
         rx6000(

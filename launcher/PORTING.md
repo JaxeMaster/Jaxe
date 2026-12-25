@@ -288,6 +288,10 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] `start "" /wait jaxe-launcher.exe -NoGui` with the game, `-Tune 60`, and a start from a shortcut.
 - [ ] Tune at 60 fps from Play: the game closes after each step; check the report, the saved settings and *Undo*. Close
       the launcher during a step. Run the benchmark, and cancel one.
+- [ ] During a step of Tune and during the benchmark the launcher is in the task bar and the game keeps the focus.
+      Bring the launcher to the front and press *Cancel*: the game ends. End the launcher in the Task Manager during
+      a step: the game ends too. End the game in the Task Manager during a step: Tune stops, says so and saves nothing.
+      After a Tune, *Restore Save Backup* still lists two backups from before it.
 - [ ] Fixes, on a Radeon card: *Try next game*, play, keep it, play, undo it. `jaxe.ps1` shows the same states.
 
 **Files**
@@ -426,6 +430,18 @@ What the player can notice, or what matters when both launchers work on one inst
 - **Benchmark** is part of the launcher, not of a hidden script, so *Cancel* ends it. `-NoGui -Benchmark` returns when
   the lap has ended, not when it has started. It does not take over F10 changes.
 - **Tune** saves only its own settings, and *Undo* takes them back.
+- **During Tune and the benchmark** the window goes into the task bar and is not hidden, as `Invoke-Tune` hides it:
+  *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the
+  front. The dock names the step, how many there are at most, and what it is doing. An ordinary Play hides the window
+  as before.
+- **One backup of the saves for a Tune**, before its first step. `Start-Game` makes one at every step, and with three
+  kept, a Tune of three steps leaves none from before it.
+- **A step of Tune whose game ended by itself, or that was not in the world for 100 seconds within 7 minutes, cannot
+  win.** Tune stops there, saves nothing and says which of the two it was. `Invoke-Tune` scores whatever the log has by
+  then, so it can keep the settings of a game that crashed.
+- **The games of Tune and the benchmark end with the launcher**, also when that is ended in the Task Manager, and with
+  them what they start from the moment the launcher has them, such as a game that starts again in its own place. A
+  game the player plays outlives the launcher as before.
 - **Reports** also hide `TesterName`, and no value next to another escapes being hidden. *Capture extra GPU data* is a
   question of its own. *Cancel* also ends an upload. A crash whose question was not answered is asked about again, and so
   is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.

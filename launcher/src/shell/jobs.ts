@@ -4,6 +4,7 @@ import type { Bridge, JobNews, Question } from "../bridge/index.ts";
 import { button } from "../controls/button.ts";
 import { openDialog } from "../controls/dialog.ts";
 import { h } from "../dom.ts";
+import { setTip } from "../controls/tooltip.ts";
 import { icon } from "../icons/index.ts";
 import { say, t, type Text } from "../state/i18n.ts";
 
@@ -57,6 +58,8 @@ export function jobPanel(app: App, bridge: Bridge, signal: AbortSignal) {
     element.hidden = !job;
     if (!job) return;
     text.textContent = job.step ? say(job.step) : t("app.working");
+    // A step of Tune names its number, what it is doing and its settings, which is more than the dock has room for.
+    setTip(text, text.scrollWidth > text.clientWidth ? text.textContent : undefined);
     const known = job.part !== undefined;
     amount.textContent = known ? `${Math.round(job.part! * 100)} %` : "";
     bar.classList.toggle("unknown", !known);

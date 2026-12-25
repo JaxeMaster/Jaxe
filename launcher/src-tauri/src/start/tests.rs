@@ -226,6 +226,52 @@ fn an_engine_that_cannot_start_is_told_and_noted() {
     assert!(!logs.join("launcher/last-play.json").exists());
 }
 
+/// A save of the player's, as far as a backup looks at it.
+fn save(test: &Test) {
+    let account = crate::saves::account(test).replace('\\', "/");
+    let version = format!("local/jaxe/data/AB12/saves/{account}/SARC0001~f3a9/v1");
+    let texts = ["SARC0001", "SARC0001", "Save Game Data"];
+    let text = |t: &str| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat();
+    let manifest: Vec<u8> = texts.into_iter().flat_map(text).collect();
+    test.file(&format!("{version}/manifest"), manifest);
+    test.file(&format!("{version}/0"), "my story");
+}
+
+/// The copies of the saves that starts made, oldest first.
+fn backups(test: &Test) -> Vec<String> {
+    in_folder(&test.dir().join("local/jaxe/backups/AB12/auto"))
+}
+
+#[test]
+fn a_tune_takes_one_place_among_the_backups_of_the_saves_and_every_play_one() {
+    let test = place("start-backups");
+    save(&test);
+    let ui = Script::default();
+    let start = |how: How| {
+        assert!(launch(&test, &ui, &how).unwrap().is_some());
+        backups(&test)
+    };
+    let mut before = vec![];
+    for _ in 0..3 {
+        before = start(How::new(Run::Play));
+    }
+    assert_eq!(before.len(), 3);
+
+    // Four steps. Three are kept in all, so a copy at each would leave none from before.
+    let input = test.dir().join("input.txt");
+    let mut after = vec![];
+    for step in 0..4 {
+        after = start(How::tune(input.clone(), step == 0));
+    }
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[..2], before[1..]);
+    assert!(!before.contains(&after[2]));
+
+    let later = start(How::new(Run::Play));
+    assert_eq!(later[..2], after[1..]);
+    assert_eq!(ui.told(), [""; 0]);
+}
+
 #[test]
 fn a_declined_preview_leaves_everything_as_it_was() {
     for replay in [false, true] {

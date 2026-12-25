@@ -4,6 +4,7 @@ mod auto;
 mod bench;
 mod family;
 mod game;
+mod held;
 mod measure;
 #[cfg(test)]
 mod parity;
@@ -13,6 +14,7 @@ mod steps;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -67,7 +69,7 @@ pub fn tune(ctx: &Arc<Ctx>, ui: &dyn Ui, target: u32, asked: bool) -> Done<Strin
             &display(quality, above_quality),
         );
         let ui: &dyn Ui = &aside;
-        auto::run(ui, &Real { ctx, ui, input }, steps, target)?
+        auto::run(ui, &Real::new(ctx, ui, input), steps, target)?
     };
     let report = auto::finish(ctx, runs, target);
     if !asked {
@@ -110,6 +112,7 @@ fn display(quality: &str, above_quality: bool) -> Display<'_> {
 }
 
 /// While the steps run: the window is out of the way and the input script is there. Both end with it, however Tune ends.
+/// The window goes into the task bar and not out of sight, as nothing else has Cancel.
 struct Aside<'a> {
     ctx: &'a Ctx,
     ui: &'a dyn Ui,
@@ -122,7 +125,7 @@ impl<'a> Aside<'a> {
         let name = format!("jaxe-tune-{}-{now}.txt", std::process::id());
         let input = std::env::temp_dir().join(name);
         files::write_new(&input, auto::INPUT.as_bytes())?;
-        ctx.window.show(false);
+        ctx.window.set_aside();
         Ok(Self { ctx, ui, input })
     }
 
@@ -130,7 +133,7 @@ impl<'a> Aside<'a> {
     fn shown<T>(&self, act: impl FnOnce() -> T) -> T {
         self.ctx.window.show(true);
         let result = act();
-        self.ctx.window.show(false);
+        self.ctx.window.set_aside();
         result
     }
 }
@@ -138,6 +141,8 @@ impl<'a> Aside<'a> {
 impl Drop for Aside<'_> {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.input);
+        // Before the report is read: a game started meanwhile is no step.
+        self.ctx.game.returned();
         if !self.ctx.jobs.closing() {
             self.ctx.window.show(true);
         }
@@ -170,6 +175,29 @@ struct Real<'a> {
     ctx: &'a Arc<Ctx>,
     ui: &'a dyn Ui,
     input: PathBuf,
+    /// No step has asked for its start yet.
+    first: AtomicBool,
+}
+
+impl<'a> Real<'a> {
+    fn new(ctx: &'a Arc<Ctx>, ui: &'a dyn Ui, input: PathBuf) -> Self {
+        let first = AtomicBool::new(true);
+        Self {
+            ctx,
+            ui,
+            input,
+            first,
+        }
+    }
+
+    /// How the next step starts. Only the first one copies the saves: the game is closed before it can save, and each
+    /// further copy would push out one from before Tune.
+    fn how(&self) -> How {
+        How::tune(
+            self.input.clone(),
+            self.first.swap(false, Ordering::Relaxed),
+        )
+    }
 }
 
 impl Launcher for Real<'_> {
@@ -179,11 +207,7 @@ impl Launcher for Real<'_> {
     }
 
     fn start(&self, settings: &Settings) -> Done<Option<(PathBuf, Box<dyn Game>)>> {
-        let how = How {
-            input: Some(self.input.clone()),
-            ..How::new(Run::Tune)
-        };
-        let started = start::start(self.ctx, self.ui, settings, &how)?;
+        let started = start::start(self.ctx, self.ui, settings, &self.how())?;
         Ok(started.map(|run| -> (PathBuf, Box<dyn Game>) {
             (run.log, Box::new(Engine::step(run.child)))
         }))
@@ -269,8 +293,8 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    /// Remembers when it was shown and hidden.
-    struct Seen(Arc<Mutex<Vec<bool>>>);
+    /// Remembers when it was shown and put aside.
+    struct Seen(Arc<Mutex<Vec<&'static str>>>);
 
     impl Window for Seen {
         fn emit(&self, _: &str, _: Value) {}
@@ -280,11 +304,16 @@ mod tests {
         }
 
         fn show(&self, on: bool) {
-            self.0.lock().unwrap().push(on);
+            let what = if on { "shown" } else { "hidden" };
+            self.0.lock().unwrap().push(what);
+        }
+
+        fn set_aside(&self) {
+            self.0.lock().unwrap().push("aside");
         }
     }
 
-    fn watched(dir: &Path) -> (Arc<Ctx>, Arc<Mutex<Vec<bool>>>) {
+    fn watched(dir: &Path) -> (Arc<Ctx>, Arc<Mutex<Vec<&'static str>>>) {
         let seen = Arc::new(Mutex::new(vec![]));
         let install = Install::new(dir.to_owned(), dir.to_owned());
         let window = Box::new(Seen(seen.clone()));
@@ -306,7 +335,8 @@ mod tests {
             panic!("on purpose");
         }));
         assert!(crash.is_err() && !input.exists());
-        assert_eq!(*seen.lock().unwrap(), [false, true, false, true]);
+        // Never hidden: Cancel is in the window only.
+        assert_eq!(*seen.lock().unwrap(), ["aside", "shown", "aside", "shown"]);
     }
 
     #[test]
@@ -317,7 +347,22 @@ mod tests {
         let aside = Aside::new(&ctx, &ui).unwrap();
         ctx.jobs.close();
         drop(aside);
-        assert_eq!(*seen.lock().unwrap(), [false]);
+        assert_eq!(*seen.lock().unwrap(), ["aside"]);
+    }
+
+    #[test]
+    fn only_the_first_step_of_a_tune_copies_the_saves() {
+        let test = testing::ctx("tune-backup-once");
+        let ui = Script::default();
+        let real = Real::new(&test.ctx, &ui, PathBuf::from("input.txt"));
+        let steps: Vec<_> = (0..4).map(|_| real.how()).collect();
+        let copies: Vec<_> = steps.iter().map(|how| how.backup).collect();
+        assert_eq!(copies, [true, false, false, false]);
+        assert!(steps.iter().all(
+            |how| how.run == Run::Tune && how.input.as_deref() == Some(Path::new("input.txt"))
+        ));
+        // The next Tune has a first step of its own.
+        assert!(Real::new(&test.ctx, &ui, PathBuf::new()).how().backup);
     }
 
     #[test]

@@ -64,6 +64,8 @@ pub struct Steps {
     scale: String,
     left: std::vec::IntoIter<Plan>,
     seen: Vec<String>,
+    /// How many `next` gave out.
+    given: usize,
     pub best: Option<(Step, f64)>,
 }
 
@@ -122,6 +124,7 @@ impl Steps {
             scale,
             left: plans.into_iter(),
             seen: vec![],
+            given: 0,
             best: None,
         }
     }
@@ -175,9 +178,16 @@ impl Steps {
             .join("|");
             if !self.seen.contains(&received) {
                 self.seen.push(received);
+                self.given += 1;
                 return Some((step, run));
             }
         }
+    }
+
+    /// The number of the step `next` gave last, from 1, and how many there are at most: one that is fast enough is the
+    /// last, and one the game gets the same for as for an earlier one is left out.
+    pub fn count(&self) -> (usize, usize) {
+        (self.given, self.given + self.left.len())
     }
 
     pub fn scored(&mut self, step: Step, fps: f64) {

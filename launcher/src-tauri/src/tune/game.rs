@@ -5,6 +5,7 @@ use std::process::Child;
 use std::time::{Duration, Instant};
 
 use super::family;
+use super::held::Job;
 use crate::pairs::Pairs;
 use crate::process;
 use crate::settings::Settings;
@@ -62,30 +63,37 @@ pub fn close(ui: &dyn Ui, game: &mut dyn Game) {
     }
 }
 
-/// The real one.
+/// The real one. What it started ends with it, such as a game that started again in its own place. Other installs' games
+/// are not touched, unlike with `bench-watch.ps1`.
 pub struct Engine {
     child: Child,
     since: Instant,
-    /// What it started ends with it. Other installs' games are not touched, unlike with `bench-watch.ps1`.
-    family: bool,
+    /// Ends the game and what it starts from here on when the launcher ends without getting to it.
+    job: Job,
+    /// Nothing of it is left.
+    over: bool,
 }
 
 impl Engine {
-    /// A step of Tune: only the engine it started itself.
+    /// A step of Tune.
     pub fn step(child: Child) -> Self {
-        Self::new(child, false)
+        Self::new(child)
     }
 
     pub fn benchmark(child: Child) -> Self {
-        Self::new(child, true)
+        Self::new(child)
     }
 
-    fn new(child: Child, family: bool) -> Self {
+    fn new(child: Child) -> Self {
         let since = Instant::now();
+        let job = Job::new();
+        // One that could not join is still ended below, as far as what it started can be found.
+        job.add(&child);
         Self {
             child,
             since,
-            family,
+            job,
+            over: false,
         }
     }
 }
@@ -101,19 +109,17 @@ impl Game for Engine {
     }
 
     fn kill(&mut self) {
-        let family = std::mem::take(&mut self.family);
-        let mut started = vec![];
-        if family {
-            started = family::of(&self.child);
+        if std::mem::replace(&mut self.over, true) {
+            return;
         }
+        let mut started = family::of(&self.child);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if family {
-            // Also what it started in that moment.
-            started.extend(family::of(&self.child));
-            process::end(&started);
-            process::wait_gone(&started, HASTE);
-        }
+        self.job.end();
+        // Also what it started in that moment.
+        started.extend(family::of(&self.child));
+        process::end(&started);
+        process::wait_gone(&started, HASTE);
     }
 
     fn elapsed(&self) -> Duration {
@@ -128,9 +134,7 @@ impl Game for Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         // When it ended by itself, what it started can still run.
-        if self.family || !self.ended() {
-            self.kill();
-        }
+        self.kill();
     }
 }
 
@@ -254,6 +258,73 @@ mod tests {
         assert!(process::wait_gone(&[id], Duration::ZERO));
     }
 
+    /// A game that goes on in another process and ends itself, as a restart from F10 does.
+    #[cfg(windows)]
+    #[test]
+    fn a_game_that_started_again_in_its_own_place_ends_with_its_step() {
+        let mut game = Engine::step(
+            Command::new(process::system32("cmd.exe"))
+                .args(["/c", "start", "", "/b", "ping", "-n", "60", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        while !game.ended() {
+            assert!(game.elapsed() < Duration::from_secs(20));
+            game.sleep(TICK);
+        }
+        let later = family::of(&game.child);
+        assert!(!later.is_empty() && !process::wait_gone(&later, Duration::ZERO));
+        // Tune takes the step for over and goes on to the next.
+        close(&Script::default(), &mut game);
+        drop(game);
+        assert!(process::wait_gone(&later, Duration::ZERO));
+    }
+
+    /// The launcher is ended in the Task Manager during a step: this test, started once more, plays it.
+    #[cfg(windows)]
+    #[test]
+    fn the_game_of_a_step_ends_when_the_launcher_is_killed() {
+        const NOTE: &str = "JAXE_TEST_KILLED_LAUNCHER";
+        if let Some(note) = std::env::var_os(NOTE) {
+            // It starts something after the step has it, as the engine does.
+            let game = Engine::step(
+                Command::new(process::system32("cmd.exe"))
+                    .args(["/c", "ping -n 2 127.0.0.1 >nul & ping -n 60 127.0.0.1 >nul"])
+                    .spawn()
+                    .unwrap(),
+            );
+            std::thread::sleep(Duration::from_secs(3));
+            let ids: Vec<_> = all(&game.child).iter().map(u32::to_string).collect();
+            let note = std::path::PathBuf::from(note);
+            std::fs::write(note.with_extension("tmp"), ids.join(" ")).unwrap();
+            std::fs::rename(note.with_extension("tmp"), note).unwrap();
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let test = testing::ctx("game-launcher-killed");
+        let note = test.dir().join("ids.txt");
+        let name = "tune::game::tests::the_game_of_a_step_ends_when_the_launcher_is_killed";
+        let mut launcher = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(NOTE, &note)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let since = Instant::now();
+        while !note.is_file() {
+            assert!(since.elapsed() < Duration::from_secs(40));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let ids = std::fs::read_to_string(&note).unwrap();
+        let ids: Vec<u32> = ids.split(' ').map(|id| id.parse().unwrap()).collect();
+        assert!(ids.len() >= 2 && !process::wait_gone(&ids[1..], Duration::ZERO));
+        launcher.kill().unwrap();
+        launcher.wait().unwrap();
+        assert!(process::wait_gone(&ids, Duration::from_secs(10)));
+    }
+
     /// Starts another program and waits for it.
     fn parent() -> Child {
         #[cfg(unix)]
@@ -276,12 +347,13 @@ mod tests {
     }
 
     #[test]
-    fn the_benchmark_ends_with_what_it_started_and_nothing_else() {
+    fn a_step_and_the_benchmark_end_with_what_they_started_and_nothing_else() {
         // Another install's game.
         let mut stranger = parent();
         let strangers = all(&stranger);
-        for forgotten in [false, true] {
-            let mut game = Engine::benchmark(parent());
+        let runs: [fn(Child) -> Engine; 2] = [Engine::step, Engine::benchmark];
+        for (run, forgotten) in runs.into_iter().flat_map(|run| [(run, false), (run, true)]) {
+            let mut game = run(parent());
             let own = all(&game.child);
             assert!(!game.ended());
             if forgotten {

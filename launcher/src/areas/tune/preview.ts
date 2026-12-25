@@ -24,7 +24,7 @@ export const preview: PreviewArea = {
         let best = { name: text(""), fps: "0", sets: {} };
         for (const [i, { name: plain, fps, sets }] of runs.entries()) {
           const name = text("tune.step.scale", plain, "Quality");
-          stage.step(text("tune.testing", name));
+          stage.step(text("tune.progress", String(i + 1), String(runs.length), text("tune.phase.measuring"), name));
           await stage.pause(1200);
           results.push(text("tune.reading", name, fps, `run-20261224-12000${i}.log.err`));
           best = { name, fps, sets };

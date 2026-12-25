@@ -16,6 +16,30 @@ use crate::text;
 use crate::text::Text;
 use crate::ui::{Done, Ui};
 
+/// How the wait for a step's reading ended.
+enum Watched {
+    /// Long enough in the world.
+    Measured,
+    /// The game ended by itself, after this time.
+    Gone(Duration),
+    TooLong,
+}
+
+/// A step for the dock: which one of how many, and what it is doing.
+struct Shown<'a> {
+    ui: &'a dyn Ui,
+    count: (usize, usize),
+    name: &'a Text,
+}
+
+impl Shown<'_> {
+    fn doing(&self, what: Text, part: Option<f64>) {
+        let (number, most) = self.count;
+        let text = text!("tune.progress", &number, &most, what, self.name.clone());
+        self.ui.step(text, part);
+    }
+}
+
 /// For a whole step, and for the part of it in the world.
 const LONGEST: Duration = Duration::from_secs(7 * 60);
 const IN_WORLD: Duration = Duration::from_secs(100);
@@ -45,6 +69,18 @@ pub struct Change {
 pub struct Runs {
     pub results: Vec<Text>,
     pub won: Option<Won>,
+    /// Why none won, when the game itself was the reason.
+    pub stopped: Option<Text>,
+}
+
+impl Runs {
+    fn stopped(results: Vec<Text>, stopped: Option<Text>) -> Self {
+        Self {
+            results,
+            won: None,
+            stopped,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -59,51 +95,99 @@ pub fn run(ui: &dyn Ui, launcher: &dyn Launcher, mut steps: Steps, target: u32) 
     let mut results = vec![];
     while let Some((step, settings)) = steps.next(|settings| launcher.plan(settings)) {
         ui.check()?;
-        ui.step(text!("tune.testing", step.name.clone()), None);
-        let Some((log, mut game)) = launcher.start(&settings)? else {
-            return Ok(Runs { results, won: None });
+        let shown = Shown {
+            ui,
+            count: steps.count(),
+            name: &step.name,
         };
-        let watched = watch(ui, game.as_mut(), &log);
+        shown.doing(text!("tune.phase.starting"), None);
+        let Some((log, mut game)) = launcher.start(&settings)? else {
+            return Ok(Runs::stopped(results, None));
+        };
+        let watched = watch(&shown, game.as_mut(), &log);
+        shown.doing(text!("tune.phase.closing"), None);
         close(ui, game.as_mut());
-        watched?;
-        let fps = measure::fps(&log).filter(|fps| *fps > 0.0);
+        // With what it started, before the next one starts.
+        drop(game);
+        let watched = watched?;
         // The game can take a while to close, and the player can give up meanwhile.
         ui.check()?;
         let file = log.file_name().unwrap_or_default().to_string_lossy();
+        // A game that crashed or never got into the world has no result, whatever its log has by then: it would be kept
+        // and crash again when the player starts it.
+        let fps = match watched {
+            Watched::Measured => measure::fps(&log).filter(|fps| *fps > 0.0),
+            Watched::Gone(_) | Watched::TooLong => None,
+        };
         // The next step would only stand in the same menu, and a part of the comparison decides nothing.
         let Some(fps) = fps else {
-            results.push(text!("tune.noReading", step.name, &file));
-            return Ok(Runs { results, won: None });
+            let (line, stopped) = match watched {
+                Watched::Measured => (text!("tune.noReading", step.name, &file), None),
+                Watched::Gone(after) => (
+                    text!("tune.gameEnded", step.name, &after.as_secs(), &file),
+                    Some(text!("tune.stopped.ended")),
+                ),
+                Watched::TooLong => (
+                    text!("tune.tooLong", step.name, &(LONGEST.as_secs() / 60), &file),
+                    Some(text!("tune.stopped.late")),
+                ),
+            };
+            results.push(line);
+            return Ok(Runs::stopped(results, stopped));
         };
         let shown = measure::number(fps);
         results.push(text!("tune.reading", step.name.clone(), &shown, &file));
         if fps >= f64::from(target) {
             let reached = true;
             let won = Some(Won { step, fps, reached });
-            return Ok(Runs { results, won });
+            return Ok(Runs {
+                results,
+                won,
+                stopped: None,
+            });
         }
         steps.scored(step, fps);
     }
     let reached = false;
     let won = steps.best.map(|(step, fps)| Won { step, fps, reached });
-    Ok(Runs { results, won })
+    Ok(Runs {
+        results,
+        won,
+        stopped: None,
+    })
 }
 
-/// Until the game ended, was in the world for long enough, or takes too long.
-fn watch(ui: &dyn Ui, game: &mut dyn Game, log: &Path) -> Done {
+/// Until the game was in the world for long enough, ended by itself, or takes too long.
+fn watch(shown: &Shown, game: &mut dyn Game, log: &Path) -> Done<Watched> {
+    let ui = shown.ui;
     wait(ui, game, Duration::from_secs(3))?;
     let start = game.elapsed();
     let mut world = None;
-    while !game.ended() && game.elapsed() - start < LONGEST {
+    shown.doing(text!("tune.phase.loading"), None);
+    loop {
+        if game.ended() {
+            return Ok(Watched::Gone(game.elapsed()));
+        }
+        if game.elapsed() - start >= LONGEST {
+            return Ok(Watched::TooLong);
+        }
         wait(ui, game, Duration::from_secs(5))?;
         if world.is_none() && measure::started(log) {
             world = Some(game.elapsed());
         }
-        if world.is_some_and(|since| game.elapsed() - since >= IN_WORLD) {
-            break;
+        if let Some(since) = world {
+            let spent = game.elapsed() - since;
+            if spent >= IN_WORLD {
+                // One that ended on the last stretch did not get there either.
+                return Ok(match game.ended() {
+                    true => Watched::Gone(game.elapsed()),
+                    false => Watched::Measured,
+                });
+            }
+            let part = spent.as_secs_f64() / IN_WORLD.as_secs_f64();
+            shown.doing(text!("tune.phase.measuring"), Some(part));
         }
     }
-    Ok(())
 }
 
 /// `$report`: its paragraphs for the window, and as it is in the file.
@@ -114,13 +198,17 @@ pub struct Report {
 
 /// Saves the settings of the step that won and writes the report.
 pub fn finish(ctx: &Ctx, runs: Runs, target: u32) -> Report {
-    let Runs { results, won } = runs;
+    let Runs {
+        results,
+        won,
+        stopped,
+    } = runs;
     let before = ctx.store.current();
     let saved = won.map(|won| save(ctx, before, &won.step, target).map(|changes| (won, changes)));
     let (head, mut changes) = match saved {
         Some(Ok((won, changes))) => (head(won, target), changes),
         Some(Err(error)) => (unsaved(&error), vec![]),
-        None => (text!("play.tuneStopped"), vec![]),
+        None => (stopped.unwrap_or_else(|| text!("play.tuneStopped")), vec![]),
     };
     if changes.is_empty() {
         // The values of an earlier Tune are still saved, so that one can still be undone.

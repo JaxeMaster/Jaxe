@@ -34,7 +34,7 @@ pub struct Backend {
 
 impl Backend {
     pub fn new<R: Runtime>(install: Option<Install>, options: Options, app: AppHandle<R>) -> Self {
-        let ctx = install.map(|install| Ctx::new(install, options, Box::new(Main(app))));
+        let ctx = install.map(|install| Ctx::new(install, options, Box::new(Main::new(app))));
         Self {
             ctx,
             begun: AtomicBool::new(false),
@@ -81,10 +81,14 @@ impl Backend {
     }
 }
 
-/// The launcher's window.
-struct Main<R: Runtime>(AppHandle<R>);
+/// The launcher's window. The flag: `set_aside` wanted it in the task bar, so it comes out of there with what follows.
+struct Main<R: Runtime>(AppHandle<R>, AtomicBool);
 
 impl<R: Runtime> Main<R> {
+    fn new(app: AppHandle<R>) -> Self {
+        Self(app, AtomicBool::new(false))
+    }
+
     fn with(&self, act: impl FnOnce(tauri::WebviewWindow<R>)) {
         if let Some(window) = self.0.get_webview_window("main") {
             act(window);
@@ -148,10 +152,23 @@ impl<R: Runtime> Window for Main<R> {
     fn show(&self, on: bool) {
         self.with(|window| {
             let _ = if on {
+                // Only what `set_aside` put into the task bar comes out of it by itself.
+                if self.1.swap(false, Ordering::Relaxed) {
+                    let _ = window.unminimize();
+                }
                 window.show().and_then(|()| window.set_focus())
             } else {
                 window.hide()
             };
+        });
+    }
+
+    fn set_aside(&self) {
+        self.with(|window| {
+            // Minimising takes the focus from nothing: Windows gives it to the window below, or leaves it with the game.
+            // Also when the player had it there already: what Tune and the benchmark found is theirs to see.
+            let _ = window.minimize();
+            self.1.store(true, Ordering::Relaxed);
         });
     }
 

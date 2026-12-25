@@ -42,6 +42,9 @@ struct State {
     restarted: Vec<u32>,
     /// Runs that Tune and the benchmark follow themselves.
     kept: Vec<(u32, Run)>,
+    /// Tune or the benchmark is at work, from its first run to the end of its job. A game that turns up meanwhile is
+    /// taken for theirs, such as one that started again in its own place.
+    lent: bool,
     /// A launcher that is opened while the game runs stays open.
     looked: bool,
 }
@@ -82,6 +85,7 @@ impl Game {
         let mut state = self.lock();
         let started = SystemTime::now();
         let game = start()?;
+        state.lent = false;
         state.restarted.clear();
         state.followed = Some(Followed {
             process: Process::Own {
@@ -96,7 +100,8 @@ impl Game {
     }
 
     /// Starts a run whose caller keeps the process. That it is ended is no crash. The launcher steps aside for a
-    /// benchmark as for a game; Tune does that itself, for all of its steps at once.
+    /// benchmark, into the task bar and not out of sight as for a game; Tune does that itself, for all of its steps at
+    /// once.
     pub fn lend(
         &self,
         ctx: &Arc<Ctx>,
@@ -107,8 +112,14 @@ impl Game {
         let since = SystemTime::now();
         let started = start()?;
         state.kept.push((started.child.id(), run));
+        state.lent = true;
         reports::next_run(ctx, since);
         Ok(started)
+    }
+
+    /// The runs of `lend` are over: a game that turns up from here on is the player's.
+    pub fn returned(&self) {
+        self.lock().lent = false;
     }
 }
 
@@ -202,15 +213,22 @@ pub fn look(ctx: &Arc<Ctx>) {
     let end = state.followed.as_mut().and_then(|game| game.process.end());
     // Even a run that ended before anybody looked is one.
     let ended = end.and_then(|end| state.followed.take().map(|game| (game, end)));
+    // Both run as a job from their first start to their last.
+    state.lent &= ctx.jobs.busy();
     if state.followed.is_none() {
-        state.followed = find(ctx, &mut state.kept);
+        let lent = state.lent;
+        state.followed = find(ctx, &mut state.kept, lent);
     }
     let on = state.followed.is_some();
     let changed = on != state.running;
     state.running = on;
     let first = !std::mem::replace(&mut state.looked, true);
     if changed && !first {
-        ctx.window.show(!on);
+        match &state.followed {
+            // A benchmark can only be given up in the window, so that stays within reach.
+            Some(game) if game.is_kept => ctx.window.set_aside(),
+            _ => ctx.window.show(!on),
+        }
     }
     if changed {
         // A restart from F10 may have switched the save profile.
@@ -270,7 +288,7 @@ impl State {
 }
 
 /// A game that something else started. Its handle is kept: once it ended nothing could be read any more.
-fn find(ctx: &Ctx, kept: &mut Vec<(u32, Run)>) -> Option<Followed> {
+fn find(ctx: &Ctx, kept: &mut Vec<(u32, Run)>, lent: bool) -> Option<Followed> {
     let compiler = shaders::compiling();
     let running = engines(ctx);
     // Windows gives a number that is free again to another process.
@@ -283,7 +301,7 @@ fn find(ctx: &Ctx, kept: &mut Vec<(u32, Run)>) -> Option<Followed> {
             process: Process::Other(Foreign::open(id)?),
             log: None,
             recovery: None,
-            is_kept: kept.iter().any(|(other, _)| *other == id),
+            is_kept: lent || kept.iter().any(|(other, _)| *other == id),
         })
     })
 }
@@ -356,6 +374,10 @@ mod tests {
 
         fn show(&self, on: bool) {
             self.0.lock().unwrap().push(format!("show {on}"));
+        }
+
+        fn set_aside(&self) {
+            self.0.lock().unwrap().push("aside".to_owned());
         }
 
         fn title(&self, text: &str) {
@@ -538,6 +560,77 @@ mod tests {
             look(&place.ctx);
             assert!(!place.ctx.game.is_shown(), "{how:?}");
             assert!(place.ctx.game.lock().kept.is_empty(), "{how:?}");
+        }
+    }
+
+    #[test]
+    fn the_window_stays_within_reach_during_a_benchmark_and_comes_back() {
+        let place = place("start-follow-bench");
+        look(&place.ctx);
+        let mut started = run(&place, Run::Bench { custom: false });
+        look(&place.ctx);
+        let seen = place.seen.take();
+        // Hidden, nobody could give up: Cancel is in the window only.
+        assert_eq!(seen[0], "aside", "{seen:?}");
+        assert!(!seen.contains(&"show false".to_owned()), "{seen:?}");
+        look(&place.ctx);
+        assert_eq!(place.seen.take(), [""; 0]);
+        place.end();
+        started.child.wait().unwrap();
+        until_over(&place.ctx);
+        assert_eq!(place.seen.take()[0], "show true");
+    }
+
+    #[test]
+    fn a_game_that_starts_again_during_tune_or_a_benchmark_does_not_hide_the_window() {
+        for how in [Run::Tune, Run::Bench { custom: false }] {
+            let place = place("start-follow-again-kept");
+            look(&place.ctx);
+            // Tune and the benchmark are jobs for as long as they run.
+            let (end, ended) = std::sync::mpsc::channel::<()>();
+            crate::job::start(&place.ctx, "tune.tune", move |_, _| {
+                let _ = ended.recv();
+                Ok(None)
+            })
+            .unwrap();
+            let mut first = run(&place, how);
+            look(&place.ctx);
+            place.seen.take();
+            // It goes on in another process, as after a restart from F10.
+            let mut second = place.engine(&["run", "Game.exe", "--execute"]);
+            process::end(&[first.child.id()]);
+            first.child.wait().unwrap();
+            look(&place.ctx);
+            look(&place.ctx);
+            let seen = place.seen.take();
+            assert!(!seen.contains(&"show false".to_owned()), "{how:?} {seen:?}");
+            let mut state = place.ctx.game.lock();
+            // What ends it is the launcher, so that is no crash to ask about.
+            assert!(state.followed.take().is_some_and(|game| game.is_kept));
+            drop(state);
+
+            // Once the runs are over, a game is the player's again: Tune says so, the benchmark's job ends.
+            if how == Run::Tune {
+                place.ctx.game.returned();
+            }
+            look(&place.ctx);
+            let state = place.ctx.game.lock();
+            assert_eq!(
+                state.followed.as_ref().map(|game| game.is_kept),
+                Some(how != Run::Tune)
+            );
+            drop(state);
+            place.ctx.game.lock().followed = None;
+            end.send(()).unwrap();
+            while place.ctx.jobs.busy() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            look(&place.ctx);
+            let state = place.ctx.game.lock();
+            assert!(state.followed.as_ref().is_some_and(|game| !game.is_kept));
+            drop(state);
+            process::end(&[second.id()]);
+            second.wait().unwrap();
         }
     }
 

@@ -37,6 +37,9 @@ pub struct How {
     pub replay: bool,
     /// `-TuneInput`: the file with the scripted input.
     pub input: Option<PathBuf>,
+    /// `Backup-LaunchSave` runs. Not for the later steps of a Tune: only three backups are kept, so its starts alone
+    /// would push out every one from before it.
+    pub backup: bool,
 }
 
 impl How {
@@ -46,6 +49,16 @@ impl How {
             review: false,
             replay: false,
             input: None,
+            backup: true,
+        }
+    }
+
+    /// A step of Tune with its scripted input. `first`: the one before which the saves are copied.
+    pub fn tune(input: PathBuf, first: bool) -> Self {
+        Self {
+            input: Some(input),
+            backup: first,
+            ..Self::new(Run::Tune)
         }
     }
 
@@ -269,7 +282,9 @@ impl Basis {
             return Ok(None);
         }
         launch.write_notes(ctx, ui, how, has_flare, &self.addons)?;
-        launch.back_up(ctx, ui);
+        if how.backup {
+            launch.back_up(ctx, ui);
+        }
         ui.check()?;
         Ok(Some(launch))
     }

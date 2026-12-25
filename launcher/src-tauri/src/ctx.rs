@@ -37,6 +37,9 @@ pub trait Window: Send + Sync {
     }
     /// Steps aside while the game runs, and comes back to the front.
     fn show(&self, _on: bool) {}
+    /// Steps aside for a run the launcher makes by itself, Tune or the benchmark: into the task bar, where the player
+    /// finds it to give up. It takes the focus from nothing. `show(true)` brings it back.
+    fn set_aside(&self) {}
     /// The text in the task bar.
     fn title(&self, _text: &str) {}
     /// Closes the launcher, after an update for one.
