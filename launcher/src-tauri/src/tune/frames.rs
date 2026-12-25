@@ -29,8 +29,9 @@ pub struct Lap {
     pub rows: Vec<Row>,
     /// Milliseconds from the measurement's beginning to the lap's end. `None` for a lap that never ended.
     pub span: Option<i64>,
-    /// Whether a measured row has a time between presents that is no number or none, or frames that do not add up
-    /// to the time it covers. `compare.py` refuses such a log.
+    /// Whether a row that touches the measurement has a time between presents that is no number or none, or frames that
+    /// do not add up to the time it covers, whether any row is not later than the one before it, or whether the rows
+    /// begin after the measurement or stop before the lap's end. `compare.py` refuses such a log.
     pub damaged: bool,
     /// Shaders that were not in the cache, and the most pipelines in the making at once, in every row that touches
     /// the measurement. `None` when the log does not say.
@@ -95,14 +96,21 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
         };
         let number = |column| cell(column).and_then(|cell| cell.parse::<f64>().ok());
         let Some(now) = cell(at).and_then(|cell| cell.parse::<i64>().ok()) else {
+            lap.damaged = true;
             continue;
         };
         let count = |column| cell(column).and_then(|cell| cell.parse::<u64>().ok());
         let missed = count(misses);
         let Some((previous, missed_before)) = before.replace((now, missed)) else {
+            // The engine begins its log long before the lap.
+            lap.damaged |= now > begin;
             continue;
         };
-        if now <= previous || now <= begin || previous >= end {
+        if now <= previous {
+            lap.damaged = true;
+            continue;
+        }
+        if now <= begin || previous >= end {
             continue;
         }
         if let (Some(now), Some(before)) = (missed, missed_before) {
@@ -110,9 +118,6 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
         }
         if let Some(making) = count(making) {
             lap.pipelines = Some(lap.pipelines.unwrap_or(0).max(making));
-        }
-        if previous < begin || now > end {
-            continue;
         }
         let intervals = cell(us).unwrap_or_default().split_ascii_whitespace();
         let read: Vec<Option<u32>> = intervals
@@ -124,6 +129,10 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
             && (frames.len() != read.len() || (sum - (now - previous) as f64).abs() > MISMATCH_MS)
         {
             lap.damaged = true;
+        }
+        // Checked, but its frames are not all of the lap's.
+        if previous < begin || now > end {
+            continue;
         }
         let positive = |mb: f64| mb > 0.0;
         lap.rows.push(Row {
@@ -137,6 +146,10 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
             vram: number(vram).filter(|mb| positive(*mb)),
             vram_budget: number(budget).filter(|mb| positive(*mb)),
         });
+    }
+    // A lap that never ended has no end to reach.
+    if end != i64::MAX && before.is_some_and(|(last, _)| last < end) {
+        lap.damaged = true;
     }
     lap
 }
@@ -202,19 +215,90 @@ mod tests {
             "12000,1,a,1,1,1,1,0,0,7,1000000",
         ];
         assert!(!lap("frames-whole", &whole, 10.0, 12.0).damaged);
-        for (name, row) in [
+        for (name, row, end) in [
             // A row is missing: three seconds went by and one of them has frames.
-            ("frames-gap", "14000,1,a,1,1,1,1,0,0,7,1000000"),
-            ("frames-less", "11000,1,a,1,1,1,1,0,0,7,500000 374000"),
-            ("frames-word", "11000,1,a,1,1,1,1,0,0,7,500000 x 500000"),
-            ("frames-none", "11000,1,a,1,1,1,1,0,0,7,"),
+            ("frames-gap", "14000,1,a,1,1,1,1,0,0,7,1000000", 14.0),
+            ("frames-less", "11000,1,a,1,1,1,1,0,0,7,500000 374000", 11.0),
+            (
+                "frames-word",
+                "11000,1,a,1,1,1,1,0,0,7,500000 x 500000",
+                11.0,
+            ),
+            ("frames-none", "11000,1,a,1,1,1,1,0,0,7,", 11.0),
         ] {
             let rows = [whole[0], whole[1], row];
-            assert!(lap(name, &rows, 10.0, 20.0).damaged, "{name}");
+            assert!(lap(name, &rows, 10.0, end).damaged, "{name}");
         }
         // Outside the measurement it does not matter.
         let rows = [whole[0], "9500,1,a,1,1,1,1,0,0,7,1", whole[1], whole[2]];
-        assert!(!lap("frames-before", &rows, 10.0, 12.0).damaged);
+        assert!(!lap("frames-before", &rows, 10.0, 11.0).damaged);
+    }
+
+    #[test]
+    fn a_row_that_is_not_later_than_the_one_before_it_damages_the_lap_wherever_it_is() {
+        let row = |at: &str| format!("{at},1,a,1,1,1,1,0,0,7,1000000");
+        let damaged = |name: &str, times: &[&str]| {
+            let rows: Vec<_> = times.iter().map(|at| row(at)).collect();
+            let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+            lap(name, &rows, 10.0, 12.0).damaged
+        };
+        let clean = ["9000", "10000", "11000", "12000", "13000"];
+        assert!(!damaged("frames-later", &clean));
+        for (name, times) in [
+            ("frames-same", ["9000", "10000", "11000", "11000", "12000"]),
+            ("frames-back", ["9000", "10000", "11000", "10999", "12000"]),
+            // `compare.py` looks at the whole log.
+            ("frames-early", ["8000", "7000", "10000", "11000", "12000"]),
+            (
+                "frames-after",
+                ["10000", "11000", "12000", "13000", "13000"],
+            ),
+            ("frames-no-time", ["9000", "10000", "x", "11000", "12000"]),
+        ] {
+            assert!(damaged(name, &times), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_row_that_is_lost_at_an_edge_of_the_lap_damages_it() {
+        let row = |at: i64, ms: i64| format!("{at},1,a,1,1,1,1,0,0,7,{}", ms * 1000);
+        let damaged = |name: &str, rows: &[(i64, i64)]| {
+            let rows: Vec<_> = rows.iter().map(|(at, ms)| row(*at, *ms)).collect();
+            let rows: Vec<_> = rows.iter().map(String::as_str).collect();
+            lap(name, &rows, 10.0, 12.0).damaged
+        };
+        // The rows of a real run do not begin and end with the lap.
+        let clean = [
+            (8500, 1000),
+            (9500, 1000),
+            (10_500, 1000),
+            (11_500, 1000),
+            (12_500, 1000),
+        ];
+        assert!(!damaged("frames-edges", &clean));
+        // The second it covers and the one that is lost, with the frames of one.
+        assert!(damaged(
+            "frames-lost-first",
+            &[clean[0], clean[2], clean[3], clean[4]]
+        ));
+        assert!(damaged(
+            "frames-lost-last",
+            &[clean[1], clean[2], clean[3], (13_500, 1000)]
+        ));
+        assert!(damaged("frames-late", &clean[2..]));
+    }
+
+    #[test]
+    fn a_log_that_stops_before_the_laps_end_damages_the_lap() {
+        let rows = [
+            "9000,1,a,1,1,1,1,0,0,7,1000000",
+            "10000,1,a,1,1,1,1,0,0,7,1000000",
+            "11000,1,a,1,1,1,1,0,0,7,1000000",
+        ];
+        assert!(!lap("frames-reach", &rows, 10.0, 11.0).damaged);
+        assert!(lap("frames-stop", &rows, 10.0, 11.001).damaged);
+        // A lap that never ended has no end to reach.
+        assert!(!lap("frames-open", &rows, 10.0, f64::MAX).damaged);
     }
 
     #[test]
@@ -242,7 +326,7 @@ mod tests {
         let dir = TempDir::new("frames-old").unwrap();
         let csv = dir.path().join("perf.csv");
         fs::write(&csv, "unix_ms,fps\n9000,60\n11000,60\n12000,60\n").unwrap();
-        let lap = read(&csv, 10.0, 13.0);
+        let lap = read(&csv, 10.0, 12.0);
         assert!(!lap.damaged);
         assert_eq!(lap.compiled(), None);
         assert_eq!(lap.rows.len(), 1);

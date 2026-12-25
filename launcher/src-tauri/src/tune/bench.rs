@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use regex::Regex;
@@ -128,6 +128,7 @@ pub fn run(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
     let Some(dir) = started.bench else {
         return Ok(());
     };
+    let _running = Running::new(&dir);
     ui.step(text!("tune.bench.runs"), None);
     let mut game = Engine::benchmark(started.child);
     let mut end = watch(ui, &mut game, &dir)?;
@@ -135,9 +136,10 @@ pub fn run(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
         end = End::Gone(game.code());
     }
     drop(game);
-    let (scored, mut lines) = scored(&ctx.install.logs(), &dir);
+    let notes = notes(&ctx.install.logs(), &started.log);
+    let (scored, mut lines) = scored(&ctx.install.logs(), &dir, &notes);
     lines.insert(0, text!("tune.bench.title"));
-    let written = write_report(ctx, &settings, &started.log, &dir, &scored, end);
+    let written = write_report(ctx, &settings, &started.log, &notes, &dir, &scored, end);
     match written {
         // The window shows the report, which says more, with what was decided and what could not be written.
         Ok(id) if !ctx.options.no_gui => {
@@ -151,6 +153,34 @@ pub fn run(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
         }
     }
     Ok(())
+}
+
+/// The folder's name of the benchmark that this launcher runs, until it is scored or given up.
+static RUNNING: Mutex<Option<String>> = Mutex::new(None);
+
+struct Running;
+
+impl Running {
+    fn new(dir: &Path) -> Self {
+        let name = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = name;
+        Self
+    }
+
+    fn name() -> Option<String> {
+        RUNNING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
 }
 
 /// Until the drive wrote that it is done, then ends the game. It would stand there for ever.
@@ -179,12 +209,12 @@ pub fn watch(ui: &dyn Ui, game: &mut dyn Game, dir: &Path) -> Done<End> {
 /// Scores the lap and writes `result.txt` beside its log.
 #[cfg(test)]
 pub fn result(logs: &Path, dir: &Path) -> Vec<Text> {
-    scored(logs, dir).1
+    scored(logs, dir, "").1
 }
 
 /// The lap's score, and what the player is told: its lines, and why `result.txt` has them not.
-fn scored(logs: &Path, dir: &Path) -> (Scored, Vec<Text>) {
-    let scored = score::score(logs, dir);
+fn scored(logs: &Path, dir: &Path, notes: &str) -> (Scored, Vec<Text>) {
+    let scored = score::score(logs, dir, report::has_diagnostics(notes));
     let mut lines = scored.lines.clone();
     let english: Vec<_> = lines.iter().map(|line| line.english() + "\r\n").collect();
     let text = format!("\u{feff}{}", english.concat());
@@ -198,7 +228,10 @@ fn scored(logs: &Path, dir: &Path) -> (Scored, Vec<Text>) {
 /// file that could not be written. The figures are in the report.
 fn is_note(line: &Text) -> bool {
     line.key.starts_with("tune.bench.trial")
-        || matches!(line.key.as_str(), "tune.bench.compiled" | "app.fileError")
+        || matches!(
+            line.key.as_str(),
+            "tune.bench.compiled" | "tune.bench.diagnostics" | "app.fileError"
+        )
 }
 
 /// The fact that names the run this launcher scored last: `{ id, notes }`.
@@ -222,34 +255,39 @@ fn end_of(path: &Path) -> String {
     COLOUR.replace_all(&text, "").into_owned()
 }
 
+/// `settings-<stamp>.txt` of the start with this log, empty without it.
+fn notes(logs: &Path, log: &Path) -> String {
+    static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^run-([0-9]{8}-[0-9]{6}(?:-[0-9]+)?)\.").expect("a valid pattern")
+    });
+    let name = log.file_name().unwrap_or_default().to_string_lossy();
+    let stamp = STAMP.captures(&name).map(|found| found[1].to_owned());
+    let notes = stamp.and_then(|stamp| fs::read(logs.join(format!("settings-{stamp}.txt"))).ok());
+    String::from_utf8_lossy(&notes.unwrap_or_default()).into_owned()
+}
+
 /// Writes `report.json` and `report.txt` into the benchmark's folder, and returns the folder's name.
 fn write_report(
     ctx: &Ctx,
     settings: &Settings,
     log: &Path,
+    notes: &str,
     dir: &Path,
     scored: &Scored,
     end: End,
 ) -> io::Result<String> {
-    static STAMP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^run-([0-9]{8}-[0-9]{6}(?:-[0-9]+)?)\.").expect("a valid pattern")
-    });
-    let name = |path: &Path| Some(path.file_name()?.to_string_lossy().into_owned());
-    let id = name(dir).ok_or(io::ErrorKind::InvalidInput)?;
+    let id = dir.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let id = id.to_string_lossy().into_owned();
     // Without the tester's own values nobody knows what to hide.
     let own = ctx.store.private(&["TesterKey", "TesterName"]);
     let own = own.map_err(|_| io::Error::other("jaxe.ini cannot be read"))?;
     let shield = Shield::here().hiding(&own);
-    let stamp = name(log).and_then(|name| Some(STAMP.captures(&name)?[1].to_owned()));
-    let notes = stamp.map(|stamp| ctx.install.logs().join(format!("settings-{stamp}.txt")));
-    let notes = notes.and_then(|path| fs::read(path).ok());
-    let notes = String::from_utf8_lossy(&notes.unwrap_or_default()).into_owned();
     let run = report::Run {
         id: &id,
         made: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         end,
         log: &end_of(log),
-        notes: &notes,
+        notes,
         settings: PRESET
             .iter()
             .map(|(key, _)| ((*key).to_owned(), settings.get(key).to_owned()))
@@ -292,14 +330,19 @@ pub fn action(ctx: &Ctx, name: &str, value: serde_json::Value) -> Reply {
     match name {
         "history" => {
             let Nothing {} = input(value)?;
-            let history = history::list(&logs, &shield()?);
+            let running = Running::name();
+            let history = history::list(&logs, &shield()?, running.as_deref());
             reply(json!({ "runs": history.runs, "total": history.total }))
         }
         "report" => {
             let Id { id } = input(value)?;
-            let mut report = history::one(&logs, &id, &shield()?).ok_or(Refusal::Unknown)?;
-            let text = report::text(&report);
+            let shield = shield()?;
+            let mut report = history::one(&logs, &id, &shield).ok_or(Refusal::Unknown)?;
             report.frames = vec![];
+            // The window asks by the folder's name. The text can be passed on, so it has the cleaned one.
+            report.id = report::clean(&shield, &id);
+            let text = report::text(&report);
+            report.id = id;
             reply(Shown { report, text })
         }
         "frames" => {
@@ -322,6 +365,7 @@ mod tests {
         assert!(shown(text!("tune.bench.trialSet", "on", "1.0")));
         assert!(shown(text!("tune.bench.trialFailed")));
         assert!(shown(text!("tune.bench.compiled")));
+        assert!(shown(text!("tune.bench.diagnostics")));
         assert!(shown(text!("app.fileError", "no")));
         // The report has these.
         assert!(!shown(text!("tune.bench.title")));
@@ -437,10 +481,11 @@ mod tests {
     fn finish(test: &testing::Test, dir: &Path, end: End) -> (Vec<String>, serde_json::Value) {
         let ctx = &test.ctx;
         let logs = ctx.install.logs();
-        let (scored, lines) = scored(&logs, dir);
-        let (settings, _) = settings(&ctx.settings(), "");
         let log = logs.join("run-20261224-115900.log.err");
-        let id = write_report(ctx, &settings, &log, dir, &scored, end).unwrap();
+        let notes = notes(&logs, &log);
+        let (scored, lines) = scored(&logs, dir, &notes);
+        let (settings, _) = settings(&ctx.settings(), "");
+        let id = write_report(ctx, &settings, &log, &notes, dir, &scored, end).unwrap();
         let shown = action(ctx, "report", json!({ "id": id })).unwrap();
         (lines.iter().map(Text::english).collect(), shown)
     }
@@ -518,6 +563,59 @@ mod tests {
             assert_eq!(shown["reasons"], json!(["shaders"]));
             assert_eq!(shown["figures"]["frames"], 3750);
         }
+    }
+
+    #[test]
+    fn a_lap_with_debug_mode_or_a_trace_is_marked_and_decides_nothing() {
+        for (name, from, to) in [
+            ("debug", "Series X, ", "Series X, DEBUG MODE (slower), "),
+            ("stacks", "release=", "JAXE_STACKS=<redacted>\r\nrelease="),
+            ("off", "release=", "JAXE_GPU_TIMING=0\r\nrelease="),
+        ] {
+            let test = testing::ctx(&format!("bench-report-{name}"));
+            let dir = lap(&test, "7", "0");
+            let logs = test.ctx.install.logs();
+            let path = logs.join("settings-20261224-115900.txt");
+            let notes = fs::read_to_string(&path).unwrap();
+            fs::write(&path, notes.replacen(from, to, 1)).unwrap();
+            let (lines, shown) = finish(&test, &dir, End::Done);
+            // The same line as for a clean lap.
+            assert!(
+                lines[1].starts_with("avg 50.0 fps | 1% low 50.0 |"),
+                "{lines:?}"
+            );
+            let said = "Debug Mode, Crash data or a switch that measures or traces was on, so this lap does not decide about CPU balancing. Turn it off and run the benchmark again.";
+            assert!(lines.contains(&said.to_owned()), "{lines:?}");
+            assert!(!logs.join("cpu-balance.json").exists());
+            assert_eq!(shown["state"], "rejected");
+            assert_eq!(shown["reasons"], json!(["diagnostics"]));
+            assert_eq!(shown["figures"]["frames"], 3750);
+        }
+    }
+
+    #[test]
+    fn a_benchmark_that_still_runs_is_not_listed_as_never_scored() {
+        let test = testing::ctx("bench-history-running");
+        let dir = test.ctx.install.logs().join("bench-20261224-130000");
+        fs::create_dir_all(&dir).unwrap();
+        let history = || action(&test.ctx, "history", json!({})).unwrap();
+        let running = Running::new(&dir);
+        assert_eq!(history()["total"], 0);
+        // It was given up.
+        drop(running);
+        assert_eq!(history()["runs"][0]["reasons"], json!(["unscored"]));
+    }
+
+    #[test]
+    fn the_text_to_copy_has_the_folders_name_cleaned_and_the_window_the_real_one() {
+        let test = testing::ctx("bench-report-copy");
+        test.ctx.change(&[("TesterName", "Fernglas")]).unwrap();
+        let id = "bench-fernglas-1";
+        fs::create_dir_all(test.ctx.install.logs().join(id)).unwrap();
+        let shown = action(&test.ctx, "report", json!({ "id": id })).unwrap();
+        assert_eq!(shown["id"], id);
+        let text = shown["text"].as_str().unwrap();
+        assert!(text.contains("run: bench-<redacted>-1"), "{text}");
     }
 
     #[test]

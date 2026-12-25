@@ -8,7 +8,7 @@
 //! (GPL-3.0-or-later), `launcher/src-tauri/src/bench.rs`. Its "limiting component" is not here: jaxe's log lacks the
 //! column for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -36,6 +36,21 @@ const SLOW: [u32; 3] = [50_000, 100_000, 500_000];
 const LONGEST: usize = 400;
 /// A report with an hour of frames is far under this.
 const LARGEST: u64 = 16 * 1024 * 1024;
+
+/// Switches that measure or trace, as `compare.py` has them. It refuses a run that has one, whatever its value: also
+/// one that means off can change what the engine does.
+const DIAGNOSTIC: [&str; 8] = [
+    "JAXE_GPU_TIMING",
+    "JAXE_CARD_TIMES",
+    "JAXE_STACKS",
+    "JAXE_CULL_TRACE",
+    "JAXE_UPLOAD_JOURNAL",
+    "JAXE_VRAM_TRACE",
+    "JAXE_EMIT_DUMP",
+    "JAXE_DRIVE_STEP",
+];
+/// Stands for a switch whose name is not for a report either.
+const UNNAMED: &str = "<redacted>";
 
 /// How the game ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,7 +127,7 @@ pub struct Report {
     pub made: String,
     pub state: State,
     /// Why it cannot be compared, by code: `crashed`, `deviceLost`, `late`, `view`, `deaths`, `unfinished`, `noLog`,
-    /// `noFrames`, `short`, `shaders`, `noRoute`.
+    /// `noFrames`, `partial`, `short`, `shaders`, `diagnostics`, `noRoute`.
     pub reasons: Vec<String>,
     /// What the game ended with when it ended by itself, `0xC0000005`.
     pub exit: Option<String>,
@@ -130,6 +145,9 @@ pub struct Report {
     /// The launcher's settings of the run, and the engine's switches with a plain value.
     pub settings: BTreeMap<String, String>,
     pub switches: BTreeMap<String, String>,
+    /// The names of the switches whose value is not for a report, such as a folder or a list. `None` when the switches
+    /// are not known.
+    pub withheld: Option<BTreeSet<String>>,
     /// Shaders that were not in the cache and the most pipelines in the making at once, while the lap was measured.
     pub shader_misses: Option<u64>,
     pub pipelines: Option<u64>,
@@ -265,7 +283,16 @@ struct Notes {
     pc: Option<String>,
     release: Option<String>,
     engine: Option<String>,
+    /// With a plain value, and the names of the others. `None` without the file.
     switches: BTreeMap<String, String>,
+    withheld: Option<BTreeSet<String>>,
+    /// Whether Debug Mode or one of `DIAGNOSTIC` was on.
+    diagnostics: bool,
+}
+
+/// Whether these notes are of a run that `compare.py` refuses for what it measured or traced meanwhile.
+pub fn has_diagnostics(notes: &str) -> bool {
+    Notes::read(notes).diagnostics
 }
 
 impl Notes {
@@ -277,12 +304,18 @@ impl Notes {
             Regex::new(r"^release=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}) ")
                 .expect("a valid pattern")
         });
+        // The names that `launch/plan.rs` takes. Windows knows them in any case.
+        static SWITCH: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$").expect("a valid pattern")
+        });
+        static NAME: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^[A-Z0-9_]{1,65}$").expect("a valid pattern"));
         // Numbers and the words of a choice, as `reports/private.rs` lets them through. A folder, a name or a list is
         // not for a report.
         static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(concat!(
-                r"^(JAXE_[A-Z0-9_]{1,60})=((?i:[-+]?[0-9]{1,10}(?:\.[0-9]{1,8})?|on|off|auto|true|false|yes|no|default",
-                r"|exact|native|low|medium|high|ultra|fsr|xess|dlss))$",
+                r"^(?i:[-+]?[0-9]{1,10}(?:\.[0-9]{1,8})?|on|off|auto|true|false|yes|no|default",
+                r"|exact|native|low|medium|high|ultra|fsr|xess|dlss)$",
             ))
             .expect("a valid pattern")
         });
@@ -300,18 +333,29 @@ impl Notes {
             release: None,
             engine: None,
             switches: BTreeMap::new(),
+            withheld: (!text.is_empty()).then(BTreeSet::new),
+            diagnostics: false,
         };
-        for line in lines {
+        for (at, line) in lines.enumerate() {
+            // The second line sums up the preset (`launch/summary.rs`).
+            notes.diagnostics |= at == 0 && line.contains("DEBUG MODE");
             if let Some(found) = ENGINE.captures(line) {
                 notes.engine = Some(found[1].to_ascii_lowercase());
             } else if let Some(found) = RELEASE.captures(line) {
                 notes.release = Some(found[1].to_owned());
-            } else if let Some(found) = PLAIN.captures(line)
-                && !OWN.iter().any(|own| found[1].starts_with(own))
-            {
-                notes
-                    .switches
-                    .insert(found[1].to_owned(), found[2].to_owned());
+            } else if let Some(found) = SWITCH.captures(line) {
+                let (name, value) = (found[1].to_uppercase(), &found[2]);
+                let diagnostic = DIAGNOSTIC.contains(&name.as_str());
+                notes.diagnostics |= diagnostic;
+                if !diagnostic && OWN.iter().any(|own| name.starts_with(own)) {
+                    continue;
+                }
+                if NAME.is_match(&name) && PLAIN.is_match(value) {
+                    notes.switches.insert(name, value.to_owned());
+                } else if let Some(withheld) = &mut notes.withheld {
+                    let known = NAME.is_match(&name);
+                    withheld.insert(if known { name } else { UNNAMED.to_owned() });
+                }
             }
         }
         notes
@@ -325,7 +369,11 @@ static VERSION: LazyLock<Regex> =
 pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
     let clean = |text: &str| clean(shield, text);
     let lap = scored.frames.as_ref();
-    let figures = lap.and_then(figures);
+    let notes = Notes::read(run.notes);
+    let figures = lap.and_then(figures).map(|figures| Figures {
+        thread: figures.thread.as_deref().map(clean),
+        ..figures
+    });
     let (lost, fatal) = signs(run.log);
     let code = match run.end {
         End::Gone(code) => code,
@@ -363,9 +411,27 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
     let partial = lap.is_some_and(|lap| lap.damaged) || !figures.as_ref().is_none_or(whole);
     add("partial", partial);
     add("shaders", lap.and_then(frames::Lap::compiled) == Some(true));
+    add("diagnostics", notes.diagnostics);
     add("noRoute", scored.route.is_none());
 
-    let notes = Notes::read(run.notes);
+    // Not one under a name that sounds like a secret, whatever its value: the shield judges it by its name.
+    let shown = |key: &str, value: &str| {
+        let whole = format!("{key}={value}");
+        clean(&whole) == whole
+    };
+    let (switches, secret): (BTreeMap<_, _>, BTreeMap<_, _>) = notes
+        .switches
+        .into_iter()
+        .partition(|(key, value)| shown(key, value));
+    let withheld = notes.withheld.map(|names| {
+        let names = names.into_iter().chain(secret.into_keys());
+        names
+            .map(|name| match shown(&name, "1") {
+                true => name,
+                false => UNNAMED.to_owned(),
+            })
+            .collect()
+    });
     let summary = scored.lines.iter().map(|line| match line.key.as_str() {
         // These two name a file with its folder.
         "tune.bench.log" => format!("perf log: {}", scored.log.as_deref().unwrap_or_default()),
@@ -375,7 +441,7 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
     let cap = run.settings.iter().find(|(key, _)| key == "FrameRate");
     Report {
         format: FORMAT.to_owned(),
-        id: run.id.to_owned(),
+        id: clean(run.id),
         made: run.made.clone(),
         state: match reasons.is_empty() {
             true => State::Comparable,
@@ -406,16 +472,8 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
             .iter()
             .map(|(key, value)| (key.clone(), clean(value)))
             .collect(),
-        // Not one under a name that sounds like a secret, whatever its value: the shield judges it by its name.
-        switches: notes
-            .switches
-            .iter()
-            .filter(|(key, value)| {
-                let whole = format!("{key}={value}");
-                clean(&whole) == whole
-            })
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect(),
+        switches,
+        withheld,
         shader_misses: lap.and_then(|lap| lap.shader_misses),
         pipelines: lap.and_then(|lap| lap.pipelines),
         summary: summary.map(|line| clean(&line)).collect(),
@@ -446,6 +504,7 @@ fn reason(code: &str) -> &str {
         "noFrames" => "the performance log has no frame of the lap",
         "short" => "under 60 seconds or 1000 frames were measured",
         "shaders" => "shaders were still compiled during the lap",
+        "diagnostics" => "Debug Mode, Crash data or a switch that measures or traces was on",
         "noRoute" => "the route is not known",
         "unscored" => "the run was never scored (it was stopped, or its files are gone)",
         other => other,
@@ -513,6 +572,10 @@ pub fn text(report: &Report) -> String {
                 "frame rate fps: average {:.1} | median {:.1} | 1% low {:.1} | 0.1% low {:.1}",
                 f.fps_average, f.fps_median, f.low1, f.low01
             ));
+            add(
+                "(1% low: what 99% of the frames reach, from the time of every frame; result.txt has it from averages of whole seconds)"
+                    .to_owned(),
+            );
             add(format!(
                 "frame time ms: P50 {:.2} | P95 {:.2} | P99 {:.2} | P99.9 {:.2} | longest {:.2}",
                 f.ms_p50, f.ms_p95, f.ms_p99, f.ms_p999, f.ms_longest
@@ -571,6 +634,14 @@ pub fn text(report: &Report) -> String {
             lines.push(String::new());
             lines.push(format!("{name}: {}", pairs(values)));
         }
+    }
+    if let Some(names) = report.withheld.as_ref().filter(|names| !names.is_empty()) {
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        lines.push(String::new());
+        lines.push(format!(
+            "switches whose value is not told here: {}",
+            names.join("; ")
+        ));
     }
     lines.iter().map(|line| format!("{line}\r\n")).collect()
 }
@@ -814,6 +885,7 @@ mod tests {
             "build: release 2026.12.20.3, engine 0123456789ab\r\n",
             "limit: the run was capped at 60 fps, so no frame rate here can be above it;",
             "frame rate fps: average 48.9 | median 50.0 | 1% low 40.0 | 0.1% low 25.0\r\n",
+            "(1% low: what 99% of the frames reach,",
             "frame time ms: P50 20.00 | P95 20.00 | P99 25.00 | P99.9 40.00 | longest 660.00\r\n",
             "frames: 3,000 in 61.3 s | 50 ms or longer 2 | 100 ms or longer 2 | 500 ms or longer 1\r\n",
             "shaders during the lap: 0 compiled, up to 0 pipelines in the making at once\r\n",
@@ -823,6 +895,91 @@ mod tests {
         ] {
             assert!(text.contains(line), "{line}\n{text}");
         }
+    }
+
+    #[test]
+    fn a_run_that_measured_or_traced_is_not_compared_whatever_the_switch_says() {
+        let reasons = |notes: &str| {
+            let run = Run {
+                notes,
+                ..run(End::Done, "")
+            };
+            let report = build(&scored(known()), &run, &shield());
+            assert!(report.figures.is_some());
+            let named = "result: NOT comparable: Debug Mode, Crash data or a switch that measures or traces was on\r\n";
+            assert_eq!(text(&report).contains(named), !report.reasons.is_empty());
+            report.reasons
+        };
+        for name in DIAGNOSTIC {
+            // `settings-<stamp>.txt` itself has `<redacted>` for all but the plain ones.
+            for value in ["1", "0", "off", "120,600,1800", "<redacted>", r"D:\x.bin"] {
+                let notes = format!("{NOTES}{name}={value}\r\n");
+                assert_eq!(reasons(&notes), ["diagnostics"], "{name}={value}");
+            }
+        }
+        assert_eq!(
+            reasons(&format!("{NOTES}jaxe_stacks=60\r\n")),
+            ["diagnostics"]
+        );
+        let debug = NOTES.replace("1080p, ", "1080p, DEBUG MODE (slower), ");
+        assert_eq!(reasons(&debug), ["diagnostics"]);
+        // A name that only begins like one, and the words anywhere but in the line about the preset.
+        let near = format!("{NOTES}JAXE_STACKS_MORE=1\r\nvise: DEBUG MODE\r\n");
+        assert_eq!(reasons(&near), [""; 0]);
+        assert_eq!(reasons(NOTES), [""; 0]);
+    }
+
+    #[test]
+    fn a_switch_without_a_plain_value_leaves_its_name_and_never_the_value() {
+        let withheld = |notes: &str| {
+            let run = Run {
+                notes,
+                ..run(End::Done, "")
+            };
+            let report = build(&scored(known()), &run, &shield());
+            let all = serde_json::to_string(&report).unwrap() + &text(&report);
+            for private in ["x.log", "59b1", "hunter", "Mara", "MARA", "COOP", "PASS"] {
+                assert!(!all.contains(private), "{private}: {all}");
+            }
+            let names = report.withheld.map(|names| Vec::from_iter(names).join(" "));
+            (names, report.switches.into_keys().collect::<Vec<_>>())
+        };
+        let head = "CPU | 8 threads\nSeries X\n";
+        let (names, switches) = withheld(&format!(
+            "{head}JAXE_FAST=1\nAPU_WORKERS=4\nJAXE_HEAP=default,59b1\njaxe_log=C:\\x.log\nJAXE_DATA_DIR=D:\\x\nJAXE_DRIVE_DONE=<redacted>\n"
+        ));
+        assert_eq!(names.as_deref(), Some("JAXE_HEAP JAXE_LOG"));
+        assert_eq!(switches, ["APU_WORKERS", "JAXE_FAST"]);
+        // One under a name that is not for a report counts, without the name.
+        let (names, switches) = withheld(&format!(
+            "{head}JAXE_COOP_PASS=hunter2\nJAXE_X_TOKEN=12\nJAXE_MARA=a b\n"
+        ));
+        assert_eq!((names.as_deref(), switches.len()), (Some("<redacted>"), 0));
+        // Nothing withheld is another thing than nothing known.
+        assert_eq!(
+            withheld(&format!("{head}JAXE_FAST=1\n")).0.as_deref(),
+            Some("")
+        );
+        assert_eq!(withheld("").0, None);
+    }
+
+    #[test]
+    fn the_threads_name_and_the_folders_are_cleaned_as_other_text_is() {
+        let mut lap = scored(known());
+        lap.frames.as_mut().unwrap().rows[0].thread = Some((r"C:\Users\Mara\x".to_owned(), 71.0));
+        let run = Run {
+            id: "bench-tower-7",
+            ..run(End::Done, "")
+        };
+        let report = build(&lap, &run, &shield());
+        let thread = report.figures.as_ref().unwrap().thread.as_deref();
+        assert_eq!(thread, Some("<folder>"));
+        assert!(!report.id.contains("tower-7"), "{}", report.id);
+        let text = text(&report);
+        assert!(
+            !text.contains("tower-7") && !text.contains("Mara"),
+            "{text}"
+        );
     }
 
     #[test]

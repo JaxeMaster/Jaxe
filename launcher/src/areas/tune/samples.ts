@@ -5,6 +5,8 @@ import type { Figures, Report, Run } from "./runs.ts";
 
 const preset = { Console: "Series X", FrameRate: "60", FsrVersion: "4.1 (FSR 4)", RayTracing: "Profile", Resolution: "1080p", UpscaleQuality: "Native", Upscaler: "FSR" };
 const switches = { JAXE_CPU_BALANCED: "1", JAXE_SHADER_WORKERS: "6" };
+/** Every start has some of these: folders are not for a report. */
+const withheld = ["JAXE_CACHE_DIR", "JAXE_GAME_DIR"];
 const route = "5d0c9a7e41b2f3886a17c0de94b5a2f1e3c7d8091a2b3c4d5e6f708192a3b4c5";
 
 const figures = (change: Partial<Figures>): Figures => ({
@@ -45,6 +47,7 @@ const run = (id: string, change: Partial<Run>): Run => ({
   driver: "32.0.21030.2001",
   settings: preset,
   switches,
+  withheld,
   shaderMisses: 0,
   pipelines: 0,
   summary: [
@@ -110,6 +113,7 @@ export const samples: readonly Run[] = [
     driver: null,
     settings: {},
     switches: {},
+    withheld: null,
     shaderMisses: null,
     pipelines: null,
     figures: null,

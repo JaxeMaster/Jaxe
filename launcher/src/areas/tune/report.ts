@@ -35,6 +35,7 @@ export function reportView(run: Run, ...extra: (HTMLElement | false)[]): HTMLEle
     run.state === "summary" && note(t("tune.report.summaryNote")),
     ...figures,
     run.figures !== null && run.cap !== null && note(t("tune.report.cap", run.cap)),
+    run.figures !== null && note(t("tune.report.lowNote")),
     ...extra,
     factList(knownFacts(run)),
     more(

@@ -437,10 +437,16 @@ What the player can notice, or what matters when both launchers work on one inst
   and `report.txt` with figures from the time of every frame, as `.agents/skills/jaxe-performance` defines them, and
   without folders or the names of the PC and its player. The window shows the report in place of the lines of
   `result.txt`; `-NoGui` shows those lines as before. A lap that still compiled shaders is marked and does not decide
-  about CPU balancing, which `jaxe.ps1` lets it do.
+  about CPU balancing, which `jaxe.ps1` lets it do. The same goes for a run with Debug Mode, *Crash data* or one
+  of the switches that measure or trace, whatever its value, as `compare.py` has them: `result.txt` then says so in the
+  place of the decision, a line that `bench-watch.ps1` does not write. Of a switch with a folder, a list or another
+  value that is not plain, the report has the name alone.
 - **Benchmark history**: *Benchmark history* on the Tools page, and in a report, lists the runs under `logs\bench-*`,
   newest first, with the chart of a run's frame times. Two clean runs of the same route can stand side by side, with
-  what differs between them. It only reads: a folder from before the report shows the lines of its `result.txt`.
+  what differs between them, and which switches could not be compared as the reports have only their names. Every start
+  has some of those, such as `JAXE_CACHE_DIR`. It only reads: a folder from before the report shows the lines of its
+  `result.txt`. The run that this launcher is at is not listed until it is scored; one of another launcher is, as never
+  scored.
 - **Tune** saves only its own settings, and *Undo* takes them back.
 - **During Tune and the benchmark** the window goes into the task bar and is not hidden, as `Invoke-Tune` hides it:
   *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the

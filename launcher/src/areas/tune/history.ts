@@ -8,7 +8,7 @@ import { openDialog } from "../../controls/dialog.ts";
 import { h } from "../../dom.ts";
 import { note } from "../../pages/parts.ts";
 import { t } from "../../state/i18n.ts";
-import { delta, differences, type Frame, frameAt, path, plot, rivals, type Second, step, ticks } from "./chart.ts";
+import { delta, differences, type Frame, frameAt, isWhole, path, plot, rivals, type Second, step, ticks, uncompared } from "./chart.ts";
 import { copyReport, reportView, stateChip } from "./report.ts";
 import { amount, madeText, type Report, type Run } from "./runs.ts";
 
@@ -123,6 +123,7 @@ export function compareView(run: Run, base: Run): HTMLElement {
   const signed = (value: number) => (value > 0 ? "+" : value < 0 ? "\u2212" : "\u00b1") + amount(Math.abs(value));
   const cell = (tag: "th" | "td", text: string, scope?: string) => h(tag, { attrs: { scope } }, text);
   const differs = differences(run, base).map((name) => (names[name] ? t(names[name]) : name));
+  const unknown = uncompared(run, base);
   return h(
     "div",
     { class: "tune-compare" },
@@ -132,7 +133,8 @@ export function compareView(run: Run, base: Run): HTMLElement {
       h("thead", {}, h("tr", {}, cell("th", ""), cell("th", madeText(run.id), "col"), cell("th", madeText(base.id), "col"), cell("th", t("tune.history.difference"), "col"))),
       h("tbody", {}, ...rows.map(([name, own, other, write]) => h("tr", {}, cell("th", name, "row"), cell("td", write(own)), cell("td", write(other)), cell("td", signed(delta(own, other)))))),
     ),
-    note(differs.length > 0 ? t("tune.history.differs", differs.join(", ")) : t("tune.history.same")),
+    note(differs.length > 0 ? t("tune.history.differs", differs.join(", ")) : t(isWhole(run, base) ? "tune.history.same" : "tune.history.sameKnown")),
+    unknown.length > 0 && note(t("tune.history.withheld", unknown.join(", "))),
     note(t("tune.history.single")),
   );
 }

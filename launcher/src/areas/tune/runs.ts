@@ -45,6 +45,8 @@ export interface Run {
   driver: string | null;
   settings: Record<string, string>;
   switches: Record<string, string>;
+  /** The names of the switches whose value the report does not have. `null` when the switches are not known. */
+  withheld: string[] | null;
   shaderMisses: number | null;
   pipelines: number | null;
   /** The lines of result.txt. */
@@ -70,6 +72,7 @@ const reasons: Record<string, string> = {
   partial: "tune.report.reason.partial",
   short: "tune.report.reason.short",
   shaders: "tune.report.reason.shaders",
+  diagnostics: "tune.report.reason.diagnostics",
   noRoute: "tune.report.reason.noRoute",
   unscored: "tune.report.reason.unscored",
 };

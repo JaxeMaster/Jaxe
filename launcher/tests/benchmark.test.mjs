@@ -49,6 +49,7 @@ test("a report leaves out what the log did not have, and names a build without a
 test("a reason this launcher does not know is shown as it came", () => {
   assert.equal(reasonText("shaders"), "Shaders were still compiled during the lap, which slows it down. Run the benchmark again.");
   assert.equal(reasonText("partial"), "The performance log does not cover the whole lap, or a row of it is damaged.");
+  assert.equal(reasonText("diagnostics"), "Debug Mode, Crash data or a switch that measures or traces was on, which can slow the game down. Turn it off and run the benchmark again.");
   assert.equal(reasonText("somethingNew"), "somethingNew");
 });
 
@@ -58,6 +59,8 @@ test("the report shows the cap as a limit, and why a run is not compared", () =>
   assert.match(clean.text, /Comparable/);
   assert.match(clean.text, /capped at 60 fps, so no frame rate here can be above that/);
   assert.doesNotMatch(clean.text, /not compared with other runs/);
+  // Once, as result.txt has another figure of that name.
+  assert.equal(clean.text.split("1% low is the frame rate that 99% of the frames reach").length, 2);
   assert.equal(texts(clean, "b").filter((text) => / fps$/.test(text)).length, 4);
 
   const cold = reportView(compiled);
@@ -82,7 +85,7 @@ test("the preview answers for its samples only, with a text to copy", () => {
   assert.throws(() => preview.actions.report({ id: "bench-1" }));
 });
 
-const { delta, differences, frameAt, path, plot, rivals, step, ticks } = await import("../src/areas/tune/chart.ts");
+const { delta, differences, frameAt, path, plot, rivals, step, ticks, uncompared } = await import("../src/areas/tune/chart.ts");
 const { compareView } = await import("../src/areas/tune/history.ts");
 const [, , , older, otherRoute, summary] = samples;
 
@@ -170,7 +173,29 @@ test("a comparison names the build, the driver and the settings that differ", ()
   assert.deepEqual(cells[4], ["P99", "21.0 ms", "24.2 ms", "\u22123.2"]);
   assert.match(view.text, /The two runs differ in: build, graphics driver, RayTracing\./);
   assert.match(view.text, /a real comparison takes several runs of each/);
-  assert.match(compareView(good, { ...good, id: older.id }).text, /Both runs have the same build, PC, graphics driver and settings\./);
+});
+
+test("a comparison says that two runs are the same only when their reports leave nothing out", () => {
+  const same = /Both runs have the same build, PC, graphics driver and settings\./;
+  const known = /No difference in build, PC, graphics driver and settings, as far as the reports say\./;
+  const beside = (own, other) => compareView({ ...good, ...own }, { ...good, id: older.id, ...other }).text;
+  const all = { withheld: [] };
+  assert.match(beside(all, all), same);
+  assert.doesNotMatch(beside(all, all), /Not compared/);
+
+  const list = { withheld: ["JAXE_CACHE_DIR", "JAXE_LOG"] };
+  assert.doesNotMatch(beside(list, list), same);
+  assert.match(beside(list, list), known);
+  assert.match(beside(list, list), /Not compared, because a report keeps only the names of these switches: JAXE_CACHE_DIR, JAXE_LOG\./);
+  // Only one of the two has it: that is a difference, once, whatever its value.
+  assert.match(beside(list, all), /The two runs differ in: JAXE_CACHE_DIR, JAXE_LOG\./);
+  assert.deepEqual(differences({ ...good, withheld: ["JAXE_SHADER_WORKERS"], switches: {} }, { ...good, withheld: [], switches: { JAXE_SHADER_WORKERS: "6" } }), ["JAXE_SHADER_WORKERS"]);
+  assert.deepEqual(uncompared({ ...good, ...list }, { ...good, withheld: ["JAXE_LOG"] }), ["JAXE_LOG"]);
+  // What a report does not know is not the same either.
+  for (const unknown of [{ withheld: null }, { ...all, driver: null }]) {
+    assert.doesNotMatch(beside(unknown, unknown), same);
+    assert.match(beside(unknown, unknown), known);
+  }
 });
 
 test("the preview lists its runs and has frames for those with figures", () => {

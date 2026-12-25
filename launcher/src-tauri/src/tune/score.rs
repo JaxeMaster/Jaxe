@@ -1,6 +1,7 @@
 //! How the benchmark's lap went, from what the engine wrote: `release/bench-watch.ps1`. Only the seconds of the lap
 //! count, and only a lap with the right view and without a death can decide about the CPU balancing. One that still made
-//! shaders cannot either: it was slower than the next one will be (`bench-watch.ps1` does not look at that).
+//! shaders cannot either: it was slower than the next one will be. Nor can one with Debug Mode or a switch that
+//! measures or traces, which slow it down (`bench-watch.ps1` does not look at either).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -108,8 +109,9 @@ fn unix(line: &str) -> f64 {
     found.unwrap_or_default()
 }
 
-/// Scores the lap in `dir`, the benchmark's folder, with the install's newest performance log.
-pub fn score(logs: &Path, dir: &Path) -> Scored {
+/// Scores the lap in `dir`, the benchmark's folder, with the install's newest performance log. `diagnostics`: the run
+/// measured or traced something meanwhile.
+pub fn score(logs: &Path, dir: &Path, diagnostics: bool) -> Scored {
     let lap = Lap::read(dir);
     let done = fs::read(dir.join("done.txt")).ok();
     let done = done.map(|text| String::from_utf8_lossy(&text).into_owned());
@@ -160,9 +162,12 @@ pub fn score(logs: &Path, dir: &Path) -> Scored {
                 let current = lap.with(pattern!("detached camera v2,")).count() == 1;
                 if current && valid && deaths == 0 && done.is_some() && lap.finished() {
                     let compiled = measured.as_ref().and_then(frames::Lap::compiled);
-                    if compiled != Some(true) {
+                    let trial = dir.join("cpu-trial.json").is_file();
+                    if !diagnostics && compiled != Some(true) {
                         out.extend(decide(logs, dir, average(&seconds.fps), seconds.low(0.01)));
-                    } else if dir.join("cpu-trial.json").is_file() {
+                    } else if trial && diagnostics {
+                        out.push(text!("tune.bench.diagnostics"));
+                    } else if trial {
                         out.push(text!("tune.bench.compiled"));
                     }
                 }

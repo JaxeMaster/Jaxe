@@ -75,12 +75,13 @@ fn read(dir: &Path, id: &str, shield: &Shield) -> Report {
     }
 }
 
-/// Every run, newest first by its folder's name, which begins with its time.
-pub fn list(logs: &Path, shield: &Shield) -> History {
+/// Every run, newest first by its folder's name, which begins with its time. Without the one that is `running`: it has
+/// nothing to show yet.
+pub fn list(logs: &Path, shield: &Shield, running: Option<&str>) -> History {
     let entries = fs::read_dir(logs).into_iter().flatten().flatten();
     let mut names: Vec<String> = entries
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| folder(logs, name).is_some())
+        .filter(|name| running != Some(name.as_str()) && folder(logs, name).is_some())
         .collect();
     names.sort_unstable_by(|a, b| b.cmp(a));
     let total = names.len();
@@ -155,7 +156,7 @@ mod tests {
             &logs.join("bench-20261227-link"),
         );
 
-        let history = list(logs, &shield());
+        let history = list(logs, &shield(), None);
         let ids: Vec<_> = history.runs.iter().map(|run| run.id.as_str()).collect();
         assert_eq!(ids, ["bench-20261225-090000", "bench-20261224-120000"]);
         assert_eq!(history.total, 2);
@@ -177,7 +178,11 @@ mod tests {
         ] {
             assert!(super::one(logs, id, &shield()).is_none(), "{id}");
         }
-        assert_eq!(list(&logs.join("none"), &shield()).total, 0);
+        // The one that runs has nothing to show yet.
+        let others = list(logs, &shield(), Some("bench-20261225-090000"));
+        assert_eq!((others.runs.len(), others.total), (1, 1));
+        assert_eq!(others.runs[0].id, "bench-20261224-120000");
+        assert_eq!(list(&logs.join("none"), &shield(), None).total, 0);
     }
 
     #[test]
@@ -205,7 +210,7 @@ mod tests {
         .unwrap();
         fs::create_dir_all(logs.join("bench-20261103-200000")).unwrap();
 
-        let history = list(logs, &shield());
+        let history = list(logs, &shield(), None);
         let [empty, newer, old] = &history.runs[..] else {
             panic!("{}", history.runs.len());
         };
@@ -239,7 +244,7 @@ mod tests {
         for n in 0..MOST + 3 {
             fs::create_dir_all(dir.path().join(format!("bench-20260101-{n:06}"))).unwrap();
         }
-        let history = list(dir.path(), &shield());
+        let history = list(dir.path(), &shield(), None);
         assert_eq!((history.runs.len(), history.total), (MOST, MOST + 3));
         assert_eq!(
             history.runs[0].id,

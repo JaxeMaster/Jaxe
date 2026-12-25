@@ -102,7 +102,10 @@ export function rivals(run: Run, all: readonly Run[]): Run[] {
 /** `a` less `b`, of the figures as they are shown, with one place. */
 export const delta = (a: number, b: number): number => (Math.round(a * 10) - Math.round(b * 10)) / 10;
 
-/** What two runs differ in besides their figures: `build`, `pc`, `driver`, then settings and switches by name. */
+/**
+ * What two runs differ in besides their figures: `build`, `pc`, `driver`, then settings and switches by name. A switch
+ * whose value is withheld differs when only one of the runs has it.
+ */
 export function differences(a: Run, b: Run): string[] {
   const out: string[] = [];
   if (a.engine !== b.engine || a.release !== b.release) out.push("build");
@@ -112,5 +115,16 @@ export function differences(a: Run, b: Run): string[] {
     const keys = [...new Set([...Object.keys(a[part]), ...Object.keys(b[part])])].sort();
     out.push(...keys.filter((key) => a[part][key] !== b[part][key]));
   }
+  if (a.withheld && b.withheld) {
+    const [own, other] = [a.withheld, b.withheld];
+    const single = [...own.filter((name) => !other.includes(name)), ...other.filter((name) => !own.includes(name))].sort();
+    out.push(...single.filter((name) => !out.includes(name)));
+  }
   return out;
 }
+
+/** The switches that both runs have and whose values no report tells, so nobody knows whether they are the same. */
+export const uncompared = (a: Run, b: Run): string[] => (a.withheld ?? []).filter((name) => b.withheld?.includes(name));
+
+/** Whether the reports of both runs say all that `differences` looks at. */
+export const isWhole = (a: Run, b: Run): boolean => [a, b].every(({ withheld, engine, pc, driver }) => withheld?.length === 0 && engine !== null && pc !== null && driver !== null);
