@@ -96,3 +96,93 @@
 .tune-hold-text {
   position: relative;
 }
+
+/* A benchmark's report. It scrolls as a whole, and the focus rings of what is inside have room. */
+.tune-report-body {
+  min-height: 0;
+  margin: 0 calc(var(--s4) * -1);
+  padding: 0 var(--s4) var(--s4);
+  overflow: hidden auto;
+}
+
+.tune-report {
+  display: grid;
+  gap: var(--s14);
+  min-width: 0;
+}
+
+.tune-report-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s10);
+  font-size: var(--f15);
+}
+
+.tune-why ul {
+  margin: var(--s6) 0 0;
+  padding-left: var(--s26);
+  font-size: var(--f13);
+  line-height: var(--l20);
+  user-select: text;
+}
+
+.tune-figures {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s8);
+}
+
+.tune-group {
+  grid-column: 1 / -1;
+  color: var(--faint);
+  font-size: var(--f12);
+}
+
+.tune-figure {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 2px;
+  padding: var(--s10) var(--s12);
+  border: var(--line-width) solid var(--card-line);
+  border-radius: var(--r2);
+  background: var(--surface2);
+}
+
+.tune-figure span {
+  color: var(--muted);
+  font-size: var(--f12);
+  overflow-wrap: anywhere;
+}
+
+.tune-figure b {
+  font-size: var(--f16);
+  font-variant-numeric: tabular-nums;
+  font-weight: var(--strong);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.tune-more summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--f12-5);
+}
+
+.tune-more ul {
+  margin: var(--s8) 0 0;
+  padding: 0;
+  color: var(--muted);
+  font: var(--f12) / var(--l18) var(--mono);
+  list-style: none;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+@container dialog (max-width: 520px) {
+  .tune-figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

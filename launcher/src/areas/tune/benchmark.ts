@@ -1,9 +1,10 @@
 // Starting the benchmark. With the RX 6000 engine picked it is asked every time, and accepted by holding the button
-// down, so that it is read and not clicked away.
+// down, so that it is read and not clicked away. Its report opens when it is scored.
 import type { App } from "../../app.ts";
 import { openDialog } from "../../controls/dialog.ts";
 import { h, newId } from "../../dom.ts";
 import { t } from "../../state/i18n.ts";
+import { showReport } from "./report.ts";
 
 /** Milliseconds. */
 const HOLD = 3000;
@@ -11,7 +12,11 @@ const HOLD = 3000;
 export async function startBenchmark(app: App): Promise<void> {
   const other = app.settings.values.Engine?.toLowerCase() === "rx 6000 build";
   if (other && !(await accepts())) return;
-  await app.job("tune.benchmark", { accepted: other });
+  const before = app.facts.known.benchmark;
+  if (!(await app.job("tune.benchmark", { accepted: other }))) return;
+  // Only of this run: one that the player chose not to start leaves the last one's.
+  const scored = app.facts.known.benchmark;
+  if (scored && scored !== before) await showReport(app, scored.id);
 }
 
 async function accepts(): Promise<boolean> {

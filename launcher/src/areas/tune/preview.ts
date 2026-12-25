@@ -1,6 +1,7 @@
 import type { Text } from "../../state/i18n.ts";
 import type { PreviewArea } from "../preview.ts";
 import type { TuneResult } from "./facts.ts";
+import { report, samples } from "./samples.ts";
 
 const text = (key: string, ...args: (string | Text)[]): Text => ({ key, args });
 const ok = [text("app.ok")];
@@ -13,6 +14,8 @@ const runs = [
 ];
 
 let last: TuneResult | undefined;
+/** Each benchmark of the preview ends as the next of the samples. */
+let benchmarks = 0;
 
 export const preview: PreviewArea = {
   actions: {
@@ -62,14 +65,13 @@ export const preview: PreviewArea = {
       world.job("tune.benchmark", async (stage) => {
         stage.step(text("tune.bench.runs"));
         await stage.pause(3000);
-        const lines = [
-          text("tune.bench.title"),
-          text("tune.line", "viewport check pass tracked=195 samples=195"),
-          text("tune.bench.fps", "58.7", "49.1", "53.6", "91", "24.5", "178", "0"),
-          text("tune.bench.host", "4.2", "9.8", "61%"),
-          text("tune.bench.log", "C:\\Games\\jaxe\\logs\\perf-20261224-120000.csv"),
-        ];
-        await stage.ask({ kind: "info", lines, buttons: ok });
+        // A new one each time, as each run has a folder of its own.
+        world.fact("benchmark", { id: samples[benchmarks++ % samples.length]!.id });
       }),
+    report: ({ id }: { id: string }) => {
+      const found = samples.find((run) => run.id === id);
+      if (!found) throw { kind: "unknown" };
+      return report(found);
+    },
   },
 };

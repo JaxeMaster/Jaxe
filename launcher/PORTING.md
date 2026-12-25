@@ -433,6 +433,11 @@ What the player can notice, or what matters when both launchers work on one inst
   next start.
 - **Benchmark** is part of the launcher, not of a hidden script, so *Cancel* ends it. `-NoGui -Benchmark` returns when
   the lap has ended, not when it has started. It does not take over F10 changes.
+- **Benchmark report**: beside `result.txt`, which stays as `bench-watch.ps1` writes it, a run leaves `report.json`
+  and `report.txt` with figures from the time of every frame, as `.agents/skills/jaxe-performance` defines them, and
+  without folders or the names of the PC and its player. The window shows the report in place of the lines of
+  `result.txt`; `-NoGui` shows those lines as before. A lap that still compiled shaders is marked and does not decide
+  about CPU balancing, which `jaxe.ps1` lets it do.
 - **Tune** saves only its own settings, and *Undo* takes them back.
 - **During Tune and the benchmark** the window goes into the task bar and is not hidden, as `Invoke-Tune` hides it:
   *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the

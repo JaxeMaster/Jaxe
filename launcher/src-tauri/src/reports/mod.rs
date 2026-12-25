@@ -33,7 +33,9 @@ mod save;
 mod timeline;
 
 use bundle::Bundle;
-use private::Shield;
+#[cfg(test)]
+pub use private::Names;
+pub use private::Shield;
 use relay::{About, Relay};
 
 pub use reading::Reading;

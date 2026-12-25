@@ -84,6 +84,12 @@ impl Engine {
         Self::new(child)
     }
 
+    /// What it ended with, once it has.
+    pub fn code(&mut self) -> Option<i32> {
+        let status = self.child.try_wait().ok().flatten();
+        status.and_then(|status| status.code())
+    }
+
     fn new(child: Child) -> Self {
         let since = Instant::now();
         let job = Job::new();

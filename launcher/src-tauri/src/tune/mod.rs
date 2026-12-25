@@ -3,11 +3,13 @@
 mod auto;
 mod bench;
 mod family;
+mod frames;
 mod game;
 mod held;
 mod measure;
 #[cfg(test)]
 mod parity;
+mod report;
 mod score;
 mod steps;
 
@@ -298,7 +300,7 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
             let work = |ctx: &Arc<Ctx>, ui: &dyn Ui| benchmark(ctx, ui).map(|()| None);
             Ok(job::start(ctx, "tune.benchmark", work)?.into())
         }
-        _ => Err(Refusal::Unknown),
+        _ => bench::action(ctx, name, value),
     }
 }
 

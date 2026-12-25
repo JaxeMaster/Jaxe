@@ -1,5 +1,6 @@
 //! How the benchmark's lap went, from what the engine wrote: `release/bench-watch.ps1`. Only the seconds of the lap
-//! count, and only a lap with the right view and without a death can decide about the CPU balancing.
+//! count, and only a lap with the right view and without a death can decide about the CPU balancing. One that still made
+//! shaders cannot either: it was slower than the next one will be (`bench-watch.ps1` does not look at that).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::{Value, json};
 
+use super::frames;
 use crate::files;
 use crate::text;
 use crate::text::Text;
@@ -68,6 +70,35 @@ impl Lap {
     fn finished(&self) -> bool {
         self.has(pattern!("finished.*unix=")) && !self.has(pattern!("(stopped|failed).*unix="))
     }
+
+    /// The first part of a line that matches, as the engine wrote it.
+    fn part(&self, pattern: &Regex) -> Option<String> {
+        let found = self.lines.iter().find_map(|line| pattern.find(line));
+        found.map(|found| found.as_str().trim_end().to_owned())
+    }
+}
+
+/// How a lap went.
+#[derive(Debug, Default)]
+pub struct Scored {
+    /// What `result.txt` says.
+    pub lines: Vec<Text>,
+    /// The view was the right one all the way.
+    pub valid: bool,
+    pub deaths: usize,
+    /// The drive began, and it ended as it should.
+    pub started: bool,
+    pub finished: bool,
+    /// `route_blake3`: the same for the same way with the same camera.
+    pub route: Option<String>,
+    /// The engine's line about the way: its length, the laps, the speed.
+    pub course: Option<String>,
+    /// The engine's line about the view.
+    pub view: Option<String>,
+    /// The performance log's name.
+    pub log: Option<String>,
+    /// Its part of the lap. `None` without a log or a lap.
+    pub frames: Option<frames::Lap>,
 }
 
 fn unix(line: &str) -> f64 {
@@ -78,7 +109,7 @@ fn unix(line: &str) -> f64 {
 }
 
 /// Scores the lap in `dir`, the benchmark's folder, with the install's newest performance log.
-pub fn score(logs: &Path, dir: &Path) -> Vec<Text> {
+pub fn score(logs: &Path, dir: &Path) -> Scored {
     let lap = Lap::read(dir);
     let done = fs::read(dir.join("done.txt")).ok();
     let done = done.map(|text| String::from_utf8_lossy(&text).into_owned());
@@ -108,7 +139,10 @@ pub fn score(logs: &Path, dir: &Path) -> Vec<Text> {
         out.push(text!("tune.line", check));
     }
     let csv = newest(logs);
-    match (&csv, lap.start()) {
+    let start = lap.start();
+    let measured = csv.as_ref().zip(start);
+    let measured = measured.map(|(csv, start)| frames::read(csv, start + SETTLING, lap.end()));
+    match (&csv, start) {
         (None, _) => out.push(text!("tune.bench.noLog")),
         _ if detached && !valid => out.push(text!("tune.bench.discard")),
         (_, None) => {
@@ -125,16 +159,36 @@ pub fn score(logs: &Path, dir: &Path) -> Vec<Text> {
                 out.extend(seconds.lines(deaths));
                 let current = lap.with(pattern!("detached camera v2,")).count() == 1;
                 if current && valid && deaths == 0 && done.is_some() && lap.finished() {
-                    out.extend(decide(logs, dir, average(&seconds.fps), seconds.low(0.01)));
+                    let compiled = measured.as_ref().and_then(frames::Lap::compiled);
+                    if compiled != Some(true) {
+                        out.extend(decide(logs, dir, average(&seconds.fps), seconds.low(0.01)));
+                    } else if dir.join("cpu-trial.json").is_file() {
+                        out.push(text!("tune.bench.compiled"));
+                    }
                 }
             }
         }
     }
+    let name = |path: &PathBuf| Some(path.file_name()?.to_string_lossy().into_owned());
+    let log = csv.as_ref().and_then(name);
     let csv = csv
         .map(|path| path.display().to_string())
         .unwrap_or_default();
     out.push(text!("tune.bench.log", &csv));
-    out
+    Scored {
+        lines: out,
+        valid,
+        deaths: lap.deaths(),
+        started: start.is_some(),
+        finished: done.is_some() && lap.finished(),
+        route: lap
+            .part(pattern!("route_blake3=[0-9a-f]{16,128}"))
+            .map(|found| found["route_blake3=".len()..].to_owned()),
+        course: lap.part(pattern!(r"route: \d+ points, [^\r\n]*")),
+        view: checks.last().map(|line| (*line).to_owned()),
+        log,
+        frames: measured,
+    }
 }
 
 /// The performance log written last.

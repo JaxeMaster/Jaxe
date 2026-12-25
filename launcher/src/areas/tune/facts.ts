@@ -13,5 +13,7 @@ declare module "../../state/facts.ts" {
   interface Facts {
     /** Null once it was undone. */
     tune: TuneResult | null;
+    /** The benchmark that was scored last in this session. `id` names its folder. */
+    benchmark: { id: string };
   }
 }
