@@ -1,3 +1,26 @@
+import { h } from "../../dom.ts";
+import { schema } from "../../state/schema.ts";
 import type { Area } from "../area.ts";
+import { flickerCard } from "./flicker.ts";
+import { fixList } from "./list.ts";
+import { fixCount } from "./texts.ts";
 
-export const area: Area = {};
+export const area: Area = {
+  pages: {
+    Fixes: (app) => {
+      const parts = [flickerCard(app), fixList(app, schema.fixes)];
+      return {
+        element: h("div", { class: "fixes-page" }, ...parts.map((view) => view.element)),
+        sync: () => parts.forEach((view) => view.sync()),
+      };
+    },
+  },
+  cards: {
+    Fixes: (app, cards) => {
+      const found = new Set(cards.map(({ id }) => id));
+      const fixes = schema.fixes.filter(({ key }) => found.has(`Fixes/${key}`));
+      return fixList(app, fixes, true);
+    },
+  },
+  badges: { Fixes: (app) => fixCount(app.facts.known.fixes) },
+};

@@ -1,0 +1,52 @@
+/* The Fixes page */
+.fixes-page {
+  display: grid;
+  gap: 12px;
+}
+
+.fixes-flicker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+}
+
+.fixes-flicker > .action-row {
+  margin-top: 14px;
+}
+
+.fixes-flicker > .item-about {
+  margin-top: 8px;
+}
+
+.fixes-list {
+  padding-block: 4px;
+}
+
+.fixes-item {
+  align-items: flex-start;
+}
+
+.fixes-item > .action-row {
+  /* Under each other the names of the states would not line up. */
+  min-width: 190px;
+  min-height: 36px;
+  justify-content: flex-end;
+}
+
+@container body (width < 700px) {
+  .fixes-item {
+    flex-wrap: wrap;
+  }
+
+  .fixes-item > .item-text {
+    flex-basis: 60%;
+  }
+
+  .fixes-item > .action-row {
+    width: 100%;
+    justify-content: flex-start;
+    padding-left: 50px;
+  }
+}
