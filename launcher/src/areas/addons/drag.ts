@@ -9,6 +9,9 @@ import type { Drag } from "./facts.ts";
 /** How long a drop that did nothing keeps saying why. */
 const STAYS = 3400;
 
+/** The page may still get a move of the mouse from just before the drag. */
+const SETTLES = 500;
+
 /** Its icon, what it says and what it adds to that. */
 const says: Record<Drag["what"], [glyph: string, title: string, about: string]> = {
   mod: ["E896", "addons.drag.mod", "addons.drag.modAbout"],
@@ -28,6 +31,7 @@ export function followDrags(app: Pick<App, "facts">, signal: AbortSignal): void 
   document.body.append(sign);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let last: Drag | null | undefined = app.facts.known.drag;
+  let since = 0;
   const hide = () => sign.matches(":popover-open") && sign.hidePopover();
   const stop = app.facts.subscribe((name) => {
     const drag = app.facts.known.drag;
@@ -39,8 +43,14 @@ export function followDrags(app: Pick<App, "facts">, signal: AbortSignal): void 
     sign.classList.toggle("no", drag.what !== "mod");
     sign.replaceChildren(dragSign(drag));
     sign.showPopover();
+    since = performance.now();
     if (drag.dropped) timer = setTimeout(hide, STAYS);
   });
+  // During a drag the mouse belongs to the other program. When that one died in the middle of it, nobody says so.
+  const moved = ({ movementX, movementY }: PointerEvent) => {
+    if (last && !last.dropped && (movementX || movementY) && performance.now() - since > SETTLES) hide();
+  };
+  addEventListener("pointermove", moved, { signal, passive: true });
   signal.addEventListener("abort", () => {
     stop();
     clearTimeout(timer);
