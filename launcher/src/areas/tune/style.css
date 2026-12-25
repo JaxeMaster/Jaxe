@@ -1,0 +1,98 @@
+/* The result goes under the whole entry, and the controls under the text when both do not fit beside each other. */
+.tune {
+  flex-wrap: wrap;
+}
+
+.tune > .item-text {
+  flex-basis: 220px;
+}
+
+.tune-start .combo-box {
+  width: 92px;
+}
+
+.tune-unit {
+  margin-right: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.tune-result {
+  display: grid;
+  flex: 1 0 100%;
+  gap: 8px;
+  justify-items: start;
+}
+
+.tune-result[hidden] {
+  display: none;
+}
+
+.tune-result .note {
+  color: var(--text);
+}
+
+.tune-runs {
+  margin: 0;
+  padding: 0 0 0 26px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 20px;
+  list-style: none;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.tune-result > button {
+  margin-left: 14px;
+}
+
+.tune-consent {
+  display: grid;
+  gap: 18px;
+  overflow: auto;
+}
+
+.tune-consent p + p {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.tune-consent-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Fills while it is held. */
+.tune-hold {
+  position: relative;
+  height: 40px;
+  overflow: hidden;
+  border-radius: var(--r2);
+  background: var(--surface2);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  touch-action: none;
+  user-select: none;
+}
+
+.tune-hold::before {
+  position: absolute;
+  background: var(--accent-soft);
+  content: "";
+  inset: 0;
+  transform: scaleX(0);
+  transform-origin: left;
+}
+
+.tune-hold.held::before {
+  transform: none;
+  transition: transform var(--hold) linear;
+}
+
+.tune-hold-text {
+  position: relative;
+}

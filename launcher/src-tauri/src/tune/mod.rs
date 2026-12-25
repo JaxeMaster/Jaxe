@@ -1,27 +1,354 @@
 //! Tune and the benchmark.
 
+mod auto;
+mod bench;
+mod family;
+mod game;
+mod measure;
+#[cfg(test)]
+mod parity;
+mod score;
+mod steps;
+
+use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::Value;
 
-use crate::actions::{Refusal, Reply};
+use crate::actions::{Refusal, Reply, input};
 use crate::ctx::Ctx;
-use crate::ui::{Done, Ui};
+use crate::files;
+use crate::hardware::Hardware;
+use crate::job;
+use crate::launch::{self, Run};
+use crate::pairs::Pairs;
+use crate::process;
+use crate::schema::schema;
+use crate::settings::Settings;
+use crate::shaders;
+use crate::start::{self, How};
+use crate::text;
+use crate::text::Text;
+use crate::ui::{Done, Kind, Pick, Question, Stop, Ui};
+
+use game::{Engine, Game, Launcher};
+use steps::{Display, Steps};
 
 /// `Invoke-Tune` for a frame rate. `asked`: the player already agreed, as with `-Tune`. Returns the report.
-pub fn tune(_: &Arc<Ctx>, _: &dyn Ui, _target: u32, _asked: bool) -> Done<String> {
-    Ok(String::new())
+pub fn tune(ctx: &Arc<Ctx>, ui: &dyn Ui, target: u32, asked: bool) -> Done<String> {
+    if !offered(target) {
+        return Err(text!("tune.unsupported", &target).into());
+    }
+    if !start::ready(ctx, ui, &ctx.settings())? {
+        return Ok(String::new());
+    }
+    if process::engine_running() {
+        ui.say(Kind::Warning, vec![text!("tune.closeFirst")]);
+        return Ok(String::new());
+    }
+    if !asked && !agrees(ui, target) {
+        return Ok(String::new());
+    }
+    // Moving the cache can save settings, so it comes before the settings of the steps, and only once.
+    shaders::initialize_cache(ctx, ui)?;
+    start::sync_from_game(ctx);
+    // With the defaults in their place Tune would measure a game that nobody plays.
+    let settings = ctx.store.current().map_err(|_| text!("app.unreadable"))?;
+    let hardware = ctx.machine.for_rules(&settings);
+    let (quality, above_quality) = profile_display(ctx, &hardware, &settings);
+    let runs = {
+        let aside = Aside::new(ctx, ui)?;
+        let input = aside.input.clone();
+        let steps = Steps::new(
+            &settings,
+            hardware.generation,
+            &display(quality, above_quality),
+        );
+        let ui: &dyn Ui = &aside;
+        auto::run(ui, &Real { ctx, ui, input }, steps, target)?
+    };
+    let report = auto::finish(ctx, runs, target);
+    if !asked {
+        ui.say(Kind::Info, report.lines);
+    }
+    Ok(report.english)
 }
 
-/// `Start-Benchmark`.
-pub fn benchmark(_: &Arc<Ctx>, _: &dyn Ui) -> Done {
-    Ok(())
+/// A frame rate with a cap of its own.
+fn offered(target: u32) -> bool {
+    let target = target.to_string();
+    schema().choices("FrameRate").contains(&target)
+}
+
+fn agrees(ui: &dyn Ui, target: u32) -> bool {
+    let answer = ui.ask(Question {
+        kind: Kind::Warning,
+        lines: vec![
+            text!("tune.ask.what"),
+            text!("tune.ask.how", &target),
+            text!("tune.ask.start"),
+        ],
+        buttons: vec![text!("ui.btn.Yes"), text!("ui.btn.No")],
+    });
+    answer == Some(0)
+}
+
+/// `Get-ProfileDisplay`: its `Quality` and `MonitorAboveQuality`.
+fn profile_display(ctx: &Ctx, hardware: &Hardware, settings: &Settings) -> (&'static str, bool) {
+    let own = launch::profile::display(hardware, settings, ctx.machine.screen());
+    (own.quality, own.monitor_above_quality)
+}
+
+/// What `profile_display` says, as the steps take it.
+fn display(quality: &str, above_quality: bool) -> Display<'_> {
+    Display {
+        quality: Some(quality).filter(|quality| *quality != "Monitor"),
+        above_quality,
+    }
+}
+
+/// While the steps run: the window is out of the way and the input script is there. Both end with it, however Tune ends.
+struct Aside<'a> {
+    ctx: &'a Ctx,
+    ui: &'a dyn Ui,
+    input: PathBuf,
+}
+
+impl<'a> Aside<'a> {
+    fn new(ctx: &'a Ctx, ui: &'a dyn Ui) -> Done<Self> {
+        let now = chrono::Local::now().format("%Y%m%d%H%M%S%f");
+        let name = format!("jaxe-tune-{}-{now}.txt", std::process::id());
+        let input = std::env::temp_dir().join(name);
+        files::write_new(&input, auto::INPUT.as_bytes())?;
+        ctx.window.show(false);
+        Ok(Self { ctx, ui, input })
+    }
+
+    /// A question needs the window.
+    fn shown<T>(&self, act: impl FnOnce() -> T) -> T {
+        self.ctx.window.show(true);
+        let result = act();
+        self.ctx.window.show(false);
+        result
+    }
+}
+
+impl Drop for Aside<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.input);
+        if !self.ctx.jobs.closing() {
+            self.ctx.window.show(true);
+        }
+    }
+}
+
+impl Ui for Aside<'_> {
+    fn step(&self, text: Text, part: Option<f64>) {
+        self.ui.step(text, part);
+    }
+
+    fn ask(&self, question: Question) -> Option<usize> {
+        self.shown(|| self.ui.ask(question))
+    }
+
+    fn toast(&self, glyph: &'static str, text: Text) {
+        self.ui.toast(glyph, text);
+    }
+
+    fn pick(&self, pick: Pick) -> Option<PathBuf> {
+        self.shown(|| self.ui.pick(pick))
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ui.cancelled()
+    }
+}
+
+struct Real<'a> {
+    ctx: &'a Arc<Ctx>,
+    ui: &'a dyn Ui,
+    input: PathBuf,
+}
+
+impl Launcher for Real<'_> {
+    fn plan(&self, settings: &Settings) -> Pairs {
+        let hardware = self.ctx.machine.for_rules(settings);
+        launch::plan(self.ctx, &hardware, settings, Run::Tune, None).game
+    }
+
+    fn start(&self, settings: &Settings) -> Done<Option<(PathBuf, Box<dyn Game>)>> {
+        let how = How {
+            input: Some(self.input.clone()),
+            ..How::new(Run::Tune)
+        };
+        let started = start::start(self.ctx, self.ui, settings, &how)?;
+        Ok(started.map(|run| -> (PathBuf, Box<dyn Game>) {
+            (run.log, Box::new(Engine::step(run.child)))
+        }))
+    }
+}
+
+/// `Start-Benchmark`. It ends when the lap is scored.
+pub fn benchmark(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
+    bench::run(ctx, ui)
 }
 
 pub fn begin(_: &Arc<Ctx>) {}
 
 pub fn refresh(_: &Arc<Ctx>) {}
 
-pub fn action(_: &Arc<Ctx>, _: &str, _: Value) -> Reply {
-    Err(Refusal::Unknown)
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    target: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consent {
+    accepted: bool,
+}
+
+pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
+    match name {
+        "tune" => {
+            let Target { target } = input(value)?;
+            if !offered(target) {
+                return Err(Refusal::Unknown);
+            }
+            let work =
+                move |ctx: &Arc<Ctx>, ui: &dyn Ui| tune(ctx, ui, target, false).map(|_| None);
+            Ok(job::start(ctx, "tune.tune", work)?.into())
+        }
+        "undo" => undo(ctx),
+        "benchmark" => {
+            let Consent { accepted } = input(value)?;
+            // The window asks before. The engine can have been picked elsewhere since.
+            if !accepted && bench::needs_consent(&ctx.settings()) {
+                return Err(Stop::from(text!("tune.rx6000.title")).into());
+            }
+            let work = |ctx: &Arc<Ctx>, ui: &dyn Ui| benchmark(ctx, ui).map(|()| None);
+            Ok(job::start(ctx, "tune.benchmark", work)?.into())
+        }
+        _ => Err(Refusal::Unknown),
+    }
+}
+
+/// Puts back what the last Tune changed, apart from settings that were changed again since.
+fn undo(ctx: &Ctx) -> Reply {
+    if ctx.jobs.busy() {
+        return Err(Refusal::Busy);
+    }
+    let changes = auto::undoable(ctx).ok_or(Refusal::Unknown)?;
+    let unsaved = |error| Refusal::from(Stop::from(auto::unsaved(&error)));
+    let now = ctx.store.current().map_err(unsaved)?;
+    let back: Vec<_> = changes
+        .iter()
+        .filter(|change| now.get(&change.key) == change.to)
+        .map(|change| (change.key.as_str(), change.from.as_str()))
+        .collect();
+    ctx.change(&back).map_err(unsaved)?;
+    // Nothing is kept any more. What was measured is still in the report.
+    ctx.fact("tune", &Value::Null);
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::Options;
+    use crate::ctx::Window;
+    use crate::files::TempDir;
+    use crate::install::Install;
+    use crate::testing;
+    use crate::ui::Script;
+    use serde_json::json;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    /// Remembers when it was shown and hidden.
+    struct Seen(Arc<Mutex<Vec<bool>>>);
+
+    impl Window for Seen {
+        fn emit(&self, _: &str, _: Value) {}
+
+        fn pick(&self, _: Pick) -> Option<PathBuf> {
+            None
+        }
+
+        fn show(&self, on: bool) {
+            self.0.lock().unwrap().push(on);
+        }
+    }
+
+    fn watched(dir: &Path) -> (Arc<Ctx>, Arc<Mutex<Vec<bool>>>) {
+        let seen = Arc::new(Mutex::new(vec![]));
+        let install = Install::new(dir.to_owned(), dir.to_owned());
+        let window = Box::new(Seen(seen.clone()));
+        (Ctx::new(install, Options::default(), window), seen)
+    }
+
+    #[test]
+    fn the_window_comes_back_and_the_input_goes_even_after_a_crash() {
+        let dir = TempDir::new("tune-aside").unwrap();
+        let (ctx, seen) = watched(dir.path());
+        let ui = Script::default();
+        let mut input = PathBuf::new();
+        let crash = catch_unwind(AssertUnwindSafe(|| {
+            let aside = Aside::new(&ctx, &ui).unwrap();
+            input = aside.input.clone();
+            assert_eq!(fs::read_to_string(&input).unwrap(), auto::INPUT);
+            // A message of the start is in the window, so it has to be there for it.
+            (&aside as &dyn Ui).say(Kind::Info, vec![text!("app.ok")]);
+            panic!("on purpose");
+        }));
+        assert!(crash.is_err() && !input.exists());
+        assert_eq!(*seen.lock().unwrap(), [false, true, false, true]);
+    }
+
+    #[test]
+    fn the_window_stays_away_when_the_launcher_closes() {
+        let dir = TempDir::new("tune-closing").unwrap();
+        let (ctx, seen) = watched(dir.path());
+        let ui = Script::default();
+        let aside = Aside::new(&ctx, &ui).unwrap();
+        ctx.jobs.close();
+        drop(aside);
+        assert_eq!(*seen.lock().unwrap(), [false]);
+    }
+
+    #[test]
+    fn only_what_the_window_offers_starts_something() {
+        let test = testing::ctx("tune-actions");
+        let run = |name, value| action(&test.ctx, name, value);
+        for value in [
+            json!({}),
+            json!({ "target": 61 }),
+            json!({ "target": "60" }),
+            json!({ "target": 60, "more": 1 }),
+        ] {
+            assert_eq!(run("tune", value), Err(Refusal::Unknown));
+        }
+        assert_eq!(run("benchmark", json!({})), Err(Refusal::Unknown));
+        assert_eq!(run("undo", Value::Null), Err(Refusal::Unknown));
+        assert_eq!(run("else", Value::Null), Err(Refusal::Unknown));
+        assert!(!test.jobs.busy());
+
+        test.ctx.change(&[("Engine", "RX 6000 build")]).unwrap();
+        let refused = run("benchmark", json!({ "accepted": false }));
+        assert_eq!(
+            refused,
+            Err(Refusal::Failed {
+                lines: vec![text!("tune.rx6000.title")]
+            })
+        );
+        assert!(!test.jobs.busy());
+
+        let wrong = tune(&test.ctx, &Script::default(), 61, true);
+        let expected = "Unsupported Tune target of 61 fps. Choose a supported frame rate cap.";
+        assert!(matches!(wrong, Err(Stop::Failed(lines)) if lines[0].english() == expected));
+    }
 }
