@@ -144,10 +144,11 @@ pub fn ready_with(
     Ok(Some((dir, title)))
 }
 
-/// The engines that run. Outside Windows, where only development happens, those of this install.
+/// The engines that run. Outside Windows, where only development happens, and in the tests, which must not end a game that
+/// is played: those of this install.
 pub fn engines(ctx: &Ctx) -> Vec<u32> {
     let mut found = process::running(&ENGINES);
-    if !cfg!(windows) {
+    if cfg!(any(not(windows), test)) {
         let root = ctx.install.root.to_string_lossy().into_owned();
         found.retain(|id| other::command_line(*id).is_some_and(|line| line.contains(&root)));
     }
@@ -322,8 +323,7 @@ pub fn refresh(ctx: &Ctx) {
     show(ctx, &ctx.game.lock());
 }
 
-// The stand-in for the engine is a shell script.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::process::{Child, Command};
@@ -335,7 +335,6 @@ mod tests {
     use crate::ctx::Window;
     use crate::files::TempDir;
     use crate::install::Install;
-    use crate::testing;
     use crate::ui::{Pick, Script};
 
     /// Remembers what happens to the window.
@@ -374,8 +373,12 @@ mod tests {
     fn place(name: &str) -> Place {
         let dir = TempDir::new(name).unwrap();
         let at = |path: &str| dir.path().join(path);
+        let engine = at("jaxe/bin/jaxe.exe");
         // `exec` would lose the engine's name.
-        testing::program(&at("jaxe/bin/jaxe.exe"), "sleep 20 & wait");
+        #[cfg(unix)]
+        crate::testing::program(&engine, "sleep 20 & wait");
+        #[cfg(windows)]
+        process::stand_in::put(&engine, "sleep 20000");
         fs_write(&at("jaxe/jaxe.ps1"), "");
         let game = at("game");
         fs_write(
@@ -536,6 +539,108 @@ mod tests {
             assert!(!place.ctx.game.is_shown(), "{how:?}");
             assert!(place.ctx.game.lock().kept.is_empty(), "{how:?}");
         }
+    }
+
+    /// What the engine does instead of waiting: ends with this code after a moment.
+    fn ends_with(place: &Place, code: i32) {
+        let engine = place.ctx.install.engine();
+        #[cfg(unix)]
+        crate::testing::program(&engine, &format!("sleep 0.5; exit {code}"));
+        #[cfg(windows)]
+        process::stand_in::put(&engine, &format!("sleep 500\nexit {code}"));
+    }
+
+    /// Looks until the game is over, as the launcher does every two seconds.
+    fn until_over(ctx: &Arc<Ctx>) {
+        let since = Instant::now();
+        while ctx.game.is_shown() {
+            assert!(since.elapsed() < Duration::from_secs(20));
+            thread::sleep(Duration::from_millis(20));
+            look(ctx);
+        }
+    }
+
+    #[test]
+    fn the_history_gets_the_code_the_game_ended_with() {
+        // The last one is what a crash of the graphics driver or a bad access leaves on Windows.
+        let codes: &[i32] = match cfg!(windows) {
+            true => &[0, 3, -1_073_741_819],
+            false => &[0, 3],
+        };
+        for code in codes {
+            let place = place("start-follow-code");
+            ends_with(&place, *code);
+            look(&place.ctx);
+            let start = || {
+                let started = place.started(&["run", "Game.exe", "--execute"]);
+                history::began(&place.ctx.install, &started.log, "started", &<_>::default());
+                Ok(started)
+            };
+            place.ctx.game.follow(start).unwrap();
+            look(&place.ctx);
+            assert!(place.ctx.game.is_shown());
+            until_over(&place.ctx);
+            let table = place.dir.path().join("jaxe/logs/launcher/play-history.csv");
+            let table = std::fs::read_to_string(table).unwrap();
+            let row = format!("\"20260101-100000\",\"exited\",\"{code}\"");
+            assert!(table.contains(&row), "{table}");
+        }
+    }
+
+    #[test]
+    fn a_restart_from_the_game_is_followed_without_the_window_coming_back() {
+        let place = place("start-follow-restart");
+        look(&place.ctx);
+        let start = || Ok(place.started(&["run", "Game.exe", "--execute"]));
+        place.ctx.game.follow(start).unwrap();
+        look(&place.ctx);
+        assert_eq!(place.seen.take()[0], "show false");
+        // The new game runs before the old one is gone.
+        let first = engines(&place.ctx);
+        let mut second = place.engine(&["run", "Game.exe", "--execute"]);
+        process::end(&first);
+        wait_gone(&place.ctx, &first);
+        look(&place.ctx);
+        assert!(place.ctx.game.is_shown());
+        assert!(!place.seen.take().contains(&"show true".to_owned()));
+        let followed = |place: &Place| {
+            let state = place.ctx.game.lock();
+            state.followed.as_ref().map(|game| game.process.id())
+        };
+        assert_eq!(followed(&place), Some(second.id()));
+        process::end(&[second.id()]);
+        second.wait().unwrap();
+        until_over(&place.ctx);
+        assert_eq!(place.seen.take()[0], "show true");
+    }
+
+    #[test]
+    fn a_launcher_closed_and_opened_during_the_game_takes_over_what_f10_changed() {
+        let place = place("start-follow-closed");
+        place.ctx.change(&[("CameraFov", "Default")]).unwrap();
+        let data = place.dir.path().join("local/jaxe/data/AB12");
+        let wrote = "fov_scale=default\r\npick_CameraFov=Default\r\n";
+        fs_write(&data.join("launcher-wrote.ini"), wrote);
+        fs_write(&data.join("settings.ini"), "[a]\r\nfov_scale = default\r\n");
+        look(&place.ctx);
+        let start = || Ok(place.started(&["run", "Game.exe", "--execute"]));
+        place.ctx.game.follow(start).unwrap();
+        look(&place.ctx);
+
+        // The next launcher has only the process.
+        let install = Install::new(
+            place.ctx.install.root.clone(),
+            place.dir.path().join("local"),
+        );
+        let next = Ctx::new(install, Options::default(), Box::new(Seen::default()));
+        look(&next);
+        assert!(next.game.is_shown());
+        fs_write(&data.join("settings.ini"), "[a]\r\nfov_scale = 1.1\r\n");
+        let game = engines(&next);
+        process::end(&game);
+        wait_gone(&place.ctx, &game);
+        until_over(&next);
+        assert_eq!(next.settings().get("CameraFov"), "1.1");
     }
 
     #[test]

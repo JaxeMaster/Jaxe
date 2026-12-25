@@ -206,11 +206,9 @@ fn read_all(output: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     wait
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::fs;
     use std::ops::Deref;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::MutexGuard;
 
     use super::*;
@@ -231,8 +229,16 @@ mod tests {
 
     const REPORT: &str = r"JAXE_DXGI\tdiscrete\t1002:7550\t16311\tyes\tAMD Radeon RX 9070 XT\nJAXE_VK\tdiscrete\t1.4.309\tAMD 25.9.1\nJAXE_GPU\tfull\t16368\t16311\tyes\tAMD Radeon RX 9070 XT\n";
 
-    /// An install whose engine is a shell script. Its hardware is known, or this PC would be asked.
-    fn install(name: &str, script: &str) -> Test {
+    /// A program that waits longer than any test.
+    const SLEEP: &str = if cfg!(windows) { "sleep.exe" } else { "sleep" };
+
+    /// What the stand-in for the engine does, for a shell and for the one on Windows.
+    fn does<'a>(script: &'a str, steps: &'a str) -> &'a str {
+        if cfg!(windows) { steps } else { script }
+    }
+
+    /// An install whose engine is a stand-in, or missing. Its hardware is known, or this PC would be asked.
+    fn install(name: &str, does: &str) -> Test {
         let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let test = Test(testing::ctx(name), one);
         test.machine.set(Hardware {
@@ -242,9 +248,11 @@ mod tests {
             ..Hardware::default()
         });
         test.ctx.change(&[("ProfileRules", "Updated")]).unwrap();
-        if !script.is_empty() {
-            let engine = test.file("jaxe/bin/jaxe.exe", format!("#!/bin/sh\n{script}\n"));
-            fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
+        if !does.is_empty() {
+            #[cfg(unix)]
+            testing::program(&test.install.engine(), does);
+            #[cfg(windows)]
+            process::stand_in::put(&test.install.engine(), does);
         }
         test
     }
@@ -261,7 +269,10 @@ mod tests {
         let script = format!(
             r#"[ "$1" = gpu-probe ] && [ "$VK_LOADER_LAYERS_DISABLE" = "~implicit~" ] && [ -f jaxe.exe ] && printf '{REPORT}'"#
         );
-        let test = install("probe", &script);
+        let steps = format!(
+            "env VK_LOADER_LAYERS_DISABLE=~implicit~\nhere jaxe.exe\ngpu-probe: out {REPORT}"
+        );
+        let test = install("probe", does(&script, &steps));
         check(&test.ctx, LIMIT);
         assert_eq!(test.machine.get().vram_gb, 16);
         assert_eq!(test.facts()["hardware"]["generation"], "RDNA4");
@@ -274,10 +285,17 @@ mod tests {
         let cases = [
             ("probe-none", "", "The main jaxe.exe is missing"),
             ("probe-exit", "exit 7", "exited with code 7"),
-            ("probe-empty", "echo hello", "report is incomplete"),
+            (
+                "probe-empty",
+                does("echo hello", "out hello"),
+                "report is incomplete",
+            ),
             (
                 "probe-error",
-                r"printf 'JAXE_GPU_ERROR\tNo adapter.\n'; exit 1",
+                does(
+                    r"printf 'JAXE_GPU_ERROR\tNo adapter.\n'; exit 1",
+                    "out JAXE_GPU_ERROR\\tNo adapter.\\n\nexit 1",
+                ),
                 "compatible GPU. No adapter.",
             ),
         ];
@@ -297,7 +315,9 @@ mod tests {
     #[test]
     fn a_check_that_hangs_is_ended_and_what_it_wrote_counts() {
         let dxgi = REPORT.split(r"\n").next().unwrap();
-        let test = install("probe-hang", &format!(r"printf '{dxgi}\n'; exec sleep 30"));
+        let script = format!(r"printf '{dxgi}\n'; exec sleep 30");
+        let steps = format!("out {dxgi}\\n\nsleep 30000");
+        let test = install("probe-hang", does(&script, &steps));
         let start = Instant::now();
         check(&test.ctx, Duration::from_millis(400));
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -311,7 +331,7 @@ mod tests {
 
     #[test]
     fn closing_the_launcher_ends_the_check() {
-        let test = install("probe-close", "exec sleep 30");
+        let test = install("probe-close", does("exec sleep 30", "sleep 30000"));
         start(&test.ctx);
         start(&test.ctx);
         let process = |test: &Test| *test.machine.check.process();
@@ -321,7 +341,7 @@ mod tests {
             thread::sleep(PAUSE);
         }
         let id = process(&test).unwrap();
-        assert!(!process::running(&["sleep", "jaxe.exe"]).contains(&id));
+        assert!(!process::running(&[SLEEP, "jaxe.exe"]).contains(&id));
         test.ctx.jobs.close();
         test.machine.close();
         assert!(process::wait_gone(&[id], Duration::from_secs(5)));
@@ -331,8 +351,14 @@ mod tests {
     fn a_check_that_just_starts_is_not_the_game_and_ends_with_the_launcher() {
         let test = install("probe-gap", "");
         let (tell, started) = mpsc::channel();
+        #[cfg(windows)]
+        process::stand_in::put(&test.dir().join(SLEEP), "sleep 30000");
+        let program = match cfg!(windows) {
+            true => test.dir().join(SLEEP),
+            false => SLEEP.into(),
+        };
         let slow = || {
-            let child = std::process::Command::new("sleep").arg("30").spawn()?;
+            let child = std::process::Command::new(&program).arg("30").spawn()?;
             tell.send(child.id()).unwrap();
             // The process is there, and nobody was told its number yet.
             thread::sleep(Duration::from_millis(300));
@@ -343,7 +369,7 @@ mod tests {
             let jobs = &test.ctx.jobs;
             let child = scope.spawn(move || check.spawn(|| jobs.closing(), slow));
             let id = started.recv().unwrap();
-            assert!(!process::running(&["sleep"]).contains(&id));
+            assert!(!process::running(&[SLEEP]).contains(&id));
             jobs.close();
             test.machine.close();
             let mut child = child.join().unwrap().unwrap().expect("it was started");
@@ -355,7 +381,7 @@ mod tests {
 
     #[test]
     fn nothing_starts_once_the_launcher_closes() {
-        let test = install("probe-closed", "exec sleep 30");
+        let test = install("probe-closed", does("exec sleep 30", "sleep 30000"));
         let jobs = &test.ctx.jobs;
         jobs.close();
         test.machine.close();

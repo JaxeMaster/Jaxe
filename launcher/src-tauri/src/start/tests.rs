@@ -90,17 +90,25 @@ fn in_folder(dir: &Path) -> Vec<String> {
     names
 }
 
-/// A stand-in that writes down how it was started. `extra`: what it does then.
-#[cfg(unix)]
-fn recorder(test: &Test, extra: &str) {
-    let script = format!(
-        "cd \"$JAXE_GAME_DIR\"\nenv > env.txt\nprintf '%s\\n' \"$@\" > args.txt\necho out\necho err >&2\n{extra}"
+/// A stand-in that writes down how it was started, and ends with this code.
+fn recorder(test: &Test, code: i32) {
+    let engine = test.install.engine();
+    #[cfg(unix)]
+    testing::program(
+        &engine,
+        &format!(
+            "pwd -P > \"$JAXE_GAME_DIR/folder.txt\"\ncd \"$JAXE_GAME_DIR\"\nenv > env.txt\n\
+             printf '%s\\n' \"$@\" > args.txt\necho out\necho err >&2\nexit {code}"
+        ),
     );
-    testing::program(&test.install.engine(), &script);
+    #[cfg(windows)]
+    crate::process::stand_in::put(
+        &engine,
+        &format!("record\nout out\\n\nerr err\\n\nexit {code}"),
+    );
 }
 
 #[test]
-#[cfg(unix)]
 fn the_engine_gets_its_own_switches_and_none_that_are_left_over() {
     if std::env::var_os("JAXE_STALE").is_none() {
         // Once more, as a launcher that has switches of another start.
@@ -122,7 +130,7 @@ fn the_engine_gets_its_own_switches_and_none_that_are_left_over() {
         return;
     }
     let test = place("start-recorder");
-    recorder(&test, "pwd -P > folder.txt; exit 3");
+    recorder(&test, 3);
     test.change(&[("Intro", "Skip")]).unwrap();
     let launch = launch(&test, &Script::default(), &How::new(Run::Play))
         .unwrap()
@@ -160,6 +168,9 @@ fn the_engine_gets_its_own_switches_and_none_that_are_left_over() {
         "-skipToIIS",
     ];
     assert_eq!(args.lines().collect::<Vec<_>>(), words);
+    let folder = fs::read_to_string(game.join("folder.txt")).unwrap();
+    let real = |path: &Path| fs::canonicalize(path).unwrap();
+    assert_eq!(real(Path::new(folder.trim_end())), real(&test.install.root));
     assert_eq!(fs::read_to_string(&started.log).unwrap(), "err\n");
     assert_eq!(
         fs::read_to_string(started.log.with_extension("")).unwrap(),
@@ -171,11 +182,10 @@ fn the_engine_gets_its_own_switches_and_none_that_are_left_over() {
 }
 
 #[test]
-#[cfg(unix)]
 fn a_folder_with_spaces_and_quotes_stays_one_argument() {
     let test = place("start-words");
-    recorder(&test, "");
-    let dir = test.dir().join("The 'Game' $HOME (1)");
+    recorder(&test, 0);
+    let dir = test.dir().join("Jörg's 'Game' $HOME & 100% (1)");
     fs::create_dir_all(&dir).unwrap();
     for name in ["Game.exe", "MicrosoftGame.Config"] {
         fs::copy(test.dir().join("game").join(name), dir.join(name)).unwrap();

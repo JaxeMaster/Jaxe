@@ -1,5 +1,8 @@
 //! Other programs: the engine, and the few tools of Windows the launcher starts.
 
+#[cfg(all(test, windows))]
+pub mod stand_in;
+
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};

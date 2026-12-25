@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+#[cfg(windows)]
+#[path = "../src/process/stand_in.rs"]
+mod stand_in;
+
 /// Longer than any answer takes that is not told to be slow.
 const SOON: Duration = Duration::from_secs(60);
 /// In everything private, in some case.
@@ -28,13 +32,26 @@ const READ_ONLY: [&str; 8] = [
     "read_log",
 ];
 
+/// The part of the DirectX files that has their version, the one the engine runs with.
+fn directx() -> Vec<u8> {
+    let pins: Value = serde_json::from_str(include_str!("../../schema/addons.json")).unwrap();
+    let version = format!("{}.0", pins["agility"]["version"].as_str().unwrap());
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let mut all = vec![0, version.len() as u16 + 1, 1];
+    all.extend(units("FileVersion"));
+    // To the next multiple of four bytes.
+    all.push(0);
+    all.extend(units(&version));
+    all.into_iter().flat_map(u16::to_le_bytes).collect()
+}
+
 /// An install in the folder of a player whose names must not come out.
 struct Install {
     dir: PathBuf,
 }
 
 impl Install {
-    /// `engine`: the shell script that stands in for the engine. There is none on Windows.
+    /// `engine`: the shell script that stands in for the engine, or the steps of the stand-in on Windows.
     fn new(name: &str, engine: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("jaxe-mcp-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -66,13 +83,15 @@ impl Install {
             game.display()
         );
         install.put("jaxe/logs/run-20261224-101010-000.log.err", log);
-        install.put("jaxe/bin/jaxe.exe", format!("#!/bin/sh\n{engine}\n"));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let engine = install.dir.join("jaxe/bin/jaxe.exe");
-            fs::set_permissions(engine, fs::Permissions::from_mode(0o755)).unwrap();
+        // The DirectX files, or on Windows a box says that they are missing.
+        for file in ["D3D12Core.dll", "d3d12SDKLayers.dll"] {
+            install.put(&format!("jaxe/bin/D3D12/{file}"), directx());
         }
+        let program = install.dir.join("jaxe/bin/jaxe.exe");
+        #[cfg(unix)]
+        jaxe_launcher::testing::program(&program, engine);
+        #[cfg(windows)]
+        stand_in::put(&program, engine);
         install
     }
 
@@ -540,22 +559,39 @@ fn without_an_install_every_tool_says_so() {
     server.end();
 }
 
-#[cfg(unix)]
+/// One at a time: on Windows each sees the engines of all installs.
 mod with_an_engine {
+    use std::path::Path;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
 
-    /// The processes that have this in their command line.
-    fn running(text: &str) -> Vec<String> {
+    fn alone() -> MutexGuard<'static, ()> {
+        static ONE: Mutex<()> = Mutex::new(());
+        ONE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the stand-in does, for a shell and for the one on Windows.
+    fn does(script: &'static str, steps: &'static str) -> &'static str {
+        if cfg!(windows) { steps } else { script }
+    }
+
+    /// Whether this stand-in runs.
+    #[cfg(unix)]
+    fn runs(engine: &Path) -> bool {
         let output = Command::new("ps")
-            .args(["-axww", "-o", "pid=,stat=,args="])
+            .args(["-axww", "-o", "stat=,args="])
             .output();
         let list = String::from_utf8_lossy(&output.unwrap().stdout).into_owned();
-        let has = |line: &&str| line.contains(text) && !line.contains(" ps ");
-        let alive = list.lines().filter(has).map(str::trim).filter(|line| {
-            let state = line.split_whitespace().nth(1);
-            state.is_some_and(|state| !state.starts_with('Z'))
-        });
-        alive.map(str::to_owned).collect()
+        let engine = engine.to_str().unwrap();
+        list.lines()
+            .any(|line| line.contains(engine) && !line.trim_start().starts_with('Z'))
+    }
+
+    /// Windows lets nobody write to a program that runs.
+    #[cfg(windows)]
+    fn runs(engine: &Path) -> bool {
+        fs::OpenOptions::new().write(true).open(engine).is_err()
     }
 
     fn wait_for(what: &str, is_so: impl Fn() -> bool) {
@@ -568,7 +604,8 @@ mod with_an_engine {
 
     #[test]
     fn a_ping_and_a_cancellation_do_not_wait_for_a_slow_tool() {
-        let install = Install::new("slow", "exec sleep 47");
+        let _alone = alone();
+        let install = Install::new("slow", does("exec sleep 47", "sleep 47000"));
         let mut server = install.server("Read");
         let engine = install.dir.join("jaxe/bin/jaxe.exe");
         let slow = server.request("tools/call", json!({ "name": "hardware" }));
@@ -591,10 +628,7 @@ mod with_an_engine {
         let last = server.end();
         assert!(last.iter().all(|message| message["id"] != slow), "{last:?}");
         assert!(since.elapsed() < Duration::from_secs(30));
-        wait_for("the check ends", || {
-            running(engine.to_str().unwrap()).is_empty()
-        });
-        assert!(running("sleep 47").is_empty());
+        wait_for("the check ends", || !runs(&engine));
     }
 
     #[test]
@@ -605,7 +639,9 @@ mod with_an_engine {
                  for n in 0 1 2; do [ -p /dev/fd/$n ] && echo "$n" >> "$(dirname "$0")/../pipes"; done
                  while :; do sleep 1; done;;
         esac"#;
-        let install = Install::new("play", engine);
+        let steps = "run: write ../started\nrun: pipes ../pipes\nrun: sleep 120000";
+        let _alone = alone();
+        let install = Install::new("play", does(engine, steps));
         let root = install.dir.join("jaxe");
         let game = root.join("bin/jaxe.exe");
         let mut server = install.server("Play");
@@ -622,7 +658,7 @@ mod with_an_engine {
         // Its output ends too, although the game goes on.
         server.end();
         thread::sleep(Duration::from_millis(500));
-        assert!(!running(game.to_str().unwrap()).is_empty(), "it goes on");
+        assert!(runs(&game), "it goes on");
         assert!(
             !root.join("pipes").exists(),
             "it has none of the server's pipes"
@@ -631,7 +667,7 @@ mod with_an_engine {
         let mut other = install.server("Play");
         assert_eq!(other.data("status", json!({}))["running"], true);
         assert_eq!(other.data("stop_game", json!({}))["state"], "stopped");
-        assert!(running(game.to_str().unwrap()).is_empty());
+        assert!(!runs(&game));
         assert!(other.call("stop_game", json!({})).is_err());
         other.end();
     }
@@ -643,13 +679,13 @@ mod with_an_engine {
             run) : > "$(dirname "$0")/../started";;
             *) sleep 2;;
         esac"#;
-        let install = Install::new("cancelled", engine);
+        let steps = "run: write ../started\ngpu-probe: sleep 2000";
+        let _alone = alone();
+        let install = Install::new("cancelled", does(engine, steps));
         let root = install.dir.join("jaxe");
         let mut server = install.server("Play");
         let check = server.request("tools/call", json!({ "name": "hardware" }));
-        wait_for("the check", || {
-            !running(root.join("bin/jaxe.exe").to_str().unwrap()).is_empty()
-        });
+        wait_for("the check", || runs(&root.join("bin/jaxe.exe")));
         let start = server.request("tools/call", json!({ "name": "start_game" }));
         thread::sleep(Duration::from_millis(500));
         let params = json!({ "requestId": start });
