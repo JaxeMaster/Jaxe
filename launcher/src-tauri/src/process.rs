@@ -65,22 +65,101 @@ pub fn gpu_check() -> Option<u32> {
     *own_check()
 }
 
-/// The process numbers of running programs with one of these file names, without the launcher's own GPU check.
+/// Other short runs of the engine that are not the game, such as `jaxe.exe nv-profile`.
+#[derive(Default)]
+struct Helpers {
+    ids: Vec<u32>,
+    /// One is being started by Windows itself, which asks the player first and gives its number only afterwards.
+    /// These are all the processes there were before: what comes on top until the number is known is not counted.
+    before: Option<Vec<u32>>,
+}
+
+static HELPERS: Mutex<Helpers> = Mutex::new(Helpers {
+    ids: vec![],
+    before: None,
+});
+
+fn helpers() -> MutexGuard<'static, Helpers> {
+    HELPERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts a helper. `running` waits meanwhile, as for the GPU check. `helper_ended` takes it out again.
+pub fn start_helper(spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
+    let mut own = helpers();
+    let child = spawn()?;
+    own.ids.push(child.id());
+    Ok(child)
+}
+
+/// To be called while the helper's `Child` or handle is still kept: until then its number is no other program's.
+pub fn helper_ended(id: u32) {
+    helpers().ids.retain(|own| *own != id);
+}
+
+/// The helpers that run now.
+#[cfg(test)]
+pub fn helper_ids() -> Vec<u32> {
+    helpers().ids.clone()
+}
+
+/// For tests that look at the helpers, which the whole program shares: one of them at a time.
+#[cfg(test)]
+pub fn helper_tests() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A helper that Windows starts as administrator. That can take as long as the player looks at Windows' question,
+/// so `running` does not wait for it: until this is dropped, it counts no program that was not there before.
+pub struct Expected(());
+
+/// One at a time, which jobs see to.
+pub fn expect_helper() -> Expected {
+    let before = list().into_iter().map(|(id, _)| id).collect();
+    helpers().before = Some(before);
+    Expected(())
+}
+
+impl Expected {
+    /// It runs, with this number.
+    pub fn started(self, id: u32) {
+        // In one step with the end of the wait, which `drop` is.
+        let mut own = helpers();
+        own.ids.push(id);
+        own.before = None;
+    }
+}
+
+impl Drop for Expected {
+    fn drop(&mut self) {
+        helpers().before = None;
+    }
+}
+
+/// The process numbers of running programs with one of these file names, without the launcher's own GPU check and
+/// its other helpers.
 pub fn running(names: &[&str]) -> Vec<u32> {
     let own = own_check();
+    let helpers = helpers();
+    let known = |id: &u32| helpers.before.as_ref().is_none_or(|all| all.contains(id));
     list()
         .into_iter()
         .filter(|(id, name)| {
-            Some(*id) != *own && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            Some(*id) != *own
+                && !helpers.ids.contains(id)
+                && known(id)
+                && names.iter().any(|n| n.eq_ignore_ascii_case(name))
         })
         .map(|(id, _)| id)
         .collect()
 }
 
-/// Whether none of these programs has the install's files open. Waits for the launcher's own GPU check, which has.
+/// Whether none of these programs has the install's files open. Waits for the launcher's own GPU check and helpers,
+/// which have.
 pub fn none_runs(names: &[&str]) -> bool {
-    let check: Vec<u32> = gpu_check().into_iter().collect();
-    running(names).is_empty() && wait_gone(&check, GPU_CHECK_ENDS)
+    let mut own: Vec<u32> = gpu_check().into_iter().collect();
+    own.extend(helpers().ids.iter().copied());
+    running(names).is_empty() && wait_gone(&own, GPU_CHECK_ENDS)
 }
 
 pub fn engine_running() -> bool {
@@ -193,6 +272,62 @@ mod tests {
         assert!(running(&["no-such-program.exe"]).is_empty());
         assert!(wait_gone(&[u32::MAX - 1], Duration::ZERO));
         assert!(!wait_gone(&[std::process::id()], Duration::ZERO));
+    }
+
+    /// A program that runs for a while and is ended by the test.
+    fn waiting() -> Child {
+        let mut command = if cfg!(windows) {
+            let mut ping = hidden(&system32("ping.exe"));
+            ping.args(["-n", "60", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("60");
+            sleep
+        };
+        command.stdout(std::process::Stdio::null());
+        command.spawn().unwrap()
+    }
+
+    const WAITING: &str = if cfg!(windows) { "ping.exe" } else { "sleep" };
+
+    #[test]
+    fn a_helper_of_the_launcher_is_no_running_program_until_it_is_let_go() {
+        let _one = helper_tests();
+        let mut child = start_helper(|| Ok(waiting())).unwrap();
+        let id = child.id();
+        assert!(!wait_gone(&[id], Duration::ZERO));
+        assert!(!running(&[WAITING]).contains(&id));
+        helper_ended(id);
+        assert!(
+            running(&[WAITING]).contains(&id),
+            "counted without the list"
+        );
+        end(&[id]);
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_helper_that_windows_starts_is_not_seen_before_its_number_is_known() {
+        let _one = helper_tests();
+        let expected = expect_helper();
+        let mut child = waiting();
+        let id = child.id();
+        // As after Windows' question: it runs, and the launcher does not know its number yet.
+        assert!(!running(&[WAITING]).contains(&id));
+        expected.started(id);
+        assert!(!running(&[WAITING]).contains(&id));
+        helper_ended(id);
+        assert!(running(&[WAITING]).contains(&id));
+        end(&[id]);
+        child.wait().unwrap();
+
+        // The player said no: what starts later counts again.
+        drop(expect_helper());
+        let mut child = waiting();
+        assert!(running(&[WAITING]).contains(&child.id()));
+        end(&[child.id()]);
+        child.wait().unwrap();
     }
 
     #[cfg(unix)]

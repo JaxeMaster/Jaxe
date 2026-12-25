@@ -257,6 +257,8 @@ pub fn ask(ctx: &Arc<Ctx>, ui: &dyn Ui, crash: &Crash) -> Done<Option<Text>> {
     done?;
     if wish != Wish::Nothing && crash.gpu && crash.device_removed && !ui.cancelled() {
         offer_amd_fix(ctx, ui);
+        // For an NVIDIA card. It asks the driver first, and says nothing where there is nothing to set.
+        crate::fixes::offer_shader_heap(ctx, ui);
     }
     if capture && always {
         ui.toast("E946", text!("msg.gpuCrashTip"));

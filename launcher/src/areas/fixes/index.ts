@@ -2,13 +2,14 @@ import { h } from "../../dom.ts";
 import { schema } from "../../state/schema.ts";
 import type { Area } from "../area.ts";
 import { flickerCard } from "./flicker.ts";
+import { heapCard } from "./heap.ts";
 import { fixList } from "./list.ts";
 import { fixCount } from "./texts.ts";
 
 export const area: Area = {
   pages: {
     Fixes: (app) => {
-      const parts = [flickerCard(app), fixList(app, schema.fixes)];
+      const parts = [flickerCard(app), heapCard(app), fixList(app, schema.fixes)];
       return {
         element: h("div", { class: "fixes-page" }, ...parts.map((view) => view.element)),
         sync: () => parts.forEach((view) => view.sync()),

@@ -41,9 +41,25 @@ export interface Flicker {
   news: boolean;
 }
 
+export type HeapAct = "set" | "remove";
+
+/** NVIDIA's shader heap for the game, as the engine read it from the driver: src-tauri/src/fixes/shader_heap.rs. */
+export interface ShaderHeap {
+  state: "notSet" | "set" | "unknown";
+  /** MiB, with `set`. */
+  mb: number | null;
+  /** jaxe.exe is in a driver profile that is not the launcher's, which is left alone. */
+  foreign: boolean;
+  acts: HeapAct[];
+  /** MiB that Set asks for. */
+  wantMb: number;
+}
+
 declare module "../../state/facts.ts" {
   interface Facts {
     fixes: Fixes;
+    /** Only with an NVIDIA card and an engine that can read it. */
+    shaderHeap: ShaderHeap;
     /** Only with a Radeon card. */
     flicker: Flicker;
   }

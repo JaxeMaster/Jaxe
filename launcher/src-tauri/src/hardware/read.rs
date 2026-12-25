@@ -50,7 +50,7 @@ mod other {
 #[cfg(not(windows))]
 pub use other::{hdr, readings, screen, system};
 #[cfg(windows)]
-pub use windows::{hdr, readings, screen, system};
+pub use windows::{Process, elevate, hdr, readings, screen, system};
 
 #[cfg(windows)]
 mod windows {
@@ -73,7 +73,7 @@ mod windows {
     };
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, GetExitCodeProcess, GetProcessAffinityMask, GetProcessDefaultCpuSets,
-        WaitForSingleObject,
+        GetProcessId, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
@@ -420,37 +420,57 @@ mod windows {
 
         fn elevated(&self, script: &str) -> Done<Option<Box<dyn Elevated>>> {
             let program = system32(r"WindowsPowerShell\v1.0\powershell.exe");
-            let program = wide(&program.to_string_lossy());
-            let arguments = wide(&format!("-NoProfile -EncodedCommand {}", encoded(script)));
-            let verb = wide("runas");
-            let mut info = SHELLEXECUTEINFOW {
-                cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-                // This thread has no message loop, so the call must be complete when it returns.
-                fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
-                lpVerb: verb.as_ptr(),
-                lpFile: program.as_ptr(),
-                lpParameters: arguments.as_ptr(),
-                nShow: SW_HIDE,
-                // SAFETY: all other fields may be null.
-                ..unsafe { std::mem::zeroed() }
-            };
-            let com = Com::apartment();
-            // SAFETY: the texts outlive the call.
-            let started = unsafe { ShellExecuteExW(&mut info) } != 0 && !info.hProcess.is_null();
-            let error = io::Error::last_os_error();
-            // Not kept for the wait: such a thread would have to answer messages.
-            drop(com);
-            if started {
-                Ok(Some(Box::new(Process(info.hProcess))))
-            } else if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
-                Ok(None)
-            } else {
-                Err(text!("hardware.pageNotStarted", &error).into())
+            let arguments = format!("-NoProfile -EncodedCommand {}", encoded(script));
+            match elevate(&program, &arguments) {
+                Ok(Some(process)) => Ok(Some(Box::new(process))),
+                Ok(None) => Ok(None),
+                Err(error) => Err(text!("hardware.pageNotStarted", &error).into()),
             }
         }
     }
 
-    struct Process(HANDLE);
+    /// Starts a program as administrator, hidden, after Windows' own question. `None` when the player said no.
+    /// `arguments` is the rest of a command line.
+    pub fn elevate(program: &std::path::Path, arguments: &str) -> io::Result<Option<Process>> {
+        let program = wide(&program.to_string_lossy());
+        let arguments = wide(arguments);
+        let verb = wide("runas");
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+            // This thread has no message loop, so the call must be complete when it returns.
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: verb.as_ptr(),
+            lpFile: program.as_ptr(),
+            lpParameters: arguments.as_ptr(),
+            nShow: SW_HIDE,
+            // SAFETY: all other fields may be null.
+            ..unsafe { std::mem::zeroed() }
+        };
+        let com = Com::apartment();
+        // SAFETY: the texts outlive the call.
+        let started = unsafe { ShellExecuteExW(&mut info) } != 0 && !info.hProcess.is_null();
+        let error = io::Error::last_os_error();
+        // Not kept for the wait: such a thread would have to answer messages.
+        drop(com);
+        if started {
+            Ok(Some(Process(info.hProcess)))
+        } else if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
+
+    /// A program that runs as administrator.
+    pub struct Process(HANDLE);
+
+    impl Process {
+        /// Its process number; 0 when Windows does not tell.
+        pub fn id(&self) -> u32 {
+            // SAFETY: the handle is open until this is dropped.
+            unsafe { GetProcessId(self.0) }
+        }
+    }
 
     impl Elevated for Process {
         fn wait(&mut self, limit: Duration) -> Option<u32> {

@@ -444,6 +444,94 @@ fn the_player_can_ask_for_gpu_data_and_the_amd_fix() {
     assert!(notes(&test).contains(&"GPU capture requested for next game".to_owned()));
 }
 
+/// The engine's answer for a driver that has its own 512 MiB, from a program in the engine's place.
+fn nvidia_install(name: &str) -> (Test, Server, PathBuf, std::sync::MutexGuard<'static, ()>) {
+    // The helpers of the launcher are known to the whole program, and other tests count them.
+    let one = crate::process::helper_tests();
+    let (test, server, log) = crashed_install(name, "CrashData=Next game\r\n", sent());
+    test.machine.set(Hardware {
+        gpu: "NVIDIA GeForce RTX 3060".into(),
+        ..Hardware::default()
+    });
+    let line = "jaxe.exe: in no profile, shader heap not set (the driver's 512 MiB)";
+    #[cfg(unix)]
+    testing::program(&test.install.engine(), &format!("echo \"{line}\""));
+    #[cfg(windows)]
+    crate::process::stand_in::put(
+        &test.install.engine(),
+        &format!("nv-profile: out {line}\\n"),
+    );
+    (test, server, log, one)
+}
+
+#[test]
+fn after_a_device_removed_crash_an_nvidia_card_is_offered_the_shader_heap() {
+    let (test, _server, log, _one) = nvidia_install("crash-nvidia");
+    after_run(&test.ctx, run_of(&log, None));
+    press(&test, 1, "Send report");
+    press(&test, 2, "OK");
+    let (_, _, lines, buttons) = question_of(&test, 3);
+    assert!(
+        lines[0].contains("graphics driver stopping the game"),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with("Raise NVIDIA's shader heap for the game to 2048 MiB?"));
+    let all = lines.join("\n");
+    assert!(
+        all.contains("administrator rights") && all.contains("To undo it"),
+        "{all}"
+    );
+    assert!(all.contains("has not been verified"), "{all}");
+    assert_eq!(buttons, ["Set to 2048 MiB", "Cancel"]);
+    // No AMD fix on this card, and nothing set by a No.
+    press(&test, 3, "Cancel");
+    idle(&test);
+    let questions = test
+        .events()
+        .into_iter()
+        .filter(|(_, e)| e["type"] == "question");
+    assert_eq!(questions.count(), 3);
+    assert!(test.settings().is("CrashFix", "Auto"));
+    assert_eq!(test.facts()["shaderHeap"]["state"], "notSet");
+}
+
+/// A yes goes on to Windows' question, which no test reaches: the launcher says that nothing was changed.
+#[test]
+fn a_yes_to_the_shader_heap_goes_to_windows_and_its_outcome_is_told() {
+    let (test, _server, log, _one) = nvidia_install("crash-nvidia-yes");
+    after_run(&test.ctx, run_of(&log, None));
+    press(&test, 1, "Send report");
+    press(&test, 2, "OK");
+    press(&test, 3, "Set to 2048 MiB");
+    let lines = press(&test, 4, "OK");
+    assert!(
+        lines[0]
+            .starts_with("Nothing was changed: the engine could not be started as administrator.")
+    );
+    idle(&test);
+    assert_eq!(test.facts()["shaderHeap"]["state"], "notSet");
+}
+
+/// Set already, in a profile of the player's own, an engine without the word: nothing more is asked.
+#[test]
+fn a_shader_heap_that_needs_nothing_is_not_offered() {
+    let (test, _server, log, _one) = nvidia_install("crash-nvidia-old");
+    #[cfg(unix)]
+    testing::program(&test.install.engine(), "exit 2");
+    #[cfg(windows)]
+    crate::process::stand_in::put(&test.install.engine(), "exit 2");
+    after_run(&test.ctx, run_of(&log, None));
+    press(&test, 1, "Send report");
+    press(&test, 2, "OK");
+    idle(&test);
+    let questions = test
+        .events()
+        .into_iter()
+        .filter(|(_, e)| e["type"] == "question");
+    assert_eq!(questions.count(), 2);
+    assert!(test.facts()["shaderHeap"].is_null());
+}
+
 /// A start reads the settings once, so an answer beside it would only count for the next one.
 #[test]
 fn no_start_runs_beside_the_question_so_the_next_one_has_the_answer() {

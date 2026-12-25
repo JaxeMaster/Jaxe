@@ -1,6 +1,6 @@
 import { schema } from "../../state/schema.ts";
 import type { PreviewArea, World } from "../preview.ts";
-import type { Flicker, FlickerAct, FlickerMode, FixRow } from "./facts.ts";
+import type { Flicker, FlickerAct, FlickerMode, FixRow, HeapAct, ShaderHeap } from "./facts.ts";
 
 // A Radeon RX 9000 card with Series X settings.
 const test = "v1-preview-moving";
@@ -45,9 +45,41 @@ function refresh(world: World): void {
   world.fact("flicker", flicker(world));
 }
 
+const text = (key: string, ...args: string[]) => ({ key, args });
+const profile = "Jaxe (shader heap)";
+
+/** NVIDIA's shader heap in each state the backend knows. The sample PC has a Radeon card, so none shows by itself:
+ * `jaxePreview.fact("shaderHeap", { state: "notSet", mb: null, foreign: false, acts: ["set"], wantMb: 2048 })` in the
+ * browser's console does. */
+export const heaps = {
+  notSet: { state: "notSet", mb: null, foreign: false, acts: ["set"], wantMb: 2048 },
+  set: { state: "set", mb: 2048, foreign: false, acts: ["remove"], wantMb: 2048 },
+  low: { state: "set", mb: 512, foreign: false, acts: ["set", "remove"], wantMb: 2048 },
+  foreign: { state: "set", mb: 1024, foreign: true, acts: [], wantMb: 2048 },
+  unknown: { state: "unknown", mb: null, foreign: false, acts: [], wantMb: 2048 },
+} satisfies Record<string, ShaderHeap>;
+
+const heapQuestions = {
+  set: [text("fixes.heapAskSet", "2048"), text("fixes.heapSetWhat", profile), text("fixes.heapAdmin"), text("fixes.heapUndo"), text("fixes.heapEffect")],
+  remove: [text("fixes.heapAskRemove"), text("fixes.heapRemoveWhat", profile), text("fixes.heapAdmin"), text("fixes.heapRedo")],
+};
+
 export const preview: PreviewArea = {
   refresh,
   actions: {
+    heap: ({ act }: { act: HeapAct }, world) =>
+      world.job("fixes.heap", async (stage) => {
+        stage.step(text("fixes.heapReading"));
+        const button = act === "set" ? text("fixes.heapSetButton", "2048") : text("fixes.heapRemoveButton");
+        if ((await stage.ask({ kind: "question", lines: heapQuestions[act], buttons: [button, text("ui.btn.Cancel")] })) !== 0) stage.cancel();
+        stage.step(text("fixes.heapAsk"));
+        await stage.pause(1200);
+        stage.step(text("fixes.heapStep"));
+        await stage.pause(600);
+        world.fact("shaderHeap", act === "set" ? heaps.set : heaps.notSet);
+        return act === "set" ? text("fixes.heapDone", "2048") : text("fixes.heapRemoved");
+      }),
+    heapCheck: (_, world) => void setTimeout(() => world.fact("shaderHeap", heaps.notSet), 600),
     apply: ({ key }: { key: string }, world) => {
       const { switches, settings } = fixOf(key);
       const names = new Set(switches.map(([name]) => name));

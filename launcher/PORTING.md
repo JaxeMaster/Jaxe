@@ -261,6 +261,13 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
       `Profile=Auto`. With `JAXE_POLARIS_AUTO=0` it is Series X. F1 shows *Legacy*.
 - [ ] Set the page file: refuse the administrator prompt once, accept it once, compare with Windows' own dialog.
 - [ ] Close the launcher during "Checking...": no `jaxe.exe` stays.
+- [ ] On an NVIDIA card: *Fixes* shows *NVIDIA shader heap* with the state `jaxe.exe nv-profile` prints in `bin`, and
+      the hardware card has its chip, except for *Unknown*. *Set to 2048 MiB*: say No to the launcher once, No to
+      Windows once, then Yes to both: `nv-profile` prints 2048 MiB, NVIDIA Profile Inspector shows the profile "Jaxe
+      (shader heap)", and the launcher never showed the game as running. *Remove* brings "in no profile" back. With
+      `jaxe.exe` added to a profile of your own in the NVIDIA app, the card offers nothing. After a "device removed"
+      crash the same question comes once for that crash, and not when the heap is set. On a PC with a Radeon or Intel
+      card none of it shows.
 - [ ] Discord: "In the launcher", then the game, then "Crashed" after a crash. Close and reopen Discord.
 - [ ] A gamepad moves through the pages while the window is in front, and does nothing beside a game.
 
@@ -436,6 +443,19 @@ What the player can notice, or what matters when both launchers work on one inst
   help, a whole word before a part of one. `RT` or `AF` is no longer found inside other words. A setting is also found by
   its key in `jaxe.ini`, the labels of its choices, the switches it sets and names players have for it
   (`src/state/entries.ts`), and so are the cards of the Play page and the rows of the switches guide, which opens there.
+- **NVIDIA shader heap.** On a PC whose graphics card is NVIDIA's, the Fixes page and, when it is known, the hardware
+  card show what the driver has for the game's shader heap: not set (the driver's 512 MiB), set to so many MiB, or
+  unknown. A button sets it to 2048 MiB and another takes that back, each after a question that says what changes, that
+  Windows asks for administrator rights and how to undo it. The same question comes after each crash in which the driver
+  stopped the game, while the heap is not set. Nothing is set without the player's click, and nothing happens at Play.
+  `jaxe.ps1` has no such thing; the engine only warns in its log (`advisor.rs`). All work on the driver is the engine's,
+  `jaxe.exe nv-profile` (`apps/jaxe/src/nvprofile.rs`): the launcher reads its lines and takes whatever it does not know
+  for unknown, for which it offers nothing. 2048 is the size the engine's own advice names (`advisor.nv_heap_fix` in
+  `locales/en.json`). Whether it helps with crashes is not verified, and the launcher says so. A `jaxe.exe` in a driver
+  profile that is not the launcher's is left alone, because `--remove` would not take a change to it back. An engine
+  without `nv-profile` shows nothing. In `fixes/shader_heap.rs`; the helper is kept out of the list of running games in
+  `process.rs`. While Windows' administrator question is open, the launcher does not notice a game that something else
+  starts.
 - **Coding assistants** can use this launcher: `-Mcp` makes it an MCP server without a window ([MCP.md](MCP.md)). It
   changes settings by the rules of the window, reads logs only through the redaction of reports, and saves no switch that
   names a file, a folder or an address, as there is nobody to ask.

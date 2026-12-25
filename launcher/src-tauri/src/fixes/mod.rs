@@ -3,6 +3,7 @@
 mod flicker;
 mod list;
 mod session;
+mod shader_heap;
 mod switches;
 #[cfg(test)]
 mod tests;
@@ -18,12 +19,14 @@ use serde_json::Value;
 use crate::actions::{Refusal, Reply, input, reply};
 use crate::ctx::Ctx;
 use crate::hardware::Hardware;
+use crate::job;
 use crate::launch::{self, Plan, Run};
 use crate::schema::{Fix, schema};
 use crate::settings::Settings;
 use crate::start;
 use crate::store::SaveError;
 use crate::text;
+use crate::ui::Ui;
 use session::Session;
 
 /// What is remembered for as long as the launcher runs.
@@ -35,6 +38,9 @@ struct Memory {
     last: Option<(session::Log, Option<Session>)>,
     /// A thread reads the newest log.
     reading: bool,
+    /// What the NVIDIA driver last said about its shader heap, and whether a thread asks it now.
+    heap: Option<(shader_heap::Reading, shader_heap::Stamp)>,
+    heap_asked: bool,
 }
 
 fn memory<T>(ctx: &Ctx, use_it: impl FnOnce(&mut Memory) -> T) -> T {
@@ -74,7 +80,10 @@ pub fn begin(_: &Arc<Ctx>) {}
 pub fn refresh(ctx: &Arc<Ctx>) {
     publish(ctx);
     read_log(ctx);
+    shader_heap::refresh(ctx);
 }
+
+pub use shader_heap::offer_after_crash as offer_shader_heap;
 
 /// The settings, the hardware they are for and the plan of the next start, all of the same moment.
 struct Moment {
@@ -177,6 +186,11 @@ struct Pick {
     key: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct Heap {
+    act: shader_heap::Act,
+}
+
 pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
     let said = match name {
         "apply" | "reset" => {
@@ -207,6 +221,15 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
                 memory(ctx, |m| m.trial = trial);
             }
             None
+        }
+        "heap" => {
+            let Heap { act } = input(value)?;
+            let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| shader_heap::job(ctx, act, ui);
+            return Ok(job::start(ctx, "fixes.heap", work)?.into());
+        }
+        "heapCheck" => {
+            shader_heap::check(ctx);
+            return reply(());
         }
         _ => return Err(Refusal::Unknown),
     };
