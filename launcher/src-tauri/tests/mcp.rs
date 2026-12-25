@@ -594,6 +594,22 @@ mod with_an_engine {
         fs::OpenOptions::new().write(true).open(engine).is_err()
     }
 
+    /// How many engines run on this PC. The launcher finds them by their name, and `stop_game` ends each that runs a game:
+    /// a player's too, so the test only goes on when there is none but its own.
+    fn engines() -> usize {
+        if !cfg!(windows) {
+            return 0;
+        }
+        let output = Command::new("tasklist")
+            .args(["/nh", "/fo", "csv"])
+            .output();
+        let list = String::from_utf8_lossy(&output.unwrap().stdout).to_lowercase();
+        let is_one = |line: &&str| {
+            line.starts_with("\"jaxe.exe\"") || line.starts_with("\"jaxe-rx6000.exe\"")
+        };
+        list.lines().filter(is_one).count()
+    }
+
     fn wait_for(what: &str, is_so: impl Fn() -> bool) {
         let since = Instant::now();
         while !is_so() {
@@ -644,6 +660,7 @@ mod with_an_engine {
         let install = Install::new("play", does(engine, steps));
         let root = install.dir.join("jaxe");
         let game = root.join("bin/jaxe.exe");
+        wait_for("no other game runs on this PC", || engines() == 0);
         let mut server = install.server("Play");
         let started = server.data("start_game", json!({}));
         assert_eq!(started["state"], "running", "{started}");
@@ -666,6 +683,7 @@ mod with_an_engine {
 
         let mut other = install.server("Play");
         assert_eq!(other.data("status", json!({}))["running"], true);
+        assert!(engines() <= 1, "another game was started meanwhile");
         assert_eq!(other.data("stop_game", json!({}))["state"], "stopped");
         assert!(!runs(&game));
         assert!(other.call("stop_game", json!({})).is_err());
