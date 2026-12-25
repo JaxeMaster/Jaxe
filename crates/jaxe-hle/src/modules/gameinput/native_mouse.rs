@@ -1754,6 +1754,7 @@ pub fn apply_effective_capture(
     };
     if capture {
         LAST_LOOK_PULL_US.store(now().max(1), Ordering::Relaxed);
+        mnk::forget_released_buttons();
         // So that clicking in cannot misfire.
         let [lmb_down, rmb_down, mmb_down] =
             [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|vk| mnk::button_down(vk as u8));
@@ -2760,6 +2761,30 @@ mod tests {
         mnk::queue_wheel(120);
         poll();
         assert_eq!(mnk::poll_wheel_key(), Some(mnk::WHEEL_UP));
+    }
+
+    #[test]
+    fn a_button_released_outside_the_window_is_up_when_play_goes_on() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_RBUTTONDOWN};
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "a_button_released_outside_the_window_is_up_when_play_goes_on"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        let held = |vk| mnk::mouse_or_wheel_held(vk, None, false, false, false);
+        // Both pressed in the menu, the right one let go where the window gets no message.
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        mnk::TEST_MOUSE.1.store(1 << 1, Ordering::Relaxed);
+        assert!(held(1) && held(2));
+        apply_effective_capture(std::ptr::null_mut(), true, false);
+        assert!(!held(2), "let go");
+        assert!(held(1), "still down");
+        // A press in play latches as before.
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        assert!(held(2));
     }
 
     #[test]

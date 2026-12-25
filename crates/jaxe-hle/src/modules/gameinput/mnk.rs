@@ -542,6 +542,15 @@ fn latched(vk: u8) -> bool {
     LATCHED.load(Ordering::Relaxed) & (1 << vk) != 0
 }
 
+/// Forgets buttons that are up although no message said so: let go outside the window.
+pub(super) fn forget_released_buttons() {
+    for vk in [1, 2, 4, 5, 6] {
+        if !button_down(vk) {
+            LATCHED.fetch_and(!(1 << vk), Ordering::Relaxed);
+        }
+    }
+}
+
 pub(crate) fn forget_buttons() {
     LATCHED.store(0, Ordering::Relaxed);
     forget_taps();
