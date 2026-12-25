@@ -578,7 +578,8 @@ fn the_window_is_told_before_a_job_ends() {
 /// With the real programs, each with an empty home of its own. They start the server to see whether it answers, and talk
 /// to no model:
 /// `JAXE_CLAUDE=/path/to/claude JAXE_CODEX=/path/to/codex cargo test real_assistants -- --ignored`
-#[cfg(unix)]
+///
+/// On Windows `JAXE_LAUNCHER` is also needed, a built `jaxe-launcher.exe`: a copy of it is what they start.
 #[test]
 #[ignore = "needs Claude Code and Codex"]
 fn the_real_assistants_read_what_was_written() {
@@ -590,17 +591,41 @@ fn the_real_assistants_read_what_was_written() {
         let home = Home::new();
         let dir = home.dir.path();
         // It prints nothing and stands in for the launcher.
+        #[cfg(unix)]
         let program = dir.join(r#"Jörg "JD" O'Neil & Co 100% ^!/jaxe-launcher.exe"#);
+        #[cfg(unix)]
         testing::program(&program, "exit 0");
+        // The launcher itself, in an install.
+        #[cfg(windows)]
+        let program = dir.join(r"Jörg JD O'Neil & Co 100% ^!\jaxe-launcher.exe");
+        #[cfg(windows)]
+        {
+            fs::create_dir_all(program.parent().unwrap()).unwrap();
+            fs::copy(std::env::var_os("JAXE_LAUNCHER").unwrap(), &program).unwrap();
+            fs::write(program.with_file_name("jaxe.ps1"), "").unwrap();
+            fs::write(program.with_file_name("jaxe.ini"), "Shortcut=Made\r\n").unwrap();
+        }
         let program = program.to_str().unwrap();
         let path = std::env::var_os(variable).expect(variable);
         let run = |args: &[&str]| {
-            let output = Command::new(&path)
-                .args(["mcp"])
-                .args(args)
-                .env_clear()
+            let mut command = Command::new(&path);
+            command.args(["mcp"]).args(args).env_clear();
+            #[cfg(unix)]
+            command.env("PATH", "/usr/bin:/bin");
+            #[cfg(windows)]
+            {
+                for name in ["SystemRoot", "SystemDrive", "ComSpec", "PATHEXT"] {
+                    command.env(name, std::env::var_os(name).unwrap());
+                }
+                command.env("PATH", crate::process::system32(""));
+                for name in ["USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"] {
+                    command.env(name, dir);
+                }
+            }
+            let output = command
                 .env("HOME", dir)
-                .env("PATH", "/usr/bin:/bin")
+                .env("CLAUDE_CONFIG_DIR", dir)
+                .env("CODEX_HOME", dir.join(".codex"))
                 .env("DISABLE_AUTOUPDATER", "1")
                 .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
                 .current_dir(dir)
