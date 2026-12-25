@@ -21,7 +21,7 @@ function type(key: string, target: EventTarget | null = focused(), more: Keyboar
 
 /** What Tab stops at, in its order. */
 function stops(): HTMLElement[] {
-  const all = (openDialog() ?? document).querySelectorAll<HTMLElement>("button, input, [tabindex]");
+  const all = (openDialog() ?? document).querySelectorAll<HTMLElement>("button, input, summary, [tabindex]");
   return [...all].filter((element) => element.tabIndex >= 0 && !element.matches(":disabled") && element.checkVisibility({ visibilityProperty: true }));
 }
 
@@ -74,7 +74,7 @@ function press(app: App): void {
   if (element instanceof HTMLInputElement && element.type === "range") {
     const row = rows.get(element.closest<HTMLElement>("[data-key]")?.dataset.key ?? "")?.row;
     if (row) app.edit(changesFor(row, baseOf(row, app.world())));
-  } else if (element?.matches("button:not([role=combobox]), input[type=checkbox]")) element.click();
+  } else if (element?.matches("button:not([role=combobox]), input[type=checkbox], summary")) element.click();
   else type("Enter");
 }
 

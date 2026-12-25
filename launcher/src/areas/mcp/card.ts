@@ -7,6 +7,7 @@ import { itemList, note, panel } from "../../pages/parts.ts";
 import type { View } from "../../pages/row.ts";
 import { t } from "../../state/i18n.ts";
 import type { Client, Level } from "./facts.ts";
+import { manual } from "./manual.ts";
 import { type Act, levelOf, offers } from "./rules.ts";
 
 const names: Record<Client["id"], string> = { claude: "Claude Code", codex: "Codex" };
@@ -88,6 +89,7 @@ export function assistantsCard(app: App): View {
   };
   const level = combo({ key: "", choices, labelledBy: title, describedBy: about, pick: choose });
   const rows = { claude: clientRow(app, "claude"), codex: clientRow(app, "codex") };
+  const byHand = manual(app);
   const element = panel(
     t("mcp.title"),
     h(
@@ -99,6 +101,7 @@ export function assistantsCard(app: App): View {
         rows.claude.element,
         rows.codex.element,
       ),
+      byHand.element,
       note(t("mcp.note")),
     ),
   );
@@ -109,6 +112,7 @@ export function assistantsCard(app: App): View {
     const wanted = levelOf(known, picked);
     level.show(levelName(wanted), choices);
     for (const client of known) rows[client.id].sync(client, wanted);
+    byHand.sync(app.facts.known.mcp?.program ?? "", wanted);
   }
 
   // The player may have changed something in the assistant meanwhile.

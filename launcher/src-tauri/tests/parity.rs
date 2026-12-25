@@ -170,6 +170,23 @@ fn every_value_of_every_page_is_read_alike() {
     }
 }
 
+/// The first version's own settings, and every choice or default that a later one took away, up to 2026.12.24.
+const FIRST: &str = "GameDir=\nProfile=Auto\nConsole=Profile\nFrameRate=50\nResolution=Profile\nCoop=On\nShowUltraPill=On\n\
+    AutoHideHelp=Yes\nD_texture_detail=full\nD_texture_streaming_quality=ultra\nD_lod_scale=1.5\nD_grass_lod=1.5\n\
+    D_small_cull_threshold=0\nD_directional_shadow_quality=ultra\nD_global_illumination_quality=high\n\
+    D_volumetrics_quality=ultra\nD_particle_quality=ultra\nD_hair_gpu_memory_budget=ultra\nD_rt_directional_shadows=ultra\n\
+    D_rt_dynamic_shadows=on\nAmdNrRayRegen=Auto\nAmdNrRrPreRdna4=On\nAmdNrRrPathTraced=On\nAmdNrRrSkinSmooth=On\n\
+    AmdNrRrStability=Stable\nAmdNrOtterRR=On\n";
+
+#[test]
+fn choices_that_are_gone_are_read_alike() {
+    let more = "Profile=off\nConsole= Ultra PC\nD_global_illumination_quality=ultra\nAmdNrRrStability=Responsive\n";
+    for (name, ini) in [("first", FIRST), ("first-more", more)] {
+        let case = Case::new(name, format!("\u{feff}{ini}").as_bytes());
+        assert_eq!(case.here(), case.powershell(&[]), "{name}");
+    }
+}
+
 #[test]
 fn a_save_writes_the_bytes_save_settings_writes() {
     // The same change to a file the PowerShell launcher saved, made by each launcher.

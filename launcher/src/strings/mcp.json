@@ -21,5 +21,21 @@
   "mcp.notOurs": "{0} has a server named jaxe that is not from this launcher. It stays as it is.",
   "mcp.broken": "The launcher cannot read this file, so nothing was changed. It may have a mistake in it. Correct it, then try again.\n\n{0}",
   "mcp.readOnly": "This file is read only, so nothing was changed. Allow changes to it, then try again.\n\n{0}",
-  "mcp.busy": "Another program is using this file, so nothing was changed. Close {1}, then try again.\n\n{0}"
+  "mcp.busy": "Another program is using this file, so nothing was changed. Close {1}, then try again.\n\n{0}",
+  "mcp.manual": "Add it by hand",
+  "mcp.manual.about": "For an assistant that is not in the list, or if you would rather do it yourself. The text matches what you picked above and works as long as jaxe stays in this folder.",
+  "mcp.manual.other": "Another assistant",
+  "mcp.manual.command": "Type this into a terminal",
+  "mcp.manual.claudeFile": "Entry for .claude.json in your user folder. If mcpServers is there already, add only jaxe to it.",
+  "mcp.manual.codexFile": "Entry for .codex\\config.toml in your user folder",
+  "mcp.manual.entry": "Entry for the assistant's list of MCP servers",
+  "mcp.manual.program": "Or, where it asks for them one by one: the command",
+  "mcp.manual.args": "The arguments",
+  "mcp.manual.after": "Do one of the two, then restart the assistant if it is running.",
+  "mcp.manual.again": "If the command says that jaxe already exists, choose Remove above first.",
+  "mcp.manual.afterFile": "Restart the assistant afterwards if it is running.",
+  "mcp.manual.names": "The connection type is stdio. Where the file belongs is in the assistant's help. Some name the list differently, such as servers instead of mcpServers.",
+  "mcp.copy": "Copy",
+  "mcp.copied": "Copied",
+  "mcp.copyFailed": "Could not copy it. Select the text and press Ctrl+C."
 }

@@ -2,6 +2,7 @@ import "./dom.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { levelOf, offers } from "../src/areas/mcp/rules.ts";
+import { snippets } from "../src/areas/mcp/snippets.ts";
 
 globalThis.window = new EventTarget();
 const { assistantsCard } = await import("../src/areas/mcp/card.ts");
@@ -9,13 +10,14 @@ const { preview } = await import("../src/areas/mcp/preview.ts");
 
 const claude = { id: "claude", state: "free", level: null, file: ".claude.json" };
 const codex = { id: "codex", state: "missing", level: null, file: "config.toml" };
+const program = String.raw`C:\My Games\jaxe-launcher.exe`;
 const added = (level) => ({ ...claude, state: "added", level });
 
 /** The card with these assistants, and what it asked of the backend. */
 function card(...clients) {
   const did = [];
   const app = {
-    facts: { known: clients.length ? { mcp: { clients } } : {} },
+    facts: { known: clients.length ? { mcp: { clients, program } } : {} },
     settings: { state: "ready" },
     run: (name) => void did.push([name]),
     job: async (name, input) => void did.push([name, input]),
@@ -23,8 +25,9 @@ function card(...clients) {
   const view = assistantsCard(app);
   view.sync();
   did.splice(0);
-  const shown = (...next) => ((app.facts.known = { mcp: { clients: next } }), view.sync());
-  const buttons = () => view.element.all((e) => e.attributes.class !== "combo" && e.className?.startsWith("button") && !e.hidden);
+  const shown = (...next) => ((app.facts.known = { mcp: { clients: next, program } }), view.sync());
+  const byHand = view.element.all((e) => e.tag === "details")[0];
+  const buttons = () => view.element.all((e) => e.className?.startsWith("button") && !e.hidden).filter((e) => !byHand.all((inside) => inside === e).length);
   const press = (button) => button.dispatchEvent(new Event("click"));
   return { app, did, view, shown, buttons, press };
 }
@@ -89,6 +92,39 @@ test("the card looks again when the window comes back, and no longer once it is 
   assert.equal(did.length, 1);
 });
 
+test("the part for doing it by hand follows the level and the assistant, and copies what it shows", async () => {
+  const { app, view, shown } = card(claude, codex);
+  const copied = [];
+  const toasts = [];
+  app.toast = (text) => toasts.push(text);
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async (text) => void copied.push(text) } } });
+  const [part] = view.element.all((e) => e.tag === "details");
+  const texts = () => part.all((e) => e.tag === "pre").map((e) => e.text);
+  assert.match(texts()[0], /^claude mcp add .* -Mcp Settings$/);
+  shown(added("Play"), codex);
+  assert.match(texts()[0], / -Mcp Play$/);
+  const [kept] = part.all((e) => e.tag === "pre");
+  shown(added("Play"), codex);
+  assert.equal(part.all((e) => e.tag === "pre")[0], kept, "nothing new is drawn for the same text");
+  const choose = (value) => part.all((e) => e.dataset.value === value)[0].dispatchEvent(new Event("click"));
+  choose("Codex");
+  assert.match(texts()[1], /^\[mcp_servers\.jaxe\]/);
+  part.all((e) => e.className?.startsWith("button"))[1].dispatchEvent(new Event("click"));
+  await new Promise(setImmediate);
+  assert.deepEqual([copied, toasts], [[texts()[1]], ["Copied"]]);
+  navigator.clipboard.writeText = async () => {
+    throw new Error("no");
+  };
+  part.all((e) => e.className?.startsWith("button"))[0].dispatchEvent(new Event("click"));
+  await new Promise(setImmediate);
+  assert.match(toasts[1], /Select the text/);
+  // A path that is no text cannot be written into any of them.
+  app.facts.known = { mcp: { clients: [claude, codex], program: "" } };
+  view.sync();
+  assert.equal(part.hidden, true);
+  view.close();
+});
+
 test("another level goes to the assistants that have the launcher, and to those added later", async () => {
   const { view, did, shown, buttons, press } = card(claude, { ...codex, state: "moved", level: "Read" });
   const [combo] = view.element.all((e) => e.className === "combo");
@@ -120,4 +156,26 @@ test("the preview adds, changes and removes like the backend", async () => {
   assert.deepEqual(states(), ["added Play", "added Play"]);
   await preview.actions.remove({ client: "claude" }, world);
   assert.deepEqual(states(), ["free null", "added Play"]);
+});
+
+test("what to add by hand is what the assistants' own commands and files take", () => {
+  const texts = (kind, path = program) => snippets(kind, path, "Read").map(({ text }) => text);
+  const [command, file] = texts("claude");
+  assert.equal(command, String.raw`claude mcp add --scope user jaxe "--" "C:\My Games\jaxe-launcher.exe" -Mcp Read`);
+  assert.deepEqual(JSON.parse(file), { mcpServers: { jaxe: { type: "stdio", command: program, args: ["-Mcp", "Read"] } } });
+  assert.deepEqual(texts("codex"), [
+    String.raw`codex mcp add jaxe "--" "C:\My Games\jaxe-launcher.exe" -Mcp Read`,
+    String.raw`[mcp_servers.jaxe]
+command = 'C:\My Games\jaxe-launcher.exe'
+args = ["-Mcp", "Read"]`,
+  ]);
+  assert.deepEqual(texts("other"), [file, program, "-Mcp Read"]);
+});
+
+test("a folder that a terminal would read as something else only gets the entry for the file", () => {
+  for (const path of ["C:\\$HOME\\j.exe", "C:\\%TEMP%\\j.exe", "C:\\a`b\\j.exe", "C:\\\u201cx\u201d\\j.exe"]) {
+    for (const kind of ["claude", "codex"]) assert.deepEqual(snippets(kind, path, "Read").map(({ label }) => label), [`mcp.manual.${kind}File`], path);
+  }
+  // TOML has no way to write this one between single quotes.
+  assert.match(snippets("codex", "C:\\Tom's\\j.exe", "Read")[1].text, /command = "C:\\\\Tom's\\\\j\.exe"/);
 });

@@ -144,8 +144,10 @@ struct Row {
 /// Tells the window which assistants there are and which have the launcher.
 pub fn show(ctx: &Ctx) {
     #[derive(Serialize)]
-    struct Fact {
+    struct Fact<'a> {
         clients: Vec<Row>,
+        /// What an entry made by hand has to start. Only shown: the window never sends it back.
+        program: &'a str,
     }
     let Ok(program) = std::env::current_exe() else {
         return;
@@ -156,6 +158,7 @@ pub fn show(ctx: &Ctx) {
         "mcp",
         &Fact {
             clients: clients.into(),
+            program: program.to_str().unwrap_or_default(),
         },
     );
 }

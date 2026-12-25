@@ -13,6 +13,30 @@ assistant if it is running. *Remove* takes it out again. The launcher writes one
 own file, `.claude.json` or `.codex/config.toml`, and leaves the rest of it as it is. If somebody else's server has that
 name, it asks first. After you moved the jaxe folder, choose *Update*.
 
+## Add it by hand
+
+*Add it by hand* on the same card has what to type or paste, with this install's path and the level you picked, and a
+button to copy each. In a terminal, Command Prompt or PowerShell:
+
+```
+claude mcp add --scope user jaxe "--" "C:\Games\jaxe\jaxe-launcher.exe" -Mcp Read
+codex mcp add jaxe "--" "C:\Games\jaxe\jaxe-launcher.exe" -Mcp Read
+```
+
+The quotes around `--` are for PowerShell, which takes a bare one away from commands that npm installed. The card leaves
+the command out when the folder's name has characters that a terminal would read as something else. Or put it into the
+file yourself: `.claude.json` in your user folder takes the entry under [Other clients](#other-clients), and
+`.codex\config.toml` this one:
+
+```toml
+[mcp_servers.jaxe]
+command = 'C:\Games\jaxe\jaxe-launcher.exe'
+args = ["-Mcp", "Read"]
+```
+
+The card shows an entry made by hand like one of its own, and *Remove* takes it out. Claude Code's command refuses a name
+that is there already, so remove it first to change the level that way.
+
 ## Levels
 
 You choose what an assistant may do. Each level includes the one before it.
@@ -38,12 +62,14 @@ there, but not see, remove or add any. The rest is what a report has too: settin
 
 ## Other clients
 
-Any client that starts servers over stdio works. Most take an entry like this:
+Any client that starts servers over stdio works. Most take an entry like this. Some have another name for the list, such
+as `servers`, or ask for the command and the arguments one by one:
 
 ```json
 {
   "mcpServers": {
     "jaxe": {
+      "type": "stdio",
       "command": "C:\\Games\\jaxe\\jaxe-launcher.exe",
       "args": ["-Mcp", "Read"]
     }

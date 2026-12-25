@@ -10,7 +10,7 @@ const clients: Record<Client["id"], Client> = {
   codex: { id: "codex", state: "free", level: null, file: "config.toml" },
 };
 
-const list = () => ({ clients: Object.values(clients) });
+const list = () => ({ clients: Object.values(clients), program: "C:\\Games\\jaxe\\jaxe-launcher.exe" });
 
 function change(world: World, id: Client["id"], state: Client["state"], level: Level | null): void {
   clients[id] = { ...clients[id], state, level };

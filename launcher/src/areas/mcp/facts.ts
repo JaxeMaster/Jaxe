@@ -19,6 +19,7 @@ export interface Client {
 
 declare module "../../state/facts.ts" {
   interface Facts {
-    mcp: { clients: Client[] };
+    /** `program`: this launcher, for an entry made by hand. Empty when its path cannot be written down as text. */
+    mcp: { clients: Client[]; program: string };
   }
 }

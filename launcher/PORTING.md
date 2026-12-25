@@ -143,6 +143,7 @@ does not know is an error.
 | `-PortableSave Export\|Restore` | With `-NoGui`: moves a save out or in | 7533 | – | **Done** |
 | `-IrradianceLimit` | Lighting experiment of `Jaxe-Irradiance-Limit.cmd`, needs `-NoGui` | 23, 7530 | – | **Done**, except for the separate archive with an engine of its own |
 | `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7505, 1942, 5001 | – | **Done** |
+| `-Classic` | Comes with the switch: opens the PowerShell window although this launcher is there, see [Moving over](#moving-over) | – | – | Stays with the script |
 | `JAXE_LAUNCHER_READY` | Event set for `jaxe Launcher.exe` once the window is up | 19 | – | **Done** in `updates/ready.rs` |
 | `JAXE_REPORT_URL` | Another address for reports | 270 | – | **Done** |
 | `-DefaultTheme` | Turns off the theme of your own that is on, and keeps its file. For a theme that hides the window | – | – | New, in `themes/` |
@@ -204,11 +205,31 @@ After `pnpm sync` with #659, use its texts (`lg.*`, `msg.reportBadKey`) in place
 ## What is left
 
 1. The open [checks on Windows](#checks-on-windows).
-2. **Packaging**: build the launcher in the release workflow, put it into the release zip beside `jaxe.ps1`, sign or
-   list its hash like the other programs. `updates` replaces every file a release has, so nothing else is needed for
-   later versions.
-3. `jaxe Launcher.exe` starts this launcher, with `jaxe.ps1` as the way back. Then the shortcuts and `.cmd` files.
+2. **Packaging**: build the launcher in the release workflow, put `jaxe-launcher.exe` into the release zip beside
+   `jaxe.ps1`, sign or list its hash like the other programs. `updates` replaces every file a release has, so nothing
+   else is needed for later versions.
+3. **The switch**: `jaxe.ps1` should open `jaxe-launcher.exe` when it is there, see [Moving over](#moving-over). That is
+   a change to `jaxe.ps1` with a pull request of its own, not part of this folder. Until it is merged and a release has
+   the program beside `jaxe.ps1`, everybody gets the PowerShell window as before.
 4. The PowerShell window goes once testers have used this one for a while.
+
+## Moving over
+
+A player should not have to do anything: *Update* in the launcher they have, and the next window is this one. The first
+point is in place. The others describe the switch, which is not part of this folder.
+
+- **Nothing is converted.** Settings, saved setups, keys, controller, saves, mods, add-ons, caches and the window's place
+  stay in the files `jaxe.ps1` uses, and both launchers read them alike. For `jaxe.ini` this was compared with files made
+  from the defaults and choices of the 200 versions of `jaxe.ps1` up to 25 December 2026, those that are gone included;
+  `tests/parity.rs` keeps the ones that are gone.
+- **Everything starts `jaxe.ps1` today**: the desktop shortcut (PowerShell with the script, or the `jaxe Launcher.exe`
+  that releases up to v2026.12.24.1 had, which starts the script too), `jaxe Launcher.cmd`, and the restart after an
+  update. That is why the switch belongs there and not in a new shortcut. The window opens from the script; a start with
+  parameters, such as the restart from F10 (`-NoGui`), stays with the script and reads the same settings.
+- **Without WebView2**, or when the program is blocked, damaged, hangs or never shows its page, the script ends it and
+  opens its own window as before.
+- **Back**: `Jaxe-Classic-Launcher.cmd` or `jaxe.ps1 -Classic` opens the PowerShell window, and *Switch Version* goes to
+  a release before the switch.
 
 ## Checks on Windows
 
