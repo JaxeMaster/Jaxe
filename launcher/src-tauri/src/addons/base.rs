@@ -109,7 +109,8 @@ impl Base {
             shared: ctx.install.shared(),
             web: Arc::new(Internet),
             session: sessions.entry(root.clone()).or_default().clone(),
-            game_open: process::engine_running,
+            // Tests run beside each other, some with a stand-in for the engine.
+            game_open: || !cfg!(test) && process::engine_running(),
             has_app,
             patience: PATIENCE,
             root,
