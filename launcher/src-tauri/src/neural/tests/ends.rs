@@ -515,6 +515,50 @@ fn an_update_of_the_package_does_not_make_the_proxy_of_jaxe_ps1_a_dll_of_the_pla
     }
 }
 
+/// A DLL with this text in its version information.
+fn dll_with(text: &str) -> Vec<u8> {
+    let text = format!("ProductName\0\0{text}\0");
+    let text = text.encode_utf16().flat_map(u16::to_le_bytes);
+    [b"MZ of an older version".to_vec(), text.collect()].concat()
+}
+
+#[test]
+fn an_optiscaler_no_package_has_any_more_goes_when_a_mark_of_jaxe_ps1_names_it() {
+    for first in [on_dxgi as Setup, xefg] {
+        let Install { dir: _dir, kit } = &install();
+        let ui = Script::default();
+        let own = without_companions(files(&kit.bin));
+        first(kit, &ui).unwrap();
+        age_mark(kit);
+        let slot = claimed(kit).unwrap();
+        let old = files(&kit.bin);
+        for (dll, is_ours) in [
+            (dll_with("OptiScaler"), true),
+            (dll_with("Made-up tool for OptiScaler"), false),
+            (b"works with OptiScaler".to_vec(), false),
+        ] {
+            restore(&kit.bin, &old);
+            write(&kit.bin, &slot, &dll);
+            opti::set(kit, &ui, None).unwrap();
+            let mut left = without_companions(files(&kit.bin));
+            assert_eq!(left.remove(&slot), (!is_ours).then(|| dll.clone()));
+            assert_eq!(left, own);
+
+            restore(&kit.bin, &old);
+            write(&kit.bin, &slot, &dll);
+            let placed = first(kit, &ui).unwrap();
+            assert_eq!(placed == Placed::Ours, is_ours);
+            assert_eq!(files(&kit.bin)[&slot] == dll, !is_ours);
+        }
+        // A mark of this launcher has the hash of its proxy, and the name of the product is not enough.
+        restore(&kit.bin, &own);
+        first(kit, &ui).unwrap();
+        write(&kit.bin, &slot, dll_with("OptiScaler"));
+        opti::set(kit, &ui, None).unwrap();
+        assert_eq!(files(&kit.bin)[&slot], dll_with("OptiScaler"));
+    }
+}
+
 #[test]
 fn a_dll_that_comes_into_the_slot_during_a_setup_stays() {
     for (name, earlier, setup) in SETUPS {

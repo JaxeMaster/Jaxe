@@ -329,6 +329,6 @@ What the player can notice, or what matters when both launchers work on one inst
 
 - Native Mochi cannot be downloaded in either launcher (2026-12-24): GitHub blocks its repository, HTTP 451. Play then
   says that it was skipped.
-- A Neural Rendering DLL that `jaxe.ps1` left behind from an older package counts as the player's. The message names the
-  file to remove.
+- An OptiScaler DLL that `jaxe.ps1` left without its mark (closed at the wrong moment), of a version no package has any
+  more, counts as the player's. The message names the file to remove.
 - `jaxe.ps1` takes no lock for add-ons. If it replaces VISE at the same moment as this launcher, they can collide.

@@ -304,8 +304,9 @@ enum Slot {
     Taken,
 }
 
-/// Ours is what the mark describes, or what a package has: `jaxe.ps1` writes no hash into its mark, and leaves a proxy
-/// without one when it is closed at the wrong moment.
+/// Ours is what the mark describes, or what a package has: `jaxe.ps1` leaves a proxy without a mark when it is closed at
+/// the wrong moment. It writes no hash into its mark either: then an OptiScaler with the name in it is ours, also of a
+/// version no package has any more.
 fn slot(kit: &Kit, ui: &dyn Ui, name: &str) -> Done<Slot> {
     let slot = kit.bin.join(name);
     if fs::symlink_metadata(&slot).is_err() {
@@ -317,7 +318,10 @@ fn slot(kit: &Kit, ui: &dyn Ui, name: &str) -> Done<Slot> {
     let hash = place::hash(ui, &slot)?;
     let is_marked = |mark: Mark| {
         mark.proxy.is_some_and(|p| p.eq_ignore_ascii_case(name))
-            && mark.dll.is_some_and(|dll| dll.eq_ignore_ascii_case(&hash))
+            && match mark.dll {
+                Some(dll) => dll.eq_ignore_ascii_case(&hash),
+                None => is_optiscaler(&slot),
+            }
     };
     let has_it = |dll: PathBuf| files::sha256(&dll).is_ok_and(|dll| dll == hash);
     let is_ours = read_mark(kit).is_some_and(is_marked)
@@ -327,6 +331,15 @@ fn slot(kit: &Kit, ui: &dyn Ui, name: &str) -> Done<Slot> {
         true => Slot::Ours(hash),
         false => Slot::Taken,
     })
+}
+
+/// Whether the version information of a DLL names OptiScaler as the product.
+fn is_optiscaler(dll: &Path) -> bool {
+    let product: Vec<u8> = "ProductName\0\0OptiScaler\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::read(dll).is_ok_and(|dll| dll.windows(product.len()).any(|part| part == product))
 }
 
 /// Whether the proxy may have this name: nothing is there, or a launcher's own. A file that cannot be read stays.
