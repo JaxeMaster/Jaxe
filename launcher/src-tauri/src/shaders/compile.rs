@@ -354,7 +354,6 @@ mod tests {
         assert_eq!(commit_part(&short, failed), "");
     }
 
-    #[cfg(unix)]
     mod with_an_engine {
         use std::sync::atomic::Ordering;
         use std::time::Instant;
@@ -364,12 +363,40 @@ mod tests {
         use crate::ui::Script;
 
         /// The variables and arguments go to a file beside the engine.
-        const REMEMBER: &str =
-            "env | grep -E '^(JAXE_|SAMPLE)' | sort > \"$0.env\"; echo \"$*\" >> \"$0.env\"\n";
+        #[cfg(unix)]
+        fn engine(script: &str, _: &str) -> Vec<u8> {
+            const REMEMBER: &str =
+                "env | grep -E '^(JAXE_|SAMPLE)' | sort > \"$0.env\"; echo \"$*\" >> \"$0.env\"";
+            format!("#!/bin/sh\n{REMEMBER}\n{script}\n").into()
+        }
 
-        fn install(name: &str, script: &str) -> Test {
+        #[cfg(windows)]
+        fn engine(_: &str, source: &str) -> Vec<u8> {
+            testing::compiled(&format!(
+                r#"using System;
+                using System.IO;
+                using System.Linq;
+                class Program {{
+                    static int Main(string[] a) {{
+                        var own = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                        var all = Environment.GetEnvironmentVariables();
+                        var ours = all.Keys.Cast<string>().Where(k => k.StartsWith("JAXE_") || k.StartsWith("SAMPLE"));
+                        var lines = ours.Select(k => k + "=" + all[k]).ToList();
+                        lines.Add(string.Join(" ", a));
+                        File.WriteAllLines(own + ".env", lines);
+                        {source}
+                        return 0;
+                    }}
+                }}"#
+            ))
+        }
+
+        /// An install whose engine does this: a shell script, and C# for Windows.
+        fn install(name: &str, script: &str, source: &str) -> Test {
             let t = testing::ctx(name);
-            testing::program(&t.ctx.install.engine(), &format!("{REMEMBER}{script}"));
+            t.file("jaxe/bin/jaxe.exe", engine(script, source));
+            #[cfg(unix)]
+            testing::set_mode(&t.ctx.install.engine(), 0o755);
             t
         }
 
@@ -386,7 +413,11 @@ mod tests {
 
         #[test]
         fn it_runs_on_the_install_and_records_how_it_ended() {
-            let t = install("compile-done", "echo 'precompile: 1 / 1'; echo problem >&2");
+            let t = install(
+                "compile-done",
+                "echo 'precompile: 1 / 1'; echo problem >&2",
+                r#"Console.WriteLine("precompile: 1 / 1"); Console.Error.WriteLine("problem");"#,
+            );
             t.file("jaxe/version.txt", "2026.12.24.1");
             t.file("jaxe/bin/jaxe.exe.new", "");
             fs::copy(
@@ -394,7 +425,11 @@ mod tests {
                 t.dir().join("jaxe/bin/jaxe.exe.new"),
             )
             .unwrap();
-            fs::write(t.ctx.install.engine(), "#!/bin/sh\nexit 9\n").unwrap();
+            fs::write(
+                t.ctx.install.engine(),
+                engine("exit 9", "Environment.Exit(9);"),
+            )
+            .unwrap();
             let ui = Script::default();
             compile(&t.ctx, &ui).unwrap();
             assert_eq!(ui.told(), [text!("msg.shaderReady").english()]);
@@ -410,8 +445,9 @@ mod tests {
             ] {
                 assert!(env.lines().any(|l| l == line), "{line} in {env}");
             }
-            assert_eq!(logs(&t, "log"), ["precompile: 1 / 1\n"]);
-            assert_eq!(logs(&t, "err"), ["problem\n"]);
+            let end = if cfg!(windows) { "\r\n" } else { "\n" };
+            assert_eq!(logs(&t, "log"), [format!("precompile: 1 / 1{end}")]);
+            assert_eq!(logs(&t, "err"), [format!("problem{end}")]);
             let record = &logs(&t, "txt")[0];
             let hash = files::sha256(&t.ctx.install.engine()).unwrap();
             assert!(
@@ -431,11 +467,15 @@ mod tests {
 
         #[test]
         fn an_engine_that_knows_no_shaders_is_no_error_and_a_crash_is() {
-            let t = install("compile-empty", "exit 3");
+            let t = install("compile-empty", "exit 3", "Environment.Exit(3);");
             let ui = Script::default();
             compile(&t.ctx, &ui).unwrap();
             assert_eq!(ui.told(), [text!("msg.shaderEmpty").english()]);
-            let t = install("compile-crash", "echo 'device lost' >&2; exit 101");
+            let t = install(
+                "compile-crash",
+                "echo 'device lost' >&2; exit 101",
+                r#"Console.Error.WriteLine("device lost"); Environment.Exit(101);"#,
+            );
             let end = compile(&t.ctx, &Script::default());
             assert_eq!(
                 end,
@@ -448,7 +488,12 @@ mod tests {
 
         #[test]
         fn a_cancelled_compile_ends_the_compiler_and_a_closing_launcher_leaves_it() {
-            let t = install("compile-cancel", "echo $$ > \"$0.id\"; exec sleep 60");
+            let t = install(
+                "compile-cancel",
+                "echo $$ > \"$0.id\"; exec sleep 60",
+                r#"File.WriteAllText(own + ".id", "" + System.Diagnostics.Process.GetCurrentProcess().Id);
+                System.Threading.Thread.Sleep(60000);"#,
+            );
             let ui = Script::default();
             ui.stop.store(true, Ordering::Relaxed);
             let start = Instant::now();
@@ -471,7 +516,7 @@ mod tests {
 
         #[test]
         fn without_a_log_folder_it_still_compiles() {
-            let t = install("compile-no-log", "");
+            let t = install("compile-no-log", "", "");
             t.file("jaxe/logs", "a file in the way");
             let ui = Script::default();
             compile(&t.ctx, &ui).unwrap();

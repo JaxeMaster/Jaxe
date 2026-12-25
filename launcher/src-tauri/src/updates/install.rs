@@ -416,26 +416,52 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    /// Notes its process number and does this.
+    #[cfg(windows)]
+    fn launcher(does: &str) -> String {
+        format!(
+            r#"using System;
+            using System.Threading;
+            class Program {{
+                static void Main() {{
+                    System.IO.File.WriteAllText("pid", "" + System.Diagnostics.Process.GetCurrentProcess().Id);
+                    {does}
+                }}
+            }}"#
+        )
+    }
+
     #[test]
     fn the_new_launcher_must_show_its_window_and_is_ended_when_it_does_not() {
-        use std::os::unix::fs::PermissionsExt;
         let test = testing::ctx("install-restart");
         let root = &test.ctx.install.root;
         let ui = Script::default();
-        let start = |script: &str, limit| {
-            let program = test.file(
-                "launcher.sh",
-                format!("#!/bin/sh\necho $$ > pid\n{script}\n"),
-            );
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        let (answers, exits, sleeps) = (
+            r#"printf ready > "${TMPDIR:-/tmp}/$(printf %s "$JAXE_LAUNCHER_READY" | tr '\\' '-')"; sleep 3"#,
+            "exit 0",
+            "exec sleep 60",
+        );
+        #[cfg(windows)]
+        let (answers, exits, sleeps) = (
+            r#"EventWaitHandle.OpenExisting(Environment.GetEnvironmentVariable("JAXE_LAUNCHER_READY")).Set();
+                Thread.Sleep(3000);"#,
+            "",
+            "Thread.Sleep(60000);",
+        );
+        let mut number = 0;
+        let mut start = |script: &str, limit| {
+            number += 1;
+            let program = test.dir().join(format!("launcher{number}.exe"));
+            #[cfg(unix)]
+            testing::program(&program, &format!("echo $$ > pid\n{script}"));
+            #[cfg(windows)]
+            fs::write(&program, testing::compiled(&launcher(script))).unwrap();
             start_again(&ui, &program, root, Duration::from_millis(limit)).map_err(told)
         };
-        let answer =
-            r#"printf ready > "${TMPDIR:-/tmp}/$(printf %s "$JAXE_LAUNCHER_READY" | tr '\\' '-')""#;
-        start(&format!("{answer}; sleep 3"), 20_000).unwrap();
+        start(answers, 20_000).unwrap();
         assert_eq!(
-            start("exit 0", 20_000).unwrap_err(),
+            start(exits, 20_000).unwrap_err(),
             "The updated launcher exited during startup."
         );
         let gone = || {
@@ -447,12 +473,12 @@ mod tests {
             process::wait_gone(&[pid], Duration::from_secs(5))
         };
         assert_eq!(
-            start("exec sleep 60", 700).unwrap_err(),
+            start(sleeps, 700).unwrap_err(),
             "The updated launcher did not display its window."
         );
         assert!(gone());
         ui.stop.store(true, Ordering::Relaxed);
-        assert_eq!(start("exec sleep 60", 20_000).unwrap_err(), "cancelled");
+        assert_eq!(start(sleeps, 20_000).unwrap_err(), "cancelled");
         assert!(gone());
     }
 }

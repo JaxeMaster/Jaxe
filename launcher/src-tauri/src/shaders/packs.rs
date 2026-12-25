@@ -393,24 +393,45 @@ mod tests {
         assert_eq!(end, Err(text!("shaders.pendingEngine").into()));
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    const SWITCHES: &str = r#"class Program {
+        static void Main(string[] a) {
+            System.Console.WriteLine("checking");
+            System.Console.WriteLine("Active shader pack: " + a[0] + " " + a[1]);
+        }
+    }"#;
+    #[cfg(windows)]
+    const REFUSES: &str = r#"class Program {
+        static int Main() {
+            System.Console.Error.WriteLine("no earlier pack");
+            return 1;
+        }
+    }"#;
+
     #[test]
     fn the_engine_gets_the_folder_and_has_the_last_word() {
         let t = testing::ctx("packs-engine");
         let engine = t.ctx.install.engine();
         let ui = crate::ui::Script::default();
         ui.files.lock().unwrap().push(t.dir().join("my shaders"));
+        #[cfg(unix)]
         testing::program(
             &engine,
             "echo \"checking\"; echo \"Active shader pack: $1 $2\"",
         );
+        #[cfg(windows)]
+        std::fs::write(&engine, testing::compiled(SWITCHES)).unwrap();
         let said = install_folder(&t, &ui).unwrap().english();
         let folder = t.dir().join("my shaders");
         assert_eq!(
             said,
             format!("Active shader pack: install-shaders {}", folder.display())
         );
+        #[cfg(unix)]
         testing::program(&engine, "echo 'no earlier pack' >&2; exit 1");
+        // Windows keeps the file of a program for a moment after it ended.
+        #[cfg(windows)]
+        crate::files::patiently(|| std::fs::write(&engine, testing::compiled(REFUSES))).unwrap();
         assert_eq!(roll_back(&t, &ui), Err(plain(b"no earlier pack").into()));
     }
 }

@@ -170,42 +170,85 @@ fn ask_to_close(process: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
+    use crate::testing::{self, Test};
     use crate::ui::Script;
     use std::process::Command;
-    #[cfg(unix)]
     use std::sync::atomic::Ordering;
 
+    /// A game that runs for a minute, and closes when it is asked to or not.
     #[cfg(unix)]
-    fn shell(script: &str) -> Engine {
-        Engine::step(Command::new("sh").args(["-c", script]).spawn().unwrap())
+    fn game(_: &Test, reacts: bool) -> Engine {
+        let script = match reacts {
+            true => "exec sleep 60",
+            false => "trap '' TERM; while :; do sleep 0.05; done",
+        };
+        let game = Engine::step(Command::new("sh").args(["-c", script]).spawn().unwrap());
+        std::thread::sleep(Duration::from_millis(300));
+        game
     }
 
-    #[cfg(unix)]
+    /// The same with a window, which is what is asked to close. It is beside the screen and does not take the focus.
+    #[cfg(windows)]
+    fn game(test: &Test, reacts: bool) -> Engine {
+        use std::io::Read;
+        const WINDOW: &str = r#"using System;
+        using System.Windows.Forms;
+        class Window : Form {
+            protected override bool ShowWithoutActivation { get { return true; } }
+            static void Main(string[] a) {
+                var window = new Window {
+                    StartPosition = FormStartPosition.Manual,
+                    Location = new System.Drawing.Point(-30000, -30000)
+                };
+                window.FormClosing += (s, e) => e.Cancel = a[0] == "stays";
+                window.Shown += (s, e) => Console.Write("!");
+                var end = new Timer { Interval = 60000, Enabled = true };
+                end.Tick += (s, e) => Environment.Exit(0);
+                Application.Run(window);
+            }
+        }"#;
+        let program = test.file("window.exe", testing::compiled(WINDOW));
+        let mut child = Command::new(program)
+            .arg(if reacts { "closes" } else { "stays" })
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut shown = [0];
+        child
+            .stdout
+            .as_mut()
+            .unwrap()
+            .read_exact(&mut shown)
+            .unwrap();
+        Engine::step(child)
+    }
+
     #[test]
     fn a_game_that_reacts_closes_by_itself() {
-        let mut game = shell("exec sleep 60");
+        let test = testing::ctx("game-reacts");
+        let mut game = game(&test, true);
         assert!(!game.ended());
         close(&Script::default(), &mut game);
         assert!(game.ended() && game.elapsed() < HASTE);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_game_that_does_not_react_is_ended_soon_when_the_launcher_closes() {
-        let mut game = shell("trap '' TERM; while :; do sleep 0.05; done");
-        game.sleep(Duration::from_millis(300));
+        let test = testing::ctx("game-stays");
+        let mut game = game(&test, false);
+        let start = game.elapsed();
         let ui = Script::default();
         ui.stop.store(true, Ordering::Relaxed);
         close(&ui, &mut game);
         assert!(game.ended());
-        assert!(game.elapsed() >= HASTE && game.elapsed() < PATIENCE);
+        let took = game.elapsed() - start;
+        assert!(took >= HASTE && took < PATIENCE);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_game_that_is_forgotten_ends_too() {
-        let game = shell("exec sleep 60");
+        let test = testing::ctx("game-forgotten");
+        let game = game(&test, true);
         let id = game.child.id();
         drop(game);
         assert!(process::wait_gone(&[id], Duration::ZERO));
