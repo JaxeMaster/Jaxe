@@ -423,6 +423,8 @@ extern "system" fn window_proc(
             }
         }
         wm::WM_KEYDOWN if (lparam & (1 << 30)) == 0 && !menu_open => match wparam as u32 {
+            // A key the player bound does only that. `[` and `]` are letter keys on some layouts.
+            0x77 | 0x7A | 0xDB | 0xDD if super::gameinput::key_is_bound(wparam as u8, lparam) => {}
             0x77 if super::gameinput::native_mouse_enabled() => {
                 // VK_F8 toggles vehicle camera auto-center bypass.
                 crate::mousehook::toggle_vehicle_auto_center();
@@ -604,6 +606,63 @@ pub(crate) fn module() -> HleModule {
             hle_export!(CreateWindowExA),
         ],
     }
+}
+
+#[test]
+fn a_hotkey_the_player_bound_does_only_what_it_is_bound_to() {
+    use super::gameinput;
+    use gameinput::mnk;
+    use std::ptr::{null, null_mut};
+    const NAME: &str = "modules::lifecycle::a_hotkey_the_player_bound_does_only_what_it_is_bound_to";
+    const ENV: [(&str, &str); 2] = [("JAXE_MNK", "1"), ("JAXE_NATIVE_MOUSE", "1")];
+    if mnk::alone(NAME, None, &ENV).is_none() {
+        return;
+    }
+    // SAFETY: system class, invisible message-only window on this thread, the default procedure
+    // as the title's.
+    let hwnd = unsafe {
+        let name = w!("STATIC");
+        let parent = wm::HWND_MESSAGE;
+        let hwnd =
+            wm::CreateWindowExW(0, name, null(), 0, 0, 0, 0, 0, parent, null_mut(), null_mut(), null());
+        assert!(!hwnd.is_null());
+        wm::SetPropW(hwnd, TITLE_PROC, wm::DefWindowProcW as *const () as *mut c_void);
+        hwnd
+    };
+    // F8, F11, [ and ]: scan code and virtual key.
+    let hotkeys = [(0x42, 0x77), (0x57, 0x7A), (0x1A, 0xDB), (0x1B, 0xDD)];
+    let state = || {
+        (
+            mnk::current().mouse_sensitivity,
+            crate::mousehook::vehicle_auto_center_mode_for_tests(),
+            gameinput::user_wants_capture_for_tests(),
+        )
+    };
+    for bound in [false, true] {
+        for (scan, vk) in hotkeys {
+            let keys = if bound { vec![vk] } else { vec![b'F'] };
+            mnk::update(|b| {
+                b.set_keys_for("Y", keys.clone());
+            })
+            .unwrap();
+            let before = state();
+            window_proc(hwnd, wm::WM_KEYDOWN, vk.into(), 1 | (scan << 16));
+            assert_eq!(state() == before, bound, "{vk:#x} bound={bound}");
+        }
+    }
+    // Another key bound leaves the hotkeys alone, and so does a letter at a bound place.
+    mnk::update(|b| {
+        b.set_keys_for("Y", vec![0xDD]);
+    })
+    .unwrap();
+    let before = state();
+    window_proc(hwnd, wm::WM_KEYDOWN, 0xDB, 1 | (0x1A << 16));
+    assert_ne!(state(), before);
+    // SAFETY: created above, owned by this thread.
+    unsafe {
+        wm::RemovePropW(hwnd, TITLE_PROC);
+        wm::DestroyWindow(hwnd)
+    };
 }
 
 #[test]

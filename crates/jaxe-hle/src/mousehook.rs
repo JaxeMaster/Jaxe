@@ -259,6 +259,11 @@ pub fn vehicle_auto_center_disabled() -> bool {
     AUTO_CENTER_MODE.load(Ordering::Relaxed) == AUTO_CENTER_MODE_OFF
 }
 
+#[cfg(test)]
+pub(crate) fn vehicle_auto_center_mode_for_tests() -> u8 {
+    AUTO_CENTER_MODE.load(Ordering::Relaxed)
+}
+
 /// Re-reads the live vehicle auto-center preference into the fast atomic flag.
 pub fn sync_vehicle_auto_center_from_env() {
     let mode = crate::modules::gameinput::mnk::current()

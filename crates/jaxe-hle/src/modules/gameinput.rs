@@ -201,13 +201,11 @@ fn install_console_ctrl_handler() {
 
 pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, prompt_style};
 
-pub(super) fn camera_key_down(vk: u8, lparam: isize) {
-    if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
-        return;
-    }
+/// The key a window message is about.
+fn message_key(vk: u8, lparam: isize) -> KeyState {
     let scan = ((lparam >> 16) & 0xff) as u32;
     let extended = lparam & (1 << 24) != 0;
-    let key = KeyState {
+    KeyState {
         scan_code: if extended { 0xe000 | scan } else { scan },
         virtual_key: match vk {
             0x10 => if scan == 0x36 { 0xa1 } else { 0xa0 },
@@ -216,13 +214,27 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
             _ => vk,
         },
         ..Default::default()
-    };
+    }
+}
+
+/// Whether the player bound the key of a window message: it then has no function of ours.
+pub(super) fn key_is_bound(vk: u8, lparam: isize) -> bool {
+    native_mouse::is_bound(&mnk::current(), &message_key(vk, lparam))
+}
+
+pub(super) fn camera_key_down(vk: u8, lparam: isize) {
+    if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
+        return;
+    }
+    let key = message_key(vk, lparam);
     if native_mouse::camera_key_held(&[key]) {
         crate::firstperson::camera_press();
     }
 }
 
 pub(crate) use native_mouse::on_foot_held;
+#[cfg(test)]
+pub(crate) use native_mouse::user_wants_capture_for_tests;
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,

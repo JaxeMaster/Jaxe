@@ -1865,6 +1865,11 @@ pub fn toggle_user_mouse_capture(hwnd: windows_sys::Win32::Foundation::HWND) {
     tracing::info!(user_enabled = next, in_menu, "native mouse F11 toggle");
 }
 
+#[cfg(test)]
+pub(crate) fn user_wants_capture_for_tests() -> bool {
+    USER_WANT_CAPTURE.load(Ordering::Relaxed)
+}
+
 pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND) {
     ON_FOOT_HELD.store(false, Ordering::Relaxed);
     if !destroyed_hwnd.is_null() {
@@ -2053,6 +2058,14 @@ fn binding_held(bound: u8, key: &KeyState) -> bool {
 #[cfg(test)]
 pub(super) fn presses(b: &mnk::Bindings, control: &str, key: KeyState) -> bool {
     b.keys_for(control).iter().any(|&vk| binding_held(vk, &key))
+}
+
+/// Whether any control has `key`.
+pub(super) fn is_bound(b: &mnk::Bindings, key: &KeyState) -> bool {
+    mnk::CONTROLS
+        .iter()
+        .flat_map(|c| b.keys_for(c.key))
+        .any(|vk| binding_held(vk, key))
 }
 
 /// Whether a key bound to the camera (`bindings.ini` `Camera`) is held (`crate::firstperson::camera`).
