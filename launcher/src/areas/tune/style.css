@@ -106,6 +106,7 @@
 }
 
 .tune-report {
+  container: report / inline-size;
   display: grid;
   gap: var(--s14);
   min-width: 0;
@@ -181,7 +182,8 @@
   user-select: text;
 }
 
-@container dialog (max-width: 520px) {
+/* Also in the history, where the report has only a part of the dialog. */
+@container report (max-width: 460px) {
   .tune-figures {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

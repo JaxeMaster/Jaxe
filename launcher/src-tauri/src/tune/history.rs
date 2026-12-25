@@ -236,6 +236,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  avg 58.7 fps | 1% low 49.1 |"));
+        assert!(!text.contains("(scored"), "{text}");
     }
 
     #[test]

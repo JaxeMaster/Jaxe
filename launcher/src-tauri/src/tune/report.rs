@@ -528,7 +528,10 @@ fn count(value: usize) -> String {
 pub fn text(report: &Report) -> String {
     let mut lines = vec!["jaxe benchmark report".to_owned()];
     let mut add = |line: String| lines.push(line);
-    add(format!("run: {} (scored {})", report.id, report.made));
+    // An older folder does not say when it was scored.
+    let made = Some(&report.made).filter(|made| !made.is_empty());
+    let made = made.map_or(String::new(), |made| format!(" (scored {made})"));
+    add(format!("run: {}{made}", report.id));
     add(match report.state {
         State::Comparable => "result: comparable (a clean lap, measured whole)".to_owned(),
         State::Summary => "result: summary only (an older run without a report)".to_owned(),
