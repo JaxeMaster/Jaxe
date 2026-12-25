@@ -4,7 +4,8 @@ import { ScrollView } from "std-widgets.slint";
 // VISE (MIT, github.com/letilav0/VISE): a script extender for Luau mods. Its mod menu exists for Windows only. The
 // launcher fetches its Linux runtime from VISE's own release (pinned, hash-checked) and starts the title with it preloaded while it is on.
 // A mod found in the mods folder.
-export struct ModRow { id: string, title: string, detail: string, on: bool }
+// `previous`: an earlier copy of it can be put back.
+export struct ModRow { id: string, title: string, detail: string, on: bool, previous: bool }
 
 export global Mods {
     // Whether the next start loads VISE.
@@ -19,6 +20,24 @@ export global Mods {
     in property <[ModRow]> found;
     callback set-mod(string, bool);
     callback open-mods();
+    // Mods that were removed and can be put back.
+    in property <[ModRow]> removed;
+    callback install-zip();
+    callback remove(string);
+    callback restore(string);
+    // What an install is doing, or empty.
+    in property <string> installing;
+    // The button of the Kerosene row, "Get" or "Update", or empty while there is nothing to get.
+    in property <string> kerosene;
+    in property <string> kerosene-detail;
+    callback get-kerosene();
+    // The removed mod waiting for a yes before it is deleted for good.
+    in property <string> deleting;
+    in property <string> deleting-title;
+    in property <string> deleting-detail;
+    callback review-delete(string);
+    callback confirm-delete();
+    callback cancel-delete();
 }
 
 export component ModsPage inherits Rectangle {
@@ -35,9 +54,10 @@ export component ModsPage inherits Rectangle {
             padding-bottom: root.gap + 4px; spacing: root.gap;
             alignment: start;
             PageTitle { text: "Mods"; }
+            // A hovered row keeps the same distance from the card at its top and bottom as at its sides.
             Card {
                 VerticalLayout {
-                    padding-left: Ink.space-5; padding-right: Ink.space-5;
+                    padding-left: Ink.space-5; padding-right: Ink.space-5; padding-top: Ink.space-2; padding-bottom: Ink.space-2;
                     Row {
                         title: "VISE";
                         help: "Runs the Luau mods in the VISE scripts folder. The VISE mod menu exists for Windows only.";
@@ -59,7 +79,17 @@ export component ModsPage inherits Rectangle {
             }
             Card {
                 VerticalLayout {
-                    padding-left: Ink.space-5; padding-right: Ink.space-5;
+                    padding-left: Ink.space-5; padding-right: Ink.space-5; padding-top: Ink.space-2; padding-bottom: Ink.space-2;
+                    Row {
+                        title: "Install from zip";
+                        help: Mods.installing != "" ? Mods.installing : "Adds a mod, or updates one and keeps its settings. Only install mods you trust.";
+                        Action { label: "Choose zip"; icon: "plus"; enabled: root.free && !Mods.assets-busy; activate => { Mods.install-zip(); } }
+                    }
+                    if Mods.kerosene != "": Row {
+                        title: Mods.kerosene + " Kerosene";
+                        help: Mods.kerosene-detail;
+                        Action { label: Mods.kerosene; icon: "download"; enabled: root.free && !Mods.assets-busy; activate => { Mods.get-kerosene(); } }
+                    }
                     Row {
                         title: "Mods folder";
                         help: Mods.found.length == 0 ? "Put Linux mods (.so) here. There are none yet." : "Linux mods (.so). Only switch on mods you trust.";
@@ -69,12 +99,27 @@ export component ModsPage inherits Rectangle {
                     for mod[i] in Mods.found: Row {
                         title: mod.title; help: mod.detail;
                         divider: i < Mods.found.length - 1;
-                        HorizontalLayout { alignment: end;
-                            Toggle {
+                        HorizontalLayout { alignment: end; spacing: Ink.space-2;
+                            if mod.previous: Action { label: "Restore"; kind: ActionKind.quiet; enabled: root.free; activate => { Mods.restore(mod.id); } }
+                            Action { label: "Remove"; kind: ActionKind.quiet; enabled: root.free; activate => { Mods.remove(mod.id); } }
+                            VerticalLayout { alignment: center; Toggle {
                                 checked: mod.on; label: mod.title;
                                 enabled: root.free;
                                 toggled(on) => { Mods.set-mod(mod.id, on); }
-                            }
+                            } }
+                        }
+                    }
+                }
+            }
+            if Mods.removed.length > 0: Card {
+                VerticalLayout {
+                    padding-left: Ink.space-5; padding-right: Ink.space-5; padding-top: Ink.space-2; padding-bottom: Ink.space-2;
+                    for mod[i] in Mods.removed: Row {
+                        title: mod.title; help: mod.detail;
+                        divider: i < Mods.removed.length - 1;
+                        HorizontalLayout { alignment: end; spacing: Ink.space-2;
+                            Action { label: "Restore"; kind: ActionKind.quiet; enabled: root.free; activate => { Mods.restore(mod.id); } }
+                            Action { label: "Delete"; kind: ActionKind.quiet; enabled: root.free; activate => { Mods.review-delete(mod.id); } }
                         }
                     }
                 }

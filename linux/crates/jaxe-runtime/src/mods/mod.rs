@@ -25,6 +25,7 @@ mod host_net;
 mod http;
 mod input;
 mod input_more;
+pub mod install;
 mod keyboard;
 mod last_load;
 mod menu;

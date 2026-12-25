@@ -2651,6 +2651,58 @@ mod tests {
         assert_eq!(*selected.borrow(), [false, true]);
     }
 
+    #[test]
+    fn the_mods_page_removes_a_mod_brings_it_back_and_deletes_it_only_after_a_yes() {
+        use jaxe_runtime::mods::save_enabled_override;
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let dir = root.join("lights");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("liblights.so"), b"elf").unwrap();
+        std::fs::write(dir.join("mod.toml"), "name = 'Lights'\nversion = '1.2'\nlibrary = 'liblights.so'\n").unwrap();
+        save_enabled_override(root, "lights", true).unwrap();
+        let (surface, _config, _file, app) = settings_window(&format!("[title]\nmods = {root:?}\n"), None, "Graphics");
+        app.app().set_page(Page::Mods);
+        app.fill_mods();
+        settled(&surface);
+        let press = |label: &str| {
+            let done = jaxe_gui::navigation::activate(&app.ui, label);
+            settled(&surface);
+            done
+        };
+        let mods = app.ui.global::<jaxe_gui::Mods>();
+        let rows = || (mods.get_found().row_count(), mods.get_removed().row_count());
+
+        assert_eq!((rows(), mods.get_kerosene().as_str()), ((1, 0), "Get"));
+        assert!(press("Restore").is_err(), "there is nothing to go back to yet");
+        press("Remove").unwrap();
+        assert_eq!((rows(), dir.exists()), ((0, 1), false));
+        assert_eq!(mods.get_removed().row_data(0).unwrap().detail, "Removed · 1.2");
+        press("Restore").unwrap();
+        assert_eq!((rows(), dir.exists()), ((1, 0), true));
+        assert!(!mods.get_found().row_data(0).unwrap().on, "it waits for its switch");
+
+        press("Remove").unwrap();
+        press("Delete").unwrap();
+        assert_eq!(mods.get_deleting(), "lights");
+        press("Cancel").unwrap();
+        assert_eq!((rows(), mods.get_deleting().as_str()), ((0, 1), ""));
+        press("Delete").unwrap();
+        mods.invoke_confirm_delete();
+        assert_eq!((rows(), app.app().get_message().as_str()), ((0, 0), ""));
+        assert!(!root.join(".jaxe/previous/lights").exists());
+
+        // While the game runs, its mods stay as they are.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("liblights.so"), b"elf").unwrap();
+        app.fill_mods();
+        app.app().set_activity(Shown::Playing);
+        settled(&surface);
+        assert!(press("Remove").is_err());
+        mods.invoke_remove("lights".into());
+        assert!(dir.exists());
+    }
+
     /// The refresh a write or a profile switch started, as far as Settings goes: the file read again on the
     /// window's profile and the page filled from it. (The rest of `fill` reads the player's log folders.)
     fn refreshed(app: &App, file: &Path) {

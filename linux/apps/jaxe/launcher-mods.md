@@ -26,6 +26,8 @@
 
 ## 5. Mods, Tools and Fixes
 - Mods turns VISE, which runs Luau mods, and each mod in your mods folder on or off. The VISE mod menu exists for Windows only.
+- Install from zip on the Mods page puts a mod in the right place, or updates it and keeps its settings. Get Kerosene does the same for the Kerosene mod menu.
+- Remove takes a mod out, and Restore brings back what was there before an update or a removal.
 - Tools imports and exports settings, imports saves, edits key bindings, shows logs and clears old ones.
 - Fixes opens the right setting or repair for common problems.
 - Components installs or repairs the graphics driver, upscalers and frame generation.
