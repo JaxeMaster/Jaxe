@@ -784,6 +784,85 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Alt+Enter switches the window ([`jaxe_gpu::alt_enter`]) and presses nothing: an Enter pressed
+/// with Alt down stays out until it is let go. Enter alone, or Alt added to a held Enter, passes.
+/// Windows reports Enter with Ctrl and Alt (AltGr) as an ordinary key, which switches nothing.
+fn without_alt_enter(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    const ENTER: u8 = 0x0D;
+    /// Up, down for the title, or down for the window.
+    static ENTER_IS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let down = |any: &[u8]| keys.iter().any(|k| any.contains(&k.virtual_key));
+    let was = ENTER_IS.load(Ordering::Relaxed);
+    let is = match (down(&[ENTER]), was) {
+        (false, _) => 0,
+        (true, 0) if down(&[0xA4, 0xA5]) && !down(&[0xA2, 0xA3]) => 2,
+        (true, 0) => 1,
+        (true, was) => was,
+    };
+    if is != was {
+        ENTER_IS.store(is, Ordering::Relaxed);
+    }
+    if is == 2 {
+        keys.retain(|k| k.virtual_key != ENTER);
+    }
+    keys
+}
+
+#[test]
+fn alt_enter_presses_nothing_until_enter_is_let_go() {
+    if mnk::alone(
+        "modules::gameinput::alt_enter_presses_nothing_until_enter_is_let_go",
+        None,
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    static DOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    struct Host;
+    impl Source for Host {
+        fn playstation(&self, _: usize) -> bool {
+            false
+        }
+        fn pad(&mut self, _: usize) -> Option<PadState> {
+            None
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            let key = |&virtual_key: &u8| KeyState { virtual_key, ..Default::default() };
+            lock(&DOWN).iter().map(key).collect()
+        }
+        fn rumbler(&self) -> Rumbler {
+            Box::new(|_, _, _, _| {})
+        }
+    }
+    let hub = Hub::new(Box::new(Host));
+    let a = |down: &[u8]| {
+        *lock(&DOWN) = down.to_vec();
+        hub.poll();
+        let state = hub.state();
+        match &state.slots[FALLBACK].history.back().unwrap().value {
+            Value::Pad(pad) => pad.buttons & A != 0,
+            Value::Keys(_) => unreachable!(),
+        }
+    };
+    const ENTER: u8 = 0x0D;
+    const ALT: u8 = 0xA4;
+    const ALT_GR: [u8; 2] = [0xA2, 0xA5];
+    assert!(!a(&[ALT]));
+    assert!(!a(&[ALT, ENTER]));
+    assert!(!a(&[ENTER]), "Alt let go first");
+    assert!(!a(&[]));
+    assert!(!a(&[ENTER, ALT]), "both in one poll");
+    assert!(!a(&[]));
+    assert!(a(&[ENTER]), "Enter alone confirms");
+    assert!(a(&[ENTER, ALT]), "Alt later steers the stick");
+    assert!(!a(&[ALT]));
+    assert!(a(&[ALT, 0x20]), "Space with Alt still jumps");
+    assert!(!a(&[]));
+    assert!(a(&[ALT_GR[0], ALT_GR[1], ENTER]), "AltGr switches nothing");
+}
+
 fn menu_chord(buttons: u32) -> u32 {
     use crate::settings::{QUICK, TOGGLE};
     const QUICK_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
@@ -1381,6 +1460,7 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
+        let keys = without_alt_enter(keys);
         let sampled = Instant::now();
         let (mut pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
         // JAXE_DRIVE_BENCH's presses (off: one load). With no pad plugged in (keyboard players) the bench's presses
