@@ -246,16 +246,15 @@ fn what_an_install_that_was_killed_left_is_removed_by_the_next_one() {
     // One that was kept for the player, and one that jaxe.ps1 may be working in.
     write(r".nr-18c1-3f2-0\old\OptiScaler.dll");
     write(r".nr-0123456789abcdef0123456789abcdef\new\x");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(kit.root.join(".nr-18c1-3f2-0"), kit.root.join(".nr-1-1-1"))
-        .unwrap();
+    let kept = kit.root.join(".nr-18c1-3f2-0");
+    crate::testing::link(&kept, &kit.root.join(".nr-1-1-1"));
     let (package, archive) = (kit.package(Id::Suite), dir.path().join("suite.zip"));
     install::install(&kit, &Script::default(), &package, &archive).unwrap();
     let has = |name: &str| kit.root.join(name).exists();
     assert!(!has(".nr-18c0-3f2-0"));
     assert!(has(".nr-18c1-3f2-0/old/OptiScaler.dll"));
     assert!(has(".nr-0123456789abcdef0123456789abcdef/new/x"));
-    assert!(!cfg!(unix) || has(".nr-1-1-1"));
+    assert!(has(".nr-1-1-1"));
 }
 
 #[test]

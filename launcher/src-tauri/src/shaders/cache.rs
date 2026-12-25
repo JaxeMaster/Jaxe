@@ -241,18 +241,16 @@ mod tests {
     }
 
     /// An install whose `cache` and the shared cache are one folder: `link` leads to `folder`.
-    #[cfg(unix)]
     fn linked(name: &str, folder: &str, link: &str) -> Test {
         let t = testing::ctx(name);
         t.file(&format!("{folder}/shaders/0a/one"), "kept");
         t.file(&format!("{folder}/{LIST}"), "kept");
         let link = t.dir().join(link);
         fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(t.dir().join(folder), link).unwrap();
+        testing::link(&t.dir().join(folder), &link);
         t
     }
 
-    #[cfg(unix)]
     #[test]
     fn an_old_cache_that_is_the_shared_one_through_a_link_loses_nothing() {
         let (old, shared) = ("jaxe/cache", "local/jaxe/cache");
@@ -409,14 +407,12 @@ mod tests {
         let t = testing::ctx("cache-own");
         t.file("local/jaxe/data/save", "mine");
         t.file("jaxe/bin/jaxe.exe", "engine");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(t.dir().join("local/jaxe/data"), t.dir().join("alias")).unwrap();
+        testing::link(&t.dir().join("local/jaxe/data"), &t.dir().join("alias"));
         for odd in [
             "local/jaxe/data",
             "local/jaxe",
             "jaxe/bin",
             "jaxe/bin/cache",
-            #[cfg(unix)]
             "alias",
         ] {
             let odd = t.dir().join(odd);
@@ -445,7 +441,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_reset_empties_the_folder_that_a_linked_cache_leads_to() {
         let t = linked("cache-reset-link", "drive/mine", "local/jaxe/cache");

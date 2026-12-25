@@ -240,10 +240,8 @@ fn an_export_passes_linked_saves_but_no_link_in_them_and_no_linked_storage() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
-    use std::os::unix::fs::symlink;
     let secret = |world: &World| {
         put(world.test.dir().join("secret/0"), "secret");
         world.test.dir().join("secret")
@@ -251,20 +249,17 @@ fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
     type Tamper = fn(&World, &Path);
     let tampers: [Tamper; 5] = [
         |world, to| {
-            symlink(
-                to,
-                account_in(&world.other.join("saves")).join("SARC0009~x"),
-            )
-            .unwrap()
+            let account = account_in(&world.other.join("saves"));
+            link(to, &account.join("SARC0009~x"));
         },
         |world, to| {
             let slot = account_in(&world.other.join("saves")).join("SARC0002~f3a9");
-            symlink(to, slot.join("v2")).unwrap();
+            link(to, &slot.join("v2"));
         },
-        |world, to| symlink(to.join("0"), world.other.join("storage/x")).unwrap(),
+        |world, to| link(&to.join("0"), &world.other.join("storage/x")),
         |world, to| {
             fs::remove_dir_all(world.other.join("storage")).unwrap();
-            symlink(to, world.other.join("storage")).unwrap();
+            link(to, &world.other.join("storage"));
         },
         |world, to| {
             // Loose slots, and one more that is only linked.
@@ -275,7 +270,7 @@ fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
             )
             .unwrap();
             fs::remove_dir_all(world.other.join("saves")).unwrap();
-            symlink(to, world.other.join("more")).unwrap();
+            link(to, &world.other.join("more"));
         },
     ];
     for tamper in tampers {
@@ -295,7 +290,7 @@ fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
     let shared = world.test.dir().join("shared");
     let slot_folder = account_in(&world.place.saves()).join("SARC0001~f3a9");
     fs::rename(slot_folder.join("v3"), &shared).unwrap();
-    symlink(&shared, slot_folder.join("v3")).unwrap();
+    link(&shared, &slot_folder.join("v3"));
     backup::before_start(&world.place).unwrap();
     let made = &sources::backups(&world.place)[0];
     let copy = account_in(&made.path).join("SARC0001~f3a9/v3");

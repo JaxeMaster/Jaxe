@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use super::tree::harm::{self, Harm};
 use super::tree::{self, Lock};
 use super::*;
-use crate::testing::{self, Test};
+use crate::testing::{self, Test, link};
 use crate::ui::{Console, Question, Script, Stop};
 
 mod faults;
@@ -111,21 +111,6 @@ pub fn content(root: &Path) -> Files {
         }
     }
     found
-}
-
-/// A link to a folder, which does not have to be there. On Windows a junction: those need no rights.
-pub fn link(to: &Path, at: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(to, at).unwrap();
-    #[cfg(windows)]
-    {
-        // `mklink` takes a slash for an option.
-        let [to, at] = [to, at].map(|path| path.to_string_lossy().replace('/', r"\"));
-        let made = std::process::Command::new(crate::process::system32("cmd.exe"))
-            .args(["/C", "mklink", "/J", &at, &to])
-            .status();
-        assert!(made.unwrap().success());
-    }
 }
 
 /// A zip of what is in a folder.

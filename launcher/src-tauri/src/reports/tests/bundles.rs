@@ -369,10 +369,8 @@ fn a_crash_has_the_headline_and_context_of_the_powershell_launcher() {
     assert!(named > 40 && polaris > 4, "{named} {polaris}");
 }
 
-#[cfg(unix)]
 #[test]
 fn old_logs_behind_a_link_stay() {
-    use std::os::unix::fs::symlink;
     let runs = |folder: &Path| {
         fs::create_dir_all(folder.join("launcher")).unwrap();
         for i in 10..13 {
@@ -389,7 +387,7 @@ fn old_logs_behind_a_link_stay() {
     let test = testing::ctx("old-linked");
     let (elsewhere, link) = (test.dir().join("elsewhere"), test.dir().join("link"));
     runs(&elsewhere);
-    symlink(&elsewhere, &link).unwrap();
+    testing::link(&elsewhere, &link);
     crate::reports::save::remove_old(&link, 1);
     assert_eq!(count(&elsewhere), 3);
     assert_eq!(count(&elsewhere.join("launcher")), 3);
@@ -397,7 +395,7 @@ fn old_logs_behind_a_link_stay() {
     let logs = test.dir().join("logs");
     runs(&logs);
     fs::remove_dir_all(logs.join("launcher")).unwrap();
-    symlink(elsewhere.join("launcher"), logs.join("launcher")).unwrap();
+    testing::link(&elsewhere.join("launcher"), &logs.join("launcher"));
     crate::reports::save::remove_old(&logs, 1);
     assert_eq!(count(&logs), 1);
     assert_eq!(count(&elsewhere.join("launcher")), 3);

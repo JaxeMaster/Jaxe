@@ -460,14 +460,13 @@ mod tests {
         assert_eq!(read(&new, &file, TAG, &Script::default()), Ok(1));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_linked_folder_is_not_written_through() {
         let (t, _, file) = archive("archive-link");
         let other = t.dir().join("elsewhere");
         fs::create_dir_all(&other).unwrap();
         fs::create_dir_all(t.dir().join("new")).unwrap();
-        std::os::unix::fs::symlink(&other, t.dir().join("new/00")).unwrap();
+        crate::testing::link(&other, &t.dir().join("new/00"));
         let end = read(&t.dir().join("new"), &file, TAG, &Script::default());
         assert_eq!(end, Err(invalid()));
         assert_eq!(files_in(&other), 0);

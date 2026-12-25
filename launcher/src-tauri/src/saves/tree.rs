@@ -520,14 +520,13 @@ mod tests {
         assert_eq!(dashed().len(), 36);
     }
 
-    #[cfg(unix)]
     #[test]
     fn links_are_refused_followed_for_own_saves_and_never_removed_through() {
-        use std::os::unix::fs::symlink;
+        use crate::testing::link;
         let (dir, from, to) = sample("links");
         let other = dir.path().join("other");
         files::write_whole(&other.join("0"), b"linked").unwrap();
-        symlink(&other, from.join("s").join("v2")).unwrap();
+        link(&other, &from.join("s").join("v2"));
         assert!(copy(&from, &to, Links::Refuse, &Console).is_err());
         discard(&to).unwrap();
         copy(&from, &to, Links::Follow, &Console).unwrap();
@@ -536,7 +535,7 @@ mod tests {
         discard(&from).unwrap();
         assert_eq!(fs::read(other.join("0")).unwrap(), b"linked");
         // One that shows a folder it is in would never end.
-        symlink(&to, to.join("s").join("loop")).unwrap();
+        link(&to, &to.join("s").join("loop"));
         assert!(list(&to, Links::Follow).is_err());
     }
 }

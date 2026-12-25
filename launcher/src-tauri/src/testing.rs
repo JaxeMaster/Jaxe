@@ -98,6 +98,38 @@ pub fn real(path: &Path) -> PathBuf {
     plain.map(PathBuf::from).unwrap_or(real)
 }
 
+/// A link to a folder or a file, which does not have to be there. On Windows a junction, because those need no rights:
+/// they lead to folders only, so for a file it is one to the folder that has it.
+pub fn link(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let to = if to.is_file() {
+            to.parent().unwrap()
+        } else {
+            to
+        };
+        // `mklink` takes a slash for an option.
+        let [to, at] = [to, at].map(|path| path.to_string_lossy().replace('/', r"\"));
+        let made = Command::new(crate::process::system32("cmd.exe"))
+            .args(["/C", "mklink", "/J", &at, &to])
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{at} to {to}: {told}");
+    }
+}
+
+/// Removes what `link` made.
+pub fn unlink(at: &Path) {
+    if cfg!(windows) {
+        fs::remove_dir(at).unwrap();
+    } else {
+        fs::remove_file(at).unwrap();
+    }
+}
+
 /// PowerShell: `JAXE_PWSH`, `pwsh` or `powershell.exe`. Tests that compare with `release/jaxe.ps1` fail without one
 /// rather than pass untested.
 pub fn powershell() -> &'static str {

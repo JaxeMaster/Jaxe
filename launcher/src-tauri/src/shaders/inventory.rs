@@ -236,15 +236,14 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn links_are_not_followed() {
-        use std::os::unix::fs::symlink;
+        use crate::testing::link;
         let (t, cache) = cache("inventory-links");
         let own = t.file("own/keep.txt", "mine");
-        symlink(&own, cache.join(format!("shaders/00/{}", "2".repeat(62)))).unwrap();
+        link(&own, &cache.join(format!("shaders/00/{}", "2".repeat(62))));
         fs::rename(cache.join("images"), t.dir().join("elsewhere")).unwrap();
-        symlink(t.dir().join("elsewhere"), cache.join("images")).unwrap();
+        link(&t.dir().join("elsewhere"), &cache.join("images"));
         let groups = groups(&cache).unwrap();
         assert!(groups.iter().all(|g| g.name != "images"));
         assert!(groups.iter().any(|g| g.name == "shaders" && !g.safe));

@@ -3,7 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::tests::{TITLE, account_in, link, manifest, put, same_names, slot, zip_of};
+use super::super::tests::{TITLE, account_in, manifest, put, same_names, slot, zip_of};
+use crate::testing::link;
 
 pub const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

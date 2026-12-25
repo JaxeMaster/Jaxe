@@ -579,10 +579,9 @@ mod tests {
         change(t, &ui)
     }
 
-    #[cfg(unix)]
     #[test]
     fn another_name_of_the_cache_is_never_a_new_place() {
-        use std::os::unix::fs::symlink;
+        use crate::testing::{link, unlink};
         let case = case("folder-alias", false, false);
         let dir = case.t.dir();
         let refused = |text: Text| Err(Stop::from(text));
@@ -594,31 +593,31 @@ mod tests {
             ),
             (case.cache.clone(), refused(text!("shaders.insideCache"))),
         ] {
-            symlink(to, &alias).unwrap();
+            link(&to, &alias);
             assert_eq!(pick(&case.t, &alias), end);
             case.check_as_before();
-            fs::remove_file(&alias).unwrap();
+            unlink(&alias);
         }
 
         // The folder that is made there is a link itself, to the cache and to the saves.
-        let new = dir.join("drive/jaxe-cache");
-        symlink(&case.cache, &new).unwrap();
+        let new = dir.join("drive").join("jaxe-cache");
+        link(&case.cache, &new);
         assert_eq!(pick(&case.t, &dir.join("drive")), Ok(()));
         assert_eq!(
             (all(&case.cache), case.setting()),
             (case.now.clone(), String::new())
         );
-        fs::remove_file(&new).unwrap();
+        unlink(&new);
         case.t.file("local/jaxe/data/save", "mine");
-        symlink(dir.join("local/jaxe/data"), &new).unwrap();
+        link(&dir.join("local/jaxe/data"), &new);
         let linked = refused(text!("shaders.linked", &new.display()));
         assert_eq!(pick(&case.t, &dir.join("drive")), linked);
         assert_eq!(all(&dir.join("local/jaxe/data")).len(), 1);
-        fs::remove_file(&new).unwrap();
+        unlink(&new);
 
         // The cache is behind a link: what the link leads to is not the launcher's to move.
         fs::rename(&case.cache, dir.join("elsewhere")).unwrap();
-        symlink(dir.join("elsewhere"), &case.cache).unwrap();
+        link(&dir.join("elsewhere"), &case.cache);
         let linked = refused(text!("shaders.linked", &case.cache.display()));
         assert_eq!(pick(&case.t, &dir.join("drive")), linked);
         assert_eq!(

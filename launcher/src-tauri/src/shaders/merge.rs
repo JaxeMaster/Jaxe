@@ -348,14 +348,13 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_folder_is_found_behind_links_and_before_it_is_made() {
         let t = crate::testing::ctx("merge-inside");
         t.file("cache/shaders/x", "");
         t.file("cache2/x", "");
         let (cache, alias) = (t.dir().join("cache"), t.dir().join("alias"));
-        std::os::unix::fs::symlink(cache.join("shaders"), &alias).unwrap();
+        crate::testing::link(&cache.join("shaders"), &alias);
         let inside = |path: &Path, folder: &Path| is_inside(path, folder).unwrap();
         assert!(inside(&alias.join("new/jaxe-cache"), &cache));
         assert!(!inside(&cache, &alias) && overlap(&cache, &alias).unwrap());
@@ -365,7 +364,6 @@ pub(super) mod tests {
         assert!(!is_same(&new, &cache).unwrap());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_folder_never_goes_into_itself_or_through_a_link() {
         let t = crate::testing::ctx("merge-self");
@@ -374,7 +372,7 @@ pub(super) mod tests {
         let (cache, other) = (t.dir().join("cache"), t.dir().join("other"));
         let link = |to: &Path, name: &str| {
             let link = t.dir().join(name);
-            std::os::unix::fs::symlink(to, &link).unwrap();
+            crate::testing::link(to, &link);
             link
         };
         let alias = link(&cache, "alias");

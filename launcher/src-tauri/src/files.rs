@@ -369,15 +369,14 @@ mod tests {
         assert!(!to.exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_zip_does_not_write_through_a_link() {
         let dir = TempDir::new("zip-link").unwrap();
         let (to, other) = (dir.path().join("out"), dir.path().join("other"));
         write_whole(&other.join("kept"), b"kept").unwrap();
         fs::create_dir(&to).unwrap();
-        std::os::unix::fs::symlink(&other, to.join("link")).unwrap();
-        std::os::unix::fs::symlink(other.join("kept"), to.join("file")).unwrap();
+        crate::testing::link(&other, &to.join("link"));
+        crate::testing::link(&other.join("kept"), &to.join("file"));
         for name in ["link/x", "file"] {
             assert!(unzip(&zip_with(dir.path(), &[name]), &to, 100).is_err());
         }
