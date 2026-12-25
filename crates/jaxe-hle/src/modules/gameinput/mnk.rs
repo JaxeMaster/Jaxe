@@ -680,6 +680,9 @@ fn note_click(vk: u8, down: bool) {
         && !jaxe_gpu::pipeline::holding_input()
     {
         lock_taps(&CLICKS).event(vk, down, super::now());
+        if down && current().camera.contains(&vk) {
+            crate::firstperson::camera_press();
+        }
     }
 }
 
@@ -911,8 +914,8 @@ pub(super) const AC_ROLL_RIGHT: usize = 7;
 pub(super) const AC_GEAR: usize = 8;
 pub(super) const AC_FIRE: usize = 9;
 
-pub(super) const WHEEL_UP: u8 = 0x0E;
-pub(super) const WHEEL_DOWN: u8 = 0x0F;
+pub(crate) const WHEEL_UP: u8 = 0x0E;
+pub(crate) const WHEEL_DOWN: u8 = 0x0F;
 const WHEEL_DELTA: i32 = 120;
 const WHEEL_PULSE_MS: u64 = 70;
 const WHEEL_GAP_MS: u64 = 40;
@@ -927,7 +930,8 @@ pub(super) struct Wheel {
 }
 
 impl Wheel {
-    pub(super) fn scroll(&mut self, delta: i32) {
+    /// Queues what `delta` completes, and returns its direction when that is a notch or more.
+    pub(super) fn scroll(&mut self, delta: i32) -> Option<u8> {
         if delta != 0 && self.rest != 0 && (delta < 0) != (self.rest < 0) {
             self.rest = 0;
         }
@@ -940,6 +944,7 @@ impl Wheel {
                 self.queue.push_back(key);
             }
         }
+        (n > 0).then_some(key)
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -988,7 +993,18 @@ pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
         {
             return;
         }
-        wheel().scroll(delta);
+        scroll_in_play(delta);
+    }
+}
+
+fn scroll_in_play(delta: i32) {
+    let notch = wheel().scroll(delta);
+    if let Some(key) = notch
+        && super::native_mouse::mouse_captured()
+        && !super::native_mouse::cached_radial_wheel_active()
+        && current().camera.contains(&key)
+    {
+        crate::firstperson::camera_press();
     }
 }
 
@@ -1001,7 +1017,7 @@ pub(super) fn poll_wheel_key() -> Option<u8> {
 
 #[cfg(test)]
 pub(super) fn queue_wheel(delta: i32) {
-    wheel().scroll(delta);
+    scroll_in_play(delta);
 }
 
 pub(super) fn clear_wheel() {
@@ -2222,6 +2238,14 @@ pub(crate) fn update(f: impl Fn(&mut Bindings)) -> Result<PathBuf, String> {
     save_file(&path, &text)
         .map(|()| path)
         .map_err(|e| format!("{e}"))
+}
+
+/// Whether a wheel notch can work `control`. A notch is a short press, so it means nothing to
+/// one that is held: the sticks, the stick modifier and the partial triggers.
+pub(crate) fn wheel_works(control: &str) -> bool {
+    control != "RightStickMouse"
+        && !AXES[2..].contains(&control)
+        && !ANALOG.iter().any(|a| a.0 == control)
 }
 
 /// Rebinds a single control to `vk` (replacing its binding), saves immediately,

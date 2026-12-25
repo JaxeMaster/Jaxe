@@ -174,6 +174,7 @@
     "menu.binding.icons": "Ikony zmienią się po ponownym uruchomieniu.",
     "menu.binding.reset": "Przywrócono domyślne przypisanie dla {0}.",
     "menu.binding.shared": "Używane też przez {0}.",
+    "menu.binding.no_wheel": "To się przytrzymuje, a kółko tego nie umie. Wybierz inny klawisz.",
     "menu.binding.file.skipped": "bindings.ini, niezrozumiałe i pominięte wiersze: {0}",
     "menu.binding.file.unreadable": "Nie można odczytać bindings.ini. Działają klawisze domyślne.",
     "menu.binding.file.kept": "Poprzedni plik zachowano jako {0}",

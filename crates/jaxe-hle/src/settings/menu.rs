@@ -365,11 +365,16 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         let mouse_vk = mnk::take_rebind_mouse_vk();
         let key_vk = raw_vks.iter().copied().find(|&vk| vk != 0x79); // Ignore F10 itself during rebind.
         if let Some(vk) = mouse_vk.or(key_vk) {
+            let meta = control_meta(rb.control_idx);
+            if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) && !mnk::wheel_works(meta.key) {
+                s.menu.note = Some(jaxe_core::i18n::text("menu.binding.no_wheel").to_owned());
+                show(s);
+                return true;
+            }
             s.menu.rebind = None;
             mnk::set_capturing_rebind(false);
             s.menu.rebind_swallow = true;
             s.menu.held = held;
-            let meta = control_meta(rb.control_idx);
             if vk == 0x1B {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
             } else if vk == 0x2E {
@@ -3422,6 +3427,49 @@ mod display_tests {
 
     fn bind_row(key: &str) -> ControlRow {
         ControlRow::Bind(mnk::CONTROLS.iter().position(|c| c.key == key).unwrap())
+    }
+
+    #[test]
+    fn f10_refuses_the_wheel_for_held_controls_and_goes_on_listening() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_XBUTTONDOWN;
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "f10_refuses_the_wheel_for_held_controls_and_goes_on_listening"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        jaxe_core::i18n::set_language(Some("en"));
+        let poll = || crate::settings::input_with_keys(0, false, &[]);
+        for (control, works) in [
+            ("MoveUp", false),
+            ("LookLeft", false),
+            ("RightStickMouse", false),
+            ("LightRT", false),
+            ("RTMore", false),
+            ("FullRT", false),
+            ("Camera", true),
+            ("RT", true),
+            ("DpadUp", true),
+            ("AircraftGear", true),
+        ] {
+            let before = mnk::current().keys_for(control);
+            listen_for_rebind(control);
+            mnk::wheel_scroll(std::ptr::null_mut(), 120);
+            poll();
+            let keys = mnk::current().keys_for(control);
+            if works {
+                assert_eq!(keys, [mnk::WHEEL_UP], "{control}");
+                continue;
+            }
+            assert_eq!(keys, before, "{control}");
+            let text = controls_text(state().as_mut().unwrap(), bind_row(control));
+            assert!(text.contains("This control is held. The wheel cannot do that."), "{text}");
+            // Still listening: a mouse button is taken.
+            mnk::note_button(WM_XBUTTONDOWN, 1 << 16);
+            poll();
+            assert_eq!(mnk::current().keys_for(control), [5], "{control}");
+        }
     }
 
     #[test]

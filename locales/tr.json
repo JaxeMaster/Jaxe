@@ -175,6 +175,7 @@
     "menu.binding.icons": "Tuş simgeleri sonraki başlatmada değişir.",
     "menu.binding.reset": "{0} için varsayılan tuş geri yüklendi.",
     "menu.binding.shared": "{0} ile ortak.",
+    "menu.binding.no_wheel": "Bu kontrol basılı tutulur, tekerlek olmaz. Başka tuşa basın.",
     "menu.binding.file.skipped": "bindings.ini, anlaşılamayan ve atlanan satırlar: {0}",
     "menu.binding.file.unreadable": "bindings.ini okunamadı. Varsayılan tuşlar kullanılıyor.",
     "menu.binding.file.kept": "Önceki dosya saklandı: {0}",

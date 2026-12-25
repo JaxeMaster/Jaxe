@@ -1492,7 +1492,8 @@ impl State {
         let confirm = crate::mousehook::confirm_wanted();
         // Only poll fallback windows. The title window handles even sub-frame taps directly.
         crate::firstperson::camera(
-            mnk_active && native_mouse::camera_key_held(&keys)
+            mnk_active
+                && (native_mouse::camera_key_held(&keys) || native_mouse::camera_button_held())
                 && !super::lifecycle::foreground_receives_key_messages(),
         );
         let mut pad = match host {

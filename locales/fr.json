@@ -178,6 +178,7 @@
     "menu.binding.icons": "Les icônes changent au prochain démarrage.",
     "menu.binding.reset": "Commande par défaut rétablie pour {0}.",
     "menu.binding.shared": "Aussi utilisé par {0}.",
+    "menu.binding.no_wheel": "Commande à maintenir : la molette ne convient pas. Autre touche ?",
     "menu.binding.file.skipped": "bindings.ini, lignes non comprises et ignorées : {0}",
     "menu.binding.file.unreadable": "bindings.ini est illisible. Les touches par défaut sont utilisées.",
     "menu.binding.file.kept": "Ancien fichier conservé : {0}",

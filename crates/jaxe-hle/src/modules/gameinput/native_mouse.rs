@@ -1052,6 +1052,33 @@ fn overlay_mouse_mapping(
     }
 }
 
+/// The mouse buttons bound to `Move*` and `Look*`, as [`fallback_with_bindings`] maps their keys.
+fn mouse_sticks(b: &mnk::Bindings, seat: VehicleSeat, held: impl Fn(u8) -> bool) -> PadState {
+    let on = |i: usize| {
+        let down = b.axes[i].iter().any(|&vk| mnk::is_mouse_button(vk) && held(vk));
+        f32::from(u8::from(down))
+    };
+    let mut pad = PadState {
+        right_x: on(7) - on(6),
+        right_y: on(9) - on(8),
+        ..Default::default()
+    };
+    match seat {
+        // The aircraft keys are the stick here.
+        VehicleSeat::AircraftPilot => {}
+        VehicleSeat::Driver => {
+            pad.left_x = on(3) - on(2);
+            pad.left_trigger = on(4);
+            pad.right_trigger = on(5);
+        }
+        _ => {
+            pad.left_x = on(3) - on(2);
+            pad.left_y = on(5) - on(4);
+        }
+    }
+    pad
+}
+
 fn ui_phase_ready(start_us: u64, ctx: WheelStepCtx) -> bool {
     let elapsed_us = ctx.now_us.saturating_sub(start_us);
     if elapsed_us >= UI_PHASE_FALLBACK_US {
@@ -2036,6 +2063,15 @@ pub(crate) fn camera_key_held(keys: &[KeyState]) -> bool {
         .any(|&vk| keys.iter().any(|k| binding_held(vk, k)))
 }
 
+/// [`camera_key_held`] for the mouse's buttons, polled where no window messages reach us.
+pub(super) fn camera_button_held() -> bool {
+    mouse_captured()
+        && mnk::current()
+            .camera
+            .iter()
+            .any(|&vk| mnk::is_mouse_button(vk) && mnk::button_down(vk))
+}
+
 fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
     if !in_menu || factor >= 1.0 {
         return pad;
@@ -2536,8 +2572,9 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 PadState::default()
             };
             buttons |= aircraft.buttons;
-            let left_trigger = left_trigger.max(aircraft.left_trigger);
-            let right_trigger = right_trigger.max(aircraft.right_trigger);
+            let sticks = mouse_sticks(&b, seat, held);
+            let left_trigger = left_trigger.max(aircraft.left_trigger).max(sticks.left_trigger);
+            let right_trigger = right_trigger.max(aircraft.right_trigger).max(sticks.right_trigger);
             if *RADIO_SCROLL {
                 buttons |= radio_buttons(
                     &mut lock(&RADIO),
@@ -2666,17 +2703,17 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 }
             };
 
+            let pad = PadState {
+                buttons,
+                left_trigger,
+                right_trigger,
+                left_x: aircraft.left_x + snap_x,
+                left_y: aircraft.left_y + snap_y,
+                right_x,
+                right_y,
+            };
             PadOverlay {
-                pad: PadState {
-                    buttons,
-                    left_trigger,
-                    right_trigger,
-                    left_x: aircraft.left_x + snap_x,
-                    left_y: aircraft.left_y + snap_y,
-                    right_x,
-                    right_y,
-                    ..Default::default()
-                },
+                pad: merged(pad, sticks),
                 lt_override: wheel.lt_override,
                 rt_override: wheel.rt_override,
                 seat,
@@ -2810,6 +2847,60 @@ mod tests {
         // A press in play latches as before.
         mnk::note_button(WM_RBUTTONDOWN, 0);
         assert!(held(2));
+    }
+
+    #[test]
+    fn mouse_buttons_move_look_and_switch_the_camera_like_keys() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_XBUTTONDOWN, WM_XBUTTONUP};
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "mouse_buttons_move_look_and_switch_the_camera_like_keys"
+        );
+        const FILE: &[u8] = b"Focus = none\nMoveUp = Mouse4\nLookLeft = Mouse5\n\
+            Camera = Mouse3, WheelUp\nRS = C\n";
+        if mnk::alone(NAME, Some(FILE), &[]).is_none() {
+            return;
+        }
+        TEST_FOCUS.store(true, Ordering::Relaxed);
+        let poll = || sample_overlay(&[None; PADS], &[]).pad;
+        poll();
+        mnk::note_button(WM_XBUTTONDOWN, 1 << 16);
+        assert_eq!((poll().left_y, poll().right_x), (1.0, 0.0));
+        mnk::note_button(WM_XBUTTONDOWN, 2 << 16);
+        let pad = poll();
+        assert_eq!((pad.left_y, pad.right_x, pad.buttons), (1.0, -1.0, 0));
+        mnk::note_button(WM_XBUTTONUP, 1 << 16);
+        mnk::note_button(WM_XBUTTONUP, 2 << 16);
+        note_pad_delivered(now());
+        assert_eq!(poll(), PadState::default());
+
+        // In a car the same bindings are the pedals, and a pilot has keys of their own.
+        let b = mnk::parse("MoveUp = Mouse4\nMoveDown = Mouse5\nMoveLeft = Mouse3").unwrap();
+        let sticks = |seat, down: &[u8]| mouse_sticks(&b, seat, |vk| down.contains(&vk));
+        let car = sticks(VehicleSeat::Driver, &[4, 5]);
+        assert_eq!((car.right_trigger, car.left_trigger, car.left_y), (1.0, 0.0, 0.0));
+        assert_eq!(car.left_x, -1.0);
+        assert_eq!(sticks(VehicleSeat::Driver, &[6]).left_trigger, 1.0);
+        assert_eq!(sticks(VehicleSeat::AircraftPilot, &[4, 5, 6]), PadState::default());
+
+        // One press or notch, one step of the camera. None from the pause menu.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_MBUTTONDOWN, WM_MBUTTONUP};
+        use crate::firstperson::take_presses;
+        take_presses();
+        mnk::note_button(WM_MBUTTONDOWN, 0);
+        mnk::note_button(WM_MBUTTONUP, 0);
+        assert_eq!(take_presses(), 1);
+        mnk::queue_wheel(60);
+        assert_eq!(take_presses(), 0);
+        mnk::queue_wheel(60);
+        assert_eq!(take_presses(), 1);
+        mnk::queue_wheel(-120);
+        assert_eq!(take_presses(), 0);
+        crate::mousehook::test_pause(true);
+        poll();
+        mnk::note_button(WM_MBUTTONDOWN, 0);
+        mnk::queue_wheel(120);
+        assert_eq!(take_presses(), 0);
     }
 
     #[test]

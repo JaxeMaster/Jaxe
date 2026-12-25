@@ -177,6 +177,7 @@
     "menu.binding.icons": "按鍵圖示在下次啟動時更新。",
     "menu.binding.reset": "已還原 {0} 的預設按鍵。",
     "menu.binding.shared": "與 {0} 共用。",
+    "menu.binding.no_wheel": "此操作需要按住，滾輪無法使用。請按其他鍵。",
     "menu.binding.file.skipped": "bindings.ini：第 {0} 行無法辨識，已略過。",
     "menu.binding.file.unreadable": "無法讀取 bindings.ini，正在使用預設按鍵。",
     "menu.binding.file.kept": "原檔案已保留為 {0}",

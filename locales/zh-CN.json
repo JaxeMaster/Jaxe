@@ -178,6 +178,7 @@
     "menu.binding.icons": "按键图标在下次启动时更新。",
     "menu.binding.reset": "已恢复 {0} 的默认按键。",
     "menu.binding.shared": "与 {0} 共用。",
+    "menu.binding.no_wheel": "此操作需要按住，滚轮无法使用。请按其他键。",
     "menu.binding.file.skipped": "bindings.ini：第 {0} 行无法识别，已跳过。",
     "menu.binding.file.unreadable": "无法读取 bindings.ini，正在使用默认按键。",
     "menu.binding.file.kept": "原文件已保留为 {0}",
