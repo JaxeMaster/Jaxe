@@ -12,6 +12,7 @@ use crate::cli::Options;
 use crate::hardware::Machine;
 use crate::install::Install;
 use crate::job::Jobs;
+use crate::play;
 use crate::settings::Settings;
 use crate::start::Game;
 use crate::store::{SaveError, Snapshot, Store};
@@ -52,6 +53,7 @@ pub struct Ctx {
     pub jobs: Jobs,
     pub machine: Machine,
     pub game: Game,
+    pub play: play::State,
     pub options: Options,
     pub window: Box<dyn Window>,
     facts: Mutex<BTreeMap<&'static str, Value>>,
@@ -69,6 +71,7 @@ impl Ctx {
             jobs: Jobs::default(),
             machine: Machine::new(options.rx6700_test),
             game: Game::default(),
+            play: play::State::default(),
             options,
             window,
             facts: Mutex::default(),

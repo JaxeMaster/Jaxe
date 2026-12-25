@@ -140,6 +140,13 @@ impl Store {
         Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default())
     }
 
+    /// The settings, `None` without a file. For work that must not take defaults for the player's own choices when the
+    /// file cannot be read just now.
+    pub fn known(&self) -> io::Result<Option<Settings>> {
+        let bytes = read(&self.path)?;
+        Ok(bytes.map(|bytes| Settings::read(&Document::decode(&bytes))))
+    }
+
     pub fn exists(&self) -> bool {
         self.path.is_file()
     }

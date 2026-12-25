@@ -1,0 +1,291 @@
+/* The Play page. */
+.play-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 26px 20px;
+}
+
+.play-page > * + * {
+  margin-top: 26px;
+}
+
+.play-page .section {
+  margin-bottom: 0;
+}
+
+/* The last card of a column ends where the other column does. */
+.play-columns > div,
+.play-columns .section:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.play-columns > div {
+  gap: 26px;
+}
+
+.play-columns .section:last-child,
+.play-columns .section:last-child > .card {
+  flex: 1;
+}
+
+.play-columns .item-list {
+  margin: -9px 0;
+}
+
+.play-folder {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+}
+
+.play-folder.unknown {
+  visibility: hidden;
+}
+
+.play-state {
+  align-items: flex-start;
+}
+
+.play-title {
+  font: 600 20px/1.3 var(--display);
+}
+
+.play-sub {
+  margin-top: 4px;
+  color: var(--muted);
+  line-height: 19px;
+}
+
+.play-path {
+  padding: 9px 12px;
+  border-radius: var(--r2);
+  background: var(--surface2);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.play-status {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 19px;
+  white-space: pre-wrap;
+}
+
+.play-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 20px;
+  margin: 0 0 10px 1px;
+}
+
+.play-head p {
+  color: var(--faint);
+  font-size: 12.5px;
+}
+
+.play-profiles {
+  display: grid;
+  /* The last name is the longest, and "your card" can stand beside it. */
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+  gap: 12px;
+}
+
+.play-profile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px 15px;
+  text-align: left;
+  transition: background-color 160ms var(--ease);
+}
+
+.play-profile:hover:enabled:not([aria-pressed="true"]) {
+  background: var(--surface2);
+}
+
+.play-profile[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: default;
+}
+
+.play-profile:disabled {
+  opacity: 0.6;
+}
+
+.play-profile-head {
+  display: flex;
+  min-height: 20px;
+  align-items: center;
+  gap: 8px;
+}
+
+.play-profile-name {
+  min-width: 0;
+  font: 600 15px/1.3 var(--display);
+}
+
+.play-profile-mark {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  place-items: center;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accentfg);
+}
+
+.play-profile:not([aria-pressed="true"]) .play-profile-mark {
+  visibility: hidden;
+}
+
+.play-profile-about {
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.play-low {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  margin-top: 12px;
+}
+
+.play-setup .item-title {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 4px;
+}
+
+.play-setup-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.play-setup.empty .item-title {
+  color: var(--muted);
+}
+
+.play-setup .item-about {
+  margin-top: 0;
+}
+
+.play-edit.button {
+  width: 28px;
+  min-height: 24px;
+  border-radius: var(--r1);
+}
+
+.play-columns .play-setup.item {
+  padding: 9px 0;
+}
+
+.play-rename {
+  display: grid;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.play-session {
+  display: flex;
+  min-height: 62px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 32px;
+}
+
+.play-stats {
+  display: grid;
+  min-width: min(420px, 100%);
+  flex: 3;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.play-stats dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.play-stat {
+  margin: 3px 0 2px;
+  font: 600 20px/1.3 var(--display);
+}
+
+.play-stat.warn {
+  color: var(--warn);
+}
+
+.play-stat-about {
+  color: var(--faint);
+  font-size: 12px;
+}
+
+.play-session > .note {
+  min-width: 220px;
+  flex: 1.4;
+}
+
+.play-none {
+  color: var(--muted);
+}
+
+/* Where the gamepad is. The browser itself shows the focus only after a key. */
+:root[data-play-pad] :is(button, input, [tabindex]):focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+:root[data-play-pad] .check :focus + .check-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@container body (width < 1180px) {
+  .play-profiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container body (width < 1000px) {
+  .play-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .play-setup > .action-row .icon {
+    display: none;
+  }
+}
+
+@container body (860px <= width < 1000px) {
+  .play-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container body (width < 860px) {
+  .play-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container body (width < 620px) {
+  .play-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

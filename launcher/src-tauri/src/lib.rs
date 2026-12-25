@@ -41,7 +41,7 @@ mod window;
 
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 use backend::Backend;
 use cli::Options;
@@ -100,11 +100,17 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("the launcher's window could not be opened")
-        .run(|app, event| {
-            if let RunEvent::Exit = event
-                && let Some(backend) = app.try_state::<Backend>()
-            {
-                backend.close(STOPPING);
+        .run(|app, event| match event {
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { .. },
+                ..
             }
+            | RunEvent::ExitRequested { .. } => window::remember(app),
+            RunEvent::Exit => {
+                if let Some(backend) = app.try_state::<Backend>() {
+                    backend.close(STOPPING);
+                }
+            }
+            _ => {}
         });
 }
