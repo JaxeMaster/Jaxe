@@ -331,6 +331,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - A key that is missing from the file is only added when it is changed. `Save-Settings` adds all of them.
 - When `jaxe.ini` cannot be read, nothing is started or saved from defaults. The window says so and goes on by itself
   once the file is free. Until then it shows what it last read, or the defaults if it never could.
+- XeSS and ANR files that a pick needs are downloaded at Play without a question, as `jaxe.ps1` does. The AMD-NR
+  packages ask first.
 - Only the switches the launcher sets reach the engine. `JAXE_*` variables of the launcher's own environment are
   removed, as `Start-Game` does; the summary and the preview ignore them too.
 
