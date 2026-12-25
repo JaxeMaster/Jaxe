@@ -137,6 +137,7 @@ the game twice, takes pictures of the game's window only and counts flickering t
 | [memory.md](memory.md) | Where the 4 GB go, what each change saves, what could go next |
 | [texture-objects.md](texture-objects.md) | Depth textures, their colour twins, the largest texture objects |
 | [frame-time.md](frame-time.md) | What limits the frame, heat, ray tracing off, test plan |
+| [day-2.md](day-2.md) | The second day: a valid scored lap, what the frame waits for, what did not help |
 | [draws.md](draws.md) | Draw cost by pass and program, the mesh fold |
 | [compute.md](compute.md) | Heaviest compute programs, fast set, optimizer |
 | [forks.md](forks.md) | What other projects found, what was ported, what is worth porting |
