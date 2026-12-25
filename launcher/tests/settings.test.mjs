@@ -143,3 +143,24 @@ test("a file that can be read again can be edited again, although nothing in it 
   assert.deepEqual([settings.editable, settings.values.A], [true, "2"]);
   assert.deepEqual(updates, [["status"], ["status"], ["user", "A"]]);
 });
+
+test("the first look at a file that was locked at the start is no change from outside", () => {
+  const open = (state, values) => {
+    const settings = new Settings({ serial: 1, state, values }, () => assert.fail("nothing to save"));
+    const updates = [];
+    settings.subscribe(({ keys, from }) => updates.push([from, ...keys]));
+    return { settings, updates };
+  };
+  // Until it is read the window has the defaults.
+  const { settings, updates } = open("unreadable", { A: "default", B: "1" });
+  settings.receive({ serial: 2, state: "unreadable", values: { A: "default", B: "1" } });
+  settings.receive({ serial: 3, state: "ready", values: { A: "own", B: "1" } });
+  assert.deepEqual(updates, [["status"], ["launcher", "A"]]);
+  settings.receive({ serial: 4, state: "ready", values: { A: "other", B: "1" } });
+  assert.deepEqual(updates.at(-1), ["outside", "A"]);
+  // Read before, then locked: what it has afterwards somebody else has changed.
+  const later = open("ready", { A: "own" });
+  later.settings.receive({ serial: 2, state: "unreadable", values: { A: "own" } });
+  later.settings.receive({ serial: 3, state: "ready", values: { A: "other" } });
+  assert.deepEqual(later.updates, [["status"], ["outside", "A"]]);
+});

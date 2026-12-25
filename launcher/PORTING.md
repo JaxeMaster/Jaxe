@@ -329,7 +329,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
   PowerShell 5.1 always takes the code page and garbles such a file's accents. The next save here adds the mark, after
   which both read the same.
 - A key that is missing from the file is only added when it is changed. `Save-Settings` adds all of them.
-- When `jaxe.ini` cannot be read, nothing is started or saved from defaults.
+- When `jaxe.ini` cannot be read, nothing is started or saved from defaults. The window says so and goes on by itself
+  once the file is free. Until then it shows what it last read, or the defaults if it never could.
 - Only the switches the launcher sets reach the engine. `JAXE_*` variables of the launcher's own environment are
   removed, as `Start-Game` does; the summary and the preview ignore them too.
 

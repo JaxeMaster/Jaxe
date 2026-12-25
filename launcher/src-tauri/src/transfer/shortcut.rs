@@ -57,11 +57,16 @@ pub fn make(ctx: &Ctx) -> bool {
     made
 }
 
+/// Whether the install never made one. A file that cannot be read may say that it did.
+fn is_due(ctx: &Ctx) -> bool {
+    let now = ctx.store.current();
+    now.is_ok_and(|settings| !settings.is("Shortcut", "Made"))
+}
+
 /// Once per install, after its settings are there: deleting the shortcut is respected.
 pub fn make_once(ctx: &Arc<Ctx>) {
     static TRIED: AtomicBool = AtomicBool::new(false);
-    let is_due = ctx.store.exists() && !ctx.settings().is("Shortcut", "Made");
-    if is_due && !TRIED.swap(true, Ordering::Relaxed) {
+    if is_due(ctx) && !TRIED.swap(true, Ordering::Relaxed) {
         let ctx = ctx.clone();
         thread::spawn(move || {
             if is_anothers(folder_now().as_deref(), &ctx.install.root) {
@@ -207,6 +212,20 @@ mod tests {
         assert!(!is_anothers(None, &own));
         std::fs::remove_file(other.join("jaxe.ps1")).unwrap();
         assert!(!is_anothers(Some(other), &own));
+    }
+
+    #[test]
+    fn a_locked_file_does_not_bring_a_deleted_shortcut_back() {
+        let t = testing::ctx("shortcut-locked");
+        let ini = t.file("jaxe/jaxe.ini", "Shortcut=Made\r\n");
+        let locked = testing::unreadable(&ini);
+        assert!(!is_due(&t.ctx));
+        drop(locked);
+        assert!(!is_due(&t.ctx));
+        t.file("jaxe/jaxe.ini", "Theme=Red\r\n");
+        assert!(is_due(&t.ctx));
+        std::fs::remove_file(ini).unwrap();
+        assert!(!is_due(&t.ctx), "the first start makes the file first");
     }
 
     /// In a folder of its own, never on the desktop.

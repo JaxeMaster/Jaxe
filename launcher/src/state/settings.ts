@@ -17,7 +17,7 @@ export type SaveError = "refused" | "missing" | "busy" | "failed";
 
 export interface Update {
   keys: ReadonlySet<string>;
-  /** user: edited here. launcher: changed by a tool. outside: by another program. status: no value changed. */
+  /** user: edited here. launcher: changed by a tool, or read for the first time. outside: by another program. status: no value changed. */
   from: "user" | "launcher" | "outside" | "status";
 }
 
@@ -32,6 +32,8 @@ export class Settings {
   #writing: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #locked = false;
+  /** The file has not been read yet, as another program keeps it: the values are the defaults. */
+  #unread: boolean;
   #listeners = new Set<(update: Update) => void>();
   readonly #save: (changes: Changes) => Promise<Snapshot>;
   state: FileState | "none";
@@ -43,6 +45,7 @@ export class Settings {
     this.#values = this.#saved;
     this.#serial = start?.serial ?? 0;
     this.state = start?.state ?? "none";
+    this.#unread = this.state === "unreadable";
     this.#save = save;
   }
 
@@ -133,7 +136,8 @@ export class Settings {
     const next = snapshot.values;
     const outside = Object.keys(next).filter((key) => next[key] !== this.#saved[key] && !(key in written) && !(key in this.#pending));
     this.#saved = { ...next };
-    this.#publish(outside, !outside.length ? "status" : snapshot.own ? "launcher" : "outside");
+    this.#publish(outside, !outside.length ? "status" : snapshot.own || this.#unread ? "launcher" : "outside");
+    this.#unread &&= snapshot.state === "unreadable";
     // The file can be written again: save what did not get into it.
     if (this.error && this.state === "ready") void this.flush();
   }

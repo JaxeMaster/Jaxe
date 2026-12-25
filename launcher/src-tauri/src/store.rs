@@ -65,6 +65,8 @@ pub struct Store {
     seen: Mutex<Seen>,
     /// The settings as they were last read, `None` before that.
     known: Mutex<Option<Settings>>,
+    /// When the last read gave up, as another program kept the file open.
+    kept: Mutex<Option<Instant>>,
 }
 
 impl Store {
@@ -73,7 +75,18 @@ impl Store {
             path,
             seen: Mutex::default(),
             known: Mutex::default(),
+            kept: Mutex::default(),
         }
+    }
+
+    /// The file's bytes, `None` without one. Only the first of several reads waits for a program that keeps it open, so
+    /// that the window does not stay empty for as long as all of them together.
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let kept = || self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let waited = kept().is_some_and(|at| at.elapsed() < PATIENCE);
+        let now = read(&self.path, if waited { Duration::ZERO } else { PATIENCE });
+        *kept() = now.as_ref().is_err_and(is_busy).then(Instant::now);
+        now
     }
 
     fn lock(&self) -> MutexGuard<'_, Seen> {
@@ -164,7 +177,7 @@ impl Store {
 
     /// As `settings`, but `None` when there is a file that was never read.
     pub fn known(&self) -> Option<Settings> {
-        let now = read(&self.path);
+        let now = self.read();
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if let Ok(bytes) = now {
             let doc = bytes.as_deref().map(Document::decode).unwrap_or_default();
@@ -175,7 +188,7 @@ impl Store {
 
     /// A line of the file as it is, also of a key the schema does not know.
     pub fn raw(&self, key: &str) -> Option<String> {
-        let bytes = read(&self.path).ok().flatten()?;
+        let bytes = self.read().ok().flatten()?;
         Document::decode(&bytes).get(key).map(str::to_owned)
     }
 
@@ -185,7 +198,7 @@ impl Store {
 
     /// The file, or why it cannot be read.
     fn document(&self) -> Result<Document, SaveError> {
-        match read(&self.path) {
+        match self.read() {
             Ok(Some(bytes)) => Ok(Document::decode(&bytes)),
             Ok(None) => Err(SaveError::Missing),
             Err(error) if is_busy(&error) => Err(SaveError::Busy),
@@ -215,7 +228,7 @@ impl Store {
         // The time first: a change made while reading then shows at the next poll.
         seen.stamp = stamp(&self.path);
         seen.serial += 1;
-        let (state, bytes) = match read(&self.path) {
+        let (state, bytes) = match self.read() {
             Ok(Some(bytes)) => (State::Ready, Some(bytes)),
             Ok(None) => (State::Missing, None),
             Err(_) => (State::Unreadable, None),
@@ -257,8 +270,9 @@ fn is_read_only(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
 }
 
-/// The file's bytes once nobody is writing it; `None` when there is no file.
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// The file's bytes once nobody is writing it; `None` when there is no file. `patience`: how long another program may
+/// keep it from being read.
+fn read(path: &Path, patience: Duration) -> io::Result<Option<Vec<u8>>> {
     let start = Instant::now();
     let mut last: Option<Vec<u8>> = None;
     loop {
@@ -273,7 +287,7 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
                 last = Some(bytes);
             }
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) if !is_busy(&e) || start.elapsed() > PATIENCE => return Err(e),
+            Err(e) if !is_busy(&e) || start.elapsed() >= patience => return Err(e),
             Err(_) => last = None,
         }
         sleep(PAUSE);
@@ -290,7 +304,9 @@ fn write(path: &Path, changes: &[(String, String)]) -> Result<(), SaveError> {
     // A link stays a link: its target is what gets replaced.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     for _ in 0..5 {
-        let before = read(path).map_err(failed)?.ok_or(SaveError::Missing)?;
+        let before = read(path, PATIENCE)
+            .map_err(failed)?
+            .ok_or(SaveError::Missing)?;
         let mut doc = Document::decode(&before);
         apply(&mut doc, changes);
         let after = doc.encode();
@@ -499,6 +515,21 @@ mod tests {
         assert_eq!(theme(&Store::new(dir.ini())), None);
         fs::remove_dir(dir.ini()).unwrap();
         assert_eq!(theme(&store).as_deref(), Some("Red"));
+    }
+
+    #[test]
+    fn a_locked_file_is_waited_for_once() {
+        let dir = Folder::new();
+        let store = dir.store("Theme=Gold\r\n");
+        let locked = testing::unreadable(&dir.ini());
+        assert_eq!(store.load().state, State::Unreadable);
+        let start = Instant::now();
+        for _ in 0..3 {
+            assert!(store.known().is_none());
+        }
+        assert!(start.elapsed() < PATIENCE, "{:?}", start.elapsed());
+        drop(locked);
+        assert_eq!(store.settings().get("Theme"), "Gold");
     }
 
     #[test]
