@@ -799,7 +799,6 @@ fn the_first_start_writes_the_file_the_powershell_launcher_writes() {
         fs::remove_file(&ini).unwrap();
         auto::first_start(&test.ctx);
         let text = fs::read_to_string(&ini).unwrap();
-        // PowerShell 7 writes no byte-order mark, Windows PowerShell does.
         let ours: Vec<_> = text.trim_start_matches('\u{feff}').lines().collect();
         cases.push((
             json!({ "what": "first", "root": test.install.root }),
@@ -807,9 +806,18 @@ fn the_first_start_writes_the_file_the_powershell_launcher_writes() {
         ));
         // PowerShell writes its own in the same folder.
         fs::remove_file(ini).unwrap();
-        installs.push(test);
+        installs.push((test, text));
     }
     compare("compare-first", cases);
+    // Byte for byte on Windows. PowerShell 7 writes no byte-order mark, Windows PowerShell does.
+    for (test, ours) in installs.iter().filter(|_| cfg!(windows)) {
+        let theirs = fs::read_to_string(test.install.ini()).unwrap();
+        let ours = match theirs.starts_with('\u{feff}') {
+            true => ours,
+            false => ours.trim_start_matches('\u{feff}'),
+        };
+        assert!(theirs == *ours, "{theirs:?}\n{ours:?}");
+    }
 }
 
 #[test]
