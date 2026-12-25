@@ -76,6 +76,65 @@
   }
 }
 
+/* Your own mods, and the look at a file before it is added */
+.addons-add .action-row {
+  flex-wrap: wrap;
+  margin-top: var(--s4);
+}
+
+.addons-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s14);
+  /* Room for the outline of the tick. */
+  margin: 0 -6px;
+  padding: 2px 6px;
+  overflow: hidden auto;
+}
+
+.addons-review .addons-about {
+  margin-bottom: 0;
+}
+
+.addons-review > .eyebrow {
+  margin-bottom: calc(-1 * var(--s6));
+}
+
+.addons-loaded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s8);
+  margin-top: var(--s6);
+}
+
+.addons-sha {
+  color: var(--muted);
+  font: var(--f12) var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.addons-with {
+  font-size: var(--f13);
+  overflow-wrap: anywhere;
+}
+
+.addons-with > span {
+  color: var(--faint);
+}
+
+.addons-path {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.addons-tick {
+  position: relative;
+  align-items: flex-start;
+  font-weight: var(--strong);
+}
+
 /* Delete Mod */
 .addons-files {
   /* Room for the outline of a focused button. */

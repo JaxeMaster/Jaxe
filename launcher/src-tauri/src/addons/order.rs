@@ -98,6 +98,13 @@ fn loaded_from(dir: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
+/// Whether the file has a rule that turns this mod off. Not when the file cannot be read: then nothing is known.
+pub fn is_off(base: &Base, name: &str) -> bool {
+    let rules = rules(base).unwrap_or_default();
+    let name = name.to_lowercase();
+    rules.iter().any(|r| !r.on && r.name.to_lowercase() == name)
+}
+
 /// Opens the dialog: the rules, whose places in this list name them from now on.
 pub fn list(base: &Base) -> Done<Vec<Rule>> {
     let rules = rules(base)?;

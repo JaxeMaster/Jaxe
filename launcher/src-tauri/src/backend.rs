@@ -69,6 +69,13 @@ impl Backend {
         });
     }
 
+    /// Files were dropped on the window.
+    pub fn dropped(&self, paths: &[PathBuf]) {
+        if let Some(ctx) = &self.ctx {
+            crate::addons::dropped(ctx, paths);
+        }
+    }
+
     /// Stops the running job and gives it time to put its files in order.
     pub fn close(&self, limit: Duration) {
         let Some(ctx) = &self.ctx else { return };
@@ -78,6 +85,7 @@ impl Backend {
         while ctx.jobs.busy() && start.elapsed() < limit {
             thread::sleep(Duration::from_millis(20));
         }
+        crate::addons::end(ctx);
     }
 }
 

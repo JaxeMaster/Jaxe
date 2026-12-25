@@ -3,6 +3,7 @@ import type { App } from "../../app.ts";
 import { showQuestion } from "../../shell/jobs.ts";
 import { adjust } from "../../state/i18n.ts";
 import type { Area, Tool } from "../area.ts";
+import { addCard, followAdds } from "./add.ts";
 import { followSwitches } from "./catalog.ts";
 import { openDeleteMod } from "./delete.ts";
 import type {} from "./facts.ts";
@@ -29,10 +30,12 @@ const tools: Record<string, Tool> = {
 };
 
 export const area: Area = {
+  below: { "Mods/Mods and content": [addCard] },
   under,
   tools,
   start: (app, signal) => {
     for (const key of ["lbl.ModMenu", "help.ModMenu"]) adjust(key, (text) => withMenuKey(key, text, app.facts.known.addons?.menuKey));
     followSwitches(app, signal);
+    followAdds(app, signal);
   },
 };

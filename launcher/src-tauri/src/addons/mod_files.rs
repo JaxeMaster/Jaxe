@@ -14,10 +14,11 @@ use crate::ui::{Done, Ui};
 /// The largest has 2 GB; this only keeps a wrong one from filling the drive.
 const LARGEST: u64 = 16 << 30;
 
-struct Map(Vec<(Regex, String)>);
+/// Where the files of a community mod's download go.
+pub struct Map(Vec<(Regex, String)>);
 
 impl Map {
-    fn new(map: &[(String, String)]) -> io::Result<Self> {
+    pub fn new(map: &[(String, String)]) -> io::Result<Self> {
         let rule = |(from, to): &(String, String)| {
             // `-match` in PowerShell is without case, and its `$1` is `${1}` here.
             let from = RegexBuilder::new(from).case_insensitive(true).build();
@@ -32,7 +33,7 @@ impl Map {
 
     /// Where a file of the download goes, `None` for one that is not installed. An error for a place where no mod may
     /// put a file, or a copy of VISE's own: those are never installed from a mod.
-    fn place(&self, entry: &str) -> io::Result<Option<PathBuf>> {
+    pub fn place(&self, entry: &str) -> io::Result<Option<PathBuf>> {
         static FOLDERS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)^(mods/|bin/(mods|plugins|scripts|LeonidaExchange)/)")
                 .expect("a fixed pattern")

@@ -1,6 +1,8 @@
 //! Add-ons that load into the game: VISE, FasterMP, Kerosene, the Agility SDK, the mod catalogue, the radio, the mods
 //! folder.
 
+mod add;
+mod added;
 mod agility;
 mod base;
 mod catalog;
@@ -164,6 +166,8 @@ fn clean_up(base: &Base, now: SystemTime) {
         (root, "vise"),
         (root, "kerosene"),
         (&root.join("sixm"), "mods"),
+        // The copy of a file that was looked at before it was added as a mod.
+        (&root.join("addons"), "mod-add"),
     ] {
         remove_left(folder, name, now);
     }
@@ -180,6 +184,8 @@ struct Known {
     /// The key that opens VISE's menu.
     menu_key: String,
     mods: Vec<KnownMod>,
+    /// The file the player may add as a mod, once it was looked at.
+    adding: Option<add::Plan>,
 }
 
 #[derive(Serialize)]
@@ -197,11 +203,13 @@ pub fn refresh(ctx: &Arc<Ctx>) {
     let base = Base::of(ctx);
     let settings = ctx.settings();
     let mods = pins().mods.iter().map(|m| known_mod(&base, m, &settings));
+    let adding = base.session().adding.as_ref().map(|s| s.plan.clone());
     ctx.fact(
         "addons",
         &Known {
             menu_key: vise_menu::shown(&base),
             mods: mods.collect(),
+            adding,
         },
     );
 }
@@ -241,6 +249,32 @@ struct Id {
     id: usize,
 }
 
+/// The number of a look at a file that may become a mod, and the player's tick.
+#[derive(Deserialize)]
+struct Look {
+    id: u64,
+    #[serde(default)]
+    sure: bool,
+}
+
+/// A file was dropped on the window. Only Rust hears its path. One file with the ending of a mod is looked at, as if
+/// it had been picked; nothing is added by it.
+/// The launcher closes.
+pub fn end(ctx: &Arc<Ctx>) {
+    add::end(ctx);
+}
+
+pub fn dropped(ctx: &Arc<Ctx>, paths: &[PathBuf]) {
+    if let [path] = paths
+        && add::is_offered(path)
+    {
+        let path = path.clone();
+        let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| add::pick(ctx, ui, Some(path));
+        // While another job runs the drop does nothing, like a click on a button.
+        let _ = job::start(ctx, "addons.pickMod", work);
+    }
+}
+
 pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
     let base = Base::of(ctx);
     match name {
@@ -275,6 +309,23 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
                 delete::delete_file(&Base::of(ctx), ui, &file).map(|()| None)
             };
             Ok(job::start(ctx, "addons.deleteFile", work)?.into())
+        }
+        "pickMod" => {
+            let work = |ctx: &Arc<Ctx>, ui: &dyn Ui| add::pick(ctx, ui, None);
+            Ok(job::start(ctx, "addons.pickMod", work)?.into())
+        }
+        // Only the copy that was shown, and only with the tick.
+        "addMod" => {
+            let Look { id, sure } = input(value)?;
+            let staged = base.session().adding.clone();
+            let staged = staged.filter(|s| sure && s.plan.id == id);
+            let staged = staged.ok_or(Refusal::Unknown)?;
+            let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| add::confirmed(ctx, ui, &staged);
+            Ok(job::start(ctx, "addons.addMod", work)?.into())
+        }
+        "forgetMod" => {
+            add::forget(ctx, input::<Look>(value)?.id);
+            Ok(Value::Null)
         }
         "openMods" => open_folder(&base.mods()),
         "openScripts" => open_folder(&base.bin().join("scripts")),

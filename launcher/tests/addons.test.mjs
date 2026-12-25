@@ -117,3 +117,34 @@ test("in the preview a mod and a file go after a yes only", async () => {
   assert.deepEqual(preview.actions.files(), files.toSpliced(1, 1));
   assert.throws(() => preview.actions.deleteFile({ id: files.length }, world));
 });
+
+test("in the preview a file is looked at first, and only that look can be added with the tick", async () => {
+  const facts = {};
+  const ended = [];
+  const stage = { step: () => {}, pause: async () => {} };
+  const world = { values: { Mods: "On" }, fact: (name, value) => (facts[name] = value), job: (name, work) => ended.push(work(stage)) };
+  const act = async (name, input) => (preview.actions[name](input, world), ended.pop());
+  preview.refresh(world);
+  assert.equal(facts.addons.adding, null);
+  assert.throws(() => preview.actions.addMod({ id: 1, sure: true }, world));
+  await act("pickMod");
+  preview.refresh(world);
+  const { id, mods: [{ name }] } = facts.addons.adding;
+  const before = [...preview.actions.files()];
+  for (const bad of [{ id }, { id, sure: false }, { id, sure: "yes" }, { id: id + 1, sure: true }]) assert.throws(() => preview.actions.addMod(bad, world), JSON.stringify(bad));
+  assert.deepEqual(preview.actions.files(), before);
+  assert.deepEqual(await act("addMod", { id, sure: true }), { key: "addons.add.done", args: [name] });
+  preview.refresh(world);
+  assert.equal(facts.addons.adding, null);
+  // Mod Order had it turned off, and an add leaves that alone.
+  assert.deepEqual(preview.actions.order().filter((rule) => rule.name === name).map((rule) => rule.on), [false]);
+
+  // Closing the dialog forgets the look, and only that one.
+  await act("pickMod");
+  preview.refresh(world);
+  const next = facts.addons.adding.id;
+  preview.actions.forgetMod({ id }, world);
+  assert.equal(facts.addons.adding.id, next);
+  preview.actions.forgetMod({ id: next }, world);
+  assert.equal(facts.addons.adding, null);
+});

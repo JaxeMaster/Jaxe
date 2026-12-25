@@ -42,7 +42,7 @@ mod window;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
 
 use backend::Backend;
 use cli::Line;
@@ -135,6 +135,15 @@ pub fn run() -> ExitCode {
                 ..
             }
             | RunEvent::ExitRequested { .. } => window::remember(app),
+            // A file dropped on the window. Its path stays here: the page does not listen for it.
+            RunEvent::WindowEvent {
+                event: WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }),
+                ..
+            } => {
+                if let Some(backend) = app.try_state::<Backend>() {
+                    backend.dropped(&paths);
+                }
+            }
             RunEvent::Exit => {
                 if let Some(backend) = app.try_state::<Backend>() {
                     backend.close(STOPPING);

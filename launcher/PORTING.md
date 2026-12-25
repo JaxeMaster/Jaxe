@@ -308,6 +308,9 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] *Delete* on a mod's files: they are in the Recycle Bin and can be restored. Delete a whole mod while a file in
       `bin\plugins` is held: "Could not remove all files", and it works once the file is free. On a drive without a
       Recycle Bin, Windows asks. With `addons\<mod>\files` as a junction, only the junction goes.
+- [ ] *Add Mod* with a real mod, a single file and a zip: version and product are the ones Explorer shows, the game
+      loads it at the next start and *Mod Order* turns it off. Drop the file on the window instead: the same dialog.
+      *Delete Mod* then removes its `.ini` and its folder too.
 - [ ] Neural Rendering: get each package, start with each renderer, import a real model file. Hold `bin\OptiScaler.dll`
       open and press Play: the question names the program. Start once in `jaxe.ps1` with it off: all placed files are
       gone, and the other way round. An older package is updated in the background (BITS) and installed at a later start.
@@ -462,6 +465,15 @@ What the player can notice, or what matters when both launchers work on one inst
   theme they start from, which is what `jaxe.ps1` shows. A theme can only show pictures it holds itself. New `css` or
   layout, or text nobody can read, goes back after 15 seconds unless the player keeps it. The gamepad does not reach
   that question or the editor.
+- **Add Mod** on the *Mods* page, or a `.dll`, `.asi` or `.zip` dropped on the window, adds a mod of the player's own
+  to `<install>\mods`. `jaxe.ps1` has no such thing: there the file is copied by hand. The file is copied to
+  `<install>\addons\jaxe-mod-add-*` first and shown with its size, version, product and SHA-256, and with what it would
+  replace; it is added after a tick and a click, whole or not at all, and never while the game runs. Files of VISE,
+  Kerosene, multiplayer and the catalogue's mods, `order.ini` and names with `=` or `,` are refused. `mods\order.ini`
+  stays the only switch, as in `jaxe.ps1`: nothing is moved to a folder for mods that are off.
+  `<install>\addons\added-mods.json` records what came with a mod (`Foo.ini`, `Foo\`), and *Delete Mod* here removes
+  that too. `jaxe.ps1` does not read the record: its *Delete Mod* removes the one file and leaves the rest, and an
+  entry whose mod is gone is dropped here.
 - **Keys and buttons** are changed on the *Controls* page. `jaxe.ps1` only opens `bindings.ini`. The names of the keys, the
   standard keys, the places of the file and its older versions are the engine's (`gameinput/mnk.rs`, `padcfg.rs`), and
   the tests read them from its source. A change touches the line of its action and nothing else. The page offers only

@@ -1,16 +1,18 @@
-//! Mods to the Recycle Bin: a file the player picks in Delete Mod, and a community mod that Jaxe installed. Nothing goes
-//! without a Yes, and not while the game runs.
+//! Mods to the Recycle Bin: a file the player picks in Delete Mod, with what was added with it, and a community mod that
+//! Jaxe installed. Nothing goes without a Yes, and not while the game runs.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use super::add::Taken;
+use super::added;
 use super::base::Base;
 use super::catalog;
 use super::pins::Mod;
-use super::place::{Slot, remove};
+use super::place::{Slot, files_in, remove};
 use super::turn::Turn;
-use crate::files::is_link;
+use crate::files::{is_link, passes_link, write_whole};
 use crate::shaders::to_recycle_bin;
 use crate::text;
 use crate::text::Text;
@@ -57,15 +59,107 @@ pub fn listed(base: &Base, id: usize) -> Option<PathBuf> {
     base.session().files.get(id).cloned()
 }
 
-/// The button of `Show-DeleteMod`.
+/// Whether a folder has a link somewhere in it, or cannot be read. Links are not followed.
+fn has_link(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    entries.into_iter().any(|entry| {
+        let Ok(kind) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
+            return true;
+        };
+        kind.1.is_symlink() || kind.1.is_dir() && has_link(&kind.0)
+    })
+}
+
+/// How many of the files that go with a mod the question names one by one.
+const NAMED: usize = 12;
+
+/// What is still there of the things that were added with a mod from a file (`add.rs`): the other mods of its package,
+/// its files and the folders that were made for it. Never what a link leads to, and nothing that Jaxe or a community
+/// mod puts there: the record is a file that anyone can change.
+fn added_with(base: &Base, file: &Path) -> Vec<PathBuf> {
+    let Some(package) = added::of(base, file) else {
+        return vec![];
+    };
+    let (mods, taken) = (base.mods(), Taken::new(base));
+    let own = file.file_name().map(|name| name.to_string_lossy());
+    let own = own.map(|name| added::key(&name));
+    let others = package.mods.iter();
+    let others = others.filter(|name| Some(added::key(name)) != own);
+    let mut found = vec![];
+    for with in others.chain(&package.with) {
+        let Some((path, is_folder)) = added::entry(with) else {
+            continue;
+        };
+        let full = mods.join(&path);
+        let theirs = |file: &Path| taken.of_catalogue(file).is_some() || Taken::is_jaxes(file);
+        let is_theirs = match is_folder {
+            // Nor a folder with a link or something of theirs in it.
+            true => {
+                let inside = |dir: &Path| {
+                    let files = files_in(dir).unwrap_or_default();
+                    has_link(dir) || files.iter().any(|f| theirs(&path.join(f)))
+                };
+                taken.has_folder(&path) || !is_link(&full) && full.is_dir() && inside(&full)
+            }
+            false => theirs(&path),
+        };
+        let through_link = full.parent().is_some_and(|p| passes_link(&base.root, p));
+        if through_link || is_theirs || Taken::is_jaxes(&path) || found.contains(&full) {
+            continue;
+        }
+        let is_there = match fs::symlink_metadata(&full) {
+            // No link, which no add has made and which the Recycle Bin might follow.
+            Ok(m) => !m.is_symlink() && m.is_dir() == is_folder,
+            Err(_) => false,
+        };
+        if is_there {
+            found.push(full);
+        }
+    }
+    found
+}
+
+/// The button of `Show-DeleteMod`. A mod that was added from a file goes with what was added with it.
 pub fn delete_file(base: &Base, ui: &dyn Ui, file: &Path) -> Done {
-    sure(ui, vec![text!("msg.deleteMod"), named(file)])?;
+    let with = added_with(base, file);
+    let mut lines = vec![text!("msg.deleteMod"), named(file)];
+    if !with.is_empty() {
+        lines.push(text!("addons.add.goesToo"));
+        lines.extend(with.iter().take(NAMED).map(|path| named(path)));
+        if with.len() > NAMED {
+            lines.push(text!("addons.add.more", &(with.len() - NAMED)));
+        }
+    }
+    sure(ui, lines)?;
     game_closed(base, ui)?;
     // The list and the answer took their time.
     if !is_plain(file) {
         return Err(Stop::Failed(vec![text!("addons.fileChanged"), named(file)]));
     }
-    recycle(file)
+    if added::of(base, file).is_none() {
+        return recycle(file);
+    }
+    let _turn = Turn::wait(base, ui)?;
+    game_closed(base, ui)?;
+    // Only what the question named, and of that what is still as it was. The mod itself goes last: while it is there,
+    // it is in the list, and what failed half way can be tried again.
+    let now = added_with(base, file);
+    for path in with.iter().filter(|path| now.contains(path)) {
+        recycle(path)?;
+    }
+    recycle(file)?;
+    let name = file.file_name().map(|name| name.to_string_lossy());
+    let name = name.unwrap_or_default();
+    let mut left = added::read(base);
+    left.retain(|package| !package.has_mod(&name));
+    // A record that could not be written names files that are gone, which harms nothing.
+    let _ = write_whole(
+        &added::path(base),
+        &added::bytes(added::present(base, left)),
+    );
+    Ok(())
 }
 
 /// `Remove-Addon`: a community mod out of the game, and what was downloaded of it to the Recycle Bin. A file it had
@@ -122,7 +216,7 @@ fn named(path: &Path) -> Text {
     text!("addons.file", &path.display())
 }
 
-fn game_closed(base: &Base, ui: &dyn Ui) -> Done {
+pub fn game_closed(base: &Base, ui: &dyn Ui) -> Done {
     if (base.game_open)() {
         ui.say(Kind::Info, vec![text!("msg.closeModGame")]);
         return Err(Stop::Cancelled);

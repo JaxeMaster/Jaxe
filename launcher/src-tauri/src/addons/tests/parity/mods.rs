@@ -494,6 +494,21 @@ pub fn orders(cases: &mut Vec<Case>, pages: &Pages) {
     );
     add("order, another ending", &[("mods/order.ini", "a.exe=on\n")]);
     add("order, a separator in a name", &[("mods/a,b.dll", "")]);
+    // What Add Mod leaves: ordinary files for the PowerShell launcher, which does not know the record.
+    add(
+        "order, a mod that was added from a file",
+        &[
+            ("mods/order.ini", "Old.dll=off\r\n"),
+            ("mods/Foo.dll", ""),
+            ("mods/Foo.ini", ""),
+            ("mods/Foo/data.bin", ""),
+            ("mods/Foo/inner.dll", ""),
+            (
+                "addons/added-mods.json",
+                r#"{"added":[{"mods":["Foo.dll"],"with":["Foo.ini","Foo/"]}]}"#,
+            ),
+        ],
+    );
 }
 
 pub fn deletions(cases: &mut Vec<Case>, pages: &Pages) {

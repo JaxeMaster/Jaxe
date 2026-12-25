@@ -2,7 +2,7 @@ import catalog from "../../../schema/addons.json" with { type: "json" };
 import type { Refusal } from "../../bridge/types.ts";
 import type { Text } from "../../state/i18n.ts";
 import type { PreviewArea, Stage, World } from "../preview.ts";
-import type { KnownMod } from "./facts.ts";
+import type { AddPlan, KnownMod } from "./facts.ts";
 
 const text = (key: string, ...args: Text["args"]): Text => ({ key, args });
 
@@ -34,6 +34,22 @@ let files = [
   "C:\\Users\\Player\\AppData\\Local\\jaxe\\mods\\prone-firing.asi",
 ];
 
+/** A look at a zip that has all a mod can come with. */
+const sample: Omit<AddPlan, "id"> = {
+  source: "night-traffic-2.1.zip",
+  size: 1_482_240,
+  sha256: "5B1C0E7D2F6A49C3B8E1D4A7F0C3962E8B5D1A4C7F0E3B6D9A2C5F8E1B4D7A0C",
+  mods: [{ name: "night-traffic.asi", size: 2_316_800, version: "2.1.0.0", product: "Night Traffic", sha256: "C4A1F7E09B3D5C286E1A4F7B0D3C69258E1B4D7A0C3F6E9B2D5A8C1F4E7B0D3A" }],
+  with: ["night-traffic\\", "night-traffic.ini"],
+  files: 14,
+  bytes: 3_960_000,
+  replaces: ["mods\\night-traffic.asi", "mods\\night-traffic.ini"],
+  shadows: [],
+  off: ["night-traffic.asi"],
+};
+let adding: AddPlan | null = null;
+let looks = 0;
+
 /** Asks as the backend does: Enter takes the No. */
 async function sure(stage: Stage, ...lines: Text[]): Promise<void> {
   if ((await stage.ask({ kind: "warning", lines, buttons: [text("ui.btn.No"), text("ui.btn.Yes")] })) !== 1) stage.cancel();
@@ -56,7 +72,7 @@ const update = (name: string, end: Text) => (_: never, world: World) =>
   });
 
 export const preview: PreviewArea = {
-  refresh: (world) => world.fact("addons", { menuKey: "F5", mods: catalog.mods.map(({ key }) => mod(world, key)) }),
+  refresh: (world) => world.fact("addons", { menuKey: "F5", mods: catalog.mods.map(({ key }) => mod(world, key)), adding }),
   actions: {
     mod: ({ key }: { key: string }, world) => mod(world, key),
     update: ({ key }: { key: string }, world) => {
@@ -95,6 +111,29 @@ export const preview: PreviewArea = {
     order: () => order,
     saveOrder: (picks: { id: number; on: boolean; needs: string }[]) => {
       order = picks.map(({ id, on, needs }) => ({ name: order[id]!.name, on, needs: needs.trim() }));
+    },
+    pickMod: (_: never, world) =>
+      world.job("addons.pickMod", async (stage) => {
+        stage.step(text("addons.add.reading", sample.source));
+        await stage.pause(500);
+        adding = { ...sample, id: ++looks };
+      }),
+    addMod: ({ id, sure }: { id: number; sure?: boolean }, world) => {
+      const plan = adding;
+      if (!plan || plan.id !== id || sure !== true) throw { kind: "unknown" } satisfies Refusal;
+      return world.job("addons.addMod", async (stage) => {
+        stage.step(text("addons.add.placing"));
+        await stage.pause(400);
+        const names = plan.mods.map(({ name }) => name);
+        files = [...files, ...names.map((name) => `C:\\Games\\jaxe\\mods\\${name}`).filter((file) => !files.includes(file))];
+        order = [...order, ...names.filter((name) => !order.some((rule) => rule.name === name)).map((name) => ({ name, on: true, needs: "" }))];
+        adding = null;
+        return text(isOn(world, "Mods") ? "addons.add.done" : "addons.add.doneOff", names.join(", "));
+      });
+    },
+    forgetMod: ({ id }: { id: number }, world) => {
+      if (adding?.id === id) adding = null;
+      preview.refresh!(world);
     },
     openMods: () => {},
     openScripts: () => {},
