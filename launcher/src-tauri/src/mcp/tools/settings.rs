@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use super::rules::{Use, World, choice_name, named};
 use super::switches::{self, PRIVATE};
 use super::{At, Reply, short};
+use crate::neural::gone;
 use crate::reports::Reading;
 use crate::schema::{Place, schema};
 use crate::settings::Settings;
@@ -131,6 +132,10 @@ pub fn visible(place: &Place, value: String, reading: &Reading) -> String {
 /// Adds why a setting does nothing now, if it does not.
 pub fn add_use(to: &mut Value, world: &World, place: &Place) {
     match world.usable(place) {
+        // It can be changed, so this is no reason of `usable`.
+        Use::Works if gone(place.key, world.settings.get(place.key)).is_some() => {
+            to["no_effect"] = text!("neural.nativeGone").english().into();
+        }
         Use::Works => {}
         Use::NoEffect(why) => to["no_effect"] = why.into(),
         Use::Hidden(why) => to["hidden"] = why.into(),

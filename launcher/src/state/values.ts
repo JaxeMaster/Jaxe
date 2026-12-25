@@ -27,7 +27,10 @@ export function choices(row: Row, values: Values): readonly string[] {
   return [...row.choices.slice(0, -1), own, ...row.choices.slice(-1)];
 }
 
-/** The choice a row shows for the saved values. An unknown value shows as the first choice. */
+/** A choice of AmdNrQuickNr that only the PowerShell launcher has, as in src-tauri/src/neural/quick.rs. Saved, it counts as Off. */
+export const GONE = "Native Mochi";
+
+/** The choice a row shows for the saved values, also the one that is gone. An unknown value shows as the first choice. */
 export function shown(row: Row, values: Values): string {
   let value = values[row.key] ?? defaults[row.key] ?? "";
   if (row.kind === "text") return value.trim();
@@ -40,6 +43,7 @@ export function shown(row: Row, values: Values): string {
     list.find((c) => same(c, value)) ??
     list.find((c) => same(withoutStar(c), plain)) ??
     (row.key === "StreamBudget" ? list.find((c) => c === megabytes(value)) : undefined) ??
+    (row.key === "AmdNrQuickNr" && same(value, GONE) ? GONE : undefined) ??
     list[0] ??
     ""
   );

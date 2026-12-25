@@ -853,7 +853,7 @@
               "key": "AmdNrQuickNr",
               "kind": "combo",
               "base": "Off",
-              "choices": ["Off", "On", "Native Mochi"]
+              "choices": ["Off", "On"]
             },
             {
               "key": "AmdNrQuickPreset",

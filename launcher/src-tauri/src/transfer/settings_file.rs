@@ -7,8 +7,8 @@ use std::path::Path;
 
 use crate::ctx::Ctx;
 use crate::files;
-use crate::hardware::Gen;
 use crate::ini::Document;
+use crate::neural::gone;
 use crate::schema::schema;
 use crate::settings::Settings;
 use crate::ui::Done;
@@ -51,14 +51,15 @@ fn known(key: &str, value: &str) -> Option<String> {
 }
 
 fn listed(key: &str, value: &str) -> Option<String> {
-    pick(schema().choices(key), value).map(|_| value.to_owned())
+    pick(key, value).map(|_| value.to_owned())
 }
 
 /// The choice a value stands for, whatever its case and with or without the star of the best one.
-fn pick<'a>(choices: &'a [String], value: &str) -> Option<&'a String> {
+fn pick(key: &str, value: &str) -> Option<&'static str> {
+    let mut choices = schema().choices(key).iter().map(String::as_str);
     choices
-        .iter()
         .find(|c| same(c, value) || same(without_star(c), without_star(value)))
+        .or_else(|| gone(key, value))
 }
 
 /// `-eq` of two texts.
@@ -78,23 +79,17 @@ fn amount(value: &str) -> Option<String> {
     (plain && digits.parse::<u32>().is_ok_and(|n| n > 0)).then(|| format!("{digits} MB"))
 }
 
-/// Whether this PC's quick selector offers Native Mochi.
-pub(super) fn has_mochi(ctx: &Ctx) -> bool {
-    let hardware = ctx.machine.get();
-    hardware.is_amd && matches!(hardware.generation, Gen::Rdna3 | Gen::Rdna4)
-}
-
 /// The settings of a file that this PC has a choice for, as in `Import-LauncherSettings`: unknown keys and values are
 /// passed over, and of several lines for a key the last good one counts.
-pub fn read(path: &Path, now: &Settings, mochi: bool) -> Done<Vec<(&'static str, String)>> {
+pub fn read(path: &Path, now: &Settings) -> Done<Vec<(&'static str, String)>> {
     let mut bytes = vec![];
     if fs::metadata(path)?.len() <= LARGEST {
         File::open(path)?.take(LARGEST).read_to_end(&mut bytes)?;
     }
-    Ok(accept(&Document::decode(&bytes), now, mochi))
+    Ok(accept(&Document::decode(&bytes), now))
 }
 
-pub(super) fn accept(file: &Document, now: &Settings, mochi: bool) -> Vec<(&'static str, String)> {
+pub(super) fn accept(file: &Document, now: &Settings) -> Vec<(&'static str, String)> {
     let mut accepted: Vec<(&'static str, String)> = vec![];
     for (key, value) in file.entries() {
         let Some((key, current)) = now.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) else {
@@ -105,10 +100,7 @@ pub(super) fn accept(file: &Document, now: &Settings, mochi: bool) -> Vec<(&'sta
         }
         // The player's own amount is in the list of this PC.
         let own = || amount(current).filter(|own| key == "StreamBudget" && same(own, value));
-        let choice = pick(schema().choices(key), value).cloned().or_else(own);
-        let is_offered =
-            |c: &String| key != "AmdNrQuickNr" || c != "Native Mochi" || mochi || same(current, c);
-        let Some(choice) = choice.filter(is_offered) else {
+        let Some(choice) = pick(key, value).map(str::to_owned).or_else(own) else {
             continue;
         };
         accepted.retain(|(k, _)| *k != key);
@@ -152,6 +144,7 @@ pub(super) fn save(ctx: &Ctx, now: &Settings, next: &Settings) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::neural::{GONE, resolve_quick};
 
     fn settings(text: &str) -> Settings {
         Settings::read(&Document::parse(text))
@@ -159,7 +152,7 @@ mod tests {
 
     fn import(now: &str, file: &str) -> (usize, Settings) {
         let now = settings(now);
-        let accepted = accept(&Document::parse(file), &now, false);
+        let accepted = accept(&Document::parse(file), &now);
         (accepted.len(), apply(&now, &accepted))
     }
 
@@ -219,12 +212,16 @@ mod tests {
     }
 
     #[test]
-    fn native_mochi_is_only_taken_where_it_is_offered() {
-        let file = Document::parse("AmdNrQuickNr=native mochi");
-        let taken = |now: &str, mochi| accept(&file, &settings(now), mochi).len();
-        assert_eq!(taken("", false), 0);
-        assert_eq!(taken("", true), 1);
-        assert_eq!(taken("AmdNrQuickNr=Native Mochi", false), 1);
+    fn a_file_with_native_mochi_does_not_turn_amd_nr_on() {
+        let own = settings("AmdNrQuickNr=native mochi\nAmdNrEnabled=On\nAmdNrRuntime=Auto");
+        let file = lines(&own).join("\n");
+        for now in ["", "AmdNrQuickNr=On", "AmdNrQuickNr=Native Mochi"] {
+            let (_, next) = import(now, &file);
+            assert_eq!(next.get("AmdNrQuickNr"), GONE, "{now}");
+            assert!(!resolve_quick(&next).on("AmdNrEnabled"), "{now}");
+        }
+        let (_, next) = import("AmdNrQuickNr=Native Mochi", "Theme=Gold");
+        assert_eq!(next.get("AmdNrQuickNr"), GONE);
     }
 
     #[test]
@@ -234,6 +231,6 @@ mod tests {
         let mut text = "Theme=Gold\n".to_owned();
         text.push_str(&"x".repeat(LARGEST as usize));
         fs::write(&path, text).unwrap();
-        assert_eq!(read(&path, &settings(""), false).unwrap(), []);
+        assert_eq!(read(&path, &settings("")).unwrap(), []);
     }
 }

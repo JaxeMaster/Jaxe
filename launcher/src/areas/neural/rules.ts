@@ -1,14 +1,13 @@
 // The rows of Neural rendering: which are there, and what the quick setup makes of them. Test-NeuralRow,
 // Resolve-AmdNrQuick, Get-NeuralChoices and Update-NeuralView in release/jaxe.ps1.
-import type { Rules, World } from "../../state/rules.ts";
+import type { Rules } from "../../state/rules.ts";
 import { rows } from "../../state/schema.ts";
-import { isOn, type Values } from "../../state/values.ts";
+import { GONE, isOn, type Values } from "../../state/values.ts";
 import type { PackageId, Packages } from "./facts.ts";
 
-const NATIVE = "Native Mochi";
 const same = (a: string | undefined, b: string) => (a ?? "").toLowerCase() === b.toLowerCase();
 
-export const isNative = (values: Values) => same(values.AmdNrQuickNr, NATIVE);
+const isNative = (values: Values) => same(values.AmdNrQuickNr, GONE);
 export const isQuick = (values: Values) => isOn(values, "AmdNrQuickNr");
 
 /** What the preset of the quick setup puts in place of the player's own picks, which stay saved. */
@@ -32,7 +31,7 @@ export function overrides(values: Values): Record<string, string> {
 
 /** The part of the settings that decides about downloads, with the quick setup filled in. */
 function resolved(values: Values): Values {
-  // The runtime inside the engine needs no AMD-NR, but its frame generation can still be on.
+  // AMD-NR stays off with it, but the frame generation of the suite can still be on.
   return isNative(values) ? { ...values, AmdNrEnabled: "Off", AmdNrRuntime: "Off" } : { ...values, ...overrides(values) };
 }
 
@@ -53,31 +52,19 @@ export function isMissing(values: Values, packages: Packages): boolean {
 export const stillNeeded = (packages?: Packages): PackageId[] => (["suite", "mochi", "xess"] as const).filter((id) => !packages?.[id].installed);
 
 /** The packages belong to AMD-NR, so their card goes with its rows. */
-export const hasAmdNr = (values: Values) => !isNative(values) && (isQuick(values) || isOn(values, "AmdNrEnabled"));
-
-const isOffered = ({ values, facts: { hardware } }: World) => isNative(values) || (hardware?.isAmd === true && /^RDNA[34]$/.test(hardware.generation));
+export const hasAmdNr = (values: Values) => isQuick(values) || (isOn(values, "AmdNrEnabled") && !isNative(values));
 
 export const rules: Rules = {
   visible({ key }, { values }) {
     if (key === "AmdNrQuickNr" || rows.get(key)?.page.key !== "Neural") return;
-    if (key === "AmdNrQuickPreset") return isQuick(values) || isNative(values);
-    if (isNative(values)) return same(values.AmdNrQuickPreset, "Custom") && ["AmdNrPlacement", "AmdNrWorkingScale", "AmdNrInterleave"].includes(key);
-    return hasAmdNr(values);
+    return key === "AmdNrQuickPreset" ? isQuick(values) : hasAmdNr(values);
   },
   availability({ key }, { values }) {
     if (key !== "AmdNrRuntime" && key in overrides(values)) return { enabled: false };
+    if (key === "AmdNrQuickNr" && isNative(values)) return { enabled: true, why: "neural.nativeGone" };
     return;
   },
-  shown({ key }, { values }) {
-    // Adaptive belongs to AMD-NR. It stays saved, and does what Off does.
-    if (key === "AmdNrInterleave" && isNative(values) && same(values[key], "Adaptive")) return "Off";
-    return overrides(values)[key];
-  },
+  shown: ({ key }, { values }) => overrides(values)[key],
   counts: ({ key }, { values }) => (key in overrides(values) ? false : undefined),
-  offers({ key }, choices, world) {
-    if (key === "AmdNrQuickNr" && !isOffered(world)) return choices.filter((choice) => choice !== NATIVE);
-    if (key === "AmdNrRuntime" && isQuick(world.values)) return choices.filter((choice) => choice !== "Off");
-    if (key === "AmdNrInterleave" && isNative(world.values)) return choices.filter((choice) => choice !== "Adaptive");
-    return choices;
-  },
+  offers: ({ key }, choices, { values }) => (key === "AmdNrRuntime" && isQuick(values) ? choices.filter((choice) => choice !== "Off") : choices),
 };

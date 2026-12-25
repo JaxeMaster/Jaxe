@@ -375,7 +375,7 @@ fn advanced_switches(cases: &mut Vec<Case>) {
                     rust_log: if pc == 7 { "info" } else { "" },
                     ..Case::default()
                 };
-                let quick = if pc == 1 { "Native Mochi" } else { "Off" };
+                let quick = if pc % 3 == 1 { "Native Mochi" } else { "Off" };
                 let settings = [
                     ("Extra", *extra),
                     ("AmdNrQuickNr", quick),

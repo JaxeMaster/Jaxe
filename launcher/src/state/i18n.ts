@@ -76,7 +76,6 @@ export function choiceText(key: string, value: string): string {
   if (key === "Theme" || key === "Language") return value;
   if (key === "FlickerProtection") return t(`shadow.${value}`);
   if (key === "AmdNrQuickNr" && value === "On") return "AMD-NR";
-  if (key === "AmdNrQuickNr" && value === "Native Mochi") return t("nr.native");
   if (rows.get(key)?.row.kind === "slider" && value !== "Default") return sliderText(key, value);
   if (code === "en") return value;
   const plain = withoutStar(value);

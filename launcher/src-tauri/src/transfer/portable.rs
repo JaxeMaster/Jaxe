@@ -88,14 +88,14 @@ pub fn export(ctx: &Ctx, path: &Path) -> Done {
         "Files": texts,
         "Profile": settings.get("Profile"),
         "Launcher": settings_file::lines(&settings),
-        "Slots": shared_slots(&slots, &settings, settings_file::has_mochi(ctx)),
+        "Slots": shared_slots(&slots, &settings),
     });
     let text = serde_json::to_string_pretty(&profile).map_err(io::Error::other)?;
     Ok(files::write_new(path, text.as_bytes())?)
 }
 
 /// `Get-PortableSlots`: the saved setups with choices only, without the switches and notes a slot may also hold.
-fn shared_slots(slots: &Value, settings: &Settings, mochi: bool) -> Map<String, Value> {
+fn shared_slots(slots: &Value, settings: &Settings) -> Map<String, Value> {
     let mut shared = Map::new();
     for name in (1..=5).map(|number| format!("Slot{number}")) {
         let Some(values) = slots[&name]["Settings"].as_object() else {
@@ -107,7 +107,7 @@ fn shared_slots(slots: &Value, settings: &Settings, mochi: bool) -> Map<String, 
                 Value::String(text) => text.clone(),
                 other => other.to_string(),
             };
-            if let Some(key) = is_choice(key, &value, settings, mochi) {
+            if let Some(key) = is_choice(key, &value, settings) {
                 kept.insert(key.to_owned(), value.into());
             }
         }
@@ -125,12 +125,12 @@ fn shared_slots(slots: &Value, settings: &Settings, mochi: bool) -> Map<String, 
 }
 
 /// The key as the launcher writes it, when `value` is one of its choices.
-fn is_choice(key: &str, value: &str, settings: &Settings, mochi: bool) -> Option<&'static str> {
+fn is_choice(key: &str, value: &str, settings: &Settings) -> Option<&'static str> {
     if key.eq_ignore_ascii_case("CrashData") {
         return None;
     }
     let line = Document::parse(&format!("{key}={value}"));
-    let (key, choice) = settings_file::accept(&line, settings, mochi).pop()?;
+    let (key, choice) = settings_file::accept(&line, settings).pop()?;
     same(&choice, value).then_some(key)
 }
 
@@ -157,8 +157,7 @@ pub fn import(ctx: &Ctx, path: &Path) -> Done<PathBuf> {
         Value::Array(lines) => lines.iter().filter_map(Value::as_str).collect(),
         _ => vec![],
     };
-    let mochi = settings_file::has_mochi(ctx);
-    let accepted = settings_file::accept(&Document::parse(&lines.join("\n")), &now, mochi);
+    let accepted = settings_file::accept(&Document::parse(&lines.join("\n")), &now);
     if accepted.is_empty() {
         return Err(text!("transfer.noSettings").into());
     }
@@ -170,7 +169,7 @@ pub fn import(ctx: &Ctx, path: &Path) -> Done<PathBuf> {
         next.set("Profile", name);
     }
 
-    let slots = shared_slots(&profile["Slots"], &now, mochi);
+    let slots = shared_slots(&profile["Slots"], &now);
     if !slots.is_empty() {
         let text = serde_json::to_string_pretty(&slots).map_err(io::Error::other)?;
         pending.push((slots_file(ctx), text));

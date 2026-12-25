@@ -297,6 +297,23 @@ fn without_names(text: &str) -> String {
     names.replace_all(text, "${1}${2}<new>").into_owned()
 }
 
+/// This launcher does not have Native Mochi: its switch is never there, and the summary always says the same about it.
+fn without_native_mochi(text: &str) -> String {
+    static SUMMARY: OnceLock<Regex> = OnceLock::new();
+    let summary = SUMMARY.get_or_init(|| {
+        let pattern = r", Native Mochi (?:unavailable \(needs [^)]+\)|needs FSR or XeSS|\([^)]+\))";
+        Regex::new(pattern).unwrap()
+    });
+    // The preview of either says that it ignores one of the player's own.
+    let lines = text
+        .split(PART)
+        .filter(|line| !line.contains("JAXE_NATIVE_NR=") || line.starts_with("[ignored] "));
+    let lines = lines.collect::<Vec<_>>().join(&PART.to_string());
+    summary
+        .replace_all(&lines, ", Native Mochi unavailable")
+        .into_owned()
+}
+
 /// The first line that is different, `None` when there is none.
 fn difference(name: &str, there: &str, here: &str) -> Option<String> {
     let (there, here) = (without_names(there), without_names(here));
@@ -350,7 +367,10 @@ fn every_plan_is_the_one_of_the_powershell_launcher() {
         }
         // What the quick neural setup changes.
         let quick_neural = parts[1];
-        let there: Fields = parts[2..].iter().map(|part| (*part).to_owned()).collect();
+        let there: Fields = parts[2..]
+            .iter()
+            .map(|part| without_native_mochi(part))
+            .collect();
         assert_eq!(there.len(), FIELDS.len(), "{answer}");
         let here = here(ctx, &pcs, case);
         for ((name, there), here) in FIELDS.iter().zip(&there).zip(&here) {
@@ -447,9 +467,9 @@ fn every_branch_was_seen(cases: &[Case], answers: &[String]) {
         "Radeon lighting unavailable",
         "PS5 Pro requires the newest engine",
         "TAA kept on (frame gen)",
-        "Native Mochi needs FSR or XeSS",
-        "Native Mochi unavailable",
-        "JAXE_NATIVE_NR=post,",
+        ", Native Mochi unavailable (needs",
+        ", Native Mochi (",
+        "[ignored] JAXE_NATIVE_NR=",
         "Ryzen on",
         "Ryzen off",
         "overridden",

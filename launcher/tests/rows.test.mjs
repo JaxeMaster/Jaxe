@@ -10,7 +10,7 @@ import { choiceText, setLanguage } from "../src/state/i18n.ts";
 import * as rules from "../src/state/rules.ts";
 import { defaults, rows, schema } from "../src/state/schema.ts";
 import { slide } from "../src/state/slide.ts";
-import { picked, resetChanges, shown } from "../src/state/values.ts";
+import { GONE, picked, resetChanges, shown } from "../src/state/values.ts";
 import { runScript } from "../tools/powershell.mjs";
 
 const row = (key) => rows.get(key).row;
@@ -109,7 +109,7 @@ test("a slider goes to and from the profile the same way", () => {
 test("every choice reads the same, in English and in another language", async () => {
   for (const language of new Set(theirs.texts.map(([name]) => name))) {
     await setLanguage(language);
-    differences(theirs.texts.filter(([name]) => name === language).map(([, key, choice, real]) => ({ language, key, choice, ours: choiceText(key, choice), real })));
+    differences(theirs.texts.filter(([name, , choice]) => name === language && choice !== GONE).map(([, key, choice, real]) => ({ language, key, choice, ours: choiceText(key, choice), real })));
   }
   await setLanguage("English");
 });

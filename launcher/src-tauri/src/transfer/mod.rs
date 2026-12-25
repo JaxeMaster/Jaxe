@@ -92,7 +92,7 @@ fn import_settings(ctx: &Ctx, ui: &dyn Ui) -> Done<Text> {
         })
         .ok_or(Stop::Cancelled)?;
     let now = ctx.settings();
-    let accepted = settings_file::read(&path, &now, settings_file::has_mochi(ctx))?;
+    let accepted = settings_file::read(&path, &now)?;
     if accepted.is_empty() {
         return Err(text!("transfer.nothing").into());
     }

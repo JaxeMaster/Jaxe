@@ -44,6 +44,9 @@ fn cases() -> Vec<(String, String)> {
              CrashReports=Always\nCrashData=Next game\nUltrawide=3440x1440 (21:9)\nNope=1\n=1\n # x\n",
         ),
         ("CrashData=On", ""),
+        // Gone, but what it kept off must stay off.
+        ("AmdNrQuickNr=On", "amdnrquicknr=native mochi\nAmdNrEnabled=On"),
+        ("AmdNrQuickNr=Native Mochi\nAmdNrEnabled=On", "Theme=Gold"),
         ("CrashData=Next game\nCrashReports=Never", "just text"),
     ]
     .into_iter()
@@ -183,7 +186,7 @@ fn a_file_of_either_launcher_is_read_by_the_other_with_the_same_result() {
             text_of(&case(i, ".export.ini")),
             "export of {what:?}"
         );
-        let accepted = read_settings(&case(i, ".import.ini"), now, true).unwrap();
+        let accepted = read_settings(&case(i, ".import.ini"), now).unwrap();
         let next = apply_settings(now, &accepted);
         let theirs = json(&case(i, ".json"));
         assert_eq!(theirs["Count"], accepted.len(), "import of {what:?}");

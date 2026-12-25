@@ -2,8 +2,8 @@
 //! has: models that AMD-NR Launcher prepared, or the player's own `nvngx_dlssnr.dll`, from which the extractor of the
 //! Mochi package makes them on this PC.
 
-use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::thread::sleep;
@@ -20,9 +20,6 @@ use super::place;
 
 /// How long an extractor may take.
 const LIMIT: Duration = Duration::from_secs(90);
-
-/// The two models the native runtime takes.
-const NATIVE: [&str; 2] = ["CC_SMALL_FP8.bin", "CC_SILVER_AARDWOLD.bin"];
 
 /// `Test-AmdNrFile`: there and not empty.
 pub fn is_file(path: &Path) -> bool {
@@ -84,54 +81,6 @@ pub fn models_in(dir: &Path) -> Vec<PathBuf> {
     };
     let files = walk(dir, 1).into_iter();
     files.filter(|f| is_file(f) && is_model(f)).collect()
-}
-
-/// `Test-NativeModel`: whether the index of an `NRMODEL1` pack fits its size, which a copy cut short does not. The
-/// weights are not read.
-pub fn is_native_model(path: &Path) -> bool {
-    let check = || -> io::Result<bool> {
-        let file = File::open(path)?;
-        let size = file.metadata()?.len();
-        let mut file = BufReader::new(file);
-        let mut magic = [0; 8];
-        file.read_exact(&mut magic)?;
-        let count = read_u32(&mut file)?;
-        if magic != *b"NRMODEL1" || !(1..=65536).contains(&count) || read_u32(&mut file)? != 0 {
-            return Ok(false);
-        }
-        let (mut first, mut end) = (size, 0u64);
-        for i in 0..count {
-            let name = read_u32(&mut file)?;
-            if !(1..=4096).contains(&name) {
-                return Ok(false);
-            }
-            file.seek_relative(i64::from(name))?;
-            let (offset, length) = (read_u64(&mut file)?, read_u64(&mut file)?);
-            if i == 0 {
-                first = offset;
-            }
-            if length > 0 {
-                if offset < end || offset > size || length > size - offset {
-                    return Ok(false);
-                }
-                end = offset + length;
-            }
-        }
-        Ok(file.stream_position()? <= first && end == size)
-    };
-    check().unwrap_or(false)
-}
-
-fn read_u32(from: &mut impl Read) -> io::Result<u32> {
-    let mut bytes = [0; 4];
-    from.read_exact(&mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
-}
-
-fn read_u64(from: &mut impl Read) -> io::Result<u64> {
-    let mut bytes = [0; 8];
-    from.read_exact(&mut bytes)?;
-    Ok(u64::from_le_bytes(bytes))
 }
 
 impl Kit {
@@ -219,29 +168,8 @@ impl Kit {
 
     /// `New-AmdNrModels`: makes the models from the player's DLL.
     pub fn new_models(&self, ui: &dyn Ui, input: &Path) -> Done<bool> {
-        self.extract(ui, &self.extractor(), self.pins.extractor, input, |made| {
-            self.copy_models(made)?;
-            Ok(self.has_weights())
-        })
-    }
-
-    /// `New-AmdNrModels -Native`.
-    pub fn new_native_models(&self, ui: &dyn Ui, input: &Path) -> Done<bool> {
-        let tool = self.native().join("dlssnr_extract_model.exe");
-        self.extract(ui, &tool, self.pins.native_extractor, input, |made| {
-            self.import_native(Some(made))
-        })
-    }
-
-    fn extract(
-        &self,
-        ui: &dyn Ui,
-        tool: &Path,
-        sha: &str,
-        input: &Path,
-        take: impl FnOnce(&Path) -> io::Result<bool>,
-    ) -> Done<bool> {
-        if !has_sha(tool, sha) {
+        let tool = &self.extractor();
+        if !self.is_extractor() {
             return Ok(false);
         }
         ui.step(crate::text!("neural.models"), None);
@@ -262,40 +190,7 @@ impl Kit {
         if !wait(ui, &mut run)? {
             return Ok(false);
         }
-        Ok(take(made.path()).unwrap_or(false))
-    }
-
-    /// `Import-NativeModel`: one of the two base networks into `bin\nr`, from `from` or because it is there already.
-    /// Never a proxy, shaders or a delta from another runtime.
-    pub fn import_native(&self, from: Option<&Path>) -> io::Result<bool> {
-        let dir = self.native().join("dlssnr-amd");
-        for name in NATIVE {
-            let target = dir.join(name);
-            if is_native_model(&target) {
-                return Ok(true);
-            }
-            let Some(source) = from.map(|f| f.join(name)).filter(|f| is_native_model(f)) else {
-                continue;
-            };
-            fs::create_dir_all(&dir)?;
-            place::copy(&source, &target)?;
-            if is_native_model(&target) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    /// From the folders where a model may already be.
-    pub fn find_native_model(&self) -> bool {
-        let folders = [
-            None,
-            Some(self.amdnr_models()),
-            Some(self.bin.join("dlssnr-amd")),
-        ];
-        folders
-            .iter()
-            .any(|from| self.import_native(from.as_deref()).unwrap_or(false))
+        Ok(self.copy_models(made.path()).is_ok() && self.has_weights())
     }
 }
 

@@ -58,8 +58,6 @@ pub fn zip(files: &[(&str, &str)]) -> Vec<u8> {
 pub struct Packages {
     pub files: Vec<(&'static str, Vec<u8>)>,
     /// Of files inside of the packages, and of the player's own DLL.
-    pub native_dll: &'static str,
-    pub native_extractor: &'static str,
     pub extractor: &'static str,
     pub input: &'static str,
 }
@@ -93,9 +91,6 @@ impl Packages {
             launcher: file("launcher.exe", PINS.launcher),
             xess: file("xess.zip", PINS.xess),
             anr: file("anr.zip", PINS.anr),
-            native: file("native.zip", PINS.native),
-            native_dll: sha(&bytes(self.native_dll)),
-            native_extractor: sha(&bytes(self.native_extractor)),
             extractor: sha(&bytes(self.extractor)),
             inputs: [sha(&bytes(self.input)), PINS.inputs[1]],
         }
@@ -344,9 +339,6 @@ impl Twin {
                 "Launcher": file(&pins.launcher),
                 "Xess": file(&pins.xess),
                 "Anr": file(&pins.anr),
-                "Native": file(&pins.native),
-                "NativeDll": pins.native_dll,
-                "NativeExtractor": pins.native_extractor,
                 "Extractor": pins.extractor,
                 "Inputs": pins.inputs,
             },
@@ -689,7 +681,6 @@ fn check_pins(theirs: &Value) {
         ("AmdNrLauncher", PINS.launcher),
         ("Xess", PINS.xess),
         ("Anr", PINS.anr),
-        ("NativeNr", PINS.native),
     ] {
         let theirs = ["Ver", "Url", "Sha"].map(|part| theirs[format!("{name}{part}")].as_str());
         assert_eq!(
@@ -698,8 +689,6 @@ fn check_pins(theirs: &Value) {
             "{name}"
         );
     }
-    assert_eq!(theirs["NativeNrDllSha"], PINS.native_dll);
-    assert_eq!(theirs["NativeNrExtractorSha"], PINS.native_extractor);
     assert_eq!(theirs["AmdNrExtractorSha"], PINS.extractor);
     assert_eq!(theirs["AmdNrInputSha"], json!(PINS.inputs));
 }

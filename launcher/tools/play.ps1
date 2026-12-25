@@ -35,6 +35,7 @@ foreach ($row in $schema.pages.sections.rows) {
     if (!$row.choices.Count) { continue }
     $choices[$row.key] = [string[]]$row.choices; $script:uiRows[$row.key] = @{ Kind = ''; Base = $row.base }
 }
+$choices.AmdNrQuickNr += 'Native Mochi' # Which pnpm sync leaves out.
 function TL($key, $en) { $en }
 function Show-Toast($text, $glyph) { [void]$script:said.Add("$glyph $text") }
 function Show-Msg($text, $buttons = 'OK', $icon = 'Information') { [void]$script:said.Add("$icon $text"); 'OK' }

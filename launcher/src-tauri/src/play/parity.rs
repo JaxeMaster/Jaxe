@@ -356,14 +356,15 @@ fn the_cache_is_measured_and_mods_are_counted_alike(both: &Both) {
 
 const PICKED: &str = "Theme=Gold\r\nProfile=RX 7000\r\nProfileRules=Updated\r\nResolution=1440P\r\nConsole=Series X\r\n\
     D_texture_detail=full\r\nD_lod_scale=\u{2605} 1.5\r\nStreamBudget=1650\r\nUpscaler=Nonsense\r\nCrashData=Next game\r\n\
-    Extra=JAXE_A=1;;JAXE_INPUT_SCRIPT=x;JAXE_B=2\r\nFrameGen=xess 2x\r\nOverlay=On\r\nShaderOptimizer=PLACE\r\n";
+    Extra=JAXE_A=1;;JAXE_INPUT_SCRIPT=x;JAXE_B=2\r\nFrameGen=xess 2x\r\nOverlay=On\r\nShaderOptimizer=PLACE\r\n\
+    AmdNrQuickNr=native mochi\r\nAmdNrEnabled=On\r\n";
 
 const STORED: &str = r#"{
     "Slot1": { "Profile": "RX 6000", "Extra": "JAXE_C=3;;JAXE_INPUT_SCRIPT=y", "Saved": "2026-11-01T10:00:00",
         "Settings": { "Resolution": "4K", "Theme": "Synth", "Language": "Deutsch", "AutoHideHelp": "On", "console": "\u2605 Series S",
             "D_texture_detail": "FULL", "StreamBudget": "1750 mb", "Upscaler": "DLSS", "Overlay": "Off", "Newer": "1", "ProfileRules": "Updated" } },
-    "slot2": { "Profile": "Ultra", "Settings": { "StreamBudget": "0", "ShaderOptimizer": "Combined" }, "Name": "Old one" },
-    "Slot3": { "Profile": "auto", "Extra": null, "Settings": {} },
+    "slot2": { "Profile": "Ultra", "Settings": { "StreamBudget": "0", "ShaderOptimizer": "Combined", "AmdNrQuickNr": "On" }, "Name": "Old one" },
+    "Slot3": { "Profile": "auto", "Extra": null, "Settings": { "AmdNrQuickNr": "Native mochi", "AmdNrEnabled": "On" } },
     "Slot4": null,
     "Other": { "kept": [1, 2.5, "x"] }
 }"#;

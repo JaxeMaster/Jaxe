@@ -54,7 +54,6 @@ pub fn notice_picks(kit: &Kit, settings: &Settings) {
 
 /// What is missing for a runtime.
 struct State {
-    native: bool,
     mochi: bool,
     /// There is a model.
     model: bool,
@@ -69,10 +68,8 @@ pub fn initialize(kit: &Kit, ui: &dyn Ui, runtime: &str, engine: &str) -> Done<R
     if is_off(runtime) || kit.has_alternative(runtime) {
         return Ok(Ready::Ready);
     }
-    let native = runtime.eq_ignore_ascii_case("Native Mochi");
     let mut state = State {
-        native,
-        mochi: native || is_mochi(runtime),
+        mochi: is_mochi(runtime),
         model: false,
         input: None,
         package: false,
@@ -110,31 +107,17 @@ pub fn initialize(kit: &Kit, ui: &dyn Ui, runtime: &str, engine: &str) -> Done<R
 
 /// Finds or makes what the runtime needs from what is on this PC. Whether that is all.
 fn look(kit: &Kit, ui: &dyn Ui, state: &mut State) -> Done<bool> {
-    if state.native {
-        state.package = !kit.is_native_runtime(&kit.native());
-        state.model = kit.find_native_model();
-    } else {
-        state.model = kit.has_weights() || kit.import_weights();
-        let runtime = "MochizukiNrRuntime.dll";
-        state.package = !kit.has_mochi() && !is_file(&kit.bin.join(runtime));
-    }
+    state.model = kit.has_weights() || kit.import_weights();
+    let runtime = "MochizukiNrRuntime.dll";
+    state.package = !kit.has_mochi() && !is_file(&kit.bin.join(runtime));
     if state.model {
         return Ok(!state.package);
     }
     state.input = kit.find_input();
-    if !state.native {
-        state.package = state.package || !kit.is_extractor();
-    }
+    state.package = state.package || !kit.is_extractor();
     match &state.input {
-        Some(input) if !state.package => make(kit, ui, state.native, input),
+        Some(input) if !state.package => kit.new_models(ui, input),
         _ => Ok(false),
-    }
-}
-
-fn make(kit: &Kit, ui: &dyn Ui, native: bool, input: &std::path::Path) -> Done<bool> {
-    match native {
-        true => kit.new_native_models(ui, input),
-        false => kit.new_models(ui, input),
     }
 }
 
@@ -158,23 +141,9 @@ fn choose(kit: &Kit, ui: &dyn Ui) -> Done<PathBuf> {
 fn finish(kit: &Kit, ui: &dyn Ui, state: &State) -> Done<Ready> {
     let make = || match &state.input {
         _ if state.model => Ok(true),
-        Some(input) => make(kit, ui, state.native, input),
+        Some(input) => kit.new_models(ui, input),
         None => Ok(false),
     };
-    if state.native {
-        let tell = |text| {
-            ui.say(Kind::Warning, vec![text]);
-            Ok(Ready::Skip)
-        };
-        if state.package && !kit.get_native(ui)? {
-            return tell(text!("neural.nativeFailed"));
-        }
-        ui.check()?;
-        if kit.is_native_runtime(&kit.native()) && make()? {
-            return Ok(Ready::Ready);
-        }
-        return tell(text!("neural.nativeNoModel"));
-    }
     if state.package && !get::package(kit, ui, Id::Mochi, false)? {
         return Err(Stop::Cancelled);
     }
@@ -222,43 +191,28 @@ fn question(
         () if state.mochi => text!("neural.noModel"),
         () => text!("neural.noRuntime", runtime),
     });
-    if state.native {
-        lines.push(match () {
-            () if install => text!("neural.nativeGet"),
-            () if state.package => text!("neural.nativeChooseGet"),
-            () => text!("neural.nativeChoose"),
+    if install {
+        lines.push(text!("neural.mochiGet"));
+    } else if state.mochi {
+        lines.push(text!("neural.useLauncher", engine));
+        lines.push(match state.package {
+            true => text!("neural.chooseGet"),
+            false => text!("neural.choose"),
         });
-        lines.push(text!("nr.skip"));
     } else {
-        if install {
-            lines.push(text!("neural.mochiGet"));
-        } else if state.mochi {
-            lines.push(text!("neural.useLauncher", engine));
-            lines.push(match state.package {
-                true => text!("neural.chooseGet"),
-                false => text!("neural.choose"),
-            });
-        } else {
-            lines.push(text!("neural.useLauncherFor", engine, runtime));
-        }
-        lines.push(text!("neural.without"));
+        lines.push(text!("neural.useLauncherFor", engine, runtime));
     }
+    lines.push(text!("neural.without"));
 
     let mut buttons = vec![];
     if install {
-        let label = match state.native {
-            true => text!("neural.btn.native"),
-            false => text!("neural.btn.mochi"),
-        };
-        buttons.push((Choice::Install, label));
+        buttons.push((Choice::Install, text!("neural.btn.mochi")));
     } else {
-        if !state.native {
-            let label = match kit.has_launcher() {
-                true => text!("nr.btn.lchOn"),
-                false => text!("neural.btn.launcher"),
-            };
-            buttons.push((Choice::Launcher, label));
-        }
+        let label = match kit.has_launcher() {
+            true => text!("nr.btn.lchOn"),
+            false => text!("neural.btn.launcher"),
+        };
+        buttons.push((Choice::Launcher, label));
         if state.mochi {
             buttons.push((Choice::File, text!("neural.btn.choose")));
         }

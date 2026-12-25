@@ -5,14 +5,14 @@ use crate::launch::{Plan, Run};
 use crate::pairs::Pairs;
 use crate::settings::Settings;
 use crate::text;
-use crate::ui::{Done, Kind, Stop, Ui};
+use crate::ui::{Done, Kind, Ui};
 
 use super::Kit;
 use super::amdnr::{self, is_off};
 use super::fetch::Transfers;
 use super::opti::{self, Placed};
 use super::packages::Id;
-use super::setup::{self, Ready};
+use super::quick::GONE;
 
 const XESS_FG: &str = "JAXE_XESS_FG";
 const UNCAPPED: &str = "JAXE_XESS_FG_UNCAPPED";
@@ -60,6 +60,9 @@ impl Start<'_> {
             || plan.amdnr.as_ref().is_some_and(is_xefg);
         let needs_anr = has_mode(plan, "anr");
         let is_play = !self.run.is_bench() && self.run != Run::Tune;
+        if is_play && !ui.is_console() && self.settings.is("AmdNrQuickNr", GONE) {
+            ui.toast("E946", text!("neural.nativeGone"));
+        }
         if is_play && (needs_xess || needs_anr || plan.amdnr.is_some()) {
             let amdnr = plan.amdnr.as_ref();
             kit.update_for_play(ui, self.transfers, needs_xess, needs_anr, amdnr)?;
@@ -89,7 +92,7 @@ impl Start<'_> {
         if placed != Placed::Ours {
             self.without_opti(plan, placed);
         }
-        self.native(plan, placed)
+        Ok(())
     }
 
     /// FSR's frame generation at 2x in place of a pick that is not there.
@@ -181,34 +184,5 @@ impl Start<'_> {
             }
             self.use_fsr(plan);
         }
-    }
-
-    /// Native Mochi: the engine loads it itself, without a proxy.
-    fn native(&self, plan: &mut Plan, placed: Placed) -> Done {
-        let Self { kit, ui, .. } = *self;
-        if plan.env.text("JAXE_NATIVE_NR").is_empty() {
-            return Ok(());
-        }
-        let ready = if placed != Placed::Ours && kit.opti_ini().exists() {
-            if !ui.is_console() {
-                ui.toast("E946", text!("neural.nativeOwn"));
-            }
-            Ready::Skip
-        } else if self.run == Run::Tune {
-            Ready::Skip
-        } else {
-            match setup::initialize(kit, ui, "Native Mochi", self.engine) {
-                Err(Stop::Cancelled) => return Err(Stop::Cancelled),
-                // The game is no less playable without it.
-                Err(Stop::Failed(_)) => Ready::Skip,
-                Ok(ready) => ready,
-            }
-        };
-        ui.check()?;
-        if ready != Ready::Ready {
-            plan.env.remove("JAXE_NATIVE_NR");
-            plan.summary += ", Native Mochi skipped";
-        }
-        Ok(())
     }
 }

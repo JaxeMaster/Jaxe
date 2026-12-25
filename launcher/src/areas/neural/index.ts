@@ -1,10 +1,8 @@
-// Neural rendering: AMD-NR, native Mochi, XeSS and ANR. The Rust side is src-tauri/src/neural.
-import { adjust, t } from "../../state/i18n.ts";
+// Neural rendering: AMD-NR, XeSS and ANR. The Rust side is src-tauri/src/neural.
 import type { Area } from "../area.ts";
 import { managedHint, packagesCard } from "./card.ts";
 import { followPicks, install } from "./downloads.ts";
 import type {} from "./facts.ts";
-import { isNative } from "./rules.ts";
 
 export const area: Area = {
   below: { "Neural/Quick setup": [managedHint, packagesCard] },
@@ -17,8 +15,6 @@ export const area: Area = {
     "Get ANR FG": { run: (app) => app.job("neural.anr") },
   },
   start(app, signal) {
-    // The presets do something else in the engine's own runtime.
-    adjust("help.AmdNrQuickPreset", (text) => (isNative(app.settings.values) ? t("nr.nativePreset") : text));
     followPicks(app, signal);
   },
 };

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::hardware::Gen;
 use crate::ini::Document;
 use crate::testing;
 
@@ -48,6 +49,7 @@ fn value(numbers: &mut Numbers, place: &Place) -> String {
         ("StreamBudget", 0) => "1650".to_owned(),
         ("StreamBudget", 1) => "0 MB".to_owned(),
         ("StreamBudget", 2) => "2050 mb".to_owned(),
+        ("AmdNrQuickNr", 3..=5) => GONE.to_owned(),
         (_, 0) => "nonsense".to_owned(),
         (_, 1) => place.choices[numbers.below(place.choices.len())].to_uppercase(),
         (_, 2) => without_star(&place.choices[numbers.below(place.choices.len())]).to_owned(),

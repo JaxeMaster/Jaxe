@@ -115,17 +115,7 @@ Enabled = auto
 
 /// A program that makes a model: an `NRMODEL1` pack with one entry of four bytes. Refuses a DLL that says so.
 fn extractor() -> &'static str {
-    program(
-        EXTRACTOR,
-        &EXTRACTOR_ON_WINDOWS.replace("NAME", "CC_SMALL_FP8.bin"),
-    )
-}
-
-fn native_extractor() -> &'static str {
-    program(
-        NATIVE_EXTRACTOR,
-        &EXTRACTOR_ON_WINDOWS.replace("NAME", "CC_SILVER_AARDWOLD.bin"),
-    )
+    program(EXTRACTOR, EXTRACTOR_ON_WINDOWS)
 }
 
 /// A stand-in for a program: this script, or on Windows what the C# source makes, with a character for each byte.
@@ -141,17 +131,12 @@ const EXTRACTOR: &str = "#!/bin/sh
 case \"$(cat \"$1\")\" in *refused*) exit 3 ;; esac
 printf 'NRMODEL1\\001\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000a\\045\\000\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000data' > \"$2/CC_SMALL_FP8.bin\"
 ";
-const NATIVE_EXTRACTOR: &str = "#!/bin/sh
-# native
-case \"$(cat \"$1\")\" in *refused*) exit 3 ;; esac
-printf 'NRMODEL1\\001\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000a\\045\\000\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000data' > \"$2/CC_SILVER_AARDWOLD.bin\"
-";
 const EXTRACTOR_ON_WINDOWS: &str = r#"using System.IO;
 class Program {
     static int Main(string[] a) {
         if (File.ReadAllText(a[0]).Contains("refused")) return 3;
         var made = "NRMODEL1\u0001\0\0\0\0\0\0\0\u0001\0\0\0a\u0025\0\0\0\0\0\0\0\u0004\0\0\0\0\0\0\0data";
-        File.WriteAllBytes(Path.Combine(a[1], "NAME"), System.Text.Encoding.ASCII.GetBytes(made));
+        File.WriteAllBytes(Path.Combine(a[1], "CC_SMALL_FP8.bin"), System.Text.Encoding.ASCII.GetBytes(made));
         return 0;
     }
 }"#;
@@ -200,13 +185,6 @@ pub fn packages() -> Packages {
         ("Apex Neural Rendering FG/dlssg/nr_fg.ini", "theirs"),
         ("Apex Neural Rendering FG/readme.txt", "read"),
     ];
-    let native = [
-        ("nr/vodka_nr.dll", "native dll"),
-        ("nr/dlssnr_extract_model.exe", native_extractor()),
-        ("nr/licenses/a.txt", "licence"),
-        ("nr/dlssnr-amd/aco/rdna3/d3d12_outer.nra", "3"),
-        ("nr/dlssnr-amd/aco/rdna4/d3d12_outer.nra", "4"),
-    ];
     let launcher = program(
         "#!/bin/sh\necho opened > \"$(dirname \"$0\")/opened\"\n",
         LAUNCHER_ON_WINDOWS,
@@ -218,12 +196,9 @@ pub fn packages() -> Packages {
             ("launcher.exe", bytes(launcher)),
             ("xess.zip", zip(&xess)),
             ("anr.zip", zip(&anr)),
-            ("native.zip", zip(&native)),
             ("nvngx_dlssnr.dll", INPUT.into()),
             ("wrong.dll", "something else".into()),
         ],
-        native_dll: "native dll",
-        native_extractor: native_extractor(),
         extractor: extractor(),
         input: INPUT,
     }
@@ -398,7 +373,6 @@ fn optiscaler_cases() -> Vec<Case> {
             nr(&[], &[]),
             nr(&[("Runtime", "Auto"), ("FgMode", "XeFG 4x")], &[]),
             nothing(),
-            prepare(&[("JAXE_NATIVE_NR", "1")], Value::Null, Value::Null, &[]),
         ]
     };
     let owned = |name, list: &[&str]| {
@@ -758,22 +732,6 @@ fn setup_cases() -> Vec<Case> {
     let input = "{shared}/nvngx_dlssnr.dll";
     let auto = |answers: &[&str]| nr(&[("Runtime", "Auto"), ("Rtgi", "Low")], answers);
     let runtime = |name, answers: &[&str]| nr(&[("Runtime", name)], answers);
-    let native = |answers: &[&str]| {
-        prepare(
-            &[("JAXE_NATIVE_NR", "1")],
-            Value::Null,
-            Value::Null,
-            answers,
-        )
-    };
-    let native_files = || {
-        vec![
-            write("bin/nr/vodka_nr.dll", "native dll"),
-            write("bin/nr/dlssnr_extract_model.exe", native_extractor()),
-            write("bin/nr/dlssnr-amd/aco/rdna3/d3d12_outer.nra", "3"),
-            write("bin/nr/dlssnr-amd/aco/rdna4/d3d12_outer.nra", "4"),
-        ]
-    };
     vec![
         case(
             "nothing is there: the player skips, closes, or picks a file",
@@ -797,13 +755,7 @@ fn setup_cases() -> Vec<Case> {
         ),
         case(
             "nobody to ask",
-            vec![
-                suite(),
-                vec![
-                    with(auto(&[]), "no_gui", json!(true)),
-                    with(native(&[]), "no_gui", json!(true)),
-                ],
-            ],
+            vec![suite(), vec![with(auto(&[]), "no_gui", json!(true))]],
         ),
         case(
             "AMD-NR Launcher takes over",
@@ -870,8 +822,6 @@ fn setup_cases() -> Vec<Case> {
                         auto(&[CHOOSE, input]),
                         auto(&[SKIP]),
                     ],
-                    native_files(),
-                    vec![native(&[CHOOSE, input]), native(&[SKIP]), native(&[])],
                 ],
             )
         },
@@ -925,79 +875,7 @@ fn setup_cases() -> Vec<Case> {
                 ],
             ],
         ),
-        case(
-            "native Mochi downloads its runtime and takes a model that is there",
-            vec![vec![
-                native(&[SKIP]),
-                native(&[]),
-                write(
-                    "amdnr/dlssnr-amd/CC_SMALL_FP8.bin",
-                    &MODEL[..MODEL.len() - 1],
-                ),
-                native(&[]),
-                write("bin/dlssnr-amd/CC_SILVER_AARDWOLD.bin", MODEL),
-                offline(),
-                native(&["Download Native Mochi (119 MB)"]),
-                json!({ "op": "online", "on": true }),
-                native(&["Download Native Mochi (119 MB)"]),
-                native(&[]),
-                with(native(&[]), "run", json!("tune")),
-            ]],
-        ),
-        case(
-            "native Mochi makes its model from the player's DLL",
-            vec![
-                native_files(),
-                vec![
-                    native(&[""]),
-                    native(&[CHOOSE, "{shared}/wrong.dll"]),
-                    native(&[CHOOSE, input]),
-                    remove("bin/nr/dlssnr-amd/CC_SILVER_AARDWOLD.bin"),
-                    write("bin/nvngx_dlssnr.dll", INPUT),
-                    native(&[]),
-                    write("bin/nr/vodka_nr.dll", "changed"),
-                    native(&["Download Native Mochi (119 MB)"]),
-                ],
-            ],
-        ),
     ]
-}
-
-/// `NRMODEL1` packs that are cut short or do not add up.
-fn model_cases() -> Vec<Case> {
-    let bytes = |s: &str| s.to_owned();
-    let mut steps = vec![];
-    let mut broken: Vec<String> = [7, 12, 16, 20, 30, 37, 40]
-        .map(|n| bytes(&MODEL[..n]))
-        .to_vec();
-    broken.push(MODEL.replace("NRMODEL1", "NRMODEL2"));
-    broken.push(MODEL.to_owned() + "x");
-    for (at, value) in [
-        (8, '\0'),
-        (12, '\u{1}'),
-        (16, '\0'),
-        (19, '\u{1}'),
-        (21, '\u{24}'),
-        (21, '\u{26}'),
-        (28, '\u{80}'),
-        (29, '\u{5}'),
-        (29, '\0'),
-        (36, '\u{ff}'),
-    ] {
-        let mut model: Vec<char> = MODEL.chars().collect();
-        model[at] = value;
-        broken.push(model.into_iter().collect());
-    }
-    for model in broken.iter().map(String::as_str).chain([MODEL]) {
-        steps.push(write("bin/nr/dlssnr-amd/CC_SMALL_FP8.bin", model));
-        steps.push(prepare(
-            &[("JAXE_NATIVE_NR", "1")],
-            Value::Null,
-            Value::Null,
-            &[""],
-        ));
-    }
-    vec![case("models that are not whole", vec![steps])]
 }
 
 fn package_cases() -> Vec<Case> {
@@ -1245,7 +1123,6 @@ fn both_launchers_do_the_same() {
         choice_cases(),
         file_cases(),
         setup_cases(),
-        model_cases(),
         package_cases(),
     ]
     .into_iter()

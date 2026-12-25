@@ -1,16 +1,11 @@
-//! What is installed of the neural runtimes, native Mochi and OtterRR.
+//! What is installed of the neural runtimes and OtterRR.
 
-use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::files::{self, TempDir};
-use crate::net;
-use crate::ui::{Done, Stop, Ui};
+use crate::ui::{Done, Stop};
 
-use super::models::{has_sha, is_file, walk};
+use super::models::{is_file, walk};
 use super::packages::Id;
-use super::pins::File;
-use super::place;
 use super::{Kit, under};
 
 /// The most an archive may unpack to. All of them are pinned, so this only guards the drive.
@@ -82,49 +77,6 @@ impl Kit {
             })
     }
 
-    /// The native runtime's folder, apart from AMD-NR's files.
-    pub fn native(&self) -> PathBuf {
-        self.bin.join("nr")
-    }
-
-    /// `Test-NativeRuntime`: complete, and the two programs are the pinned ones.
-    pub fn is_native_runtime(&self, dir: &Path) -> bool {
-        [
-            r"dlssnr-amd\aco\rdna3\d3d12_outer.nra",
-            r"dlssnr-amd\aco\rdna4\d3d12_outer.nra",
-        ]
-        .iter()
-        .all(|name| is_file(&under(dir, name)))
-            && has_sha(&dir.join("vodka_nr.dll"), self.pins.native_dll)
-            && has_sha(
-                &dir.join("dlssnr_extract_model.exe"),
-                self.pins.native_extractor,
-            )
-    }
-
-    /// `Get-NativeRuntime`: the runtime's own files into `bin\nr`. Models that are there stay.
-    pub fn get_native(&self, ui: &dyn Ui) -> Done<bool> {
-        self.fetch(ui, "Native Mochi", &self.pins.native, 540, |unpacked| {
-            self.put_native(&unpacked.join("nr"))
-        })
-    }
-
-    pub fn put_native(&self, from: &Path) -> io::Result<bool> {
-        if !self.is_native_runtime(from) {
-            return Ok(false);
-        }
-        let to = self.native();
-        // It is not complete without the DLL, so half a copy does not pass for a whole one.
-        place::remove(&to.join("vodka_nr.dll"))?;
-        for name in ["dlssnr-amd", "licenses"] {
-            place::copy_tree(&from.join(name), &to.join(name))?;
-        }
-        for name in ["dlssnr_extract_model.exe", "vodka_nr.dll"] {
-            place::copy(&from.join(name), &to.join(name))?;
-        }
-        Ok(self.is_native_runtime(&to))
-    }
-
     pub fn otter(&self) -> PathBuf {
         self.amdnr.join("otterrr")
     }
@@ -136,28 +88,6 @@ impl Kit {
     /// `Test-OtterRR`.
     pub fn has_otter(&self) -> bool {
         self.otter_plugin().exists()
-    }
-
-    /// `$LargeZipFetch`: a pinned zip, unpacked where `take` can copy from. What goes wrong is a false; only the player
-    /// giving up ends the work.
-    fn fetch(
-        &self,
-        ui: &dyn Ui,
-        name: &str,
-        file: &File,
-        seconds: u64,
-        take: impl FnOnce(&Path) -> io::Result<bool>,
-    ) -> Done<bool> {
-        let work = || -> Done<bool> {
-            let dir = TempDir::new("package")?;
-            let zip = dir.path().join("pkg.zip");
-            net::download_checked(ui, name, &[file.url], file.sha, &zip, seconds)?;
-            let unpacked = dir.path().join("x");
-            files::unzip(&zip, &unpacked, LARGEST)?;
-            ui.check()?;
-            Ok(take(&unpacked)?)
-        };
-        tolerate(work())
     }
 }
 

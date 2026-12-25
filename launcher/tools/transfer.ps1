@@ -26,6 +26,7 @@ foreach ($name in 'Defaults', 'LinkedUw', 'SeriesProfiles') {
 $choices = @{}
 $schema = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path (Split-Path $PSScriptRoot) 'schema/settings.json')))
 foreach ($row in $schema.pages.sections.rows) { if ($row.choices.Count) { $choices[$row.key] = [string[]]$row.choices } }
+$choices.AmdNrQuickNr += 'Native Mochi' # Which pnpm sync leaves out.
 $listed = $choices.StreamBudget
 # The window's rows, as much as Set-Val needs to add an amount of the player's own to the list.
 $boxes = @{}

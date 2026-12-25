@@ -755,53 +755,6 @@ fn a_dll_of_the_players_in_the_slot_stays_and_the_launcher_does_without() {
     is_set_up(kit, "without a mark");
 }
 
-#[test]
-fn half_of_native_mochi_does_not_pass_for_a_whole_one_and_read_only_files_are_replaced() {
-    let Install { dir, mut kit } = install();
-    let from = dir.path().join("nr");
-    // A runtime of the right version with old and missing files.
-    for (name, old) in [
-        (r"dlssnr-amd\a.nra", None),
-        (r"dlssnr-amd\aco\rdna3\d3d12_outer.nra", None),
-        (r"dlssnr-amd\aco\rdna4\d3d12_outer.nra", Some("old")),
-        (r"dlssnr-amd\z.nra", None),
-        (r"licenses\a.txt", Some("old")),
-        ("dlssnr_extract_model.exe", Some("program")),
-        ("vodka_nr.dll", Some("dll")),
-    ] {
-        let new = match name.contains('\\') {
-            true => "new",
-            false => old.unwrap(),
-        };
-        write(&from, name, new);
-        if let Some(old) = old {
-            write(&kit.native(), name, old);
-            protect(&under(&kit.native(), name));
-        }
-    }
-    let hash = |name| {
-        let hash = crate::files::sha256(&from.join(name)).unwrap();
-        &*Box::leak(hash.into_boxed_str())
-    };
-    kit.pins.native_dll = hash("vodka_nr.dll");
-    kit.pins.native_extractor = hash("dlssnr_extract_model.exe");
-    let native = kit.native();
-    let (done, moments) = moments(&native, |_| Ok(()), || kit.put_native(&from));
-    assert!(done.unwrap());
-    let new = files(&from);
-    assert_eq!(files(&native), new);
-    for files in moments {
-        restore(&native, &files);
-        let is_all = new.iter().all(|(name, c)| files.get(name) == Some(c));
-        assert_eq!(
-            kit.is_native_runtime(&native),
-            is_all,
-            "{:?}",
-            self::names(&files)
-        );
-    }
-}
-
 /// Makes a file read-only.
 pub fn protect(path: &Path) {
     let mut rights = fs::metadata(path).unwrap().permissions();

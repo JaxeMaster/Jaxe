@@ -9,14 +9,14 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::ctx::Ctx;
+use crate::hardware::Hardware;
 use crate::hardware::engine::{Selected, selected_by};
-use crate::hardware::{Gen, Hardware};
+use crate::neural::{GONE, gone};
 use crate::schema::{Place, schema};
 use crate::settings::Settings;
 use crate::text;
 use crate::text::Text;
 
-pub const NATIVE: &str = "Native Mochi";
 const RX6000: &str = "RX 6000 build";
 
 /// The keys and values to save.
@@ -60,10 +60,6 @@ impl World {
 
     fn is(&self, key: &str, value: &str) -> bool {
         self.settings.is(key, value)
-    }
-
-    fn is_native(&self) -> bool {
-        self.is("AmdNrQuickNr", NATIVE)
     }
 
     fn is_quick(&self) -> bool {
@@ -145,22 +141,8 @@ impl World {
     }
 
     fn neural_hidden(&self, key: &str) -> Option<String> {
-        let is_shown = if key == "AmdNrQuickPreset" {
-            self.is_quick() || self.is_native()
-        } else if self.is_native() {
-            let known = ["AmdNrPlacement", "AmdNrWorkingScale", "AmdNrInterleave"].contains(&key);
-            if !known {
-                return Some(format!(
-                    "Belongs to AMD-NR, not to {NATIVE}, which AmdNrQuickNr is set to."
-                ));
-            }
-            if !self.is("AmdNrQuickPreset", "Custom") {
-                return Some("Only counts with AmdNrQuickPreset set to Custom.".to_owned());
-            }
-            true
-        } else {
-            self.is_quick() || self.settings.on("AmdNrEnabled")
-        };
+        let is_enabled = self.settings.on("AmdNrEnabled") && !self.is("AmdNrQuickNr", GONE);
+        let is_shown = self.is_quick() || is_enabled && key != "AmdNrQuickPreset";
         (!is_shown).then(|| {
             "Neural Rendering is off. AmdNrQuickNr turns it on, set that first.".to_owned()
         })
@@ -205,19 +187,10 @@ impl World {
     /// What the row can be set to now. A memory budget set by hand joins its list, before the last one.
     pub fn choices<'a>(&self, place: &Place<'a>) -> Vec<Cow<'a, str>> {
         let mut all = listed(place, self.settings.get(place.key));
-        let gone = match place.key {
-            "AmdNrQuickNr" if !self.offers_native() => NATIVE,
-            "AmdNrRuntime" if self.is_quick() => "Off",
-            "AmdNrInterleave" if self.is_native() => "Adaptive",
-            _ => return all,
-        };
-        all.retain(|choice| choice != gone);
+        if place.key == "AmdNrRuntime" && self.is_quick() {
+            all.retain(|choice| choice != "Off");
+        }
         all
-    }
-
-    fn offers_native(&self) -> bool {
-        let fits = matches!(self.hardware.generation, Gen::Rdna3 | Gen::Rdna4);
-        self.is_native() || (self.hardware.is_amd && fits)
     }
 
     /// The choice the row shows. It can be another one than the saved one, which stays for later.
@@ -225,8 +198,6 @@ impl World {
         let key = place.key;
         let instead = match key {
             "D_global_illumination_quality" if self.locks_illumination() => Some("high"),
-            // Adaptive belongs to AMD-NR. For the runtime in the engine it does what Off does.
-            "AmdNrInterleave" if self.is_native() && self.is(key, "Adaptive") => Some("Off"),
             _ => self.quick(key),
         };
         let saved = self.settings.get(key);
@@ -238,7 +209,7 @@ impl World {
         self.choice_for(place, self.settings.get(place.key))
     }
 
-    /// The choice a row shows for a value. An unknown value shows as the first choice.
+    /// The choice a row shows for a value, also the one that is gone. An unknown value shows as the first choice.
     fn choice_for(&self, place: &Place, value: &str) -> String {
         let ultrawide = self.settings.get("Ultrawide");
         let value = match place.key {
@@ -248,7 +219,7 @@ impl World {
             _ => value,
         };
         let list = listed(place, value);
-        match find(&list, value) {
+        match find(&list, value).or_else(|| gone(place.key, value)) {
             Some(choice) => choice.to_owned(),
             None => list.first().map(|c| c.to_string()).unwrap_or_default(),
         }
@@ -383,7 +354,6 @@ fn xess(count: u8) -> String {
 pub fn choice_name(place: &Place, choice: &str) -> String {
     match (place.key, choice) {
         ("AmdNrQuickNr", "On") => "AMD-NR".to_owned(),
-        ("AmdNrQuickNr", NATIVE) => text!("nr.native").english(),
         (key, _) if place.kind == "slider" && choice != "Default" => slider_name(key, choice),
         _ => choice.to_owned(),
     }

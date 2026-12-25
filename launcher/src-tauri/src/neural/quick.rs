@@ -2,6 +2,16 @@
 
 use crate::settings::Settings;
 
+/// A choice of the PowerShell launcher that this one does not have: GitHub blocks its download since 2026-12-22 (HTTP
+/// 451). Saved, it counts as Off and stays in the file, where that launcher finds it.
+pub const GONE: &str = "Native Mochi";
+
+/// `GONE` if that is the value. Setups and exported files keep it as well: the AMD-NR settings beside it did nothing
+/// with it, and would come on without it.
+pub fn gone(key: &str, value: &str) -> Option<&'static str> {
+    (key == "AmdNrQuickNr" && value.eq_ignore_ascii_case(GONE)).then_some(GONE)
+}
+
 /// What the AMD-NR preset sets, whatever is saved: `Resolve-AmdNrQuick -OverridesOnly`.
 pub fn overrides(settings: &Settings) -> Vec<(&'static str, &'static str)> {
     if !settings.on("AmdNrQuickNr") {
@@ -47,7 +57,7 @@ pub fn overrides(settings: &Settings) -> Vec<(&'static str, &'static str)> {
 /// makes none.
 pub fn resolve(settings: &Settings) -> Settings {
     let mut resolved = settings.clone();
-    if settings.is("AmdNrQuickNr", "Native Mochi") {
+    if settings.is("AmdNrQuickNr", GONE) {
         // A separate 5x or 6x request may still need the suite, for frame generation only.
         for key in [
             "AmdNrEnabled",

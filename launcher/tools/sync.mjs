@@ -40,9 +40,32 @@ function format(value, indent = "") {
   return `${open}\n${lines.join(",\n")}\n${indent}${close}`;
 }
 
+// GitHub blocks the download of Native Mochi since 2026-12-22 (HTTP 451, DMCA), so this launcher does not have it.
+const withoutIt = {
+  "help.AmdNrInterleave": (text) => text.replace(" in Native Mochi", ""),
+  "help.AmdNrWorkingScale": (text) => text.replace(" Auto uses 100% in Native Mochi.", ""),
+  "help.AmdNrQuickNr": (text) => text.replace(" Native Mochi runs directly in Jaxe on RX 7000 and 9000.", "").replace("Both cost", "It costs"),
+};
+
+/** Without the choice, without its own texts, and without what the other texts say about it. A translation that does goes. */
+function withoutNativeMochi({ locales, ...schema }) {
+  const rows = schema.pages.flatMap((page) => page.sections.flatMap((section) => section.rows));
+  const row = rows.find(({ key }) => key === "AmdNrQuickNr");
+  row.choices = row.choices.filter((choice) => choice !== "Native Mochi");
+  for (const [code, texts] of Object.entries(locales)) {
+    for (const [key, text] of Object.entries(texts)) {
+      if (code === "en" && key in withoutIt) texts[key] = withoutIt[key](text);
+      if (key.startsWith("nr.native") || texts[key].includes("Native Mochi")) delete texts[key];
+    }
+  }
+  const gone = Object.keys(withoutIt).filter((key) => !(key in locales.en));
+  if (gone.length) throw new Error(`These texts name Native Mochi in another way now: ${gone.join(", ")}`);
+  return { locales, ...schema };
+}
+
 /** The generated files by path, relative to launcher/. */
 export function generate() {
-  const { locales, ...schema } = extract();
+  const { locales, ...schema } = withoutNativeMochi(extract());
   const files = { "schema/settings.json": `${format(schema)}\n`, "schema/addons.json": `${format(extract("addons.ps1"))}\n` };
   for (const [code, texts] of Object.entries(locales)) {
     const sorted = Object.fromEntries(Object.entries(texts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -78,7 +101,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       console.error(`Out of date: ${changed.join(", ")}. Run "pnpm sync" in launcher/.`);
       process.exit(1);
     }
-    console.log("The schema and the translations match release/jaxe.ps1.");
+    console.log("The schema and the translations match release/jaxe.ps1, apart from Native Mochi.");
   } else {
     const changed = update(files);
     console.log(changed.length ? `Updated ${changed.join(", ")}` : "Nothing changed.");

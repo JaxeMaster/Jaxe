@@ -361,6 +361,11 @@ What the player can notice, or what matters when both launchers work on one inst
   question of its own. *Cancel* also ends an upload. A crash whose question was not answered is asked about again, and so
   is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.
   `jaxe.ps1` counts it as handled before it sends or saves. *Cancel* once either has begun is final here too.
+- **Native Mochi** is not offered. Since 22 December 2026 GitHub blocks the repository with its runtime (HTTP 451, a DMCA
+  notice), so nobody can download it any more. A saved `AmdNrQuickNr=Native Mochi` stays in `jaxe.ini`, in setups and in
+  exported files, as `jaxe.ps1` has it. It counts as Off here, also when its files are still there; the row and Play say
+  so. `tools/sync.mjs` leaves the choice and its texts out. *Mochi* through AMD-NR comes from another repository and
+  stays.
 - **Desktop shortcut.** The first start leaves a `jaxe.lnk` alone that opens another install which is still there.
   `jaxe.ps1` replaces it. *Create Desktop Shortcut* replaces it in both.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
@@ -378,8 +383,6 @@ What the player can notice, or what matters when both launchers work on one inst
 
 ### Known limits
 
-- Native Mochi cannot be downloaded in either launcher (2026-12-24): GitHub blocks its repository, HTTP 451. Play then
-  says that it was skipped.
 - An OptiScaler DLL that `jaxe.ps1` left without its mark (closed at the wrong moment), of a version no package has any
   more, counts as the player's. The message names the file to remove.
 - Both launchers find a running game by the name `jaxe.exe`. With two installs, one can follow the other's game and ask

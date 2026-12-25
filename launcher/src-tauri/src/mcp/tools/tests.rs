@@ -310,11 +310,6 @@ fn a_value_that_was_set_is_the_one_that_is_read() {
         ("Language", "English", "English"),
         ("CheckUpdatesOnPlay", "on", "On"),
         ("D_exposure", "+0.50 EV", "+0.5"),
-        (
-            "AmdNrQuickNr",
-            "native mochi (experimental)",
-            "Native Mochi",
-        ),
         ("AmdNrQuickNr", "AMD-NR", "On"),
         ("StreamBudget", "1650", "1650 MB"),
     ] {
@@ -325,6 +320,26 @@ fn a_value_that_was_set_is_the_one_that_is_read() {
     }
     let again = change(&test, &[("StreamBudget", "1650 MB")]).unwrap();
     assert_eq!(again["changed"], json!([]));
+}
+
+#[test]
+fn a_saved_native_mochi_is_told_as_it_is_and_can_be_changed() {
+    let test = install(
+        "mcp-mochi",
+        "AmdNrQuickNr=native mochi\r\nAmdNrRuntime=Off\r\n",
+    );
+    let get = || call(&test, "get_setting", json!({ "key": "AmdNrQuickNr" })).unwrap();
+    let now = get();
+    assert_eq!(
+        (&now["value"], &now["choices"]),
+        (&json!("Native Mochi"), &json!(["Off", "On"]))
+    );
+    assert!(now["no_effect"].as_str().unwrap().contains("counts as Off"));
+    assert!(change(&test, &[("AmdNrQuickNr", "Native Mochi")]).is_err());
+    let answer = change(&test, &[("AmdNrQuickNr", "Off")]).unwrap();
+    let told = json!([{ "key": "AmdNrQuickNr", "name": now["name"], "old": "Native Mochi", "new": "Off" }]);
+    assert_eq!(answer["changed"], told);
+    assert_eq!(get()["no_effect"], Value::Null);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! Neural rendering and the frame generation of others: OptiScaler, XeSS, ANR, AMD-NR and native Mochi.
+//! Neural rendering and the frame generation of others: OptiScaler, XeSS, ANR and AMD-NR.
 
 mod amdnr;
 mod bits;
@@ -39,6 +39,7 @@ use crate::{open, process, start, text};
 use bits::Bits;
 use packages::Id;
 use pins::{PINS, Pins};
+pub use quick::{GONE, gone};
 
 /// Where everything is, and what may be put there.
 struct Kit {
@@ -74,7 +75,7 @@ fn under(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// The part of `Start-Game` from `$needXess` to the native Mochi: updates and downloads the packages this plan needs,
+/// The part of `Start-Game` from `$needXess` on: updates and downloads the packages this plan needs,
 /// asks about them, sets their files up beside the engine, and changes the plan where one is missing. Also cleans up
 /// what an earlier plan left there. `Err(Stop::Cancelled)` when nothing should start.
 pub fn prepare(

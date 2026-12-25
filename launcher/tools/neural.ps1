@@ -48,8 +48,7 @@ function Find-Assignment([string]$name) {
 
 foreach ($name in 'Get-Sha256', 'Repair-OwnOptiScaler', 'Update-OptiFile', 'Test-OwnOptiFg', 'Test-Xess', 'Test-AmdNr',
     'Test-AmdNrFile', 'Test-AmdNrMochi', 'Test-AmdNrAlternative', 'Get-AmdNrModels', 'Test-AmdNrWeights', 'Copy-AmdNrModels',
-    'Import-AmdNrWeights', 'Find-AmdNrInput', 'Test-NativeModel', 'Import-NativeModel', 'Test-NativeRuntime', 'Get-NativeRuntime',
-    'New-AmdNrModels', 'Test-AmdNrLauncher', 'Test-OtterRR', 'Get-NeuralPackage', 'Read-NeuralStamp', 'Get-NeuralDigest',
+    'Import-AmdNrWeights', 'Find-AmdNrInput', 'New-AmdNrModels', 'Test-AmdNrLauncher', 'Test-OtterRR', 'Get-NeuralPackage', 'Read-NeuralStamp', 'Get-NeuralDigest',
     'Test-NeuralUpgrade', 'Install-NeuralPackage', 'Get-NeuralTransfer', 'Request-NeuralPackage', 'Update-NeuralPackage',
     'Update-PlayPackages', 'Get-AmdNr', 'Get-AmdNrMochi', 'Get-AmdNrLauncher', 'Get-Xess', 'Get-Anr', 'Initialize-AmdNrRuntime',
     'Sync-NeuralFiles', 'Invoke-AmdNrPackageDownload', 'Show-AmdNrSetup') {
@@ -60,16 +59,16 @@ foreach ($name in 'Set-OptiScaler', 'Set-AmdNr') {
     . (New-Piece (Get-Portable (Find-Function $name)).Replace('$section = ''''', '$script:lastSet = $set; $section = '''''))
 }
 foreach ($name in 'LargeZipFetch', 'LargeFileFetch') { . (New-Piece (Get-Portable (Find-Assignment $name))) }
-# The part of Start-Game from $needXess to the native Mochi.
+# The part of Start-Game from $needXess to the native Mochi, which no case turns on.
 $start = Find-Function 'Start-Game'
 $first = $start.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and (Get-Target $n) -eq 'needXess' }, $true)
 $last = $first.Parent.Statements | Where-Object { $_ -is [Management.Automation.Language.IfStatementAst] -and $_.Clauses[0].Item1.Extent.Text -eq '$l.Env.JAXE_NATIVE_NR' }
 . (New-Piece "function Invoke-Block(`$l) {`n$(Get-Portable $start $first.Extent.StartOffset $last.Extent.EndOffset)`n'ready' }")
 
 # The addresses and hashes as they are in the source, then those of the tests.
-$pinNames = @{ Suite = 'AmdNr'; Mochi = 'AmdNrMochi'; Launcher = 'AmdNrLauncher'; Xess = 'Xess'; Anr = 'Anr'; Native = 'NativeNr' }
+$pinNames = @{ Suite = 'AmdNr'; Mochi = 'AmdNrMochi'; Launcher = 'AmdNrLauncher'; Xess = 'Xess'; Anr = 'Anr' }
 $pins = [ordered]@{}
-foreach ($name in @($pinNames.Values | ForEach-Object { "${_}Ver", "${_}Url", "${_}Sha" }) + 'NativeNrDllSha', 'NativeNrExtractorSha', 'AmdNrExtractorSha', 'AmdNrInputSha') {
+foreach ($name in @($pinNames.Values | ForEach-Object { "${_}Ver", "${_}Url", "${_}Sha" }) + 'AmdNrExtractorSha', 'AmdNrInputSha') {
     . (New-Piece (Find-Assignment $name).Extent.Text)
     $pins[$name] = (Get-Variable $name).Value
 }
@@ -200,7 +199,6 @@ foreach ($case in ([IO.File]::ReadAllText($Cases) | ConvertFrom-Json)) {
     foreach ($p in $pinNames.GetEnumerator()) {
         foreach ($part in 'Ver', 'Url', 'Sha') { Set-Variable "$($p.Value)$part" $case.pins.($p.Key).$part }
     }
-    $NativeNrDllSha = $case.pins.NativeDll; $NativeNrExtractorSha = $case.pins.NativeExtractor
     $AmdNrExtractorSha = $case.pins.Extractor; $AmdNrInputSha = $case.pins.Inputs
     $Root = $case.root; $Bin = "$Root${slash}bin"; $AmdNrDir = "$Root${slash}amdnr"; $OtterDir = "$AmdNrDir${slash}otterrr"; $Exe = "$Bin${slash}jaxe.exe"
     $env:LOCALAPPDATA = $case.local

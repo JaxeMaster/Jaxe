@@ -12,6 +12,7 @@ use super::{not_saved, told};
 use crate::actions::{Refusal, Reply, reply};
 use crate::ctx::Ctx;
 use crate::files;
+use crate::neural::gone;
 use crate::schema::{schema, user_switches};
 use crate::settings::Settings;
 use crate::store::SaveError;
@@ -146,6 +147,7 @@ fn choice(key: &str, value: &str) -> Option<&'static str> {
     find(&|c| c == value)
         .or_else(|| find(&|c| c.eq_ignore_ascii_case(value)))
         .or_else(|| find(&|c| star(c).eq_ignore_ascii_case(star(value))))
+        .or_else(|| gone(key, value))
 }
 
 /// A `StreamBudget` set by hand: `1650` and `1650 MB`.
@@ -322,6 +324,7 @@ fn changes(own: &Map<String, Value>, kept: &Map<String, Value>) -> Vec<(&'static
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::neural::{GONE, resolve_quick};
     use crate::testing::{self, Test};
 
     const NAMED: &str = r#"{ "Slot1": { "Profile": "Auto", "Settings": { "Console": "PS5 Pro" }, "Name": "Evening", "Mine": 1 }, "Mine": [1] }"#;
@@ -389,6 +392,21 @@ mod tests {
             assert_eq!(rename(&test, 1, refused).unwrap_err(), Refusal::Unknown);
         }
         assert_eq!(slots_of(&test), expected);
+    }
+
+    #[test]
+    fn a_setup_with_native_mochi_does_not_turn_amd_nr_on() {
+        let test = testing::ctx("play-slots-mochi");
+        let own = "AmdNrQuickNr=native mochi\r\nAmdNrEnabled=On\r\nAmdNrRuntime=Auto\r\n";
+        test.file("jaxe/jaxe.ini", own);
+        assert_eq!(kind(save(&test, 1)), "done");
+        for before in [own, "AmdNrQuickNr=On\r\n", "Theme=Red\r\n"] {
+            test.file("jaxe/jaxe.ini", before);
+            assert_eq!(kind(load(&test, 1)), "done");
+            let settings = test.settings();
+            assert!(settings.is("AmdNrQuickNr", GONE) && settings.on("AmdNrEnabled"));
+            assert!(!resolve_quick(&settings).on("AmdNrEnabled"), "{before}");
+        }
     }
 
     #[test]

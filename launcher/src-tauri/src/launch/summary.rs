@@ -1,11 +1,10 @@
-//! What a plan says about itself, in English, and the native neural renderer it decides on along the way.
+//! What a plan says about itself, in English.
 
-use crate::hardware::Gen;
+use crate::neural::GONE;
 use crate::pairs::Pairs;
 
 use super::Menus;
-use super::plan::{Draft, Lighting, starts_with};
-use super::policy::is_one_of;
+use super::plan::{Draft, Lighting};
 use super::profile::series_profile;
 
 impl Draft<'_> {
@@ -31,7 +30,7 @@ impl Draft<'_> {
         if !self.generates("Off") {
             sum += &format!(" + {} frame gen", self.frame_gen);
         }
-        sum += &self.native_neural();
+        sum += self.native_neural();
         if let Some(suite) = &self.amdnr {
             sum += &neural(suite);
         }
@@ -77,40 +76,13 @@ impl Draft<'_> {
         )
     }
 
-    /// Native Mochi: one internal setting for placement, percent and the frames to rebuild. An upscaler of the game's,
-    /// the older engine or a benchmark never needs its download.
-    fn native_neural(&mut self) -> String {
+    /// Native Mochi is no more, see `GONE`. Its switch is not for the player's own list either, as before.
+    fn native_neural(&mut self) -> &'static str {
         self.e.remove("JAXE_NATIVE_NR");
-        let s = &self.s;
-        if !s.is("AmdNrQuickNr", "Native Mochi") || self.run.is_bench() {
-            return String::new();
+        match self.s.is("AmdNrQuickNr", GONE) && !self.run.is_bench() {
+            true => ", Native Mochi unavailable",
+            false => "",
         }
-        let current = matches!(self.hw.generation, Gen::Rdna3 | Gen::Rdna4) && !self.old;
-        if !self.hw.is_amd || !current {
-            return ", Native Mochi unavailable (needs RX 7000/9000 and newest engine)".to_owned();
-        }
-        if !is_one_of(self.e.text("JAXE_UPSCALER"), &["fsr", "xess"]) {
-            return ", Native Mochi needs FSR or XeSS".to_owned();
-        }
-        let preset = s.get("AmdNrQuickPreset");
-        let how = match preset.to_ascii_lowercase().as_str() {
-            "quality" => "post,100,0".to_owned(),
-            "low latency" => "pre,75,0".to_owned(),
-            "custom" => {
-                let after = starts_with(s.get("AmdNrPlacement"), "After");
-                let share = s.get("AmdNrWorkingScale").strip_suffix('%');
-                let share = share.filter(|n| ["50", "67", "75", "85", "100"].contains(n));
-                format!(
-                    "{},{},{}",
-                    if after { "post" } else { "pre" },
-                    share.unwrap_or("100"),
-                    i32::from(s.is("AmdNrInterleave", "On (Faster)"))
-                )
-            }
-            _ => "pre,100,0".to_owned(),
-        };
-        self.e.set("JAXE_NATIVE_NR", how);
-        format!(", Native Mochi ({preset})")
     }
 
     /// Multiplayer needs the rebuilt VISE core for either menu. Says why Insert and F12 do nothing.
