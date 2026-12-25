@@ -1,0 +1,555 @@
+//! Saves are made up here: a few bytes in the layout of the engine.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use super::tree::harm::{self, Harm};
+use super::tree::{self, Lock};
+use super::*;
+use crate::testing::{self, Test};
+use crate::ui::{Console, Question, Script, Stop};
+
+mod faults;
+
+thread_local! {
+    static RUNS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the game runs, for `closed`. What else runs on this computer must not matter to a test.
+pub fn runs() -> bool {
+    RUNS.get()
+}
+
+pub fn set_runs(on: bool) {
+    RUNS.set(on);
+}
+
+pub const TITLE: &str = "7952987A";
+
+/// A slot's `manifest`: its name twice, then the names of its files `0`, `1`, ...
+pub fn manifest(name: &str, blobs: &[&str]) -> Vec<u8> {
+    let texts = [name, name].into_iter().chain(blobs.iter().copied());
+    let text = |t: &str| [&(t.len() as u32).to_le_bytes(), t.as_bytes()].concat();
+    texts.flat_map(text).collect()
+}
+
+/// Writes a file that looks as if it was made some time ago.
+pub fn put(path: PathBuf, content: impl AsRef<[u8]>) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, content).unwrap();
+    set_time(&path, MADE);
+}
+
+const MADE: u64 = 1_700_000_000;
+
+fn set_time(file: &Path, seconds: u64) {
+    let file = File::options().write(true).open(file).unwrap();
+    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+    file.set_modified(time).unwrap();
+}
+
+/// A version of a slot in the folder of an account.
+pub fn slot(account: &Path, name: &str, version: u32, content: &str) {
+    let folder = account
+        .join(format!("{name}~f3a9"))
+        .join(format!("v{version}"));
+    put(folder.join("0"), content);
+    put(folder.join("1"), "more");
+    let manifest = manifest(name, &["Save Game Data", "Extra"]);
+    put(folder.join("manifest"), manifest);
+    set_time(&folder.join("manifest"), MADE + u64::from(version));
+}
+
+/// The account's folder in a `saves` folder.
+pub fn account_in(saves: &Path) -> PathBuf {
+    let account = account_of(TITLE);
+    saves.join(account.split('\\').collect::<PathBuf>())
+}
+
+/// An install in the game's folder, where the title is found without a setting.
+pub fn install(name: &str) -> Test {
+    let test = testing::ctx(name);
+    let game = format!(r#"<Game><TitleId>{TITLE}</TitleId><Executable Name="Game.exe"/></Game>"#);
+    test.file("MicrosoftGame.Config", game);
+    test
+}
+
+pub type Files = BTreeMap<String, Option<Vec<u8>>>;
+
+/// Every file with its content and every empty folder with none, by its path below `root`. Locks are left out.
+pub fn content(root: &Path) -> Files {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        let entries: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        let name = |path: &Path| {
+            let path = path.strip_prefix(root).unwrap();
+            path.to_string_lossy().replace('\\', "/")
+        };
+        if entries.is_empty() {
+            found.insert(name(&folder), None);
+        }
+        for path in entries {
+            if path.is_dir() {
+                folders.push(path);
+            } else if !path.ends_with(".import.lock") {
+                found.insert(name(&path), Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found
+}
+
+/// The player's saves and what is made of them, and another launcher to import from.
+struct World {
+    test: Test,
+    place: Place,
+    other: PathBuf,
+}
+
+impl World {
+    /// With a story and a storage in both.
+    fn new(name: &str) -> Self {
+        let test = install(name);
+        let place = place(&test).unwrap();
+        let account = account_in(&place.saves());
+        slot(&account, "SARC0001", 3, "my story");
+        slot(&account, "Player", 1, "my settings");
+        put(place.here().join("storage/state"), "mine");
+        put(place.here().join("settings.ini"), "choices");
+        let other = test.dir().join("other");
+        slot(
+            &account_in(&other.join("saves")),
+            "SARC0002",
+            1,
+            "their story",
+        );
+        put(other.join("storage/state"), "theirs");
+        Self { test, place, other }
+    }
+
+    fn mine(&self) -> Files {
+        content(&self.place.here())
+    }
+
+    fn import(&self, restore: bool, ui: &dyn Ui) -> Done {
+        import::import(&self.place, &self.other, restore, ui).map(|_| ())
+    }
+
+    /// The backups made before imports.
+    fn backups(&self) -> Vec<PathBuf> {
+        let entries = fs::read_dir(self.place.backups.join(TITLE))
+            .into_iter()
+            .flatten();
+        let mut found: Vec<_> = entries.map(|e| e.unwrap().path()).collect();
+        found.retain(|path| !path.ends_with("auto"));
+        found.sort();
+        found
+    }
+
+    /// Folders with work in progress.
+    fn leftovers(&self) -> Vec<String> {
+        let all = content(self.test.dir());
+        let marks = [".import-", ".pending-", ".new-", ".migration-", ".tmp"];
+        let left = |name: &&String| marks.iter().any(|mark| name.contains(mark));
+        all.keys().filter(left).cloned().collect()
+    }
+}
+
+/// What lies below a folder, by the start of its path.
+fn only(all: &Files, part: &str) -> Files {
+    let own = all.iter().filter(|(name, _)| name.starts_with(part));
+    own.map(|(name, data)| (name.clone(), data.clone()))
+        .collect()
+}
+
+/// Gives up when it is asked for the n-th time.
+struct Quits {
+    after: usize,
+    asked: AtomicUsize,
+}
+
+impl Ui for Quits {
+    fn step(&self, _: Text, _: Option<f64>) {}
+    fn ask(&self, _: Question) -> Option<usize> {
+        None
+    }
+    fn toast(&self, _: &'static str, _: Text) {}
+    fn pick(&self, _: crate::ui::Pick) -> Option<PathBuf> {
+        None
+    }
+    fn cancelled(&self) -> bool {
+        self.asked.fetch_add(1, Ordering::Relaxed) >= self.after
+    }
+}
+
+#[test]
+fn cancelling_an_import_or_an_export_at_any_moment_changes_nothing() {
+    let zip = |world: &World| world.test.dir().join("out.zip");
+    type Work = fn(&World, &dyn Ui, &Path) -> Done;
+    let works: [Work; 3] = [
+        |world, ui, _| world.import(false, ui),
+        |world, ui, to| portable::export(&world.place, to, ui),
+        |world, ui, _| {
+            profiles::create(&world.test.install, "Second", Some(&world.place), ui).map(|_| ())
+        },
+    ];
+    for work in works {
+        for after in 0.. {
+            let world = World::new("cancel");
+            let before = content(world.test.dir());
+            let ui = Quits {
+                after,
+                asked: AtomicUsize::new(0),
+            };
+            let result = work(&world, &ui, &zip(&world));
+            if result.is_ok() {
+                assert!(after > 3, "{after}");
+                break;
+            }
+            assert_eq!(result, Err(Stop::Cancelled));
+            let now = content(world.test.dir());
+            let new: Vec<_> = now
+                .iter()
+                .filter(|(k, v)| before.get(*k) != Some(v))
+                .collect();
+            assert!(new.iter().all(|(_, data)| data.is_none()), "{new:?}");
+            assert_eq!(
+                only(&now, "local/jaxe/data"),
+                only(&before, "local/jaxe/data")
+            );
+        }
+    }
+}
+
+#[test]
+fn nothing_is_changed_while_the_game_runs() {
+    let world = World::new("runs");
+    put(world.test.dir().join("jaxe/bench/save/x"), "");
+    let before = content(world.test.dir());
+    let install = &world.test.install;
+    let zip = world.test.dir().join("out.zip");
+    set_runs(true);
+    let results = [
+        world.import(false, &Console),
+        world.import(true, &Console),
+        portable::export(&world.place, &zip, &Console),
+        profiles::create(install, "New", None, &Console).map(|_| ()),
+        profiles::rename(install, "default", "New"),
+        profiles::set(install, "default", true),
+    ];
+    set_runs(false);
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert_eq!(content(world.test.dir()), before);
+    // Looking at the active one is no change.
+    set_runs(true);
+    profiles::set(install, "default", false).unwrap();
+    set_runs(false);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_stops_an_import_before_anything_moves() {
+    let world = World::new("locked");
+    let before = world.mine();
+    let file = account_in(&world.other.join("saves")).join("SARC0002~f3a9/v1/0");
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
+    }
+    let result = world.import(false, &Console);
+    #[cfg(windows)]
+    drop(lock);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    assert!(result.is_err());
+    assert_eq!(world.mine(), before);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+}
+
+/// Only Windows keeps a folder with an open file from being moved.
+#[cfg(unix)]
+#[test]
+fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new("closed-saves");
+    let before = world.mine();
+    let saves = world.place.saves();
+    fs::set_permissions(&saves, fs::Permissions::from_mode(0o0)).unwrap();
+    let results = [
+        backup_before_start(&world.test),
+        install_bundled(&world.test),
+        world.import(false, &Console),
+    ];
+    fs::set_permissions(&saves, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(results.iter().all(Result::is_err), "{results:?}");
+    assert_eq!(world.mine(), before);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_open_file_in_the_current_storage_brings_the_moved_saves_back() {
+    let world = World::new("open");
+    let before = world.mine();
+    let open = File::open(world.place.here().join("storage/state")).unwrap();
+    assert!(world.import(false, &Console).is_err());
+    drop(open);
+    assert_eq!(world.mine(), before);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn two_launchers_that_import_at_once_lose_nothing() {
+    for _ in 0..10 {
+        let world = World::new("two");
+        let before = world.mine();
+        let second = world.test.dir().join("second");
+        slot(
+            &account_in(&second.join("saves")),
+            "SARC0003",
+            1,
+            "a third story",
+        );
+        let results: Vec<Done> = std::thread::scope(|scope| {
+            let work = [&world.other, &second].map(|from| {
+                let place = &world.place;
+                scope.spawn(move || import::import(place, from, false, &Console).map(|_| ()))
+            });
+            work.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        let done = results.iter().filter(|r| r.is_ok()).count();
+        let backups = world.backups();
+        assert!(done >= 1 && backups.len() == done, "{results:?}");
+        // The first backup has what was there, each later one what the import before it put there.
+        assert_eq!(
+            only(&content(&backups[0]), "saves/"),
+            only(&before, "saves/")
+        );
+        let sources = [&world.other, &second].map(|from| only(&content(from), "saves/"));
+        assert!(sources.contains(&only(&world.mine(), "saves/")));
+        assert!(
+            backups[1..]
+                .iter()
+                .all(|b| sources.contains(&only(&content(b), "saves/")))
+        );
+        assert_eq!(world.leftovers(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_import_waits_for_no_other_launcher_and_says_so() {
+    let world = World::new("held");
+    let before = world.mine();
+    let _lock = Lock::take(&world.place.here()).unwrap();
+    let result = world.import(false, &Console);
+    assert_eq!(result, Err(text!("saves.locked").into()));
+    assert_eq!(world.mine(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
+    use std::os::unix::fs::symlink;
+    let secret = |world: &World| {
+        put(world.test.dir().join("secret/0"), "secret");
+        world.test.dir().join("secret")
+    };
+    type Tamper = fn(&World, &Path);
+    let tampers: [Tamper; 5] = [
+        |world, to| {
+            symlink(
+                to,
+                account_in(&world.other.join("saves")).join("SARC0009~x"),
+            )
+            .unwrap()
+        },
+        |world, to| {
+            let slot = account_in(&world.other.join("saves")).join("SARC0002~f3a9");
+            symlink(to, slot.join("v2")).unwrap();
+        },
+        |world, to| symlink(to.join("0"), world.other.join("storage/x")).unwrap(),
+        |world, to| {
+            fs::remove_dir_all(world.other.join("storage")).unwrap();
+            symlink(to, world.other.join("storage")).unwrap();
+        },
+        |world, to| {
+            // Loose slots, and one more that is only linked.
+            let account = account_in(&world.other.join("saves"));
+            fs::rename(
+                account.join("SARC0002~f3a9"),
+                world.other.join("SARC0002~f3a9"),
+            )
+            .unwrap();
+            fs::remove_dir_all(world.other.join("saves")).unwrap();
+            symlink(to, world.other.join("more")).unwrap();
+        },
+    ];
+    for tamper in tampers {
+        let world = World::new("links");
+        let before = world.mine();
+        tamper(&world, &secret(&world));
+        assert_eq!(
+            world.import(false, &Console),
+            Err(text!("saves.linked").into())
+        );
+        assert_eq!(world.mine(), before);
+        assert_eq!(world.leftovers(), Vec::<String>::new());
+    }
+
+    // The engine reads versions that are links, so a backup has what they show.
+    let world = World::new("own-links");
+    let shared = world.test.dir().join("shared");
+    let slot_folder = account_in(&world.place.saves()).join("SARC0001~f3a9");
+    fs::rename(slot_folder.join("v3"), &shared).unwrap();
+    symlink(&shared, slot_folder.join("v3")).unwrap();
+    backup::before_start(&world.place).unwrap();
+    let made = &sources::backups(&world.place)[0];
+    let copy = account_in(&made.path).join("SARC0001~f3a9/v3");
+    assert!(!crate::files::is_link(&copy));
+    assert_eq!(fs::read(copy.join("0")).unwrap(), b"my story");
+}
+
+#[test]
+fn an_unknown_or_half_profile_is_never_replaced_by_another() {
+    let world = World::new("profiles");
+    let install = &world.test.install;
+    let id = profiles::create(install, "Second", None, &Console).unwrap();
+    profiles::set(install, &id, true).unwrap();
+    let home = install.shared().join("save-identities");
+    assert_eq!(data_root(&world.test), home.join(&id).join("data"));
+    assert_eq!(identity_name(&world.test), "Second");
+    assert_eq!(
+        identity_list(&world.test),
+        format!("{id}=Second|default=Default")
+    );
+
+    let unavailable = |why: &str| {
+        // Its own folder, or one that nobody uses. Never the default's.
+        assert!(data_root(&world.test).starts_with(&home), "{why}");
+        assert!(backup_root(&world.test).starts_with(&home), "{why}");
+        let error = Err(text!("saves.unavailable").into());
+        assert_eq!(
+            set_identity(&world.test, &active_identity(&world.test), false),
+            error
+        );
+        assert_eq!(place(&world.test).map(|_| ()), error);
+        assert_eq!(backup_before_start(&world.test), error);
+        assert_eq!(install_bundled(&world.test), error);
+        assert_eq!(identity_list(&world.test) + &identity_name(&world.test), "");
+        initialize_title(&world.test, TITLE).unwrap();
+    };
+    let name = home.join(&id).join("name.txt");
+    fs::remove_file(&name).unwrap();
+    unavailable("no name");
+    fs::write(&name, "a/b").unwrap();
+    unavailable("odd name");
+    fs::write(&name, "Second").unwrap();
+    fs::rename(home.join(&id).join("data"), home.join("moved")).unwrap();
+    unavailable("no data");
+    for active in ["", "../../x", "DEFAULT", "0123456789abcdef0123456789abcdef"] {
+        fs::write(home.join("active.txt"), active).unwrap();
+        unavailable(active);
+    }
+    // A record that is there but cannot be read.
+    fs::remove_file(home.join("active.txt")).unwrap();
+    fs::create_dir(home.join("active.txt")).unwrap();
+    unavailable("unreadable");
+    fs::remove_dir(home.join("active.txt")).unwrap();
+    assert_eq!(identity_name(&world.test), "Default");
+}
+
+#[test]
+fn a_zip_with_odd_content_changes_nothing() {
+    use std::io::Write;
+    let entry = |name: &str| format!("{name}/SARC0001~a/v1/0");
+    let manifest = manifest("SARC0001", &["Save Game Data"]);
+    let cases = [
+        vec!["../../SARC0001~a/v1/0".to_owned()],
+        vec!["C:/SARC0001~a/v1/0".to_owned()],
+        vec![entry("x"), entry("X")],
+        vec!["CON/x".to_owned()],
+    ];
+    for names in cases {
+        let world = World::new("odd-zip");
+        let zip = world.test.dir().join("save.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in names.iter().chain([&"x/SARC0001~a/v1/manifest".to_owned()]) {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&manifest).unwrap();
+        }
+        writer.finish().unwrap();
+        let before = content(world.test.dir());
+        assert!(
+            import::import(&world.place, &zip, false, &Console).is_err(),
+            "{names:?}"
+        );
+        assert_eq!(content(world.test.dir()), before);
+    }
+}
+
+#[test]
+fn an_export_never_replaces_a_file() {
+    let world = World::new("export");
+    let zip = world.test.file("out.zip", "mine");
+    let result = portable::export(&world.place, &zip, &Console);
+    assert_eq!(result, Err(text!("bindings.exists").into()));
+    assert_eq!(fs::read(&zip).unwrap(), b"mine");
+    let inside = world.place.here().join("x.zip");
+    let result = portable::export(&world.place, &inside, &Console);
+    assert_eq!(result, Err(text!("saves.outside").into()));
+}
+
+#[test]
+fn the_window_gets_a_list_and_only_an_item_of_it_can_be_picked() {
+    let world = World::new("window");
+    let ctx = &world.test.ctx;
+    world.import(false, &Console).unwrap();
+    let input = serde_json::json!({ "restore": true });
+    let list = action(ctx, "sources", input).unwrap();
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["name"]["key"], "saves.beforeImport");
+    assert_eq!(items[0]["slots"], "SARC0001");
+
+    let number = list["list"].as_u64().unwrap();
+    assert!(sources::picked(number, 1).is_none() && sources::picked(number + 1, 0).is_none());
+    let choice = |item| serde_json::from_value(serde_json::json!({ "list": number, "item": item }));
+    let script = Script::answering(&[Some(1)]);
+    tools::from_list(ctx, &script, &choice(0).unwrap()).unwrap();
+    assert!(world.place.saves().join("0009000000000001").exists());
+    assert_eq!(world.backups().len(), 1);
+    let script = Script::answering(&[Some(0), Some(0)]);
+    tools::from_list(ctx, &script, &choice(0).unwrap()).unwrap();
+    assert!(script.told()[1].starts_with("Save restored.\nPrevious save backed up in "));
+    assert_eq!(
+        fs::read(world.place.here().join("storage/state")).unwrap(),
+        b"mine"
+    );
+
+    // A backup of one profile is not put into another.
+    let install = &world.test.install;
+    let id = profiles::create(install, "Second", None, &Console).unwrap();
+    profiles::set(install, &id, true).unwrap();
+    let result = tools::from_list(ctx, &Script::default(), &choice(0).unwrap());
+    assert_eq!(result, Err(text!("saves.outdated").into()));
+}
