@@ -47,6 +47,8 @@ struct Reading {
     known: Option<Known>,
     /// When Windows was asked.
     since: Option<Instant>,
+    /// Somebody went on without an answer.
+    missed: bool,
     /// What the engine said before Windows did.
     early: Vec<Probe>,
 }
@@ -132,24 +134,24 @@ impl Machine {
                 .arrived
                 .wait_timeout_while(now, left, |now| now.known.is_none())
                 .unwrap_or_else(PoisonError::into_inner);
+            now.missed |= now.known.is_none();
         }
         now.known.clone().unwrap_or_default()
     }
 
-    /// Waits for Windows' answer, however long that takes. True when it came so late that `get` may have said before that
-    /// nothing is known.
+    /// Waits for Windows' answer, however long that takes. True when it came so late that `get` said before that nothing
+    /// is known, even when the answer is there by now.
     pub(super) fn read(&self) -> bool {
         let mut now = self.shared.lock();
-        if now.known.is_some() {
-            return false;
+        if now.known.is_none() {
+            self.ask(&mut now);
+            now = self
+                .shared
+                .arrived
+                .wait_while(now, |now| now.known.is_none())
+                .unwrap_or_else(PoisonError::into_inner);
         }
-        let since = self.ask(&mut now);
-        let _now = self
-            .shared
-            .arrived
-            .wait_while(now, |now| now.known.is_none())
-            .unwrap_or_else(PoisonError::into_inner);
-        since.elapsed() >= self.patience
+        now.missed
     }
 
     /// `$updatedHardware`: with the adapter the engine uses, once it said so. The first call waits for Windows. When
@@ -326,7 +328,7 @@ mod tests {
                 "others were told that nothing is known"
             );
         });
-        assert!(!machine.read());
+        assert!(machine.read(), "who asks after the answer is told as well");
         let now = machine.get();
         assert_eq!(
             (now.vram_gb, now.threads),
@@ -337,6 +339,27 @@ mod tests {
             machine.for_rules(&rules("Classic")).gpu,
             "AMD Radeon RX 6600"
         );
+    }
+
+    #[test]
+    fn an_answer_just_after_the_waiting_is_still_told_as_late() {
+        static STUCK: Mutex<()> = Mutex::new(());
+        let machine = Machine {
+            source: || {
+                drop(STUCK.lock());
+                card("AMD Radeon RX 6600")
+            },
+            patience: Duration::from_millis(20),
+            ..Machine::default()
+        };
+        let stuck = STUCK.lock().unwrap();
+        assert_eq!(*machine.get(), Hardware::default());
+        drop(stuck);
+        // It is there before anybody waits for it again.
+        while machine.shared.lock().known.is_none() {
+            thread::yield_now();
+        }
+        assert!(machine.read());
     }
 
     #[test]
