@@ -52,8 +52,30 @@ switches were changed together, so their shares are not known. Waits are for the
 - Card memory stays over its budget (about 4,100 to 4,230 MB against 3,370 MB).
 - Beginning frames at 60 a second while the world loads, under a cap of 15, was tried and dropped: 49 and 43 s to the
   world with it, 58 and 43 s without. The first run of each pair was the slow one, so no gain is shown.
-- Still open: 18 to 24 frames over 100 ms a lap, streaks and blocks in water reflections, stepped tower edges in the fast
+- Still open: the frames over 100 ms (next section), streaks and blocks in water reflections, stepped tower edges in the fast
   camera flight. A normal start was checked only up to the title's first screen.
+
+## Stutters: the Reflex sleep
+
+The frames over 100 ms fell at the same places in every lap (35 to 61 s, about 9,700 draws a frame). Stacks of all threads
+taken 88 ms into such frames showed the title's main thread inside `NvAPI_D3D_Sleep` in two of four. Reflex times that sleep
+in the driver, beside the engine's own even pacing. `JAXE_REFLEX_SLEEP=0` leaves the sleep out and keeps the markers.
+
+Laps with the profile above, set beside laps at a like card clock:
+
+| Reflex sleep | Card clock | Within 5 ms of 66.7 ms | Over 75 ms | Frames over 100 ms |
+|---|---|---|---|---|
+| on | 1,326 to 1,363 MHz | 84 % | 6.9 % | 22 |
+| on | 1,344 to 1,384 MHz | 86 % | 6.3 % | 22 |
+| off | 1,342 to 1,355 MHz | 94 % | 2.5 % | 4 |
+| on, `lod_scale=0.75` | about 1,285 MHz | 80 % | 10.2 % | 24 |
+| off, `JAXE_DSTORAGE_PRIORITY=-1` | about 1,280 MHz | 82 % | 9.6 % | 10 |
+
+- Fewer long frames in both pairs. How even the other frames are follows the card's clock, so its heat (86 to 87 °C).
+- The second pair differs in one more setting on each side. The storage priority shows no gain of its own; 0 stays.
+- Leaving the sleep out costs about a frame of input delay, by the switch's own description. It was not measured here.
+- The first start with the switch ended by itself after 40 s, with no error in the log and no crash record. The cause is
+  not known. Two later laps with it ran to the end.
 
 ## What limits the parked frame
 
