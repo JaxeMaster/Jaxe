@@ -1,14 +1,13 @@
 # jaxe launcher (Tauri)
 
-The next jaxe launcher: a Rust backend and a TypeScript window in Microsoft Edge WebView2. It grows beside the
-PowerShell launcher, `release/jaxe.ps1`, until it can replace it. Until then `jaxe.ps1` stays the reference and the only
-one that starts the game. Both work on the same `jaxe.ini`.
+The next jaxe launcher: a Rust backend and a TypeScript window in Microsoft Edge WebView2. It is meant to replace the
+PowerShell launcher, `release/jaxe.ps1`. Until then both can be used on the same install and the same `jaxe.ini`, and
+`jaxe.ps1` stays the reference for what a setting does.
 
-**Works now:** the window, every page in the sidebar, search, help, themes, languages, and all settings of **Graphics**
-and **System**. The other pages show what is saved or what they will hold, and say that they are not ported yet.
-[PORTING.md](PORTING.md) lists every part of the old launcher and its state.
-
-It is not in the release zip.
+**State:** all pages, tools and command-line parameters of `jaxe.ps1` are here and tested on macOS, mostly by running the
+functions of `jaxe.ps1` on the same input. **It has not run on Windows yet.** [PORTING.md](PORTING.md) says where each
+part is, what is different on purpose, and which [checks on Windows](PORTING.md#checks-on-windows) are open. Until they
+are done, use it with a copy of an install. It is not in the release zip.
 
 ## Run it
 
@@ -22,30 +21,44 @@ pnpm dev                       # the window alone, in a browser at http://127.0.
 ```
 
 The app looks for an install (a folder with `jaxe.ps1`) in the folders above its own, and for `release/` in this
-repository. Set `JAXE_LAUNCHER_ROOT` to use another one. It never creates `jaxe.ini`: the PowerShell launcher picks
-settings for the PC at its first start, and only while that file does not exist.
+repository. Set `JAXE_LAUNCHER_ROOT` to use another one. Without a `jaxe.ini` there, the first start makes one with
+settings picked for the PC.
+
+It takes the parameters of `jaxe.ps1`, such as `-NoGui`, `-Tune 60` or `-NoGui -PreviewLaunch`. A program with a window
+does not keep a command prompt waiting, so a script that needs its end or its exit code (0 done or cancelled, 1 failed)
+starts it like this:
+
+```bat
+start "" /wait jaxe-launcher.exe -NoGui
+echo %ERRORLEVEL%
+```
+
+```powershell
+$p = Start-Process .\jaxe-launcher.exe -ArgumentList '-NoGui' -PassThru; $null = $p.Handle; $p.WaitForExit(); $p.ExitCode
+```
+
+`Start-Process -Wait` would also wait for the game that `-NoGui` starts.
 
 **Preview.** In a browser, and on macOS, the window runs on sample data with no backend and is labelled *Preview*. On
-macOS, setting `JAXE_LAUNCHER_ROOT` turns the backend on, so saving can be tried on a copy of an install. In a
-browser's console, `jaxePreview` plays the other programs: `jaxePreview.outside({ VSync: "On" })`,
-`jaxePreview.state("missing")`, `jaxePreview.failSaves("busy")`. `pnpm build && pnpm vite preview` serves the built page
-under the content security policy it has in the app.
+macOS, setting `JAXE_LAUNCHER_ROOT` turns the backend on, to work on a copy of an install. In a browser's console,
+`jaxePreview` plays the other programs: `jaxePreview.outside({ VSync: "On" })`, `jaxePreview.state("missing")`,
+`jaxePreview.failSaves("busy")`. `pnpm build && pnpm vite preview` serves the built page under the content security policy
+it has in the app.
 
 ## Test it
 
 ```sh
-pnpm build                            # type check and build
-pnpm test                             # schema, search, texts, saving, permissions; compares with jaxe.ps1
-cd src-tauri && cargo test            # jaxe.ini; compares with jaxe.ps1
+pnpm build                                  # type check and build
+pnpm test                                   # the window: schema, search, texts, rows, saving
+cd src-tauri && cargo test                  # the backend
+cargo clippy --all-targets -- -D warnings   # also with --target x86_64-pc-windows-msvc
 ```
 
-Two of the tests read or run code of `release/jaxe.ps1` and need PowerShell: `pwsh` (7) or Windows PowerShell 5.1 on the
-path, or `JAXE_PWSH` set to one.
-
-- `tests/sync.test.mjs`: the generated files below are what the source gives now.
-- `src-tauri/tests/parity.rs`: `Load-Settings` and `Save-Settings` themselves, run on old, odd and unknown content, read
-  the same values and write the same bytes as this launcher. PowerShell 7 writes no byte-order mark and the system's
-  line ends, so the test gives its files the form of 5.1; run it on Windows with 5.1 as well.
+Many tests compare with `release/jaxe.ps1` and need PowerShell: `pwsh` (7) or Windows PowerShell 5.1 on the path, or
+`JAXE_PWSH` set to one. They take the functions out of the script by its syntax tree (`tools/source.ps1`), give them and
+this launcher the same made-up installs, PCs and answers, and compare files, messages and results. They never run the
+script as a whole, and no test uses the network. PowerShell 7 writes files a little differently from 5.1 (no byte-order
+mark, the system's line ends), which the tests even out; run them on Windows with 5.1 as well.
 
 ## After a change to `jaxe.ps1`
 
@@ -53,41 +66,58 @@ path, or `JAXE_PWSH` set to one.
 pnpm sync
 ```
 
-This writes `schema/settings.json` (defaults, pages, rows, choices, themes, tools, fixes, key bindings, switches) and
-`src/locales/*.json` from `release/jaxe.ps1` and `release/launcher/*.ps1`. Do not edit those files by hand. English is
-the fallback for every text a language does not have. Texts only this launcher has are in `src/strings.ts`.
+This writes `schema/settings.json` (defaults, pages, rows, choices, themes, tools, fixes, key bindings, switches),
+`schema/addons.json` (versions, addresses and hashes of the add-ons) and `src/locales/*.json` from `release/jaxe.ps1` and
+`release/launcher/*.ps1`. Do not edit those files by hand. English is the fallback for every text a language does not
+have. Texts only this launcher has are in `src/strings/`, one file for each area.
 
-`schema/ported.json` names the pages whose settings can be changed here. The window and the backend both read it: a page
-that is not in it gets no controls, and the backend refuses its keys.
+New defaults, rows, choices and texts come along by themselves. A change to what a function does has to be made here too;
+the tests above fail until it is.
 
 ## Where things are
 
 | Folder | What |
 |---|---|
-| `schema/` | One description of all settings, read by the window, the search and the backend |
-| `src/shell/` | Sidebar, title bar, help panel, launch dock, keyboard |
-| `src/pages/` | Pages, setting rows, search results, the two guides |
-| `src/controls/` | Toggle, segments, slider, drop-down, swatches, dialog, toast, tooltip |
-| `src/state/` | Schema, values, saving, search, languages; no DOM, so Node tests them as they are |
+| `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons |
+| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`. The same name on both sides |
+| `src/shell/` | Sidebar, title bar, help panel, launch dock, questions, keyboard |
+| `src/pages/`, `src/controls/` | Pages and setting rows, and what they are made of |
+| `src/state/` | Schema, values, rules of the rows, saving, search, languages; no DOM, so Node tests them as they are |
+| `src/strings/`, `src/locales/` | Texts: this launcher's own, and the generated ones |
 | `src/theme/`, `src/styles/` | Themes, UI scale, styles. `small.css` has the small windows, `contrast.css` Windows contrast themes |
 | `src/bridge/` | The way to the backend, and the preview's stand-in for it |
-| `src-tauri/src/` | `ini` the file format, `settings` its rules, `store` the file on disk, `backend` the window's commands |
-| `tools/` | Reading `jaxe.ps1`: from its syntax tree, without running the launcher |
+| `src-tauri/src/` | `ini` the file format, `settings` its rules, `store` the file on disk, `backend` and `actions` what the window can ask for, `job` and `ui` long work and its questions, `files`, `net`, `process` the outside world |
+| `tools/` | PowerShell for `pnpm sync` and the comparing tests |
+
+How the two sides talk:
+
+- **Facts** go to the window: what the backend found out (the PC, the game, the add-ons), by name. Each area's
+  `refresh` works them out again after a change of settings and after each job.
+- **Actions** go to the backend: `app.run("<area>.<name>", input)`. Quick ones answer at once.
+- **Jobs** are for long work and for everything that asks the player. One runs at a time. A job reports steps, asks
+  questions and can be cancelled; the dock and the dialogs show it. Without a window (`-NoGui`) the same code asks in
+  message boxes or takes the careful answer.
 
 ## Rules
 
-- Files, processes and the network belong to Rust. The window sends names from fixed lists (a setting and one of its
-  choices, `community`, `bindings`), never a path, an address or a command line. The backend checks them again. The one
-  free text is the setting *Advanced switches*: it is only saved, on one line and without scripted input.
-- Private keys (`TesterKey` and others) never reach the window. `src-tauri/src/schema.rs` decides which do.
+- Files, processes and the network belong to Rust. The window sends names from fixed lists, choices, numbers and typed
+  text, never a path, an address or a command line, and the backend checks them again. Lists of files to choose from stay
+  in Rust; the window gets labels and an id. Advanced switches that name files are the one exception, and Rust asks
+  about them in a dialog of Windows before it saves them.
+- Private keys (`TesterKey` and others) never reach the window, a log or an error text. `src-tauri/src/schema.rs` decides
+  which settings do, `reports/private.rs` what a report may hold.
 - A save changes only the lines of the settings that changed; when a value from an older version would hide the change,
   outdated values are brought up to date with it. Unknown keys, comments and the other launcher's newer changes stay.
   The file is replaced in one step, with the byte-order mark and line ends `Save-Settings` writes.
-- Nothing pretends: a control that has no effect yet is absent or says so.
+- What is downloaded is checked against a pinned SHA-256 or the release's own list before it is used.
+- Files of the player are replaced as a whole or not at all, and a link is never followed when something is deleted.
+- Nothing pretends: a control that has no effect is absent or says so.
+- Read [Decisions to keep](PORTING.md#decisions-to-keep) before changing how something behaves.
 
 ## Licence
 
 GPL-3.0-or-later, like the rest of jaxe. The structure, the build setup, the save queue in `src/state/settings.ts` and
 the text matching in `src/state/search.ts` come from the launcher of [vicity](https://github.com/saka-at/vicity)
-(GPL-3.0-or-later). The icons are Microsoft's Fluent UI System Icons under the MIT licence, see
-`src/icons/LICENSE.txt`. Segoe UI and Cascadia Mono come with Windows and are not shipped.
+(GPL-3.0-or-later). Backend files that take parts from there name them at their top. The icons are Microsoft's Fluent UI
+System Icons under the MIT licence, see `src/icons/LICENSE.txt`. Segoe UI and Cascadia Mono come with Windows and are
+not shipped.

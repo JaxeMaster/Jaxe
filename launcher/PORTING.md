@@ -180,7 +180,11 @@ From "The login's calls, for another launcher" in `tools/report-relay/README.md`
 3. `POST /v1/login` with `code`, `verifier` and `redirect_uri` gives `key` and `name`, or `not_tester`, `bad_login`,
    `too_many_logins`, `fluxer_failed`, `login_off`. Allow it 40 seconds.
 4. Save `TesterKey` and `TesterName` to `jaxe.ini`, which both launchers read. Send the key as `X-Jaxe-Tester` with
-   reports. `bad_tester_key` means that the login has ended. Logging out also calls `POST /v1/logout`.
+   reports. `bad_tester_key` means that the login has ended: a login (`jxt_fx_...`) is then removed, a key saved before
+   #659 stays. Logging out also calls `POST /v1/logout`.
+
+After `pnpm sync` with #659, use its texts (`lg.*`, `msg.reportBadKey`) in place of the ones in
+`src/strings/reports.json`. They are translated.
 
 ## What is left
 
@@ -191,7 +195,73 @@ From "The login's calls, for another launcher" in `tools/report-relay/README.md`
 3. `jaxe Launcher.exe` starts this launcher, with `jaxe.ps1` as the way back. Then the shortcuts and `.cmd` files.
 4. The PowerShell window goes once testers have used this one for a while.
 
-@@WINDOWS@@
+## Checks on Windows
+
+The code was written and tested on macOS; the parts for Windows alone are compiled and linted for it, but have never run.
+Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and note what does not in an issue.
+
+**First of all**
+
+- [ ] `pnpm test` and `cargo test` in `src-tauri`, once with Windows PowerShell 5.1 and once with PowerShell 7. This
+      also runs the tests only Windows has: junctions, files held open, replacing a running program.
+- [ ] `pnpm tauri build --no-bundle`, then start the program in the copy of the install. Close, minimise, maximise, snap
+      and resize the window, also at 150 % and 200 % scaling and with a Windows contrast theme.
+- [ ] Close and reopen: same place and size, also maximised, on a second screen with another scaling, and after that
+      screen is gone. Then open the same install in `jaxe.ps1`.
+
+**This PC**
+
+- [ ] Compare graphics card, VRAM, RAM, threads, processor and every line of ReBAR *Details* with `jaxe.ps1`, with
+      Automatic profiles on Classic and on Updated.
+- [ ] Without `jaxe.ini`: the first start makes the file `jaxe.ps1` would make.
+- [ ] Resolution on Monitor on a scaled screen, and HDR on Auto with Windows HDR on and off: same summary, same
+      `JAXE_HDR` in *Copy Launch Info* of both launchers. Paste that text into an editor.
+- [ ] Set the page file: refuse the administrator prompt once, accept it once, compare with Windows' own dialog.
+- [ ] Close the launcher during "Checking...": no `jaxe.exe` stays.
+- [ ] Discord: "In the launcher", then the game, then "Crashed" after a crash. Close and reopen Discord.
+- [ ] A gamepad moves through the pages while the window is in front, and does nothing beside a game.
+
+**Starting the game**
+
+- [ ] Play: the window hides and comes back at the end; `logs\launcher\play-history.csv` has the exit code. Compare
+      `logs\settings-*.txt` with one of `jaxe.ps1` for the same settings.
+- [ ] Type `JAXE_LOG=C:\x` into Advanced switches: one question from Windows at Enter, none while typing. *Cancel* takes
+      it back.
+- [ ] Change settings in F10 and end the game: the launcher takes them over. Restart from F10: the window follows the new
+      game, without a crash question.
+- [ ] Set the engine to *RX 6000 build* and play. A DualSense: the notes list `JAXE_SDL_PATH`.
+- [ ] `start "" /wait jaxe-launcher.exe -NoGui` in a command prompt, and `-NoGui -PreviewLaunch`, `-Tune 60`,
+      `-NoGui -Benchmark` and `-NoGui -PortableSave Export` from a prompt, PowerShell and a shortcut.
+- [ ] Tune at 60 fps from Play: the game closes after each step; check the report, the saved settings and *Undo*. Close
+      the launcher during a step. Run the benchmark, and cancel one.
+- [ ] Fixes, on a Radeon card: *Try next game*, play, keep it, play, undo it. `jaxe.ps1` shows the same states.
+
+**Files**
+
+- [ ] Saves: import a folder, a zip and another install; restore a backup; make a save profile in one launcher and use it
+      in the other. A junction inside an imported folder is refused.
+- [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
+      multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
+      `bin\D3D12\D3D12Core.dll`.
+- [ ] Neural Rendering: get each package, start with each renderer, import a real model file. Hold `bin\OptiScaler.dll`
+      open and press Play: the question names the program. Start once in `jaxe.ps1` with it off: all placed files are
+      gone, and the other way round. An older package is updated in the background (BITS) and installed at a later start.
+- [ ] Shaders: compile, cancel, close the launcher during it; update, install local, roll back, repair; *Cache Storage*
+      recycles into the Recycle Bin; move the cache to another drive and back, and cancel once.
+- [ ] *Create Desktop Shortcut*; deleted by hand, it stays away.
+
+**Updates**, with a test release
+
+- [ ] Switch to an older version and back. The launcher starts again each time, and `.jaxe-update` is gone after a moment.
+- [ ] Hold `bin\jaxe.exe` open and update: the previous version comes back. End the launcher in Task Manager during
+      "Replacing the files" and start it again: old version, with a message.
+
+**Reports**, against a relay of your own (`JAXE_REPORT_URL`)
+
+- [ ] *Save Logs* with an ordinary and a OneDrive desktop, and while the game runs.
+- [ ] End the game in Task Manager, and let it crash: one question each, and `logs\launcher\crash-prompt.log` says why.
+- [ ] With the relay of #659: log in, cancel it, refuse it in the browser, log out offline, log in with port 28461 taken.
+      Before that the launcher says that logging in is not switched on.
 
 ## Decisions to keep
 
@@ -209,4 +279,44 @@ From "The login's calls, for another launcher" in `tools/report-relay/README.md`
 - When `jaxe.ini` cannot be read, nothing is started or saved from defaults.
 - Only the switches the launcher sets reach the engine. `JAXE_*` variables of the launcher's own environment are
   removed, as `Start-Game` does; the summary and the preview ignore them too.
-@@DECISIONS@@
+
+### Different on purpose
+
+What the player can notice, or what matters when both launchers work on one install:
+
+- **Jobs.** Long work shows in the dock with a progress line and *Cancel*, not in windows of its own. Messages that need
+  no answer are short notices.
+- **Play page.** The game folder is picked, not typed. The page file button is in the hardware card.
+- **Reset.** *Reset tab* and *Back to default* also turn an ultrawide size off.
+- **Files of the player** that `jaxe.ps1` would overwrite or delete are kept: changed VISE scripts in
+  `bin\yours\scripts`, a foreign `ViceHook.dll` in `mods\yours`. A DLL of the player in the place Neural Rendering
+  needs, such as a ReShade `dxgi.dll`, stays, and the game starts without Neural Rendering and says so.
+- **Everything or nothing.** Replacing saves, moving the shader cache, installing packages and updating either finish or
+  put back what was there, also at the next start after a crash. `<install>\cache-move.json` and `.jaxe-update` record
+  such work. `jaxe.ps1` does not know them, so it should not be started in between.
+- **Stricter with what comes from outside.** Zips with links, names twice, names outside the folder or too much in them
+  are refused, and so are multiplayer files without a checksum. Links inside imported saves are refused.
+- **Advanced switches** that name a file, a folder or an address are saved with Enter or on leaving the box, after a
+  question in a dialog of Windows. The engine loads what they name, and the window alone must not be able to set them.
+- **During a start** the settings are locked, as in `jaxe.ps1`. What the other launcher saves meanwhile counts for the
+  next start.
+- **Benchmark** is part of the launcher, not of a hidden script, so *Cancel* ends it. `-NoGui -Benchmark` returns when
+  the lap has ended, not when it has started. It does not take over F10 changes.
+- **Tune** saves only its own settings, and *Undo* takes them back.
+- **Reports** also hide `TesterName`, and no value next to another escapes being hidden. *Capture extra GPU data* is a
+  question of its own. *Cancel* also ends an upload. A crash whose question was not answered is asked about again, and so
+  is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.
+  `jaxe.ps1` counts it as handled before it sends or saves. *Cancel* once either has begun is final here too.
+- **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
+- **Not ported**: the built-in translated notes of the 2026.12.09 releases, the archive with an engine of its own for
+  `-IrradianceLimit`, and `Get-OtterRR` (its row is switched off).
+- **Kept although it is odd**, so that both launchers can read each other's files: the recipe of a start has
+  `System.Object[]` where its add-ons should be, so changed add-ons do not stop *Resume Previous Launch*.
+
+### Known limits
+
+- Native Mochi cannot be downloaded in either launcher (2026-12-24): GitHub blocks its repository, HTTP 451. Play then
+  says that it was skipped.
+- A Neural Rendering DLL that `jaxe.ps1` left behind from an older package counts as the player's. The message names the
+  file to remove.
+- `jaxe.ps1` takes no lock for add-ons. If it replaces VISE at the same moment as this launcher, they can collide.
