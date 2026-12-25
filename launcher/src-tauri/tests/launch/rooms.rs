@@ -11,6 +11,7 @@ use jaxe_launcher::ini::Document;
 use jaxe_launcher::install::Install;
 use jaxe_launcher::launch::{Run, Surroundings, plan_in};
 use jaxe_launcher::settings::Settings;
+use jaxe_launcher::testing;
 use serde_json::{Value, json};
 
 use super::cases::SCREEN;
@@ -70,7 +71,7 @@ pub fn make(pc: &Hardware) -> Rooms {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let mut rooms = Rooms {
-        dir: fs::canonicalize(&dir).unwrap(),
+        dir: testing::real(&dir),
         list: vec![],
     };
     let version = ("version.txt", "\u{feff}2026.12.24.1\r\n");

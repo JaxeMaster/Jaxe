@@ -69,7 +69,11 @@ impl Drop for Test {
 
 /// An empty install with a `jaxe.ini` of defaults. `name` must be the test's own.
 pub fn ctx(name: &str) -> Test {
-    let dir = std::env::temp_dir().join(format!("jaxe-test-{}-{name}", std::process::id()));
+    ctx_in(std::env::temp_dir().join(format!("jaxe-test-{}-{name}", std::process::id())))
+}
+
+/// The same in this folder, which is made new.
+pub fn ctx_in(dir: PathBuf) -> Test {
     let _ = fs::remove_dir_all(&dir);
     let root = dir.join("jaxe");
     fs::create_dir_all(root.join("bin")).unwrap();
@@ -84,6 +88,14 @@ pub fn ctx(name: &str) -> Test {
         Box::new(Recorder(events.clone())),
     );
     Test { ctx, events, dir }
+}
+
+/// The folder or file itself, as the PowerShell launcher names it: without the links on the way to the temporary folder
+/// of macOS, and without the `\\?\` that Windows puts in front, which PowerShell's `Join-Path` takes for no drive.
+pub fn real(path: &Path) -> PathBuf {
+    let real = fs::canonicalize(path).unwrap();
+    let plain = real.to_str().and_then(|path| path.strip_prefix(r"\\?\"));
+    plain.map(PathBuf::from).unwrap_or(real)
 }
 
 /// PowerShell: `JAXE_PWSH`, `pwsh` or `powershell.exe`. Tests that compare with `release/jaxe.ps1` fail without one
@@ -127,4 +139,31 @@ pub fn program(path: &Path, script: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A stand-in for a program on Windows, which starts no scripts: the file that the C# compiler of Windows makes of this
+/// source. Each is made once.
+pub fn compiled(source: &str) -> Vec<u8> {
+    static MADE: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(vec![]);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, program)) = made.iter().find(|(from, _)| from == source) {
+        return program.clone();
+    }
+    let dir = crate::files::TempDir::new("compiled").unwrap();
+    let (from, to) = (dir.path().join("a.cs"), dir.path().join("a.exe"));
+    fs::write(&from, source).unwrap();
+    let windows = std::env::var_os("SystemRoot").unwrap();
+    let compiler = Path::new(&windows).join(r"Microsoft.NET\Framework64\v4.0.30319\csc.exe");
+    let mut out = std::ffi::OsString::from("/out:");
+    out.push(&to);
+    let output = Command::new(compiler)
+        .args(["/nologo", "/target:exe"])
+        .args([&out, from.as_os_str()])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{told}");
+    let program = fs::read(to).unwrap();
+    made.push((source.to_owned(), program.clone()));
+    program
 }

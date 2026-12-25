@@ -186,7 +186,7 @@ mod tests {
         put("dstorage/index.bin".into(), 1);
         put(format!("images/jaxe-image-{}.dll", "0".repeat(16)), 3);
         // The temporary folder of macOS is behind a link, and what a link leads to is left out.
-        let cache = fs::canonicalize(t.dir().join("cache")).unwrap();
+        let cache = testing::real(&t.dir().join("cache"));
         (t, cache)
     }
 

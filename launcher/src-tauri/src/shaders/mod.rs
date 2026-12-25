@@ -117,7 +117,7 @@ mod tests {
             "local/jaxe/cache/images/jaxe-image-0123456789abcdef.dll",
             "",
         );
-        let cache = std::fs::canonicalize(t.dir().join("local/jaxe/cache")).unwrap();
+        let cache = testing::real(&t.dir().join("local/jaxe/cache"));
         t.ctx
             .change(&[("CacheDir", cache.to_str().unwrap())])
             .unwrap();

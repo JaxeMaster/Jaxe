@@ -292,8 +292,9 @@ mod tests {
             t.file("drive/jaxe-cache/shaders/0c/three", "old");
         }
         OTHER_DRIVE.set(other_drive.then(|| t.dir().join("drive")));
-        let cache = t.dir().join("local/jaxe/cache");
-        let new = t.dir().join("drive/jaxe-cache");
+        // Spelled as the launcher does, which shows these paths.
+        let cache = t.dir().join("local").join("jaxe").join("cache");
+        let new = t.dir().join("drive").join("jaxe-cache");
         let (now, before) = (all(&cache), all(&new));
         Case {
             t,

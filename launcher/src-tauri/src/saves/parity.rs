@@ -11,7 +11,7 @@ use regex::Regex;
 use serde_json::json;
 
 use super::sources::{Homes, Source};
-use super::tests::{Files, TITLE, account_in, content, install, set_runs, slot};
+use super::tests::{Files, TITLE, account_in, content, set_runs, slot, with_game};
 use super::tree::Lock;
 use super::*;
 use crate::testing::{self, Test};
@@ -218,13 +218,27 @@ fn powershell(cases: &[serde_json::Value]) -> Vec<Vec<String>> {
     serde_json::from_slice(&fs::read(&output).unwrap()).unwrap()
 }
 
+/// In a folder with a short name: Windows PowerShell 5.1 cannot copy saves to paths of 260 characters and more, and the
+/// backups of a save profile have up to 214 below this folder. In `%LOCALAPPDATA%` itself they have room.
+fn twin(i: usize, side: &str) -> Test {
+    let dir = std::env::temp_dir().join(format!("j{:x}{side}{i}", std::process::id()));
+    let length = dir.to_string_lossy().encode_utf16().count();
+    assert!(
+        cfg!(not(windows)) || length < 260 - 214,
+        "set TEMP to a folder with a shorter path than that of {}",
+        dir.display()
+    );
+    with_game(testing::ctx_in(dir))
+}
+
 #[test]
 fn both_launchers_say_and_leave_the_same() {
     let cases = cases();
     let twins: Vec<_> = cases
         .iter()
-        .map(|case| {
-            let [a, b] = ["ps", "rs"].map(|side| install(&format!("parity-{side}-{}", case.name)));
+        .enumerate()
+        .map(|(i, case)| {
+            let [a, b] = ["p", "r"].map(|side| twin(i, side));
             for test in [&a, &b] {
                 (case.make)(test.dir());
             }

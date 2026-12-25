@@ -73,7 +73,10 @@ pub fn account_in(saves: &Path) -> PathBuf {
 
 /// An install in the game's folder, where the title is found without a setting.
 pub fn install(name: &str) -> Test {
-    let test = testing::ctx(name);
+    with_game(testing::ctx(name))
+}
+
+pub fn with_game(test: Test) -> Test {
     let game = format!(r#"<Game><TitleId>{TITLE}</TitleId><Executable Name="Game.exe"/></Game>"#);
     test.file("MicrosoftGame.Config", game);
     test
