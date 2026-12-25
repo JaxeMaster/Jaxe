@@ -1556,7 +1556,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Button prompts",
             b.prompts.as_str().to_owned(),
             "next start",
-            "On-screen HUD/menu button icons: auto (keycaps when MnK is on), keyboard, or stock xbox.",
+            "On-screen HUD/menu button icons: auto (the device used last), keyboard, or stock xbox.",
         ),
         ControlRow::Bind(i) => {
             let m = control_meta(i);

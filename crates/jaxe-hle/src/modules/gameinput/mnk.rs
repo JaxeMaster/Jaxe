@@ -867,7 +867,7 @@ impl AutoCenterMode {
 /// Which HUD/menu button icons to display (applied at startup).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PromptMode {
-    /// Keyboard & mouse keycaps when Mouse & keyboard is on; Xbox icons when off.
+    /// The icons of the input device used last.
     #[default]
     Auto,
     /// Always show keyboard & mouse keycaps.
@@ -2018,14 +2018,50 @@ pub(crate) fn hooks_wanted() -> bool {
     })
 }
 
-/// Whether in-game Xbox button prompts should be redrawn as keyboard & mouse
-/// keycaps at startup (`Prompts = auto|keyboard|xbox` / `JAXE_PROMPTS`).
-pub fn want_key_prompts() -> bool {
-    let b = current();
-    match b.prompts {
-        PromptMode::Auto => b.enabled,
-        PromptMode::Keyboard => true,
-        PromptMode::Xbox => false,
+/// What the title's button icons become at this start, `None` for its own Xbox ones:
+/// `JAXE_PROMPTS` (the launcher's choice), else `Prompts` in `bindings.ini` (F10 > Controls).
+pub fn prompt_style() -> Option<jaxe_game::prompts::Style> {
+    // The live value has the variable's names that `PromptMode` knows over the file's already.
+    prompt_style_for(std::env::var("JAXE_PROMPTS").ok().as_deref(), current().prompts)
+}
+
+fn prompt_style_for(env: Option<&str>, chosen: PromptMode) -> Option<jaxe_game::prompts::Style> {
+    use jaxe_game::prompts::Style;
+    match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("playstation" | "ps" | "dualsense") => Some(Style::PlayStation),
+        Some("keycaps" | "kb") => Some(Style::KeyCaps),
+        _ => match chosen {
+            PromptMode::Auto => Some(Style::Auto),
+            PromptMode::Keyboard => Some(Style::KeyCaps),
+            PromptMode::Xbox => None,
+        },
+    }
+}
+
+#[test]
+fn the_saved_button_icons_count_unless_the_launcher_chose_some() {
+    use jaxe_game::prompts::Style::{Auto, KeyCaps, PlayStation};
+    const NAME: &str =
+        "modules::gameinput::mnk::the_saved_button_icons_count_unless_the_launcher_chose_some";
+    for (file, env, style) in [
+        ("xbox", None, None),
+        ("keyboard", None, Some(KeyCaps)),
+        ("auto", None, Some(Auto)),
+        ("xbox", Some("keys"), Some(KeyCaps)),
+        ("xbox", Some("KB"), Some(KeyCaps)),
+        ("xbox", Some("playstation"), Some(PlayStation)),
+        ("keyboard", Some("xbox"), None),
+        ("keyboard", Some("auto"), Some(Auto)),
+        ("xbox", Some("nonsense"), None),
+    ] {
+        let wanted = format!("{style:?}");
+        let mut vars = vec![("TEST_WANTED_STYLE", wanted.as_str())];
+        vars.extend(env.map(|v| ("JAXE_PROMPTS", v)));
+        if alone(NAME, Some(format!("Prompts = {file}").as_bytes()), &vars).is_some() {
+            let wanted = std::env::var("TEST_WANTED_STYLE").unwrap();
+            assert_eq!(format!("{:?}", prompt_style()), wanted);
+            return;
+        }
     }
 }
 

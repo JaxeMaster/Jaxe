@@ -199,7 +199,7 @@ fn install_console_ctrl_handler() {
     });
 }
 
-pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, want_key_prompts};
+pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, prompt_style};
 
 pub(super) fn camera_key_down(vk: u8, lparam: isize) {
     if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
