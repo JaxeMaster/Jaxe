@@ -489,12 +489,12 @@ pub(crate) fn parse_copy_queue_tiles(raw: Option<&str>) -> bool {
 pub(crate) fn copy_queue_tiles() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = parse_copy_queue_tiles(std::env::var("JAXE_COPY_QUEUE_TILES").ok().as_deref());
+        let requested = parse_copy_queue_tiles(std::env::var("JAXE_COPY_QUEUE_TILES").ok().as_deref());
         tracing::info!(
-            on,
-            "sparse: map Class::Geometry tiles on copy queue (JAXE_COPY_QUEUE_TILES)"
+            requested,
+            "sparse: JAXE_COPY_QUEUE_TILES requested (independent copy queue active only when direct_uploads=false and uploads_on_graphics=false)"
         );
-        on
+        requested
     })
 }
 
@@ -13094,15 +13094,16 @@ impl Host {
     }
 
     /// Orders `copy_queue` behind `tiles_fence` reaching `value`, unless it
-    /// already waited for at least `value` or the fence has completed.
-    fn wait_copy_for_tiles(&self, value: u64) {
+    /// already waited for at least `value` or the fence has completed. Returns
+    /// `true` when an actual GPU queue wait was submitted.
+    fn wait_copy_for_tiles(&self, value: u64) -> bool {
         if self.direct_uploads || value == 0 || value <= self.tiles_waited.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         self.tiles_waited.fetch_max(value, Ordering::Relaxed);
         // SAFETY: a plain query.
         if unsafe { self.tiles_fence.GetCompletedValue() } >= value {
-            return;
+            return false;
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
         // on the graphics queue.
@@ -13112,6 +13113,7 @@ impl Host {
             ));
         }
         crate::pieces::copies_waited();
+        true
     }
 
     /// The uploads sent from here on go behind the last flight of each host
@@ -13149,22 +13151,45 @@ impl Host {
     /// without a graphics-to-copy fence ping-pong. When `wait_tiles_fence > 0`,
     /// waits for earlier alive-buffer graphics unmaps on that buffer first.
     /// Falls back to the graphics queue when `direct_uploads` or
-    /// `uploads_on_graphics` is active.
+    /// `uploads_on_graphics` is active. Returns `(used_copy_queue, waited_on_fence)`.
     pub(crate) fn copy_tiles_send(
         &self,
         wait_tiles_fence: u64,
         send: impl FnOnce(&ID3D12CommandQueue),
-    ) {
-        if self.direct_uploads || self.uploads_on_graphics() {
+    ) -> (bool, bool) {
+        static LOGGED_FALLBACK: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        static LOGGED_ACTIVE: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        let uploads_gfx = self.uploads_on_graphics();
+        if self.direct_uploads || uploads_gfx {
+            if !LOGGED_FALLBACK.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    direct_uploads = self.direct_uploads,
+                    uploads_on_graphics = uploads_gfx,
+                    "sparse: copy-queue geometry tiles routed to graphics queue fallback"
+                );
+            }
             self.tiles_send(false, send);
-            return;
+            return (false, false);
         }
-        if wait_tiles_fence > 0 {
-            self.wait_copy_for_tiles(wait_tiles_fence);
+        let compute_signalled = self.signalled[crate::queues::COMPUTE].load(Ordering::Relaxed);
+        if !LOGGED_ACTIVE.swap(true, Ordering::Relaxed) {
+            tracing::info!(
+                compute_signalled,
+                wait_tiles_fence,
+                "sparse: copy-queue geometry tiles active on independent copy_queue"
+            );
         }
+        let waited = if wait_tiles_fence > 0 {
+            self.wait_copy_for_tiles(wait_tiles_fence)
+        } else {
+            false
+        };
         crate::submitzones::host(|| send(&self.copy_queue));
         COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
         self.signal_copies();
+        (true, waited)
     }
 
     /// The copy queue runs the pieces' uploads sent from here on behind

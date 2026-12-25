@@ -264,6 +264,19 @@ static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 /// Submissions that mapped or unmapped anything, of any class, since the start.
 static SENDS: AtomicU64 = AtomicU64::new(0);
+static UNMAP_SENDS: AtomicU64 = AtomicU64::new(0);
+static UNMAPS_PER_SEND_MAX: AtomicU64 = AtomicU64::new(0);
+static UNMAPS_DEAD_TOTAL: AtomicU64 = AtomicU64::new(0);
+static UNMAPS_IDLE_TOTAL: AtomicU64 = AtomicU64::new(0);
+static UNMAP_BATCH_LIMIT_HITS: AtomicU64 = AtomicU64::new(0);
+static COPY_QUEUE_MAP_OPS: AtomicU64 = AtomicU64::new(0);
+static COPY_QUEUE_FALLBACK_OPS: AtomicU64 = AtomicU64::new(0);
+static GFX_QUEUE_MAP_OPS: AtomicU64 = AtomicU64::new(0);
+static TILES_BEHIND_COPIES_WAITS: AtomicU64 = AtomicU64::new(0);
+static COPY_WAIT_FOR_TILES_WAITS: AtomicU64 = AtomicU64::new(0);
+static REMAP_SAME_SUBMISSION: AtomicU64 = AtomicU64::new(0);
+static REMAP_CROSS_SUBMISSION: AtomicU64 = AtomicU64::new(0);
+static DIAG_LOOK_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// The device's tiled resources tier (0 where it is not known).
 pub(crate) fn tier(device: &ID3D12Device) -> i32 {
@@ -653,7 +666,10 @@ pub(crate) fn send(host: &crate::host::Host) {
     let mut copy_map_ids: Vec<u64> = Vec::new();
     let mut unmapped_alive_ids: Vec<u64> = Vec::new();
     let mut copy_wait_fence = 0u64;
+    let mut cross_remap_count = 0u64;
     let mut hit_idle_limit = false;
+    let mut dead_unmaps = 0u64;
+    let mut idle_unmaps = 0u64;
     // Whether a chunk of the pieces' buffers is among those mapped on the graphics queue.
     let mut geometry = false;
     // Whether any graphics-queue mapping or unmapping is of the pieces' buffers.
@@ -687,6 +703,9 @@ pub(crate) fn send(host: &crate::host::Host) {
                 heap: Some((k.tiles.heap().clone(), (k.tiles.at() / TILE) as u32)),
             };
             if use_copy_queue_for_class(copy_tiles, e.class) {
+                if e.last_unmap_fence > 0 {
+                    cross_remap_count += 1;
+                }
                 copy_wait_fence = copy_wait_fence.max(e.last_unmap_fence);
                 if !copy_map_ids.contains(&id) {
                     copy_map_ids.push(id);
@@ -718,6 +737,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 });
                 back.push(k.tiles);
                 drained += 1;
+                dead_unmaps += 1;
                 MAPPED[class].fetch_sub(1, Ordering::Relaxed);
                 UNMAPS[class].fetch_add(1, Ordering::Relaxed);
                 HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
@@ -757,6 +777,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                         heap: None,
                     });
                     unmapped += 1;
+                    idle_unmaps += 1;
                     if use_copy_queue_for_class(copy_tiles, e.class)
                         && !unmapped_alive_ids.contains(&id)
                     {
@@ -786,7 +807,28 @@ pub(crate) fn send(host: &crate::host::Host) {
     if !unmaps.is_empty() || !gfx_maps.is_empty() || !copy_maps.is_empty() {
         SENDS.fetch_add(1, Ordering::Relaxed);
     }
+    if hit_idle_limit {
+        UNMAP_BATCH_LIMIT_HITS.fetch_add(1, Ordering::Relaxed);
+    }
+    if !unmaps.is_empty() {
+        let total_unmaps = unmaps.len() as u64;
+        UNMAP_SENDS.fetch_add(1, Ordering::Relaxed);
+        UNMAPS_PER_SEND_MAX.fetch_max(total_unmaps, Ordering::Relaxed);
+        UNMAPS_DEAD_TOTAL.fetch_add(dead_unmaps, Ordering::Relaxed);
+        UNMAPS_IDLE_TOTAL.fetch_add(idle_unmaps, Ordering::Relaxed);
+    }
+    if cross_remap_count > 0 {
+        let prev = REMAP_CROSS_SUBMISSION.fetch_add(cross_remap_count, Ordering::Relaxed);
+        if prev == 0 {
+            tracing::info!(
+                count = cross_remap_count,
+                wait_fence = copy_wait_fence,
+                "sparse: cross-submission alive geometry buffer unmap->remap on copy queue"
+            );
+        }
+    }
     if geometry_gfx_any && (!unmaps.is_empty() || !gfx_maps.is_empty()) && tiles_after_copies() {
+        TILES_BEHIND_COPIES_WAITS.fetch_add(1, Ordering::Relaxed);
         host.tiles_behind_copies();
     }
     if !unmaps.is_empty() {
@@ -800,18 +842,58 @@ pub(crate) fn send(host: &crate::host::Host) {
                 }
             }
             if copy_map_ids.iter().any(|id| unmapped_alive_ids.contains(id)) {
+                let prev = REMAP_SAME_SUBMISSION.fetch_add(1, Ordering::Relaxed);
+                if prev == 0 {
+                    tracing::info!(
+                        fence_val,
+                        "sparse: same-submission alive geometry buffer unmap->remap guarded by tiles_fence"
+                    );
+                }
                 copy_wait_fence = copy_wait_fence.max(fence_val);
             }
         }
     }
     if !gfx_maps.is_empty() {
+        GFX_QUEUE_MAP_OPS.fetch_add(gfx_maps.len() as u64, Ordering::Relaxed);
         host.tiles_send(false, |queue| update(queue, &mut gfx_maps));
         if !copy_tiles && geometry {
             host.geometry_tiles_sent();
         }
     }
     if !copy_maps.is_empty() {
-        host.copy_tiles_send(copy_wait_fence, |queue| update(queue, &mut copy_maps));
+        let n = copy_maps.len() as u64;
+        let (used_copy, waited) =
+            host.copy_tiles_send(copy_wait_fence, |queue| update(queue, &mut copy_maps));
+        if used_copy {
+            COPY_QUEUE_MAP_OPS.fetch_add(n, Ordering::Relaxed);
+        } else {
+            COPY_QUEUE_FALLBACK_OPS.fetch_add(n, Ordering::Relaxed);
+        }
+        if waited {
+            COPY_WAIT_FOR_TILES_WAITS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    if look {
+        let tick = DIAG_LOOK_TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+        if tick % 10 == 0 && SENDS.load(Ordering::Relaxed) > 0 {
+            tracing::info!(
+                sends = SENDS.load(Ordering::Relaxed),
+                unmap_sends = UNMAP_SENDS.load(Ordering::Relaxed),
+                unmaps_max = UNMAPS_PER_SEND_MAX.load(Ordering::Relaxed),
+                unmaps_dead = UNMAPS_DEAD_TOTAL.load(Ordering::Relaxed),
+                unmaps_idle = UNMAPS_IDLE_TOTAL.load(Ordering::Relaxed),
+                batch_limit_hits = UNMAP_BATCH_LIMIT_HITS.load(Ordering::Relaxed),
+                copy_map_ops = COPY_QUEUE_MAP_OPS.load(Ordering::Relaxed),
+                copy_fallback_ops = COPY_QUEUE_FALLBACK_OPS.load(Ordering::Relaxed),
+                gfx_map_ops = GFX_QUEUE_MAP_OPS.load(Ordering::Relaxed),
+                tiles_behind_copies = TILES_BEHIND_COPIES_WAITS.load(Ordering::Relaxed),
+                copy_wait_for_tiles = COPY_WAIT_FOR_TILES_WAITS.load(Ordering::Relaxed),
+                remap_same_sub = REMAP_SAME_SUBMISSION.load(Ordering::Relaxed),
+                remap_cross_sub = REMAP_CROSS_SUBMISSION.load(Ordering::Relaxed),
+                pressure = u32::from(crate::cardmem::auto::level()),
+                "sparse: queue/unmap diagnostics"
+            );
+        }
     }
     // The buffers before their pieces: no buffer left maps a piece given back.
     if !back.is_empty() || !ended.is_empty() {
