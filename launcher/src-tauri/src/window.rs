@@ -145,6 +145,8 @@ fn settle<R: Runtime>(window: &WebviewWindow<R>, fit: &Fit) -> tauri::Result<Fra
     let frame = frame(window)?;
     window.set_position(position(frame, window.scale_factor()?))?;
     if fit.maximized {
+        #[cfg(windows)]
+        keep_place(window);
         window.maximize()?;
     }
     Ok(frame)
@@ -172,6 +174,27 @@ fn now<R: Runtime>(window: &WebviewWindow<R>, frame: Frame, main: f64) -> Option
         height: (bottom - y) / scale - frame[3],
         maximized: window.is_maximized().ok()?,
     })
+}
+
+/// Tells Windows that the hidden window's place now is the one to go back to from maximized. By itself it only notes
+/// that when it maximizes a window that is shown; else it keeps the place it had picked for the new window.
+#[cfg(windows)]
+fn keep_place<R: Runtime>(window: &WebviewWindow<R>) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowPlacement, SW_HIDE, SetWindowPlacement, WINDOWPLACEMENT,
+    };
+    let Ok(handle) = window.hwnd() else { return };
+    // SAFETY: the structure has its size set as the calls need, and the window was just made.
+    unsafe {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..std::mem::zeroed()
+        };
+        if GetWindowPlacement(handle.0, &mut placement) != 0 {
+            placement.showCmd = SW_HIDE as u32;
+            SetWindowPlacement(handle.0, &placement);
+        }
+    }
 }
 
 /// Left, top, right and bottom of the whole window in physical pixels.
