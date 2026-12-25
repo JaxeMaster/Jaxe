@@ -323,6 +323,78 @@ fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
     assert_eq!(world.mine(), before);
 }
 
+/// A first save that a crash or a full disk cut off, as the engine leaves it: a staged version, or nothing yet.
+fn unfinished(account: &Path) {
+    put(account.join("SARC0004~f3a9/v1.new/0"), "half");
+    fs::create_dir_all(account.join("SARC0005~f3a9")).unwrap();
+}
+
+#[test]
+fn a_slot_that_never_finished_a_save_stops_no_backup_export_or_restore_of_the_others() {
+    let world = World::new("unfinished");
+    let account = account_in(&world.place.saves());
+    unfinished(&account);
+    let before = world.mine();
+    backup_before_start(&world.test).unwrap();
+    assert_eq!(world.mine(), before);
+
+    // The backup is offered, with the whole folder in it.
+    let backups = sources::backups(&world.place);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(backups[0].slots, "SARC0001");
+    let copy = backups[0].path.parent().unwrap();
+    assert_eq!(only(&content(copy), "saves/"), only(&before, "saves/"));
+
+    let zip = world.test.dir().join("out.zip");
+    portable::export(&world.place, &zip, &Console).unwrap();
+    import::run(&world.place, &backups[0].path.clone(), true, &Console).unwrap();
+    assert_eq!(only(&world.mine(), "saves/"), only(&before, "saves/"));
+    import::run(&world.place, &zip, true, &Console).unwrap();
+    assert!(account.join("SARC0001~f3a9/v3/0").is_file());
+}
+
+#[test]
+fn a_slot_with_an_incomplete_newest_version_is_backed_up_with_the_one_before() {
+    let world = World::new("recovered-backup");
+    let account = account_in(&world.place.saves());
+    put(account.join("SARC0001~f3a9/v4/manifest"), "half");
+    backup_before_start(&world.test).unwrap();
+    let backups = sources::backups(&world.place);
+    assert_eq!(backups.len(), 1);
+    let slots = slots::read(&account_in(&backups[0].path), false).unwrap();
+    let story = slots.iter().find(|slot| slot.name == "SARC0001").unwrap();
+    assert_eq!(story.recovered.as_deref(), Some("v3"));
+}
+
+#[test]
+fn saves_without_a_complete_slot_make_no_backup() {
+    // Versions of which none is whole were a save once: that still stops the backup, and no good one goes for it.
+    let world = World::new("broken-backup");
+    let account = account_in(&world.place.saves());
+    put(account.join("SARC0009~f3a9/v1/manifest"), "half");
+    put(account.join("SARC0009~f3a9/v2.new/0"), "half");
+    let result = backup_before_start(&world.test);
+    assert_eq!(result, Err(text!("saves.noVersion", "SARC0009").into()));
+    assert_eq!(sources::backups(&world.place).len(), 0);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+
+    // Only slots that never finished a save, and no slots at all: nothing to keep.
+    for (name, make) in [
+        ("unfinished-only", unfinished as fn(&Path)),
+        ("no-slots", |account| put(account.join("notes/x"), "x")),
+    ] {
+        let test = install(name);
+        let place = place(&test).unwrap();
+        make(&account_in(&place.saves()));
+        backup_before_start(&test).unwrap();
+        assert_eq!(sources::backups(&place).len(), 0, "{name}");
+        assert!(!content(test.dir()).keys().any(|n| n.contains("save-")));
+        let zip = test.dir().join("out.zip");
+        let result = portable::export(&place, &zip, &Console);
+        assert_eq!(result, Err(text!("saves.noComplete").into()), "{name}");
+    }
+}
+
 /// Only Windows keeps a folder with an open file from being moved.
 #[cfg(windows)]
 #[test]

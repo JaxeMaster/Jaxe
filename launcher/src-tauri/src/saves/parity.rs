@@ -19,7 +19,7 @@ use crate::text::Arg;
 use crate::ui::{Console, Script, Stop};
 
 mod cases;
-use cases::{Case, FIRST, SECOND, cases, data};
+use cases::{Case, FIRST, SECOND, cases, data, unfinished};
 
 /// What `tools/saves.ps1` does for a step.
 fn ours(test: &Test, step: &str) -> String {
@@ -310,4 +310,54 @@ fn both_launchers_say_and_leave_the_same() {
     assert!(now.keys().any(|name| name.ends_with("SARC0001~f3a9/v3/0")));
     assert!(!now.keys().any(|name| name.contains("v9")));
     assert_eq!(now["storage/state"].as_deref(), Some(&b"mine"[..]));
+}
+
+/// Different on purpose, see PORTING.md: for `Get-SaveSlots` a slot's folder without a version is a broken save, which
+/// stops the backup before every start, hides the backups that hold one and refuses an export. Here it is no slot, as
+/// for the engine. When the script changes, this fails and the case can join the others.
+#[test]
+fn a_slot_that_never_finished_a_save_stops_only_the_script() {
+    let [theirs, ours] = ["p", "r"].map(|side| twin(900, side));
+    for test in [&theirs, &ours] {
+        unfinished(test.dir());
+    }
+    let steps = ["backups", "backup", "backups", "export @/out.zip"];
+    let steps = |test: &Test| -> Vec<String> {
+        let dir = test.dir().to_string_lossy();
+        steps.iter().map(|step| step.replace('@', &dir)).collect()
+    };
+    let said = powershell(&[json!({ "dir": theirs.dir(), "steps": steps(&theirs) })]);
+    let said = said.into_iter().next().unwrap();
+    set_runs(false);
+    let here: Vec<_> = steps(&ours)
+        .iter()
+        .map(|step| self::ours(&ours, step))
+        .collect();
+    let [theirs, ours] =
+        [(&theirs, said), (&ours, here)].map(|(test, said)| outcome(test.dir(), said, false));
+
+    let stopped = "error: No complete save version in SARC0004.";
+    assert_eq!(theirs.said, ["", stopped, "", stopped]);
+    let auto = "@/local/jaxe/backups/7952987A/auto";
+    let old = format!("Before launch; {auto}/save-#0/saves; SARC0001");
+    let both = format!("{old}\nBefore launch; {auto}/save-#1/saves; SARC0001");
+    assert_eq!(ours.said, [&old, "nothing", &both, "nothing"]);
+
+    // The script left everything as it was. Here there are a backup and the exported file, each with the whole folder.
+    let account = "saves/0009000000000001/00000000-0000-0000-0000-00007952987a";
+    let made = |side: &Outcome, name: &str| side.files.contains_key(name);
+    let copy = format!("{}/save-#1/{account}", &auto[2..]);
+    for name in [
+        format!("{copy}/SARC0001~f3a9/v3/0"),
+        format!("{copy}/SARC0004~f3a9/v1.new/0"),
+        format!("out.zip/{account}/SARC0001~f3a9/v3/0"),
+        format!("out.zip/{account}/SARC0004~f3a9/v1.new/0"),
+    ] {
+        assert!(made(&ours, &name) && !made(&theirs, &name), "{name}");
+    }
+    let rest = |side: &Outcome| -> Vec<String> {
+        let own = |name: &&String| !name.contains("save-#1") && !name.starts_with("out.zip");
+        side.files.keys().filter(own).cloned().collect()
+    };
+    assert_eq!(rest(&ours), rest(&theirs));
 }

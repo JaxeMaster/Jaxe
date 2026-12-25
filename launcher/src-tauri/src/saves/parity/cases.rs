@@ -63,6 +63,16 @@ fn theirs(folder: &Path) {
     put(folder.join("storage/state"), "theirs");
 }
 
+/// The player's saves after a crash during the first save to another slot, and a backup that was made of such saves.
+pub fn unfinished(dir: &Path) {
+    mine(dir);
+    let staged = "SARC0004~f3a9/v1.new/0";
+    put(account_in(&data(dir).join("saves")).join(staged), "half");
+    let old = dir.join("local/jaxe/backups/7952987A/auto/save-20200101-000000-000/saves");
+    slot(&account_in(&old), "SARC0001", 2, "older");
+    put(account_in(&old).join(staged), "half");
+}
+
 fn both(dir: &Path) {
     mine(dir);
     theirs(&dir.join("other/data").join(TITLE));

@@ -37,7 +37,8 @@ pub fn before_start(place: &Place) -> Done {
             tree::copy(&from, &stage.path().join(part), Links::Follow, &Console)?;
         }
     }
-    // A save that is not complete does not push out a good backup.
+    // A save that is not complete does not push out a good backup. A slot that never had a version is no save: it goes
+    // along in the copy and does not stop the backup of the others.
     let account = stage.path().join("saves").join(place.account());
     if !account.is_dir() || slots::read(&account, false)?.is_empty() {
         return Ok(());

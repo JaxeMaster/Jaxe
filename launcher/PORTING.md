@@ -294,6 +294,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 
 - [ ] Saves: import a folder, a zip and another install; restore a backup; make a save profile in one launcher and use it
       in the other. A junction inside an imported folder is refused.
+- [ ] Saves: add an empty folder `SARC0009~x` to the account's folder. Play still makes a backup, which *Restore Save
+      Backup* lists, and the game starts.
 - [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
       multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
       `bin\D3D12\D3D12Core.dll`.
@@ -404,6 +406,11 @@ What the player can notice, or what matters when both launchers work on one inst
 - **Everything or nothing.** Replacing saves, moving the shader cache, installing packages and updating either finish or
   put back what was there, also at the next start after a crash. `<install>\cache-move.json` and `.jaxe-update` record
   such work. `jaxe.ps1` does not know them, so it should not be started in between.
+- **A slot that never finished a save** is no slot. The engine writes a version as `v<n>.new` and names it `v<n>` at
+  the end, so a crash or a full disk during a slot's first save leaves a folder without a version, in which the game
+  finds no save either. `Get-SaveSlots` takes it for a broken save: no backup before any start from then on, backups
+  that hold one are not offered, and an export is refused. Here the other slots are backed up, offered and exported,
+  with that folder as it is, and saves of another launcher with one are listed and imported. A folder with versions of which none is complete still stops all three, in both.
 - **Stricter with what comes from outside.** Zips with links, names twice, names outside the folder or too much in them
   are refused, and so are multiplayer files without a checksum. Links inside imported saves are refused.
 - **Advanced switches** that name a file, a folder or an address are saved with Enter or on leaving the box, after a

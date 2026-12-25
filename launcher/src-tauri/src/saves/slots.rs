@@ -123,6 +123,11 @@ impl From<io::Error> for Bad {
 
 /// `Get-SaveSlots`: the slots of an account's folder with the newest complete version of each. `latest`: the newest
 /// one there is has to be complete.
+///
+/// Not as the script: a slot's folder without any version is no slot. The engine writes a version as `v<n>.new` and
+/// gives it its name at the end, so a first save that a crash or a full disk cut off leaves such a folder, and the game
+/// finds no save in it either (`current` in `xgamesave.rs`). A folder with versions of which none is complete was a
+/// save once and stops the work, as there.
 pub fn read(profile: &Path, latest: bool) -> Done<Vec<Slot>> {
     let mut slots = vec![];
     for (folder, _) in folders_in(profile)? {
@@ -135,6 +140,9 @@ pub fn read(profile: &Path, latest: bool) -> Done<Vec<Slot>> {
             .filter_map(|(path, _)| version(&name_of(path)))
             .collect();
         versions.sort_unstable_by(|a, b| b.cmp(a));
+        if versions.is_empty() {
+            continue;
+        }
         let mut good = None;
         for number in &versions {
             match manifest_date(&folder.join(format!("v{number}")), name) {
