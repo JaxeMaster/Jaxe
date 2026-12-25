@@ -24,8 +24,7 @@
 //! or more is listed, and every copy that asked at all by the kind of
 //! creation at its start. Logged in the frame lines ([`report`]).
 //!
-//! Outside diagnostics builds only [`Who`] and a zero-sized [`Ask`] exist,
-//! so that the callers need no conditions.
+//! Outside diagnostics builds [`Ask`] retains only [`Who`] for legacy barriers.
 
 #![cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 
@@ -87,11 +86,9 @@ const WHO_WORDS: [&str; WHOS] = [
 ];
 
 /// What a refresh was scheduled for: who, and the bytes from its address
-/// the title's call declares (`None`: no size is known). Zero-sized
-/// outside diagnostics builds.
+/// the title's call declares (`None`: no size is known). The use kind also determines legacy buffer states.
 #[derive(Clone, Copy)]
 pub(crate) struct Ask {
-    #[cfg(feature = "diagnostics")]
     who: Who,
     /// `u64::MAX`: unknown.
     #[cfg(feature = "diagnostics")]
@@ -111,8 +108,8 @@ impl Ask {
     #[cfg(not(feature = "diagnostics"))]
     #[inline]
     pub(crate) fn new(who: Who, declared: Option<u64>) -> Ask {
-        let _ = (who, declared);
-        Ask {}
+        let _ = declared;
+        Ask { who }
     }
 
     /// Declaring `bytes`.
@@ -134,7 +131,6 @@ impl Ask {
     }
 
     /// Who asked.
-    #[cfg(feature = "diagnostics")]
     pub(crate) fn who(&self) -> Who {
         self.who
     }

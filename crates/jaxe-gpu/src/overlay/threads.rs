@@ -544,6 +544,78 @@ pub(crate) fn name_of(thread: u32) -> String {
     }
 }
 
+#[test]
+fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
+    use super::{Place, SLOTS, perf};
+    use crate::frame;
+
+    // The clock, F1 state and sensor snapshot belong to the whole process.
+    const CHILD: &str = "JAXE_TEST_LIMIT_PANEL";
+    let Ok(vsync) = std::env::var(CHILD) else {
+        for vsync in ["0", "1"] {
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, vsync)
+                .env("JAXE_VSYNC", vsync)
+                .env("JAXE_PAUSE_FPS", "60")
+                .env("JAXE_LOADING_FPS", "60")
+                .env_remove("JAXE_BACKGROUND_FPS")
+                .env("JAXE_CONSOLE_SHOWN", "SERIES X")
+                .env("JAXE_GPU_PROFILE_SHOWN", "RX 9000")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&run.stdout);
+            assert!(run.status.success() && log.contains("1 passed"), "{log}");
+        }
+        return;
+    };
+
+    let panel = |cap, gpu, cpu: Option<f32>| {
+        frame::ask_cap(Some(cap));
+        frame::set_interval(std::ptr::null(), std::ptr::null(), 16_667, 1, 0);
+        let mut sample = Figures::default();
+        if let Some(percent) = cpu {
+            sample.top.push(Busy { id: 1, name: "worker".into(), percent });
+        }
+        *LAST.lock().unwrap() = Some((Instant::now(), Some(sample), Readings::default()));
+        perf::set_state(0);
+        perf::set_items(perf::GPU | perf::RENDER);
+        perf::toggle();
+        perf::second(gpu, 1000.0 / 60.0);
+        perf::frame();
+        let held = SLOTS[Place::Corner as usize].panel.lock().unwrap();
+        let panel = &held.as_ref().unwrap().1;
+        panel.rows.iter()
+            .flat_map(|r| r.spans.iter().map(|s| s.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    let no_hint = |rows: Vec<String>| {
+        assert!(!rows.iter().any(|s| s.contains("limit")), "{rows:?}");
+        assert!(rows.iter().any(|s| s == "GPU"));
+        assert!(!rows.iter().any(|s| s == "worker"));
+    };
+    no_hint(panel(60, 70.0, Some(95.0)));
+    no_hint(panel(60, 99.0, Some(40.0)));
+    no_hint(panel(0, 99.0, Some(95.0)));
+    no_hint(panel(0, 99.0, None));
+    for (paused, loading) in [(true, false), (false, true)] {
+        frame::set_phase(paused, loading);
+        no_hint(panel(0, 70.0, Some(95.0)));
+    }
+    frame::set_phase(false, false);
+    let cpu = panel(0, 70.0, Some(95.0));
+    let gpu = panel(0, 99.0, Some(40.0));
+    assert!(gpu.windows(5).any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", "RX 9000", "RT"]));
+    assert!(gpu.iter().any(|s| s == "~16.5 ms"));
+    if vsync == "1" {
+        no_hint(cpu);
+        no_hint(gpu);
+    } else {
+        assert!(cpu.iter().any(|s| s == "Likely CPU limit"));
+        assert!(gpu.iter().any(|s| s == "Likely GPU limit"));
+    }
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "Windows integration check with actual storage and performance counters"]

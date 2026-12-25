@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // a1b20bc47e3c9597, compute: CS_RTDistantShadowTrace32_Tiled_d6296256_Wrapped, the distant shadow of
 // the directional light (pass_rt_dirshadow_dispatch), one wave of 32 lanes per group of 8 x 4 pixels.
 //
@@ -1960,7 +1964,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(32, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

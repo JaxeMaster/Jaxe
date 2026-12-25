@@ -64,6 +64,7 @@ play.detect|Beste Einstellungen f\u00fcr diesen PC erkennen
 play.tune|Auf diese FPS abstimmen (startet das Spiel)
 play.tuneStopped|Die automatische Anpassung wurde wegen zu weniger FPS-Messungen im Spiel gestoppt. Die Launcher-Einstellungen bleiben unver\u00e4ndert. Starte das Spiel normal und lade einen Spielstand, bevor du es erneut versuchst.
 play.tuneNote|Das Abstimmen startet einen Benchmark: Das Spiel startet mehrmals selbst neu (bis zu 25 Min.).
+ui.polarisAuto|Automatische Polaris-Kompatibilit\u00e4t (experimentell).
 ui.profLowNote|Weniger Details bei unter 10 GB VRAM, unter 15 GB RAM oder bestimmten mobilen GPUs.
 ui.smallCard|Knapper Grafikspeicher. Series S kann den Verbrauch senken.
 ui.seriesSNoFg|Series S ohne Frame Generation
@@ -265,6 +266,13 @@ help.ShadowDistance|Niedrig verk\u00fcrzt die Distanz. Auto folgt dem Spiel.
 help.ShadowCascades|Kaskaden begrenzen. Auto folgt dem Spiel.
 tool.Cache Storage|Cache-Speicher
 tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den Papierkorb verschieben.
+tool.Delete Mod|Mod l\u00f6schen
+tooldesc.Delete Mod|Eine DLL oder ASI in den Papierkorb verschieben. Community-Mods unter Mods l\u00f6schen.
+btn.deleteMod|L\u00f6schen
+msg.deleteAddon|{0} deaktivieren und installierte Dateien l\u00f6schen?
+msg.closeModGame|Zuerst das Spiel schlie\u00dfen.
+msg.noModFiles|Keine DLL- oder ASI-Mods gefunden.
+msg.deleteMod|Datei in den Papierkorb verschieben? Verwaltete Mods k\u00f6nnen beim Start zur\u00fcckkehren.
 tool.Mod Order|Mod-Reihenfolge
 tooldesc.Mod Order|Mods markieren, Abh\u00e4ngigkeiten durch Kommas trennen und mit Pfeilen sortieren.
 lbl.PauseFps|FPS bei Pause

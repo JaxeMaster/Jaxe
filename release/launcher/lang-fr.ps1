@@ -64,6 +64,7 @@ play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
 play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
+ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
 ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
@@ -250,6 +251,13 @@ help.ShadowDistance|Bas r\u00e9duit la distance. Auto suit le jeu.
 help.ShadowCascades|Limite les cascades. Auto suit le jeu.
 tool.Cache Storage|Stockage du cache
 tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
+tool.Delete Mod|Supprimer un mod
+tooldesc.Delete Mod|Mettre un fichier DLL ou ASI \u00e0 la corbeille. Pour les mods communautaires, utiliser la page Mods.
+btn.deleteMod|Supprimer
+msg.deleteAddon|D\u00e9sactiver {0} et supprimer ses fichiers install\u00e9s ?
+msg.closeModGame|Fermez d\u2019abord le jeu.
+msg.noModFiles|Aucun mod DLL ou ASI trouv\u00e9.
+msg.deleteMod|Mettre ce fichier \u00e0 la corbeille ? Les mods g\u00e9r\u00e9s peuvent revenir au lancement.
 tool.Mod Order|Ordre des mods
 tooldesc.Mod Order|Cochez les mods, s\u00e9parez les d\u00e9pendances par des virgules et changez l\u2019ordre avec les fl\u00e8ches.
 lbl.PauseFps|FPS en pause

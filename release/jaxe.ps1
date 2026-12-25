@@ -346,6 +346,7 @@ public static CpuLayout Parse(byte[] records, int bytes, ulong allowed) {
 
 function Get-GpuGeneration([string]$name) {
     switch -Regex ($name) {
+        '\bRX\s*(?:4[56789]0|5[56789]0)(?:X|D|M)?\b' { 'Polaris'; break }
         'RX\s*9\d{3}' { 'RDNA4'; break }
         '\bRX\s*7[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b' { 'RDNA3'; break }
         'RX\s*6\d{3}' { 'RDNA2'; break }
@@ -615,24 +616,29 @@ $UltraGame = @{
 
 # First start, Detect and Profile use one output limit. Monitor is a separate manual
 # choice. Keep the requested output within the supported sizes on smaller displays.
-function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds) {
+function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds, [switch]$PolarisAuto) {
     $aboveQuality = $bounds.Width -ge 1920 -and $bounds.Width -lt 2880
+    $height = [Math]::Min([int]$bounds.Height, [int][Math]::Floor($bounds.Width * 9.0 / 16))
+    if ($PolarisAuto) {
+        $limit = if ($height -ge 1080) { '1080p' } elseif ($height -ge 936) { '936p' } else { '720p' }
+    }
     if ($s.ProfileRules -eq 'Classic') {
         # Older setups used the desktop height for both Profile and Monitor.
         $monitor = if ($bounds.Height -ge 2160 -and $hw.VramGB -ge 10) { 'Game' }
             elseif ($bounds.Height -ge 1440) { '1440p' } else { '1080p' }
-        $quality = if ($hw.Gen -eq 'RDNA2') { 'Quality' } else { 'Monitor' }
-        return [pscustomobject]@{ Resolution=$monitor; Monitor=$monitor; Quality=$quality
+        $quality = if ($PolarisAuto) { 'Performance' } elseif ($hw.Gen -eq 'RDNA2') { 'Quality' } else { 'Monitor' }
+        $resolution = if ($PolarisAuto) { $limit } else { $monitor }
+        return [pscustomobject]@{ Resolution=$resolution; Monitor=$monitor; Quality=$quality
             Cap='60'; MonitorAboveQuality=$aboveQuality }
     }
-    $height = [Math]::Min([int]$bounds.Height, [int][Math]::Floor($bounds.Width * 9.0 / 16))
     $monitor = if ($height -ge 2160 -and $hw.VramGB -ge 10) { 'Game' }
         elseif ($height -ge 1440) { '1440p' }
         elseif ($height -ge 1080) { '1080p' }
         elseif ($height -ge 936) { '936p' }
         else { '720p' }
     $low = (Get-Profile $hw $s) -eq 'Low end'
-    $resolution = if ($height -lt 1080) { $monitor }
+    $resolution = if ($PolarisAuto) { $limit }
+        elseif ($height -lt 1080) { $monitor }
         elseif (!$low -and $hw.VramGB -ge 16 -and $height -ge 1440) { '1440p' }
         else { '1080p' }
 
@@ -640,7 +646,8 @@ function Get-ProfileDisplay($hw, $s, $bounds = [System.Windows.Forms.Screen]::Pr
     # path. Preserve the engine's lower monitor-derived scale on wide screens
     # (1920 / desktop width, or 0.5 outside its supported range).
     $quality = 'Monitor'
-    if ($hw.Gen -eq 'RDNA2' -or $resolution -eq '720p' -or (!$low -and $hw.VramGB -lt 16)) { $quality = 'Quality' }
+    if ($PolarisAuto) { $quality = 'Performance' }
+    elseif ($hw.Gen -eq 'RDNA2' -or $resolution -eq '720p' -or (!$low -and $hw.VramGB -lt 16)) { $quality = 'Quality' }
     elseif ($low) {
         if ($bounds.Width -ge 3840 -or $bounds.Width -lt 1920) { $quality = 'Performance' }
         elseif ($bounds.Width -le 2880) { $quality = 'Quality' }
@@ -797,7 +804,7 @@ function Invoke-Tune($target) {
 
 # Series is the UI selection. The tier and hardware fixes follow the actual GPU.
 $SeriesProfiles = 'RX 9000', 'RX 7000', 'RX 6000', 'Other'
-function Get-Series($hw) { switch ($hw.Gen) { 'RDNA4' { 'RX 9000' } 'RDNA3' { 'RX 7000' } 'RDNA3.5' { 'RX 7000' } 'RDNA2' { 'RX 6000' } default { 'Other' } } }
+function Get-Series($hw) { switch ($hw.Gen) { 'RDNA4' { 'RX 9000' } 'RDNA3' { 'RX 7000' } 'RDNA3.5' { 'RX 7000' } 'RDNA2' { 'RX 6000' } 'Polaris' { 'RX 400/500' } default { 'Other' } } }
 function Get-SeriesProfile($hw, $s) { if ($s.Profile -in $SeriesProfiles) { $s.Profile } else { Get-Series $hw } }
 function Get-Profile($hw, $s) {
     $laptop = $hw.Gpu -match 'RX\s*\d{4}\s*M\b|Radeon\s*\d{3}M|8\d0M'
@@ -1546,14 +1553,26 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $cd = & $pctOf $s.CrowdDensity; if ($cd -ne 100) { $e.JAXE_CROWD_DENSITY = $cd }
     $td = & $pctOf $s.TrafficDensity; if ($td -ne 100) { $e.JAXE_TRAFFIC_DENSITY = $td }
     $pick = { param($v, $hi, $lo) if ($v -eq 'Profile') { if ($low) { $lo } else { $hi } } else { $v } }
-    $console = Remove-Star (& $pick $s.Console 'Series X' 'Series X')
+    # Keep Classic's detail settings. For GPU defaults use the probed adapter
+    # when available, then recheck the selected device in the engine.
+    $rxAdapter = $hw
+    if ($script:updatedHardware -and [object]::ReferenceEquals($hw, $script:classicHardware)) {
+        $rxAdapter = $script:updatedHardware
+    }
+    # Parse overrides before choosing the display so an opt-out applies to both.
+    $extra = @{}
+    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    $polaris = $hw.Gen -eq 'Polaris' -and $rxAdapter.Gen -eq 'Polaris' -and $rxAdapter.IsAMD -and !$oldEngine
+    $polarisAuto = $polaris -and $s.Profile -eq 'Auto' -and $extra.JAXE_POLARIS_AUTO -cnotin '0','off'
+    $console = if ($s.Console -eq 'Profile') { if ($polarisAuto) { 'Series S' } else { 'Series X' } }
+        else { Remove-Star $s.Console }
     if ($oldEngine -and $console -eq 'PS5 Pro') { $console = 'Series X' }
     if ($console -eq 'Ultra PC') { $console = 'Series X' }   # Ultra PC runs the game's native Series X mode
     $rate = $s.FrameRate
     $res = $s.Resolution
     $uq = $s.UpscaleQuality
     if ($res -in 'Profile','Monitor' -or $uq -eq 'Profile' -or $rate -eq 'Profile') {
-        $display = Get-ProfileDisplay $hw $s
+        $display = Get-ProfileDisplay $hw $s -PolarisAuto:$polarisAuto
         if ($rate -eq 'Profile') { $rate = $display.Cap }
         if ($res -eq 'Profile') { $res = $display.Resolution }
         elseif ($res -eq 'Monitor') { $res = $display.Monitor }
@@ -1935,11 +1954,8 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         }
     }
     if ($s.LensEffects -in 'Soft','Custom') { Set-LensEffects $hw $s $e }
-    # Advanced switches: KEY=value pairs separated by ';' (values may contain spaces).
-    $extra = @{}
     # The RX 6000 shader set owns its variants: the lighting fix must not replace them.
-    if ($e.JAXE_SHADER_REPLACE) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
-    foreach ($kv in ($s.Extra -split ';')) { if ($kv.Trim() -match '^(JAXE_\w+|APU_WORKERS|DSP_THREAD)=(.*)$') { $k = $Matches[1].ToUpperInvariant(); $v = $Matches[2].Trim(); if (-not $k.StartsWith('JAXE_')) { $k = 'JAXE_' + $k }; $extra[$k] = $v } }
+    if ($e.JAXE_SHADER_REPLACE -and !$extra.ContainsKey('JAXE_SHADER_REPLACE')) { $extra.JAXE_SHADER_REPLACE = $e.JAXE_SHADER_REPLACE }
     # Resolve each launch afresh, including preview and shader preparation.
     # An explicit 1 bypasses the benchmark verdict, never the hardware checks.
     $cpuTrial = $null
@@ -1973,12 +1989,6 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
                 } else { $cpuPolicy = $plan.Profile + ' overridden' }
             }
         }
-    }
-    # Keep Classic's detail settings. For these defaults use the probed
-    # adapter when available, then recheck the selected device in the engine.
-    $rxAdapter = $hw
-    if ($script:updatedHardware -and [object]::ReferenceEquals($hw, $script:classicHardware)) {
-        $rxAdapter = $script:updatedHardware
     }
     # RX6000_AUTO controls adaptive shading independently of RT and uploads.
     $renderMarker = $null
@@ -2048,6 +2058,11 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     if ($s.ShadowDistance -eq 'low') { $e.JAXE_SHADOW_DISTANCE = 'low' }
     if ($s.ShadowCascades -in '1','2','3') { $e.JAXE_SHADOW_CASCADES = $s.ShadowCascades }
+    if ($polaris) {
+        $e.JAXE_POLARIS_AUTO = '1'
+    } else {
+        $extra.Remove('JAXE_POLARIS_AUTO')
+    }
     foreach ($k in $extra.Keys) { $e[$k] = $extra[$k] }
     if ($e.JAXE_IRRADIANCE_GUARD -eq '1') { $e.JAXE_ASYNC_COMPUTE = 0 }
     # Larger RDNA systems otherwise default to a recording mode that does
@@ -2091,7 +2106,12 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     # Testing: JAXE_CARD_BUDGET_MB=<MB> in Extra runs the game as if the card's budget were that (an 8 GB card's ~7000).
     if ("$($e.JAXE_CARD_BUDGET_MB)" -match '^\d+$') { $cmd += @('--card-budget', $Matches[0]) }
     $upSum = if ($up -eq 'Game') { "game's FSR" } elseif ($up -eq 'Off') { if ($game['taa'] -eq '0') { 'native (TAA off)' } else { 'native TAA' } } else { "$up $uq" }
-    $sum = "$(Get-SeriesProfile $hw $s)$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
+    $gpuProfile = Get-SeriesProfile $hw $s
+    # F1 follows the selected card, including a manual Other. Identify Polaris
+    # on Auto without changing the saved selection or enabling any GPU fixes.
+    $e.JAXE_GPU_PROFILE_SHOWN = if ($s.Profile -eq 'Auto' -and $hw.IsAMD -and
+        $hw.Gpu -match '\bRX\s*[45][5-9]0(?:X|D|M)?\b') { 'Legacy' } else { $gpuProfile }
+    $sum = "$gpuProfile$(if ($low) { ' (lighter)' })  |  $console, $(if ($res -eq 'Game') { "game's own size" } else { $res }), $upSum, $rate fps"
     if ($oldEngine -and $s.Console -eq 'PS5 Pro') { $sum += ', PS5 Pro requires the newest engine' }
     if ($e.JAXE_RADEON_LIGHTING -eq '1') {
         $sum += ', Radeon lighting'
@@ -6875,7 +6895,7 @@ function Get-CrashContext($Session) {
         $context.Gpu = Protect-ReportText $Matches[3]
         $context.VramGB = [int]$Matches[4]
     }
-    if ($lines[1] -match '^(RX [679]000|Other)(?: \(lighter\))? +\|') { $context.Profile = $Matches[1] }
+    if ($lines[1] -match '^(RX [679]000|RX 400/500|Other)(?: \(lighter\))? +\|') { $context.Profile = $Matches[1] }
     if ($lines[3] -match '^engine=.+ sha256=([a-f0-9]{64}) rxStamp=') { $context.Engine = $Matches[1].ToLowerInvariant() }
     if ($lines[4] -cmatch '^release=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}|unknown) mode=(play|benchmark|tune|script) startedUtc=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$') {
         $context.Version = $Matches[1]
@@ -8872,12 +8892,14 @@ function Add-DialogButton($dlg, [string]$text, [string]$style = 'Btn', [scriptbl
 
 # Message boxes: the logic's own Show-Msg calls, in the window's look. Returns the same answers as Windows'
 # MessageBox ('OK', 'Yes', 'No', 'Cancel'). Before the window exists it is Windows' own box.
-function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null, $option = $null) {
+function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $null, $option = $null, [switch]$DefaultNo) {
     if ($script:closing) { return 'Cancel' }
+    $fallbackDefault = if ($DefaultNo) { 'Button2' } else { 'Button1' }
     $fallbackText = [string]$text
     if ($buttonText) { $fallbackText += "`n`nYes = $($buttonText.Yes)    No = $($buttonText.No)" }
-    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon) }
+    if (-not $script:uiReadyForMsg) { return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon, $fallbackDefault) }
     $set = @{ 'OK' = @('OK'); 'OKCancel' = @('OK', 'Cancel'); 'YesNo' = @('Yes', 'No'); 'YesNoCancel' = @('Yes', 'No', 'Cancel'); 'RetryCancel' = @('Retry', 'Cancel'); 'AbortRetryIgnore' = @('Abort', 'Retry', 'Ignore') }["$buttons"]
+    if ($DefaultNo -and $buttons -eq 'YesNo') { $set = @('No', 'Yes') }
     if (-not $set) { $set = @('OK') }
     $look = @{ Information = @('E946', 'AccentBrush', 'AccentSoftBrush'); Question = @('E9CE', 'AccentBrush', 'AccentSoftBrush'); Warning = @('E7BA', 'WarnBrush', 'WarnSoftBrush'); Error = @('EA39', 'BadBrush', 'BadSoftBrush') }["$icon"]
     if (-not $look) { $look = @('E946', 'AccentBrush', 'AccentSoftBrush') }
@@ -8917,7 +8939,7 @@ function Show-Msg($text, $buttons = 'OK', $icon = 'Information', $buttonText = $
     catch [ComponentModel.Win32Exception] {
         if (-not $dlg.Win.Tag) {
             try { $dlg.Win.Close() } catch { }
-            return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon)
+            return [Windows.Forms.MessageBox]::Show($fallbackText, 'jaxe', $buttons, $icon, $fallbackDefault)
         }
     }
     finally { [Windows.Input.Mouse]::OverrideCursor = $cur }
@@ -8977,7 +8999,7 @@ function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure 
     # Only a new probe may change the hardware used by Updated profiles.
     if ($result -and $script:ready -and !$script:Rx6700Test -and (Update-ProfileAdapter $script:updatedHardware $result) -and
         $s.ProfileRules -eq 'Updated') {
-        Update-ProfileHardware
+        Update-ProfCardTexts
         Update-NeuralChoices
         Show-Tier -FromEdit
     }
@@ -9237,6 +9259,9 @@ function Show-SwitchesGuide {
     if ($hw.VramGB -lt 12) { $swHwSet['JAXE_LOAD_RESET'] = $true }
     # Name, an example value, what it does (the values and effects are the ones the launcher itself sets).
     $swRows = @(
+        if ($hw.Gen -eq 'Polaris') {
+            ,@('JAXE_POLARIS_AUTO', '0', 'RX 400/500 legacy compatibility. Auto by default. 0 disables the experimental fallback.')
+        }
         ,@('JAXE_FRAME_RATE', '60', 'Frame-rate cap. 0 = uncapped; 30 runs the game at its own 30 so frame generation can show 60. Higher caps cost GPU time.')
         ,@('JAXE_RESOLUTION', '2560x1440', 'Size the picture and HUD render at (WxH). Unset = the game''s own size (4K on Series X). Lower is faster.')
         ,@('JAXE_UPSCALER', 'fsr', 'Our upscaler: fsr, xess or off. Frame generation needs fsr or xess.')
@@ -10274,7 +10299,7 @@ foreach ($pr in $profCards) {
         if ($script:uiSetting -or -not $script:ready) { return }
         Start-CardNameFx $this.NameTb
         # Picking a profile puts every per-setting choice back to 'Profile', so the profile's own values apply.
-        $s.Profile = $this.Tag
+        $s.Profile = if ($this.Tag -eq 'Other' -and $hw.Gen -eq 'Polaris') { 'Auto' } else { $this.Tag }
         foreach ($k in @($choices.Keys)) { if (@($choices[$k]) -contains 'Profile') { $s[$k] = 'Profile'; Set-Val $k } }
         Show-Tier
         Show-Toast ((TL 'ui.profPicked' 'Profile: {0}') -f $this.NameTb.Text)
@@ -10288,7 +10313,8 @@ function Update-ProfileHardware {
     $vramChip.Label.Text = if ($hw.VramGB -and !$hw.ClassicVramGB) { "$($hw.VramGB) GB VRAM" } else { TL 'ui.vramUnknown' 'VRAM unknown' }
     $series = Get-Series $hw
     foreach ($card in $script:uiProfCards) {
-        $card.HardwareBadge.Visibility = if ($card.Tag -eq $series -and $hw.Gpu) { 'Visible' } else { 'Collapsed' }
+        $legacy = $card.Tag -eq 'Other' -and $series -eq 'RX 400/500'
+        $card.HardwareBadge.Visibility = if (($legacy -or $card.Tag -eq $series) -and $hw.Gpu) { 'Visible' } else { 'Collapsed' }
     }
 }
 function Update-ProfCardTexts {
@@ -10297,6 +10323,10 @@ function Update-ProfCardTexts {
         $parts = ([string]$rb.TextHolder.Text) -split "`n", 2
         $rb.NameTb.Text = ($parts[0] -split [string][char]0x2014)[0].Trim()
         $rb.DescTb.Text = $(if ($parts.Count -gt 1) { $parts[1] } else { '' })
+        if ($rb.Tag -eq 'Other' -and $hw.Gen -eq 'Polaris') {
+            $rb.NameTb.Text = 'RX 400/500'
+            $rb.DescTb.Text = TL 'ui.polarisAuto' 'Polaris. Automatic legacy compatibility (experimental).'
+        }
     }
 }
 Update-ProfCardTexts
@@ -11773,6 +11803,38 @@ function Get-ModRules($path, $dirs) {
     $rules
 }
 
+function Show-DeleteMod {
+    $list = New-Object Windows.Controls.ListBox
+    $list.Height = 270
+    foreach ($dir in "$Root\mods","$Bin\mods","$env:LOCALAPPDATA\jaxe\mods") {
+        if (![IO.Directory]::Exists($dir)) { continue }
+        foreach ($file in (Get-ChildItem -LiteralPath $dir -File | Sort-Object Name)) {
+            if ($file.Extension -notin '.dll','.asi' -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            [void]$list.Items.Add($file.FullName)
+        }
+    }
+    if (!$list.Items.Count) { Show-Msg (TL 'msg.noModFiles' 'No DLL or ASI mods found.') | Out-Null; return }
+    $dlg = New-UiDialog (TL 'tool.Delete Mod' 'Delete Mod') 660
+    [void]$dlg.Body.Children.Add($list)
+    $delete = Add-DialogButton $dlg (TL 'btn.deleteMod' 'Delete') 'Btn' {
+        $path = $this.Tag.SelectedItem
+        if (!$path) { return }
+        $prompt = (TL 'msg.deleteMod' 'Move this file to the Recycle Bin? Managed mods may return on Play.') + "`n`n$path"
+        if ((Show-Msg $prompt 'YesNo' 'Warning' -DefaultNo) -ne 'Yes') { return }
+        if (Test-AddonGameOpen) { Show-Msg (TL 'msg.closeModGame' 'Close the game first.') | Out-Null; return }
+        try {
+            Add-Type -AssemblyName Microsoft.VisualBasic
+            [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($path,'OnlyErrorDialogs','SendToRecycleBin','ThrowException')
+            [Windows.Window]::GetWindow($this).Close()
+        } catch { Show-Msg $_.Exception.GetBaseException().Message 'OK' 'Warning' | Out-Null }
+    }
+    $delete.Tag = $list
+    $delete.IsEnabled = $false
+    $list.Tag = $delete
+    $list.Add_SelectionChanged({ $this.Tag.IsEnabled = $this.SelectedIndex -ge 0 })
+    [void]$dlg.Win.ShowDialog()
+}
+
 function Show-ModOrder {
     $path = "$Root\mods\order.ini"
     try { $rules = Get-ModRules $path @("$Root\mods","$Bin\mods","$env:LOCALAPPDATA\jaxe\mods") }
@@ -11865,6 +11927,7 @@ Add-Tool 'Shaders' 'E7A7' 'Roll Back Shaders' 'Return to the previous compatible
     try { Invoke-ShaderUpdate -Rollback } catch { Show-Msg $_.Exception.Message 'OK' 'Warning' | Out-Null }
 }
 Add-Tool 'Shaders' 'EDA2' 'Cache Storage' 'Measure each cache and recycle one group. Pipeline lists stay intact.' { Show-CacheInventory }
+Add-Tool 'Mods and add-ons' 'E74D' 'Delete Mod' 'Move one DLL or ASI file to the Recycle Bin. For community mods, use Delete on the Mods page.' { Show-DeleteMod }
 Add-Tool 'Mods and add-ons' 'E8FD' 'Mod Order' 'Check mods to load. Enter prerequisite filenames separated by commas. Use the arrows to change order.' { Show-ModOrder }
 Add-Tool 'Shaders' 'E73E' 'Repair Pipelines' "Check driver cache entries and set aside only damaged files. Keep translated shaders and pipeline lists." { Repair-Pipelines }
 Add-Tool 'Shaders' 'E90F' 'Fix Shaders' "For graphics glitches or crashes on load. Moves the entire cache to a backup. Rebuilding it can use more disk space." { Reset-Shaders; Update-Status $true }
@@ -12897,7 +12960,7 @@ function Show-Tier([switch]$FromEdit) {
     $active = if ($s.ProfileRules -eq 'Classic') { $script:classicHardware } else { $script:updatedHardware }
     if (![object]::ReferenceEquals($script:hw, $active)) {
         $script:hw = $active
-        Update-ProfileHardware
+        Update-ProfCardTexts
         Update-NeuralChoices
         # A retry clears Tag until the new check finishes.
         if ($script:barChip.Tag -and $script:barSnapshot) { Update-RebarDisplay }
@@ -12909,6 +12972,7 @@ function Show-Tier([switch]$FromEdit) {
     Sync-AutoHideHelp
     Sync-UiScale
     $prof = Get-SeriesProfile $hw $s
+    if ($prof -eq 'RX 400/500') { $prof = 'Other' }
     $prev = $script:uiSetting; $script:uiSetting = $true
     try { foreach ($rb in $script:uiProfCards) { $on = ([string]$rb.Tag -eq [string]$prof); if ($rb.IsChecked -ne $on) { $rb.IsChecked = $on } } } finally { $script:uiSetting = $prev }
     $low = ((Get-Profile $hw $s) -eq 'Low end')

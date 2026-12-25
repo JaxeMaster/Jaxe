@@ -64,6 +64,7 @@ play.detect|Detectar mejores ajustes para este PC
 play.tune|Ajustar fps (ejecuta el juego)
 play.tuneStopped|El ajuste autom\u00e1tico se detuvo porque no hubo suficientes mediciones de FPS durante la partida. Se conservan los ajustes del lanzador. Inicia el juego normalmente y carga una partida antes de volver a intentarlo.
 play.tuneNote|Ajustar ejecuta una prueba: el juego se reinicia solo varias veces (hasta 25 min).
+ui.polarisAuto|Compatibilidad autom\u00e1tica con Polaris (experimental).
 ui.profLowNote|Se reduce el detalle con menos de 10 GB de VRAM o 15 GB de RAM y en ciertas GPU port\u00e1tiles.
 ui.smallCard|Memoria de v\u00eddeo limitada. Series S puede reducir su uso.
 ui.seriesSNoFg|Series S sin generaci\u00f3n de fotogramas
@@ -250,6 +251,13 @@ help.ShadowDistance|Bajo reduce la distancia de sombras. Auto usa el juego.
 help.ShadowCascades|Limita las cascadas del sol. Auto usa el juego.
 tool.Cache Storage|Almacenamiento de cach\u00e9
 tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
+tool.Delete Mod|Eliminar mod
+tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
+btn.deleteMod|Eliminar
+msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
+msg.closeModGame|Cierra el juego primero.
+msg.noModFiles|No hay mods DLL ni ASI.
+msg.deleteMod|\u00bfEnviar el archivo a la Papelera? Los mods gestionados pueden volver al jugar.
 tool.Mod Order|Orden de mods
 tooldesc.Mod Order|Activa los mods, escribe los requisitos separados por comas y ordena con las flechas.
 lbl.PauseFps|FPS en pausa

@@ -314,8 +314,10 @@ The strip shows readings such as `60 FPS  16.7 ms  CPU  32%  GPU  97%`. **CPU** 
 | What to check | How to read it |
 | --- | --- |
 | **FPS and frame time** | `45 (90) FPS` means the game renders 45 frames per second and displays 90 with frame generation. Compare the first number when tuning the game. |
+| **Profile and GPU profile** | The full panel shows the console and the launcher’s GPU profile on separate rows. Auto labels RX 400/500 cards **Legacy**. **Other** also covers launches without a profile. GPU fixes still depend on the actual device. |
 | **Graph and lows** | Spikes in frame time and falling 1% or 0.1% lows can reveal pauses even when average FPS is high. |
 | **CPU and GPU** | Check the busiest CPU threads, clock speeds and GPU load. CPU clock is an estimate. GPU busy time per game frame comes from queue activity and excludes generated frames. |
+| **Likely CPU or GPU limit** | This estimate uses GPU queue activity and the busiest Jaxe thread. The panel omits it near the base frame cap, with VSync on, or when readings are missing or inconclusive. A busy worker alone cannot prove what limits FPS. |
 | **Memory** | Compare VRAM usage with its budget and check free RAM. The full panel breaks down VRAM by pool. |
 
 **Missing CPU temperature?** Check **F10 → HUD → CPU temperature**. Both F1 views show °C on the **CPU** row when one of these sources provides a reading, in order of preference.
@@ -557,6 +559,10 @@ launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.
 
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
+
+## Reviewing pull requests
+
+Open the source checkout in Codex and say `process prs`. The [PR review skill](.agents/skills/jaxe-process-prs/SKILL.md) ranks open performance PRs, including drafts, by potential out of 10. It checks the measurements and gives each change a separate merge verdict. Try `process prs, read-only, no tests` for a report using existing evidence, or `process launcher PRs` to change the scope. GitHub writes require separate authorization.
 
 ## Credits and licensing
 

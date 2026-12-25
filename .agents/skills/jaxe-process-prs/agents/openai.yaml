@@ -1,0 +1,4 @@
+interface:
+  display_name: "Process Jaxe PRs"
+  short_description: "Rank and review incoming Jaxe performance PRs"
+  default_prompt: "Use $jaxe-process-prs to process PRs, starting with the most promising performance changes."

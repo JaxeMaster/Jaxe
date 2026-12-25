@@ -216,6 +216,7 @@ function Set-Addons($s, $viseIn) {
         $due = !$stamp.Exists -or ([DateTime]::UtcNow - $stamp.LastWriteTimeUtc).TotalHours -ge $AddonCheckHours
         if (!$have -or ($s.AddAutoUpdate -eq 'On' -and $due)) {
             $fail = Install-Addon $key -Pinned:(!$have)
+            Update-AddonButton $key
             if ($script:closing) { return $false }
             # One that is on by default is not worth a message at every start without a connection.
             if ($fail -and !$have -and $ModCatalog[$key].Pin) { continue }
@@ -242,23 +243,50 @@ function Update-Addon($key) {
     elseif ($why = Get-AddonBlock $key $s ($s.ModMenu -eq 'On')) { $text += " It stays out of the game for now: $why." }
     Show-Toast $text
 }
+function Remove-Addon($key) {
+    $mod = $ModCatalog[$key]
+    if (!$mod -or !(Get-AddonVersion $key)) { return }
+    $prompt = (TL 'msg.deleteAddon' 'Turn off {0} and delete its installed files?') -f $mod.Name
+    if ($mod.Loses) { $prompt += "`n`nSaving without this mod permanently removes $($mod.Loses). Back up your saves first." }
+    if (Test-AddonGameOpen) { Show-Msg (TL 'msg.closeModGame' 'Close the game first.') | Out-Null; return }
+    if ((Show-Msg $prompt 'YesNo' 'Warning' -DefaultNo) -ne 'Yes') { return }
+    if (Test-AddonGameOpen) { return }
+    try {
+        $ErrorActionPreference = 'Stop'
+        Set-FixSetting $key 'Off'
+        if (!(Set-Addon $key $false)) { throw "Could not remove all files for $($mod.Name). Close programs using them and retry." }
+        # Keep the original manual install under yours and the bundled offline installer.
+        $dir = "$AddonDir\$key"
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory("$dir\files",'OnlyErrorDialogs','SendToRecycleBin','ThrowException')
+        [IO.File]::Delete("$dir\version.txt")
+        [IO.File]::Delete("$dir\checked.txt")
+    } catch { Show-Msg $_.Exception.GetBaseException().Message 'OK' 'Warning' | Out-Null }
+    Update-AddonButton $key
+}
 function Update-AddonButton($key) {
     $b = $script:addonButtons[$key]
     if (!$b) { return }
     $have = Get-AddonVersion $key
+    $script:deleteButtons[$key].Visibility = if ($have) { "Visible" } else { "Collapsed" }
     $b.Label.Text = if ($have -or $ModCatalog[$key].Pin) { TL 'btn.update' 'Update' } else { TL 'btn.install' 'Install' }
     $b.ToolTip = if ($have) { "$have, github.com/$($ModCatalog[$key].Repo)" } else { "github.com/$($ModCatalog[$key].Repo)" }
 }
 $script:addonButtons = @{}
+$script:deleteButtons = @{}
 # Next to the row's toggle.
 function Add-AddonButton($rec) {
     $c = $rec.Ctl
     $rec.Grid.Children.Remove($c)
     $b = New-Btn 'Install' 'Btn'; $b.Tag = $rec.Key; $b.Margin = '0,0,14,0'
     $b.Add_Click({ Update-Addon ([string]$this.Tag) })
+    $delete = New-Btn 'Delete' 'Btn'; $delete.Tag = $rec.Key; $delete.Margin = '0,0,8,0'
+    Reg-T $delete.Label 'btn.deleteMod' 'Delete'
+    $delete.Add_Click({ Remove-Addon ([string]$this.Tag) })
+    $script:deleteButtons[$rec.Key] = $delete
     $script:addonButtons[$rec.Key] = $b
     Update-AddonButton $rec.Key
     $p = New-Stack 'Horizontal'; $p.HorizontalAlignment = 'Right'
-    [void](Add-Kids $p @($b, $c))
+    [void](Add-Kids $p @($delete, $b, $c))
     Add-RowControl $rec $p
 }

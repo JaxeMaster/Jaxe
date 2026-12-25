@@ -64,6 +64,7 @@ play.detect|Detectar melhores ajustes para este PC
 play.tune|Ajustar FPS (executa o jogo)
 play.tuneStopped|O ajuste autom\u00e1tico parou por falta de medi\u00e7\u00f5es de FPS durante o jogo. As configura\u00e7\u00f5es do inicializador foram mantidas. Inicie o jogo normalmente e carregue um jogo salvo antes de tentar novamente.
 play.tuneNote|Ajustar executa um benchmark: o jogo reinicia sozinho v\u00e1rias vezes (at\u00e9 25 min).
+ui.polarisAuto|Compatibilidade autom\u00e1tica com Polaris (experimental).
 ui.profLowNote|Detalhes reduzidos com menos de 10 GB de VRAM ou 15 GB de RAM e em algumas GPUs m\u00f3veis.
 ui.smallCard|Mem\u00f3ria de v\u00eddeo limitada. O Series S pode reduzir o uso.
 ui.seriesSNoFg|Series S sem gera\u00e7\u00e3o de quadros
@@ -250,6 +251,13 @@ help.ShadowDistance|Baixo reduz a dist\u00e2ncia. Auto usa o jogo.
 help.ShadowCascades|Limita as cascatas. Auto usa o jogo.
 tool.Cache Storage|Armazenamento de cache
 tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
+tool.Delete Mod|Excluir mod
+tooldesc.Delete Mod|Envie um arquivo DLL ou ASI para a Lixeira. Exclua mods da comunidade em Mods.
+btn.deleteMod|Excluir
+msg.deleteAddon|Desativar {0} e excluir os arquivos instalados?
+msg.closeModGame|Feche o jogo primeiro.
+msg.noModFiles|Nenhum mod DLL ou ASI encontrado.
+msg.deleteMod|Enviar este arquivo para a Lixeira? Mods gerenciados podem voltar ao jogar.
 tool.Mod Order|Ordem de mods
 tooldesc.Mod Order|Marque os mods, separe as depend\u00eancias por v\u00edrgulas e use as setas para ordenar.
 lbl.PauseFps|FPS em pausa

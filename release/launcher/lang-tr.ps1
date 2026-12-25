@@ -64,6 +64,7 @@ play.detect|Bu PC i\u00e7in en iyi ayarlar\u0131 alg\u0131la
 play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
 play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
+ui.polarisAuto|Otomatik Polaris uyumlulu\u011fu (deneysel).
 ui.profLowNote|10 GB alt\u0131 VRAM, 15 GB alt\u0131 RAM veya baz\u0131 mobil ekran kartlar\u0131nda ayr\u0131nt\u0131 d\u00fczeyi azal\u0131r.
 ui.smallCard|Ekran kart\u0131 belle\u011fi s\u0131n\u0131rl\u0131. Series S bellek kullan\u0131m\u0131n\u0131 azaltabilir.
 ui.seriesSNoFg|Series S, kare \u00fcretimi kapal\u0131
@@ -280,6 +281,13 @@ help.ShadowDistance|D\u00fc\u015f\u00fck mesafeyi azalt\u0131r. Otomatik oyun ay
 help.ShadowCascades|Kademe say\u0131s\u0131n\u0131 s\u0131n\u0131rlar. Otomatik oyun ayar\u0131n\u0131 kullan\u0131r.
 tool.Cache Storage|\u00d6nbellek alan\u0131
 tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu geri d\u00f6n\u00fc\u015f\u00fcm kutusuna ta\u015f\u0131y\u0131n.
+tool.Delete Mod|Modu sil
+tooldesc.Delete Mod|Bir DLL veya ASI dosyas\u0131n\u0131 Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131. Topluluk modlar\u0131n\u0131 Modlar sayfas\u0131ndan sil.
+btn.deleteMod|Sil
+msg.deleteAddon|{0} kapat\u0131ls\u0131n ve kurulu dosyalar\u0131 silinsin mi?
+msg.closeModGame|\u00d6nce oyunu kapat\u0131n.
+msg.noModFiles|DLL veya ASI modu bulunamad\u0131.
+msg.deleteMod|Dosya Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131ns\u0131n m\u0131? Y\u00f6netilen modlar oyun a\u00e7\u0131ld\u0131\u011f\u0131nda geri gelebilir.
 tool.Mod Order|Mod s\u0131ras\u0131
 tooldesc.Mod Order|Modlar\u0131 i\u015faretleyin, ba\u011f\u0131ml\u0131l\u0131klar\u0131 virg\u00fclle ay\u0131r\u0131n ve oklarla s\u0131ralay\u0131n.
 lbl.PauseFps|Duraklatma kare h\u0131z\u0131

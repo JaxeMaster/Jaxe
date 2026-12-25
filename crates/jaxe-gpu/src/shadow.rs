@@ -2351,6 +2351,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         self.used_again();
         if let Some(object) = &self.uploaded
             && object.lock_open()
@@ -2395,6 +2396,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let _zone = jaxe_tracy::zone_fine!("mirror: refresh asked");
         // The layer's card buffer: only held.
         if self.owned {
@@ -2442,6 +2444,7 @@ impl Shadow {
         asked: u64,
         ask: crate::askwhy::Ask,
     ) -> bool {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let len = asked.min(self.start + self.len - address);
         let first = list.hold_copy(self);
         // A buffer object's copy: its truth is title memory, which is not
@@ -2485,6 +2488,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let _zone = jaxe_tracy::zone_fine!("mirror: exact refresh asked");
         if self.owned {
             self.owned_use(list, address, len, ask);

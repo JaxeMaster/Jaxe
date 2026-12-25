@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // e8c962358d862e3f, compute: CS_RTDistantShadowTraceLeakPlug32_Tiled_d6296256_Wrapped, the
 // directional shadow of each pixel of a tile toward the light, then of its neighbouring pixel,
 // with a short contact ray first for some pixel classes.
@@ -2130,7 +2134,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(32, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

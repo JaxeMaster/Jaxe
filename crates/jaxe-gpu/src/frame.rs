@@ -291,6 +291,15 @@ fn clock_interval() -> Duration {
     clock().as_ref().map_or(SIXTIETH, |c| c.interval)
 }
 
+/// Read the live title interval and any stricter phase or background cap for F1.
+/// Skip the estimate while the title updates its clock. Never delay a present.
+pub(crate) fn pacing_interval() -> Option<Duration> {
+    let interval = CLOCK.try_lock().ok()?.as_ref()?.interval;
+    let fps = phase_caps()[PHASE.load(Ordering::Relaxed) as usize];
+    let gap = phase_gap(fps, background_fps().filter(|_| !foreground()));
+    Some(interval.max(gap.unwrap_or_default()))
+}
+
 /// Device method: events are scheduled at every tick.
 pub(crate) extern "system" fn schedule(
     _: This,
