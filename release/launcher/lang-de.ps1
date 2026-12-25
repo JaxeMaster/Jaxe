@@ -291,6 +291,8 @@ msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut ve
 msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
 msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
 msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
+msg.visePatchMismatch|F\u00fcr diese VISE-Version gibt es keinen passenden Mehrspieler-Patch. Deaktiviere den Mehrspielermodus, um das Men\u00fc zu nutzen.
+msg.viseMinimum|VISE {0} oder neuer erforderlich. Aktualisiere VISE unter Werkzeuge.
 msg.viseConflict|VISE wurde \u00fcbersprungen. Jaxe konnte bin\\{0} nicht \u00fcberpr\u00fcfen und hat die Datei unver\u00e4ndert gelassen. Wenn sie zu einer anderen Mod geh\u00f6rt, deaktiviere VISE oder verschiebe die Datei vor der Verwendung von VISE aus dem Ordner bin.
 msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.
 msg.shaderReset|Der gesamte Cache wurde unter {0} gesichert. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.

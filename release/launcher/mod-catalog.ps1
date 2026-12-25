@@ -28,7 +28,8 @@ $ModCatalog = [ordered]@{
         @('^Leonida-Exchange/scripts/lib/(lx_[^/]+\.(luau|wav))$', 'bin/LeonidaExchange/lib/$1'),
         @('^Leonida-Exchange/scripts/leonida_exchange/(icon\.png)$', 'bin/scripts/leonida_exchange/$1')) }
     AddPandaMart   = @{ Name = 'PandaMart'; Repo = 'Leering/PandaMart'; Asset = '^PandaMart-v[\d.]+\.zip$'; Vise = 'Optional'; Map = @(
-        ,@('^mods/(.+)$', 'mods/$1')) }
+        @('^mods/(.+)$', 'mods/$1'),
+        @('^plugins/(phonemod\.asi|pandamart\.ini|catalog/.+)$', 'bin/plugins/$1')) }
     AddHustling    = @{ Name = 'Vice Hustling'; Repo = 'Sylvester404/VICEHUSTLING'; Asset = '^VICEHUSTLING-[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^[^/]+/bin/(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
     AddGarage      = @{ Name = 'ViceGarage'; Repo = 'vicegarage/vicegarage'; Asset = '^ViceGarage-Suite\.zip$'; Vise = 'Needed'; Loses = 'the cars and boats you keep in its lots and marinas'; Map = @(
@@ -181,6 +182,16 @@ function Install-Addon($key, [switch]$Pinned) {
                 return [pscustomobject]@{ Blocked = $true; Why = $text -f $m.Name, $r.Name }
             }
             if ($x.Why) { return $x.Why }
+            # Check the whole layout before removing a working installation.
+            $files = "$new\files"
+            if ($key -eq 'AddPandaMart' -and [IO.Directory]::Exists("$files\bin\plugins")) {
+                if ([IO.Directory]::Exists("$files\mods") -or
+                    ![IO.File]::Exists("$files\bin\plugins\phonemod.asi") -or
+                    ![IO.File]::Exists("$files\bin\plugins\pandamart.ini") -or
+                    ![IO.Directory]::Exists("$files\bin\plugins\catalog")) { return 'expected the complete PandaMart plugin package' }
+            }
+            if ($key -eq 'AddHustling' -and (![IO.File]::Exists("$files\bin\plugins\drug-inv.asi") -or
+                ![IO.File]::Exists("$files\bin\scripts\drug_dealer.luau"))) { return 'expected both the Vice Hustling plugin and scripts' }
             if (Test-AddonGameOpen) { return 'the game is running' }
             if ($have -and !(Set-Addon $key $false)) { return 'its old files are in use' }
             [void][IO.Directory]::CreateDirectory($dir)
@@ -207,10 +218,31 @@ function Test-AddonIn($key) {
     $false
 }
 # Why a mod whose toggle is on stays out of this start, or ''.
-function Get-AddonBlock($key, $s, $viseIn) {
+function Get-AddonBlock($key, $s, $viseIn, [switch]$Deploy) {
     if ($s.Multiplayer -eq 'On') { return 'multiplayer is on' }
     if ($s.Contains('_Bench')) { return 'benchmark' }
     if ($ModCatalog[$key].App -and !(Test-AddonApp $ModCatalog[$key].App)) { return 'Spotify is not installed' }
+    # Pre-v8 PandaMart loads from mods. Recheck the layout after automatic updates.
+    $phone = $key -eq 'AddPandaMart' -and [IO.File]::Exists("$AddonDir\$key\files\bin\plugins\phonemod.asi")
+    if ($phone -or $key -eq 'AddHustling') {
+        $minimum = if ($phone) { '0.9.8' } else { '0.5.0' }
+        if (!$viseIn) { return "it needs Mod menu (VISE $minimum or newer) on" }
+        if ($Deploy) {
+            if (!$script:activeViseVersion -or $script:activeViseVersion -lt [version]$minimum) {
+                $reason = 'VISE {0} or newer required. Use Tools > Update VISE.'
+                if ($script:i18n) { $reason = TL 'msg.viseMinimum' $reason }
+                return $reason -f $minimum
+            }
+            if ($phone) {
+                foreach ($dir in "$Root\mods","$Bin\mods") {
+                    if (Get-ChildItem -LiteralPath $dir -File -Filter 'phonemod*' -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Extension -in '.dll','.asi' }) { return 'move the old phonemod DLL or ASI out of the mods folder first' }
+                }
+            } elseif (!$script:activeViseLuau) { return 'vise-luau.asi is missing. Update VISE' }
+        }
+        return ''
+    }
+    if ($key -eq 'AddPandaMart' -and $viseIn -and !(Get-AddonVersion $key)) { return '' }
     if ($ModCatalog[$key].Vise -eq 'Needed' -and !$viseIn) { return 'it needs Mod menu (VISE) on' }
     if ($ModCatalog[$key].Vise -ne 'Needed' -and $s.Mods -eq 'Off') { return 'it needs Mods (mods folder) on' }
     ''
@@ -229,7 +261,13 @@ function Set-Addons($s, $viseIn) {
         $name = $ModCatalog[$key].Name
         $why = if ($s[$key] -eq 'On') { Get-AddonBlock $key $s $viseIn } else { 'off' }
         if ($why) {
-            if (!(Set-Addon $key $false)) { $said += "$name could not be taken out: close programs that use the Jaxe folder." }
+            if (!(Set-Addon $key $false)) {
+                if ($key -in 'AddPandaMart','AddHustling') {
+                    Show-Msg "Could not remove $name. Close programs using its files and retry before playing." | Out-Null
+                    return $false
+                }
+                $said += "$name could not be taken out: close programs that use the Jaxe folder."
+            }
             elseif (!$ModCatalog[$key].Pin -and $why -notin 'off', 'multiplayer is on', 'benchmark') { $said += "${name}: $why." }
             continue
         }
@@ -237,6 +275,10 @@ function Set-Addons($s, $viseIn) {
         $stamp = [IO.FileInfo]::new("$AddonDir\$key\checked.txt")
         $due = !$stamp.Exists -or ([DateTime]::UtcNow - $stamp.LastWriteTimeUtc).TotalHours -ge $AddonCheckHours
         $download = !$have -or ($s.AddAutoUpdate -eq 'On' -and $due)
+        # Keep a working legacy install when an automatic upgrade would require an unavailable loader.
+        if ($key -eq 'AddPandaMart' -and $have -and (!$viseIn -or $script:activeViseVersion -lt [version]'0.9.8')) {
+            $download = $false
+        }
         if ($download -and ($script:pausedAddonDownloads[$key] -or [IO.File]::Exists("$AddonDir\$key\jaxe-blocked-download.txt"))) {
             if (!$have) { continue }
             $download = $false
@@ -253,7 +295,31 @@ function Set-Addons($s, $viseIn) {
             if ($fail -and !$have -and $ModCatalog[$key].Pin) { continue }
             if ($fail -and !$have) { $said += "$name could not be installed: $fail."; continue }
         }
-        if (!(Set-Addon $key $true)) { $said += "$name could not be put in place: close programs that use the Jaxe folder." }
+        if ($key -in 'AddPandaMart','AddHustling') {
+            $why = Get-AddonBlock $key $s $viseIn -Deploy
+            if ($why) {
+                if (!(Set-Addon $key $false)) { Show-Msg "Close programs using $name and try again." | Out-Null; return $false }
+                $said += "$($name): $why."
+                continue
+            }
+            if ($key -eq 'AddPandaMart' -and [IO.File]::Exists("$AddonDir\$key\files\bin\plugins\phonemod.asi")) {
+                try {
+                    [void][IO.Directory]::CreateDirectory("$Bin\plugins")
+                    foreach ($ini in 'pandamart.ini','phonemod.ini') {
+                        if ([IO.File]::Exists("$Root\mods\$ini") -and ![IO.File]::Exists("$Bin\plugins\$ini")) {
+                            [IO.File]::Copy("$Root\mods\$ini", "$Bin\plugins\$ini")
+                        }
+                    }
+                } catch { Show-Msg 'Could not migrate PandaMart settings. Check the plugins folder.' | Out-Null; return $false }
+            }
+        }
+        if (!(Set-Addon $key $true)) {
+            if ($key -in 'AddPandaMart','AddHustling') {
+                Show-Msg "Could not finish installing $name. Close programs using its files and retry before playing." | Out-Null
+                return $false
+            }
+            $said += "$name could not be put in place: close programs that use the Jaxe folder."
+        }
     }
     if ($said) { Show-Msg ("These mods are not in this start:`n`n" + ($said -join "`n")) 'OK' 'Warning' | Out-Null }
     $true

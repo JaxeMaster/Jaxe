@@ -2893,7 +2893,9 @@ function Remove-ViseLoaders($bundle) {
     }
 }
 
-function Set-Vise($on) {
+function Set-Vise($on, [switch]$Multiplayer) {
+    $script:activeViseVersion = $null
+    $script:activeViseLuau = $false
     $script:viseConflict = $null
     if ($on -and (Get-Vise)) {
         # Check both slots before installing anything. Play can run before the GUI
@@ -2919,8 +2921,19 @@ function Set-Vise($on) {
         # Every file that is VISE's own is copied with its failure kept (a file the previous game still holds, or one an
         # antivirus tool took out, used to stay behind silently: an old core with a new menu, or a proxy with no core).
         $bad = @()
+        $luau = $false
         New-Item -ItemType Directory -Force (Join-Path $Bin 'plugins'), (Join-Path $Bin 'scripts') | Out-Null
         $bv = try { (Get-Content -LiteralPath (Join-Path $ViseDir 'vise-bundle.json') -Raw | ConvertFrom-Json -ErrorAction Stop).version } catch { '' }
+        # An unrelated patch sitting on disk cannot protect the core we actually deploy.
+        $patchedCore = Join-Path $Root 'vise-patched\vise_core.dll'
+        $usePatch = $bv -eq '0.4.0' -and [IO.File]::Exists($patchedCore)
+        if ($Multiplayer -and !$usePatch) {
+            Remove-ViseLoaders $ViseDir
+            $script:viseWhy = 'this VISE version has no matching multiplayer patch. Turn off Multiplayer to use the menu.'
+            if ($script:i18n) { $script:viseWhy = TL 'msg.visePatchMismatch' $script:viseWhy }
+            $script:viseNote += '; skipped for multiplayer'
+            return $false
+        }
         # A previous update may have left an older, unversioned menu in vise-patched.
         $patchedMenu = Join-Path $Root 'vise-patched\vise-menu-0.6.0.asi'
         $copies = @(@('xinput1_4.dll', ''), @('vise_core.dll', ''), @('ViceHook.dll', ''), @('vise-bundle.json', ''), @('vise-luau.asi', 'plugins'), @('vise-menu.asi', 'plugins'), @('vise-vfs.asi', 'plugins'))
@@ -2931,9 +2944,7 @@ function Set-Vise($on) {
             if ($c[0] -eq 'vise-menu.asi' -and $bv -eq '0.6.0' -and (Test-Path -LiteralPath $patchedMenu -PathType Leaf)) {
                 $from = $patchedMenu
             }
-            if ($c[0] -eq 'vise_core.dll' -and $bv -eq '0.4.0' -and (Test-Path -LiteralPath (Join-Path $Root 'vise-patched\vise_core.dll'))) {
-                $from = Join-Path $Root 'vise-patched\vise_core.dll'
-            }
+            if ($c[0] -eq 'vise_core.dll' -and $usePatch) { $from = $patchedCore }
             $to = if ($sub) { Join-Path (Join-Path $Bin $sub) $c[0] } else { Join-Path $Bin $c[0] }
             # A required file can disappear after Get-Vise checked the bundle.
             if (-not (Test-Path -LiteralPath $from -PathType Leaf)) {
@@ -2956,6 +2967,7 @@ function Set-Vise($on) {
                 } elseif ($hash -ne (Get-Sha256 $to)) { Copy-Item -LiteralPath $from $to -Force -ErrorAction Stop }
                 if ($hash -ne (Get-Sha256 $to)) { throw 'differs after the copy' }
                 if ($loader) { $loaders[$c[0]] = $hash }
+                if ($c[0] -eq 'vise-luau.asi') { $luau = $true }
             } catch {
                 # Keep the error on one line for Save Logs and omit local installation paths.
                 $reason = $_.Exception.GetBaseException().Message.Replace($from, $c[0]).Replace($to, $c[0]).Replace($Root, '<jaxe>') -replace '[\r\n]+', ' '
@@ -2971,6 +2983,8 @@ function Set-Vise($on) {
             $script:viseNote += "; not used: $($script:viseWhy)"
             return $false
         }
+        try { $script:activeViseVersion = [version]$bv } catch { $script:activeViseVersion = $null }
+        $script:activeViseLuau = $luau
         Initialize-ViseMenuKey
         if (-not (Test-Path -LiteralPath (Join-Path $Bin 'vise.ini'))) { Copy-Item -LiteralPath (Join-Path $ViseDir 'vise.ini') $Bin -ErrorAction SilentlyContinue }
         foreach ($d in 'profiles', 'licenses') { & robocopy (Join-Path $ViseDir $d) (Join-Path $Bin $d) /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 | Out-Null }
@@ -5028,7 +5042,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $viseOn = $s.ModMenu -eq 'On' -and ($s.Multiplayer -ne 'On' -or $viseFixed)
     $script:viseWhy = 'it is not available (offline?).'
     # (the window closed while it waited for the mod menu's download: nothing is said, and below no game is started)
-    $viseDeployed = $viseOn -and (Set-Vise $true)
+    $viseDeployed = $viseOn -and (Set-Vise $true -Multiplayer:($s.Multiplayer -eq 'On'))
     if ($viseOn -and !$viseDeployed -and -not $script:closing) {
         if ($script:viseConflict) { Show-Msg $script:viseWhy 'OK' 'Warning' | Out-Null }
         else { Show-Msg "The mod menu (VISE) could not be used: $($script:viseWhy)`nThe game starts without it." | Out-Null }
@@ -5087,7 +5101,7 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     } elseif (!$l.Env.JAXE_DATA_DIR) { Install-BundledSave }
     # Keep the temporary script out of the player's saved Advanced switches.
     if ($TuneInput) { $l.Env.JAXE_INPUT_SCRIPT = $TuneInput }
-    Set-StoryQuicksave $l.Env $s $viseOn
+    Set-StoryQuicksave $l.Env $s $viseDeployed
     $bundledTrace = $script:IrradianceLimit -and !$script:standaloneLighting
     if (($bundledTrace -or $l.Env.JAXE_RADEON_LIGHTING -eq '1') -and !(Test-RadeonLightingFiles (Join-Path $Bin 'shader-replace'))) {
         Show-Msg 'Radeon lighting shaders are missing. Extract the complete release, including bin\shader-replace\radeon-lighting, or set JAXE_RADEON_LIGHTING=0 in Advanced variables to play without the fix.' 'OK' 'Error' | Out-Null
@@ -7737,13 +7751,13 @@ $help = @{
     Kerosene       = "Kerosene mod menu (third-party, MIT; downloaded once). F12 opens it; on a pad it is navigated once open (no pad combo opens it). Its quick actions have no key unless you pick one in its own settings. Needs Mods > Mods On; stays off while Multiplayer is on."
     AddProne       = "Lie down, crawl and shoot while lying down (Prone Firing by StuartVoid, from Zyder's and worldsmithh's work, GPL-3.0). F3, or hold A and press the left stick. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
     AddSpotify     = "Your Spotify on the car radio, in place of the WKTT station (Spotify Radio Bridge by Geovannisz, GPL-3.0). Needs the Spotify desktop app, signed in and playing on This computer; without the app it stays out. Ctrl+Shift+O opens its panel. The radio wheel still says WKTT: no game files are changed. Works without VISE. On by default and preinstalled. Off while Multiplayer is on. Third-party."
-    AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddHustling    = "A street dealing career run from a phone app (Vice Hustling by sylvester, CC BY-NC 4.0). Needs Mod menu (VISE 0.5.0 or newer) and its Luau plugin. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (1 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddGarage      = "Four parking lots to buy for your cars, marinas for your boats and pictures in the delivery app (ViceGarage suite, MIT). NEEDS Mod menu (VISE) ON. WARNING: if the game saves without this mod, the cars and boats you keep in its lots and marinas are gone for good. Move them out before you turn it off, or turn on Multiplayer. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddEmotes      = "An emote wheel with over 150 dances and group emotes (VI Emotes by skicarver522, MIT). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (594 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddContractor  = "Hit contracts, disguises and stealth from a phone app (The Contractor by ZazaTsar, GPL-3.0, beta). NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (4 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddProtagonist = "Play as a side character in place of either lead; F5 opens its menu (Protagonist Swap by Sweet-Victory, GPL-3.0). Works without VISE: Mods (mods folder), on by default, loads it. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (798 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddLeonida     = "A stock and crypto market on the phone (Leonida Exchange by Geovannisz, MIT). Its save repair helper is not installed. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (43 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
-    AddPandaMart   = "Buy houses, vehicles, pets, guards and furniture from a phone shop (PandaMart by Leering). Works without VISE: Mods (mods folder), on by default, loads it. Its phone icon needs Mod menu (VISE) on; without it, press Y on the phone home screen. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (291 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
+    AddPandaMart   = "Buy houses, vehicles, pets, guards and furniture from a phone shop (PandaMart by Leering). Version 8 needs Mod menu (VISE 0.9.8 or newer). Older releases use the mods folder. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (291 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddViceNet     = "Talk to people in the city and they answer (ViceNet by trevaun23, MIT). Needs an AI provider key or a local AI model, set up at http://localhost:8080 while the game runs. With an online provider, what you say and type is sent to that provider. NEEDS Mod menu (VISE) ON. Off while Multiplayer is on. On: Jaxe downloads the newest release from its author's GitHub page (14 MB). Third-party: report problems to its author. Story mode, game version 1.0.2.1."
     AddAutoUpdate  = "On: Play checks GitHub at most every 6 hours for newer releases of the community mods you have turned on, and installs them. Off: they change only when you press Update."
     Ultrawide      = "Renders at an ultrawide size with the right field of view and HUD (VI-Ultrawide's patches, built into jaxe: nothing to download).`nAuto uses this monitor's aspect ratio and caps its height at the selected resolution (only if wider than 16:9). Off: 16:9 with black bars at the sides. Heavier than 16:9: pair with FSR or XeSS.`nCan break the pause map; turn Off if something looks wrong."

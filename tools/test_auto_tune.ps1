@@ -422,6 +422,7 @@ try {
     foreach ($file in $ViseNeed) { [IO.File]::WriteAllText("$ViseDir\$file", "vise $file") }
     [void][IO.Directory]::CreateDirectory("$Root\vise-patched")
     $rebuilt = "$Root\vise-patched\vise_core.dll"
+    [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.4.0"}')
     $missing = ' OFF (multiplayer compatibility file is missing)'
     $failed = ' OFF (setup failed)'
     # multiplayer, compatibility file, VISE installs, Kerosene installs, Mods, mod menu text, Kerosene text
@@ -480,6 +481,14 @@ try {
     if (!($runs[-1] -match '^vise: .*deployment failed') -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Failed VISE deployment advertised a stale key' }
     $script:uiReadyForMsg = $false
 
+    # A cached compatibility file cannot make another VISE version safe for multiplayer.
+    $mp.Multiplayer = 'On'
+    $script:viseAvailable = $true
+    [IO.File]::WriteAllText($rebuilt, 'rebuilt core')
+    [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.9.10"}')
+    $p = Start-Game $mp $hw
+    if (!$p -or (Test-Path $proxy) -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Multiplayer deployed an unpatched VISE core' }
+    $mp.Multiplayer = 'Off'
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null
     $Tune = 90
