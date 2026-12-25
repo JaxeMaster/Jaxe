@@ -15,6 +15,20 @@ One lap each. The freezes were compute programs that the driver needs about 5 s 
 drive. The start before the 09:22 lap did not reach the world within 1,100 s, because it made the missing programs; they
 are saved. That start and the lap after it take the PC close to its commit limit (2.5 GB free with a 1.8 GB page file).
 
+## A steady 15 fps
+
+The render size at a third (DLSS Ultra Performance), a cap of 15 (new value of `frame_rate`), `JAXE_EVEN_PACING=1`,
+`JAXE_AMBIENT=1.3` and compute programs made while loading. One valid lap each:
+
+| Lap | Average | Within 5 ms of 66.7 ms | Over 75 ms | Longest frame |
+|---|---|---|---|---|
+| no cap (`JAXE_AMBIENT=0.8`) | 18.6 fps | - | - | 163 ms |
+| cap 15, crowd and traffic 50 % | 14.8 fps | 83 % | 7.3 % | 210 ms |
+| cap 15, crowd and traffic 25 % | 14.9 fps | 88 % | 4.5 % | 187 ms |
+
+In the last lap no stretch of 10 s fell below 14.2 fps. The pictures show no missing geometry, white blotches or black
+boxes. They do show ragged power lines, blocky water reflections and shade that is too dark.
+
 ## What limits the parked frame
 
 - The card. More recorder threads (8), an earlier start order and two shadow cascades changed nothing (61 to 64 ms).
