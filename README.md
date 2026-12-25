@@ -49,9 +49,11 @@ Jaxe detects your hardware and recommends a starting profile. Tune the picture f
 Jaxe includes the launcher and engine. **You’ll need your own copy of a compatible game.**
 
 1. Open the [latest release](https://github.com/JaxeMaster/Jaxe/releases/latest). Under **Assets**, download the `jaxe-v*.zip` package. Skip the **Source code** archives.
-2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.exe`**. If your version does not include it, run **`jaxe Launcher.cmd`**.
+2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
+
+If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `jaxe Launcher.cmd` from a fresh release folder. Keep blocked files quarantined. For a [launcher report](https://github.com/JaxeMaster/Jaxe/issues/536), include the version, exact detection name and affected filename without personal paths. If Windows blocked an optional mod, include its name and version too.
 
 Allow extra time on first launch and after driver updates. [Compiling shaders in advance](#shaders) is optional.
 
@@ -542,7 +544,7 @@ The build produces the engine and CLI at `target\release\jaxe.exe`. For the comp
 
 Run the launcher from source with `powershell -NoProfile -STA -File release\jaxe.ps1`. Keep
 [`release\launcher\`](release/launcher) beside it for the WPF layout, navigation, settings rows,
-optional Discord integration and translations. The launcher EXE is optional.
+optional Discord integration and translations.
 
 For a release, generate the single, readable script from the repository root with
 `powershell -NoProfile -File tools\Export-Launcher.ps1 -OutputPath .\jaxe.ps1`.
@@ -550,10 +552,11 @@ Place that generated script beside `bin\` in the package. Run the exporter again
 
 For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
 
-Before publishing a release, build `jaxe Launcher.exe` on Windows with
-`powershell -ExecutionPolicy Bypass -File tools\launcher-exe\build.ps1` and put it
-beside `jaxe.ps1` in the ZIP. Then check the final ZIP against its tag. For example, run
-`python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
+For every Windows package, include `jaxe Launcher.cmd` beside the exported `jaxe.ps1`.
+Omit `jaxe Launcher.exe` while [#536](https://github.com/JaxeMaster/Jaxe/issues/536) is under investigation.
+Check the final ZIP against its tag, for example
+`python -B tools/check_release_zip.py jaxe-v2026.12.24.2.zip --tag v2026.12.24.2`.
+Use the same check for NVIDIA 4 GB prereleases with `--tag nvidia-v<version>`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.

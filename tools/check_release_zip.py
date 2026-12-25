@@ -19,11 +19,15 @@ QUICKSAVE_FILES = (
 
 def check_release(path, *, tag=None):
     path = Path(path)
-    asset = re.fullmatch(r"jaxe-v([0-9]+(?:\.[0-9]+){1,3})\.zip", path.name)
-    if not asset and (tag is not None or path.name.startswith("jaxe-v")):
-        raise ValueError("expected package name jaxe-v<version>.zip")
-    if tag is not None and tag not in (f"v{asset[1]}", f"jaxe-v{asset[1]}"):
-        raise ValueError(f"release tag {tag!r} does not match {path.name}")
+    nvidia = path.name.startswith("jaxe-nvidia-4gb-")
+    prefix = "jaxe-nvidia-4gb-v" if nvidia else "jaxe-v"
+    asset = re.fullmatch(prefix + r"([0-9]+(?:\.[0-9]+){1,3})\.zip", path.name)
+    if not asset and (tag is not None or nvidia or path.name.startswith(prefix)):
+        raise ValueError(f"expected package name {prefix}<version>.zip")
+    if tag is not None:
+        tags = (f"nvidia-v{asset[1]}",) if nvidia else (f"v{asset[1]}", f"jaxe-v{asset[1]}")
+        if tag not in tags:
+            raise ValueError(f"release tag {tag!r} does not match {path.name}")
     with ZipFile(path) as archive, TemporaryDirectory() as temp:
         # ZipInfo.filename silently replaces backslashes on Windows.
         names = [entry.orig_filename for entry in archive.infolist()]
@@ -34,13 +38,15 @@ def check_release(path, *, tag=None):
             if (not name or ":" in name or "\0" in name
                     or any(part in ("", ".", "..") for part in name.removesuffix("/").split("/"))):
                 raise ValueError(f"invalid archive path {name!r}")
+        if any(Path(name).name.rstrip(" .").casefold() == "jaxe launcher.exe" for name in names):
+            raise ValueError("remove the retired jaxe Launcher.exe from the Windows package")
         if len(set(names)) != len(names):
             raise ValueError("duplicate archive paths")
         # Use the platform extractor on a disposable directory. This also
         # checks decompression and CRCs, including files outside bin/.
         archive.extractall(temp)
         root = Path(temp)
-        for required in ("jaxe Launcher.exe", "jaxe Launcher.cmd", "jaxe.ps1", "bin/jaxe.exe",
+        for required in ("jaxe Launcher.cmd", "jaxe.ps1", "bin/jaxe.exe",
                          "bin/D3D12/D3D12Core.dll"):
             if required not in names or not (root / required).is_file():
                 raise ValueError(f"missing extracted file {required}")
