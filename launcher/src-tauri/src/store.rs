@@ -337,6 +337,7 @@ fn replace(path: &Path, before: &[u8], after: &[u8]) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// A folder of its own for each test, removed afterwards.
@@ -449,41 +450,37 @@ mod tests {
         assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_file_that_can_be_read_again_is_noticed_although_it_has_not_changed() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = Folder::new();
         let store = dir.store("Theme=Gold\r\n");
-        let allow =
-            |mode| fs::set_permissions(dir.ini(), fs::Permissions::from_mode(mode)).unwrap();
-        allow(0o000);
+        let before = stamp(&dir.ini());
+        let locked = testing::unreadable(&dir.ini());
         assert_eq!(store.load().state, State::Unreadable);
         assert_eq!(store.poll(), None, "still locked: nothing new");
         assert_eq!(Store::new(dir.ini()).load().values["Theme"], "Red");
-        allow(0o600);
+        drop(locked);
+        assert_eq!(stamp(&dir.ini()), before, "size and time tell nothing");
         let seen = store.poll().expect("the unlocked file");
         assert_eq!((seen.state, &*seen.values["Theme"]), (State::Ready, "Gold"));
         assert_eq!(store.poll(), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_locked_file_is_reported_once_and_its_removal_too() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = Folder::new();
         let store = dir.store("Theme=Gold\r\n");
         let before = store.load().values;
         // Written and locked, twice: the player is told once.
         for (text, told) in [("Theme=Red\r\n", true), ("Theme=Santos\r\n", false)] {
-            fs::set_permissions(dir.ini(), fs::Permissions::from_mode(0o600)).unwrap();
             fs::write(dir.ini(), text).unwrap();
-            fs::set_permissions(dir.ini(), fs::Permissions::from_mode(0o000)).unwrap();
+            let _locked = testing::unreadable(&dir.ini());
             let seen = store.poll().map(|s| (s.state, s.values));
             // The window keeps showing what it had, not the defaults.
             let kept = (State::Unreadable, before.clone());
             assert_eq!(seen, told.then_some(kept), "{text}");
         }
+        // Windows removes it only once it is unlocked. The store does not look in between.
         fs::remove_file(dir.ini()).unwrap();
         assert_eq!(store.poll().expect("the removal").state, State::Missing);
     }
