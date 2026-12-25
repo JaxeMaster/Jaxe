@@ -48,9 +48,56 @@ try {
     }
     $dll = "$Root\mods\phonemod-v1.dll"; $ini = "$Root\mods\pandamart.ini"
     Write-Fixture $dll 'by hand'; Write-Fixture "$Root\mods\other.dll" 'player'
-    $script:release = New-Release 'v1' @{ 'mods\phonemod-v1.dll' = 'one'; 'mods\pandamart.ini' = 'defaults'; 'README.txt' = 'no' }
+    $script:release = New-Release 'contract1' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'original' }
     [void](Set-Addons $s $true)
     Assert ($script:checks -eq 0 -and [IO.File]::ReadAllText($dll) -eq 'by hand') 'off: nothing fetched or touched'
+    # Fail the verification read after a harmless local ZIP has reached staging.
+    $s.AddContractor = 'On'
+    $script:denials = 0
+    & {
+        function Get-FileHash {
+            $script:denials++
+            throw [IO.IOException]::new('Synthetic security block', 0x800700E1)
+        }
+        Update-Addon 'AddContractor'
+        $script:firstNotice = $script:notice
+        [void](Set-Addons $s $true)
+        $script:pausedAddonDownloads = @{} # fresh launcher, same folder
+        [void](Set-Addons $s $true)
+    }
+    Assert (!(Get-AddonVersion 'AddContractor') -and !(Get-ChildItem $AddonDir -Filter 'AddContractor.new-*')) 'blocked first install leaves no staged content'
+    Assert ($script:denials -eq 1) "no automatic retries after a security block (attempts = $script:denials)"
+    Assert ($script:firstNotice -match 'The Contractor' -and $script:firstNotice -match 'contract1.zip' -and $script:firstNotice -notmatch '\.new-') 'block identifies the mod and upstream asset'
+    Update-Addon 'AddContractor'
+    [void](Set-Addons $s $true)
+    Assert ([IO.File]::ReadAllText("$Bin\scripts\fixture.luau") -eq 'original') 'working manual install deploys on Play'
+    $script:release = New-Release 'contract2' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'new' }
+    $s.AddAutoUpdate = 'On'
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddContractor\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    & {
+        function Get-FileHash {
+            $script:denials++
+            throw [IO.IOException]::new('Synthetic security removal', 0x800700E2)
+        }
+        [void](Set-Addons $s $true)
+        $script:updateNotice = $script:notice
+        [void](Set-Addons $s $true)
+    }
+    Assert ($script:denials -eq 2 -and $script:updateNotice -match 'contract2.zip') 'blocked automatic update warns once and pauses retries'
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract1' -and [IO.File]::ReadAllText("$Bin\scripts\fixture.luau") -eq 'original') 'block leaves the installed version intact'
+    Update-Addon 'AddContractor'
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract2' -and !(Test-Path "$AddonDir\AddContractor\jaxe-blocked-download.txt")) 'successful manual update clears the pause'
+    $script:release = New-Release 'contract3' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'third' }
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddContractor\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    $url = $script:release.Url
+    $script:release.Url = ([uri]"$Root\missing.zip").AbsoluteUri
+    [void](Set-Addons $s $true)
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract2') 'missing download keeps current mod'
+    $script:release.Url = $url
+    [void](Set-Addons $s $true)
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract3') 'ordinary download failure still retries'
+    $s.AddAutoUpdate = 'Off'; $s.AddContractor = 'Off'
+    $script:release = New-Release 'v1' @{ 'mods\phonemod-v1.dll' = 'one'; 'mods\pandamart.ini' = 'defaults'; 'README.txt' = 'no' }
     $s.AddPandaMart = 'On'; [void](Set-Addons $s $false)
     Assert ([IO.File]::ReadAllText($dll) -eq 'one' -and !(Test-Path "$Root\mods\README.txt")) 'on: installed without VISE'
     Assert ([IO.File]::ReadAllText("$AddonDir\AddPandaMart\yours\mods\phonemod-v1.dll") -eq 'by hand') 'a copy installed by hand is kept aside'
