@@ -57,9 +57,8 @@ impl Case {
         for file in &self.fresh {
             age(&root.join(file), 0);
         }
-        #[cfg(unix)]
         if let Some((link, to)) = self.link {
-            std::os::unix::fs::symlink(root.join(to), root.join(link)).unwrap();
+            crate::testing::link(&root.join(to), &root.join(link));
         }
     }
 

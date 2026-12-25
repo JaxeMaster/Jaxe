@@ -86,15 +86,46 @@ fn giving_up_a_download_changes_nothing_and_starts_nothing() {
     assert_eq!(content(&root.join("vise")).len(), WHOLE_VISE.len());
 }
 
-/// Makes a folder whose files cannot be removed or renamed, as when another program has them open.
+/// While this lives, the files of a folder cannot be removed or renamed, because another program has them open.
+pub struct Held {
+    #[cfg(windows)]
+    _files: Vec<File>,
+    #[cfg(unix)]
+    folder: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+pub fn hold(folder: &Path) -> Held {
+    use std::os::windows::fs::OpenOptionsExt;
+    // Others may read and write it: FILE_SHARE_READ and FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
+    let open = |path| File::options().read(true).share_mode(3).open(path).unwrap();
+    let paths = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
+    let files: Vec<_> = paths.filter(|path| path.is_file()).map(open).collect();
+    assert!(!files.is_empty(), "nothing to hold");
+    Held { _files: files }
+}
+
 #[cfg(unix)]
-pub fn hold(folder: &Path, on: bool) {
+pub fn hold(folder: &Path) -> Held {
+    set_access(folder, 0o555);
+    Held {
+        folder: folder.to_owned(),
+    }
+}
+
+#[cfg(unix)]
+fn set_access(folder: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
-    let mode = if on { 0o555 } else { 0o755 };
     fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
 }
 
 #[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        set_access(&self.folder, 0o755);
+    }
+}
+
 #[test]
 fn a_vise_that_is_in_use_stays_whole_and_in_the_game() {
     let mut place = Place::new("in-use");
@@ -118,11 +149,10 @@ fn a_vise_that_is_in_use_stays_whole_and_in_the_game() {
             ("bin/vise_core.dll", "core"),
         ],
     );
-    let held = root.join("vise.old").join("x");
-    hold(&held, true);
+    let held = hold(&root.join("vise.old").join("x"));
     let base = place.base();
     assert!(set_vise(&base, true));
-    hold(&held, false);
+    drop(held);
     assert!(
         base.session()
             .vise_note
@@ -293,7 +323,6 @@ fn a_mod_that_would_write_outside_its_folders_changes_nothing() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_mod_whose_files_are_in_use_stays_in_its_version() {
     let mut place = Place::new("mod-in-use");
@@ -301,9 +330,9 @@ fn a_mod_whose_files_are_in_use_stays_in_its_version() {
     offer_mod(&mut place, &[("V/bin/plugins/ViceNet.asi", "net 2")]);
     let plugins = place.root().join("bin").join("plugins");
     let before = content(&place.root());
-    hold(&plugins, true);
+    let held = hold(&plugins);
     let said = update_mod(&place.base());
-    hold(&plugins, false);
+    drop(held);
     assert_eq!(
         said,
         ["ViceNet could not be updated: its old files are in use."]
@@ -314,9 +343,9 @@ fn a_mod_whose_files_are_in_use_stays_in_its_version() {
     let old = place.root().join("addons/AddViceNet/files.old/x");
     write_whole(&old.join("y"), b"").unwrap();
     let before = content(&place.root());
-    hold(&old, true);
+    let held = hold(&old);
     let said = update_mod(&place.base());
-    hold(&old, false);
+    drop(held);
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(content(&place.root()), before);
 }

@@ -8,6 +8,7 @@ use super::super::turn::Turn;
 use super::super::{catalog, clean_up, kerosene, radio, sixm, vise_files};
 use super::faults::{offer_mod, update_mod};
 use super::*;
+use crate::testing;
 use crate::ui::{Script, Stop};
 
 /// What two launchers get when they do the same at once, each with a session of its own.
@@ -471,7 +472,6 @@ fn what_a_stopped_launcher_left_is_removed_once_nobody_can_be_at_work_in_it() {
     assert!(!root.join("addons/jaxe-AddViceNet-12-0").exists());
 }
 
-#[cfg(unix)]
 #[test]
 fn a_download_that_still_grows_and_a_link_are_not_left_over() {
     let place = Place::new("not-left");
@@ -485,11 +485,21 @@ fn a_download_that_still_grows_and_a_link_are_not_left_over() {
         ],
     );
     let link = root.join("jaxe-vise-3-4");
-    std::os::unix::fs::symlink(root.join("vise"), &link).unwrap();
+    testing::link(&root.join("vise"), &link);
     let now = SystemTime::now();
     let set = |path: &Path, hours: u64| {
         let time = now - Duration::from_secs(hours * 3600);
-        File::open(path).unwrap().set_modified(time).unwrap();
+        #[cfg(unix)]
+        let file = File::open(path);
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, and FILE_FLAG_BACKUP_SEMANTICS, without which no folder is opened.
+            let mut options = File::options();
+            options.access_mode(0x100).custom_flags(0x0200_0000);
+            options.open(path)
+        };
+        file.unwrap().set_modified(time).unwrap();
     };
     for folder in [&download, &download.join("files"), &root.join("vise")] {
         set(folder, 30);

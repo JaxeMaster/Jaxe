@@ -5,9 +5,7 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 
 use super::super::{action, catalog, delete, refresh, turn_off};
-#[cfg(unix)]
-use super::faults::hold;
-use super::faults::mod_in_game;
+use super::faults::{hold, mod_in_game};
 use super::*;
 use crate::actions::Refusal;
 use crate::testing;
@@ -58,7 +56,6 @@ fn a_mod_with_files_that_may_not_be_written_to_is_deleted_with_all_that_belongs_
     assert!(left.is_empty(), "{left:?}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_mod_that_cannot_be_deleted_whole_can_be_deleted_again() {
     let place = Place::new("delete-half");
@@ -75,24 +72,28 @@ fn a_mod_that_cannot_be_deleted_whole_can_be_deleted_again() {
     let dir = root.join("addons").join("AddViceNet");
 
     // One of its files in the game is open.
-    hold(&root.join("bin/plugins"), true);
+    let held = hold(&root.join("bin/plugins"));
     let refused = failed(&[text!("addons.notRemoved", &m.name)]);
     assert_eq!(delete_net(&base), (true, refused));
-    hold(&root.join("bin/plugins"), false);
+    drop(held);
     assert_eq!(catalog::version(&base, m), "1.0");
     assert!(!root.join("mods/net/x").exists());
 
     // Now it is out of the game, but the Recycle Bin does not take its files.
-    hold(&dir, true);
     let files = dir.join("files");
-    let refused = [
-        text!("addons.notRecycled"),
-        text!("addons.file", &files.display()),
-    ];
-    assert_eq!(delete_net(&base), (true, failed(&refused)));
-    hold(&dir, false);
-    assert_eq!(catalog::version(&base, m), "1.0");
-    assert_eq!(content(&files).len(), 2);
+    // Windows shows a message of its own for that, which nobody could close in a test.
+    #[cfg(unix)]
+    {
+        let held = hold(&dir);
+        let refused = [
+            text!("addons.notRecycled"),
+            text!("addons.file", &files.display()),
+        ];
+        assert_eq!(delete_net(&base), (true, failed(&refused)));
+        drop(held);
+        assert_eq!(catalog::version(&base, m), "1.0");
+        assert_eq!(content(&files).len(), 2);
+    }
 
     assert_eq!(delete_net(&base), (true, Ok(())));
     assert!(!catalog::is_there(&base, m) && !files.exists());
@@ -149,7 +150,6 @@ fn nothing_is_deleted_when_the_game_starts_during_the_question() {
     assert_eq!(content(&place.root()), before);
 }
 
-#[cfg(unix)]
 #[test]
 fn the_files_of_a_mod_that_the_player_keeps_elsewhere_are_not_followed() {
     let place = Place::new("delete-link");
@@ -157,7 +157,7 @@ fn the_files_of_a_mod_that_the_player_keeps_elsewhere_are_not_followed() {
     mod_in_game(&root);
     let (files, elsewhere) = (root.join("addons/AddViceNet/files"), root.join("elsewhere"));
     fs::rename(&files, &elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &files).unwrap();
+    testing::link(&elsewhere, &files);
     assert_eq!(delete_net(&place.base()), (true, Ok(())));
     assert!(!files::is_link(&files) && !root.join("bin/plugins/ViceNet.asi").exists());
     assert_eq!(content(&elsewhere)["bin/plugins/ViceNet.asi"], "net 1");
@@ -194,16 +194,13 @@ fn a_file_that_is_no_longer_what_was_listed_is_left_alone() {
     };
     assert_eq!(yes(&a), changed(&a));
     assert_eq!(yes(&b), changed(&b));
-    #[cfg(unix)]
-    {
-        let own = root.join("own.dll");
-        fs::rename(&c, &own).unwrap();
-        std::os::unix::fs::symlink(&own, &c).unwrap();
-        assert_eq!(yes(&c), changed(&c));
-        assert!(files::is_link(&c));
-        fs::remove_file(&c).unwrap();
-        fs::rename(&own, &c).unwrap();
-    }
+    let own = root.join("own.dll");
+    fs::rename(&c, &own).unwrap();
+    testing::link(&own, &c);
+    assert_eq!(yes(&c), changed(&c));
+    assert!(files::is_link(&c));
+    testing::unlink(&c);
+    fs::rename(&own, &c).unwrap();
     assert_eq!(fs::read_to_string(b.join("mine")).unwrap(), "mine");
 
     let mut now = fs::metadata(&c).unwrap().permissions();
@@ -225,13 +222,13 @@ fn a_file_in_use_stays_and_can_be_deleted_later() {
     // Windows shows a message of its own for a file that is open, which nobody could close in a test.
     #[cfg(unix)]
     {
-        hold(&root.join("mods"), true);
+        let held = hold(&root.join("mods"));
         let refused = [
             text!("addons.notRecycled"),
             text!("addons.file", &file.display()),
         ];
         assert_eq!(yes(), failed(&refused));
-        hold(&root.join("mods"), false);
+        drop(held);
         assert_eq!(fs::read_to_string(&file).unwrap(), "a");
     }
     assert_eq!(yes(), Ok(()));

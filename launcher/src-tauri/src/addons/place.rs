@@ -431,13 +431,12 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn removing_a_link_leaves_what_it_points_to() {
         let dir = TempDir::new("link-test").unwrap();
         tree(dir.path(), &[("real/x", "kept")]);
         let link = dir.path().join("link");
-        std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
+        crate::testing::link(&dir.path().join("real"), &link);
         remove(&link).unwrap();
         remove(&link).unwrap();
         assert_eq!(read(dir.path().join("real").join("x")), "kept");
