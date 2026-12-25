@@ -36,15 +36,15 @@ test("a slider on the profile stands at the profile's value, and starts from the
   const { control, picks, press } = sharpening();
   const { choices } = rows.get("D_upscaler_sharpening").row;
   const read = (tag) => control.element.children.find((child) => child.tag === tag);
-  control.show("Profile", choices, { value: "1.0", text: "100%", about: "" });
+  control.show("Profile", choices, { value: "1.0", text: "100%" });
   assert.equal(read("output").textContent, "100%");
   assert.equal(read("input").valueAsNumber, 10);
   assert.equal(read("input").getAttribute("aria-valuetext"), "Profile (100%)");
   press(0);
   assert.deepEqual(picks, ["1.0"]);
   // A pick of the player's own comes back with the button.
-  control.show("0.3", choices, { value: "1.0", text: "100%", about: "" });
-  control.show("Profile", choices, { value: "1.0", text: "100%", about: "" });
+  control.show("0.3", choices, { value: "1.0", text: "100%" });
+  control.show("Profile", choices, { value: "1.0", text: "100%" });
   read("button").dispatchEvent(new Event("click"));
   assert.deepEqual(picks, ["1.0", "0.3"]);
 });

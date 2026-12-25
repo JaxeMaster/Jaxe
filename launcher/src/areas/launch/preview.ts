@@ -27,23 +27,31 @@ const profile = {
   Console: "Series X",
   Resolution: "1440p",
   Upscaler: "FSR",
-  UpscaleQuality: "monitor",
+  UpscaleQuality: "75%",
   FrameRate: "60",
+  D_texture_detail: "★ full",
+  D_texture_streaming_quality: "medium",
+  D_lod_scale: "1",
+  D_grass_lod: "1",
+  D_small_cull_threshold: "1",
   D_directional_shadow_quality: "medium",
   D_reflection_quality: "medium",
+  D_global_illumination_quality: "medium",
   D_full_size_glass: "off",
   D_full_size_water: "off",
+  D_rt_directional_shadows: "low",
+  D_rt_dynamic_shadows: "★ on",
+  D_volumetrics_quality: "4",
+  D_particle_quality: "medium",
+  D_hair_gpu_memory_budget: "high",
   D_motion_blur: "off",
   D_upscaler_sharpening: "1.0",
   D_exposure: "0.0",
   D_lens_flare_intensity: "1.0",
-  ...Object.fromEntries(
-    ["texture_detail", "texture_streaming_quality", "lod_scale", "grass_lod", "small_cull_threshold", "global_illumination_quality", "rt_directional_shadows", "rt_dynamic_shadows", "volumetrics_quality", "particle_quality", "hair_gpu_memory_budget"].map((name) => [`D_${name}`, "console"]),
-  ),
 };
 
 /** The sample plan with the Advanced switches on top, so that one inserted in the guide shows there. */
-function launch(extra = "", console = "Profile"): Launch {
+function launch(extra = ""): Launch {
   const own = extra
     .split(";")
     .map((entry) => entry.trim().split(/=(.*)/s))
@@ -53,7 +61,7 @@ function launch(extra = "", console = "Profile"): Launch {
     stock,
     active: { ...stock, ...sample, ...Object.fromEntries(own) },
     hardware: ["JAXE_HEAP_FIRST_LANE", "JAXE_MESH_COUNTS"],
-    profile: { console: console === "Profile" ? "Series X" : console, values: profile },
+    profile,
   };
 }
 
@@ -62,5 +70,5 @@ export const preview: PreviewArea = {
   actions: {
     info: (_: null, { values }: World) => `jaxe launch info (sample)\r\nLaunch summary: ${launch(values.Extra).summary}`,
   },
-  refresh: ({ values, fact }) => fact("launch", launch(values.Extra, values.Console)),
+  refresh: ({ values, fact }) => fact("launch", launch(values.Extra)),
 };

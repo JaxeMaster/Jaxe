@@ -8,24 +8,18 @@ export const PROFILE = "Profile";
 export interface Stands {
   /** The row's choice it is the same as. Undefined when none is. */
   value: string | undefined;
-  /** A word or two, beside "Profile". */
   text: string;
-  /** For the help. */
-  about: string;
 }
 
 export function standsFor({ key, choices }: Row, launch: Launch | undefined): Stands | undefined {
-  const own = choices.includes(PROFILE) ? launch?.profile.values[key] : undefined;
+  const own = choices.includes(PROFILE) ? launch?.profile[key] : undefined;
   if (own === undefined) return undefined;
-  if (own === "console") {
-    const { console } = launch!.profile;
-    return { value: undefined, text: t("profile.console", console), about: t("profile.isConsole", console) };
-  }
-  if (own === "monitor") return { value: undefined, text: t("profile.monitor"), about: t("profile.isMonitor") };
-  const text = choiceText(key, own);
-  return { value: own, text, about: t("profile.is", text) };
+  if (own === "game") return { value: undefined, text: t("profile.game") };
+  if (choices.includes(own)) return { value: own, text: choiceText(key, own) };
+  // The game has more steps of quality than the row.
+  return { value: undefined, text: choices.includes("high") ? t("profile.level", own) : own };
 }
 
-/** A choice in a line of text: "Profile (medium)". Only a value of the row itself is short enough for it. */
+/** A choice in a line of text: "Profile (medium)". A text is too long for it. */
 export const choiceWith = (key: string, value: string, stands: Stands | undefined): string =>
-  value === PROFILE && stands?.value !== undefined ? `${t("opt.Profile")} (${stands.text})` : choiceText(key, value);
+  value === PROFILE && stands?.value ? `${t("opt.Profile")} (${stands.text})` : choiceText(key, value);

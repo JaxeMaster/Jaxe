@@ -2,13 +2,6 @@
   "launch.notSet": "(not set)",
   "launch.copyFailed": "Could not copy launch info: {0}",
   "launch.places": "These switches name files, folders or addresses. The game loads, writes or connects to what they name:\n\n{0}\n\nOnly allow them if you typed them yourself.",
-  "profile.console": "{0} value",
-  "profile.monitor": "fits your monitor",
-  "profile.is": "Profile: Jaxe picks what suits this PC. Right now that is {0}.",
-  "profile.isConsole": "Profile: Jaxe picks what suits this PC. Right now the game keeps its own value for the {0}. F10 in the game shows which one that is.",
-  "profile.isMonitor": "Profile: Jaxe picks what suits this PC. Right now that is a render size that fits your monitor.",
-  "profile.about": "Profile means that Jaxe picks the value for you, to suit this PC. Yours is {0}. Under each setting you see what that is right now. Pick another value to use your own instead.",
-  "profile.lighter": "{0} with lighter detail",
-  "profile.change": "Change profile",
-  "profile.row": "Profile = {0}"
+  "profile.game": "the game's own value",
+  "profile.level": "{0} (high is 2)"
 }

@@ -529,6 +529,13 @@
   white-space: nowrap;
 }
 
+/* Where the value comes from. */
+.value-box .value-from {
+  color: var(--faint);
+  font-size: var(--f12);
+  font-weight: var(--weight);
+}
+
 .value-box.changed {
   background: var(--accent-soft);
 }
@@ -541,10 +548,6 @@
   width: 100%;
   min-height: var(--button);
   margin-top: var(--s10);
-}
-
-.help-profile {
-  margin-top: var(--s14);
 }
 
 .help {

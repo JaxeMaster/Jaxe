@@ -26,7 +26,6 @@
 
   .with-help:not(.hide-help) .row-control {
     justify-content: flex-start;
-    --side: flex-start;
   }
 
   .with-help:not(.hide-help) .swatch-row {
@@ -87,7 +86,6 @@
 
   .row-control {
     justify-content: flex-start;
-    --side: flex-start;
   }
 
   .swatch-row,

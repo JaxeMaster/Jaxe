@@ -6,17 +6,17 @@ import { setTip } from "../controls/tooltip.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { openSwitchesGuide } from "../pages/guides.ts";
-import { note } from "../pages/parts.ts";
-import { helpParagraphs, t } from "../state/i18n.ts";
-import { choiceWith, standsFor } from "../state/profile.ts";
+import { choiceText, helpParagraphs, t } from "../state/i18n.ts";
+import { PROFILE, standsFor } from "../state/profile.ts";
 import { baseOf, isOther, resets, shown } from "../state/rules.ts";
 import { rows } from "../state/schema.ts";
 import { changesFor } from "../state/values.ts";
 
-function valueBox(name: string, text: string, changed: boolean): HTMLElement {
+/** `from`: the choice that leads to the value, when that is not the value itself. */
+function valueBox(name: string, text: string, from: string, changed: boolean): HTMLElement {
   const value = h("dd", {}, text);
   setTip(value, text);
-  return h("div", { class: changed ? "value-box changed" : "value-box" }, h("dt", {}, name), value);
+  return h("div", { class: changed ? "value-box changed" : "value-box" }, h("dt", {}, name), value, from && h("dd", { class: "value-from" }, from));
 }
 
 /** The values, the way back to the default and the help of a setting. */
@@ -27,18 +27,22 @@ export function helpDetails(app: App, key: string): HTMLElement[] {
   const stands = standsFor(row, world.facts.launch);
   const { editable } = app.settings;
   const changed = isOther(row, world);
+  /** A setting on the profile shows what the profile picks, not only that it does. */
+  const box = (name: string, value: string, other: boolean) => {
+    const own = choiceText(key, value);
+    return value === PROFILE && stands ? valueBox(name, stands.text, own, other) : valueBox(name, own, "", other);
+  };
   const parts: HTMLElement[] = [
     h(
       "dl",
       { class: "values" },
-      valueBox(t("ui.now"), choiceWith(key, shown(row, world), stands), changed),
-      valueBox(t("ui.default"), choiceWith(key, key === "Language" ? "English" : base, stands), false),
+      box(t("ui.now"), shown(row, world), changed),
+      box(t("ui.default"), key === "Language" ? "English" : base, false),
     ),
   ];
   if (editable && resets(row, world)) {
     parts.push(button({ text: t("ui.resetSetting"), glyph: "E777", class: "wide reset", click: () => app.edit(changesFor(row, base)) }));
   }
-  if (stands) parts.push(h("div", { class: "help-profile" }, note(stands.about, "accent", "E8FB")));
   parts.push(h("div", { class: "help" }, ...helpParagraphs(key).map((text) => h("p", {}, text))));
   if (key === "Extra") parts.push(button({ text: t("btn.switches"), glyph: "E8FD", click: () => openSwitchesGuide(app) }));
   return parts;

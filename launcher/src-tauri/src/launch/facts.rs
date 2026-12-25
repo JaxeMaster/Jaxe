@@ -23,17 +23,9 @@ pub struct Launch {
     active: Values,
     /// The switches of the guide that are about this graphics card.
     hardware: Vec<&'static str>,
-    profile: Profile,
-}
-
-/// What the choice *Profile* stands for now, row by row.
-#[derive(Serialize)]
-struct Profile {
-    /// The console that runs.
-    console: String,
-    /// One of the row's choices; `console` where the game keeps that console's own value, and `monitor` for a scale that
-    /// fits the monitor.
-    values: Values,
+    /// What the choice *Profile* stands for now, row by row: one of the row's choices, or a value between them. `game`
+    /// where the game keeps its own and [`GAME`] does not have it.
+    profile: Values,
 }
 
 type Values = serde_json::Map<String, serde_json::Value>;
@@ -47,12 +39,54 @@ pub fn read(ctx: &Ctx) -> Launch {
         stock: known(&stock(ctx, &hw, &settings, &around).env),
         active: known(&now.env),
         hardware: about(&hw),
-        profile: profile(ctx, &hw, settings, &around, now.suited),
+        profile: profile(ctx, &hw, settings, &around, &now.suited),
         summary: now.summary,
     }
 }
 
 const PROFILE: &str = "Profile";
+
+/// The detail the game sets itself for the console it is told, as the engine reads it in a start of game version 1.0.2.1:
+/// on Series X, Series S and PS5 Pro. Empty: not read yet. No size or frame rate changed one.
+const GAME: [(&str, [&str; 3]); 13] = [
+    ("texture_streaming_quality", ["medium", "", ""]),
+    ("lod_scale", ["1", "", ""]),
+    ("grass_lod", ["1", "", ""]),
+    ("small_cull_threshold", ["1", "", ""]),
+    ("directional_shadow_quality", ["high", "", ""]),
+    ("reflection_quality", ["low", "", ""]),
+    ("global_illumination_quality", ["medium", "", "high"]),
+    ("rt_directional_shadows", ["low", "", "high"]),
+    ("rt_dynamic_shadows", ["on", "", ""]),
+    // Above every choice of the row: `high` is 2.
+    ("volumetrics_quality", ["4", "", ""]),
+    ("particle_quality", ["medium", "", ""]),
+    ("hair_gpu_memory_budget", ["high", "", ""]),
+    ("motion_blur", ["on", "on", ""]),
+];
+
+fn own_of_the_game(name: &str, console: &str) -> &'static str {
+    let column = ["Series X", "Series S", "PS5 Pro"]
+        .iter()
+        .position(|own| own.eq_ignore_ascii_case(console));
+    let row = GAME.iter().find(|(own, _)| *own == name);
+    match (row, column) {
+        (Some((_, values)), Some(column)) if !values[column].is_empty() => values[column],
+        // The engine's own option, at the full size for every console.
+        _ if name == "texture_detail" => "full",
+        _ => "game",
+    }
+}
+
+/// The scale the engine takes without a pick, `JAXE_MATCH_MONITOR`: the picture stays 1920 wide, or half the size where
+/// that is no scale it has.
+fn monitor_scale(width: u32) -> String {
+    match width {
+        1920 => "Native".to_owned(),
+        1921..3840 => format!("{:.0}%", 192_000.0 / f64::from(width)),
+        _ => "Performance".to_owned(),
+    }
+}
 
 fn rows_with_profile() -> impl Iterator<Item = Place<'static>> {
     let has_it = |row: &Place| row.choices.iter().any(|choice| choice == PROFILE);
@@ -66,45 +100,38 @@ fn profile(
     hw: &Hardware,
     mut settings: Settings,
     around: &Surroundings,
-    suited: Suited,
-) -> Profile {
-    let reflections = settings.get("D_reflection_quality").to_owned();
+    suited: &Suited,
+) -> Values {
+    // The engine runs the light on High with these reflections: `set_reflections`.
+    let full_reflections = settings.is("D_reflection_quality", "ultra");
     for row in rows_with_profile().filter(|row| row.key.starts_with("D_")) {
         settings.set(row.key, PROFILE);
     }
     // It scales the detail distance.
     settings.set("DrawDistance", "100%");
     let game = plan_in(ctx, hw, &settings, Run::Preview, None, around).game;
-    // The one value that goes by another setting of the detail: `set_reflections`.
-    let lighting = (reflections != PROFILE).then(|| {
-        settings.set("D_reflection_quality", &reflections);
-        plan_in(ctx, hw, &settings, Run::Preview, None, around).game
-    });
-    let text = |key: &str| {
-        let light = key == "D_global_illumination_quality";
-        let game = lighting.as_ref().filter(|_| light).unwrap_or(&game);
-        game.text(key.trim_start_matches("D_"))
-    };
     let value = |row: &Place| match row.key {
         "Console" => suited.console.to_owned(),
         "Resolution" => suited.resolution.to_owned(),
-        "UpscaleQuality" if suited.quality == "Monitor" => "monitor".to_owned(),
+        "UpscaleQuality" if suited.quality == "Monitor" => monitor_scale(around.screen.width),
         "UpscaleQuality" => suited.quality.to_owned(),
         "Upscaler" => suited.upscaler.to_owned(),
         "FrameRate" => suited.rate.to_owned(),
         // The engine's own when nothing is set.
         "D_exposure" => "0.0".to_owned(),
-        key => match text(key) {
-            "default" | "" => "console".to_owned(),
-            own => as_choice(row, own).to_owned(),
-        },
+        "D_global_illumination_quality" if full_reflections => as_choice(row, "high").to_owned(),
+        key => {
+            let name = key.trim_start_matches("D_");
+            let own = match game.text(name) {
+                "default" | "" => own_of_the_game(name, &suited.runs),
+                own => own,
+            };
+            as_choice(row, own).to_owned()
+        }
     };
-    Profile {
-        values: rows_with_profile()
-            .map(|row| (row.key.to_owned(), value(&row).into()))
-            .collect(),
-        console: suited.runs,
-    }
+    rows_with_profile()
+        .map(|row| (row.key.to_owned(), value(&row).into()))
+        .collect()
 }
 
 /// The value as the row has it: `1.0` for `1`, and with the star of the best choice.
@@ -250,6 +277,7 @@ mod tests {
         ];
         let screens = [(1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440)];
         let mut compared = 0;
+        let mut seen = std::collections::BTreeSet::new();
         for (hw, console) in cards.iter().flat_map(|hw| {
             let consoles = ["Profile", "Series S", "PS5 Pro"];
             consoles.map(|console| (hw, console))
@@ -267,12 +295,19 @@ mod tests {
                 };
                 let before = game(&settings);
                 let suited = plan_in(&test.ctx, hw, &settings, Run::Preview, None, &around).suited;
-                let told = profile(&test.ctx, hw, settings.clone(), &around, suited);
-                assert_eq!(told.values.len(), rows_with_profile().count());
+                let told = profile(&test.ctx, hw, settings.clone(), &around, &suited);
+                assert_eq!(told.len(), rows_with_profile().count());
                 for row in rows_with_profile() {
-                    let value = told.values[row.key].as_str().unwrap();
-                    if value == "console" || value == "monitor" {
-                        assert!(row.key.starts_with("D_") || row.key == "UpscaleQuality");
+                    let value = told[row.key].as_str().unwrap();
+                    // No pick of the launcher: the game's own value, and the engine's own scale.
+                    let left = if row.key == "UpscaleQuality" {
+                        suited.quality == "Monitor"
+                    } else {
+                        let name = row.key.trim_start_matches("D_");
+                        before.0.text(name) == "default" && row.key.starts_with("D_")
+                    };
+                    if left {
+                        seen.insert(format!("{} {}: {value}", suited.runs, row.key));
                         continue;
                     }
                     assert!(
@@ -300,27 +335,43 @@ mod tests {
             }
         }
         assert!(compared > 500, "{compared}");
+        for own in [
+            "PS5 Pro D_global_illumination_quality: ★ high",
+            "PS5 Pro D_grass_lod: game",
+            "Series S D_grass_lod: game",
+            "Series X D_grass_lod: 1",
+            "Series X UpscaleQuality: 56%",
+            "Series X UpscaleQuality: 75%",
+            "Series X UpscaleQuality: Native",
+            "Series X UpscaleQuality: Performance",
+        ] {
+            assert!(seen.contains(own), "{own} is not in {seen:?}");
+        }
     }
 
     #[test]
     fn the_light_of_the_profile_goes_by_the_reflections_that_are_picked() {
         let test = testing::ctx("launch-profile-light");
-        let hw = card(Gen::Rdna2, 8, 16);
         let around = Surroundings::default();
-        for (reflections, light) in [("Profile", "medium"), ("ultra", "high"), ("low", "medium")] {
-            let mut settings = test.ctx.settings();
-            settings.set("D_reflection_quality", reflections);
-            let plan = plan_in(&test.ctx, &hw, &settings, Run::Preview, None, &around);
-            assert_eq!(plan.game.text("global_illumination_quality"), light);
-            // What is picked for the light itself does not matter.
-            for own in ["Profile", "low"] {
-                settings.set("D_global_illumination_quality", own);
-                let suited = plan_in(&test.ctx, &hw, &settings, Run::Preview, None, &around).suited;
-                let told = profile(&test.ctx, &hw, settings.clone(), &around, suited);
-                let told = told.values["D_global_illumination_quality"]
-                    .as_str()
-                    .unwrap();
-                assert_eq!(without_star(told), light);
+        for vram_gb in [8, 16] {
+            let hw = card(Gen::Rdna2, vram_gb, 16);
+            for (reflections, light) in
+                [("Profile", "medium"), ("ultra", "high"), ("low", "medium")]
+            {
+                let mut settings = test.ctx.settings();
+                settings.set("D_reflection_quality", reflections);
+                let plan = plan_in(&test.ctx, &hw, &settings, Run::Preview, None, &around);
+                // Only the lighter tier writes it. With more memory the game keeps its own.
+                let written = if vram_gb == 8 { light } else { "default" };
+                assert_eq!(plan.game.text("global_illumination_quality"), written);
+                // What is picked for the light itself does not matter.
+                for own in ["Profile", "low"] {
+                    settings.set("D_global_illumination_quality", own);
+                    let plan = plan_in(&test.ctx, &hw, &settings, Run::Preview, None, &around);
+                    let told = profile(&test.ctx, &hw, settings.clone(), &around, &plan.suited);
+                    let told = told["D_global_illumination_quality"].as_str().unwrap();
+                    assert_eq!(without_star(told), light);
+                }
             }
         }
     }
@@ -330,11 +381,10 @@ mod tests {
         let test = testing::ctx("launch-profile-told");
         test.machine.set(card(Gen::Rdna3, 8, 16));
         let before = read(&test).profile;
-        assert_eq!(before.values["D_volumetrics_quality"], "medium");
-        assert_eq!(before.values["D_texture_detail"], "★ full");
-        assert_eq!(before.values["D_particle_quality"], "console");
-        assert_eq!(before.values["D_upscaler_sharpening"], "1.0");
-        assert_eq!(before.console, "Series X");
+        assert_eq!(before["D_volumetrics_quality"], "medium");
+        assert_eq!(before["D_texture_detail"], "★ full");
+        assert_eq!(before["D_particle_quality"], "medium");
+        assert_eq!(before["D_upscaler_sharpening"], "1.0");
         let picks = [
             ("D_volumetrics_quality", "high"),
             ("D_lod_scale", "0.5"),
@@ -343,14 +393,36 @@ mod tests {
             ("Upscaler", "XeSS"),
         ];
         test.ctx.change(&picks).unwrap();
-        assert_eq!(read(&test).profile.values, before.values);
-        // The console that is picked decides what the game keeps of its own.
-        test.ctx.change(&[("Console", "Series S")]).unwrap();
-        let after = read(&test).profile;
-        assert_eq!(
-            (after.console.as_str(), &after.values),
-            ("Series S", &before.values)
-        );
+        assert_eq!(read(&test).profile, before);
+    }
+
+    #[test]
+    fn the_console_that_is_picked_decides_what_the_game_keeps_of_its_own() {
+        let test = testing::ctx("launch-profile-console");
+        test.machine.set(card(Gen::Rdna4, 16, 32));
+        let told = |console, key: &str| {
+            test.ctx.change(&[("Console", console)]).unwrap();
+            read(&test).profile[key].as_str().unwrap().to_owned()
+        };
+        for (key, series_x, pro) in [
+            ("D_texture_detail", "★ full", "★ full"),
+            ("D_rt_directional_shadows", "low", "high"),
+            ("D_volumetrics_quality", "4", "game"),
+            ("D_motion_blur", "off", "game"),
+        ] {
+            assert_eq!(told("Profile", key), series_x);
+            assert_eq!(told("PS5 Pro", key), pro);
+        }
+        assert_eq!(told("Series S", "D_particle_quality"), "game");
+        assert_eq!(told("Series S", "D_motion_blur"), "off");
+    }
+
+    #[test]
+    fn the_values_of_the_game_are_of_rows_the_profile_has() {
+        for (name, _) in GAME {
+            let key = format!("D_{name}");
+            assert!(rows_with_profile().any(|row| row.key == key), "{key}");
+        }
     }
 
     #[test]

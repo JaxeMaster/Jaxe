@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import "./dom.mjs";
 import { switchesFor, switchValues } from "../src/areas/launch/switches.ts";
 import { preview } from "../src/areas/launch/preview.ts";
 import { rows, schema } from "../src/state/schema.ts";
 import { choiceWith, standsFor } from "../src/state/profile.ts";
+
+const { helpDetails } = await import("../src/shell/inspector.ts");
 
 const launch = (stock, active) => ({ summary: "", stock, active, hardware: [] });
 const entry = (name) => schema.switches.find((entry) => entry.name === name);
@@ -47,24 +50,40 @@ test("the preview's guide shows a switch once it is inserted", () => {
 
 test("a setting on the profile says what that is, in the words of its own choices", () => {
   const { profile } = preview.facts.launch;
-  const told = (key, values = {}) => standsFor(rows.get(key).row, { profile: { console: "Series S", values: { ...profile.values, ...values } } });
+  const told = (key, values = {}) => standsFor(rows.get(key).row, { profile: { ...profile, ...values } });
   assert.equal(choiceWith("Resolution", "Profile", told("Resolution")), "Profile (1440p)");
   assert.equal(choiceWith("Resolution", "4K", told("Resolution")), "4K");
+  assert.equal(choiceWith("D_texture_detail", "Profile", told("D_texture_detail")), "Profile (★ full)");
   assert.equal(told("D_upscaler_sharpening").text, "100%");
-  // The game's own value is not known here, so nothing claims to know it.
-  const own = told("D_grass_lod");
-  assert.deepEqual([own.value, own.text], [undefined, "Series S value"]);
+  // Values between the choices.
+  assert.deepEqual(told("UpscaleQuality"), { value: undefined, text: "75%" });
+  assert.deepEqual(told("D_lod_scale", { D_lod_scale: "2" }), { value: undefined, text: "2" });
+  assert.deepEqual(told("D_volumetrics_quality"), { value: undefined, text: "4 (high is 2)" });
+  // The game's own value is not always known, so nothing claims to know it.
+  const own = told("D_grass_lod", { D_grass_lod: "game" });
+  assert.deepEqual(own, { value: undefined, text: "the game's own value" });
   assert.equal(choiceWith("D_grass_lod", "Profile", own), "Profile");
-  assert.match(own.about, /F10/);
-  assert.match(told("UpscaleQuality").about, /fits your monitor/);
   // Neither a row without that choice nor a window that knows nothing yet says anything.
   assert.equal(told("VSync", { VSync: "On" }), undefined);
   assert.equal(standsFor(rows.get("Resolution").row, undefined), undefined);
 });
 
+test("the help shows the value of the profile, now and as the default", () => {
+  const boxes = (key, values = {}) => {
+    const world = { values: { [key]: rows.get(key).row.base, ...values }, facts: preview.facts };
+    const [list] = helpDetails({ world: () => world, settings: { editable: true } }, key);
+    return list.children.map((box) => box.children.map(({ text }) => text));
+  };
+  const full = ["★ full", "Profile"];
+  assert.deepEqual(boxes("D_texture_detail"), [["NOW", ...full], ["DEFAULT", ...full]]);
+  assert.deepEqual(boxes("D_texture_detail", { D_texture_detail: "2 levels down" }), [["NOW", "2 levels down"], ["DEFAULT", ...full]]);
+  assert.deepEqual(boxes("VSync"), [["NOW", "Off"], ["DEFAULT", "Off"]]);
+});
+
 test("the preview knows what the profile stands for on every setting that has it", () => {
-  const { values } = preview.facts.launch.profile;
+  const { profile } = preview.facts.launch;
   const own = [...rows.values()].filter(({ row }) => row.choices.includes("Profile")).map(({ row }) => row);
-  assert.deepEqual(Object.keys(values).sort(), own.map(({ key }) => key).sort());
-  for (const { key, choices } of own) assert.ok([...choices, "console", "monitor"].includes(values[key]), key);
+  assert.deepEqual(Object.keys(profile).sort(), own.map(({ key }) => key).sort());
+  const between = own.filter(({ key, choices }) => !choices.includes(profile[key])).map(({ key }) => key);
+  assert.deepEqual(between.sort(), ["D_volumetrics_quality", "UpscaleQuality"]);
 });
