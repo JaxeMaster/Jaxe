@@ -188,6 +188,43 @@ unsafe fn detile_tile_8x8_4b_d(tile: *const u8, dst: *mut u8, pitch: usize) {
     }
 }
 
+/// Thin `_S` 1-byte (`16x16`) micro-tile: 16 rows x 16 bytes/row.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn detile_tile_16x16_1b_s(tile: *const u8, dst: *mut u8, pitch: usize) {
+    // SAFETY: caller guarantees `tile` spans 256 bytes and `dst` spans 16 rows x 16 bytes at `pitch`.
+    unsafe {
+        for r in 0..16usize {
+            store128(dst.add(r * pitch), load128(tile.add(r * 16)));
+        }
+    }
+}
+
+#[repr(align(32))]
+struct TileBuf([u8; 256]);
+
+#[inline]
+unsafe fn copy_tile_rows(
+    tmp: &TileBuf,
+    dst: *mut u8,
+    pitch: usize,
+    row_bytes: usize,
+    copy_w: usize,
+    copy_h: usize,
+) {
+    for r in 0..copy_h {
+        // SAFETY: caller guarantees `r * row_bytes + copy_w <= 256` and
+        // `dst.add(r * pitch)` has room for `copy_w` non-overlapping bytes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                tmp.0.as_ptr().add(r * row_bytes),
+                dst.add(r * pitch),
+                copy_w,
+            );
+        }
+    }
+}
+
 /// Thin `_S` 1-byte (`16x16`) micro-tile strip: 16 rows x 16 bytes/row,
 /// written in two strip passes of 8 rows each to keep at most 8 active
 /// write-combining streams open across the destination buffer.
@@ -227,8 +264,62 @@ pub(super) unsafe fn detile_strip_16x16_1b_s(
     }
 }
 
+/// # Safety
+/// Same as [`detile_strip_16x16_1b_s`], plus `right_col` lies in bounds for
+/// 256 bytes, `1 <= rem_w < 16`, and `dst` has room for `rem_w` bytes past
+/// `col_offs.len() * 16` on all 16 rows.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn detile_strip_with_right_16x16_1b_s(
+    src: *const u8,
+    dst: *mut u8,
+    row_base: usize,
+    col_offs: &[usize],
+    right_col: usize,
+    rem_w: usize,
+    pitch: usize,
+) {
+    // SAFETY: caller proved bounds for all full micro-tiles and the right edge tile.
+    unsafe {
+        detile_strip_16x16_1b_s(src, dst, row_base, col_offs, pitch);
+        let mut tmp = TileBuf([0u8; 256]);
+        detile_tile_16x16_1b_s(src.add(row_base + right_col), tmp.0.as_mut_ptr(), 16);
+        copy_tile_rows(&tmp, dst.add(col_offs.len() * 16), pitch, 16, rem_w, 16);
+    }
+}
+
+/// # Safety
+/// Caller guarantees AVX2 is available, every `row_base + col + 256 <= src_len`
+/// (and `right_col` if `Some`), `1 <= rem_h < 16`, `1 <= rem_w < 16` if `Some`,
+/// and `dst` has room for `rem_h` rows covering full tiles plus optional right edge.
+#[target_feature(enable = "avx2")]
+pub(super) unsafe fn detile_bottom_strip_16x16_1b_s(
+    src: *const u8,
+    dst: *mut u8,
+    row_base: usize,
+    col_offs: &[usize],
+    right_col: Option<(usize, usize)>,
+    pitch: usize,
+    rem_h: usize,
+) {
+    let mut tmp = TileBuf([0u8; 256]);
+    for (i, &col) in col_offs.iter().enumerate() {
+        // SAFETY: caller proved bounds for all full micro-tiles in the bottom strip.
+        unsafe {
+            detile_tile_16x16_1b_s(src.add(row_base + col), tmp.0.as_mut_ptr(), 16);
+            copy_tile_rows(&tmp, dst.add(i * 16), pitch, 16, 16, rem_h);
+        }
+    }
+    if let Some((rcol, rem_w)) = right_col {
+        // SAFETY: caller proved bounds for the corner micro-tile and destination width.
+        unsafe {
+            detile_tile_16x16_1b_s(src.add(row_base + rcol), tmp.0.as_mut_ptr(), 16);
+            copy_tile_rows(&tmp, dst.add(col_offs.len() * 16), pitch, 16, rem_w, rem_h);
+        }
+    }
+}
+
 macro_rules! strip_fn {
-    ($name:ident, $row_bytes:expr, $tile:ident) => {
+    ($name:ident, $right_name:ident, $bottom_name:ident, $row_bytes:expr, $tile_h:expr, $tile:ident) => {
         /// # Safety
         /// Caller guarantees AVX2 is available, every `row_base + col + 256 <= src_len`,
         /// and `dst` has room for the full strip of `col_offs.len()` micro-tiles at `pitch`.
@@ -245,11 +336,125 @@ macro_rules! strip_fn {
                 unsafe { $tile(src.add(row_base + col), dst.add(i * $row_bytes), pitch) };
             }
         }
+
+        /// # Safety
+        /// Same as `$name`, plus `right_col` lies in bounds for 256 bytes,
+        /// `1 <= rem_w < $row_bytes`, and `dst` has room for `rem_w` bytes past
+        /// `col_offs.len() * $row_bytes` on all `$tile_h` rows.
+        #[target_feature(enable = "avx2")]
+        pub(super) unsafe fn $right_name(
+            src: *const u8,
+            dst: *mut u8,
+            row_base: usize,
+            col_offs: &[usize],
+            right_col: usize,
+            rem_w: usize,
+            pitch: usize,
+        ) {
+            for (i, &col) in col_offs.iter().enumerate() {
+                // SAFETY: caller proved bounds for all full micro-tiles in this strip.
+                unsafe { $tile(src.add(row_base + col), dst.add(i * $row_bytes), pitch) };
+            }
+            let mut tmp = TileBuf([0u8; 256]);
+            // SAFETY: caller proved bounds for the right-edge micro-tile and destination width.
+            unsafe {
+                $tile(src.add(row_base + right_col), tmp.0.as_mut_ptr(), $row_bytes);
+                copy_tile_rows(
+                    &tmp,
+                    dst.add(col_offs.len() * $row_bytes),
+                    pitch,
+                    $row_bytes,
+                    rem_w,
+                    $tile_h,
+                );
+            }
+        }
+
+        /// # Safety
+        /// Caller guarantees AVX2 is available, every `row_base + col + 256 <= src_len`
+        /// (and `right_col` if `Some`), `1 <= rem_h < $tile_h`, `1 <= rem_w < $row_bytes`
+        /// if `Some`, and `dst` has room for `rem_h` rows covering full tiles plus optional
+        /// right edge.
+        #[target_feature(enable = "avx2")]
+        pub(super) unsafe fn $bottom_name(
+            src: *const u8,
+            dst: *mut u8,
+            row_base: usize,
+            col_offs: &[usize],
+            right_col: Option<(usize, usize)>,
+            pitch: usize,
+            rem_h: usize,
+        ) {
+            let mut tmp = TileBuf([0u8; 256]);
+            for (i, &col) in col_offs.iter().enumerate() {
+                // SAFETY: caller proved bounds for all full micro-tiles in the bottom strip.
+                unsafe {
+                    $tile(src.add(row_base + col), tmp.0.as_mut_ptr(), $row_bytes);
+                    copy_tile_rows(
+                        &tmp,
+                        dst.add(i * $row_bytes),
+                        pitch,
+                        $row_bytes,
+                        $row_bytes,
+                        rem_h,
+                    );
+                }
+            }
+            if let Some((rcol, rem_w)) = right_col {
+                // SAFETY: caller proved bounds for the corner micro-tile and destination width.
+                unsafe {
+                    $tile(src.add(row_base + rcol), tmp.0.as_mut_ptr(), $row_bytes);
+                    copy_tile_rows(
+                        &tmp,
+                        dst.add(col_offs.len() * $row_bytes),
+                        pitch,
+                        $row_bytes,
+                        rem_w,
+                        rem_h,
+                    );
+                }
+            }
+        }
     };
 }
 
-strip_fn!(detile_strip_4x4_16b_s, 64, detile_tile_4x4_16b_s);
-strip_fn!(detile_strip_4x4_16b_d, 64, detile_tile_4x4_16b_d);
-strip_fn!(detile_strip_8x4_8b_d, 64, detile_tile_8x4_8b_d);
-strip_fn!(detile_strip_8x8_4b_s, 32, detile_tile_8x8_4b_s);
-strip_fn!(detile_strip_8x8_4b_d, 32, detile_tile_8x8_4b_d);
+strip_fn!(
+    detile_strip_4x4_16b_s,
+    detile_strip_with_right_4x4_16b_s,
+    detile_bottom_strip_4x4_16b_s,
+    64,
+    4,
+    detile_tile_4x4_16b_s
+);
+strip_fn!(
+    detile_strip_4x4_16b_d,
+    detile_strip_with_right_4x4_16b_d,
+    detile_bottom_strip_4x4_16b_d,
+    64,
+    4,
+    detile_tile_4x4_16b_d
+);
+strip_fn!(
+    detile_strip_8x4_8b_d,
+    detile_strip_with_right_8x4_8b_d,
+    detile_bottom_strip_8x4_8b_d,
+    64,
+    4,
+    detile_tile_8x4_8b_d
+);
+strip_fn!(
+    detile_strip_8x8_4b_s,
+    detile_strip_with_right_8x8_4b_s,
+    detile_bottom_strip_8x8_4b_s,
+    32,
+    8,
+    detile_tile_8x8_4b_s
+);
+strip_fn!(
+    detile_strip_8x8_4b_d,
+    detile_strip_with_right_8x8_4b_d,
+    detile_bottom_strip_8x8_4b_d,
+    32,
+    8,
+    detile_tile_8x8_4b_d
+);

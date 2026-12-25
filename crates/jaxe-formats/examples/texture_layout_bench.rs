@@ -135,4 +135,49 @@ fn main() {
         samples.sort_by(f64::total_cmp);
         println!("{name:24} {:7.2} GB/s  ({} B)", samples[3], linear[0]);
     }
+
+    println!();
+    let partial_cases = [
+        ("RGBA8 63x27 64KB_D", 63u32, 27u32, 28u32, Swizzle::SW_64KB_D, 65_536u32),
+        ("RGBA8 63x32 64KB_D", 63, 32, 28, Swizzle::SW_64KB_D, 65_536),
+        ("RGBA8 127x63 64KB_D", 127, 63, 28, Swizzle::SW_64KB_D, 16_384),
+        ("RGBA8 64x32 64KB_D", 64, 32, 28, Swizzle::SW_64KB_D, 65_536),
+        ("RGBA8 128x64 64KB_D", 128, 64, 28, Swizzle::SW_64KB_D, 16_384),
+        ("BC7 2039x1979 64KB_S", 2039, 1979, 98, Swizzle::SW_64KB_S, 64),
+        ("BC7 2039x1979 64KB_D", 2039, 1979, 98, Swizzle::SW_64KB_D, 64),
+    ];
+    for (name, w, h, format, swizzle, calls) in partial_cases {
+        let tex = Texture::new(&TextureDesc {
+            dimension: Dimension::Tex2d,
+            width: w,
+            height: h,
+            depth_or_array: 1,
+            mips: 1,
+            format,
+            samples: 1,
+            swizzle,
+        })
+        .unwrap();
+        let layout = &tex.planes[0].layout;
+        let m = layout.mips[0];
+        let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
+        let pitch = row_bytes.next_multiple_of(256);
+        let dst_len = pitch * m.height as usize;
+        let tiled: Vec<u8> = (0..layout.size as usize)
+            .map(|i| (i.wrapping_mul(131) + 17) as u8)
+            .collect();
+        let mut linear = vec![0xccu8; dst_len];
+        let start = Instant::now();
+        for _ in 0..calls {
+            layout
+                .detile(black_box(&tiled), 0, 0, black_box(&mut linear), pitch, dst_len)
+                .unwrap();
+        }
+        let mean_ns = start.elapsed().as_secs_f64() * 1e9 / f64::from(calls);
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for &b in &linear {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        println!("{name:24} {:8.1} ns/call  ({calls} calls, fnv={hash:016x})", mean_ns);
+    }
 }
