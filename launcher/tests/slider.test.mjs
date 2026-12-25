@@ -1,37 +1,10 @@
-// The slider itself, with what h() and the slider need of a document.
+// The slider itself.
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
-import { after, before, test } from "node:test";
+import { test } from "node:test";
+import "./dom.mjs";
 import { rows } from "../src/state/schema.ts";
 
-// Only Vite can load the icons.
-registerHooks({
-  resolve: (name, context, next) => (name.endsWith("/icons/index.ts") ? { url: "data:text/javascript,export const icon = () => null", shortCircuit: true } : next(name, context)),
-});
-
-class Element extends EventTarget {
-  children = [];
-  dataset = {};
-  style = { setProperty: () => {} };
-  classList = { toggle: () => {} };
-  constructor(tag) {
-    super();
-    this.tag = tag;
-  }
-  append(...children) {
-    this.children.push(...children);
-  }
-  setAttribute() {}
-  removeAttribute() {}
-  toggleAttribute() {}
-}
-
-let slider;
-before(async () => {
-  globalThis.document = { createElement: (tag) => new Element(tag) };
-  ({ slider } = await import("../src/controls/slider.ts"));
-});
-after(() => delete globalThis.document);
+const { slider } = await import("../src/controls/slider.ts");
 
 /** Sharpening on the profile, with what was picked and a way to press a mouse button on the track. */
 function sharpening() {

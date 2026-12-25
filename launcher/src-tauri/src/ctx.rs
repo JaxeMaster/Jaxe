@@ -17,6 +17,7 @@ use crate::reports;
 use crate::settings::Settings;
 use crate::start::Game;
 use crate::store::{SaveError, Snapshot, Store};
+use crate::text::Text;
 use crate::ui::Pick;
 
 /// Sent with a `Snapshot` when `jaxe.ini` changed other than by the window's own save.
@@ -29,6 +30,10 @@ const FACT: &str = "fact";
 pub trait Window: Send + Sync {
     fn emit(&self, event: &str, payload: Value);
     fn pick(&self, pick: Pick) -> Option<PathBuf>;
+    /// Asks in a dialog of the system's, which the web view cannot answer.
+    fn allows(&self, _question: &Text) -> bool {
+        false
+    }
     /// Steps aside while the game runs, and comes back to the front.
     fn show(&self, _on: bool) {}
     /// The text in the task bar.

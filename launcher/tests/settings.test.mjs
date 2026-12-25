@@ -115,3 +115,20 @@ test("without a readable file nothing can be edited", () => {
   none.edit({ A: "2" });
   assert.deepEqual([none.state, none.editable, none.values], ["none", false, {}]);
 });
+
+test("while the game is being started nothing is edited, and what was edited before is still saved", async () => {
+  const { settings, saves, updates } = open();
+  settings.edit({ A: "2" });
+  settings.lock(true);
+  settings.lock(true);
+  assert.deepEqual(updates, [["user", "A"], ["status"]]);
+  settings.edit({ B: "2" });
+  assert.deepEqual([settings.editable, settings.state, settings.values], [false, "ready", { A: "2", B: "1" }]);
+  const flushed = settings.flush();
+  saves[0].done();
+  assert.equal(await flushed, true);
+  assert.deepEqual(saves[0].changes, { A: "2" });
+  settings.lock(false);
+  settings.edit({ B: "2" });
+  assert.deepEqual([settings.editable, settings.values.B], [true, "2"]);
+});

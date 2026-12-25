@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tauri_plugin_dialog::{DialogExt, FilePath};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 
 use crate::actions::{self, Refusal, Reply};
 use crate::cli::Options;
@@ -19,6 +19,8 @@ use crate::ctx::{Ctx, SETTINGS_CHANGED, Window};
 use crate::install::Install;
 use crate::open::{Item, OpenError, open};
 use crate::store::{SaveError, Snapshot};
+use crate::text;
+use crate::text::Text;
 use crate::ui::{Pick, Picked};
 
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -89,6 +91,16 @@ impl<R: Runtime> Main<R> {
     }
 }
 
+impl<R: Runtime> Main<R> {
+    /// A text in the player's language, for the system's dialogs.
+    fn say(&self, text: &Text) -> String {
+        let backend = self.0.try_state::<Backend>();
+        let ctx = backend.as_ref().and_then(|b| b.ctx.as_ref());
+        let settings = ctx.map(|ctx| ctx.settings());
+        text.in_language(settings.as_ref().map_or("", |s| s.get("Language")))
+    }
+}
+
 impl<R: Runtime> Window for Main<R> {
     fn emit(&self, event: &str, payload: Value) {
         let _ = self.0.emit(event, payload);
@@ -100,7 +112,7 @@ impl<R: Runtime> Window for Main<R> {
             dialog = dialog.set_parent(&window);
         }
         if let Some(title) = pick.title {
-            dialog = dialog.set_title(title.english());
+            dialog = dialog.set_title(self.say(&title));
         }
         if let Some((name, extensions)) = pick.filter {
             dialog = dialog.add_filter(name, extensions);
@@ -117,6 +129,19 @@ impl<R: Runtime> Window for Main<R> {
             Picked::Folder => dialog.blocking_pick_folder(),
         };
         picked.and_then(|path: FilePath| path.into_path().ok())
+    }
+
+    fn allows(&self, question: &Text) -> bool {
+        let [yes, no] = [text!("app.allow"), text!("tk.cancel")].map(|text| self.say(&text));
+        let mut dialog = self.0.dialog().message(self.say(question));
+        if let Some(window) = self.0.get_webview_window("main") {
+            dialog = dialog.parent(&window);
+        }
+        dialog
+            .title("jaxe")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(yes, no))
+            .blocking_show()
     }
 
     fn show(&self, on: bool) {
@@ -166,7 +191,10 @@ pub fn save_settings(
     changes: BTreeMap<String, String>,
 ) -> Result<Snapshot, SaveError> {
     let ctx = backend.ctx.as_ref().ok_or(SaveError::Missing)?;
-    let snapshot = ctx.store.save(&changes)?;
+    let snapshot = ctx.store.save(&changes, |places| {
+        ctx.window
+            .allows(&text!("launch.places", &places.join("\n")))
+    })?;
     ctx.touch();
     Ok(snapshot)
 }

@@ -1,5 +1,6 @@
 // How saved values relate to what a row shows and offers: the rules of Set-Val, Read-Form, Get-BaseVal and Show-Tier
 // in release/jaxe.ps1.
+import places from "../../schema/places.json" with { type: "json" };
 import { defaults, schema, type Row } from "./schema.ts";
 
 export type Values = Readonly<Record<string, string>>;
@@ -108,6 +109,23 @@ export function availability(row: Row, values: Values): Availability {
     return { enabled: false, why: "probe.override", resets: true };
   }
   return { enabled: true };
+}
+
+/** `is_place` in schema.rs. */
+function isPlace(entry: string): boolean {
+  const at = entry.indexOf("=");
+  const name = entry.slice(0, Math.max(at, 0)).trim().toUpperCase();
+  const value = entry.slice(at + 1).trim();
+  return (
+    places.endings.some((end) => name.endsWith(end)) || places.names.includes(name) || /[\\/:]|\.dll$|^\.+$/i.test(value)
+  );
+}
+
+/** The Advanced switches that `before` has not and that name a file, a folder or an address: `new_places` in schema.rs. */
+export function newPlaces(before: string, now: string): string[] {
+  const entries = (list: string) => list.split(";").map((entry) => entry.trim());
+  const known = entries(before);
+  return entries(now).filter((entry) => isPlace(entry) && !known.includes(entry));
 }
 
 /** The switch list with `name=value` in it once: an earlier entry of the same switch goes, the others stay. */

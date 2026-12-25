@@ -93,6 +93,7 @@ async function start(): Promise<void> {
     if (settings.error === "refused") shell.toast(t("app.saveRefused"), "E7BA");
   }
   settings.subscribe((update) => void changed(update));
+  jobs.subscribe(() => settings.lock(jobs.now?.name.startsWith("start.") ?? false));
 
   receive = (snapshot) => settings.receive(snapshot);
   if (early) receive(early);

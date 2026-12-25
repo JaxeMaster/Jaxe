@@ -15,6 +15,7 @@ use crate::hardware::Hardware;
 use crate::hardware::engine::{FLARE, knows};
 use crate::launch::policy::has_radeon_lighting;
 use crate::launch::{self, Plan, Run};
+use crate::schema::schema;
 use crate::settings::Settings;
 use crate::text;
 use crate::title::Title;
@@ -23,8 +24,8 @@ use crate::{addons, files, fixes, neural, saves, shaders};
 
 use super::command::{Launch, arguments, environment, has};
 use super::recovery::{self, Recovery};
-use super::sync::sync;
-use super::{follow, irradiance, pads, recipe, select_engine, use_engine};
+use super::sync::{self, sync};
+use super::{follow, irradiance, pads, recipe, use_engine};
 
 /// How `Start-Game` is asked to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,7 +153,7 @@ impl Basis {
         }
         let mut unsaved = vec![];
         if how.is_play() && !how.replay {
-            (settings, unsaved) = after_f10(ctx, &settings, &engine);
+            (settings, unsaved) = after_f10(ctx, &settings);
             check_profile(ctx, &settings, how)?;
             hardware = ctx.machine.for_rules(&settings);
         }
@@ -290,25 +291,19 @@ fn only_now(options: &Options) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// The settings of a Play with F10's changes, and which of them `jaxe.ini` could not take. All are read again: the
-/// window takes over F10's changes too, beside this start, and the player may have changed something there.
-pub(super) fn after_f10(
-    ctx: &Ctx,
-    before: &Settings,
-    engine: &Path,
-) -> (Settings, Vec<&'static str>) {
+/// The settings of a Play with F10's changes, and which of them `jaxe.ini` could not take. F10's settings are read
+/// again, as the window takes over its changes too, beside this start. What else the player changed since the start began
+/// is for the next one: the engine and the add-ons are already chosen.
+pub(super) fn after_f10(ctx: &Ctx, before: &Settings) -> (Settings, Vec<&'static str>) {
     let unsaved = sync(ctx).unwrap_or_default();
+    // With what the start itself has changed, such as the folder of the cache.
     let mut settings = ctx.settings();
+    for key in schema().visible().filter(|key| !sync::is_picked(key)) {
+        settings.set(key, before.get(key));
+    }
+    settings.set("GameDir", before.get("GameDir"));
     for (key, value) in unsaved.iter().chain(only_now(&ctx.options)) {
         settings.set(key, value);
-    }
-    // The game's folder and the engine are chosen and checked. Another pick is for the next start.
-    settings.set("GameDir", before.get("GameDir"));
-    let hardware = ctx.machine.for_rules(&settings);
-    if select_engine(&ctx.install, &hardware, &settings, Run::Play) != engine {
-        for key in ["Engine", "ProfileRules"] {
-            settings.set(key, before.get(key));
-        }
     }
     (settings, unsaved.into_iter().map(|(key, _)| key).collect())
 }

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import places from "../schema/places.json" with { type: "json" };
 import { defaults, rows } from "../src/state/schema.ts";
-import { availability, changesFor, choices, isChanged, isOn, resetChanges, shown, withSwitch } from "../src/state/values.ts";
+import { availability, changesFor, choices, isChanged, isOn, newPlaces, resetChanges, shown, withSwitch } from "../src/state/values.ts";
 import { themeOf } from "../src/theme/theme.ts";
 import { sources } from "./sources.mjs";
 
@@ -79,4 +82,24 @@ test("rows that would do nothing are off and say why", () => {
 test("a switch goes into Advanced switches once and the others stay", () => {
   assert.equal(withSwitch("", "JAXE_A", "1"), "JAXE_A=1");
   assert.equal(withSwitch("JAXE_A=1; JAXE_AB=2 ;jaxe_a=3", "JAXE_A", "4"), "JAXE_AB=2;JAXE_A=4");
+});
+
+test("switches that name a file, a folder or an address are found, as in schema.rs", () => {
+  const before = "JAXE_VSYNC=1; JAXE_DATA_DIR=D:\\jaxe";
+  for (const plain of ["", "JAXE_FRAME_RATE=60;JAXE_VSYNC=0", "JAXE_DATA_DIR=D:\\jaxe;JAXE_A=x.y", "JAXE_RECORD_FIRST=4;JAXE_MINIDUMPS=0;JAXE_CAPTURE_FRAMES=1,2", "JAXE_FRAME_RATE=60.;JAXE_A=ı"]) assert.deepEqual(newPlaces(before, plain), [], plain);
+  for (const place of ["JAXE_ULTRAWIDE_DLL=\\\\host\\share\\x.dll", "jaxe_coop_dll = near.dll", "JAXE_X=near.DLL", "JAXE_LOG=c:log.txt", "JAXE_CACHE_DIR=near", "JAXE_DATA_DIR=D:\\other",
+    // The start makes the names upper case.
+    "JAXE_COOP_DıR=mods", "JAXE_SCREENſHOTS=mods", "JAXE_ULTRAWIDE_OPTıONS=mods", "JAXE_X_ﬁLE=mods", "JAXE_A=..", "JAXE_A= . ",
+    "jaxe_shader_replace=near", "JAXE_SHADER_SAVE=near", "JAXE_SCREENSHOTS=near", "JAXE_CAPTURE=near", "JAXE_EMIT_DUMP=near", "JAXE_UPLOAD_JOURNAL=near.bin"]) {
+    assert.deepEqual(newPlaces(before, `JAXE_VSYNC=1; ${place} ;JAXE_DATA_DIR=D:\\jaxe`), [place.trim()], place);
+  }
+});
+
+test("the engine reads each switch that is listed as one for a file", () => {
+  const engine = ["crates", "apps"].flatMap((folder) =>
+    readdirSync(new URL(`../../${folder}/`, import.meta.url), { recursive: true, withFileTypes: true })
+      .filter((file) => file.isFile() && file.name.endsWith(".rs"))
+      .map((file) => readFileSync(join(file.parentPath, file.name), "utf8")),
+  );
+  for (const name of places.names) assert.ok(engine.some((text) => text.includes(`"${name}"`)), name);
 });

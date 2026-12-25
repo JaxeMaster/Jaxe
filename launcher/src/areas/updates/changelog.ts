@@ -110,7 +110,7 @@ export function changelogPage(app: App): View {
   }
 
   function sync(): void {
-    tabs.show(names[mode], []);
+    tabs.show(names[mode], Object.values(names));
     const id = current();
     showVersions(id);
     if (mode === "mods") show("mods", () => notesElements(blocks(t("log.mods"), true)));

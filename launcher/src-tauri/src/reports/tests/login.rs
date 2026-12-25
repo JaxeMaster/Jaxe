@@ -494,7 +494,7 @@ fn the_window_can_neither_read_nor_set_the_login() {
     assert!(!snapshot.contains("Tester"));
     for key in ["TesterKey", "TesterName"] {
         let changes = [(key.to_owned(), "x".to_owned())].into();
-        assert!(test.store.save(&changes).is_err(), "{key}");
+        assert!(test.store.save(&changes, |_| true).is_err(), "{key}");
     }
 }
 

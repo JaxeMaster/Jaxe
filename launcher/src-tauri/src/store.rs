@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::files::write_new;
 use crate::ini::Document;
-use crate::schema::schema;
+use crate::schema::{new_places, schema};
 use crate::settings::{Settings, apply};
 
 /// How long another program may keep the file before a read or write gives up.
@@ -96,12 +96,24 @@ impl Store {
     }
 
     /// Saves changes the window asks for. All of them must be allowed, or none is saved.
-    pub fn save(&self, changes: &BTreeMap<String, String>) -> Result<Snapshot, SaveError> {
+    /// `allow` asks the player about switches that name files, which the window alone cannot set.
+    pub fn save(
+        &self,
+        changes: &BTreeMap<String, String>,
+        allow: impl FnOnce(&[&str]) -> bool,
+    ) -> Result<Snapshot, SaveError> {
         let changes: Vec<(String, String)> = changes
             .iter()
             .map(|(k, v)| schema().accept(k, v).map(|v| (k.clone(), v)))
             .collect::<Option<_>>()
             .ok_or(SaveError::Refused)?;
+        if let Some((_, extra)) = changes.iter().find(|(key, _)| key == "Extra") {
+            let settings = self.settings();
+            let places = new_places(settings.get("Extra"), extra);
+            if !places.is_empty() && !allow(&places) {
+                return Err(SaveError::Refused);
+            }
+        }
         self.write(&changes)
     }
 
@@ -335,7 +347,7 @@ mod tests {
         let store = dir.store("Theme=Red\r\nVSync=Off\r\nNewer=1\r\n");
         store.load();
         fs::write(dir.ini(), "Theme=Gold\r\nVSync=Off\r\nNewer=2\r\n").unwrap();
-        let snapshot = store.save(&picks(&[("VSync", "On")])).unwrap();
+        let snapshot = store.save(&picks(&[("VSync", "On")]), |_| false).unwrap();
         assert_eq!(
             fs::read_to_string(dir.ini()).unwrap(),
             "\u{feff}Theme=Gold\r\nVSync=On\r\nNewer=2\r\n"
@@ -357,7 +369,9 @@ mod tests {
         let store = dir.store("Theme=Red\r\n");
         let first = store.load();
         assert_eq!(store.poll(), None);
-        store.save(&picks(&[("Theme", "Santos")])).unwrap();
+        store
+            .save(&picks(&[("Theme", "Santos")]), |_| false)
+            .unwrap();
         assert_eq!(store.poll(), None);
         fs::write(dir.ini(), "Theme=Midnight\r\n").unwrap();
         let seen = store.poll().expect("the change");
@@ -372,7 +386,7 @@ mod tests {
         let store = Store::new(dir.ini());
         assert_eq!(store.load().state, State::Missing);
         assert_eq!(
-            store.save(&picks(&[("Theme", "Gold")])),
+            store.save(&picks(&[("Theme", "Gold")]), |_| false),
             Err(SaveError::Missing)
         );
         assert!(!dir.ini().exists());
@@ -399,11 +413,29 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_that_names_a_file_is_saved_once_the_player_allows_it() {
+        let dir = Folder::new();
+        let store = dir.store("Extra=JAXE_LOG=D:\\log\r\n");
+        let extra = r"JAXE_LOG=D:\log;JAXE_COOP_DLL=D:\x.dll;JAXE_VSYNC=1";
+        let changes = picks(&[("Extra", extra), ("Theme", "Gold")]);
+        let refused = store.save(&changes, |places| {
+            assert_eq!(places, [r"JAXE_COOP_DLL=D:\x.dll"]);
+            false
+        });
+        assert_eq!(refused, Err(SaveError::Refused));
+        assert_eq!(store.settings().get("Theme"), "Red");
+        store.save(&changes, |_| true).unwrap();
+        assert_eq!(store.settings().get("Extra"), extra);
+        // It is not asked about again.
+        store.save(&changes, |_| false).unwrap();
+    }
+
+    #[test]
     fn one_refused_change_saves_nothing() {
         let dir = Folder::new();
         let store = dir.store("Theme=Red\r\n");
         let changes = picks(&[("Theme", "Gold"), ("TesterKey", "x")]);
-        assert_eq!(store.save(&changes), Err(SaveError::Refused));
+        assert_eq!(store.save(&changes, |_| false), Err(SaveError::Refused));
         assert_eq!(fs::read_to_string(dir.ini()).unwrap(), "Theme=Red\r\n");
     }
 
@@ -411,7 +443,7 @@ mod tests {
     fn private_keys_stay_in_the_file_and_out_of_the_snapshot() {
         let dir = Folder::new();
         let store = dir.store("TesterKey=jxt_private\r\nGameDir=C:\\Games\r\nTheme=Red\r\n");
-        let snapshot = store.save(&picks(&[("Theme", "Gold")])).unwrap();
+        let snapshot = store.save(&picks(&[("Theme", "Gold")]), |_| false).unwrap();
         let sent = serde_json::to_string(&snapshot).unwrap();
         assert!(!sent.contains("jxt_private") && !sent.contains("Games"));
         assert!(
@@ -442,7 +474,7 @@ mod tests {
         fs::write(&real, "Theme=Red\r\n").unwrap();
         std::os::unix::fs::symlink(&real, dir.ini()).unwrap();
         Store::new(dir.ini())
-            .save(&picks(&[("Theme", "Gold")]))
+            .save(&picks(&[("Theme", "Gold")]), |_| false)
             .unwrap();
         assert!(fs::symlink_metadata(dir.ini()).unwrap().is_symlink());
         assert_eq!(fs::read_to_string(real).unwrap(), "\u{feff}Theme=Gold\r\n");
@@ -455,7 +487,7 @@ mod tests {
         let dir = Folder::new();
         let store = dir.store("Theme=Red\r\n");
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = store.save(&picks(&[("Theme", "Gold")]));
+        let result = store.save(&picks(&[("Theme", "Gold")]), |_| false);
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(result, Err(SaveError::Failed));
         assert_eq!(fs::read_to_string(dir.ini()).unwrap(), "Theme=Red\r\n");

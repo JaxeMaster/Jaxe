@@ -249,6 +249,8 @@ fn changes_from_f10_are_taken_over_as_in_jaxe_ps1() {
         };
         let taken = sync::compare(file, wrote, &settings, || left.game.clone());
         for (key, value) in &taken.picks {
+            // Or a start would put the old value back.
+            assert!(sync::is_picked(key), "{key}");
             settings.set(key, value);
         }
         ours.push((

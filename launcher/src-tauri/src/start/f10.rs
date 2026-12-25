@@ -9,7 +9,7 @@ use crate::cli::Options;
 use crate::ctx::{Ctx, NoWindow};
 use crate::hardware::Hardware;
 use crate::install::Install;
-use crate::launch::Run;
+use crate::launch::{self, Run};
 use crate::schema::schema;
 use crate::testing::Test;
 use crate::ui::Script;
@@ -36,7 +36,7 @@ fn read(test: &Test, path: &str) -> String {
 
 /// A Play from the sync to the files, with the plan's field of view as the settings say.
 fn start(test: &Test) -> Launch {
-    let (settings, unsaved) = after_f10(test, &test.settings(), &test.install.engine());
+    let (settings, unsaved) = after_f10(test, &test.settings());
     let mut plan = plan();
     plan.game.set("fov_scale", settings.get("CameraFov"));
     let mut basis = basis(test, settings);
@@ -143,26 +143,72 @@ fn a_change_that_is_found_while_writing_does_not_end_the_start_when_jaxe_ini_is_
 }
 
 #[test]
-fn a_start_uses_what_the_window_saved_beside_it() {
+fn a_start_takes_over_f10_and_leaves_other_changes_for_the_next_one() {
     let test = changed_in_f10("f10-beside");
-    let engine = test.install.engine();
-    test.file("jaxe/bin/jaxe-rx6000.exe", "older");
     let before = test.settings();
-    // The window came to the front, and the player picked something else there.
+    // The window took over F10's change first, and something was changed while the add-ons were set up.
     sync_from_game(&test);
-    let picks = [
-        ("UpscaleQuality", "Performance"),
+    let elsewhere = [
         ("Engine", "RX 6000 build"),
+        ("Multiplayer", "On"),
+        ("Overlay", "On"),
+        ("Extra", "JAXE_VSYNC=1"),
+        ("GameDir", "D:\\Other"),
     ];
-    test.change(&picks).unwrap();
-    let (settings, unsaved) = after_f10(&test, &before, &engine);
+    test.change(&elsewhere).unwrap();
+    // The start did this itself.
+    test.change(&[("CacheDir", "E:\\jaxe-cache")]).unwrap();
+    let (settings, unsaved) = after_f10(&test, &before);
     assert_eq!(settings.get("CameraFov"), "1.1");
-    assert_eq!(settings.get("UpscaleQuality"), "Performance");
+    assert_eq!(settings.get("CacheDir"), "E:\\jaxe-cache");
     assert_eq!(unsaved, [""; 0]);
-    // The other engine was not made ready for this start.
-    assert_eq!(settings.get("Engine"), before.get("Engine"));
-    let other = after_f10(&test, &before, &test.install.rx6000_engine()).0;
-    assert_eq!(other.get("Engine"), "RX 6000 build");
+    for (key, now) in elsewhere {
+        assert_eq!(settings.get(key), before.get(key), "{key}");
+        assert_eq!(test.settings().get(key), now, "{key}");
+    }
+}
+
+#[test]
+fn an_upscaler_picked_in_f10_runs_in_this_start() {
+    // F10 has one line for FSR: off is the game's own upscaler, a version is FSR.
+    let cases = [
+        ("FSR", "off", "Game", "Auto"),
+        ("XeSS", "4.1", "FSR", "4.1 (FSR 4)"),
+        ("XeSS", "3.1", "FSR", "3.1 (FSR 3)"),
+        // Only the version went back to the default.
+        ("XeSS", "default", "XeSS", "Auto"),
+    ];
+    for (n, (own, picked, upscaler, version)) in cases.into_iter().enumerate() {
+        for beside in [false, true] {
+            let test = place(&format!("f10-upscaler-{n}-{beside}"));
+            test.machine.set(Hardware::default());
+            test.change(&[("Upscaler", own), ("FsrVersion", "Auto")])
+                .unwrap();
+            test.file(SETTINGS, format!("[a]\r\nfsr_version = {picked}\r\n"));
+            let wrote =
+                format!("fsr_version=fsr4\r\npick_FsrVersion=Auto\r\npick_Upscaler={own}\r\n");
+            test.file(WROTE, wrote);
+            let before = test.settings();
+            if beside {
+                // The window came to the front and took it over first.
+                sync_from_game(&test);
+            }
+            let (settings, unsaved) = after_f10(&test, &before);
+            assert_eq!(unsaved, [""; 0]);
+            for settings in [&settings, &test.settings()] {
+                let picks = [settings.get("Upscaler"), settings.get("FsrVersion")];
+                assert_eq!(picks, [upscaler, version], "{own} and {picked}, {beside}");
+            }
+            let runs = |settings| {
+                let plan = launch::plan(&test, &Hardware::default(), settings, Run::Play, None);
+                (plan.env.text("JAXE_UPSCALER").to_owned(), plan.summary)
+            };
+            let mut wanted = before;
+            wanted.set("Upscaler", upscaler);
+            wanted.set("FsrVersion", version);
+            assert_eq!(runs(&settings), runs(&wanted), "{own} and {picked}");
+        }
+    }
 }
 
 #[test]
@@ -174,7 +220,7 @@ fn what_the_command_line_sets_for_one_start_stays_and_is_not_saved() {
         let install = Install::new(test.install.root.clone(), test.dir().join("local"));
         let ctx = Ctx::new(install, options, Box::new(NoWindow));
         ctx.machine.set(Hardware::default());
-        after_f10(&ctx, &ctx.settings(), &ctx.install.engine()).0
+        after_f10(&ctx, &ctx.settings()).0
     };
     let settings = start(Options {
         rx6700_test: true,

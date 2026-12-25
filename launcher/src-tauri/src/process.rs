@@ -128,10 +128,17 @@ fn list() -> Vec<(u32, String)> {
 
 #[cfg(not(windows))]
 fn list() -> Vec<(u32, String)> {
-    let output = Command::new("ps").args(["-axo", "pid=,args="]).output();
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,stat=,args="])
+        .output();
     let text = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
     let line = |line: &str| {
-        let (id, args) = line.trim().split_once(' ')?;
+        let (id, rest) = line.trim().split_once(' ')?;
+        let (state, args) = rest.trim_start().split_once(' ')?;
+        // It has ended, and only its parent has not asked how.
+        if state.starts_with('Z') {
+            return None;
+        }
         // The first word that is one of the engines, for a script that stands in for it.
         let mut names = args.split_whitespace().filter_map(|a| a.rsplit('/').next());
         let first = names.clone().next()?;
@@ -179,5 +186,15 @@ mod tests {
         assert!(running(&["no-such-program.exe"]).is_empty());
         assert!(wait_gone(&[u32::MAX - 1], Duration::ZERO));
         assert!(!wait_gone(&[std::process::id()], Duration::ZERO));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_ended_is_gone_before_anybody_asks_how() {
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        assert!(!wait_gone(&[child.id()], Duration::ZERO));
+        end(&[child.id()]);
+        assert!(wait_gone(&[child.id()], Duration::from_secs(5)));
+        child.wait().unwrap();
     }
 }

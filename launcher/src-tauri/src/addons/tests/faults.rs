@@ -566,7 +566,7 @@ fn the_window_hears_of_versions_reasons_and_the_menu_key() {
     );
     // Asked right after the switch was turned, without waiting for the fact.
     test.store
-        .save(&[("ModMenu".to_owned(), "On".to_owned())].into())
+        .save(&[("ModMenu".to_owned(), "On".to_owned())].into(), |_| false)
         .unwrap();
     let now = action(&test.ctx, "mod", json!({ "key": "AddViceNet" })).unwrap();
     assert_eq!(now["out"], Value::Null);

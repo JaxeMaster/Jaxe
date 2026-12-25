@@ -31,6 +31,7 @@ export class Settings {
   #serial: number;
   #writing: Promise<void> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
+  #locked = false;
   #listeners = new Set<(update: Update) => void>();
   readonly #save: (changes: Changes) => Promise<Snapshot>;
   state: FileState | "none";
@@ -50,7 +51,14 @@ export class Settings {
   }
 
   get editable(): boolean {
-    return this.state === "ready";
+    return this.state === "ready" && !this.#locked;
+  }
+
+  /** While the game is being started nothing can be edited, so that the start has one set of settings. */
+  lock(on: boolean): void {
+    if (this.#locked === on) return;
+    this.#locked = on;
+    this.#publish([], "status");
   }
 
   subscribe(listener: (update: Update) => void): () => void {
@@ -127,7 +135,7 @@ export class Settings {
     this.#saved = { ...next };
     this.#publish(outside, !outside.length ? "status" : snapshot.own ? "launcher" : "outside");
     // The file can be written again: save what did not get into it.
-    if (this.error && this.editable) void this.flush();
+    if (this.error && this.state === "ready") void this.flush();
   }
 
   #publish(keys: string[], from: Update["from"]): void {

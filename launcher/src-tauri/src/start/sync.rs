@@ -97,6 +97,15 @@ const LINKS: [Link; 18] = [
     link("frame_rate", "FrameRate", linked::RATE),
     link("anti_lag", "AntiLag", linked::ANTI_LAG),
 ];
+
+/// Set together with `FsrVersion`: the line for FSR also says whose upscaler runs.
+const UPSCALER: &str = "Upscaler";
+
+/// Whether F10 can change this setting of the launcher: whatever `compare` takes over.
+pub fn is_picked(key: &str) -> bool {
+    key == UPSCALER || LINKS.iter().any(|link| link.pick == key)
+}
+
 /// The launcher shows a star in front of the best choice of these.
 const SHADOWS: [&str; 4] = [
     "directional_shadow_quality",
@@ -178,13 +187,13 @@ pub fn compare(
         // The line for FSR also picks the upscaler: off is the game's own.
         if *key == "fsr_version" {
             if same(Some(value), Some("off")) {
-                taken.picks.push(("Upscaler", "Game"));
+                taken.picks.push((UPSCALER, "Game"));
             } else if default {
                 taken.picks.push(("FsrVersion", "Auto"));
             } else if let Some(version) = map.launcher(value) {
                 taken
                     .picks
-                    .extend([("Upscaler", "FSR"), ("FsrVersion", version)]);
+                    .extend([(UPSCALER, "FSR"), ("FsrVersion", version)]);
             }
             continue;
         }
@@ -220,7 +229,7 @@ pub fn sync_from_game(ctx: &Ctx) {
 pub fn noted_as(own: &str) -> [String; 2] {
     let linked = LINKS.iter().find(|link| link.pick == own);
     let key = match (own, linked) {
-        ("Upscaler", _) => "fsr_version",
+        (UPSCALER, _) => "fsr_version",
         (_, Some(link)) => link.key,
         (_, None) => own.strip_prefix("D_").unwrap_or(own),
     };

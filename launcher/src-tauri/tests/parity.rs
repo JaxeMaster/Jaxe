@@ -72,7 +72,7 @@ impl Case {
 
     fn save(&self, key: &str, value: &str) {
         let changes = BTreeMap::from([(key.to_owned(), value.to_owned())]);
-        Store::new(self.ini()).save(&changes).unwrap();
+        Store::new(self.ini()).save(&changes, |_| true).unwrap();
     }
 }
 

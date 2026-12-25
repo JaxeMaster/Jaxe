@@ -1,4 +1,5 @@
 {
   "launch.notSet": "(not set)",
-  "launch.copyFailed": "Could not copy launch info: {0}"
+  "launch.copyFailed": "Could not copy launch info: {0}",
+  "launch.places": "These switches name files, folders or addresses. The game loads and writes what they name:\n\n{0}\n\nOnly allow them if you typed them yourself."
 }
