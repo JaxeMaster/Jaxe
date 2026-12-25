@@ -1660,7 +1660,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $opti = [pscustomobject]@{ Mode = 'anr'; Count = $n; Upscaler = $e.JAXE_UPSCALER; Fsr31 = ($s.FsrVersion -like '3.1*' -and $hw.Gen -eq 'RDNA4') }
     }
     elseif ($fgPick -match '^XeSS (\d)x$') { $e.JAXE_XESS_FG = $Matches[1] }
-    # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf /
+    # AMD-NR Suite (Neural Rendering page): 6x XeFG MFG, Mochi / lmxxf /
     # Daniel NeuralHub, FSR 4 Fast, RTGI, GI and AMD Look. Disabled automatically during benchmarks.
     if ($opti.Mode -ne 'anr' -and -not $s.Contains('_Bench') -and ($s.AmdNrEnabled -eq 'On' -or $amdnr)) {
         $nrFg = if ($amdnr -and $amdnr.FgMode) { $amdnr.FgMode } else { [string]$s.AmdNrFgMode }
@@ -2306,15 +2306,24 @@ function Sync-FromGameNow {
         }
         # The FSR line sets the upscaler too: off is the game's own (Game), a version is FSR at that version.
         if ($k -eq 'fsr_version') {
+            # A new upscaler or native TAA pick can leave FsrVersion unchanged.
+            if (($wrote.ContainsKey('pick_Upscaler') -and $s.Upscaler -ne $wrote.pick_Upscaler) -or
+                ($wrote.ContainsKey('pick_Taa') -and $s.Taa -ne $wrote.pick_Taa -and
+                    $s.Taa -in 'Native TAA (no upscaler)', 'Off')) { continue }
             $picks = [ordered]@{}
             if ($f10 -eq 'off') { $picks['Upscaler'] = 'Game' }
             elseif ($f10 -eq 'default') { $picks['FsrVersion'] = 'Auto' }
             elseif ($LinkedFsr.Values -contains $f10) { $picks['Upscaler'] = 'FSR'; $picks['FsrVersion'] = @($LinkedFsr.Keys | Where-Object { $LinkedFsr[$_] -eq $f10 })[0] }
-            foreach ($pk in $picks.Keys) { $s[$pk] = $picks[$pk]; $taken = $true; if ($boxes -and $boxes.Contains($pk)) { Set-Val $pk } }
+            if ($picks.Upscaler -eq 'FSR' -and $s.Taa -in 'Native TAA (no upscaler)', 'Off') { $picks['Taa'] = 'Default' }
+            foreach ($pk in $picks.Keys) {
+                $s[$pk] = $picks[$pk]; $taken = $true
+                $adopted[$k] = $f10
+                $adopted["pick_$pk"] = $picks[$pk]
+                if ($boxes -and $boxes.Contains($pk)) { Set-Val $pk }
+            }
             continue
         }
-        $pick = if ($k -eq 'fsr_version' -and $f10 -eq 'default') { 'Auto' }
-            elseif ($k -eq 'resolution' -and $f10 -eq 'default') { 'Game' }
+        $pick = if ($k -eq 'resolution' -and $f10 -eq 'default') { 'Game' }
             else { @($ln.Map.Keys | Where-Object { $ln.Map[$_] -eq $f10 })[0] }
         if (-not $pick) { continue }
         if ($k -in 'upscaler_sharpening','directional_shadow_quality','rt_directional_shadows','rt_dynamic_shadows','global_illumination_quality') {
@@ -2464,7 +2473,7 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
             [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water', 'D_directional_shadow_quality', 'D_rt_directional_shadows', 'D_rt_dynamic_shadows', 'D_global_illumination_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
+                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'Taa', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water', 'D_directional_shadow_quality', 'D_rt_directional_shadows', 'D_rt_dynamic_shadows', 'D_global_illumination_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -7819,7 +7828,7 @@ $help = @{
     D_lens_flare_intensity = "Scales lens flares and light halos in 5% steps. 100% keeps the selected preset. At 0% the lamps and their beams stay lit. Adjust live in F10 > Picture on build 1.0.2.1."
     D_exposure     = "Brightness of the finished picture in steps (EV): below 0 darker, above 0 brighter. Drag the slider in 0.25 EV steps (-1.00 to +1.00). Profile: the profile's own. Also live in the game (F10 > Picture)."
     Extra          = "For testing: KEY=value pairs separated by ';' (only JAXE_ names), applied last over everything above. Leave empty unless told what to put here. Typing a JAXE_ name suggests switches; the Switches button lists them all."
-    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
+    AmdNrEnabled      = "Loads AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) alongside the game for XeSS frame generation from 2x up to 6x, Mochi / lmxxf / Daniel NeuralHub neural rendering, FSR 4 Fast, RTGI, GI and AMD Look.`nOffline single-player only. Disabled automatically during benchmarks. Requires downloading the AMD-NR Suite once."
     AmdNrProxy        = "Which proxy DLL name AMD-NR uses in bin\. winmm.dll is the safest default (avoids ReShade dxgi.dll and VISE xinput1_4.dll conflicts). Switch only if another mod already uses that slot."
     AmdNrMenuKey      = "Opens the AMD-NR / OptiScaler overlay in game. The default is Home. Pick a different key from the one you use for VISE."
     AmdNrSpoofing     = "DXGI & Streamline GPU spoofing inside AMD-NR.`nKeep Off (Recommended) so jaxe still detects your AMD Radeon card and keeps all AMD crash fixes and RDNA4 optimizations active."
@@ -9973,6 +9982,12 @@ function Invoke-RowChanged([string]$key) {
         try { Set-Val 'AmdNrRuntime' } finally { $script:uiSetting = $false }
     }
     $s[$key] = Get-Val $boxes[$key]
+    # Keep manual choices consistent with Get-Launch. Only an explicit edit
+    # resolves a conflict, so opening a saved profile leaves it untouched.
+    if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS') {
+        if ($key -eq 'Upscaler') { $s.Taa = 'Default'; Set-Val 'Taa' }
+        elseif ($key -eq 'Taa' -and $s.FrameGen -eq 'Off') { $s.Upscaler = 'Off'; Set-Val 'Upscaler' }
+    }
     if ($key -eq 'Console') { $s.Console = Remove-Star $s.Console }
     # A search can show just one of the linked frame generation controls.
     if ($key -in 'FrameGen', 'AmdNrFgMode' -and $choices.Contains('FrameGen') -and $choices.Contains('AmdNrFgMode')) {

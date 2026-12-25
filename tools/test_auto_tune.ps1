@@ -592,6 +592,31 @@ try {
     try { [void](Start-Game $s $hw -Replay); throw 'Replayed after update' } catch { if ($_.Exception.Message -notlike 'The build*') { throw } }
     if ($runs.Count -ne $count + 1) { throw 'Rejected replay started game' }
     'PASS resolved preview, cancel, replay and validation'
+    # Compare against the last launcher write, even if the version stayed on Auto.
+    $boxes = $null
+    $s.FrameGen = 'Off'; $s.Taa = 'Default'; $s.FsrVersion = 'Auto'; $s.Upscaler = 'Profile'
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = off')
+    $s.Upscaler = 'FSR'
+    [void](Sync-FromGameNow)
+    $launch = Get-Launch $hw $s
+    if ($s.Upscaler -ne 'FSR' -or $launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '4.1') { throw 'F10 overrode a newer launcher choice' }
+    Set-GameSettings $launch.Game
+    if ([IO.File]::ReadAllText("$dir\settings.ini") -notmatch 'fsr_version = 4\.1') { throw 'Manual FSR missing from game settings' }
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = off')
+    [void](Sync-FromGameNow)
+    if ($s.Upscaler -ne 'Game' -or (Get-Launch $hw $s).Env.JAXE_UPSCALER -ne 'off') { throw 'F10 Off was lost' }
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = 3.1')
+    $s.Taa = 'Off'
+    [void](Sync-FromGameNow)
+    if ((Get-Launch $hw $s).Game.taa -ne '0') { throw 'F10 replaced newer TAA Off' }
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = 3.1')
+    [void](Sync-FromGameNow)
+    $launch = Get-Launch $hw $s
+    if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
+    'PASS launcher and F10 upscaler changes respect the latest edit'
     'Auto Tune checks passed'
 } finally {
     $env:TEMP = $oldTemp
