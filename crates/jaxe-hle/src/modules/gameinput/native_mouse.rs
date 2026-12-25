@@ -4,7 +4,7 @@
 //! Ported from another GPL-3.0 project (//! GPL-3.0-or-later) and adapted for `jaxe`.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::mousehook::VehicleSeat;
 
@@ -2172,7 +2172,10 @@ pub(super) fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat, cinematic:
     {
         return scale_key_sticks(state, *KEY_STICK_MENU, in_menu, false);
     }
-    let b = mnk::current();
+    let mut b = mnk::current();
+    if seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone() {
+        b = Arc::new(drone_bindings(&b));
+    }
     let wheel_key = if !in_menu && !crate::settings::menu_open() && !mouse_captured() {
         mnk::poll_wheel_key()
     } else {
@@ -2192,6 +2195,30 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
         right_x: further(a.right_x, b.right_x),
         right_y: further(a.right_y, b.right_y),
     }
+}
+
+/// The drone's keys, in place of the aircraft ones: Mouse1 / Mouse2 the throttle, W A S D the pitch and roll (left
+/// stick), the middle button resets the zoom (stick click) and the wheel zooms (the bumpers). The mouse rotates it.
+fn drone_bindings(b: &mnk::Bindings) -> mnk::Bindings {
+    let mut d = b.clone();
+    for (i, keys) in [
+        (mnk::AC_THROTTLE_UP, &[1][..]),
+        (mnk::AC_THROTTLE_DOWN, &[2]),
+        (mnk::AC_YAW_LEFT, &[]),
+        (mnk::AC_YAW_RIGHT, &[]),
+        (mnk::AC_PITCH_DOWN, b"W"),
+        (mnk::AC_PITCH_UP, b"S"),
+        (mnk::AC_ROLL_LEFT, b"A"),
+        (mnk::AC_ROLL_RIGHT, b"D"),
+        (mnk::AC_GEAR, &[4]),
+        (mnk::AC_FIRE, &[]),
+    ] {
+        d.aircraft[i] = keys.to_vec();
+    }
+    d.buttons.retain(|&(vk, _)| !matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN));
+    d.buttons.push((mnk::WHEEL_UP, RIGHT_SHOULDER));
+    d.buttons.push((mnk::WHEEL_DOWN, LEFT_SHOULDER));
+    d
 }
 
 fn trigger_keys(b: &mnk::Bindings, keys: &[KeyState]) -> analog::Keys {
@@ -2472,7 +2499,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let sw_lmb = SWALLOW_LMB.load(Ordering::Relaxed);
             let sw_rmb = SWALLOW_RMB.load(Ordering::Relaxed);
             let sw_mmb = SWALLOW_MMB.load(Ordering::Relaxed);
-            let b = mnk::current();
+            let mut b = mnk::current();
             let wheel_key = if wheel_active {
                 None
             } else {
@@ -2482,6 +2509,10 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let actual_seat = seat;
             let seat = control_seat(actual_seat, mode, &b, keys, held);
             ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
+            let drone = seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone();
+            if drone {
+                b = Arc::new(drone_bindings(&b));
+            }
             let now_us = now();
             let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
             let auto_rs =
@@ -2588,19 +2619,21 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                             keys.iter().any(|k| binding_held(vk, k))
                         }
                     });
-                RIGHT_STICK_MOUSE_HELD.store(manual_rs || script_look, Ordering::Relaxed);
-                if manual_rs || script_look {
+                // The drone turns on the right stick, so its mouse drives that stick as a scripted camera's does.
+                let stick_look = script_look || drone;
+                RIGHT_STICK_MOUSE_HELD.store(manual_rs || stick_look, Ordering::Relaxed);
+                if manual_rs || stick_look {
                     // Refresh so releasing the modifier returns cleanly to camera aiming
                     // instead of tripping `auto_rs` before the next `look_pull` frame.
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
-                let active_rs = !snap_gun && (manual_rs || script_look || auto_rs);
+                let active_rs = !snap_gun && (manual_rs || stick_look || auto_rs);
                 let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
                     let dx = RAW_DX.swap(0, Ordering::AcqRel);
                     let dy = RAW_DY.swap(0, Ordering::AcqRel);
                     *lock(&BLEND_LATCH) = (0, 0, 0, 0);
-                    let rs_sens = if script_look {
+                    let rs_sens = if stick_look {
                         0.065
                     } else {
                         DEFAULT_WHEEL_SENS
@@ -3094,6 +3127,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_drone_flies_on_the_mouse_buttons_and_wasd() {
+        let b = drone_bindings(&mnk::Bindings::default());
+        let key = |vk: u8| {
+            let keys = [KeyState { virtual_key: vk, ..Default::default() }];
+            fallback_with_bindings(&b, &keys, VehicleSeat::AircraftPilot, false, false, None)
+        };
+        for (vk, stick) in [(b'W', (0.0, 1.0)), (b'S', (0.0, -1.0)), (b'A', (-1.0, 0.0)), (b'D', (1.0, 0.0))] {
+            let p = key(vk);
+            assert_eq!((p.left_x, p.left_y), stick, "{vk}");
+            assert_eq!((p.left_trigger, p.right_trigger, p.buttons), (0.0, 0.0, 0), "{vk}");
+        }
+        // Mouse and wheel, merged as `sample_overlay` does.
+        let mouse = |vk: u8| {
+            let held = |k| k == vk;
+            let (buttons, lt, rt, _) =
+                overlay_mouse_mapping(&b, VehicleSeat::AircraftPilot, false, false, false, None, held);
+            let ac = aircraft_pad(&b, held);
+            (buttons | ac.buttons, lt.max(ac.left_trigger), rt.max(ac.right_trigger))
+        };
+        assert_eq!(mouse(1), (0, 0.0, 1.0));
+        assert_eq!(mouse(2), (0, 1.0, 0.0));
+        assert_eq!(mouse(4), (LEFT_STICK, 0.0, 0.0));
+        assert_eq!(mouse(mnk::WHEEL_UP), (RIGHT_SHOULDER, 0.0, 0.0));
+        assert_eq!(mouse(mnk::WHEEL_DOWN), (LEFT_SHOULDER, 0.0, 0.0));
+        // Space is A here: the aircraft fire key does not apply to the drone.
+        assert_eq!(key(0x20).buttons, A);
+        // A plane keeps W for the throttle.
+        let w = [KeyState { virtual_key: b'W', ..Default::default() }];
+        let plane = fallback_with_bindings(&mnk::Bindings::default(), &w, VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!((plane.right_trigger, plane.left_y), (1.0, 0.0));
     }
 
     #[test]

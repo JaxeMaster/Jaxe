@@ -47,6 +47,15 @@ const MODEL_TYPE_MASK: u8 = 0x07;
 const MODEL_TYPE_VEHICLE: u8 = 5; // `(u8 [model_info + 0x99] & 7) == 5` (`MI_TYPE_VEHICLE`)
 const VEH_MODEL_TYPE_OFF: u64 = 0x1dc; // `u32` `eVehicleType`: 0=car, 1=plane, 2=quad, 5=heli, 6=blimp, 7=bike, 8=bicycle, 9..=11=boat, 12..=13=train
 const VEH_TYPE_AIRCRAFT_MASK: u32 = 0x62; // `(1 << 1) | (1 << 5) | (1 << 6)`: plane, heli, blimp
+/// The race drone's model info: three name hashes, read off a live flight (the game files it as a helicopter).
+const DRONE_MODEL_OFF: u64 = 0x60;
+const DRONE_MODEL: [u32; 3] = [0x11cb_bcff, 0xa63b_aa8e, 0xc9c6_0901];
+static DRONE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the aircraft last seen at the player's controls is the drone, which has its own keys.
+pub(crate) fn flying_drone() -> bool {
+    DRONE.load(Ordering::Relaxed)
+}
 
 /// `CPed` (`0x60000`) ECS component table (`0x144dd7540`, `0x144da10f0`).
 const PED_COMP_STRIDE: usize = 0x0abb_eecc; // u32 stride per ped index
@@ -2277,7 +2286,14 @@ unsafe fn is_aircraft_vehicle(veh: u64) -> bool {
             return false;
         }
         let veh_type = ((model_info + VEH_MODEL_TYPE_OFF) as *const u32).read_unaligned();
-        veh_type <= 6 && ((VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1) != 0
+        let aircraft = veh_type <= 6 && ((VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1) != 0;
+        if aircraft {
+            let drone = ((model_info + DRONE_MODEL_OFF) as *const [u32; 3]).read_unaligned() == DRONE_MODEL;
+            if DRONE.swap(drone, Ordering::Relaxed) != drone {
+                tracing::info!(drone, "drone controls changed");
+            }
+        }
+        aircraft
     }
 }
 
