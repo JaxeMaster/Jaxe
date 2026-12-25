@@ -216,7 +216,50 @@ impl Launcher for Real<'_> {
 
 /// `Start-Benchmark`. It ends when the lap is scored.
 pub fn benchmark(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
-    bench::run(ctx, ui)
+    let ui = Back { ctx, ui };
+    let result = bench::run(ctx, &ui);
+    // Also when it was given up or failed.
+    ctx.game.give_back(ctx);
+    result
+}
+
+/// The benchmark's side of the window: that is in the task bar while the lap runs, and comes back for what the
+/// benchmark has to say and at its end. Nothing else brings it back meanwhile.
+struct Back<'a> {
+    ctx: &'a Ctx,
+    ui: &'a dyn Ui,
+}
+
+impl Ui for Back<'_> {
+    fn step(&self, text: Text, part: Option<f64>) {
+        self.ui.step(text, part);
+    }
+
+    fn ask(&self, question: Question) -> Option<usize> {
+        self.ctx.game.give_back(self.ctx);
+        self.ui.ask(question)
+    }
+
+    fn toast(&self, glyph: &'static str, text: Text) {
+        self.ui.toast(glyph, text);
+    }
+
+    fn pick(&self, pick: Pick) -> Option<PathBuf> {
+        self.ctx.game.give_back(self.ctx);
+        self.ui.pick(pick)
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ui.cancelled()
+    }
+
+    fn carry_on(&self) {
+        self.ui.carry_on();
+    }
+
+    fn is_console(&self) -> bool {
+        self.ui.is_console()
+    }
 }
 
 pub fn begin(_: &Arc<Ctx>) {}

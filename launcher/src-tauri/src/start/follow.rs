@@ -117,9 +117,17 @@ impl Game {
         Ok(started)
     }
 
-    /// The runs of `lend` are over: a game that turns up from here on is the player's.
-    pub fn returned(&self) {
-        self.lock().lent = false;
+    /// The runs of `lend` are over: a game that turns up from here on is the player's. Whether there were any. Until
+    /// then the window stays aside, whatever ends: who lent it brings it back.
+    pub fn returned(&self) -> bool {
+        std::mem::take(&mut self.lock().lent)
+    }
+
+    /// The same for the benchmark, which has nothing else that brings the window back.
+    pub fn give_back(&self, ctx: &Ctx) {
+        if self.returned() && !ctx.jobs.closing() {
+            ctx.window.show(true);
+        }
     }
 }
 
@@ -227,6 +235,8 @@ pub fn look(ctx: &Arc<Ctx>) {
         match &state.followed {
             // A benchmark can only be given up in the window, so that stays within reach.
             Some(game) if game.is_kept => ctx.window.set_aside(),
+            // Their window stays where it is until they bring it back: the next step's game has to keep the focus.
+            None if state.lent => {}
             _ => ctx.window.show(!on),
         }
     }
@@ -632,6 +642,57 @@ mod tests {
             process::end(&[second.id()]);
             second.wait().unwrap();
         }
+    }
+
+    #[test]
+    fn the_window_stays_aside_when_a_game_that_started_again_ends_during_tune_or_a_benchmark() {
+        for how in [Run::Tune, Run::Bench { custom: false }] {
+            let place = place("start-follow-again-ends");
+            look(&place.ctx);
+            let (end, ended) = std::sync::mpsc::channel::<()>();
+            crate::job::start(&place.ctx, "tune.tune", move |_, _| {
+                let _ = ended.recv();
+                Ok(None)
+            })
+            .unwrap();
+            let mut first = run(&place, how);
+            look(&place.ctx);
+            // It goes on in another process, which the step or the lap then ends.
+            let mut second = place.engine(&["run", "Game.exe", "--execute"]);
+            process::end(&[first.child.id()]);
+            first.child.wait().unwrap();
+            look(&place.ctx);
+            assert!(place.ctx.game.is_shown(), "{how:?}");
+            process::end(&[second.id()]);
+            second.wait().unwrap();
+            until_over(&place.ctx);
+            look(&place.ctx);
+            // The next step's game must find the launcher in the task bar, not in front of it.
+            let seen = place.seen.take();
+            assert!(!seen.contains(&"show true".to_owned()), "{how:?} {seen:?}");
+            assert!(!seen.contains(&"show false".to_owned()), "{how:?} {seen:?}");
+
+            // It comes back when the work ends or is given up: once, and not when the launcher closes.
+            place.ctx.game.give_back(&place.ctx);
+            place.ctx.game.give_back(&place.ctx);
+            assert_eq!(place.seen.take(), ["show true"], "{how:?}");
+            end.send(()).unwrap();
+            while place.ctx.jobs.busy() {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_closes_during_a_benchmark_does_not_bring_its_window_back() {
+        let place = place("start-follow-bench-closing");
+        look(&place.ctx);
+        let mut started = run(&place, Run::Bench { custom: false });
+        place.ctx.jobs.close();
+        place.ctx.game.give_back(&place.ctx);
+        assert_eq!(place.seen.take(), [""; 0]);
+        place.end();
+        started.child.wait().unwrap();
     }
 
     /// What the engine does instead of waiting: ends with this code after a moment.
