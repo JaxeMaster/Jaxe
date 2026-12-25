@@ -29,6 +29,32 @@ The render size at a third (DLSS Ultra Performance), a cap of 15 (new value of `
 In the last lap no stretch of 10 s fell below 14.2 fps. The pictures show no missing geometry, white blotches or black
 boxes. They do show ragged power lines, blocky water reflections and shade that is too dark.
 
+## Cleaner picture and shorter storage waits at 15 fps
+
+The ragged lines and dark shade above had three causes: upscaler sharpening at its maximum, the render size at a third, and
+the noise the title fades thin cables with. This profile uses DLSS Performance (640x368), sharpening off,
+`JAXE_SOLID_CABLES=1`, `JAXE_AMBIENT=2.5`, crowd and traffic at 25 %. Cables are solid in the pictures.
+
+The last three laps add `JAXE_DSTORAGE_WORKERS=8`, `JAXE_DSTORAGE_PRIORITY=0` and `JAXE_TITLE_PRIO_FLOOR=1`. The three
+switches were changed together, so their shares are not known. Waits are for the whole run, start included:
+
+| Lap | Average | Over 75 ms | Frames over 100 ms | Longest frame | Mean storage wait | Waits over 250 ms |
+|---|---|---|---|---|---|---|
+| cap 15, crowd 50 %, a third | 14.8 fps | 7.3 % | - | 210 ms | 44.3 ms | 363 |
+| cap 15, crowd 25 %, a third | 14.9 fps | 4.5 % | 32 | 187 ms | 34.2 ms | 312 |
+| new picture (`JAXE_AMBIENT=1.3`) | 14.8 fps | 5.3 % | 18 | 178 ms | 11.3 ms | 27 |
+| with the storage switches | 14.7 fps | 6.9 % | 22 | 165 ms | 5.2 ms | 0 |
+| and `max_tex_upgrades_per_frame=40` | 14.7 fps | 6.3 % | 22 | 186 ms | 6.5 ms | 5 |
+| and `lod_scale=0.75` | 14.6 fps | 10.2 % | 24 | 171 ms | 6.1 ms | 5 |
+
+- Data waits less, but late loading as seen on screen was not measured, and frames did not become more even.
+- `lod_scale=0.75` was dropped: more late frames, and 13.1 fps in the heaviest 10 s.
+- Card memory stays over its budget (about 4,100 to 4,230 MB against 3,370 MB).
+- Beginning frames at 60 a second while the world loads, under a cap of 15, was tried and dropped: 49 and 43 s to the
+  world with it, 58 and 43 s without. The first run of each pair was the slow one, so no gain is shown.
+- Still open: 18 to 24 frames over 100 ms a lap, streaks and blocks in water reflections, stepped tower edges in the fast
+  camera flight. A normal start was checked only up to the title's first screen.
+
 ## What limits the parked frame
 
 - The card. More recorder threads (8), an earlier start order and two shadow cascades changed nothing (61 to 64 ms).
