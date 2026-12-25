@@ -1,81 +1,95 @@
 //! Starting the game and following it: `Start-Game` and what belongs to it.
 
+mod command;
 mod engine;
+mod follow;
+mod game_settings;
+mod history;
+mod identity;
+mod irradiance;
+mod linked;
+mod notes;
+mod other;
+mod pads;
+#[cfg(test)]
+mod parity;
+mod play;
+mod recipe;
+mod recovery;
+mod run;
+mod sync;
+#[cfg(test)]
+mod tests;
+pub mod windowless;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::actions::{Refusal, Reply};
+use crate::actions::{Refusal, Reply, reply};
 use crate::ctx::Ctx;
 use crate::launch::Run;
-use crate::process;
 use crate::settings::Settings;
+use crate::store::SaveError;
 use crate::ui::{Done, Ui};
+use crate::{job, saves, text};
 
-pub use engine::{runs_old_engine, select_engine, wants_package};
-
-/// The game this launcher started or found running.
-#[derive(Default)]
-pub struct Game {}
-
-impl Game {
-    pub fn running(&self) -> bool {
-        process::engine_running()
-    }
-}
-
-/// How `Start-Game` is asked to start.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct How {
-    pub run: Run,
-    /// `-Review`: shows what starts and asks first.
-    pub review: bool,
-    /// `-Replay`: with the settings of the last Play.
-    pub replay: bool,
-    /// `-TuneInput`: the file with the scripted input.
-    pub input: Option<PathBuf>,
-}
-
-impl How {
-    pub fn new(run: Run) -> Self {
-        Self {
-            run,
-            review: false,
-            replay: false,
-            input: None,
-        }
-    }
-}
-
-/// A started engine.
-pub struct Started {
-    pub child: std::process::Child,
-    /// `run-<stamp>.log.err`.
-    pub log: PathBuf,
-    /// The folder a benchmark writes to, `$benchDir`.
-    pub bench: Option<PathBuf>,
-}
-
-/// `Start-Game`, with the settings given, which need not be the saved ones. `None` when the player chose not to start.
-/// Play goes through the action `start.play`; Tune and the benchmark call this and keep the child themselves.
-pub fn start(_: &Arc<Ctx>, _: &dyn Ui, _: &Settings, _: &How) -> Done<Option<Started>> {
-    Ok(None)
-}
+pub use engine::{runs_old_engine, select_engine, use_engine, wants_package};
+pub use follow::Game;
+pub use run::{How, Started, start};
+pub use sync::sync_from_game;
 
 /// `Test-Ready`: the engine and the game are there, and nothing runs or the player agreed to end it.
-pub fn ready(_: &Ctx, _: &dyn Ui, _: &Settings) -> Done<bool> {
-    Ok(false)
+pub fn ready(ctx: &Ctx, ui: &dyn Ui, settings: &Settings) -> Done<bool> {
+    let hardware = ctx.machine.for_rules(settings);
+    let engine = select_engine(&ctx.install, &hardware, settings, Run::Play);
+    Ok(follow::ready_with(ctx, ui, settings, &engine)?.is_some())
 }
 
-/// `Sync-FromGame`: takes over what was changed in the game's own menu.
-pub fn sync_from_game(_: &Ctx) {}
+/// Keeps settings of a start in `jaxe.ini`. Without the file there is nothing to keep them in.
+fn save(ctx: &Ctx, changes: &[(String, String)]) -> Done {
+    let changes: Vec<_> = changes
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    if changes.is_empty() {
+        return Ok(());
+    }
+    match ctx.change(&changes) {
+        Ok(_) | Err(SaveError::Missing) => Ok(()),
+        Err(SaveError::Busy) => Err(text!("app.saveBusy").into()),
+        Err(SaveError::Refused | SaveError::Failed) => Err(text!("app.saveFailed").into()),
+    }
+}
 
-pub fn begin(_: &Arc<Ctx>) {}
+pub fn begin(ctx: &Arc<Ctx>) {
+    let _ = saves::set_identity(ctx, &saves::active_identity(ctx), false);
+    follow::begin(ctx);
+}
 
-pub fn refresh(_: &Arc<Ctx>) {}
+pub fn refresh(ctx: &Arc<Ctx>) {
+    follow::refresh(ctx);
+}
 
-pub fn action(_: &Arc<Ctx>, _: &str, _: Value) -> Reply {
-    Err(Refusal::Unknown)
+pub fn action(ctx: &Arc<Ctx>, name: &str, _: Value) -> Reply {
+    let name = match name {
+        "play" => "start.play",
+        "preview" => "start.preview",
+        "resume" => "start.resume",
+        // The window came to the front: the player may have changed something in the game.
+        "sync" => {
+            sync_from_game(ctx);
+            follow::look(ctx);
+            return reply(());
+        }
+        _ => return Err(Refusal::Unknown),
+    };
+    let id = job::start(ctx, name, move |ctx, ui| {
+        match name {
+            "start.play" => play::play(ctx, ui),
+            _ => play::reviewed(ctx, ui, name == "start.resume"),
+        }?;
+        Ok(None)
+    })?;
+    reply(id)
 }

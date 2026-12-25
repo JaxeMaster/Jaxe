@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {
-    jaxe_launcher::run();
+fn main() -> std::process::ExitCode {
+    jaxe_launcher::run()
 }

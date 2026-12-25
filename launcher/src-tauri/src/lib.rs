@@ -39,12 +39,13 @@ mod tune;
 mod updates;
 mod window;
 
+use std::process::ExitCode;
 use std::time::Duration;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use backend::Backend;
-use cli::Options;
+use cli::Line;
 use install::{Install, ROOT_VARIABLE};
 
 /// How long a job may take to stop when the launcher closes, so that it does not leave half of its work.
@@ -56,8 +57,19 @@ fn is_preview() -> bool {
     cfg!(target_os = "macos") && std::env::var_os(ROOT_VARIABLE).is_none()
 }
 
-pub fn run() {
+pub fn run() -> ExitCode {
     let preview = is_preview();
+    let line = if preview {
+        Line::default()
+    } else {
+        let words = std::env::args_os().skip(1);
+        let line = Line::parse(words.map(|word| word.to_string_lossy().into_owned()));
+        match start::windowless::check(line) {
+            Ok(line) if line.is_windowless() => return start::windowless::run(&line).into(),
+            Ok(line) => line,
+            Err(code) => return code.into(),
+        }
+    };
     let mut builder = tauri::Builder::default();
     if !preview {
         builder =
@@ -91,7 +103,7 @@ pub fn run() {
             if !preview {
                 app.manage(Backend::new(
                     install,
-                    Options::default(),
+                    line.options.clone(),
                     app.handle().clone(),
                 ));
             }
@@ -113,4 +125,5 @@ pub fn run() {
             }
             _ => {}
         });
+    ExitCode::SUCCESS
 }
