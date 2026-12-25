@@ -1,0 +1,91 @@
+/* The card of this PC, and its dialogs. */
+.hardware-card {
+  display: grid;
+  gap: 14px;
+}
+
+.hardware-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hardware-rebar {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 14px 11px 12px;
+  border-radius: var(--r2);
+  background: var(--surface2);
+  text-align: left;
+}
+
+.hardware-rebar:hover:enabled {
+  background: var(--surface3);
+}
+
+.hardware-rebar .item-text > span {
+  display: block;
+}
+
+.hardware-more {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.hardware-rebar:disabled .hardware-more {
+  visibility: hidden;
+}
+
+.hardware-warn {
+  color: var(--warn);
+  white-space: pre-line;
+}
+
+.hardware-dialog {
+  display: grid;
+  gap: 14px;
+  overflow: hidden auto;
+  font-size: 13.5px;
+  line-height: 20px;
+}
+
+.hardware-dialog h3 {
+  margin: 6px 0 -8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.hardware-dialog .quiet {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.hardware-readings {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--r2);
+  background: var(--surface);
+  font-size: 13px;
+  user-select: text;
+}
+
+.hardware-readings p {
+  overflow-wrap: anywhere;
+}
+
+.hardware-drive {
+  display: grid;
+  gap: 10px;
+}
+
+.hardware-drive > .combo-box {
+  width: 100%;
+}

@@ -5,7 +5,7 @@ import { defaults, schema, type Row } from "./schema.ts";
 export type Values = Readonly<Record<string, string>>;
 export type Changes = Record<string, string>;
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+export const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 export const withoutStar = (value: string) => value.replace(/^★\s*/, "");
 
 /** Whether a setting that is On or Off is on. Someone may have typed "on" into the file. */
@@ -69,6 +69,8 @@ export interface Availability {
   enabled: boolean;
   /** Why not, a text key. It replaces the row's hint. */
   why?: string;
+  /** It is off, but the player can still set it back to its default. */
+  resets?: boolean;
 }
 
 /** Whether the row does anything with the other settings as they are. `rx6000`: that older engine is installed. */

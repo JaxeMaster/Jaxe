@@ -7,9 +7,9 @@ import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { openSwitchesGuide } from "../pages/guides.ts";
 import { choiceText, helpParagraphs, t } from "../state/i18n.ts";
-import { availability, baseOf, isChanged } from "../state/rules.ts";
+import { baseOf, isOther, resets, shown } from "../state/rules.ts";
 import { rows } from "../state/schema.ts";
-import { changesFor, shown } from "../state/values.ts";
+import { changesFor } from "../state/values.ts";
 
 function valueBox(name: string, text: string, changed: boolean): HTMLElement {
   const value = h("dd", {}, text);
@@ -22,17 +22,17 @@ export function helpDetails(app: App, key: string): HTMLElement[] {
   const { row } = rows.get(key)!;
   const world = app.world();
   const base = baseOf(row, world);
-  const { values, editable } = app.settings;
-  const changed = isChanged(row, world);
+  const { editable } = app.settings;
+  const changed = isOther(row, world);
   const parts: HTMLElement[] = [
     h(
       "dl",
       { class: "values" },
-      valueBox(t("ui.now"), choiceText(key, shown(row, values)), changed),
+      valueBox(t("ui.now"), choiceText(key, shown(row, world)), changed),
       valueBox(t("ui.default"), choiceText(key, key === "Language" ? "English" : base), false),
     ),
   ];
-  if (changed && editable && availability(row, world).enabled) {
+  if (editable && resets(row, world)) {
     parts.push(button({ text: t("ui.resetSetting"), glyph: "E777", class: "wide reset", click: () => app.edit(changesFor(row, base)) }));
   }
   parts.push(h("div", { class: "help" }, ...helpParagraphs(key).map((text) => h("p", {}, text))));

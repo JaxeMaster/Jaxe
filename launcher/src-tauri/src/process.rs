@@ -1,7 +1,9 @@
 //! Other programs: the engine, and the few tools of Windows the launcher starts.
 
+use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The engine's programs.
@@ -26,11 +28,39 @@ pub fn system32(name: &str) -> std::path::PathBuf {
     Path::new(&windows).join("System32").join(name)
 }
 
-/// The process numbers of running programs with one of these file names.
+/// The launcher's own GPU check, `$barPid`: it runs the engine too, and is not the game.
+static GPU_CHECK: Mutex<Option<u32>> = Mutex::new(None);
+
+fn own_check() -> MutexGuard<'static, Option<u32>> {
+    GPU_CHECK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts the GPU check. `running` waits meanwhile, so it never sees the process before its number is known.
+pub fn start_gpu_check(spawn: impl FnOnce() -> io::Result<Child>) -> io::Result<Child> {
+    let mut own = own_check();
+    let child = spawn()?;
+    *own = Some(child.id());
+    Ok(child)
+}
+
+/// To be called while the check's `Child` is still kept: until then its number is no other program's.
+pub fn gpu_check_ended() {
+    *own_check() = None;
+}
+
+/// The GPU check that runs now. `bin\jaxe.exe` cannot be replaced until it is done.
+pub fn gpu_check() -> Option<u32> {
+    *own_check()
+}
+
+/// The process numbers of running programs with one of these file names, without the launcher's own GPU check.
 pub fn running(names: &[&str]) -> Vec<u32> {
+    let own = own_check();
     list()
         .into_iter()
-        .filter(|(_, name)| names.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        .filter(|(id, name)| {
+            Some(*id) != *own && names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        })
         .map(|(id, _)| id)
         .collect()
 }

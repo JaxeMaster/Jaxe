@@ -67,7 +67,7 @@ impl Ctx {
             install,
             store,
             jobs: Jobs::default(),
-            machine: Machine::default(),
+            machine: Machine::new(options.rx6700_test),
             game: Game::default(),
             options,
             window,

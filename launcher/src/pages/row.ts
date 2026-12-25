@@ -12,8 +12,8 @@ import type { Control, ControlOptions } from "../controls/types.ts";
 import { h, newId } from "../dom.ts";
 import { helpParagraphs, hint, t } from "../state/i18n.ts";
 import type { Row } from "../state/schema.ts";
-import { availability, isChanged, visible } from "../state/rules.ts";
-import { changesFor, choices, isOn, shown } from "../state/values.ts";
+import { availability, isChanged, shown, visible } from "../state/rules.ts";
+import { changesFor, choices, isOn } from "../state/values.ts";
 import { openSwitchesGuide } from "./guides.ts";
 import { helpDetails } from "../shell/inspector.ts";
 
@@ -104,7 +104,7 @@ export function settingRow(app: App, row: Row): View {
       dot.hidden = !isChanged(row, world);
       line.textContent = text;
       line.hidden = !text;
-      input.show(shown(row, values), choices(row, values));
+      input.show(shown(row, world), choices(row, values));
       input.enable(enabled && editable);
       own.sync(element);
       for (const view of under) view.sync();

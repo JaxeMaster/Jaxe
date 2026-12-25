@@ -70,6 +70,7 @@ impl Backend {
     pub fn close(&self, limit: Duration) {
         let Some(ctx) = &self.ctx else { return };
         ctx.jobs.close();
+        ctx.machine.close();
         let start = Instant::now();
         while ctx.jobs.busy() && start.elapsed() < limit {
             thread::sleep(Duration::from_millis(20));
