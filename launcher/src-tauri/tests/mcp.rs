@@ -588,7 +588,7 @@ mod with_an_engine {
             .any(|line| line.contains(engine) && !line.trim_start().starts_with('Z'))
     }
 
-    /// Windows lets nobody write to a program that runs.
+    /// Windows lets nobody write to a program that runs. Not while it may be about to start: this look would prevent that.
     #[cfg(windows)]
     fn runs(engine: &Path) -> bool {
         fs::OpenOptions::new().write(true).open(engine).is_err()
@@ -695,15 +695,15 @@ mod with_an_engine {
         // It waits for the check of the graphics card, which runs the engine too.
         let engine = r#"case "$1" in
             run) : > "$(dirname "$0")/../started";;
-            *) sleep 2;;
+            *) : > "$(dirname "$0")/../checking"; sleep 2;;
         esac"#;
-        let steps = "run: write ../started\ngpu-probe: sleep 2000";
+        let steps = "run: write ../started\ngpu-probe: write ../checking\ngpu-probe: sleep 2000";
         let _alone = alone();
         let install = Install::new("cancelled", does(engine, steps));
         let root = install.dir.join("jaxe");
         let mut server = install.server("Play");
         let check = server.request("tools/call", json!({ "name": "hardware" }));
-        wait_for("the check", || runs(&root.join("bin/jaxe.exe")));
+        wait_for("the check", || root.join("checking").is_file());
         let start = server.request("tools/call", json!({ "name": "start_game" }));
         thread::sleep(Duration::from_millis(500));
         let params = json!({ "requestId": start });
