@@ -395,8 +395,8 @@ pub(crate) struct Twin {
     /// twins that nothing ever asked for.
     asked: [std::sync::atomic::AtomicBool; 2],
     /// A barrier of the title's took the depth texture into the unordered
-    /// access layout or out of it since the twin was made
-    /// (`crate::barriers`): the twin's contents were used.
+    /// access layout since the twin was made (`crate::barriers`): the twin's
+    /// contents were used.
     pub(crate) entered: std::sync::atomic::AtomicBool,
 }
 
@@ -616,9 +616,8 @@ static DEPTH_MADE_BY: std::sync::Mutex<std::collections::BTreeMap<(&str, u32), u
 /// For the memory line of every build: the depth textures the title also
 /// asks unordered access for, by whether something made their host copies
 /// and colour twins yet, and what the twins made were used for
-/// ([`Twin::asked`], [`Twin::entered`]).
-/// shortcut: of several at one address of the alias pool only the last is
-/// counted, walk [`textures`] (thousands) if those come to matter.
+/// ([`Twin::asked`], [`Twin::entered`]). One that a thread is making just
+/// now is left out rather than waited for.
 pub(crate) fn twins_line() -> String {
     use std::sync::atomic::Ordering::Relaxed;
     let by = DEPTH_MADE_BY
@@ -632,8 +631,9 @@ pub(crate) fn twins_line() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     let mut n = [[0u64; 2]; 7];
-    let all = TARGETS_AT.lock().unwrap_or_else(|e| e.into_inner());
-    for &at in all.values() {
+    // Not the table of targets, which keeps one texture an address: the
+    // title makes three shapes of each local shadow map in one place.
+    for &at in textures().iter() {
         // SAFETY: a texture leaves the table before it is freed, under the
         // lock held here (`Drop for Resource`).
         let r = unsafe { &*(at as *const Resource) };
@@ -644,7 +644,9 @@ pub(crate) fn twins_line() -> String {
             n[kind][0] += 1;
             n[kind][1] += bytes;
         };
-        let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(made) = r.host.made.try_lock() else {
+            continue;
+        };
         match made.as_ref() {
             None => add(1, footprint(&r.desc).map_or(0, |f| f.size)),
             Some((host, twin)) => {
@@ -1284,8 +1286,9 @@ struct Hosted {
     borrowed: std::sync::atomic::AtomicBool,
     /// The layout (a `D3D12_BARRIER_LAYOUT`; for a creation with a legacy
     /// state, the layout of that state) and clear value the title created
-    /// the texture with.
-    layout: u32,
+    /// the texture with; the layout it took it to since, if that is noted
+    /// alone ([`moved_unmade`]). The host copy is made in it.
+    layout: std::sync::atomic::AtomicU32,
     clear: Option<[u32; 5]>,
     /// The host refused to make it: not tried again.
     refused: std::sync::atomic::AtomicBool,
@@ -1661,6 +1664,34 @@ pub(crate) fn unordered_waits(this: This) -> bool {
         }
 }
 
+/// The title takes the whole of texture `this` from layout `from` to `to`:
+/// whether noting that is enough. It is where the title created the texture
+/// in `from` and nothing has used it since: its host copy is then made in
+/// `to`.
+pub(crate) fn moved_unmade(this: This, [from, to]: [u32; 2]) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let host = &resource(this).host;
+    // The lock the copy is made under: it is made before or after this.
+    let made = host.made.lock().unwrap_or_else(|e| e.into_inner());
+    made.is_none()
+        && host
+            .layout
+            .compare_exchange(from, to, Relaxed, Relaxed)
+            .is_ok()
+}
+
+/// Mips, slices and planes of texture `this` as the title describes it (two
+/// planes for every format not known to have one).
+pub(crate) fn subresources(this: This) -> [u32; 3] {
+    let d = &resource(this).desc;
+    let one_plane = matches!(d.format, 39..=41 | 53..=57);
+    [
+        d.mip_levels.into(),
+        d.depth_or_array_size.into(),
+        if one_plane { 1 } else { 2 },
+    ]
+}
+
 /// The host side of title texture `this`: made now if it is not there and
 /// `make` says so. `None` for buffers and for textures the host refuses.
 #[track_caller]
@@ -1688,7 +1719,8 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
         // In the layout the title created it with, as the host has that
         // layout (`crate::barriers`): the title's barriers of it start
         // there.
-        let layout = crate::barriers::made_in(r.host.layout, r.desc.flags & 6 == 6);
+        let title_layout = r.host.layout.load(Relaxed);
+        let layout = crate::barriers::made_in(title_layout, r.desc.flags & 6 == 6);
         // A title's object at an address may be a member of the alias
         // pool, placed in its heap (`crate::poolheap`).
         let at = match r.backing {
@@ -1715,12 +1747,8 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
                     .unwrap_or_default()
             )
         });
-        // The twin waits for its first use ([`twinned`]), except of a
-        // texture the title creates in an unordered access layout: shaders
-        // may write that one with no barrier before.
-        let twin = if crate::perf_flags::lazy_twins()
-            && !crate::barriers::unordered_layout(r.host.layout)
-        {
+        // The twin waits for its first use ([`twinned`]).
+        let twin = if crate::perf_flags::lazy_twins() {
             None
         } else {
             let twin = twin_texture(&r.desc, &texture);
@@ -1740,7 +1768,7 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
             tracing::debug!(
                 resource = ?this,
                 desc = ?r.desc,
-                layout = r.host.layout,
+                layout = title_layout,
                 twin = twin.is_some(),
                 %by,
                 "depth textures: one with unordered access made"
@@ -2809,7 +2837,7 @@ fn new_resource(
         host: Hosted {
             made: std::sync::Mutex::new(None),
             borrowed: std::sync::atomic::AtomicBool::new(false),
-            layout,
+            layout: layout.into(),
             // SAFETY: the title passes a whole clear value (the format,
             // then color or depth and stencil: 5 words) or null.
             clear: (!clear.is_null()).then(|| unsafe { clear.cast::<[u32; 5]>().read_unaligned() }),

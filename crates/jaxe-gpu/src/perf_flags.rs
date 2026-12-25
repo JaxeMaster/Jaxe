@@ -274,6 +274,18 @@ pub(crate) fn lazy_twins() -> bool {
         && env_bool(&ON, "JAXE_LAZY_TWINS", "depth twins made at their first use")
 }
 
+/// A depth texture with unordered access that the title only takes out of the
+/// layout it created it in has no host copy until something uses it
+/// (`JAXE_LAZY_DEPTH=0`: made there). The title takes its whole pool of local
+/// shadow maps out of it at once, 104 slots of three textures each, and
+/// draws few of them. Not on AMD, which keeps making them there.
+#[inline]
+pub(crate) fn lazy_depth() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    !jaxe_shader::emit::host_is_amd_vendor()
+        && env_bool(&ON, "JAXE_LAZY_DEPTH", "shadow maps made at first use")
+}
+
 #[inline]
 pub(crate) fn packed_shaders() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

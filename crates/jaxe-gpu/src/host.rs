@@ -15749,6 +15749,12 @@ impl HostList {
             .is_empty()
     }
 
+    /// Whether the list bound a pipeline since it was opened: before that
+    /// nothing it holds ran a shader.
+    pub(crate) fn ran_shaders(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed) & (1 << 4) != 0
+    }
+
     /// Notes a pipeline the list binds.
     pub(crate) fn used_pipeline(&self, name: &str) {
         self.mark_dirty(1 << 4);

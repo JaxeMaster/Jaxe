@@ -250,10 +250,35 @@ fn written_layout(layout: u32) -> bool {
     matches!(layout, 2 | 3 | 4 | 8 | 10 | 20 | 23)
 }
 
-/// The title layouts in which shaders may write a texture as unordered
-/// access: a depth texture in one needs its colour twin.
-pub(crate) fn unordered_layout(layout: u32) -> bool {
-    matches!(layout, LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS)
+/// Whether a title entry of a depth texture needs its colour twin made
+/// (`crate::resource::twinned`): one into unordered access does. One out of
+/// it finds nothing written while there is no twin: the title creates its
+/// whole pool of local shadow maps in that access and takes all of them out
+/// of it at once. Unless the list ran shaders before (`ran`): the title
+/// states no entry for a first use in the layout of the creation, and that
+/// use may have been a write.
+fn needs_twin(layout: [u32; 2], access: [u32; 2], ran: bool) -> bool {
+    let unordered = |i: usize| {
+        matches!(layout[i], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS)
+            || access[i] & ACCESS_UNORDERED_ACCESS != 0
+    };
+    unordered(1) || ran && unordered(0)
+}
+
+/// How many of `records`, from the first on, take one texture of `shape` =
+/// [mips, slices, planes], all of it, between the same two layouts (the title
+/// states each slice in an entry of its own). 0: they do not name all of it.
+fn whole_run(shape: [u32; 3], records: &[TextureRecord]) -> usize {
+    let same =
+        |r: &&TextureRecord| r.resource == records[0].resource && r.layout == records[0].layout;
+    let run = records.iter().take_while(same).count();
+    let all = shape.iter().product::<u32>();
+    let whole = all != 0
+        && (0..all).all(|s| {
+            let mut run = records[..run].iter();
+            run.any(|r| subresource_in_range(shape, r.sub, s))
+        });
+    if whole { run } else { 0 }
 }
 
 /// One side of a title texture entry on the host: the layout, access and
@@ -713,6 +738,8 @@ fn layout_name(layout: u32) -> String {
 /// What a title call states, read.
 #[derive(Default)]
 pub(crate) struct Read {
+    /// The title's list may have run shaders before the call ([`needs_twin`]).
+    ran: bool,
     /// Entries kept, as global barriers, in the title's order.
     pub(crate) kept: Vec<Global>,
     /// Entries dropped: SyncBefore NONE; SyncAfter NONE (SyncBefore not).
@@ -850,7 +877,8 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
                     };
                     #[cfg(feature = "diagnostics")]
                     stats::add(stats::TEXTURE_ENTRIES, u64::from(group.count));
-                    for r in records {
+                    let mut taken = 0;
+                    for (n, r) in records.iter().enumerate() {
                         #[cfg(feature = "diagnostics")]
                         {
                             *pairs
@@ -868,7 +896,12 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
                                 read.told.push((r.resource, r.layout[1]));
                             }
                         }
-                        read.texture(r);
+                        if n >= taken {
+                            taken = n + read.left_unmade(&records[n..]);
+                        }
+                        if n >= taken {
+                            read.texture(r);
+                        }
                     }
                 }
                 _ => {
@@ -1345,6 +1378,26 @@ impl Read {
         }
     }
 
+    /// How many of `records`, from the first on, only take a depth texture
+    /// that nothing has used yet out of the unordered access layout the title
+    /// created it in, to be read (`crate::perf_flags::lazy_depth`): nothing
+    /// is recorded for them. In a list that ran shaders before, one of these
+    /// may have written it ([`needs_twin`]).
+    fn left_unmade(&self, records: &[TextureRecord]) -> usize {
+        let r = &records[0];
+        let this = r.resource as crate::object::This;
+        if self.ran
+            || r.layout != [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE]
+            || !crate::resource::depth_and_unordered(this)
+            || !crate::perf_flags::lazy_depth()
+        {
+            return 0;
+        }
+        let run = whole_run(crate::resource::subresources(this), records);
+        let noted = run != 0 && crate::resource::moved_unmade(this, r.layout);
+        if noted { run } else { 0 }
+    }
+
     /// One texture entry of a group, as a barrier on the texture's host
     /// texture (made now if it is not: the module's notes), with what it
     /// says to the list and to the texture's twin. An entry whose layout
@@ -1355,14 +1408,9 @@ impl Read {
     fn texture(&mut self, r: &TextureRecord) {
         use windows::core::Interface;
         let resource = r.resource as crate::object::This;
-        // The first entry with unordered access on either side makes a depth
-        // texture's twin: one out of it may be recorded ahead of the one
-        // into it, by another thread.
-        let unordered = r.layout.iter().any(|&l| unordered_layout(l))
-            || r.access.iter().any(|&a| a & ACCESS_UNORDERED_ACCESS != 0);
         let Some((copy, twin)) = (!resource.is_null())
             .then(|| {
-                if unordered {
+                if needs_twin(r.layout, r.access, self.ran) {
                     crate::resource::twinned(resource)
                 } else {
                     crate::resource::host_side(resource)
@@ -1403,7 +1451,7 @@ impl Read {
                 access: r.access,
             });
             let [from, to] = r.layout;
-            if r.layout.contains(&LAYOUT_UNORDERED_ACCESS) {
+            if to == LAYOUT_UNORDERED_ACCESS {
                 twin.entered.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             if to == LAYOUT_UNORDERED_ACCESS
@@ -2110,14 +2158,16 @@ fn compute_history_preserves_unknown_and_mixed_producers() {
 /// [`Read::widen`]) and its texture entries as texture barriers (nothing
 /// when no entry is left), with the copies of depth textures' twins ahead
 /// of and behind it ([`Read::twins`]). The list is told what the entries
-/// say of each texture (`HostList::stated`). Whether an entry orders
-/// execute-indirect after it.
-pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
+/// say of each texture (`HostList::stated`). `ran`: the title's list may
+/// have run shaders before `list`, which goes on with it (`crate::list`'s
+/// cuts). Whether an entry orders execute-indirect after it.
+pub(crate) fn title_groups(list: &HostList, ran: bool, count: u32, groups: *const u8) -> bool {
     crate::frame_lab::note(crate::frame_lab::Op::Barrier);
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
     }
     READ.with_borrow_mut(|read| {
+        read.ran = ran || list.ran_shaders();
         self::read(count, groups, read);
         let order_fix = barrier_order_fix();
         if order_fix {
@@ -2288,7 +2338,7 @@ fn record_transitions(list: &HostList, records: &[TextureRecord]) {
         count: records.len() as u32,
         records: records.as_ptr().cast(),
     };
-    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    title_groups(list, true, 1, std::ptr::from_ref(&group).cast());
 }
 
 /// Make the writes to FSR's separate format views visible to compute.
@@ -3202,6 +3252,48 @@ mod tests {
         let shape = [1, 1, 1];
         let current = |_| Some(1u32);
         assert!(!cross_dedup_decision(&t, false, current, shape));
+    }
+
+    #[test]
+    fn a_twin_is_made_where_shaders_may_write_it_only() {
+        const UA: u32 = LAYOUT_UNORDERED_ACCESS;
+        let entry = |from, to, ran| needs_twin([from, to], [ACCESS_COMMON; 2], ran);
+        // Into unordered access, from whatever layout: the copy pass of the
+        // local shadow maps states it even of a map that is in it already.
+        for from in [LAYOUT_SHADER_RESOURCE, LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNDEFINED, UA] {
+            assert!(entry(from, UA, false));
+        }
+        assert!(entry(LAYOUT_COMMON, LAYOUT_DIRECT_UNORDERED_ACCESS, false));
+        assert!(needs_twin([LAYOUT_COMMON; 2], [0, ACCESS_UNORDERED_ACCESS], false));
+        // Out of the layout of its creation: nothing wrote it, unless the
+        // list ran shaders before.
+        for to in [LAYOUT_SHADER_RESOURCE, LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNDEFINED] {
+            assert!(!entry(UA, to, false));
+            assert!(entry(UA, to, true));
+        }
+        assert!(!entry(LAYOUT_SHADER_RESOURCE, LAYOUT_DEPTH_STENCIL_WRITE, true));
+    }
+
+    #[test]
+    fn a_textures_slices_are_left_unmade_together() {
+        let out = |resource, sub| TextureRecord {
+            layout: [LAYOUT_UNORDERED_ACCESS, LAYOUT_SHADER_RESOURCE],
+            resource,
+            sub,
+            ..Default::default()
+        };
+        let slice = |s| [0, 1, s, 1, 0, 1];
+        let mut records: Vec<_> = (0..6).map(|s| out(1, slice(s))).collect();
+        records.push(out(2, WHOLE));
+        assert_eq!(whole_run([1, 6, 1], &records), 6);
+        assert_eq!(whole_run([1, 1, 1], &records[6..]), 1);
+        // A slice in the next call, one never named, a plane not named.
+        assert_eq!(whole_run([1, 6, 1], &records[..5]), 0);
+        assert_eq!(whole_run([1, 6, 1], &records[1..]), 0);
+        assert_eq!(whole_run([1, 6, 2], &records), 0);
+        // One slice goes elsewhere.
+        records[3].layout[1] = LAYOUT_DEPTH_STENCIL_WRITE;
+        assert_eq!(whole_run([1, 6, 1], &records), 0);
     }
 
     #[test]

@@ -3357,7 +3357,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
         && let Some(list) = host_list(this)
     {
         crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
-        let _orders = crate::barriers::title_groups(list, count, groups);
+        // SAFETY: as in `host_list`.
+        let cut = unsafe { !(*this.cast::<List>()).earlier.is_empty() };
+        let _orders = crate::barriers::title_groups(list, cut, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {
             crate::barriers::title_ordered_indirect(list);
