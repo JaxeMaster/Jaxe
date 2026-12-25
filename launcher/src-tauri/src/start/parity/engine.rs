@@ -94,6 +94,8 @@ fn the_same_engine_runs_and_the_command_line_means_the_same() {
         "60 abc Export more",
         "-SaveIdentity abc 60 Export",
         "-NoGui 60",
+        // Only this launcher has it, and looks for it before it reads the others (`cli::mcp`).
+        "-Mcp Read",
     ];
     let first = cases.len();
     cases.extend(

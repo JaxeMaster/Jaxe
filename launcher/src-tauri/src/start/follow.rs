@@ -145,13 +145,25 @@ pub fn ready_with(
 }
 
 /// The engines that run. Outside Windows, where only development happens, those of this install.
-fn engines(ctx: &Ctx) -> Vec<u32> {
+pub fn engines(ctx: &Ctx) -> Vec<u32> {
     let mut found = process::running(&ENGINES);
     if !cfg!(windows) {
         let root = ctx.install.root.to_string_lossy().into_owned();
         found.retain(|id| other::command_line(*id).is_some_and(|line| line.contains(&root)));
     }
     found
+}
+
+/// The engines that run the game, whoever started them. The others compile shaders or check the graphics card.
+pub fn games(ctx: &Ctx) -> Vec<u32> {
+    let is_game = |id: &u32| other::command_line(*id).is_some_and(|line| other::is_game(&line));
+    engines(ctx).into_iter().filter(is_game).collect()
+}
+
+/// Ends games at once, as a new start does with one that still runs. Whether they are gone.
+pub fn end_games(ids: &[u32]) -> bool {
+    process::end(ids);
+    process::wait_gone(ids, GOING)
 }
 
 /// Waits for ended engines. The one followed counts as gone when it ended, though its handle is still open.

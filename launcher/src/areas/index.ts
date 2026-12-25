@@ -3,6 +3,7 @@ import { area as addons } from "./addons/index.ts";
 import { area as fixes } from "./fixes/index.ts";
 import { area as hardware } from "./hardware/index.ts";
 import { area as launch } from "./launch/index.ts";
+import { area as mcp } from "./mcp/index.ts";
 import { area as neural } from "./neural/index.ts";
 import { area as play } from "./play/index.ts";
 import { area as reports } from "./reports/index.ts";
@@ -13,7 +14,7 @@ import { area as transfer } from "./transfer/index.ts";
 import { area as tune } from "./tune/index.ts";
 import { area as updates } from "./updates/index.ts";
 
-export const areas: readonly Area[] = [hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports];
+export const areas: readonly Area[] = [hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports, mcp];
 
 /** What every area has under a name: `each("above", "Neural")`. */
 export function each<K extends "pages" | "cards" | "above" | "actions" | "under" | "tools" | "badges">(part: K, name: string): NonNullable<Area[K]>[string][] {

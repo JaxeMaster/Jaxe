@@ -6,6 +6,7 @@ import { preview as addons } from "./addons/preview.ts";
 import { preview as fixes } from "./fixes/preview.ts";
 import { preview as hardware } from "./hardware/preview.ts";
 import { preview as launch } from "./launch/preview.ts";
+import { preview as mcp } from "./mcp/preview.ts";
 import { preview as neural } from "./neural/preview.ts";
 import { preview as play } from "./play/preview.ts";
 import { preview as reports } from "./reports/preview.ts";
@@ -45,4 +46,4 @@ export interface PreviewArea {
   refresh?(world: World): void;
 }
 
-export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports };
+export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports, mcp };

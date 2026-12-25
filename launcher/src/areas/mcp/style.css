@@ -1,0 +1,28 @@
+/* The assistants on the System page. */
+.mcp-card {
+  display: grid;
+  gap: 8px;
+}
+
+.mcp-about {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.mcp-card .button {
+  min-width: 92px;
+  justify-content: center;
+}
+
+.mcp-level {
+  flex-wrap: wrap;
+}
+
+.mcp-level > .item-text {
+  flex-basis: 160px;
+}
+
+.mcp-level > .combo-box {
+  width: 270px;
+}

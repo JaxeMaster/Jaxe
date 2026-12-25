@@ -39,6 +39,9 @@ $p = Start-Process .\jaxe-launcher.exe -ArgumentList '-NoGui' -PassThru; $null =
 
 `Start-Process -Wait` would also wait for the game that `-NoGui` starts.
 
+**Coding assistants.** With `-Mcp Read`, `Settings` or `Play` the program is an MCP server on standard input and output, for
+Claude Code, Codex and others. Players add it on the System page. [MCP.md](MCP.md) says what an assistant can do and see.
+
 **Preview.** In a browser, and on macOS, the window runs on sample data with no backend and is labelled *Preview*. On
 macOS, setting `JAXE_LAUNCHER_ROOT` turns the backend on, to work on a copy of an install. In a browser's console,
 `jaxePreview` plays the other programs: `jaxePreview.outside({ VSync: "On" })`, `jaxePreview.state("missing")`,
@@ -79,7 +82,7 @@ the tests above fail until it is.
 | Folder | What |
 |---|---|
 | `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons |
-| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`. The same name on both sides |
+| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`, `mcp`. The same name on both sides |
 | `src/shell/` | Sidebar, title bar, help panel, launch dock, questions, keyboard |
 | `src/pages/`, `src/controls/` | Pages and setting rows, and what they are made of |
 | `src/state/` | Schema, values, rules of the rows, saving, search, languages; no DOM, so Node tests them as they are |

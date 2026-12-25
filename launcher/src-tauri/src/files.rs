@@ -48,7 +48,8 @@ pub fn write_new(path: &Path, content: &[u8]) -> io::Result<()> {
     write_then(path, content, |temp| patiently(|| move_new(temp, path)))
 }
 
-fn write_then(
+/// Writes a whole file beside `path`, and leaves it to `place` to put that in its place.
+pub fn write_then(
     path: &Path,
     content: &[u8],
     place: impl Fn(&Path) -> io::Result<()>,

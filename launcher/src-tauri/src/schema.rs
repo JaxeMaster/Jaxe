@@ -28,6 +28,7 @@ pub struct Schema {
 #[derive(Deserialize)]
 pub struct Switch {
     pub name: String,
+    pub example: String,
 }
 
 #[derive(Deserialize)]
@@ -55,23 +56,42 @@ pub struct Fix {
 #[derive(Deserialize)]
 pub struct Language {
     pub name: String,
+    /// With its English name, as the row shows it.
+    pub label: String,
     pub code: String,
 }
 
 #[derive(Deserialize)]
 struct Page {
+    key: String,
     sections: Vec<Section>,
 }
 
 #[derive(Deserialize)]
 struct Section {
+    title: String,
     rows: Vec<Row>,
 }
 
 #[derive(Deserialize)]
 struct Row {
     key: String,
+    kind: String,
+    /// The choice "Back to default" takes.
+    base: String,
     choices: Vec<String>,
+}
+
+/// A row and where the window has it.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub page: &'a str,
+    pub section: &'a str,
+    pub key: &'a str,
+    /// `toggle`, `seg`, `combo`, `slider`, `swatch` or `text`.
+    pub kind: &'a str,
+    pub base: &'a str,
+    pub choices: &'a [String],
 }
 
 /// Settings the window shows and changes elsewhere than in a row.
@@ -94,6 +114,22 @@ impl Schema {
             .iter()
             .flat_map(|page| &page.sections)
             .flat_map(|section| &section.rows)
+    }
+
+    /// Every row, in the order of the window.
+    pub fn places(&self) -> impl Iterator<Item = Place<'_>> {
+        self.pages.iter().flat_map(|page| {
+            page.sections.iter().flat_map(|section| {
+                section.rows.iter().map(|row| Place {
+                    page: &page.key,
+                    section: &section.title,
+                    key: &row.key,
+                    kind: &row.kind,
+                    base: &row.base,
+                    choices: &row.choices,
+                })
+            })
+        })
     }
 
     /// The keys the window gets to see: those with a row, and the few others it shows. A list of what is allowed,
@@ -160,7 +196,7 @@ pub fn user_switches(value: &str) -> String {
         .join(";")
 }
 
-/// `schema/places.json`: the switches of the engine whose value is a file or a folder.
+/// `schema/places.json`: the switches of the engine whose value is a file, a folder or an address.
 #[derive(Deserialize)]
 struct Places {
     /// How their names end.
@@ -230,6 +266,9 @@ mod tests {
             "JAXE_CAPTURE=near",
             "JAXE_EMIT_DUMP=near",
             "JAXE_UPLOAD_JOURNAL=near.bin",
+            "JAXE_COOP_PEER=203.0.113.9",
+            "jaxe_coop_peer=example",
+            "JAXE_COOP_BIND=0.0.0.0",
         ] {
             let now = format!(r"JAXE_VSYNC=1; {place} ;JAXE_DATA_DIR=D:\jaxe");
             assert_eq!(new_places(BEFORE, &now), [place.trim()], "{place}");

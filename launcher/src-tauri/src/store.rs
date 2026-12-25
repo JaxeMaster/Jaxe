@@ -183,13 +183,31 @@ impl Store {
         self.path.is_file()
     }
 
-    /// As `settings`, or why the file cannot be read: for those who must not take the defaults for the player's.
-    pub fn current(&self) -> Result<Settings, SaveError> {
+    /// The file, or why it cannot be read.
+    fn document(&self) -> Result<Document, SaveError> {
         match read(&self.path) {
-            Ok(Some(bytes)) => Ok(Settings::read(&Document::decode(&bytes))),
+            Ok(Some(bytes)) => Ok(Document::decode(&bytes)),
             Ok(None) => Err(SaveError::Missing),
             Err(error) if is_busy(&error) => Err(SaveError::Busy),
             Err(_) => Err(SaveError::Failed),
+        }
+    }
+
+    /// As `settings`, or why the file cannot be read: for those who must not take the defaults for the player's.
+    pub fn current(&self) -> Result<Settings, SaveError> {
+        self.document().map(|document| Settings::read(&document))
+    }
+
+    /// The lines of these keys as they are, none without a file. For what must stay private, a file that cannot be read
+    /// is not the same as one without them.
+    pub fn private(&self, keys: &[&str]) -> Result<Vec<String>, SaveError> {
+        match self.document() {
+            Ok(file) => {
+                let values = keys.iter().filter_map(|key| file.get(key));
+                Ok(values.map(str::to_owned).collect())
+            }
+            Err(SaveError::Missing) => Ok(vec![]),
+            Err(error) => Err(error),
         }
     }
 

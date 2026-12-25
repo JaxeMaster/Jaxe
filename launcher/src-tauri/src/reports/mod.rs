@@ -27,6 +27,7 @@ mod login;
 mod logs;
 mod look;
 mod private;
+mod reading;
 mod relay;
 mod save;
 mod timeline;
@@ -34,6 +35,8 @@ mod timeline;
 use bundle::Bundle;
 use private::Shield;
 use relay::{About, Relay};
+
+pub use reading::Reading;
 
 /// A pattern of the area, compiled at its first use.
 macro_rules! pattern {

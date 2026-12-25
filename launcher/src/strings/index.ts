@@ -5,6 +5,7 @@ import app from "./app.json" with { type: "json" };
 import fixes from "./fixes.json" with { type: "json" };
 import hardware from "./hardware.json" with { type: "json" };
 import launch from "./launch.json" with { type: "json" };
+import mcp from "./mcp.json" with { type: "json" };
 import neural from "./neural.json" with { type: "json" };
 import play from "./play.json" with { type: "json" };
 import reports from "./reports.json" with { type: "json" };
@@ -30,4 +31,5 @@ export const strings: Readonly<Record<string, string>> = {
   ...updates,
   ...tune,
   ...reports,
+  ...mcp,
 };

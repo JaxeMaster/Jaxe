@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::ctx::Ctx;
 use crate::launch::Run;
+use crate::settings::Settings;
 use crate::start::select_engine;
 
 /// The setting `lens_flare_intensity` of the game.
@@ -23,15 +24,19 @@ pub const LENS: &str = "JAXE_STARBURST";
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Selected {
     /// The older engine for RX 6000 cards runs: `Test-OldEngine`.
-    old: bool,
-    lens: bool,
-    flare: bool,
+    pub old: bool,
+    pub lens: bool,
+    pub flare: bool,
 }
 
 pub fn selected(ctx: &Ctx) -> Selected {
-    let settings = ctx.settings();
-    let hardware = ctx.machine.for_rules(&settings);
-    let engine = select_engine(&ctx.install, &hardware, &settings, Run::Preview);
+    selected_by(ctx, &ctx.settings())
+}
+
+/// The engine that these settings would start.
+pub fn selected_by(ctx: &Ctx, settings: &Settings) -> Selected {
+    let hardware = ctx.machine.for_rules(settings);
+    let engine = select_engine(&ctx.install, &hardware, settings, Run::Preview);
     Selected {
         old: engine == ctx.install.rx6000_engine(),
         lens: knows(&engine, LENS),

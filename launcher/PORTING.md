@@ -144,6 +144,7 @@ does not know is an error.
 | `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7505, 1942, 5001 | – | **Done** |
 | `JAXE_LAUNCHER_READY` | Event set for `jaxe Launcher.exe` once the window is up | 19 | – | **Done** in `updates/ready.rs` |
 | `JAXE_REPORT_URL` | Another address for reports | 270 | – | **Done** |
+| `-Mcp Read\|Settings\|Play` | Serves coding assistants over standard input and output, see [MCP.md](MCP.md) | – | – | **Done** in `mcp/`, only in this launcher |
 
 This launcher is a program with a window, so a command prompt does not wait for it. A script that needs the end or the
 exit code starts it with `start /wait` or `Start-Process -Wait -PassThru`.
@@ -320,6 +321,9 @@ What the player can notice, or what matters when both launchers work on one inst
   is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.
   `jaxe.ps1` counts it as handled before it sends or saves. *Cancel* once either has begun is final here too.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
+- **Coding assistants** can use this launcher: `-Mcp` makes it an MCP server without a window ([MCP.md](MCP.md)). It
+  changes settings by the rules of the window, reads logs only through the redaction of reports, and saves no switch that
+  names a file, a folder or an address, as there is nobody to ask.
 - **Not ported**: the built-in translated notes of the 2026.12.09 releases, the archive with an engine of its own for
   `-IrradianceLimit`, and `Get-OtterRR` (its row is switched off).
 - **Kept although it is odd**, so that both launchers can read each other's files: the recipe of a start has

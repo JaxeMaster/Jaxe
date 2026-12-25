@@ -33,11 +33,12 @@ use crate::ctx::Ctx;
 use crate::launch::Run;
 use crate::settings::Settings;
 use crate::store::SaveError;
+use crate::text::Text;
 use crate::ui::{Done, Ui};
 use crate::{job, saves, text, title};
 
 pub use engine::{runs_old_engine, select_engine, use_engine, wants_package};
-pub use follow::Game;
+pub use follow::{Game, end_games, engines, games};
 pub use run::{How, Started, start};
 pub use sync::sync_from_game;
 
@@ -46,6 +47,20 @@ pub fn ready(ctx: &Ctx, ui: &dyn Ui, settings: &Settings) -> Done<bool> {
     let hardware = ctx.machine.for_rules(settings);
     let engine = select_engine(&ctx.install, &hardware, settings, Run::Play);
     Ok(follow::ready_with(ctx, ui, settings, &engine)?.is_some())
+}
+
+/// What a start with these settings lacks. `ready` without a question or a change.
+pub fn missing(ctx: &Ctx, settings: &Settings) -> Vec<Text> {
+    let hardware = ctx.machine.for_rules(settings);
+    let engine = select_engine(&ctx.install, &hardware, settings, Run::Play);
+    let game = title::current(&ctx.install, settings)
+        .is_some_and(|(dir, title)| dir.join(title.exe).is_file());
+    let root = ctx.install.root.display();
+    let no_engine = (!engine.is_file()).then(|| text!("start.noEngine", &root));
+    no_engine
+        .into_iter()
+        .chain((!game).then(|| text!("start.noGame")))
+        .collect()
 }
 
 /// Keeps settings of a start in `jaxe.ini`, which is made when there is none, as `Save-Settings` does.

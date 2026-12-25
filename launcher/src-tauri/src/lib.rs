@@ -23,6 +23,7 @@ mod addons;
 mod backend;
 mod fixes;
 mod job;
+mod mcp;
 mod net;
 mod neural;
 mod open;
@@ -55,12 +56,18 @@ fn is_preview() -> bool {
 }
 
 pub fn run() -> ExitCode {
+    let words = std::env::args_os().skip(1);
+    let words: Vec<_> = words
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    if let Some(level) = cli::mcp(&words) {
+        return mcp::serve::run(level).into();
+    }
     let preview = is_preview();
     let line = if preview {
         Line::default()
     } else {
-        let words = std::env::args_os().skip(1);
-        let line = Line::parse(words.map(|word| word.to_string_lossy().into_owned()));
+        let line = Line::parse(words);
         match start::windowless::check(line) {
             Ok(line) if line.is_windowless() => return start::windowless::run(&line).into(),
             Ok(line) => line,

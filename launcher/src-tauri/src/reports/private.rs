@@ -187,6 +187,15 @@ impl Shield {
         Self::new(&Names::here())
     }
 
+    /// Hides these values too, wherever they are. One or two letters are no secret and in every word.
+    pub fn hiding(mut self, values: &[String]) -> Self {
+        let values = values.iter().map(|value| value.trim());
+        let long = values.filter(|value| value.chars().count() > 2);
+        self.names
+            .extend(long.map(|value| (any_case(&regex::escape(value)), REDACTED)));
+        self
+    }
+
     /// `Protect-ReportText`: for text that leaves the PC.
     pub fn text(&self, text: &str) -> String {
         let mut parts = secret_parts(text);

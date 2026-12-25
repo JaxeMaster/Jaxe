@@ -1,6 +1,7 @@
 //! The command line, with the parameters of `jaxe.ps1` and PowerShell's way of writing them: `-Tune 60`, `-tune:60`,
 //! `-T 60`, `-NoGui:$false`, and `60` alone for the first of the parameters with a place.
 
+use crate::mcp::Level;
 use crate::text;
 use crate::text::Text;
 
@@ -58,6 +59,23 @@ const PARAMETERS: [(&str, Kind); 10] = [
     ("PortableSave", Kind::Text),
     ("PreviewLaunch", Kind::Switch),
 ];
+
+/// `-Mcp <level>`, a parameter that only this launcher has: it serves coding assistants (`mcp/serve.rs`). It has no place
+/// and no short form, and goes with no other parameter. An assistant's program reads what the launcher prints and nobody
+/// sees a message box, so it is looked for first and what is wrong with it is told in one line. `None` without it.
+pub fn mcp(words: &[String]) -> Option<Result<Level, &'static str>> {
+    const USE: &str = "-Mcp needs a level and nothing else: -Mcp Read, -Mcp Settings or -Mcp Play.";
+    let is_it =
+        |word: &String| named(word).is_some_and(|(name, _)| name.eq_ignore_ascii_case("Mcp"));
+    let at = words.iter().position(is_it)?;
+    let (_, value) = named(&words[at])?;
+    let level = match (value, words) {
+        (Some(level), [_]) => level,
+        (None | Some(""), [_, level]) if at == 0 => level,
+        _ => return Some(Err(USE)),
+    };
+    Some(Level::parse(level).ok_or(USE))
+}
 
 /// What is wrong with a value is told without the value: it can be anything, and the message can end up in a report.
 impl Line {
@@ -258,6 +276,40 @@ mod tests {
         let places = parse("abc -NoGui -Tune 0 Export").unwrap();
         assert_eq!(places.save_identity, "abc");
         assert_eq!(places.portable_save, Some(PortableSave::Export));
+    }
+
+    #[test]
+    fn a_server_for_assistants_needs_a_level_and_nothing_else() {
+        let mcp = |line: &str| {
+            let words: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+            super::mcp(&words)
+        };
+        for (line, level) in [
+            ("-Mcp Read", Level::Read),
+            ("-mcp settings", Level::Settings),
+            ("--mcp:PLAY", Level::Play),
+            ("-Mcp: Play", Level::Play),
+        ] {
+            assert_eq!(mcp(line), Some(Ok(level)), "{line}");
+        }
+        for line in [
+            "-Mcp",
+            "-Mcp:",
+            "-Mcp All",
+            "-Mcp:Read Play",
+            "-Mcp Read -NoGui",
+            "-NoGui -Mcp Read",
+            "Read -Mcp",
+            "-Mcp -Mcp",
+        ] {
+            assert!(matches!(mcp(line), Some(Err(_))), "{line}");
+        }
+        for line in ["", "-NoGui", "Mcp", "-McpX Read", "-SaveIdentity Mcp"] {
+            assert_eq!(mcp(line), None, "{line}");
+        }
+        // Not a parameter among the others, whose short forms and places stay as they are.
+        assert!(parse("-Mc Read").is_err());
+        assert_eq!(parse("Read").unwrap_err(), parse("x").unwrap_err());
     }
 
     #[test]
