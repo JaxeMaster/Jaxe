@@ -828,6 +828,73 @@ pub(super) fn clear_wheel() {
     *wheel() = Wheel::default();
 }
 
+/// Whether the button window messages call `vk` is down now. `GetAsyncKeyState` names the
+/// physical buttons and messages the logical ones, which differ with swapped buttons.
+pub(super) fn button_down(vk: u8) -> bool {
+    let physical = match vk {
+        1 if buttons_swapped() => 2,
+        2 if buttons_swapped() => 1,
+        _ => vk,
+    };
+    physical_button_down(physical)
+}
+
+#[cfg(not(test))]
+fn buttons_swapped() -> bool {
+    // SAFETY: plain system setting query.
+    unsafe { wm::GetSystemMetrics(wm::SM_SWAPBUTTON) != 0 }
+}
+
+#[cfg(not(test))]
+fn physical_button_down(vk: u8) -> bool {
+    // SAFETY: plain virtual-key query.
+    (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0
+}
+
+/// The mouse in tests: whether its buttons are swapped, and one bit per physical button down.
+#[cfg(test)]
+pub(super) static TEST_MOUSE: (AtomicBool, AtomicU32) =
+    (AtomicBool::new(false), AtomicU32::new(0));
+
+#[cfg(test)]
+fn buttons_swapped() -> bool {
+    TEST_MOUSE.0.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+fn physical_button_down(vk: u8) -> bool {
+    TEST_MOUSE.1.load(Ordering::Relaxed) & (1 << vk) != 0
+}
+
+#[test]
+fn one_click_is_one_button_with_swapped_and_unswapped_mouse_buttons() {
+    const NAME: &str = concat!(
+        "modules::gameinput::mnk::",
+        "one_click_is_one_button_with_swapped_and_unswapped_mouse_buttons"
+    );
+    if alone(NAME, None, &[]).is_none() {
+        return;
+    }
+    let held = || [1, 2, 4].map(|vk| mouse_or_wheel_held(vk, None, false, false, false));
+    // Physical button, the message Windows sends for it, the bindings' Mouse1, Mouse2, Mouse3.
+    for (swapped, physical, down, up, expected) in [
+        (false, 1, wm::WM_LBUTTONDOWN, wm::WM_LBUTTONUP, [true, false, false]),
+        (false, 2, wm::WM_RBUTTONDOWN, wm::WM_RBUTTONUP, [false, true, false]),
+        (true, 1, wm::WM_RBUTTONDOWN, wm::WM_RBUTTONUP, [false, true, false]),
+        (true, 2, wm::WM_LBUTTONDOWN, wm::WM_LBUTTONUP, [true, false, false]),
+        (true, 4, wm::WM_MBUTTONDOWN, wm::WM_MBUTTONUP, [false, false, true]),
+    ] {
+        TEST_MOUSE.0.store(swapped, Ordering::Relaxed);
+        TEST_MOUSE.1.store(1 << physical, Ordering::Relaxed);
+        assert_eq!(held(), expected, "polled, {physical} swapped={swapped}");
+        note_button(down, 0);
+        assert_eq!(held(), expected, "and with its message, {physical} swapped={swapped}");
+        TEST_MOUSE.1.store(0, Ordering::Relaxed);
+        note_button(up, 0);
+        assert_eq!(held(), [false; 3]);
+    }
+}
+
 pub(super) fn mouse_or_wheel_held(
     vk: u8,
     wheel_key: Option<u8>,
@@ -837,10 +904,10 @@ pub(super) fn mouse_or_wheel_held(
 ) -> bool {
     match vk {
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        1 => !swallow_lmb && ((unsafe { GetAsyncKeyState(1) }) < 0 || latched(1)),
-        2 => !swallow_rmb && ((unsafe { GetAsyncKeyState(2) }) < 0 || latched(2)),
-        4 => !swallow_mmb && ((unsafe { GetAsyncKeyState(4) }) < 0 || latched(4)),
-        5 | 6 => (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0 || latched(vk),
+        1 => !swallow_lmb && (button_down(1) || latched(1)),
+        2 => !swallow_rmb && (button_down(2) || latched(2)),
+        4 => !swallow_mmb && (button_down(4) || latched(4)),
+        5 | 6 => button_down(vk) || latched(vk),
         _ => false,
     }
 }
@@ -2382,11 +2449,11 @@ pub(super) fn sample(keys: &[super::KeyState]) -> Option<PadState> {
                 };
                 MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)
             });
-            // SAFETY: plain virtual-key query.
-            let down = (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0;
             if is_mouse_button(vk) {
-                down || latched(vk)
+                button_down(vk) || latched(vk)
             } else {
+                // SAFETY: plain virtual-key query.
+                let down = (unsafe { GetAsyncKeyState(i32::from(vk)) }) < 0;
                 down || keys.iter().any(|key| key.virtual_key == vk)
             }
         }

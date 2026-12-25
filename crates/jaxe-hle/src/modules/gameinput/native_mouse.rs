@@ -1735,9 +1735,7 @@ pub fn apply_effective_capture(
     capture: bool,
     swallow_lmb: bool,
 ) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor;
     let capture = capture && native_mouse_enabled();
     let prev = CAPTURED.swap(capture, Ordering::SeqCst);
@@ -1756,14 +1754,9 @@ pub fn apply_effective_capture(
     };
     if capture {
         LAST_LOOK_PULL_US.store(now().max(1), Ordering::Relaxed);
-        // SAFETY: plain virtual key queries so clicking in cannot misfire.
-        let (lmb_down, rmb_down, mmb_down) = unsafe {
-            (
-                GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0,
-                GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0,
-                GetAsyncKeyState(i32::from(VK_MBUTTON)) < 0,
-            )
-        };
+        // So that clicking in cannot misfire.
+        let [lmb_down, rmb_down, mmb_down] =
+            [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|vk| mnk::button_down(vk as u8));
         let (sw_lmb, sw_rmb, sw_mmb) =
             swallow_on_capture(swallow_lmb, lmb_down, rmb_down, mmb_down);
         SWALLOW_LMB.store(sw_lmb, Ordering::Relaxed);
@@ -2325,7 +2318,7 @@ fn effective_base_triggers(
 /// mouse triggers/buttons, radial weapon wheel, and pause/map UI pulses).
 pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> PadOverlay {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+        VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     };
 
     if !native_mouse_enabled() {
@@ -2383,16 +2376,10 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     // Serialize the physical snapshot with button messages so an old "up"
     // sample cannot consume a new press.
     let mut ui = lock(&UI_STATE);
-    // SAFETY: plain async key state queries for button release / entry-exit swallow.
-    let (phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2) = unsafe {
-        (
-            GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_MBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_XBUTTON1)) < 0,
-            GetAsyncKeyState(i32::from(VK_XBUTTON2)) < 0,
-        )
-    };
+    // For button release / entry-exit swallow.
+    let [phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2] =
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .map(|vk| mnk::button_down(vk as u8));
 
     let ui_mode = if focused.is_some() {
         resolve_ui_mode(menu_open, menu_mouse_enabled(), map_active, in_menu)
