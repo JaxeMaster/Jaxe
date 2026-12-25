@@ -100,7 +100,8 @@
         { "id": "controlHeight", "var": "--control-height", "type": "number", "unit": "px", "min": 34, "max": 46, "step": 1, "default": 38 },
         { "id": "controlWidth", "var": "--control-width", "type": "number", "unit": "px", "min": 240, "max": 360, "step": 10, "default": 340 },
         { "id": "contentWidth", "var": "--content-width", "type": "number", "unit": "px", "min": 720, "max": 2400, "step": 20, "default": 1120 },
-        { "id": "contentAlign", "attr": "data-content-align", "type": "choice", "choices": ["center", "left"], "default": "center" }
+        { "id": "contentAlign", "attr": "data-content-align", "type": "choice", "choices": ["center", "left"], "default": "center" },
+        { "id": "everyday", "attr": "data-everyday", "type": "choice", "choices": ["shown", "hidden"], "default": "shown" }
       ]
     },
     {

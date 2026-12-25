@@ -72,8 +72,8 @@ test("theme and language are never counted or reset, other rows are", () => {
 
 test("rows that would do nothing are off and say why", () => {
   const quality = row("UpscaleQuality");
-  assert.deepEqual(availability(quality, { Upscaler: "Off" }), { enabled: false, resets: true });
-  assert.equal(availability(quality, { Upscaler: "FSR" }).enabled, true);
+  assert.deepEqual(availability(quality, { Upscaler: "Off" }), { enabled: false, why: "app.noUpscaler", resets: true });
+  assert.deepEqual(availability(quality, { Upscaler: "FSR" }), { enabled: true, resets: true });
   const optimizer = row("ShaderOptimizer");
   assert.equal(availability(optimizer, { Extra: "JAXE_A=1; jaxe_probe_opt=1" }).why, "probe.override");
   assert.equal(availability(optimizer, { Extra: "JAXE_PROBE_OPTIONAL=1" }).enabled, true);

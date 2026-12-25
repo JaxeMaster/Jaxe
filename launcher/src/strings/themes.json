@@ -176,6 +176,7 @@
   "themes.token.controlWidth": "Width of lists and sliders",
   "themes.token.contentWidth": "Greatest width of the page",
   "themes.token.contentAlign": "Place of the page",
+  "themes.token.everyday": "Everyday settings on the Play page",
   "themes.token.animations": "Animations",
   "themes.token.speed": "Speed of animations",
   "themes.choice.look.legacy": "Legacy",
@@ -198,6 +199,8 @@
   "themes.choice.dock.top": "Top",
   "themes.choice.contentAlign.center": "Centred",
   "themes.choice.contentAlign.left": "Left",
+  "themes.choice.everyday.shown": "Shown",
+  "themes.choice.everyday.hidden": "Hidden",
   "themes.choice.animations.on": "On",
   "themes.choice.animations.off": "Off"
 }

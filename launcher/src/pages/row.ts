@@ -95,6 +95,8 @@ export function settingRow(app: App, row: Row): View {
   const line = h("p", { class: "row-hint", attrs: { id: about } });
 
   const own = rowHelp(app, row.key);
+  // Every row's button has the same name; this says whose help it is.
+  own.more.setAttribute("aria-describedby", label);
   const under = each("under", row.key).map((extra) => extra(app));
 
   const element = h(

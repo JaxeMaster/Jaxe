@@ -7,6 +7,7 @@ import { t } from "../../state/i18n.ts";
 import type { Area } from "../area.ts";
 import { hardwareCard } from "../hardware/card.ts";
 import { tuneCard } from "../tune/card.ts";
+import { everydaySection } from "./everyday.ts";
 import { folderCard } from "./folder.ts";
 import { startGamepad } from "./gamepad.ts";
 import { profileSection } from "./profiles.ts";
@@ -31,10 +32,10 @@ export function quickSetup(app: App): View {
 const columns = (...parts: View[][]): HTMLElement => h("div", { class: "play-columns" }, ...parts.map((views) => h("div", {}, ...views.map((view) => view.element))));
 
 function page(app: App): View {
-  const [folder, hardware, profiles, quick, session, setups] = [folderCard(app), hardwareCard(app), profileSection(app), quickSetup(app), sessionCard(app), setupsCard(app)];
-  const views = [folder, hardware, profiles, quick, session, setups];
+  const [folder, hardware, profiles, everyday, quick, session, setups] = [folderCard(app), hardwareCard(app), profileSection(app), everydaySection(app), quickSetup(app), sessionCard(app), setupsCard(app)];
+  const views = [folder, hardware, profiles, everyday, quick, session, setups];
   return {
-    element: h("div", { class: "play-page" }, columns([folder], [hardware]), profiles.element, columns([quick, session], [setups])),
+    element: h("div", { class: "play-page" }, columns([folder], [hardware]), profiles.element, everyday.element, columns([quick, session], [setups])),
     sync: () => views.forEach((view) => view.sync()),
     close: () => views.forEach((view) => view.close?.()),
   };

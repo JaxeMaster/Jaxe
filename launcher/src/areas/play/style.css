@@ -90,6 +90,101 @@
   font-size: var(--f12-5);
 }
 
+/* The everyday settings: the rows of their pages, closer together and two beside each other. */
+.play-everyday {
+  container: everyday / inline-size;
+}
+
+.play-everyday-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 var(--s4);
+  margin-block: calc(-4px * var(--space));
+  color: var(--faint);
+  font-size: var(--f12-5);
+}
+
+.play-everyday-pages > span {
+  margin-right: var(--s4);
+}
+
+.play-everyday-pages .button {
+  min-height: calc(var(--button) - 8px);
+  padding: 0 var(--s8);
+  font-size: var(--f12-5);
+}
+
+.play-everyday-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  padding: var(--s6) 0;
+}
+
+/* A list is narrower here, but no wider than the theme has it, and grows with the text. */
+.play-everyday-rows .combo-box {
+  width: min(var(--control-width), 15em);
+}
+
+/* The choices need no more than their own width here, so that the name beside them keeps its room. */
+.play-everyday-rows .seg {
+  min-width: 0;
+}
+
+.play-everyday-rows .seg-item {
+  padding: 0 var(--s8);
+}
+
+/* With no line of text under it, a name stays beside its control in smaller windows than on a settings page. */
+.play-everyday-rows .row {
+  min-height: calc(var(--control) + 14px * var(--space));
+  grid-template: "text control more" auto "help help help" auto / minmax(0, 1fr) auto auto;
+  padding-block: calc(7px * var(--space));
+  row-gap: 0;
+}
+
+.play-everyday-rows .row-control {
+  justify-content: flex-end;
+}
+
+.play-everyday-rows .row-control .toggle {
+  flex-direction: row;
+}
+
+/* Two rows beside each other have no line between them, and the mark under the pointer is a box of its own. */
+.play-everyday .card.play-everyday-rows .row::after {
+  content: none;
+}
+
+.play-everyday .card.play-everyday-rows .row::before {
+  inset: 0 var(--s6);
+  border-radius: var(--r2);
+}
+
+.play-everyday-rows .row .row-text {
+  margin-right: var(--s16);
+}
+
+/* Only why a setting is off stays under its name; the rest is in its help. */
+.play-everyday-rows .row-hint:not(.whole) {
+  display: none;
+}
+
+/* This page has no help panel, so each row unfolds its own, in a window of any size. */
+.play-everyday-rows .row-more {
+  display: inline-flex;
+  min-height: calc(var(--control) - 6px);
+  width: calc(var(--control) - 6px);
+  margin-left: var(--s4);
+}
+
+.play-everyday-rows .row-help {
+  display: block;
+  padding: var(--s8) 0 var(--s6);
+}
+
 .play-profiles {
   display: grid;
   /* The last name is the longest, and "your card" can stand beside it. */
@@ -281,6 +376,33 @@
 @container body (width < 860px) {
   .play-columns {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Beside each other only where a name and its control have room in half of the card: 945px at the normal text size. */
+@container everyday (width < 70em) {
+  .play-everyday-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Too narrow for that as well, 513px at the normal text size: the name goes above its control. */
+@container everyday (width < 38em) {
+  .play-everyday-rows .row {
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: var(--s6);
+  }
+
+  .play-everyday-rows .row .row-text {
+    margin-right: 0;
+  }
+
+  .play-everyday-rows .row-control {
+    justify-content: flex-start;
+  }
+
+  .play-everyday-rows .row-control .toggle {
+    flex-direction: row-reverse;
   }
 }
 

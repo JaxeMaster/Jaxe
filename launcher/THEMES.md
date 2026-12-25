@@ -154,6 +154,7 @@ variable or the attribute of `<html>` for use in `css`, and for the image what d
 | `controlWidth` | Width of lists and sliders | 240 to 360 px | 340 px | `--control-width` |
 | `contentWidth` | Greatest width of the page | 720 to 2400 px | 1120 px | `--content-width` |
 | `contentAlign` | Place of the page | `center`, `left` | `center` | `data-content-align` |
+| `everyday` | Everyday settings on the Play page | `shown`, `hidden` | `shown` | `data-everyday` |
 
 ### `motion`
 
@@ -185,6 +186,7 @@ These names are meant for you and stay:
 | Window | `.app`, `.titlebar`, `.search`, `.window-button`, `.body`, `.scroll` (what scrolls), `.page`, `.banner`, `.toast-box`, `.tooltip` |
 | Sidebar | `.sidebar`, `.logo`, `.nav`, `.nav-group` (heading), `.nav-item` (`[aria-current]` is the open page), `.nav-pill` (the mark behind it), `.nav-count`, `.sidebar-foot` |
 | Page | `.page-head`, `.section`, `.eyebrow` (heading of a section), `.card`, `.panel`, `.item`, `.item-icon`, `.tool`, `.chip`, `.note` |
+| Play page | `.play-everyday` (the everyday settings), `.play-everyday-pages` (the ways to their pages), `.play-everyday-rows` (their card) |
 | Setting | `.row` (`[data-key="VSync"]` is one of them), `.row-name`, `.row-hint`, `.row-control`, `.dot` (changed) |
 | Controls | `.button` with `.accent`, `.normal` or `.ghost`, `.toggle`, `.toggle-track`, `.toggle-knob`, `.seg`, `.seg-item`, `.combo`, `.combo-list`, `.combo-option`, `.slider`, `.slider-value`, `.text`, `.check-box` |
 | Help panel | `.inspector`, `.inspector-title`, `.value-box`, `.help` |

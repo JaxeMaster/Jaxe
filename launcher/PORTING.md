@@ -383,6 +383,12 @@ What the player can notice, or what matters when both launchers work on one inst
 - **Jobs.** Long work shows in the dock with a progress line and *Cancel*, not in windows of its own. Messages that need
   no answer are short notices.
 - **Play page.** The game folder is picked, not typed. The page file button is in the hardware card.
+- **Everyday settings.** The Play page also has the rows for resolution, upscaler, upscale quality, frame rate cap, frame
+  generation, the F1 overlay and the startup screens. They are the rows of *Graphics*, *Frame generation* and *System*,
+  not copies: one value, one set of rules, and a change in one place shows in the other. `jaxe.ps1` has them only on their
+  pages. *Upscale quality* says why it is off while the upscaler is Off or Game, there and on *Graphics*; `jaxe.ps1` only greys
+  it out. A theme
+  hides the group with `layout.everyday`.
 - **Reset.** *Reset tab* and *Back to default* also turn an ultrawide size off.
 - **Files of the player** that `jaxe.ps1` would overwrite or delete are kept: changed VISE scripts in
   `bin\yours\scripts`, a foreign `ViceHook.dll` in `mods\yours`. A DLL of the player in the place Neural Rendering

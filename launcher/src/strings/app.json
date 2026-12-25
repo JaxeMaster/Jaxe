@@ -18,6 +18,7 @@
   "app.outsideMany": "Changed outside this window: {0} settings",
   "app.openFailed": "Windows could not open it.",
   "app.help": "About this setting",
+  "app.noUpscaler": "Only has an effect with FSR or XeSS as the upscaler.",
   "app.pages": "Pages",
   "app.clearSearch": "Clear search",
   "app.foundMore": "Tools, fixes, cards and switches: {0} found below.",

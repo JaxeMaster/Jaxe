@@ -107,7 +107,8 @@ export interface Availability {
 /** Whether the row does anything with the other settings as they are. */
 export function availability(row: Row, values: Values): Availability {
   if (row.key === "UpscaleQuality") {
-    return { enabled: !["off", "game"].includes((values.Upscaler ?? "").toLowerCase()), resets: true };
+    const enabled = !["off", "game"].includes((values.Upscaler ?? "").toLowerCase());
+    return { enabled, ...(!enabled && { why: "app.noUpscaler" }), resets: true };
   }
   if (row.key === "ShaderOptimizer" && /(^|;)\s*JAXE_PROBE_OPT=/i.test(values.Extra ?? "")) {
     return { enabled: false, why: "probe.override", resets: true };

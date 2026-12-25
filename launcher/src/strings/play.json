@@ -6,5 +6,8 @@
   "play.prof.RX 6000": "RX 6000\nFSR Quality and compatible shaders on RX 6000.",
   "play.prof.Other": "Other graphics card\nNVIDIA, Intel and other GPUs. Detail follows available memory.",
   "play.fps": "{0} fps",
-  "play.hitches": "≥100 / ≥500 ms"
+  "play.hitches": "≥100 / ≥500 ms",
+  "play.everyday": "Everyday settings",
+  "play.everydayAll": "All settings:",
+  "play.everydayPage": "Opens the {0} page with all of its settings."
 }

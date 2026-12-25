@@ -595,6 +595,14 @@
             "left"
           ],
           "default": "center"
+        },
+        "everyday": {
+          "description": "Everyday settings on the Play page",
+          "enum": [
+            "shown",
+            "hidden"
+          ],
+          "default": "shown"
         }
       }
     },

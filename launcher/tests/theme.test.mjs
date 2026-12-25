@@ -109,7 +109,7 @@ test("every token does something in the styles", () => {
   assert.deepEqual(tokens.filter((token) => token.var && !all.includes(`var(${token.var}`)).map(({ id }) => id), []);
   const choices = tokens.filter((token) => token.attr).flatMap((token) => token.choices.filter((choice) => choice !== token.default).map((choice) => `[${token.attr}="${choice}"]`));
   assert.deepEqual(choices.filter((selector) => !all.includes(selector)), []);
-  const asked = [...all.matchAll(/\[(data-[a-z-]+)="/g)].map((m) => m[1]).filter((name) => /^data-(sidebar|help|dock|content|density|image|animations)/.test(name));
+  const asked = [...all.matchAll(/\[(data-[a-z-]+)="/g)].map((m) => m[1]).filter((name) => /^data-(sidebar|help|dock|content|density|image|animations|everyday)/.test(name));
   assert.deepEqual(asked.filter((name) => !tokens.some((token) => token.attr === name)), []);
 });
 
