@@ -152,7 +152,8 @@ function Invoke-WebRequest($Url, $OutFile, [switch]$UseBasicParsing, $Headers, $
     if ($script:disconnected) { throw 'Connection closed' }
     if (!$OutFile) {
         if ($Url -ne 'https://example.invalid/SHA256SUMS.txt') { throw 'Unexpected checksum request' }
-        return @{ Content = [Text.Encoding]::UTF8.GetBytes("$sum  jaxe-v2026.12.06.13.zip") }
+        $manifest = "$sum  jaxe-v2026.12.06.13.zip`n$('b' * 64) *jaxe-scan-v2026.12.06.13.png`n"
+        return @{ Content = [Text.Encoding]::UTF8.GetBytes($manifest) }
     }
     [IO.File]::Copy($archive, $OutFile)
     if ($script:startDuringDownload) { $script:running = $true }
@@ -177,6 +178,7 @@ function Start-Process($FilePath,$WorkingDirectory,[switch]$PassThru) {
 
 $old = New-Release '2026.12.06.13' 'jaxe-v2026.12.06.13'
 $new = New-Release '2026.12.17.10'
+$new.assets += [pscustomobject]@{ name = 'jaxe-scan-v2026.12.17.10.png' }
 $draft = New-Release '2026.12.18.1'; $draft.draft = $true
 $preview = New-Release '2026.12.19.1'; $preview.prerelease = $true
 $wrong = New-Release '2026.12.12.1' 'v2026.12.12.2'

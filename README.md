@@ -53,6 +53,10 @@ Jaxe includes the launcher and engine. **You’ll need your own copy of a compat
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
 
+To check your download, open **Virus scan** in the release notes and compare the SHA-256
+in the VirusTotal report with `Get-FileHash .\jaxe-v*.zip` in PowerShell. Use the row for
+the ZIP you downloaded. The dated image summarizes that scan. The live results can change.
+
 If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `jaxe Launcher.cmd` from a fresh release folder. Keep blocked files quarantined. For a [launcher report](https://github.com/JaxeMaster/Jaxe/issues/536), include the version, exact detection name and affected filename without personal paths. If Windows blocked an optional mod, include its name and version too.
 
 Allow extra time on first launch and after driver updates. [Compiling shaders in advance](#shaders) is optional.
@@ -564,6 +568,9 @@ Use the same check for NVIDIA 4 GB prereleases with `--tag nvidia-v<version>`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.
+
+Before publishing each patch, [scan the final download](docs/release-scans.md).
+Include the VirusTotal report link, dated results, SHA-256 and a PNG summary when available.
 
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 
