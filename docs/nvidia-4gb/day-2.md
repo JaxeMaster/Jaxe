@@ -81,6 +81,38 @@ A lap can be spoiled from outside: the driver's scheduled task "NVIDIA Shader Co
 takes the PC for idle, which a lap without keyboard or mouse input allows. It used four cores and 5 GB of memory; that lap
 had 56 frames over 100 ms and is not counted. It was the only lap with medium reflections, which showed no clearer water.
 
+## With a cooler card
+
+Later the same day the card held 1,520 to 1,690 MHz at the same 86 °C; what changed in its cooling is not known. One lap each,
+with `JAXE_REFLEX_SLEEP=0`:
+
+| Lap | Average | On the beat (5 ms) | Late by an eighth | Frames over 100 ms |
+|---|---|---|---|---|
+| cap 15 | 14.99 fps | 97 % | 0.7 % | 4 |
+| cap 15, `lod_scale=0.75`, `small_cull_threshold=2` | 14.97 fps | 97 % | 0.7 % | 7 |
+| and textures one level down, streaming `medium` | 14.97 fps | 97 % | 0.9 % | 12 |
+| cap 20 | 18.1 fps | 55 % | 36.7 % | 13 |
+
+- 20 fps is not steady: 15.0 to 16.8 fps in the busy streets.
+- The higher `lod_scale` left the draws a frame as they were (6,146 and 6,145), so little is gained by it.
+- The sharper texture settings showed no difference in pictures taken at the same places of the route.
+
+## White picture above DLSS Performance
+
+With `JAXE_RT=off`, every lit surface was blown out to white at a render size of 736x416 (Balanced), and at 848x480 (Quality)
+white and pink patches built up along the lap. At 640x368 the same views were right.
+
+- Cause: `CS_ScreenProbes_TemporalResolve` (`34fb51b8a0312e82`). The programs that trace its rays are dropped, so it blends
+  leftovers of memory with its own last frame, and one wrong value stays. With that program left out the view was right.
+- Fix: with `JAXE_AMBIENT` set, the stand-in runs in place of the program instead of after it, and the program's other images
+  are set to zero. Without `JAXE_AMBIENT` the program still runs and the fault is still there.
+- Checked by pictures: Balanced and Performance parked, and 24 places of one lap at Quality. No white or pink patches.
+- Left: at Balanced a blue tint in some glossy windows. Its cause is not known.
+- Not measured: the frame times with the fix. The one lap with it (14.43 fps, 69 % on the beat) ran with 0.5 GB of free memory
+  beside a game download. Before the fix, a lap at Quality gave 14.97 fps, 96 % on the beat and 8 frames over 100 ms.
+- The unit tests were not run on this change.
+- Profile from here on: `UpscaleQuality=Quality`, `lod_scale=0.75`, `small_cull_threshold=2`, the rest as above.
+
 ## What limits the parked frame
 
 - The card. More recorder threads (8), an earlier start order and two shadow cascades changed nothing (61 to 64 ms).
