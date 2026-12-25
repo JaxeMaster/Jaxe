@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value, json};
 
-use crate::files::{TempDir, sha256};
+use crate::files::{TempDir, patiently, sha256};
 use crate::hardware::{Gen, Hardware};
 use crate::ini::Document;
 use crate::launch::{Opti, Plan, Run};
@@ -28,8 +28,18 @@ use super::super::pins::{File, PINS, Pins};
 use super::super::prepare::Start;
 use super::super::{Kit, opti, sync, under};
 
-fn leak(text: String) -> &'static str {
+pub fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
+}
+
+/// Of a text with a character for each byte.
+pub fn bytes(text: &str) -> Vec<u8> {
+    text.chars().map(|c| c as u8).collect()
+}
+
+/// A folder in the steps. A backslash would mean something else in JSON, and Windows takes both.
+fn place(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// A zip with these files.
@@ -38,7 +48,7 @@ pub fn zip(files: &[(&str, &str)]) -> Vec<u8> {
     let options = zip::write::SimpleFileOptions::default();
     for (name, content) in files {
         zip.start_file(*name, options).unwrap();
-        zip.write_all(content.as_bytes()).unwrap();
+        zip.write_all(&bytes(content)).unwrap();
     }
     zip.finish().unwrap().into_inner()
 }
@@ -84,10 +94,10 @@ impl Packages {
             xess: file("xess.zip", PINS.xess),
             anr: file("anr.zip", PINS.anr),
             native: file("native.zip", PINS.native),
-            native_dll: sha(self.native_dll.as_bytes()),
-            native_extractor: sha(self.native_extractor.as_bytes()),
-            extractor: sha(self.extractor.as_bytes()),
-            inputs: [sha(self.input.as_bytes()), PINS.inputs[1]],
+            native_dll: sha(&bytes(self.native_dll)),
+            native_extractor: sha(&bytes(self.native_extractor)),
+            extractor: sha(&bytes(self.extractor)),
+            inputs: [sha(&bytes(self.input)), PINS.inputs[1]],
         }
     }
 }
@@ -285,7 +295,7 @@ impl Twin {
     fn new(case: &Case) -> Self {
         let dir = TempDir::new("twin").unwrap();
         // The temporary folder of macOS is behind a link, which only one side would resolve.
-        let real = dir.path().canonicalize().unwrap();
+        let real = testing::real(dir.path());
         for name in ["packages", "a", "a-local", "b/bin", "b-local"] {
             fs::create_dir_all(real.join(name)).unwrap();
         }
@@ -314,13 +324,15 @@ impl Twin {
 
     /// The case for the other side, whose install is `a`.
     fn for_powershell(&self, case: &Case) -> Value {
-        let real = self.dir.path().canonicalize().unwrap();
-        let root = real.join("a").display().to_string();
-        let shared = real.join("packages").display().to_string();
+        let real = testing::real(self.dir.path());
+        let root = real.join("a");
+        let shared = place(&real.join("packages"));
         let pins = &self.kit.pins;
         let file = |f: &File| json!({ "Ver": f.version, "Url": f.url, "Sha": f.sha });
         let steps = json!(case.steps).to_string();
-        let steps = steps.replace("{root}", &root).replace("{shared}", &shared);
+        let steps = steps
+            .replace("{root}", &place(&root))
+            .replace("{shared}", &shared);
         json!({
             "name": case.name,
             "root": root,
@@ -360,15 +372,15 @@ impl Twin {
         let value = match text("op") {
             "write" => {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
-                let bytes: Vec<_> = text("text").chars().map(|c| c as u8).collect();
-                fs::write(path, bytes).unwrap();
+                fs::write(path, bytes(text("text"))).unwrap();
                 Value::Null
             }
             "remove" => {
                 if path.is_dir() {
                     fs::remove_dir_all(path).unwrap();
                 } else if path.exists() {
-                    fs::remove_file(path).unwrap();
+                    // Windows keeps the file of a program for a moment after it ended.
+                    patiently(|| fs::remove_file(&path)).unwrap();
                 }
                 Value::Null
             }
@@ -492,8 +504,8 @@ fn files(root: &Path) -> BTreeMap<String, String> {
 fn alike(value: &Value, root: &str) -> Value {
     match value {
         Value::String(s) => {
-            let s = s.replace("\r\n", "\n").replace(root, "{root}");
-            json!(s.replace('\\', "/"))
+            let s = s.replace("\r\n", "\n").replace('\\', "/");
+            json!(s.replace(&root.replace('\\', "/"), "{root}"))
         }
         Value::Number(n) => json!(n.to_string()),
         Value::Bool(b) => json!(if *b { "True" } else { "False" }),
@@ -587,19 +599,19 @@ pub fn compare(cases: &[Case]) -> BTreeMap<String, Vec<Value>> {
     let mut wrong = vec![];
     for (twin, case) in twins.iter().zip(cases) {
         IS_RUNNING.set(false);
-        let real = twin.dir.path().canonicalize().unwrap();
+        let real = testing::real(twin.dir.path());
         let mut ours = vec![];
         for (i, step) in case.steps.iter().enumerate() {
-            let place = twin.kit.root.display().to_string();
-            let shared = real.join("packages").display().to_string();
-            let step = step.to_string().replace("{root}", &place);
+            let root = twin.kit.root.display().to_string();
+            let shared = place(&real.join("packages"));
+            let step = step.to_string().replace("{root}", &place(&twin.kit.root));
             let step: Value = serde_json::from_str(&step.replace("{shared}", &shared)).unwrap();
             let raw = &theirs["cases"][case.name][i];
             let mut a = alike(raw, &real.join("a").display().to_string());
             check_mark(&mut a, raw, &twin.dir);
             paragraphs(&mut a);
             let mine = twin.step(&step, a["files"]["amdnr/opened"].is_string());
-            let mut b = alike(&mine, &place);
+            let mut b = alike(&mine, &root);
             check_mark(&mut b, &mine, &twin.dir);
             paragraphs(&mut b);
             check_set(&a);

@@ -73,5 +73,4 @@ $results = foreach ($pick in $given.picks) {
         resolved = $resolved
     }
 }
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 ConvertTo-Json @($results) -Depth 9 -Compress

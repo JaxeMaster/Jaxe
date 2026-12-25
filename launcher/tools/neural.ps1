@@ -10,12 +10,17 @@ param(
 )
 . (Join-Path $PSScriptRoot 'source.ps1')
 Set-StrictMode -Off
+$slash = [IO.Path]::DirectorySeparatorChar
+$isWindowsPc = $slash -eq '\'
+# Each byte as one character. Only PowerShell 7 has it by name.
+$latin1 = [Text.Encoding]::GetEncoding(28591)
 
 if ($Picks) { . (Join-Path $PSScriptRoot 'neural-rows.ps1'); exit }
 
 # The functions write paths with a backslash, which only Windows takes for .NET calls. In this copy of them every text
 # has slashes instead; the test makes both sides' results alike again. Patterns have the backslash twice.
 function Get-Portable($ast, [int]$from = $ast.Extent.StartOffset, [int]$to = $ast.Extent.EndOffset) {
+    if ($isWindowsPc) { return $ast.Extent.Text.Substring($from - $ast.Extent.StartOffset, $to - $from) }
     $kinds = [Management.Automation.Language.StringConstantExpressionAst], [Management.Automation.Language.ExpandableStringExpressionAst]
     $all = $ast.FindAll({ param($n) $n.GetType() -in $kinds -and $n.Extent.Text.Contains('\') }, $true)
     $text = $ast.Extent.Text.Substring($from - $ast.Extent.StartOffset, $to - $from)
@@ -73,11 +78,13 @@ foreach ($name in @($pinNames.Values | ForEach-Object { "${_}Ver", "${_}Url", "$
 function Unblock-File { }
 function Start-Sleep { }
 # On macOS the real ones look up the owner of each file, which takes a tenth of a second.
+if (!$isWindowsPc) {
 function New-Item($Path, $ItemType, [switch]$Force) { [IO.Directory]::CreateDirectory($Path) }
 function Get-ChildItem($LiteralPath, $Filter = '*', [switch]$File, [switch]$Recurse, $Depth = 0, $ErrorAction) {
     if (![IO.Directory]::Exists($LiteralPath)) { return }
     $options = [IO.EnumerationOptions]@{ RecurseSubdirectories = $Depth -gt 0; MaxRecursionDepth = $Depth }
     [IO.DirectoryInfo]::new($LiteralPath).GetFiles($Filter, $options)
+}
 }
 function Get-OptiFileUsers { }
 function Update-AmdNrStatusCard { }
@@ -89,7 +96,7 @@ function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing, $Headers, $
     [IO.File]::Copy("$($case.packages)/$(($Uri -split '/')[-1])", $OutFile, $true)
 }
 function Start-Process($FilePath, $ArgumentList, $WorkingDirectory, $WindowStyle, [switch]$Wait, [switch]$PassThru) {
-    & chmod +x $FilePath
+    if (!$isWindowsPc) { & chmod +x $FilePath }
     $programArgs = [regex]::Matches("$ArgumentList", '"([^"]*)"') | ForEach-Object { $_.Groups[1].Value }
     & $FilePath @programArgs | Out-Null
     @{ ExitCode = $LASTEXITCODE }
@@ -139,7 +146,7 @@ function ConvertTo-Table($object) {
 function Get-Files {
     $files = [ordered]@{}
     foreach ($path in [IO.Directory]::GetFiles($Root, '*', 'AllDirectories')) {
-        $files[$path.Substring($Root.Length + 1)] = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($path))
+        $files[$path.Substring($Root.Length + 1)] = $latin1.GetString([IO.File]::ReadAllBytes($path))
     }
     $files
 }
@@ -157,7 +164,7 @@ function Invoke-Prepare($step) {
         Game = ConvertTo-Table $step.plan.game
         Summary = ''
         Opti = $step.plan.opti
-        AmdNr = $(if ($step.plan.amdnr) { [pscustomobject]$amdnr })
+        AmdNr = Get-Given $(if ($step.plan.amdnr) { [pscustomobject]$amdnr })
     }
     $script:lastSet = @{}
     if (@(Invoke-Block $l)[-1] -ne 'ready') { return 'cancelled' }
@@ -166,7 +173,7 @@ function Invoke-Prepare($step) {
 function Invoke-Step($step) {
     $path = "$(if ($step.local) { $env:LOCALAPPDATA } else { $Root })/$($step.path)"
     switch ($step.op) {
-        'write' { [void][IO.Directory]::CreateDirectory((Split-Path $path)); [IO.File]::WriteAllText($path, $step.text, [Text.Encoding]::Latin1) }
+        'write' { [void][IO.Directory]::CreateDirectory((Split-Path $path)); [IO.File]::WriteAllText($path, $step.text, $latin1) }
         'remove' { if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force } }
         'age' { [IO.File]::SetLastWriteTimeUtc($path, [DateTime]::UtcNow.AddHours(-$step.hours)) }
         'online' { $script:isOnline = $step.on }
@@ -187,21 +194,21 @@ function Invoke-Step($step) {
     }
 }
 
-$env:TEMP = [IO.Path]::GetTempPath().TrimEnd('/')
+$env:TEMP = [IO.Path]::GetTempPath().TrimEnd('/', '\')
 $results = [ordered]@{}
-foreach ($case in [IO.File]::ReadAllText($Cases) | ConvertFrom-Json) {
+foreach ($case in ([IO.File]::ReadAllText($Cases) | ConvertFrom-Json)) {
     foreach ($p in $pinNames.GetEnumerator()) {
         foreach ($part in 'Ver', 'Url', 'Sha') { Set-Variable "$($p.Value)$part" $case.pins.($p.Key).$part }
     }
     $NativeNrDllSha = $case.pins.NativeDll; $NativeNrExtractorSha = $case.pins.NativeExtractor
     $AmdNrExtractorSha = $case.pins.Extractor; $AmdNrInputSha = $case.pins.Inputs
-    $Root = $case.root; $Bin = "$Root/bin"; $AmdNrDir = "$Root/amdnr"; $OtterDir = "$AmdNrDir/otterrr"; $Exe = "$Bin/jaxe.exe"
+    $Root = $case.root; $Bin = "$Root${slash}bin"; $AmdNrDir = "$Root${slash}amdnr"; $OtterDir = "$AmdNrDir${slash}otterrr"; $Exe = "$Bin${slash}jaxe.exe"
     $env:LOCALAPPDATA = $case.local
     $script:isOnline = $true; $script:isRunning = $false; $script:closing = $false; $script:uiReadyForMsg = $true; $script:nrSkippedSetup = $null
     $script:jobs = [Collections.ArrayList]::new()
     $results[$case.name] = @(foreach ($step in $case.steps) {
         $script:said = [Collections.ArrayList]::new()
-        $value = Invoke-Step $step
+        $value = Get-Given (Invoke-Step $step)
         $seen = [ordered]@{ value = $value; said = $script:said }
         if ($step.op -in 'request', 'update', 'repair', 'sync', 'prepare') {
             $seen.jobs = @($script:jobs | ForEach-Object { "$($_.DisplayName) $($_.JobState) $($_.Description)" })
@@ -210,5 +217,4 @@ foreach ($case in [IO.File]::ReadAllText($Cases) | ConvertFrom-Json) {
         $seen
     })
 }
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 @{ pins = $pins; cases = $results } | ConvertTo-Json -Depth 9 -Compress

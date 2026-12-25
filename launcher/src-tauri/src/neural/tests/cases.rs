@@ -7,7 +7,7 @@ use crate::schema::schema;
 use crate::settings::Settings;
 
 use super::ends::{Files, is_companion};
-use super::twin::{Case, Packages, compare, zip};
+use super::twin::{Case, Packages, bytes, compare, leak, zip};
 
 /// Has every key that a launcher sets, the same keys where they are not to be changed, and text that must survive.
 const NR_INI: &str = "; AMD-NR
@@ -113,7 +113,30 @@ Enabled = auto
  Dxgi = kept
 ";
 
-/// Makes a model: an `NRMODEL1` pack with one entry of four bytes. Refuses a DLL that says so.
+/// A program that makes a model: an `NRMODEL1` pack with one entry of four bytes. Refuses a DLL that says so.
+fn extractor() -> &'static str {
+    program(
+        EXTRACTOR,
+        &EXTRACTOR_ON_WINDOWS.replace("NAME", "CC_SMALL_FP8.bin"),
+    )
+}
+
+fn native_extractor() -> &'static str {
+    program(
+        NATIVE_EXTRACTOR,
+        &EXTRACTOR_ON_WINDOWS.replace("NAME", "CC_SILVER_AARDWOLD.bin"),
+    )
+}
+
+/// A stand-in for a program: this script, or on Windows what the C# source makes, with a character for each byte.
+fn program(script: &'static str, source: &str) -> &'static str {
+    if cfg!(not(windows)) {
+        return script;
+    }
+    let bytes = crate::testing::compiled(source);
+    leak(bytes.into_iter().map(char::from).collect())
+}
+
 const EXTRACTOR: &str = "#!/bin/sh
 case \"$(cat \"$1\")\" in *refused*) exit 3 ;; esac
 printf 'NRMODEL1\\001\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000a\\045\\000\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000data' > \"$2/CC_SMALL_FP8.bin\"
@@ -123,7 +146,23 @@ const NATIVE_EXTRACTOR: &str = "#!/bin/sh
 case \"$(cat \"$1\")\" in *refused*) exit 3 ;; esac
 printf 'NRMODEL1\\001\\000\\000\\000\\000\\000\\000\\000\\001\\000\\000\\000a\\045\\000\\000\\000\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000data' > \"$2/CC_SILVER_AARDWOLD.bin\"
 ";
-/// What `EXTRACTOR` writes.
+const EXTRACTOR_ON_WINDOWS: &str = r#"using System.IO;
+class Program {
+    static int Main(string[] a) {
+        if (File.ReadAllText(a[0]).Contains("refused")) return 3;
+        var made = "NRMODEL1\u0001\0\0\0\0\0\0\0\u0001\0\0\0a\u0025\0\0\0\0\0\0\0\u0004\0\0\0\0\0\0\0data";
+        File.WriteAllBytes(Path.Combine(a[1], "NAME"), System.Text.Encoding.ASCII.GetBytes(made));
+        return 0;
+    }
+}"#;
+const LAUNCHER_ON_WINDOWS: &str = r#"using System.IO;
+class Program {
+    static void Main() {
+        var here = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        File.WriteAllText(Path.Combine(here, "opened"), "opened\n");
+    }
+}"#;
+/// What an extractor writes.
 const MODEL: &str =
     "NRMODEL1\u{1}\0\0\0\0\0\0\0\u{1}\0\0\0a\u{25}\0\0\0\0\0\0\0\u{4}\0\0\0\0\0\0\0data";
 const INPUT: &str = "the player's nvngx_dlssnr.dll";
@@ -144,7 +183,7 @@ pub fn packages() -> Packages {
     ];
     let mochi = [
         ("MochizukiNrRuntime.dll", "mochi dll"),
-        ("model-tools/dlssnr_extract_model.exe", EXTRACTOR),
+        ("model-tools/dlssnr_extract_model.exe", extractor()),
         ("dlssnr-amd/shaders/a.spv", "mochi shader"),
         ("dlssnr-amd/aco/x.nra", "kernel"),
     ];
@@ -163,17 +202,20 @@ pub fn packages() -> Packages {
     ];
     let native = [
         ("nr/vodka_nr.dll", "native dll"),
-        ("nr/dlssnr_extract_model.exe", NATIVE_EXTRACTOR),
+        ("nr/dlssnr_extract_model.exe", native_extractor()),
         ("nr/licenses/a.txt", "licence"),
         ("nr/dlssnr-amd/aco/rdna3/d3d12_outer.nra", "3"),
         ("nr/dlssnr-amd/aco/rdna4/d3d12_outer.nra", "4"),
     ];
-    let launcher = "#!/bin/sh\necho opened > \"$(dirname \"$0\")/opened\"\n";
+    let launcher = program(
+        "#!/bin/sh\necho opened > \"$(dirname \"$0\")/opened\"\n",
+        LAUNCHER_ON_WINDOWS,
+    );
     Packages {
         files: vec![
             ("suite.zip", zip(&suite)),
             ("mochi.zip", zip(&mochi)),
-            ("launcher.exe", launcher.into()),
+            ("launcher.exe", bytes(launcher)),
             ("xess.zip", zip(&xess)),
             ("anr.zip", zip(&anr)),
             ("native.zip", zip(&native)),
@@ -181,8 +223,8 @@ pub fn packages() -> Packages {
             ("wrong.dll", "something else".into()),
         ],
         native_dll: "native dll",
-        native_extractor: NATIVE_EXTRACTOR,
-        extractor: EXTRACTOR,
+        native_extractor: native_extractor(),
+        extractor: extractor(),
         input: INPUT,
     }
 }
@@ -241,7 +283,7 @@ fn suite() -> Vec<Value> {
 fn mochi() -> Vec<Value> {
     vec![
         write("amdnr/MochizukiNrRuntime.dll", "old mochi"),
-        write("amdnr/model-tools/dlssnr_extract_model.exe", EXTRACTOR),
+        write("amdnr/model-tools/dlssnr_extract_model.exe", extractor()),
     ]
 }
 
@@ -727,7 +769,7 @@ fn setup_cases() -> Vec<Case> {
     let native_files = || {
         vec![
             write("bin/nr/vodka_nr.dll", "native dll"),
-            write("bin/nr/dlssnr_extract_model.exe", NATIVE_EXTRACTOR),
+            write("bin/nr/dlssnr_extract_model.exe", native_extractor()),
             write("bin/nr/dlssnr-amd/aco/rdna3/d3d12_outer.nra", "3"),
             write("bin/nr/dlssnr-amd/aco/rdna4/d3d12_outer.nra", "4"),
         ]
