@@ -153,14 +153,19 @@ impl Draft<'_> {
             }
         };
         let s = &self.s;
-        let console = profile(s.get("Console"), "Series X");
+        let suited = if self.polaris_auto {
+            "Series S"
+        } else {
+            "Series X"
+        };
+        let console = profile(s.get("Console"), suited);
         let console = without_star(&console);
         // Ultra PC runs the game's native Series X mode.
         let series_x = console.eq_ignore_ascii_case("Ultra PC")
             || (self.old && console.eq_ignore_ascii_case("PS5 Pro"));
         self.console = if series_x { "Series X" } else { console }.to_owned();
 
-        let suits = display(self.hw, s, self.around.screen);
+        let suits = display(self.hw, s, self.around.screen, self.polaris_auto);
         self.rate = profile(s.get("FrameRate"), suits.cap);
         self.size = profile(s.get("Resolution"), suits.resolution);
         if s.is("Resolution", "Monitor") {

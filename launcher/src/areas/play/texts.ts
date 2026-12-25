@@ -1,6 +1,6 @@
 // What the Play page says, put together from the facts.
 import { languageTag, t } from "../../state/i18n.ts";
-import type { PlayStatus, Session } from "./facts.ts";
+import type { PlayProfile, PlayStatus, Series, Session } from "./facts.ts";
 
 /** Format-CacheSize. */
 export function size(bytes: number): string {
@@ -42,4 +42,11 @@ export function dayAndClock(time: string): string {
 export function setupState(full: boolean, saved: string | null): string {
   if (!full) return t("ui.slotEmpty");
   return saved ? t("ui.slotSaved", saved.slice(0, 16).replace("T", "  ")) : t("ui.slotFull");
+}
+
+/** Name and description of a card. *Other* stands for this PC's RX 400 or 500, which has no card of its own. */
+export function cardText({ series, text }: { series: Series; text: string }, profile: PlayProfile | undefined): [name: string, about: string] {
+  if (series === "Other" && profile?.polaris) return ["RX 400/500", t("ui.polarisAuto")];
+  const [name = "", about = ""] = t(text).split("\n");
+  return [name, about];
 }

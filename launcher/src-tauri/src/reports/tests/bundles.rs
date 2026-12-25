@@ -285,8 +285,17 @@ fn a_crash_has_the_headline_and_context_of_the_powershell_launcher() {
             "no name for it",
         )
         .unwrap();
-        if i % 3 == 0 {
-            fs::remove_file(test.install.logs().join("settings-20261217-205432.txt")).unwrap();
+        let settings = test.install.logs().join("settings-20261217-205432.txt");
+        match i % 3 {
+            0 => fs::remove_file(settings).unwrap(),
+            1 => {
+                let polaris = fs::read_to_string(&settings)
+                    .unwrap()
+                    .replace("RX 7000 (lighter)", "RX 400/500 (lighter)")
+                    .replace("RX 7 RDNA3 16 GB", "RX 580 Polaris 8 GB");
+                fs::write(settings, polaris).unwrap();
+            }
+            _ => {}
         }
         let crashes = record(1_797_004_000, 44, failure) + &record(1_797_004_100, 45, other);
         fs::write(title_data(&test).join("crashes.log"), crashes).unwrap();
@@ -320,7 +329,7 @@ fn a_crash_has_the_headline_and_context_of_the_powershell_launcher() {
         })
         .collect();
     let theirs = answers(&cases);
-    let mut named = 0;
+    let (mut named, mut polaris) = (0, 0);
     for ((i, session), theirs) in wanted.iter().zip(theirs["headlines"].as_array().unwrap()) {
         let test = &tests[*i];
         let context = context(session, &test.install.logs(), &hardware(), &shield);
@@ -355,8 +364,9 @@ fn a_crash_has_the_headline_and_context_of_the_powershell_launcher() {
             "{case}"
         );
         named += usize::from(!head.signature.is_empty());
+        polaris += usize::from(context.profile == "RX 400/500");
     }
-    assert!(named > 40, "{named}");
+    assert!(named > 40 && polaris > 4, "{named} {polaris}");
 }
 
 #[cfg(unix)]

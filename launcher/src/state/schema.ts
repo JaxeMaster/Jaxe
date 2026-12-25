@@ -41,7 +41,8 @@ interface Schema {
   /** A fix sets switches (name, value) or settings (key, value with the fix, value without it). */
   fixes: { key: string; icon: string; switches: [string, string][]; settings: [string, string, string][] }[];
   keybinds: { title: string; keyWidth: number; keys: [string, string][] }[];
-  switches: { name: string; example: string; unset: string }[];
+  /** `generations`: the graphics cards for which the guide lists the switch, missing when it is for all. */
+  switches: { name: string; example: string; unset: string; generations?: string[] }[];
 }
 
 export const schema = settings as unknown as Schema;

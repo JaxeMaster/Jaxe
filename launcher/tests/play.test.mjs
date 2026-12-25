@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { beside, held, Presses } from "../src/areas/play/pad.ts";
-import { sessionTip, setupState, size, statusText } from "../src/areas/play/texts.ts";
+import { cardText, sessionTip, setupState, size, statusText } from "../src/areas/play/texts.ts";
 import { setLanguage } from "../src/state/i18n.ts";
 import { baseOf } from "../src/state/rules.ts";
 import { defaults, rows } from "../src/state/schema.ts";
@@ -47,6 +47,14 @@ test("the advice after a session is about the processor first, then about freeze
   assert.equal(tip(44, 9), "Busy areas");
   assert.equal(tip(45, 3), "Several freezes:");
   assert.equal(tip(null, 2), "Ran smoothly.");
+});
+
+test("the card for other graphics cards stands for an RX 400 or 500 where one is in the PC", () => {
+  const name = (series, profile) => cardText({ series, text: `play.prof.${series}` }, profile)[0];
+  assert.deepEqual(cardText({ series: "Other", text: "play.prof.Other" }, { polaris: true }), ["RX 400/500", "Polaris. Automatic legacy compatibility (experimental)."]);
+  assert.equal(name("Other", { polaris: false }), "Other graphics card");
+  assert.equal(name("Other", undefined), "Other graphics card");
+  assert.equal(name("RX 6000", { polaris: true }), "RX 6000");
 });
 
 test("a setup says when it was saved, or only that it is there", () => {

@@ -112,6 +112,41 @@ mod tests {
     }
 
     #[test]
+    fn only_a_polaris_card_has_its_switch_in_the_guide() {
+        let test = testing::ctx("launch-polaris");
+        let shown = |generation, gpu: &str, extra: &str| {
+            test.machine.set(Hardware {
+                gpu: gpu.to_owned(),
+                generation,
+                is_amd: true,
+                vram_gb: 8,
+                ram_gb: 16,
+                ..Hardware::default()
+            });
+            test.ctx.change(&[("Extra", extra)]).unwrap();
+            let now = read(&test);
+            let value = |values: &Values| values.get("JAXE_POLARIS_AUTO").cloned();
+            (value(&now.stock), value(&now.active), now.summary)
+        };
+        let (stock, active, summary) = shown(Gen::Polaris, "AMD Radeon RX 580", "");
+        assert_eq!((stock, active), (Some("1".into()), Some("1".into())));
+        assert!(
+            summary.starts_with("RX 400/500 (lighter)  |  Series S"),
+            "{summary}"
+        );
+        let off = "JAXE_POLARIS_AUTO=0";
+        let (stock, active, summary) = shown(Gen::Polaris, "AMD Radeon RX 580", off);
+        assert_eq!((stock, active), (Some("1".into()), Some("0".into())));
+        assert!(
+            summary.starts_with("RX 400/500 (lighter)  |  Series X"),
+            "{summary}"
+        );
+        // Copied from another PC.
+        let (stock, active, _) = shown(Gen::Rdna2, "AMD Radeon RX 6600", off);
+        assert_eq!((stock, active), (None, None));
+    }
+
+    #[test]
     fn the_switches_about_a_card_are_marked() {
         let card = |generation, vram_gb| {
             about(&Hardware {

@@ -26,7 +26,7 @@
   "tune.bench.notStarted": "The fly never started (see {0} and the run log).",
   "tune.bench.fewRows": "Too few perf rows in the lap window ({0}).",
   "tune.bench.fps": "avg {0} fps | 1% low {1} | 5% low {2} | seconds at 58+ fps {3}% | worst p99 frame {4} ms | {5} s | deaths {6}",
-  "tune.bench.host": "host: preparing {0} ms, waiting for card {1} ms, process CPU {2}%",
+  "tune.bench.host": "host: preparing {0} ms, waiting for card {1} ms, process CPU {2}",
   "tune.bench.log": "perf log: {0}",
   "tune.bench.trialFirst": "CPU balancing was on. Run the benchmark again to compare it with the original worker settings.",
   "tune.bench.trialSet": "CPU balancing set to {0}. Balanced {1} FPS (1% low {2}), original {3} FPS (1% low {4}).",

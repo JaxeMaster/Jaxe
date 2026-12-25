@@ -13,7 +13,7 @@ fn the_same_engine_runs_and_the_command_line_means_the_same() {
     let blank = defaults(&[]);
     let mut n = 0;
     for pick in ["Auto", "auto", "Newest", "RX 6000 build"] {
-        for generation in [Gen::Rdna2, Gen::Rdna3, Gen::Other] {
+        for generation in [Gen::Rdna2, Gen::Rdna3, Gen::Polaris, Gen::Other] {
             for (old, version) in [
                 (false, None),
                 (false, Some("3")),

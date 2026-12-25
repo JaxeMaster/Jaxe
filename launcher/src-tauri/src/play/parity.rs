@@ -156,6 +156,10 @@ fn machines() -> Vec<Value> {
         ("AMD Radeon 780M Graphics", "RDNA3"),
         ("AMD Radeon 890M Graphics", "RDNA3.5"),
         ("AMD Radeon RX 6800 M", "RDNA2"),
+        ("AMD Radeon RX 580 2048SP", "Polaris"),
+        // The name alone does not say it, and no name.
+        ("AMD Radeon RX 580", "Other"),
+        ("", "Polaris"),
         ("NVIDIA GeForce RTX 5080 Laptop GPU", "Other"),
         ("NVIDIA GeForce RTX 4070", "Other"),
         ("", "Other"),
@@ -166,6 +170,7 @@ fn machines() -> Vec<Value> {
             for (rules, profile) in [
                 ("Classic", "Auto"),
                 ("Updated", "rx 7000"),
+                ("Updated", "Other"),
                 ("Updated", "Ultra"),
             ] {
                 let hw = json!({ "Gpu": gpu, "Gen": generation, "VramGB": vram, "RamGB": ram });
@@ -185,6 +190,7 @@ fn settings(test: &Test, changes: &[(&str, &str)]) -> Settings {
 }
 
 fn a_pc_gets_the_same_card_and_the_same_detail(both: &Both) {
+    let mut polaris = 0;
     for (case, theirs) in each(both, "profiles") {
         let number = |name: &str| case["hw"][name].as_u64().unwrap() as u32;
         let hardware = Hardware {
@@ -194,6 +200,7 @@ fn a_pc_gets_the_same_card_and_the_same_detail(both: &Both) {
                 "RDNA3.5" => Gen::Rdna35,
                 "RDNA3" => Gen::Rdna3,
                 "RDNA2" => Gen::Rdna2,
+                "Polaris" => Gen::Polaris,
                 _ => Gen::Other,
             },
             vram_gb: number("VramGB"),
@@ -206,10 +213,18 @@ fn a_pc_gets_the_same_card_and_the_same_detail(both: &Both) {
             &[("ProfileRules", own("rules")), ("Profile", own("profile"))],
         );
         let ours = profiles::read(&hardware, &settings);
+        // The window has the names of the cards. Only *Other* gets another one, on a Polaris PC.
+        let named = if ours.polaris {
+            "RX 400/500: Polaris. Automatic legacy compatibility (experimental)."
+        } else {
+            "Other: about"
+        };
         let ours = json!([
             profiles::series(&hardware),
-            ours.picked,
-            profiles::tier(&hardware, &settings)
+            [ours.picked],
+            profiles::tier(&hardware, &settings),
+            ours.own.map_or(vec![], |own| vec![own]),
+            named,
         ]);
         // PowerShell gives a picked name back as the file has it.
         assert_eq!(
@@ -217,7 +232,9 @@ fn a_pc_gets_the_same_card_and_the_same_detail(both: &Both) {
             theirs.to_string().to_lowercase(),
             "{case}"
         );
+        polaris += usize::from(named.starts_with("RX 400/500"));
     }
+    assert!(polaris > 20, "{polaris}");
 }
 
 // ---- Discord ----
@@ -401,11 +418,13 @@ fn setups(test: &Test) -> Vec<Value> {
 }
 
 fn picks(test: &Test) -> Vec<Value> {
-    let case = |(name, series): (&str, &str)| json!({ "root": text(&twins(test, name, None)), "series": series });
+    let case = |(name, series, generation): (&str, &str, &str)| json!({ "root": text(&twins(test, name, None)), "series": series, "gen": generation });
     let cases = [
-        ("pick-new", "RX 9000"),
-        ("pick-other", "Other"),
-        ("pick-wide", "RX 6000"),
+        ("pick-new", "RX 9000", "RDNA2"),
+        ("pick-other", "Other", "RDNA4"),
+        ("pick-wide", "RX 6000", "Other"),
+        ("pick-polaris", "Other", "Polaris"),
+        ("pick-past-polaris", "RX 6000", "Polaris"),
     ];
     cases.map(case).to_vec()
 }
@@ -494,6 +513,11 @@ fn picking_a_card_changes_the_same_settings(both: &Both) {
     for (case, said) in each(both, "picks") {
         let (theirs, ctx) = ours(both, &case["root"]);
         let series = case["series"].as_str().unwrap();
+        let polaris = case["gen"] == "Polaris";
+        ctx.machine.set(Hardware {
+            generation: if polaris { Gen::Polaris } else { Gen::Other },
+            ..Hardware::default()
+        });
         let before = ini(&ctx.install.root);
         profiles::pick(&ctx, series).unwrap();
         assert!(
@@ -501,6 +525,9 @@ fn picking_a_card_changes_the_same_settings(both: &Both) {
                 .unwrap()
                 .ends_with(&format!("Profile: {series}"))
         );
+        let follows = polaris && series == "Other";
+        let saved = if follows { "Auto" } else { series };
+        assert_eq!(ini(&theirs).get("Profile"), Some(saved));
         compare_settings(&theirs, &ctx, &before, &case["root"]);
     }
 }

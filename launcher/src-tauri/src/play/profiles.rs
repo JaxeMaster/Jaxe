@@ -22,7 +22,9 @@ pub struct Profile {
     /// `Get-SeriesProfile`: the one in use, picked or this PC's.
     pub picked: &'static str,
     /// This PC's, when its card is known.
-    own: Option<&'static str>,
+    pub own: Option<&'static str>,
+    /// The card *Other* stands for this PC's RX 400 or 500 and means its automatic profile.
+    pub polaris: bool,
     /// `Get-Profile` is *Low end*.
     low: bool,
     /// Under 8 GB of video memory, where Series S helps.
@@ -35,7 +37,16 @@ pub fn series(hardware: &Hardware) -> &'static str {
         Gen::Rdna4 => "RX 9000",
         Gen::Rdna3 | Gen::Rdna35 => "RX 7000",
         Gen::Rdna2 => "RX 6000",
+        Gen::Polaris => "RX 400/500",
         Gen::Other => "Other",
+    }
+}
+
+/// The card that shows this PC's series. An RX 400 or 500 has none of its own, it shows on *Other*.
+fn card(hardware: &Hardware) -> &'static str {
+    match hardware.generation {
+        Gen::Polaris => "Other",
+        _ => series(hardware),
     }
 }
 
@@ -62,8 +73,9 @@ pub fn read(hardware: &Hardware, settings: &Settings) -> Profile {
     let saved = settings.get("Profile");
     let picked = SERIES.iter().find(|s| s.eq_ignore_ascii_case(saved));
     Profile {
-        picked: picked.copied().unwrap_or_else(|| series(hardware)),
-        own: (!hardware.gpu.is_empty()).then(|| series(hardware)),
+        picked: picked.copied().unwrap_or_else(|| card(hardware)),
+        own: (!hardware.gpu.is_empty()).then(|| card(hardware)),
+        polaris: hardware.generation == Gen::Polaris,
         low: tier(hardware, settings) == "Low end",
         small: (1..8).contains(&hardware.vram_gb) && hardware.classic_vram_gb.is_none(),
     }
@@ -76,10 +88,15 @@ pub fn tell(ctx: &Ctx) {
 }
 
 /// Picking a card puts every setting that has the choice *Profile* back to it, so that the profile's own values apply.
-/// An ultrawide size stays: it has no such choice.
+/// An ultrawide size stays: it has no such choice. *Other* on an RX 400 or 500 is its automatic profile.
 pub fn pick(ctx: &Ctx, name: &str) -> Reply {
     let series = SERIES.iter().find(|s| **s == name);
-    let mut changes = vec![("Profile", *series.ok_or(Refusal::Unknown)?)];
+    let mut picked = *series.ok_or(Refusal::Unknown)?;
+    let hardware = ctx.machine.for_rules(&ctx.settings());
+    if picked == "Other" && hardware.generation == Gen::Polaris {
+        picked = "Auto";
+    }
+    let mut changes = vec![("Profile", picked)];
     let follows = |key: &&str| schema().choices(key).iter().any(|c| c == "Profile");
     changes.extend(
         schema()
@@ -124,6 +141,29 @@ mod tests {
         let now = read(&pc, &settings);
         assert_eq!((now.picked, now.own), ("RX 6000", Some("RX 7000")));
         assert_eq!(read(&Hardware::default(), &settings).own, None);
+    }
+
+    #[test]
+    fn a_polaris_card_shows_on_other_and_picking_that_follows_the_pc() {
+        let test = testing::ctx("play-polaris");
+        let pc = card("AMD Radeon RX 580 2048SP", Gen::Polaris, 8);
+        let shown = |settings: &Settings| {
+            let now = read(&pc, settings);
+            (now.picked, now.own, now.polaris)
+        };
+        assert_eq!(shown(&test.settings()), ("Other", Some("Other"), true));
+        test.machine.set(pc.clone());
+        pick(&test, "RX 6000").unwrap();
+        assert_eq!(test.settings().get("Profile"), "RX 6000");
+        assert_eq!(shown(&test.settings()), ("RX 6000", Some("Other"), true));
+        pick(&test, "Other").unwrap();
+        assert_eq!(test.settings().get("Profile"), "Auto");
+        // Any other card that has no series of its own keeps the name.
+        let nvidia = card("NVIDIA GeForce RTX 4070", Gen::Other, 12);
+        assert!(!read(&nvidia, &test.settings()).polaris);
+        test.machine.set(nvidia);
+        pick(&test, "Other").unwrap();
+        assert_eq!(test.settings().get("Profile"), "Other");
     }
 
     #[test]

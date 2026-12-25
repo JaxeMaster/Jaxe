@@ -472,6 +472,14 @@ fn every_branch_was_seen(cases: &[Case], answers: &[String]) {
         "[advanced] ",
         "AMD-NR (",
         " (lighter)  |  ",
+        "RX 400/500 (lighter)  |  Series S, 1080p, FSR Performance",
+        "RX 400/500 (lighter)  |  Series S, 720p, FSR Performance",
+        "RX 400/500 (lighter)  |  Series X",
+        "JAXE_POLARIS_AUTO=1",
+        "JAXE_POLARIS_AUTO=0",
+        "JAXE_POLARIS_AUTO=Off",
+        "JAXE_GPU_PROFILE_SHOWN=Legacy",
+        "JAXE_GPU_PROFILE_SHOWN=RX 400/500",
     ] {
         assert!(count(text) > 0, "no plan has: {text}");
     }

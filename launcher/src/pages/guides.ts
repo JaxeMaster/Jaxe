@@ -1,6 +1,6 @@
 // The two references: the game's keys, and every JAXE_ switch.
 import type { App } from "../app.ts";
-import { switchValues } from "../areas/launch/switches.ts";
+import { switchesFor, switchValues } from "../areas/launch/switches.ts";
 import { button } from "../controls/button.ts";
 import { openDialog } from "../controls/dialog.ts";
 import { setTip } from "../controls/tooltip.ts";
@@ -51,7 +51,7 @@ export function openSwitchesGuide(app: App): void {
 
   const card = h("p", { class: "switch-card", attrs: { id: newId("card") } });
   const table = h("tbody");
-  const lines = schema.switches.map((entry) => {
+  const lines = switchesFor(app.facts.known.hardware?.generation).map((entry) => {
     const [stock, active] = [h("td", { class: "mono" }), h("td", { class: "mono" })];
     const mark = h("span", { class: "switch-mark" }, icon("E950", 14));
     const about = h("td", { class: "switch-text" }, t(`sw.${entry.name}`));

@@ -223,7 +223,7 @@ fn every_pc(cases: &mut Vec<Case>, pcs: &[Hardware]) {
         if pc < 200 {
             let classic = case.clone().with(&[("ProfileRules", "Classic")]);
             cases.push(classic.clone());
-            for updated in [0, 1, 2, 4] {
+            for updated in [0, 1, 2, 4, pcs::POLARIS.start] {
                 cases.push(Case {
                     updated: Some(updated),
                     ..classic.clone()
@@ -279,7 +279,7 @@ fn screens(cases: &mut Vec<Case>) {
         (1998, 1080),
     ];
     for (width, height) in sizes {
-        for pc in [0, 2, 3, 4, 13, 18, 23] {
+        for pc in [0, 2, 3, 4, 13, 18, 23, 26, 27, 29] {
             for rules in ["Updated", "Classic"] {
                 for (size, wide) in [("Profile", "Off"), ("Monitor", "Auto (this monitor)")] {
                     let case = Case {
@@ -352,12 +352,14 @@ const EXTRAS: &[&str] = &[
     " apu_workers=2 ; dsp_thread=1;; Jaxe_Something=a b=c ;NOT_OURS=1;JAXE_BAD-NAME=1;JAXE_TWICE=1;JAXE_TWICE=2",
     "JAXE_LOG=",
     "JAXE_NO_MODS=0;JAXE_DOF=on",
+    "JAXE_POLARIS_AUTO=0",
+    "JAXE_GPU_PROFILE_SHOWN=stale;JAXE_POLARIS_AUTO=1",
 ];
 
 fn advanced_switches(cases: &mut Vec<Case>) {
     for extra in EXTRAS {
-        // 26 and later: other processors and little memory.
-        for pc in [0, 1, 2, 4, 7, 16, 18, 27, 33, 60] {
+        // 26: Polaris. 32 and later: other processors and little memory.
+        for pc in [0, 1, 2, 4, 7, 16, 18, 26, 33, 39, 66] {
             for (room, run) in [
                 (PLAIN, Run::Preview),
                 (RX6000, Run::Play),
@@ -379,6 +381,59 @@ fn advanced_switches(cases: &mut Vec<Case>) {
                     ("AntiLag", "On"),
                 ];
                 cases.push(case.with(&settings));
+            }
+        }
+    }
+}
+
+/// The automatic profile of an RX 400 or 500: what turns it on and off, and two readings of the hardware that do not
+/// agree on the card.
+fn polaris(cases: &mut Vec<Case>) {
+    let extras = [
+        "",
+        "JAXE_POLARIS_AUTO=0",
+        "JAXE_POLARIS_AUTO=off",
+        "JAXE_POLARIS_AUTO=Off",
+        "JAXE_POLARIS_AUTO=OFF",
+        "JAXE_POLARIS_AUTO=1",
+        "JAXE_POLARIS_AUTO=",
+        "JAXE_POLARIS_AUTO=false",
+        "JAXE_POLARIS_AUTO=00",
+        " jaxe_polaris_auto= 0 ",
+        "JAXE_POLARIS_AUTO=1;JAXE_POLARIS_AUTO=0",
+        "JAXE_POLARIS_AUTO=0;JAXE_POLARIS_AUTO=on",
+    ];
+    let readings = [
+        ("Updated", None),
+        ("Classic", None),
+        ("Classic", Some(0)),
+        ("Classic", Some(pcs::POLARIS.start)),
+        ("Classic", Some(pcs::POLARIS.end - 2)),
+        ("Classic", Some(pcs::POLARIS.end - 1)),
+    ];
+    for pc in pcs::POLARIS.chain([0, 4]) {
+        for extra in extras {
+            for (rules, updated) in readings {
+                for (profile, console, size) in [
+                    ("Auto", "Profile", "Profile"),
+                    ("auto", "Series X", "Monitor"),
+                    ("Other", "Profile", "Profile"),
+                    ("RX 6000", "Profile", "1440p"),
+                ] {
+                    let case = Case {
+                        name: format!("polaris/{pc}/{updated:?}/{profile}/{extra}"),
+                        pc,
+                        updated,
+                        ..Case::default()
+                    };
+                    cases.push(case.with(&[
+                        ("Extra", extra),
+                        ("ProfileRules", rules),
+                        ("Profile", profile),
+                        ("Console", console),
+                        ("Resolution", size),
+                    ]));
+                }
             }
         }
     }
@@ -545,6 +600,7 @@ pub fn all(pcs: &[Hardware]) -> Vec<Case> {
     every_pc(&mut cases, pcs);
     screens(&mut cases);
     advanced_switches(&mut cases);
+    polaris(&mut cases);
     runs(&mut cases);
     random(&mut cases, pcs.len(), 3000);
     // Only Play is shown as text.

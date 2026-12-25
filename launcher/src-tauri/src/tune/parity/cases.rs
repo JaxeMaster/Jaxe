@@ -280,6 +280,12 @@ pub fn tunes() -> Vec<Tune> {
             )
         },
         Tune {
+            generation: Gen::Polaris,
+            gpu: "AMD Radeon RX 580 2048SP",
+            vram: 8,
+            ..rx7000("RX 500", &[], all(&[20.0, 25.0, 30.0, 40.0]))
+        },
+        Tune {
             generation: Gen::Rdna4,
             gpu: "AMD Radeon RX 9070 XT",
             target: 120,
@@ -393,6 +399,8 @@ pub struct Lap {
     pub done: Option<&'static str>,
     /// `None`: the engine wrote no performance log.
     pub rows: Option<Vec<[f64; 6]>>,
+    /// The processor's samples in turn, instead of the ones in `rows`.
+    pub cpu: &'static [&'static str],
     pub trial: Option<&'static str>,
 }
 
@@ -424,6 +432,7 @@ pub fn laps() -> Vec<Lap> {
         lines: lines.to_vec(),
         done: Some("drive benchmark done\r\n"),
         rows: Some(rows(40.0, 60.0)),
+        cpu: &[],
         trial: Some(r#"{"Key":"a|b"}"#),
     };
     let without = |at: usize| {
@@ -437,6 +446,10 @@ pub fn laps() -> Vec<Lap> {
         lines
     };
     let more = |line| [&CLEAN[..], &[line]].concat();
+    let sampled = |name, cpu| Lap {
+        cpu,
+        ..lap(name, &CLEAN)
+    };
     let trial = |name, trial| Lap {
         trial: Some(trial),
         ..lap(name, &CLEAN)
@@ -486,6 +499,22 @@ pub fn laps() -> Vec<Lap> {
         lap("no end", &without(4)),
         lap("an early end", &with(4, "fly: failed unix=108.0")),
         lap("stopped before", &more("fly: stopped unix=126.0")),
+        lap(
+            "a camera that says when it is ready",
+            &more("fly: detached camera ready recorded=1 presented=3 after 48 ms"),
+        ),
+        // 21 seconds count, from 105 on.
+        sampled("a few samples", &["", "0", "", "42", ""]),
+        sampled("zeros are samples", &["0.0"]),
+        sampled("no samples", &[""]),
+        sampled(
+            "samples that are none",
+            &["NaN", "-1", "100.1", "n/a", "1e3", "Infinity", "4 2"],
+        ),
+        sampled(
+            "samples at the limits",
+            &["100", "0", "-0.01", "100.01", " 50 ", "\"60\"", "2e1", "7."],
+        ),
         lap("a death", &more("DEATH/RESPAWN 1 seen: x; unix=110.0")),
         Lap {
             done: Some("STOP: camera release failed"),
@@ -529,7 +558,11 @@ pub fn write_lap(lap: &Lap, root: PathBuf) -> Folder {
         let mut csv =
             "unix_ms,seconds,fps,present_p99_ms,process_cpu_pct,preparing_ms,gpu_wait_ms,thread1\n"
                 .to_owned();
-        for [at, fps, slowest, cpu, preparing, waiting] in rows {
+        for (n, [at, fps, slowest, cpu, preparing, waiting]) in rows.iter().enumerate() {
+            let cpu = match lap.cpu.len() {
+                0 => cpu.to_string(),
+                count => lap.cpu[n % count].to_owned(),
+            };
             csv += &format!("{at},0.0,{fps},{slowest},{cpu},{preparing},{waiting},main;x\n");
         }
         fs::write(root.join("logs").join("perf-20261219-120000.csv"), csv).unwrap();

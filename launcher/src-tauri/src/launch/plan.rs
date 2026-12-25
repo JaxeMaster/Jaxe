@@ -7,7 +7,7 @@ use regex::Regex;
 
 use crate::cli::Options;
 use crate::ctx::Ctx;
-use crate::hardware::{Gen, Hardware};
+use crate::hardware::{Gen, Hardware, detect};
 use crate::install::Install;
 use crate::pairs::Pairs;
 use crate::settings::Settings;
@@ -36,6 +36,10 @@ pub(super) struct Draft<'a> {
     pub pro: bool,
     /// A Radeon the current engine's own improvements are measured on.
     pub rdna: bool,
+    /// An RX 400 or 500 by both readings of the hardware, with the current engine.
+    polaris: bool,
+    /// Its own profile: *Auto*, and Advanced switches do not turn it off.
+    pub polaris_auto: bool,
     pub e: Pairs,
     pub game: Pairs,
     /// Advanced switches, applied last.
@@ -65,6 +69,16 @@ pub fn plan(
     s.set("AmdNrOtterRR", "Off");
     s.set("AmdNrRayRegen", "Off");
     let old = engine::is_old(install, hw, &s, run);
+    // With the Classic rules the card's own defaults still go by the adapter the engine named. It checks the device
+    // again.
+    let adapter = around.adapter.as_ref().unwrap_or(hw);
+    // Read before the display is chosen, so that an opt-out applies to both.
+    let extra = read_switches(s.get("Extra"));
+    let polaris = [hw, adapter]
+        .iter()
+        .all(|card| card.generation == Gen::Polaris)
+        && adapter.is_amd
+        && !old;
     let mut d = Draft {
         install,
         options: &ctx.options,
@@ -75,11 +89,16 @@ pub fn plan(
         rx_package: engine::has_rx6000_package(install, hw, &s, run),
         low: profile::is_low_end(hw, &s),
         pro: s.is("Console", "PS5 Pro") && !old,
-        rdna: hw.generation != Gen::Other && !old,
+        rdna: !matches!(hw.generation, Gen::Polaris | Gen::Other) && !old,
+        polaris,
+        // The engine knows these two only as they are written here.
+        polaris_auto: polaris
+            && s.is("Profile", "Auto")
+            && !matches!(extra.get("JAXE_POLARIS_AUTO"), Some("0" | "off")),
         s,
         e: Pairs::default(),
         game: Pairs::default(),
-        extra: Pairs::default(),
+        extra,
         console: String::new(),
         size: String::new(),
         rate: String::new(),
@@ -113,10 +132,9 @@ pub fn plan(
     {
         super::policy::set_lens_effects(&d.s, &mut d.e);
     }
-    d.read_extra();
+    d.keep_shaders();
     let (cpu_policy, cpu_trial, model_flags) = d.cpu();
-    // With the Classic rules the defaults still go by the adapter the engine named. It checks the device again.
-    d.radeon_render(around.adapter.as_ref().unwrap_or(hw));
+    d.radeon_render(adapter);
     let nvidia_mesh_available = d.nvidia_mesh();
     d.drop_foreign_overrides(&model_flags);
     let lighting = d.lighting();
@@ -192,12 +210,12 @@ impl Draft<'_> {
     }
 
     /// The RX 6000 shader set owns its variants: the lighting fix must not replace them.
-    fn read_extra(&mut self) {
-        if let Some(own) = self.e.get("JAXE_SHADER_REPLACE") {
-            self.extra.set("JAXE_SHADER_REPLACE", own);
-        }
-        for (name, value) in read_switches(self.s.get("Extra")).iter() {
-            self.extra.set(name, value);
+    fn keep_shaders(&mut self) {
+        let name = "JAXE_SHADER_REPLACE";
+        if let Some(own) = self.e.get(name)
+            && !self.extra.contains(name)
+        {
+            self.extra.set(name, own);
         }
     }
 
@@ -375,6 +393,12 @@ impl Draft<'_> {
         if ["1", "2", "3"].contains(&cascades) {
             self.e.set("JAXE_SHADOW_CASCADES", cascades);
         }
+        // Another card must not get it from Advanced switches copied from another PC.
+        if self.polaris {
+            self.e.set("JAXE_POLARIS_AUTO", 1);
+        } else {
+            self.extra.remove("JAXE_POLARIS_AUTO");
+        }
         for (name, value) in self.extra.iter() {
             self.e.set(name, value);
         }
@@ -460,7 +484,22 @@ impl Draft<'_> {
         if is_number(card) {
             cmd.extend(["--card-budget".to_owned(), card.to_owned()]);
         }
+        self.show_profile();
         cmd
+    }
+
+    /// F1 shows the card picked, also a manual *Other*. A Polaris card on *Auto* is named there without a change to
+    /// the choice and without any fix turned on.
+    fn show_profile(&mut self) {
+        let legacy = self.s.is("Profile", "Auto")
+            && self.hw.is_amd
+            && detect::generation(&self.hw.gpu) == Gen::Polaris;
+        let shown = if legacy {
+            "Legacy"
+        } else {
+            series_profile(self.hw, &self.s)
+        };
+        self.e.set("JAXE_GPU_PROFILE_SHOWN", shown);
     }
 
     fn bench(&mut self, ctx: &Ctx, custom: bool, trial: Option<CpuTrial>) -> BenchRun {

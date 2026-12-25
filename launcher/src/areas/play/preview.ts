@@ -37,7 +37,7 @@ function set(world: World, slot: number, changes: Partial<Setup>): void {
 export const preview: PreviewArea = {
   facts: {
     gameFolder: folder,
-    playProfile: { picked: own, own, low: false, small: false },
+    playProfile: { picked: own, own, polaris: false, low: false, small: false },
     playStatus: status,
     setups,
     lastSession: { session: { when: "2026-12-23T20:41:00", minutes: 73, avg: 88, busy: 71, freezes: 0, hitches: 6 } },
@@ -73,6 +73,6 @@ export const preview: PreviewArea = {
   },
   refresh: (world) => {
     const picked = (["RX 9000", "RX 7000", "RX 6000", "Other"] as const).find((series) => series === world.values.Profile) ?? own;
-    world.fact("playProfile", { picked, own, low: false, small: false });
+    world.fact("playProfile", { picked, own, polaris: false, low: false, small: false });
   },
 };

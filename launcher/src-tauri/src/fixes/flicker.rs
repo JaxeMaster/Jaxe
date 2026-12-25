@@ -124,7 +124,7 @@ fn generation(generation: Gen) -> Option<&'static str> {
         Gen::Rdna3 => Some("RDNA3"),
         Gen::Rdna35 => Some("RDNA3.5"),
         Gen::Rdna4 => Some("RDNA4"),
-        Gen::Other => None,
+        Gen::Polaris | Gen::Other => None,
     }
 }
 

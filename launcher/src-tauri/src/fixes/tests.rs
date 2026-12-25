@@ -141,7 +141,7 @@ fn case(pick: &mut Picker) -> Case {
         ])
     };
     let generation = if pick.number(10) == 0 {
-        Gen::Other
+        pick.of(&[Gen::Other, Gen::Polaris])
     } else {
         pick.of(&[Gen::Rdna2, Gen::Rdna3, Gen::Rdna35, Gen::Rdna4, Gen::Rdna4])
     };

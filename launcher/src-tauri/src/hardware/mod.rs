@@ -37,6 +37,8 @@ pub enum Gen {
     Rdna3,
     #[serde(rename = "RDNA2")]
     Rdna2,
+    /// RX 400 and RX 500.
+    Polaris,
     #[default]
     Other,
 }

@@ -72,7 +72,9 @@ macro_rules! is_match {
 
 /// `Get-GpuGeneration`.
 pub fn generation(name: &str) -> Gen {
-    if is_match!(r"(?i)RX\s*9\d{3}", name) {
+    if is_match!(r"(?i)\bRX\s*(?:4[56789]0|5[56789]0)(?:X|D|M)?\b", name) {
+        Gen::Polaris
+    } else if is_match!(r"(?i)RX\s*9\d{3}", name) {
         Gen::Rdna4
     } else if is_match!(r"(?i)\bRX\s*7[0-9]{3}(?:M|S|XT|XTX|MXT|GRE)?\b", name) {
         Gen::Rdna3

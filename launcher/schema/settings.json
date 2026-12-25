@@ -1461,6 +1461,11 @@
     },
     {
       "group": "Mods and add-ons",
+      "icon": "E74D",
+      "name": "Delete Mod"
+    },
+    {
+      "group": "Mods and add-ons",
       "icon": "E8FD",
       "name": "Mod Order"
     },
@@ -1857,6 +1862,12 @@
     }
   ],
   "switches": [
+    {
+      "name": "JAXE_POLARIS_AUTO",
+      "example": "0",
+      "unset": "",
+      "generations": ["Polaris"]
+    },
     {
       "name": "JAXE_FRAME_RATE",
       "example": "60",

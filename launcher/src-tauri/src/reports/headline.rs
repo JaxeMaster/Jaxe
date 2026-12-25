@@ -102,7 +102,8 @@ pub fn context(session: &Session, logs: &Path, hardware: &Hardware, shield: &Shi
         r"(?i)^([a-z0-9 .()+_@/-]{1,80}) \| \d+ threads \| ([0-9]{1,4}) GB RAM \| ([a-z0-9 .()+_@/-]{1,80}) ",
         r"(?:RDNA[0-9.]+|Other) ([0-9]{1,4}) GB$",
     ));
-    static PROFILE: LazyLock<Regex> = pattern!(r"(?i)^(RX [679]000|Other)(?: \(lighter\))? +\|");
+    static PROFILE: LazyLock<Regex> =
+        pattern!(r"(?i)^(RX [679]000|RX 400/500|Other)(?: \(lighter\))? +\|");
     static ENGINE: LazyLock<Regex> = pattern!(r"(?i)^engine=.+ sha256=([a-f0-9]{64}) rxStamp=");
     static RELEASE: LazyLock<Regex> = pattern!(concat!(
         r"^release=([0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]{1,6}|unknown) mode=(play|benchmark|tune|script) ",

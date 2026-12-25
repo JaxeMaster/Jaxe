@@ -11,10 +11,11 @@ param(
 # source.ps1 is stricter than the launcher, which reads fields that are not there.
 Set-StrictMode -Off
 
-# What only the PC can answer, and two tables without an order, which get one: the order they were filled in.
+# What only the PC can answer, and two tables without an order, which get one: the order they were filled in. In pairs:
+# what is there, what replaces it.
 $bounds = '[System.Windows.Forms.Screen]::PrimaryScreen.Bounds'
 $swaps = @{
-    'Get-Launch' = '$extra = @{}', '$extra = [ordered]@{}'
+    'Get-Launch' = '$extra = @{}', '$extra = [ordered]@{}', '$extra.ContainsKey(', '$extra.Contains('
     'Get-CpuWorkerPlan' = '$flags = @{}', '$flags = [ordered]@{}'
     'Get-ProfileDisplay' = $bounds, '$testScreen'
     'Get-UltrawideSize' = $bounds, '$testScreen'
@@ -25,8 +26,9 @@ foreach ($name in 'Test-WantOldEngine', 'Test-Rx6000Package', 'Test-OldEngine', 
     'Get-IntelModel', 'Get-CpuWorkerPlan', 'Get-CpuBalance', 'Set-ReflectionSettings', 'Get-UltrawideSize', 'Get-GameDisplay',
     'Get-GameResolution', 'Get-GameUltrawide', 'Get-GameQuality', 'Get-GameFsrVersion', 'Set-FrameGenKey', 'Get-Launch', 'Get-LaunchPreview', 'Protect-ReportSecrets') {
     $text = (Find-Function $name).Extent.Text
-    if ($swaps[$name]) {
-        $from, $to = $swaps[$name]
+    $pairs = $swaps[$name]
+    for ($n = 0; $n -lt $pairs.Count; $n += 2) {
+        $from, $to = $pairs[$n, ($n + 1)]
         if (!$text.Contains($from)) { throw "$name no longer has: $from" }
         $text = $text.Replace($from, $to)
     }

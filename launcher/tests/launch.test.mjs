@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { switchValues } from "../src/areas/launch/switches.ts";
+import { switchesFor, switchValues } from "../src/areas/launch/switches.ts";
 import { preview } from "../src/areas/launch/preview.ts";
 import { schema } from "../src/state/schema.ts";
 
@@ -18,6 +18,13 @@ test("a switch whose default depends on the card shows as not set", () => {
   const scale = entry("JAXE_UPSCALER_SCALE");
   assert.deepEqual(switchValues(scale, launch({}, {})), { stock: undefined, active: undefined, changed: false });
   assert.deepEqual(switchValues(scale, launch({}, { JAXE_UPSCALER_SCALE: "0.5" })), { stock: undefined, active: "0.5", changed: true });
+});
+
+test("the guide lists the Polaris switch first, and only for such a card", () => {
+  const names = (generation) => switchesFor(generation).map(({ name }) => name);
+  assert.equal(names("Polaris")[0], "JAXE_POLARIS_AUTO");
+  assert.equal(names("Polaris").length, schema.switches.length);
+  for (const other of ["RDNA4", "RDNA3.5", "RDNA3", "RDNA2", "Other", undefined]) assert.deepEqual(names(other), names("Polaris").slice(1), other);
 });
 
 test("another case of the same value is no change", () => {

@@ -151,7 +151,8 @@ fn newest(logs: &Path) -> Option<PathBuf> {
 struct Seconds {
     fps: Vec<f64>,
     slowest: f64,
-    cpu: f64,
+    /// `None` without a sample.
+    cpu: Option<f64>,
     preparing: f64,
     waiting: f64,
 }
@@ -162,6 +163,7 @@ impl Seconds {
         let text = String::from_utf8_lossy(&text);
         let mut lines = text.trim_start_matches('\u{feff}').lines();
         let names: Vec<&str> = lines.next().unwrap_or_default().split(',').collect();
+        const CPU: usize = 3;
         let columns = [
             "unix_ms",
             "fps",
@@ -181,13 +183,15 @@ impl Seconds {
                 // Only text columns behind these have quotes. A missing value is a 0, as in PowerShell.
                 let cells: Vec<&str> = line.split(',').collect();
                 let mut row = [0.0; 6];
-                for (value, column) in row.iter_mut().zip(columns) {
+                for (at, column) in columns.into_iter().enumerate() {
                     let cell = column.and_then(|at| cells.get(at)).unwrap_or(&"");
                     let cell = cell.trim_matches('"').trim();
-                    *value = if cell.is_empty() {
-                        0.0
-                    } else {
-                        cell.parse().ok()?
+                    row[at] = match cell.parse() {
+                        Ok(value) => value,
+                        // The engine leaves it blank while it has no new one, most of all while the game hangs.
+                        Err(_) if at == CPU => f64::NAN,
+                        Err(_) if cell.is_empty() => 0.0,
+                        Err(_) => return None,
                     };
                 }
                 let at = row[0] / 1000.0;
@@ -197,10 +201,12 @@ impl Seconds {
         let column = |at: usize| rows.iter().map(|row| row[at]).collect::<Vec<_>>();
         let mut fps = column(1);
         fps.sort_by(f64::total_cmp);
+        let mut cpu = column(CPU);
+        cpu.retain(|share| (0.0..=100.0).contains(share));
         Self {
             fps,
             slowest: column(2).into_iter().fold(0.0, f64::max),
-            cpu: average(&column(3)),
+            cpu: (!cpu.is_empty()).then(|| average(&cpu)),
             preparing: average(&column(4)),
             waiting: average(&column(5)),
         }
@@ -229,7 +235,9 @@ impl Seconds {
                 "tune.bench.host",
                 &amount(self.preparing, 1),
                 &amount(self.waiting, 1),
-                &amount(self.cpu, 0),
+                &self
+                    .cpu
+                    .map_or("N/A".to_owned(), |cpu| amount(cpu, 0) + "%"),
             ),
         ]
     }

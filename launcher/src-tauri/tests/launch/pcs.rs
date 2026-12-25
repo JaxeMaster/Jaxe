@@ -30,7 +30,10 @@ const INTEL: &str = "GenuineIntel";
 /// The five that every choice of every setting is tried on: RX 9000, 7000 and 6000, one with little memory, NVIDIA.
 pub const EVERY: [usize; 5] = [0, 1, 2, 3, 4];
 
-pub const CARDS: [(&str, Gen, bool, u32); 26] = [
+/// RX 400 and 500, the last ones of `CARDS`: 8 GB, 4 GB, one of a laptop, and three where the readings do not fit.
+pub const POLARIS: std::ops::Range<usize> = 26..32;
+
+pub const CARDS: [(&str, Gen, bool, u32); 32] = [
     ("AMD Radeon RX 9070 XT", Gen::Rdna4, true, 16),
     ("AMD Radeon RX 7800 XT", Gen::Rdna3, true, 16),
     ("AMD Radeon RX 6700 XT", Gen::Rdna2, true, 12),
@@ -58,6 +61,12 @@ pub const CARDS: [(&str, Gen, bool, u32); 26] = [
     // Readings that do not fit together, as an unknown card or a failed query gives them.
     ("AMD Radeon RX 7900 XTX", Gen::Other, true, 24),
     ("", Gen::Other, false, 0),
+    ("AMD Radeon RX 580 2048SP", Gen::Polaris, true, 8),
+    ("Radeon RX 460 Graphics", Gen::Polaris, true, 4),
+    ("AMD Radeon RX 560X", Gen::Polaris, true, 4),
+    ("Radeon RX 590 GME", Gen::Polaris, true, 16),
+    ("AMD Radeon RX 570", Gen::Other, true, 8),
+    ("AMD Radeon RX 580", Gen::Polaris, false, 8),
 ];
 
 pub fn all() -> Vec<Hardware> {

@@ -43,6 +43,7 @@ fn generation(hardware: &Hardware) -> &'static str {
         Gen::Rdna35 => "RDNA3.5",
         Gen::Rdna3 => "RDNA3",
         Gen::Rdna2 => "RDNA2",
+        Gen::Polaris => "Polaris",
         Gen::Other => "Other",
     }
 }

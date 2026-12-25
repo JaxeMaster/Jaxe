@@ -173,6 +173,7 @@ fn the_games_settings_are_written_as_jaxe_ps1_writes_them() {
         hardware("Radeon RX 9070 XT", Gen::Rdna4, 16, 32),
         hardware("Radeon RX 6600", Gen::Rdna2, 8, 16),
         hardware("NVIDIA GeForce RTX 4070 Laptop GPU", Gen::Other, 12, 32),
+        hardware("AMD Radeon RX 580 2048SP", Gen::Polaris, 8, 16),
     ];
     let mut dice = Dice(1);
     let mut cases = vec![];

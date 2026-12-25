@@ -141,12 +141,31 @@ foreach ($c in $guide.FindAll({ param($n) $n -is [Management.Automation.Language
     . (New-Piece $c.Extent.Text)
 }
 $guide = Find-Function 'Show-SwitchesGuide'
+$pieces = @{}
 foreach ($a in $guide.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] }, $true)) {
-    if ((Get-Target $a) -in 'swFallback', 'swRows') { . (New-Piece $a.Extent.Text) }
+    if ((Get-Target $a) -in 'swFallback', 'swRows') { $pieces[(Get-Target $a)] = New-Piece $a.Extent.Text }
 }
-$switches = @(foreach ($r in $swRows) {
+. $pieces.swFallback
+# Some rows are only there for some graphics cards: the list as each kind of card has it, then all rows together.
+$lists = [ordered]@{}
+$own = $hw
+foreach ($generation in 'RDNA4', 'RDNA3.5', 'RDNA3', 'RDNA2', 'Polaris', 'Other') {
+    $hw = @{ IsAMD = $true; Gen = $generation }
+    . $pieces.swRows
+    $lists[$generation] = $swRows
+}
+$hw = $own
+$rows = New-Object Collections.ArrayList
+foreach ($list in $lists.Values) {
+    $known = @($rows | ForEach-Object { $_[0] })
+    for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i][0] -notin $known) { $rows.Insert($i, $list[$i]) } }
+}
+$switches = @(foreach ($r in $rows) {
     Set-English "sw.$($r[0])" $r[2]
-    @{ name = [string]$r[0]; example = [string]$r[1]; unset = [string]$script:swFallback[$r[0]] }
+    $switch = [ordered]@{ name = [string]$r[0]; example = [string]$r[1]; unset = [string]$script:swFallback[$r[0]] }
+    $having = @($lists.Keys | Where-Object { @($lists[$_] | ForEach-Object { $_[0] }) -contains $r[0] })
+    if ($having.Count -lt $lists.Count) { $switch.generations = [string[]]$having }
+    $switch
 })
 
 # ---- English texts written in place: TL 'key' 'text' and Reg-T $control 'key' 'text' ----
@@ -218,7 +237,7 @@ $result = [ordered]@{
     })
     switchLists = [string[]]$FixListKeys
     keybinds = [object[]]@($keybinds | ForEach-Object { [ordered]@{ title = $_.title; keyWidth = $_.keyWidth; keys = $_.keys } })
-    switches = [object[]]@($switches | ForEach-Object { [ordered]@{ name = $_.name; example = $_.example; unset = $_.unset } })
+    switches = [object[]]@($switches)
     community = $FluxerUrl
     locales = $locales
 }

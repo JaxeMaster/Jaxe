@@ -4,7 +4,7 @@ import type { Text } from "../../state/i18n.ts";
 /** What the automatic settings go by: with Classic what Windows said, with Updated also what the engine found. */
 export interface Hardware {
   gpu: string;
-  generation: "RDNA4" | "RDNA3.5" | "RDNA3" | "RDNA2" | "Other";
+  generation: "RDNA4" | "RDNA3.5" | "RDNA3" | "RDNA2" | "Polaris" | "Other";
   isAmd: boolean;
   driver: string;
   /** Gigabytes; 0 when unknown. */

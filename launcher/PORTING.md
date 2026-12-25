@@ -1,7 +1,7 @@
 # Porting the PowerShell launcher
 
 What `release/jaxe.ps1` does, where it does it, and where the new launcher does it. Line numbers are those of `jaxe.ps1`
-at `ea616ed` unless another file is named; the function names outlive them. The **Here** column names the folder under
+at `af5bd66` unless another file is named; the function names outlive them. The **Here** column names the folder under
 `src-tauri/src` (and mostly also `src/areas`) that has it. The **vicity** column names the module of
 [vicity's launcher](https://github.com/saka-at/vicity) (`launcher/src-tauri/src`, or `launcher/src` for `.ts`) that
 ported the same thing. The projects have diverged: settings, launch and game code here come from `jaxe.ps1` itself.
@@ -14,58 +14,58 @@ yet. **Open**: not started.
 
 | Page | In `jaxe.ps1` | Here | vicity | Status |
 |---|---|---|---|---|
-| Play | 9986–10788: folder `Update-Folder`, hardware card, profiles `Update-ProfCardTexts`, quick setup `New-ActionCard`, saved setups `Get-ProfileSlots`, last session `Get-LastSession` | `play`, `hardware`, `tune` | `game`, `hardware`, `tools` (slots), `start` | **Done** |
-| Graphics | 10789 | `src/pages` | – | **Done**, 25 settings |
-| Detail | 10820 | `src/pages` | `detail.ts`, `depth.ts` | **Done**, 36 settings |
-| Frame generation | 10868 | `src/pages`, `Get-LinkedFrameGen` 878 in `src/state/values.ts` | `launch` | **Done**, 7 settings |
-| Neural | 10879–11190, visibility `Test-NeuralRow` 12332, `Update-NeuralView` 12341, `Show-AmdNrSetup` 10987 | `neural` | – | **Done**, 26 settings |
-| Frame warp | 11192 | `src/pages` | – | **Done**, 9 settings |
-| Controls | 11205 | `src/pages` | `inputs.ts` | **Done**, 3 settings |
-| Mods | 11225, `Get-Vise` 2730, `Get-Sixm` 3011 and `launcher/mod-catalog.ps1` | `addons` | `addons`, `mods`, `modstatus.ts` | **Done**, 17 settings |
-| System | 11247, `Reset-Tab` 11284 | `src/pages` | – | **Done**, 17 settings |
-| Tools | 11317–11970 | see below | see below | **Done** |
-| Changelog | 11972, `Get-ReleaseNotes` 7897 | `updates` | `update` | **Done** |
-| Fixes | 12040–12310: `Test-Fix` 12193, `Set-FixSetting` 12173, `Update-FlickerCard` 12061 | `fixes` | – | **Done**, 16 fixes and the flicker test |
+| Play | 10011–10818: folder `Update-Folder`, hardware card, profiles `Update-ProfCardTexts`, quick setup `New-ActionCard`, saved setups `Get-ProfileSlots`, last session `Get-LastSession` | `play`, `hardware`, `tune` | `game`, `hardware`, `tools` (slots), `start` | **Done** |
+| Graphics | 10819 | `src/pages` | – | **Done**, 25 settings |
+| Detail | 10850 | `src/pages` | `detail.ts`, `depth.ts` | **Done**, 36 settings |
+| Frame generation | 10898 | `src/pages`, `Get-LinkedFrameGen` 885 in `src/state/values.ts` | `launch` | **Done**, 7 settings |
+| Neural | 10909–11220, visibility `Test-NeuralRow` 12395, `Update-NeuralView` 12404, `Show-AmdNrSetup` 11017 | `neural` | – | **Done**, 26 settings |
+| Frame warp | 11222 | `src/pages` | – | **Done**, 9 settings |
+| Controls | 11235 | `src/pages` | `inputs.ts` | **Done**, 3 settings |
+| Mods | 11255, `Get-Vise` 2750, `Get-Sixm` 3031 and `launcher/mod-catalog.ps1` | `addons` | `addons`, `mods`, `modstatus.ts` | **Done**, 17 settings |
+| System | 11277, `Reset-Tab` 11314 | `src/pages` | – | **Done**, 17 settings |
+| Tools | 11347–12033 | see below | see below | **Done** |
+| Changelog | 12035, `Get-ReleaseNotes` 7917 | `updates` | `update` | **Done** |
+| Fixes | 12103–12373: `Test-Fix` 12256, `Set-FixSetting` 12236, `Update-FlickerCard` 12124 | `fixes` | – | **Done**, 16 fixes and the flicker test |
 
 ## The window
 
 | Part | In `jaxe.ps1` | Here | vicity | Status |
 |---|---|---|---|---|
-| Window, title bar, sidebar | 9481–9645, `launcher/styles.ps1`, `launcher/navigation.ps1`; `winpos.json`, 13478–13535 | `window.rs`, `src/shell` | `winfit` | **Done** |
-| Themes, UI scale | `Set-UiTheme` 8685, `Get-UiScaleWanted` 12680 | `src/theme` | – | **Done**, all seven |
-| Languages | 7495–7672, `launcher/lang-*.ps1` | `src/locales`, `src/strings` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. New texts are English only |
-| Rows, help hints | 9767–9992, `launcher/settings-rows.ps1` | `src/pages`, `src/controls` | – | **Done** |
-| Search | 12312–12555 | `src/state/search.ts` | `search.ts` | **Done** |
-| Help panel | 12557–12676 | `src/shell/inspector.ts` | – | **Done** |
-| Launch dock | 12696–12970: `Update-PlayState`, `Set-DockSummary`, `Show-Tier` | `src/shell/dock.ts`, `launch` | `launch` | **Done** |
-| While the game runs | `Set-GameRunningLook` 12726, `Update-GameRunning` 12774 | `start/follow.rs` | `game` | **Done** |
-| Version and update buttons | `Show-ReleaseSelector` 5883, `Check-Update` 6186 | `updates` | `update` | **Done** |
-| Keyboard | 13045 | `src/shell/keyboard.ts` | – | **Done**: F5, Ctrl+F, Ctrl+K (new), Ctrl+Tab, 1–8, Esc |
-| Gamepad | 13087–13141 | `src/areas/play/gamepad.ts` | – | **Done** |
-| Dialogs, toast | 8824–8930, 9742 | `src/controls`, `src/shell/jobs.ts` | – | **Done** |
-| Key bindings guide | `Show-ControlsGuide` 9134 | `src/pages/guides.ts` | – | **Done** |
-| Switches guide | `Show-SwitchesGuide` 9214 | `src/pages/guides.ts`, `launch/facts.rs` | – | **Done** |
-| ReBAR details | 8947–9133, `Get-RebarDetails` 1090 | `hardware/rebar.rs` | `pcsetup` | **Done** |
-| Discord presence | `Initialize-DiscordPresence` 13143, `launcher/discord.ps1` | `play/discord.rs`, `play/presence.rs` | – | **Done** |
-| Crash questions after a run | 13215–13480 | `reports/crash.rs` | `reports` | **Done** |
+| Window, title bar, sidebar | 9506–9670, `launcher/styles.ps1`, `launcher/navigation.ps1`; `winpos.json`, 13542–13599 | `window.rs`, `src/shell` | `winfit` | **Done** |
+| Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven |
+| Languages | 7515–7692, `launcher/lang-*.ps1` | `src/locales`, `src/strings` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. New texts are English only |
+| Rows, help hints | 9792–10017, `launcher/settings-rows.ps1` | `src/pages`, `src/controls` | – | **Done** |
+| Search | 12375–12618 | `src/state/search.ts` | `search.ts` | **Done** |
+| Help panel | 12620–12739 | `src/shell/inspector.ts` | – | **Done** |
+| Launch dock | 12759–13034: `Update-PlayState`, `Set-DockSummary`, `Show-Tier` | `src/shell/dock.ts`, `launch` | `launch` | **Done** |
+| While the game runs | `Set-GameRunningLook` 12789, `Update-GameRunning` 12837 | `start/follow.rs` | `game` | **Done** |
+| Version and update buttons | `Show-ReleaseSelector` 5903, `Check-Update` 6206 | `updates` | `update` | **Done** |
+| Keyboard | 13109 | `src/shell/keyboard.ts` | – | **Done**: F5, Ctrl+F, Ctrl+K (new), Ctrl+Tab, 1–8, Esc |
+| Gamepad | 13151–13205 | `src/areas/play/gamepad.ts` | – | **Done** |
+| Dialogs, toast | 8844–8952, 9767 | `src/controls`, `src/shell/jobs.ts` | – | **Done** |
+| Key bindings guide | `Show-ControlsGuide` 9156 | `src/pages/guides.ts` | – | **Done** |
+| Switches guide | `Show-SwitchesGuide` 9236 | `src/pages/guides.ts`, `launch/facts.rs` | – | **Done** |
+| ReBAR details | 8969–9155, `Get-RebarDetails` 1097 | `hardware/rebar.rs` | `pcsetup` | **Done** |
+| Discord presence | `Initialize-DiscordPresence` 13207, `launcher/discord.ps1` | `play/discord.rs`, `play/presence.rs` | – | **Done** |
+| Crash questions after a run | 13279–13544 | `reports/crash.rs` | `reports` | **Done** |
 
 ## Behind the window
 
 | Part | In `jaxe.ps1` | Here | vicity | Status |
 |---|---|---|---|---|
-| `jaxe.ini` | `$Defaults` 433, `Get-UserSwitches` 508, `Load-Settings` 513, `Save-Settings` 558 | `ini`, `settings`, `store` | `settings`, `persistence.ts` | **Done** |
-| First start | 7490–7502 | `hardware/auto.rs` | `hardware` | **Done** |
-| Hardware | `Get-Hardware` 383, `Get-GpuGeneration` 347, `Get-CpuLayout` 277 | `hardware` | `hardware` | **Done** |
-| Automatic settings, profiles | `Reset-AutoSettings` 655, `Get-Profile` 802 | `hardware/auto.rs`, `launch/profile.rs` | `hardware`, `launch` | **Done** |
-| Switches for the engine | `Get-Launch` 1499–2195 and the `Set-*Policy` functions before it | `launch` | `launch`, `arguments.ts`; `tools/parity.ps1` | **Done**, compared over 19,000 combinations of settings and PCs |
-| Settings changed in the game | `Sync-FromGame` 2219, `Set-GameSettings` 2327 | `start/sync.rs`, `start/game_settings.rs` | `game`, `launch` | **Done** |
-| Start | `Start-Game` 4967–5292, `Use-Engine` 58, `Select-PlayEngine` 81 | `start` | `start`, `addons`, `fetch`, `verify` | **Done** |
-| After a failed start | `Get-PlayRecovery` 4700, `Get-LaunchDiagnosis` 7101 | `start/recovery.rs`, `reports/diagnosis.rs` | `start`, `reports` | **Done** |
-| VISE, FasterMP, Kerosene, Agility SDK, radio, mods | 2475–3288, 4460–4510 | `addons` | `addons`, `remove_addon`, `transaction` | **Done** |
-| OptiScaler, XeSS, AMD-NR, ANR | 3289–4459, `Update-PlayPackages` 4017 | `neural` | `addons` | **Done** |
-| Saves | 5338–5833 | `saves` | `saves`, `savesafe`, `safefs`, `savecat` | **Done** |
-| Updates | 5834–6236 | `updates` | `update`, `update/readiness` | **Done** for an install. What a release contains is packaging, see below |
-| Reports | 6299–7100 | `reports` | `reports` | **Done** |
+| `jaxe.ini` | `$Defaults` 434, `Get-UserSwitches` 509, `Load-Settings` 514, `Save-Settings` 559 | `ini`, `settings`, `store` | `settings`, `persistence.ts` | **Done** |
+| First start | 7510–7522 | `hardware/auto.rs` | `hardware` | **Done** |
+| Hardware | `Get-Hardware` 384, `Get-GpuGeneration` 347, `Get-CpuLayout` 277 | `hardware` | `hardware` | **Done** |
+| Automatic settings, profiles | `Reset-AutoSettings` 662, `Get-Profile` 809 | `hardware/auto.rs`, `launch/profile.rs` | `hardware`, `launch` | **Done** |
+| Switches for the engine | `Get-Launch` 1506–2215 and the `Set-*Policy` functions before it | `launch` | `launch`, `arguments.ts`; `tools/parity.ps1` | **Done**, compared over 19,000 combinations of settings and PCs |
+| Settings changed in the game | `Sync-FromGame` 2239, `Set-GameSettings` 2347 | `start/sync.rs`, `start/game_settings.rs` | `game`, `launch` | **Done** |
+| Start | `Start-Game` 4987–5312, `Use-Engine` 58, `Select-PlayEngine` 81 | `start` | `start`, `addons`, `fetch`, `verify` | **Done** |
+| After a failed start | `Get-PlayRecovery` 4720, `Get-LaunchDiagnosis` 7121 | `start/recovery.rs`, `reports/diagnosis.rs` | `start`, `reports` | **Done** |
+| VISE, FasterMP, Kerosene, Agility SDK, radio, mods | 2495–3308, 4480–4530 | `addons` | `addons`, `remove_addon`, `transaction` | **Done** |
+| OptiScaler, XeSS, AMD-NR, ANR | 3309–4479, `Update-PlayPackages` 4037 | `neural` | `addons` | **Done** |
+| Saves | 5358–5853 | `saves` | `saves`, `savesafe`, `safefs`, `savecat` | **Done** |
+| Updates | 5854–6256 | `updates` | `update`, `update/readiness` | **Done** for an install. What a release contains is packaging, see below |
+| Reports | 6319–7120 | `reports` | `reports` | **Done** |
 | Tester login | not in `jaxe.ps1` before #659 | `reports/login.rs` | – | **Done**, needs the relay of #659, see below |
 
 ## Tools
@@ -74,57 +74,57 @@ In the order of the page. All of them run.
 
 | Group | Tool | In `jaxe.ps1` | Here | vicity |
 |---|---|---|---|---|
-| Saves | Save Profiles | `Show-IdentityPicker` 11330, 5392–5482 | `saves` | – |
-| Saves | Import Saves from Other Launchers | `Show-SavePicker` 5785 | `saves` | `savesafe` |
-| Saves | Restore Save Backup | `Show-SavePicker -Restore` 5785 | `saves` | `saves`, `savesafe` |
-| Saves | Import Save Folder | in its `Add-Tool` call, `Import-SaveFrom` 5703 | `saves` | `savesafe` |
-| Saves | Import Save | `Import-Save` 5356 | `saves` | `savesafe` |
-| Saves | Load Save Preset | `Load-SavePreset` 5347 | `saves` | `savecat` |
-| Saves | Reset Game Settings | `Reset-GameSettings` 6260 | `saves` | `tools` |
-| Settings | Preview Launch | `Start-ReviewedPlay` 11377, `Get-LaunchPreview` 4903 | `start` | – |
-| Settings | Resume Previous Launch | `Start-ReviewedPlay -Replay`, `Restore-PlayRecipe` 4877 | `start` | – |
-| Settings | Export Bindings | `Invoke-BindingTransfer` 11390 | `transfer` | – |
+| Saves | Save Profiles | `Show-IdentityPicker` 11360, 5412–5502 | `saves` | – |
+| Saves | Import Saves from Other Launchers | `Show-SavePicker` 5805 | `saves` | `savesafe` |
+| Saves | Restore Save Backup | `Show-SavePicker -Restore` 5805 | `saves` | `saves`, `savesafe` |
+| Saves | Import Save Folder | in its `Add-Tool` call, `Import-SaveFrom` 5723 | `saves` | `savesafe` |
+| Saves | Import Save | `Import-Save` 5376 | `saves` | `savesafe` |
+| Saves | Load Save Preset | `Load-SavePreset` 5367 | `saves` | `savecat` |
+| Saves | Reset Game Settings | `Reset-GameSettings` 6280 | `saves` | `tools` |
+| Settings | Preview Launch | `Start-ReviewedPlay` 11407, `Get-LaunchPreview` 4923 | `start` | – |
+| Settings | Resume Previous Launch | `Start-ReviewedPlay -Replay`, `Restore-PlayRecipe` 4897 | `start` | – |
+| Settings | Export Bindings | `Invoke-BindingTransfer` 11420 | `transfer` | – |
 | Settings | Import Bindings | `Invoke-BindingTransfer -Import` | `transfer` | – |
-| Settings | Portable Profile | `Invoke-PortableTransfer` 11632 | `transfer` | – |
-| Settings | Export Settings | `Write-LauncherSettings` 6268 | `transfer` | `tools` |
-| Settings | Import Settings | `Import-LauncherSettings` 6275 | `transfer` | `tools` |
+| Settings | Portable Profile | `Invoke-PortableTransfer` 11662 | `transfer` | – |
+| Settings | Export Settings | `Write-LauncherSettings` 6288 | `transfer` | `tools` |
+| Settings | Import Settings | `Import-LauncherSettings` 6295 | `transfer` | `tools` |
 | Settings | Reset All Settings | in its `Add-Tool` call | `transfer` | `tools` |
-| Settings | Start Benchmark Preset | `Start-Benchmark` 4571 | `tune` | `bench` |
-| Settings | Create Desktop Shortcut | `New-DesktopShortcut` 6237 | `transfer` | – |
+| Settings | Start Benchmark Preset | `Start-Benchmark` 4591 | `tune` | `bench` |
+| Settings | Create Desktop Shortcut | `New-DesktopShortcut` 6257 | `transfer` | – |
 | Settings | Copy Launch Info | in its `Add-Tool` call | `launch` | `tools` |
-| Shaders | Compile Shaders | `Start-Compile` 7203 | `shaders` | `shaders` |
-| Shaders | Shader Archive | `Invoke-PortableTransfer -Shaders`, `Initialize-ShaderTransfer` 11429 | `shaders/archive.rs` | – |
-| Shaders | Update Shaders | `Invoke-ShaderUpdate` 6047 | `shaders` | – |
+| Shaders | Compile Shaders | `Start-Compile` 7223 | `shaders` | `shaders` |
+| Shaders | Shader Archive | `Invoke-PortableTransfer -Shaders`, `Initialize-ShaderTransfer` 11459 | `shaders/archive.rs` | – |
+| Shaders | Update Shaders | `Invoke-ShaderUpdate` 6067 | `shaders` | – |
 | Shaders | Install Local Shaders | `Invoke-ShaderUpdate -Folder` | `shaders` | – |
 | Shaders | Roll Back Shaders | `Invoke-ShaderUpdate -Rollback` | `shaders` | – |
-| Shaders | Cache Storage | `Show-CacheInventory` 11729 | `shaders` | – |
-| Shaders | Repair Pipelines | `Repair-Pipelines` 5293 | `shaders` | `shaders` |
-| Shaders | Fix Shaders | `Reset-Shaders` 5327 | `shaders` | `shaders` |
-| Shaders | Shader Cache Folder | in its `Add-Tool` call, `Merge-Tree` 465 | `shaders` | `tools` |
-| Mods and add-ons | Mod Order | `Show-ModOrder` 11776, `Get-ModRules` 11755 | `addons` | `mods` |
+| Shaders | Cache Storage | `Show-CacheInventory` 11759 | `shaders` | – |
+| Shaders | Repair Pipelines | `Repair-Pipelines` 5313 | `shaders` | `shaders` |
+| Shaders | Fix Shaders | `Reset-Shaders` 5347 | `shaders` | `shaders` |
+| Shaders | Shader Cache Folder | in its `Add-Tool` call, `Merge-Tree` 466 | `shaders` | `tools` |
+| Mods and add-ons | Mod Order | `Show-ModOrder` 11838, `Get-ModRules` 11785 | `addons` | `mods` |
 | Mods and add-ons | Open Mods Folder | in its `Add-Tool` call | `addons` | `mods` |
 | Mods and add-ons | Open VISE Scripts Folder | in its `Add-Tool` call | `addons` | `mods` |
-| Mods and add-ons | Get XeSS | `Get-Xess` 4441 | `neural` | `addons` |
-| Mods and add-ons | Get AMD-NR Suite | `Invoke-AmdNrPackageDownload` 10939, `Get-AmdNr` 4032 | `neural` | – |
-| Mods and add-ons | Get AMD-NR Mochi | the same, `Get-AmdNrMochi` 4036 | `neural` | – |
-| Mods and add-ons | Get AMD-NR Launcher | the same, `Get-AmdNrLauncher` 4040 | `neural` | – |
+| Mods and add-ons | Get XeSS | `Get-Xess` 4461 | `neural` | `addons` |
+| Mods and add-ons | Get AMD-NR Suite | `Invoke-AmdNrPackageDownload` 10969, `Get-AmdNr` 4052 | `neural` | – |
+| Mods and add-ons | Get AMD-NR Mochi | the same, `Get-AmdNrMochi` 4056 | `neural` | – |
+| Mods and add-ons | Get AMD-NR Launcher | the same, `Get-AmdNrLauncher` 4060 | `neural` | – |
 | Mods and add-ons | Open AMD-NR Folder | in its `Add-Tool` call | `neural` | – |
-| Mods and add-ons | Get ANR FG | `Get-Anr` 4451 | `neural` | `addons` |
-| Mods and add-ons | Get Custom Radio | `Get-Radio` 4460, `Install-Radio` 4466 | `addons` | – |
-| Mods and add-ons | Update Multiplayer | `Update-Sixm` 3099 | `addons` | `addons` |
-| Mods and add-ons | Update VISE | `Update-ViseNow` 2746 | `addons` | `addons` |
-| Mods and add-ons | Update Kerosene | `Update-Kerosene` 3227 | `addons` | – |
-| Mods and add-ons | Update DirectX | `Update-Agility` 3277 | `addons` | – |
+| Mods and add-ons | Get ANR FG | `Get-Anr` 4471 | `neural` | `addons` |
+| Mods and add-ons | Get Custom Radio | `Get-Radio` 4480, `Install-Radio` 4486 | `addons` | – |
+| Mods and add-ons | Update Multiplayer | `Update-Sixm` 3119 | `addons` | `addons` |
+| Mods and add-ons | Update VISE | `Update-ViseNow` 2766 | `addons` | `addons` |
+| Mods and add-ons | Update Kerosene | `Update-Kerosene` 3247 | `addons` | – |
+| Mods and add-ons | Update DirectX | `Update-Agility` 3297 | `addons` | – |
 | Mods and add-ons | AMD Fluid Motion Frames | in its `Add-Tool` call | `addons` | – |
-| Diagnostics and support | Save Logs | `Save-Logs` 6801 | `reports` | `reports` |
+| Diagnostics and support | Save Logs | `Save-Logs` 6821 | `reports` | `reports` |
 | Diagnostics and support | Open Logs | in its `Add-Tool` call | `reports` | `reports` |
-| Diagnostics and support | Send Feedback | `Show-FeedbackDialog` 9426 | `reports` | `reports` |
-| Diagnostics and support | Tester Key | `Show-TesterKeyDialog` 9453; here *Tester Login*, see below | `reports` | – |
-| Diagnostics and support | Switch Version | `Show-ReleaseSelector` 5883 | `updates` | `update` |
-| Diagnostics and support | Check Updates | `Check-Update` 6186 | `updates` | `update` |
+| Diagnostics and support | Send Feedback | `Show-FeedbackDialog` 9451 | `reports` | `reports` |
+| Diagnostics and support | Tester Key | `Show-TesterKeyDialog` 9478; here *Tester Login*, see below | `reports` | – |
+| Diagnostics and support | Switch Version | `Show-ReleaseSelector` 5903 | `updates` | `update` |
+| Diagnostics and support | Check Updates | `Check-Update` 6206 | `updates` | `update` |
 
-*Tune* and *Detect best settings* are on Play: `Invoke-Tune` 705 (`tune`) and `Reset-AutoSettings` 655
-(`hardware/auto.rs`). So is the page file, `Set-Pagefile32` 10435 (`hardware/pagefile.rs`).
+*Tune* and *Detect best settings* are on Play: `Invoke-Tune` 712 (`tune`) and `Reset-AutoSettings` 662
+(`hardware/auto.rs`). So is the page file, `Set-Pagefile32` 10465 (`hardware/pagefile.rs`).
 
 ## Command line and environment
 
@@ -133,14 +133,14 @@ does not know is an error.
 
 | Parameter | What it does | In `jaxe.ps1` | vicity | Status |
 |---|---|---|---|---|
-| `-NoGui` | Starts the game with the saved settings, without a window | 7511 | `start` | **Done** |
-| `-Tune <fps>` | Runs Tune for that frame rate | 7505 | `tune` | **Done**, always without a window |
-| `-Benchmark` | With `-NoGui`: runs the benchmark preset | 7517 | `bench` | **Done** |
-| `-PreviewLaunch` | With `-NoGui`: prints what Play would start | 7512 | – | **Done** |
-| `-SaveIdentity <name>` | Picks a save profile, and keeps it | 7491 | – | **Done** |
-| `-PortableSave Export\|Restore` | With `-NoGui`: moves a save out or in | 7513 | – | **Done** |
-| `-IrradianceLimit` | Lighting experiment of `Jaxe-Irradiance-Limit.cmd`, needs `-NoGui` | 23, 7510 | – | **Done**, except for the separate archive with an engine of its own |
-| `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7485, 1923, 4981 | – | **Done** |
+| `-NoGui` | Starts the game with the saved settings, without a window | 7531 | `start` | **Done** |
+| `-Tune <fps>` | Runs Tune for that frame rate | 7525 | `tune` | **Done**, always without a window |
+| `-Benchmark` | With `-NoGui`: runs the benchmark preset | 7537 | `bench` | **Done** |
+| `-PreviewLaunch` | With `-NoGui`: prints what Play would start | 7532 | – | **Done** |
+| `-SaveIdentity <name>` | Picks a save profile, and keeps it | 7511 | – | **Done** |
+| `-PortableSave Export\|Restore` | With `-NoGui`: moves a save out or in | 7533 | – | **Done** |
+| `-IrradianceLimit` | Lighting experiment of `Jaxe-Irradiance-Limit.cmd`, needs `-NoGui` | 23, 7530 | – | **Done**, except for the separate archive with an engine of its own |
+| `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7505, 1942, 5001 | – | **Done** |
 | `JAXE_LAUNCHER_READY` | Event set for `jaxe Launcher.exe` once the window is up | 19 | – | **Done** in `updates/ready.rs` |
 | `JAXE_REPORT_URL` | Another address for reports | 270 | – | **Done** |
 
@@ -149,15 +149,26 @@ exit code starts it with `start /wait` or `Start-Process -Wait -PassThru`.
 
 ## Open pull requests to pick up
 
-State on 2026-12-24: all four open, none merged. `pnpm test` fails after a merge that changes generated files; run
-`pnpm sync` then.
+State on 2026-12-24, with `main` at `af5bd66`: these three are open, #628 and #659 as drafts. `pnpm test` fails after a
+merge that changes generated files; run `pnpm sync` then.
 
 | PR | Changes | What the port needs |
 |---|---|---|
-| [#623](https://github.com/JaxeMaster/Jaxe/pull/623) | The picked sidebar entry's text runs from the accent gradient to the text colour within 750 ms | The same in `src/shell/sidebar.ts` and `shell.css`, off with reduced motion. Not picked up before it is merged |
 | [#628](https://github.com/JaxeMaster/Jaxe/pull/628) | Two causes in `Get-LaunchDiagnosis`: a file that is not 64-bit, a full drive (`msg.notPe64`, `msg.diskFull`) | Both cases in `reports/diagnosis.rs`. The texts come with `pnpm sync` |
 | [#632](https://github.com/JaxeMaster/Jaxe/pull/632) | Spotify Radio 1.9.4 in `launcher/mod-catalog.ps1` | Only `pnpm sync`: the pins are read from the catalogue into `schema/addons.json` |
 | [#659](https://github.com/JaxeMaster/Jaxe/pull/659) | Testers log in with Fluxer instead of typing a key; new setting `TesterName` | The launcher's side is in `reports/login.rs`, see below. After `pnpm sync`, check that `schema.rs` still keeps `TesterKey` from the window |
+
+Merged since `ea616ed`, and where each is here:
+
+| PR | Changes | Here |
+|---|---|---|
+| [#591](https://github.com/JaxeMaster/Jaxe/pull/591) | The engine holds the car rev throttle; *Keybinds* button on Controls | `src/pages` |
+| [#623](https://github.com/JaxeMaster/Jaxe/pull/623) | The picked sidebar entry's text runs from the accent gradient to the text colour | `src/shell/sidebar.ts` |
+| [#629](https://github.com/JaxeMaster/Jaxe/pull/629) | A crash report that cannot be printed no longer ends the process | Nothing to port: the engine only, its log lines read the same |
+| [#664](https://github.com/JaxeMaster/Jaxe/pull/664) | Deletes community mods and single mod files | `addons` |
+| [#672](https://github.com/JaxeMaster/Jaxe/pull/672) | Automatic profile and `JAXE_POLARIS_AUTO` for RX 400 and 500 | `hardware/detect.rs`, `launch`, `play/profiles.rs`; the guide's row in `schema/settings.json` |
+| [#673](https://github.com/JaxeMaster/Jaxe/pull/673) | A processor sample that is missing no longer counts as 0 in the benchmark | `tune/score.rs` |
+| [#676](https://github.com/JaxeMaster/Jaxe/pull/676) | `JAXE_GPU_PROFILE_SHOWN` for the F1 panel | `launch/plan.rs` |
 
 ### Tester login
 

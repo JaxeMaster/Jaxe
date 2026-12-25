@@ -9,6 +9,7 @@ import { t } from "../../state/i18n.ts";
 import type { Values } from "../../state/values.ts";
 import type { Series } from "./facts.ts";
 import { done } from "./reply.ts";
+import { cardText } from "./texts.ts";
 
 const cards: { series: Series; text: string }[] = [
   { series: "RX 9000", text: "play.prof.RX 9000" },
@@ -22,8 +23,10 @@ export function smallCardChanges({ FrameRate }: Values): Record<string, string> 
   return { Console: "Series S", FrameGen: "Off", AmdNrFgMode: "Off", ...(FrameRate === "30 game, 60 shown" && { FrameRate: "30" }) };
 }
 
-function profileCard(app: App, { series, text }: (typeof cards)[number]): View {
-  const [name = "", about = ""] = t(text).split("\n");
+function profileCard(app: App, card: (typeof cards)[number]): View {
+  const { series } = card;
+  const name = h("span", { class: "play-profile-name" });
+  const about = h("span", { class: "play-profile-about" });
   const own = chip(t("ui.yourCard"), "accent");
   const element = h(
     "button",
@@ -33,16 +36,17 @@ function profileCard(app: App, { series, text }: (typeof cards)[number]): View {
       onclick: async () => {
         // Picking resets settings; the picked one only says that it is.
         if (app.facts.known.playProfile?.picked === series) return;
-        if (await done(app.run("play.profile", { series }))) app.toast(t("ui.profPicked", name));
+        if (await done(app.run("play.profile", { series }))) app.toast(t("ui.profPicked", name.textContent));
       },
     },
-    h("span", { class: "play-profile-head" }, h("span", { class: "play-profile-name" }, name), own, h("span", { class: "play-profile-mark" }, icon("E73E", 12))),
-    h("span", { class: "play-profile-about" }, about),
+    h("span", { class: "play-profile-head" }, name, own, h("span", { class: "play-profile-mark" }, icon("E73E", 12))),
+    about,
   );
   return {
     element,
     sync: () => {
       const profile = app.facts.known.playProfile;
+      [name.textContent, about.textContent] = cardText(card, profile);
       element.setAttribute("aria-pressed", String(profile?.picked === series));
       own.hidden = profile?.own !== series;
       element.disabled = !app.settings.editable || !profile;

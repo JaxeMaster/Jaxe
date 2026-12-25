@@ -16,6 +16,8 @@ export interface PlayProfile {
   picked: Series;
   /** The one for this PC, null when its graphics card is unknown. */
   own: Series | null;
+  /** The card "Other" stands for this PC's RX 400 or 500: picking it saves "Auto". */
+  polaris: boolean;
   /** The profile gives this PC lighter detail. */
   low: boolean;
   /** It has less than 10 GB of video memory. */

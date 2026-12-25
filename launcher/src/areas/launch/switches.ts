@@ -1,4 +1,5 @@
 // What the reference of the switches shows of the next launch: Update-SwitchActive in release/jaxe.ps1.
+import { schema } from "../../state/schema.ts";
 import type { Launch } from "./facts.ts";
 
 export interface SwitchValues {
@@ -7,6 +8,11 @@ export interface SwitchValues {
   /** The same with the choices as they are. */
   active: string | undefined;
   changed: boolean;
+}
+
+/** The switches the guide lists on a PC with such a graphics card. */
+export function switchesFor(generation: string | undefined): typeof schema.switches {
+  return schema.switches.filter(({ generations }) => !generations || (generation !== undefined && generations.includes(generation)));
 }
 
 export function switchValues({ name, unset }: { name: string; unset: string }, { stock, active }: Launch): SwitchValues {

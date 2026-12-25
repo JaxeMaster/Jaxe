@@ -17,6 +17,7 @@ pub fn generation(gen_: Gen) -> &'static str {
         Gen::Rdna35 => "RDNA3.5",
         Gen::Rdna3 => "RDNA3",
         Gen::Rdna2 => "RDNA2",
+        Gen::Polaris => "Polaris",
         Gen::Other => "Other",
     }
 }
@@ -27,6 +28,7 @@ pub fn series(hw: &Hardware) -> &'static str {
         Gen::Rdna4 => "RX 9000",
         Gen::Rdna3 | Gen::Rdna35 => "RX 7000",
         Gen::Rdna2 => "RX 6000",
+        Gen::Polaris => "RX 400/500",
         Gen::Other => "Other",
     }
 }
@@ -75,10 +77,18 @@ pub struct Display {
     pub monitor_above_quality: bool,
 }
 
-pub fn display(hw: &Hardware, s: &Settings, screen: Screen) -> Display {
+/// `polaris_auto`: an RX 400 or 500 on its own profile gets 1080p at most and the *Performance* scale.
+pub fn display(hw: &Hardware, s: &Settings, screen: Screen, polaris_auto: bool) -> Display {
     let Screen { width, height } = screen;
     let monitor_above_quality = (1920..2880).contains(&width);
     let rdna2 = hw.generation == Gen::Rdna2;
+    // One output limit within the supported sizes, also on smaller and wider displays.
+    let fitting = height.min((u64::from(width) * 9 / 16) as u32);
+    let limit = match fitting {
+        1080.. => "1080p",
+        936.. => "936p",
+        _ => "720p",
+    };
     if s.is("ProfileRules", "Classic") {
         // Older setups used the desktop height for both Profile and Monitor.
         let monitor = match height {
@@ -87,33 +97,33 @@ pub fn display(hw: &Hardware, s: &Settings, screen: Screen) -> Display {
             _ => "1080p",
         };
         return Display {
-            resolution: monitor,
+            resolution: if polaris_auto { limit } else { monitor },
             monitor,
-            quality: if rdna2 { "Quality" } else { "Monitor" },
+            quality: match (polaris_auto, rdna2) {
+                (true, _) => "Performance",
+                (_, true) => "Quality",
+                _ => "Monitor",
+            },
             cap: "60",
             monitor_above_quality,
         };
     }
-    // One output limit within the supported sizes, also on smaller and wider displays.
-    let height = height.min((u64::from(width) * 9 / 16) as u32);
-    let monitor = match height {
+    let monitor = match fitting {
         2160.. if hw.vram_gb >= 10 => "Game",
         1440.. => "1440p",
-        1080.. => "1080p",
-        936.. => "936p",
-        _ => "720p",
+        _ => limit,
     };
     let low = is_low_end(hw, s);
-    let resolution = if height < 1080 {
-        monitor
-    } else if !low && hw.vram_gb >= 16 && height >= 1440 {
+    let resolution = if !polaris_auto && !low && hw.vram_gb >= 16 && fitting >= 1440 {
         "1440p"
     } else {
-        "1080p"
+        limit
     };
     // The lighter tier must not request more pixels than the 10-15 GB Quality path. Keep the engine's lower scale
     // made from the monitor on wide screens (1920 / desktop width, or 0.5 outside its supported range).
-    let quality = if rdna2 || resolution == "720p" || (!low && hw.vram_gb < 16) {
+    let quality = if polaris_auto {
+        "Performance"
+    } else if rdna2 || resolution == "720p" || (!low && hw.vram_gb < 16) {
         "Quality"
     } else if low {
         match width {

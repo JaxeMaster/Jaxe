@@ -11,7 +11,7 @@ Set-StrictMode -Off
 
 $names = 'Get-LastSession', 'Get-Series', 'Get-SeriesProfile', 'Get-Profile', 'Get-TitleDisplayName', 'Sync-DiscordPresence',
     'Load-Settings', 'Save-Settings', 'Get-UserSwitches', 'Read-Form', 'Set-Val', 'Get-Val', 'Remove-Star', 'Get-LangKey', 'Get-LangLabel',
-    'Get-ProfileSlots', 'Write-ProfileSlots', 'Save-ProfileSlot', 'Restore-ProfileSlot'
+    'Get-ProfileSlots', 'Write-ProfileSlots', 'Save-ProfileSlot', 'Restore-ProfileSlot', 'Update-ProfileHardware', 'Update-ProfCardTexts'
 foreach ($name in $names) { . (New-Piece (Find-Function $name).Extent.Text) }
 foreach ($name in 'Defaults', 'LinkedUw', 'SeriesProfiles', 'DiscordAppId', 'DiscordAssetKey', 'LangShow') {
     $piece = $main.Find({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and (Get-Target $n) -eq $name -and -not (Test-Nested $n $main) }, $true)
@@ -82,9 +82,26 @@ $out.sessions = @(foreach ($folder in $in.sessions) {
     }
 })
 
+# The cards as the window makes them, with a short text, and the lines of Show-Tier that say which one is on.
+$hwT2 = @{}; $genChip = @{ Label = @{} }; $vramChip = @{ Label = @{} }
+$script:uiProfCards = @(foreach ($name in $SeriesProfiles) {
+    [pscustomobject]@{ Tag = $name; TextHolder = @{ Text = "$name`nabout" }; NameTb = @{}; DescTb = @{}; HardwareBadge = @{} }
+})
+$tier = Find-Function 'Show-Tier'
+$chosen = @(foreach ($start in '$prof = Get-SeriesProfile $hw $s', "if (`$prof -eq 'RX 400/500')") {
+    $piece = $tier.Find({ param($n) $n -is [Management.Automation.Language.StatementAst] -and $n.Extent.Text.StartsWith($start) }, $true)
+    if (!$piece) { throw "Show-Tier has no: $start" }
+    New-Piece $piece.Extent.Text
+})
 $out.profiles = @(foreach ($case in $in.profiles) {
-    $settings = @{ Profile = $case.profile; ProfileRules = $case.rules }
-    , @((Get-Series $case.hw), (Get-SeriesProfile $case.hw $settings), (Get-Profile $case.hw $settings))
+    $hw = $case.hw
+    $s = @{ Profile = $case.profile; ProfileRules = $case.rules }
+    foreach ($piece in $chosen) { . $piece }
+    Update-ProfCardTexts
+    $on = @($script:uiProfCards | Where-Object { [string]$_.Tag -eq [string]$prof } | ForEach-Object Tag)
+    $own = @($script:uiProfCards | Where-Object { $_.HardwareBadge.Visibility -eq 'Visible' } | ForEach-Object Tag)
+    $other = $script:uiProfCards[-1]
+    , @((Get-Series $hw), $on, (Get-Profile $hw $s), $own, "$($other.NameTb.Text): $($other.DescTb.Text)")
 })
 
 $out.presence = @(foreach ($case in $in.presence) {
@@ -112,10 +129,11 @@ $out.slots = @(foreach ($case in $in.slots) {
     [string]$script:said[0]
 })
 
-$pick, $null = Find-Block $main '$s.Profile = $this.Tag'
+$pick, $null = Find-Block $main '$s.Profile = if ($this.Tag'
 $out.picks = @(foreach ($case in $in.picks) {
     Open-Install $case.root
     $script:ready = $true; $script:uiSetting = $false
+    $hw = @{ Gen = $case.gen }
     $this = [pscustomobject]@{ Tag = $case.series; NameTb = [pscustomobject]@{ Text = $case.series } }
     . $pick
     Save-Settings $s

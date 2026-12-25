@@ -97,7 +97,7 @@ fn agrees(ui: &dyn Ui, target: u32) -> bool {
 
 /// `Get-ProfileDisplay`: its `Quality` and `MonitorAboveQuality`.
 fn profile_display(ctx: &Ctx, hardware: &Hardware, settings: &Settings) -> (&'static str, bool) {
-    let own = launch::profile::display(hardware, settings, ctx.machine.screen());
+    let own = launch::profile::display(hardware, settings, ctx.machine.screen(), false);
     (own.quality, own.monitor_above_quality)
 }
 
