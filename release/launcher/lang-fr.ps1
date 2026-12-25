@@ -276,6 +276,9 @@ msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9
 msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9essayez pour mettre \u00e0 jour le moteur.
 msg.benchSave|Test arr\u00eat\u00e9. Impossible de pr\u00e9parer la sauvegarde SARC0015. Extrayez le paquet complet avec bench/save dans un dossier accessible en \u00e9criture et v\u00e9rifiez le dossier du jeu.
 msg.viseMultiplayer|VISE a \u00e9t\u00e9 ignor\u00e9 car le fichier de compatibilit\u00e9 multijoueur est absent. D\u00e9sactivez le multijoueur ou r\u00e9installez la version compl\u00e8te de Jaxe pour utiliser le menu.
+msg.viseBusy|Impossible de retirer VISE pour le multijoueur. Fermez les programmes qui utilisent ses fichiers et r\u00e9essayez.
+msg.visePatchMismatch|Aucun correctif multijoueur ne correspond \u00e0 cette version de VISE. D\u00e9sactivez le multijoueur pour utiliser le menu.
+msg.viseMinimum|VISE {0} ou sup\u00e9rieur requis. Mettez VISE \u00e0 jour dans Outils.
 msg.viseConflict|VISE a \u00e9t\u00e9 ignor\u00e9. Jaxe n\u2019a pas pu v\u00e9rifier bin\\{0} et l\u2019a laiss\u00e9 intact. Si ce fichier appartient \u00e0 un autre mod, d\u00e9sactivez VISE ou d\u00e9placez le fichier hors de bin avant d\u2019utiliser VISE.
 msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer les shaders connus maintenant pour r\u00e9duire les saccades ? Sinon, le jeu les pr\u00e9parera au besoin.
 msg.shaderReset|Tout le cache a \u00e9t\u00e9 sauvegard\u00e9 dans {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
