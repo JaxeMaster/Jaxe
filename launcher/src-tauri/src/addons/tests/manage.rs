@@ -43,6 +43,11 @@ fn file(root: &Path) -> String {
     fs::read_to_string(root.join("mods").join("order.ini")).unwrap()
 }
 
+fn is_outdated<T>(done: Result<T, Refusal>) -> bool {
+    let key = |lines: Vec<_>| serde_json::to_value(lines).unwrap()[0]["key"].clone();
+    matches!(done, Err(Refusal::Failed { lines }) if key(lines.clone()) == "addons.own.changed")
+}
+
 /// The names the engine would load, in its order: what `load_ordered` of apps/jaxe/src/mods.rs makes of the file,
 /// without what the mods need.
 fn order_of_engine(base: &Base) -> Vec<String> {
@@ -155,10 +160,7 @@ fn a_file_the_engine_cannot_use_is_said_and_never_changed() {
     assert_eq!(list["broken"][0]["key"], "addons.orderInvalid");
     assert_eq!(list["stops"], true);
     assert_eq!(states(&base), [state("a.dll", Value::Null, "")]);
-    assert!(matches!(
-        switch(&base, "a.dll", false),
-        Err(Refusal::Unknown)
-    ));
+    assert!(is_outdated(switch(&base, "a.dll", false)));
     assert_eq!(file(&root), broken);
 }
 
@@ -248,15 +250,18 @@ fn a_number_from_an_old_list_never_means_another_file() {
     let (a, b) = (id(&base, "a.dll"), id(&base, "b.dll"));
     fs::remove_file(root.join("mods/a.dll")).unwrap();
     assert_eq!(id(&base, "b.dll"), b);
-    assert_eq!(manage::own_file(&base, a), None);
-    assert_eq!(
-        manage::own_file(&base, b),
-        Some(root.join("mods").join("b.dll"))
-    );
-    assert_eq!(manage::own_file(&base, 99), None);
+    // The page is told that its list was old.
+    assert!(is_outdated(manage::own_file(&base, a)));
+    let path = manage::own_file(&base, b).unwrap();
+    assert_eq!(path, root.join("mods").join("b.dll"));
+    let never = manage::own_file(&base, 99);
+    assert!(matches!(never, Err(Refusal::Unknown)));
     // What Jaxe puts there has its own switch.
     tree(&root, &[("mods/quicksave.dll", "x")]);
-    assert_eq!(manage::own_file(&base, id(&base, "quicksave.dll")), None);
+    assert!(is_outdated(manage::own_file(
+        &base,
+        id(&base, "quicksave.dll")
+    )));
 }
 
 #[test]
@@ -282,4 +287,26 @@ fn the_page_sees_a_switch_at_once_and_what_it_may_not_do_is_refused() {
         assert!(action(&test.ctx, "openFound", json!({ "key": name })).is_err());
     }
     assert!(action(&test.ctx, "deleteMod", json!({ "id": 77 })).is_err());
+}
+
+#[test]
+fn the_page_sees_what_was_changed_in_the_folders_when_it_looks_again() {
+    let test = testing::ctx("manage-look");
+    test.file("jaxe/mods/a.dll", "x");
+    test.file("jaxe/mods/order.ini", "no rule at all");
+    refresh(&test.ctx);
+    let fact = || test.ctx.facts()["addons"]["installed"].clone();
+    assert_eq!(fact()["stops"], true);
+    test.file("jaxe/mods/order.ini", "a.dll=off");
+    test.file("jaxe/mods/b.dll", "x");
+    assert!(action(&test.ctx, "look", Value::Null).is_ok());
+    let now = fact();
+    assert_eq!(now["broken"], Value::Null);
+    let on: Vec<_> = now["mods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["on"].clone())
+        .collect();
+    assert_eq!(on, [json!(false), json!(true)]);
 }

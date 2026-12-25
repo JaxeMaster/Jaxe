@@ -1843,5 +1843,6 @@
   "discover.lightbar": "Blaulicht und Sirene in Stufen: nur Licht, Sirene, aus.",
   "addons.own.countOnly": "{0} in den Ordnern.",
   "addons.own.badRule": "Bis das behoben ist, gehen die Schalter hier nicht. Die anderen Mods lädt das Spiel weiter. Öffne den Mods-Ordner, um es zu berichtigen.",
-  "addons.own.notUtf8": "Das Spiel kann {0} nicht lesen: Die Datei ist nicht als UTF-8-Text gespeichert."
+  "addons.own.notUtf8": "Das Spiel kann {0} nicht lesen: Die Datei ist nicht als UTF-8-Text gespeichert.",
+  "addons.own.changed": "Die Liste war nicht mehr aktuell und zeigt jetzt, was da ist. Versuch es noch einmal."
 }

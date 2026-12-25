@@ -62,7 +62,7 @@ test("looking something up and opening a folder go on, and what the window does 
   held.why = "busy";
   settings.edit({ VSync: "On" });
   // The last two take a theme away that may have made the window unusable.
-  const go = ["play.look", "updates.releases", "reports.open", "themes.read", "themes.back", "themes.reset"];
+  const go = ["play.look", "addons.look", "addons.switchMod", "addons.openFound", "updates.releases", "reports.open", "themes.read", "themes.back", "themes.reset"];
   for (const name of go) assert.equal(await run(name), 7, name);
   assert.equal(await run("start.sync"), undefined);
   assert.deepEqual([ran.map(([name]) => name), told], [go, []]);

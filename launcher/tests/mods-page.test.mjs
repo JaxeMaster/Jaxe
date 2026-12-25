@@ -7,6 +7,7 @@ import catalog from "../schema/addons.json" with { type: "json" };
 import { preview } from "../src/areas/addons/preview.ts";
 import { has } from "../src/state/i18n.ts";
 
+globalThis.window = new EventTarget();
 const { findCard, matching } = await import("../src/areas/addons/find.ts");
 const { installedCard } = await import("../src/areas/addons/installed.ts");
 
@@ -63,7 +64,7 @@ test("the preview's switch changes one mod and keeps its number", async () => {
 test("the count takes in mods without a switch, and only a file that stops the game is said to stop it", () => {
   const mod = (id, on, loads) => ({ id, name: `${id}.dll`, folder: "mods", size: 1, version: "", product: "", on, why: null, own: on !== null, loads });
   const shown = (installed) => {
-    const card = installedCard({ facts: { known: { addons: { installed } } }, settings: { values: { Mods: "On" } } });
+    const card = installedCard({ run: async () => {}, facts: { known: { addons: { installed } } }, settings: { values: { Mods: "On" } } });
     card.sync();
     return card.element.text;
   };
@@ -73,4 +74,15 @@ test("the count takes in mods without a switch, and only a file that stops the g
   assert.ok(shown({ mods, broken, stops: true }).includes("the game loads no mods"));
   const one = shown({ mods, broken, stops: false });
   assert.ok(one.includes("still loads the other mods") && !one.includes("loads no mods") && !one.includes("None of them"), one);
+});
+
+test("the folders are looked at when the page opens and when the window comes back, and no more once it is closed", () => {
+  const asked = [];
+  const card = installedCard({ run: async (name) => void asked.push(name), facts: { known: {} }, settings: { values: {} } });
+  assert.deepEqual(asked, ["addons.look"]);
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(asked.length, 2);
+  card.close();
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(asked.length, 2);
 });

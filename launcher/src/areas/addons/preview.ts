@@ -103,6 +103,7 @@ const update = (name: string, end: Text) => (_: never, world: World) =>
 export const preview: PreviewArea = {
   refresh: (world) => world.fact("addons", { menuKey: "F5", mods: catalog.mods.map(({ key }) => mod(world, key)), adding, installed: { mods: installed(), broken: null, stops: false }, found: ["fp-drivecam"] }),
   actions: {
+    look: () => null,
     mod: ({ key }: { key: string }, world) => mod(world, key),
     update: ({ key }: { key: string }, world) => {
       const known = catalog.mods.find((one) => one.key === key);

@@ -24,7 +24,7 @@ mod vise_menu;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -205,6 +205,9 @@ struct KnownMod {
 }
 
 pub fn refresh(ctx: &Arc<Ctx>) {
+    // One after the other: a look that began before a switch must not show the old state after it.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let base = Base::of(ctx);
     let settings = ctx.settings();
     let mods = pins().mods.iter().map(|m| known_mod(&base, m, &settings));
@@ -347,6 +350,11 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
             ctx.touch();
             Ok(Value::Null)
         }
+        // The player may have changed something in the folders.
+        "look" => {
+            refresh(ctx);
+            Ok(Value::Null)
+        }
         "switchMod" => {
             let done = manage::switch(&base, input(value)?);
             // Also after a refusal: the list may be out of date.
@@ -354,7 +362,8 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
             done.map(|()| Value::Null)
         }
         "deleteMod" => {
-            let file = manage::own_file(&base, input::<Id>(value)?.id).ok_or(Refusal::Unknown)?;
+            let file = manage::own_file(&base, input::<Id>(value)?.id);
+            let file = file.inspect_err(|_| refresh(ctx))?;
             let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| {
                 delete::delete_file(&Base::of(ctx), ui, &file).map(|()| None)
             };

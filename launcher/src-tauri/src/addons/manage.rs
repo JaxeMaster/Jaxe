@@ -165,12 +165,23 @@ fn said(known: &mut Known, path: &Path) -> (u64, String, String) {
     (size, said.version.clone(), said.product.clone())
 }
 
+/// Why a number does not work: the page's list was out of date, or never had it.
+fn outdated(base: &Base, id: usize) -> Refusal {
+    if base.session().known.paths.len() <= id {
+        return Refusal::Unknown;
+    }
+    Refusal::Failed {
+        lines: vec![text!("addons.own.changed")],
+    }
+}
+
 /// A file of the list, when it is still there and the player's own.
-pub fn own_file(base: &Base, id: usize) -> Option<PathBuf> {
+pub fn own_file(base: &Base, id: usize) -> Result<PathBuf, Refusal> {
     let now = list(base);
-    let there = now.mods.iter().any(|one| one.id == id && one.own);
-    let path = base.session().known.paths.get(id).cloned();
-    path.filter(|_| there)
+    if !now.mods.iter().any(|one| one.id == id && one.own) {
+        return Err(outdated(base, id));
+    }
+    Ok(base.session().known.paths[id].clone())
 }
 
 #[derive(Deserialize)]
@@ -183,7 +194,7 @@ pub struct Switch {
 pub fn switch(base: &Base, Switch { id, on }: Switch) -> Result<(), Refusal> {
     let now = list(base);
     let one = now.mods.iter().find(|one| one.id == id && one.on.is_some());
-    let one = one.ok_or(Refusal::Unknown)?;
+    let one = one.ok_or_else(|| outdated(base, id))?;
     order::switch(base, &one.name, on)?;
     Ok(())
 }

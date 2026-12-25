@@ -179,5 +179,6 @@
   "discover.lightbar": "Emergency lights and siren in stages: lights only, siren, off.",
   "addons.own.countOnly": "{0} in the folders.",
   "addons.own.badRule": "Until this is fixed the switches here do not work. The game still loads the other mods. Open the mods folder to correct it.",
-  "addons.own.notUtf8": "The game cannot read {0}: it is not saved as UTF-8 text."
+  "addons.own.notUtf8": "The game cannot read {0}: it is not saved as UTF-8 text.",
+  "addons.own.changed": "The list was out of date and now shows what is there. Try it again."
 }

@@ -503,7 +503,8 @@ What the player can notice, or what matters when both launchers work on one inst
   each mod that has none, so that they load in the same order as before. The list says why a mod does not load: one it
   needs is off or missing, a file of the same name comes first, or the engine cannot read the order. Mods that Jaxe
   puts there itself have no switch here: theirs are above. Neither has one that `ViceHook.dll` loads or that a file of
-  the same name hides, which can only be deleted. *Mod Order* and *Delete Mod* stay on *Tools*, as in `jaxe.ps1`.
+  the same name hides, which can only be deleted. The list looks again when the page opens and when the window comes
+  to the front. *Mod Order* and *Delete Mod* stay on *Tools*, as in `jaxe.ps1`.
 - **Find mods** on the same page is a list to search of mods that Jaxe does not install (`schema/discover.json`). It opens
   a mod's page on GitHub in the browser and downloads nothing.
 - **Delete Mod** also removes what came with a mod that was added here (`Foo.ini`, `Foo\`), after the question named it.
@@ -552,4 +553,6 @@ What the player can notice, or what matters when both launchers work on one inst
 - Both launchers find a running game by the name `jaxe.exe`. With two installs, one can follow the other's game and ask
   about a crash of it.
 - An install in a folder with a path of about 260 characters cannot start the game in either launcher.
+- While Windows' own question about a file that is in use is open, *Cancel* does not end *Delete Mod*: answer Windows
+  first. Its *Cancel* leaves the file as it is.
 - `jaxe.ps1` takes no lock for add-ons. If it replaces VISE at the same moment as this launcher, they can collide.

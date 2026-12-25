@@ -119,5 +119,11 @@ export function installedCard(app: App): View {
   }
 
   const element = panel(t("addons.own.title"), h("div", { class: "addons-own-head" }, count, find, order), told, none, list);
-  return { element, sync };
+  // The player may have changed something in the folders.
+  const look = () => {
+    if (app.settings.state !== "none") void app.run("addons.look");
+  };
+  window.addEventListener("focus", look);
+  look();
+  return { element, sync, close: () => window.removeEventListener("focus", look) };
 }
