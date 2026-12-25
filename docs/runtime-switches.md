@@ -522,6 +522,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SMART_TRIM` | [mips.rs](../crates/jaxe-gpu/src/mips.rs) |
 | `JAXE_SMEM_VEC` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_SOFT_BLOOM` | [build.rs](../apps/jaxe/build.rs), [corona.rs](../crates/jaxe-gpu/src/corona.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_SOLID_CABLES` | [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_SOUND_PACERS` | [waits.rs](../crates/jaxe-hle/src/modules/waits.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SOUND_THREADS` | [audio.rs](../crates/jaxe-hle/src/modules/audio.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SPLIT_FMA` | [build.rs](../apps/jaxe/build.rs) |

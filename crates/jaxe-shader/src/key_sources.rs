@@ -84,9 +84,10 @@ const KEPT: &[Kept] = &[
     // The zero added to user-data rows (here and in emit/lower.rs, emit/mod.rs and bitcode/opt.rs) keys only
     // NVIDIA's graphics programs (tag 23).
     // The loops folded in split programs (emit/lower.rs) key only the programs their list names (tag 30).
+    // The solid cables (JAXE_SOLID_CABLES) key only the cable pixel program, through feed_code.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x23b65fa60a95e01e,
+        ours: 0x003d572552c80ac6,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -109,7 +110,7 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0x50107bbd4792c099,
+        ours: 0xe37861307a225dde,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },

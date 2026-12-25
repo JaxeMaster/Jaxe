@@ -126,6 +126,41 @@ fn lod_fades() -> &'static [(u64, Code)] {
     }
 }
 
+// The cable pixel program (PS_Cable_Deferred) draws a wire thinner than a pixel as a line one
+// pixel wide and kills its pixels where screen noise is above the wire's share of that pixel.
+// At a low render size and frame rate the upscaler does not average that noise: wires look
+// dashed. v_fract_f32 (the noise) and v_cmpx_gt_f32 noise, share become
+// v_cmpx_gt_f32 0.25, share: a wire is whole, or gone where it covers under a quarter.
+const SOLID_CABLES: &[Code] = &[Code {
+    len: 2240,
+    fnv: 0x9843_5f7c_a605_b139,
+    from: 0x98,
+    to: 0xa0,
+    words: &[0x7C28_0EFF, 0x3E80_0000],
+    every_host: true,
+}];
+
+fn solid_cables() -> &'static [Code] {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let asked = *ASKED
+        .get_or_init(|| std::env::var("JAXE_SOLID_CABLES").as_deref().map(str::trim) == Ok("1"));
+    // JAXE_AMD_LOD_FIX takes the whole test out of the same program.
+    if asked && lod_fades().is_empty() {
+        SOLID_CABLES
+    } else {
+        &[]
+    }
+}
+
+#[test]
+fn solid_cables_replace_the_noise_and_its_compare_only_when_asked() {
+    let rule = &SOLID_CABLES[0];
+    assert_eq!(rule.to - rule.from, rule.words.len() * 4);
+    let asked = std::env::var("JAXE_SOLID_CABLES").is_ok_and(|s| s.trim() == "1");
+    let selected = code_rules_for(rule.len, rule.fnv).any(|r| r.from == rule.from);
+    assert_eq!(selected, asked && lod_fades().is_empty());
+}
+
 #[test]
 fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_amd_host() {
     let expected =
@@ -135,7 +170,8 @@ fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_amd_host() {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
         for &(id, ref code) in LOD_FADES {
             assert_eq!(amd_lod_fix(id), amd && expected);
-            assert_eq!(selected(code.len, code.fnv), amd && expected);
+            let solid = solid_cables().iter().any(|c| c.fnv == code.fnv);
+            assert_eq!(selected(code.len, code.fnv), (amd && expected) || solid);
             assert!(!selected(code.len + 4, code.fnv));
             assert!(!selected(code.len, code.fnv ^ 1));
         }
@@ -181,6 +217,7 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
         .chain(lod_fades().iter().map(|(_, code)| code))
+        .chain(solid_cables())
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(if crate::native::no_lamp_contact_shadows() {
             LAMP_CONTACT
