@@ -6,6 +6,7 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 /// A console of its own that nobody sees, for `cmd` and what it starts.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -118,4 +119,37 @@ fn what_is_sent_to_nul_does_not_show_in_the_console() {
         let shown = install.screen(&format!("start \"\" /b /wait .\\launcher.exe {line}"));
         assert_eq!(!shown.trim().is_empty(), is_seen, "{line}: {shown:?}");
     }
+}
+
+#[test]
+fn without_webview2_it_ends_at_once_when_another_launcher_waits_for_it() {
+    let install = Install::new("webview");
+    let mut program = Command::new(install.dir.join("launcher.exe"))
+        .current_dir(&install.dir)
+        .env("JAXE_LAUNCHER_ROOT", install.dir.join("jaxe"))
+        .env("LOCALAPPDATA", install.dir.join("local"))
+        // A folder without a WebView2, which is looked at in place of the installed one.
+        .env(
+            "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+            install.dir.join("jaxe"),
+        )
+        .env(
+            "JAXE_LAUNCHER_READY",
+            r"Local\JaxeReady-0123456789abcdef0123456789abcdef",
+        )
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let code = loop {
+        if let Some(status) = program.try_wait().unwrap() {
+            break status.code();
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            // The message box of a release build is open.
+            let _ = program.kill().and_then(|()| program.wait());
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(code, Some(1));
 }

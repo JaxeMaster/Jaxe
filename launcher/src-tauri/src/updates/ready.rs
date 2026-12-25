@@ -18,6 +18,11 @@ fn new_name() -> String {
     format!(r"Local\JaxeReady-{:016x}{:016x}", number(), number())
 }
 
+/// Whether a launcher waits for this one, which it does when it started this one in its own place.
+pub fn is_awaited() -> bool {
+    std::env::var_os(VARIABLE).is_some_and(|name| !name.is_empty())
+}
+
 /// The name this launcher was started with, once: on Windows, the programs it starts do not inherit it.
 pub fn asked() -> Option<String> {
     let name = std::env::var(VARIABLE).ok()?;

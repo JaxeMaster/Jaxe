@@ -83,6 +83,10 @@ pub fn run() -> ExitCode {
             Err(code) => return code.into(),
         }
     };
+    // Tauri would say so in a box and stay until that is closed, while the launcher that waits can open its own window.
+    if updates::ready::is_awaited() && tauri::webview_version().is_err() {
+        return ExitCode::FAILURE;
+    }
     let mut builder = tauri::Builder::default();
     if !preview {
         builder =

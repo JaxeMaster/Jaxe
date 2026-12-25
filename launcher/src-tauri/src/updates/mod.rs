@@ -5,7 +5,7 @@ mod install;
 mod notes;
 #[cfg(test)]
 mod parity;
-mod ready;
+pub mod ready;
 pub mod releases;
 pub mod swap;
 
