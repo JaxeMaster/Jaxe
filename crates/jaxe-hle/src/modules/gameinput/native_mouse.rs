@@ -197,6 +197,11 @@ pub(super) fn note_pad_delivered(ts: u64) {
     PAD_DELIVERED_TS.fetch_max(ts, Ordering::Relaxed);
 }
 
+/// The time of the newest pad reading the title took.
+pub(super) fn pad_delivered() -> u64 {
+    PAD_DELIVERED_TS.load(Ordering::Relaxed)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum UiMode {
     #[default]
@@ -1755,6 +1760,7 @@ pub fn apply_effective_capture(
     if capture {
         LAST_LOOK_PULL_US.store(now().max(1), Ordering::Relaxed);
         mnk::forget_released_buttons();
+        mnk::forget_clicks();
         // So that clicking in cannot misfire.
         let [lmb_down, rmb_down, mmb_down] =
             [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|vk| mnk::button_down(vk as u8));
@@ -1948,7 +1954,15 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     }
 }
 
+/// Lets a test play: the title's window then counts as focused.
+#[cfg(test)]
+static TEST_FOCUS: AtomicBool = AtomicBool::new(false);
+
 fn focused_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    #[cfg(test)]
+    if TEST_FOCUS.load(Ordering::Relaxed) {
+        return Some(std::ptr::null_mut());
+    }
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId,
@@ -2420,6 +2434,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     }
     if !matches!(mode, InputMode::Gameplay | InputMode::RadialWheel) {
         ON_FOOT_HELD.store(false, Ordering::Relaxed);
+        mnk::forget_clicks();
         if *RADIO_SCROLL {
             *lock(&RADIO) = None;
         }
@@ -2484,7 +2499,17 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             } else {
                 mnk::poll_wheel_key()
             };
-            let held = |vk| mnk::mouse_or_wheel_held(vk, wheel_key, sw_lmb, sw_rmb, sw_mmb);
+            let ignored = |vk| match vk {
+                1 => sw_lmb,
+                2 => sw_rmb,
+                4 => sw_mmb,
+                _ => false,
+            };
+            let clicks = mnk::take_clicks(ignored);
+            let held = |vk: u8| match vk {
+                mnk::WHEEL_UP | mnk::WHEEL_DOWN => wheel_key == Some(vk),
+                _ => mnk::is_mouse_button(vk) && clicks & (1 << vk) != 0,
+            };
             let actual_seat = seat;
             let seat = control_seat(actual_seat, mode, &b, keys, held);
             ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
@@ -2589,7 +2614,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 let manual_rs = crate::snapgun::garage_active()
                     || b.right_stick_mouse.iter().copied().any(|vk| {
                         if mnk::is_mouse_button(vk) {
-                            mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
+                            held(vk)
                         } else {
                             keys.iter().any(|k| binding_held(vk, k))
                         }
@@ -2788,7 +2813,62 @@ mod tests {
     }
 
     #[test]
+    fn a_click_between_two_polls_acts_until_the_title_reads_it_and_once() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        };
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "a_click_between_two_polls_acts_until_the_title_reads_it_and_once"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        TEST_FOCUS.store(true, Ordering::Relaxed);
+        let fire = || sample_overlay(&[None; PADS], &[]).pad.right_trigger;
+        // The click that takes the mouse back does not fire.
+        assert!(!mouse_captured());
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        on_client_lbutton_down(std::ptr::null_mut(), 0, 0, None);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        on_lbutton_up(std::ptr::null_mut());
+        assert_eq!(fire(), 0.0);
+        assert!(mouse_captured());
+
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        assert_eq!([fire(), fire()], [1.0; 2], "not read yet");
+        note_pad_delivered(now());
+        assert_eq!([fire(), fire()], [0.0; 2], "read");
+
+        // A hold lasts as long as the button is down, its message handled late.
+        mnk::TEST_MOUSE.1.store(1 << 1, Ordering::Relaxed);
+        assert_eq!(fire(), 1.0);
+        note_pad_delivered(now());
+        assert_eq!(fire(), 1.0);
+        mnk::TEST_MOUSE.1.store(0, Ordering::Relaxed);
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        assert_eq!(fire(), 0.0);
+
+        // A click in the pause menu does not act in play.
+        crate::mousehook::test_pause(true);
+        fire();
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        mnk::note_button(WM_RBUTTONUP, 0);
+        crate::mousehook::test_pause(false);
+        assert_eq!(sample_overlay(&[None; PADS], &[]).pad.left_trigger, 0.0);
+    }
+
+    #[test]
     fn quick_space_tap_maps_to_one_pad_press() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "quick_space_tap_maps_to_one_pad_press"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
         let bindings = mnk::Bindings::default();
         let poll = || {
             let mut keys = Vec::new();
@@ -2806,6 +2886,8 @@ mod tests {
         mnk::note_key(b' ', true, false);
         mnk::note_key(b' ', false, false);
         assert_eq!(poll(), A);
+        assert_eq!(poll(), A, "until the title has read it");
+        note_pad_delivered(now());
         assert_eq!(poll(), 0);
         mnk::note_key(b' ', true, false);
         mnk::note_key(b' ', false, false);

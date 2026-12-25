@@ -554,58 +554,169 @@ pub(super) fn forget_released_buttons() {
 pub(crate) fn forget_buttons() {
     LATCHED.store(0, Ordering::Relaxed);
     forget_taps();
+    forget_clicks();
 }
 
-// Keep only presses the game has not seen yet. A host poll consumes a
-// press even if the physical key is still down. Ignore auto-repeat.
-#[derive(Default)]
-struct Taps(Vec<(u8, Instant, bool)>);
+/// Microseconds a press may wait for a poll, and a published one for the title.
+const TAP_US: u64 = 100_000;
+/// Microseconds a press polls saw may be ahead of its window message.
+const LATE_MESSAGE_US: u64 = 500_000;
+
+/// Keeps short presses until the title has read them. The title reads once per input update and
+/// we poll every 8 ms, so a tap can fall between two reads, or even between two polls, which
+/// only its window messages show. Times are [`super::now`]'s.
+struct Taps {
+    taps: Vec<Tap>,
+    /// Presses polls saw first: the messages of these start no second press.
+    early: Vec<(u8, u64)>,
+    /// What the last poll found down, one bit per key.
+    down: [u64; 4],
+}
+
+struct Tap {
+    vk: u8,
+    pressed: u64,
+    released: bool,
+    /// When a poll first passed it on.
+    published: Option<u64>,
+}
 
 impl Taps {
-    fn event(&mut self, vk: u8, down: bool, now: Instant) {
-        if down {
-            if self.0.len() == 8 {
-                self.0.remove(0);
-            }
-            self.0.push((vk, now, false));
-        } else if let Some((_, _, released)) =
-            self.0.iter_mut().rev().find(|(k, _, up)| *k == vk && !up)
-        {
-            *released = true;
+    const fn new() -> Self {
+        Self {
+            taps: Vec::new(),
+            early: Vec::new(),
+            down: [0; 4],
         }
     }
 
-    fn poll(&mut self, keys: &mut Vec<u8>, now: Instant) {
-        self.0.retain(|&(vk, pressed, released)| {
-            if keys.contains(&vk)
-                || now.saturating_duration_since(pressed) > Duration::from_millis(100)
-            {
-                return false;
-            }
-            // GetAsyncKeyState may already be up while WM_KEYUP is in flight.
-            if released {
-                keys.push(vk);
-            }
-            !released
+    fn push(&mut self, vk: u8, pressed: u64) {
+        if self.taps.len() == 8 {
+            self.taps.remove(0);
+        }
+        self.taps.push(Tap {
+            vk,
+            pressed,
+            released: false,
+            published: None,
         });
+    }
+
+    /// Polls saw a press of `vk`: its message is still to come.
+    fn polled_first(&mut self, vk: u8, now: u64) {
+        self.early.retain(|&(_, seen)| now.saturating_sub(seen) <= LATE_MESSAGE_US);
+        self.early.push((vk, now));
+    }
+
+    fn event(&mut self, vk: u8, down: bool, now: u64) {
+        if !down {
+            if let Some(tap) = self.taps.iter_mut().rev().find(|t| t.vk == vk && !t.released) {
+                tap.released = true;
+            }
+        } else if let Some(i) = self.early.iter().position(|&(k, _)| k == vk) {
+            let (_, seen) = self.early.swap_remove(i);
+            if now.saturating_sub(seen) > LATE_MESSAGE_US {
+                self.push(vk, now);
+            }
+        } else {
+            self.push(vk, now);
+        }
+    }
+
+    /// Adds to `keys`, those down now, the presses the title has not read yet. `delivered` is
+    /// the time of the newest reading it took.
+    fn poll(&mut self, keys: &mut Vec<u8>, now: u64, delivered: u64) {
+        let mut down = [0; 4];
+        for &vk in keys.iter().filter(|&&vk| keeps_taps(vk)) {
+            let (word, bit) = (usize::from(vk / 64), 1u64 << (vk % 64));
+            down[word] |= bit;
+            if self.down[word] & bit == 0 && !self.taps.iter().any(|t| t.vk == vk) {
+                self.push(vk, now);
+                self.polled_first(vk, now);
+            }
+        }
+        self.down = down;
+        self.taps.retain_mut(|tap| {
+            let held = keys.contains(&tap.vk);
+            match tap.published {
+                Some(at) if delivered >= at || now.saturating_sub(at) > TAP_US => return false,
+                Some(_) => {}
+                None if now.saturating_sub(tap.pressed) > TAP_US => return false,
+                None if held || tap.released => tap.published = Some(now),
+                // Up already, with its message in flight.
+                None => return true,
+            }
+            if !held {
+                keys.push(tap.vk);
+            }
+            true
+        });
+    }
+
+    fn forget(&mut self) {
+        *self = Self::new();
     }
 }
 
-static TAPS: Mutex<Taps> = Mutex::new(Taps(Vec::new()));
+static TAPS: Mutex<Taps> = Mutex::new(Taps::new());
+/// The same for the mouse's buttons, while play has the mouse.
+static CLICKS: Mutex<Taps> = Mutex::new(Taps::new());
+
+fn lock_taps(taps: &'static Mutex<Taps>) -> std::sync::MutexGuard<'static, Taps> {
+    taps.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Menu shortcuts, system keys and modifier pairs stay on their native path.
+fn keeps_taps(vk: u8) -> bool {
+    !matches!(vk, 0 | 3 | 7 | 0x10..=0x12 | 0x1b | 0x5b..=0x5d | 0x70..=0x87 | 0xa0..=0xa5)
+}
+
+/// A mouse button's window message in play. Without the mouse a click is the menu's, or only
+/// takes the mouse back.
+fn note_click(vk: u8, down: bool) {
+    if super::native_mouse::mouse_captured()
+        && !capturing_rebind()
+        && !crate::settings::menu_open()
+        && !jaxe_gpu::pipeline::holding_input()
+    {
+        lock_taps(&CLICKS).event(vk, down, super::now());
+    }
+}
+
+/// The mouse buttons, one bit per VK, held or clicked and not read by the title yet. A button
+/// in `ignored` took the mouse and does not act.
+pub(super) fn take_clicks(ignored: impl Fn(u8) -> bool) -> u32 {
+    let now = super::now();
+    let mut clicks = lock_taps(&CLICKS);
+    let mut held = Vec::new();
+    for vk in [1, 2, 4, 5, 6] {
+        if button_down(vk) || latched(vk) {
+            if !ignored(vk) {
+                held.push(vk);
+            } else if !clicks.early.iter().any(|e| e.0 == vk) {
+                clicks.polled_first(vk, now);
+            }
+        }
+    }
+    clicks.poll(&mut held, now, super::native_mouse::pad_delivered());
+    held.into_iter().fold(0, |all, vk| all | 1 << vk)
+}
+
+pub(super) fn forget_clicks() {
+    lock_taps(&CLICKS).forget();
+}
 
 pub(crate) fn note_key(vk: u8, down: bool, repeated: bool) {
-    // Keep menu shortcuts, system keys and modifier pairs on their native path.
     if repeated
-        || matches!(vk, 0..=7 | 0x10..=0x12 | 0x1b | 0x5b..=0x5d | 0x70..=0x87 | 0xa0..=0xa5)
+        || !keeps_taps(vk)
+        || is_mouse_button(vk)
         || capturing_rebind()
         || crate::settings::menu_open()
         || jaxe_gpu::pipeline::holding_input()
     {
         return;
     }
-    TAPS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .event(vk, down, Instant::now());
+    lock_taps(&TAPS).event(vk, down, super::now());
 }
 
 pub(super) fn take_taps(keys: &mut Vec<u8>) {
@@ -613,38 +724,92 @@ pub(super) fn take_taps(keys: &mut Vec<u8>) {
         forget_taps();
         return;
     }
-    TAPS.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .poll(keys, Instant::now());
+    lock_taps(&TAPS).poll(keys, super::now(), super::native_mouse::pad_delivered());
 }
 
 pub(super) fn forget_taps() {
-    TAPS.lock().unwrap_or_else(|e| e.into_inner()).0.clear();
+    lock_taps(&TAPS).forget();
+}
+
+/// How many presses a title sees that reads every `frame` microseconds, and for how long, of a
+/// key pressed at each `(time, length)`. Its messages come `late`, or are handled once a frame.
+#[cfg(test)]
+fn title_sees(key: &[(u64, u64)], frame: u64, late: u64, per_frame: bool) -> (u32, u64) {
+    const POLL: u64 = 8_000;
+    let mut taps = Taps::new();
+    let mut reading = (0, false);
+    let (mut delivered, mut was, mut presses, mut seen) = (0, false, 0, 0);
+    let edges = |&(at, length)| [(at + late, true), (at + length + late, false)];
+    let mut messages: Vec<_> = key.iter().flat_map(edges).collect();
+    let end = messages.last().unwrap().0;
+    for now in (1_000..end + 400_000).step_by(100) {
+        while let Some(&(time, down)) = messages.first()
+            && now >= time
+            && (!per_frame || now % frame < 100)
+        {
+            taps.event(b'X', down, now);
+            messages.remove(0);
+        }
+        if now % POLL == 0 {
+            let mut keys = Vec::new();
+            if key.iter().any(|&(at, length)| (at..at + length).contains(&now)) {
+                keys.push(b'X');
+            }
+            taps.poll(&mut keys, now, delivered);
+            // A reading is made when the state changes.
+            if keys.contains(&b'X') != reading.1 {
+                reading = (now, keys.contains(&b'X'));
+            }
+        }
+        if now % frame < 100 {
+            delivered = delivered.max(reading.0);
+            presses += u32::from(reading.1 && !was);
+            seen += u64::from(reading.1) * frame;
+            was = reading.1;
+        }
+    }
+    (presses, seen)
 }
 
 #[test]
-fn short_tap_reaches_one_poll_without_replaying_a_hold_or_expired_press() {
-    let mut taps = Taps::default();
-    let t = Instant::now();
+fn a_tap_of_any_length_is_read_once_and_a_hold_is_not_repeated_or_prolonged() {
+    for frame in [8_300, 16_700, 33_300, 50_000] {
+        for at in (200_000..250_000).step_by(1_700) {
+            for (late, per_frame) in [(0, false), (3_000, false), (0, true), (20_000, true)] {
+                for length in [2_000, 5_000, 12_000, 30_000, 90_000, 300_000] {
+                    let (presses, seen) = title_sees(&[(at, length)], frame, late, per_frame);
+                    let case = format!("{length} us at {at}, frame {frame}, {late} {per_frame}");
+                    assert_eq!(presses, 1, "{case}");
+                    assert!(seen <= length + 2 * frame, "{case}: seen {seen}");
+                }
+                // Two quick presses are never three, and two when frames are short enough.
+                let twice = [(at, 12_000), (at + 72_000, 12_000)];
+                let (presses, _) = title_sees(&twice, frame, late, per_frame);
+                assert!(presses <= 2, "twice at {at}, frame {frame}, {late} {per_frame}");
+                if frame <= 16_700 {
+                    assert_eq!(presses, 2, "twice at {at}, frame {frame}, {late} {per_frame}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_press_the_title_never_reads_expires() {
+    let mut taps = Taps::new();
+    let mut polled = |now, down: &[u8]| {
+        let mut keys = down.to_vec();
+        taps.poll(&mut keys, now, 0);
+        keys
+    };
+    assert_eq!(polled(1_000, b"X"), *b"X");
+    assert_eq!(polled(9_000, b""), *b"X");
+    assert_eq!(polled(102_000, b""), *b"");
+    // One no poll came for in time never starts.
+    taps.event(b'B', true, 200_000);
+    taps.event(b'B', false, 201_000);
     let mut keys = Vec::new();
-    taps.event(b'X', true, t);
-    taps.poll(&mut keys, t + Duration::from_millis(9));
-    assert!(keys.is_empty());
-    taps.event(b'X', false, t + Duration::from_millis(10));
-    taps.poll(&mut keys, t + Duration::from_millis(33));
-    assert_eq!(keys, [b'X']);
-    keys.clear();
-    taps.poll(&mut keys, t + Duration::from_millis(66));
-    assert!(keys.is_empty());
-    taps.event(b'A', true, t);
-    keys.push(b'A');
-    taps.poll(&mut keys, t);
-    assert_eq!(keys, [b'A']);
-    keys.clear();
-    taps.event(b'A', false, t);
-    taps.event(b'B', true, t);
-    taps.event(b'B', false, t);
-    taps.poll(&mut keys, t + Duration::from_millis(101));
+    taps.poll(&mut keys, 302_000, 0);
     assert!(keys.is_empty());
 }
 
@@ -674,6 +839,7 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
     } else {
         LATCHED.fetch_and(!(1 << vk), Ordering::Relaxed);
     }
+    note_click(vk, held);
     true
 }
 
