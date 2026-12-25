@@ -12,8 +12,8 @@ use crate::job::Refused;
 use crate::text::Text;
 use crate::ui::Stop;
 use crate::{
-    addons, fixes, hardware, launch, mcp, neural, play, reports, saves, shaders, start, themes,
-    transfer, tune, updates,
+    addons, controls, fixes, hardware, launch, mcp, neural, play, reports, saves, shaders, start,
+    themes, transfer, tune, updates,
 };
 
 /// Why an action was not done.
@@ -87,6 +87,6 @@ macro_rules! areas {
 // Hardware first: the others need it.
 // In the order they begin and refresh: first an install that is half of an update, then what others build on.
 areas!(
-    updates, hardware, start, launch, play, fixes, addons, neural, saves, shaders, transfer, tune,
-    reports, themes, mcp,
+    updates, hardware, start, launch, play, fixes, addons, neural, saves, shaders, transfer,
+    controls, tune, reports, themes, mcp,
 );

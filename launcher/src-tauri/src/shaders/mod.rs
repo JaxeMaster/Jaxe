@@ -85,7 +85,7 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::cell::Cell;
 
     use super::*;

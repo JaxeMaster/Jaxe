@@ -49,11 +49,13 @@ function group(app: App, page: Page, rows: readonly Row[], found: readonly Card[
   const list = h("div", { class: "card rows" }, ...own.map((view) => view.element));
   const element = h("section", { class: "section" }, h("h2", { class: "result-page" }, icon(page.icon, 15), name), list, ...parts.map((view) => view.element));
   const views = [...own, ...parts];
+  // The keys of an action are changed right here too, like a setting.
+  const live = page.key === "Controls" ? found.length : 0;
   const settings = () => own.filter((view) => !view.element.hidden).length;
   return {
     element,
-    settings,
-    others: found.length,
+    settings: () => settings() + live,
+    others: found.length - live,
     sync: () => {
       for (const view of views) view.sync();
       const count = settings();

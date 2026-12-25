@@ -74,7 +74,8 @@ pnpm sync
 
 This writes `schema/settings.json` (defaults, pages, rows, choices, themes, tools, fixes, key bindings, switches),
 `schema/addons.json` (versions, addresses and hashes of the add-ons) and `src/locales/*.json` from `release/jaxe.ps1` and
-`release/launcher/*.ps1`. Do not edit those files by hand. English is the fallback for every text a language does not
+`release/launcher/*.ps1`. `schema/controls.json` (the game's actions, their standard keys and the controller's buttons)
+comes from the engine's `gameinput/mnk.rs` and `padcfg.rs`, so run it after a change to those too. Do not edit those files by hand. English is the fallback for every text a language does not
 have. Texts only this launcher has are in `src/strings/`, one file for each area.
 
 `src/translations/de.json` is written by hand: German for those texts and for what `lang-de.ps1` lacks. A new text needs
@@ -97,8 +98,8 @@ is in `%LOCALAPPDATA%\jaxe\themes\.look`: `jaxe.ps1` drops keys it does not know
 
 | Folder | What |
 |---|---|
-| `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons; `theme.json`, everything a theme can set; `looks.json`, what Redline sets |
-| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`, `themes`, `mcp`. The same name on both sides |
+| `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons; `controls.json`, the game's keys and buttons; `theme.json`, everything a theme can set; `looks.json`, what Redline sets |
+| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `controls`, `tune`, `updates`, `reports`, `themes`, `mcp`. The same name on both sides |
 | `src/shell/` | Sidebar, title bar, help panel, launch dock, questions, keyboard |
 | `src/pages/`, `src/controls/` | Pages and setting rows, and what they are made of |
 | `src/state/` | Schema, values, rules of the rows, saving, search, languages; no DOM, so Node tests them as they are |

@@ -5,7 +5,8 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::install::Install;
+use crate::controls;
+use crate::ctx::Ctx;
 use crate::schema::schema;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -13,7 +14,7 @@ use crate::schema::schema;
 pub enum Item {
     /// The community server, in the player's browser.
     Community,
-    /// `bin\bindings.ini`, in Notepad.
+    /// `bindings.ini`, in Notepad.
     Bindings,
 }
 
@@ -24,11 +25,11 @@ pub enum OpenError {
     Failed,
 }
 
-pub fn open(item: Item, install: Option<&Install>) -> Result<(), OpenError> {
+pub fn open(item: Item, ctx: Option<&Ctx>) -> Result<(), OpenError> {
     match item {
         Item::Community => browse(&schema().community),
         Item::Bindings => {
-            let file = install.map(Install::bindings).filter(|f| f.is_file());
+            let file = ctx.map(controls::bindings).filter(|f| f.is_file());
             edit(&file.ok_or(OpenError::Missing)?)
         }
     }

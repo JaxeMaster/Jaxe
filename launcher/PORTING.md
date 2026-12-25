@@ -20,7 +20,7 @@ macOS and on Windows 11. What still needs the real game, a mouse or another PC i
 | Frame generation | 10898 | `src/pages`, `Get-LinkedFrameGen` 885 in `src/state/values.ts` | `launch` | **Done**, 7 settings |
 | Neural | 10909–11220, visibility `Test-NeuralRow` 12395, `Update-NeuralView` 12404, `Show-AmdNrSetup` 11017 | `neural` | – | **Done**, 26 settings |
 | Frame warp | 11222 | `src/pages` | – | **Done**, 9 settings |
-| Controls | 11235 | `src/pages` | `inputs.ts` | **Done**, 3 settings |
+| Controls | 11235 | `src/pages`; the keys in `controls` | `inputs.ts` | **Done**, 3 settings. New: [the keys and the controller](#different-on-purpose), changed on the page |
 | Mods | 11255, `Get-Vise` 2750, `Get-Sixm` 3031 and `launcher/mod-catalog.ps1` with `Remove-Addon` 246 | `addons` | `addons`, `mods`, `modstatus.ts` | **Done**, 17 settings |
 | System | 11277, `Reset-Tab` 11314 | `src/pages` | – | **Done**, 17 settings |
 | Tools | 11347–12033 | see below | see below | **Done** |
@@ -43,7 +43,7 @@ macOS and on Windows 11. What still needs the real game, a mouse or another PC i
 | Keyboard | 13109 | `src/shell/keyboard.ts` | – | **Done**: F5, Ctrl+F, Ctrl+K (new), Ctrl+Tab, 1–8, Esc |
 | Gamepad | 13151–13205 | `src/areas/play/gamepad.ts` | – | **Done** |
 | Dialogs, toast | 8844–8952, 9767 | `src/controls`, `src/shell/jobs.ts` | – | **Done** |
-| Key bindings guide | `Show-ControlsGuide` 9156 | `src/pages/guides.ts` | – | **Done** |
+| Key bindings guide | `Show-ControlsGuide` 9156 | `src/pages/guides.ts` | – | **Done**. It lists the standard keys and says so when the player has others |
 | Switches guide | `Show-SwitchesGuide` 9236 | `src/pages/guides.ts`, `launch/facts.rs` | – | **Done** |
 | ReBAR details | 8969–9155, `Get-RebarDetails` 1097 | `hardware/rebar.rs` | `pcsetup` | **Done** |
 | Discord presence | `Initialize-DiscordPresence` 13207, `launcher/discord.ps1` | `play/discord.rs`, `play/presence.rs` | – | **Done** |
@@ -299,6 +299,15 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] In the editor: Ctrl+Z inside a text box, the colour picker, closing the window with unsaved changes.
 - [ ] Start the game with it: F1 and F10 have its accent and background.
 
+**Keys and controller**
+
+- [ ] Change, add, share, remove and reset keys on *Controls*, also with a German or French keyboard: the page shows what
+      is printed on the key. Start the game: F10 > Controls has the same keys, and they act.
+- [ ] Press the buttons at the side of a mouse and turn its wheel in the question for a key. Alt, F10 and Tab stay in the
+      question; Esc closes it.
+- [ ] Swap two buttons of a controller, change the vibration and the dead zone, and see all three in the game.
+- [ ] Change a key in F10, close the game: the page shows it without a restart of the launcher.
+
 **Coding assistants**
 
 - [x] Add to Claude Code and to Codex, change the level, remove, in empty configurations. Claude Code connects, Codex
@@ -384,6 +393,12 @@ What the player can notice, or what matters when both launchers work on one inst
   theme they start from, which is what `jaxe.ps1` shows. A theme can only show pictures it holds itself. New `css` or
   layout, or text nobody can read, goes back after 15 seconds unless the player keeps it. The gamepad does not reach
   that question or the editor.
+- **Keys and buttons** are changed on the *Controls* page. `jaxe.ps1` only opens `bindings.ini`. The names of the keys, the
+  standard keys, the places of the file and its older versions are the engine's (`gameinput/mnk.rs`, `padcfg.rs`), and
+  the tests read them from its source. A change touches the line of its action and nothing else. The page offers only
+  what the engine acts on: no mouse button for a stick, no wheel for a key that is held. The game reads the files once
+  at its start and writes them from F10, so nothing is changed here while it runs. A file the engine refuses is repaired
+  on request, with a copy beside it.
 - **Coding assistants** can use this launcher: `-Mcp` makes it an MCP server without a window ([MCP.md](MCP.md)). It
   changes settings by the rules of the window, reads logs only through the redaction of reports, and saves no switch that
   names a file, a folder or an address, as there is nobody to ask.

@@ -8,7 +8,7 @@ import type { Control, ControlOptions } from "./types.ts";
 
 const TALLEST = 340;
 
-export function combo({ key, choices: first, labelledBy, describedBy, pick }: ControlOptions): Control {
+export function combo({ key, choices: first, labelledBy, describedBy, deliberate, pick }: ControlOptions): Control {
   let choices = first;
   let value = first[0] ?? "";
   let marked = 0;
@@ -103,6 +103,7 @@ export function combo({ key, choices: first, labelledBy, describedBy, pick }: Co
     clearTimeout(typing);
     typing = setTimeout(() => (typed = ""), 700);
     typed += letter.toLowerCase();
+    if (deliberate && !popup) open();
     // The same letter again goes on to the next choice that starts with it.
     const repeated = [...typed].every((c) => c === typed[0]);
     const wanted = repeated ? typed[0]! : typed;
@@ -123,7 +124,8 @@ export function combo({ key, choices: first, labelledBy, describedBy, pick }: Co
     else if (event.altKey) return;
     else if (name in steps) {
       const at = Math.max(0, Math.min(choices.length - 1, from + steps[name]!));
-      if (popup) mark(at);
+      if (deliberate && !popup) open();
+      else if (popup) mark(at);
       else choose(at);
     } else if (name === "Enter" || (name === " " && !typed)) popup ? choose(marked) : open();
     else if (name === "Escape" && popup) close();

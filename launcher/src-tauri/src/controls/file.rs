@@ -1,0 +1,331 @@
+//! `bindings.ini` as the engine reads it (`parse` in `gameinput/mnk.rs`), and changes to single lines of it. The
+//! player's comments, their order and what this launcher does not change stay as they are.
+
+use std::collections::BTreeMap;
+
+use super::keys::{key, name};
+use super::schema;
+
+/// The keys of every control, by the control's name.
+pub type Keys = BTreeMap<&'static str, Vec<u8>>;
+
+/// Left out of the file while it has no key: older engines do not know it.
+const OPTIONAL: &str = "OnFootHold";
+
+/// How fast the mouse turns the camera.
+pub const SENSITIVITY: std::ops::RangeInclusive<f32> = 0.0002..=0.015;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouse {
+    pub enabled: bool,
+    pub sensitivity: f32,
+    pub invert_y: bool,
+    /// Whether the camera turns back behind a car: `auto`, `on` or `off`.
+    pub auto_center: &'static str,
+    pub menu_mouse: bool,
+}
+
+#[derive(Debug)]
+pub struct Read {
+    pub keys: Keys,
+    pub mouse: Mouse,
+    /// The lines the engine does not take, by their numbers. It then takes none of the file.
+    pub problems: Vec<(usize, String)>,
+    /// Older files do not have it, and the engine moves some keys of theirs.
+    has_camera: bool,
+}
+
+fn on_off(value: &str) -> Option<bool> {
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+fn center(value: &str) -> Option<&'static str> {
+    match value.to_ascii_lowercase().as_str() {
+        "auto" | "delay" | "pc" => Some("auto"),
+        _ => on_off(value).map(|on| if on { "on" } else { "off" }),
+    }
+}
+
+const PROMPTS: [&str; 9] = [
+    "auto",
+    "keyboard",
+    "keys",
+    "mnk",
+    "pc",
+    "xbox",
+    "gamepad",
+    "controller",
+    "off",
+];
+
+fn positive(value: &str) -> Option<f32> {
+    value
+        .parse()
+        .ok()
+        .filter(|n: &f32| n.is_finite() && *n > 0.0)
+}
+
+fn keys_of(value: &str) -> Option<Vec<u8>> {
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        return Some(vec![]);
+    }
+    value.split(',').map(key).collect()
+}
+
+/// A line's name and value, without its comment. `None` for a line that is empty without it.
+fn entry(line: &str) -> Option<Result<(&str, &str), ()>> {
+    let line = line.split('#').next().unwrap_or("").trim();
+    if line.is_empty() {
+        return None;
+    }
+    let parts = line.split_once('=').ok_or(());
+    Some(parts.map(|(name, value)| (name.trim(), value.trim())))
+}
+
+fn read_line(name: &str, value: &str, keys: &mut Keys, mouse: &mut Mouse) -> Option<()> {
+    match name.to_ascii_lowercase().as_str() {
+        "enabled" => mouse.enabled = on_off(value)?,
+        "inverty" => mouse.invert_y = on_off(value)?,
+        "menumouse" => mouse.menu_mouse = on_off(value)?,
+        "vehicleautocenter" => mouse.auto_center = center(value)?,
+        "mousesensitivity" => {
+            mouse.sensitivity = positive(value)?.clamp(*SENSITIVITY.start(), *SENSITIVITY.end());
+        }
+        "sensitivity" => return positive(value).map(|_| ()),
+        "prompts" => {
+            return PROMPTS
+                .contains(&value.to_ascii_lowercase().as_str())
+                .then_some(());
+        }
+        _ => {
+            let own = schema().control(name)?;
+            keys.entry(own).or_default().extend(keys_of(value)?);
+        }
+    }
+    Some(())
+}
+
+pub fn read(text: &str) -> Read {
+    let mut keys = Keys::new();
+    let mut mouse = Mouse {
+        enabled: true,
+        sensitivity: 0.0015,
+        invert_y: false,
+        auto_center: "auto",
+        menu_mouse: true,
+    };
+    let mut problems = vec![];
+    for (i, line) in text.lines().enumerate() {
+        let Some(entry) = entry(line) else { continue };
+        let read = entry
+            .ok()
+            .and_then(|(name, value)| read_line(name, value, &mut keys, &mut mouse));
+        if read.is_none() {
+            problems.push((i + 1, line.trim().to_owned()));
+        }
+    }
+    let has_camera = keys.contains_key("Camera");
+    fill(&mut keys);
+    Read {
+        keys,
+        mouse,
+        problems,
+        has_camera,
+    }
+}
+
+/// The controls that leave a key alone which the player uses for something else.
+fn came_later(name: &str) -> bool {
+    name.starts_with("Light")
+        || name == "FullRT"
+        || name.ends_with("Less")
+        || name.ends_with("More")
+}
+
+/// What the engine gives a file from before a control was there.
+fn fill(keys: &mut Keys) {
+    if !keys.contains_key("Camera") {
+        keys.insert("Camera", vec![b'V']);
+        // The camera took V from the map, and Ctrl and R moved to the buttons that crouch and reload.
+        for vk in keys.get_mut("View").into_iter().flatten() {
+            if *vk == b'V' {
+                *vk = b'M';
+            }
+        }
+        for (from, vk, to) in [("LS", 0x11, "B"), ("B", b'R', "X")] {
+            let Some(own) = keys.get_mut(from) else {
+                continue;
+            };
+            let all = own.len();
+            own.retain(|one| *one != vk);
+            let moved = all - own.len();
+            keys.entry(to)
+                .or_default()
+                .extend(std::iter::repeat_n(vk, moved));
+        }
+    }
+    let always = |name: &str| {
+        matches!(name, "Handbrake" | "Focus" | "RightStickMouse")
+            || name.starts_with("Look")
+            || name.starts_with("Aircraft")
+    };
+    for (name, defaults) in &schema().defaults {
+        if always(name) && !keys.contains_key(name.as_str()) {
+            keys.insert(name, defaults.clone());
+        }
+    }
+    for (name, defaults) in &schema().defaults {
+        let is_taken = |vk: &u8| {
+            let others = keys.iter().filter(|(own, _)| !own.starts_with("Aircraft"));
+            others.flat_map(|(_, keys)| keys).any(|own| own == vk)
+        };
+        if came_later(name) && !keys.contains_key(name.as_str()) && !defaults.iter().any(is_taken) {
+            keys.insert(name, defaults.clone());
+        }
+    }
+    // The others have no key without a line.
+    for (name, _) in &schema().defaults {
+        keys.entry(name).or_default();
+    }
+}
+
+fn list(keys: &[u8]) -> String {
+    if keys.is_empty() {
+        return "none".to_owned();
+    }
+    let names: Vec<String> = keys.iter().map(|vk| name(*vk)).collect();
+    names.join(", ")
+}
+
+/// The lines with the ends they have. A file can have both kinds, and none after its last line.
+fn lines(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split_inclusive('\n').map(|line| {
+        let own = line.strip_suffix('\n').unwrap_or(line);
+        let own = own
+            .strip_suffix('\r')
+            .filter(|_| own.len() < line.len())
+            .unwrap_or(own);
+        line.split_at(own.len())
+    })
+}
+
+/// The end for a new line.
+fn end_of(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+fn push_line(out: &mut String, line: &str, end: &str) {
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(end);
+    }
+    out.push_str(line);
+    out.push_str(end);
+}
+
+/// Gives `name` one line with this value, in the place of its first one. `None` takes its lines away. The player's
+/// comments behind them stay.
+pub fn with(text: &str, name: &str, value: Option<&str>) -> String {
+    let mut value = value;
+    let mut out = String::with_capacity(text.len() + 32);
+    for (line, end) in lines(text) {
+        let is_own = matches!(entry(line), Some(Ok((own, _))) if own.eq_ignore_ascii_case(name));
+        let comment = line.find('#').map(|at| line[at..].trim_end());
+        if !is_own {
+            out.push_str(line);
+        } else if let Some(value) = value.take() {
+            out.push_str(&format!("{name} = {value}"));
+            if let Some(comment) = comment {
+                out.push(' ');
+                out.push_str(comment);
+            }
+        } else if let Some(comment) = comment {
+            out.push_str(comment);
+        } else {
+            continue;
+        }
+        out.push_str(end);
+    }
+    if let Some(value) = value {
+        push_line(&mut out, &format!("{name} = {value}"), end_of(text));
+    }
+    out
+}
+
+fn with_keys(text: &str, name: &str, keys: &[u8]) -> String {
+    let value = (name != OPTIONAL || !keys.is_empty()).then(|| list(keys));
+    with(text, name, value.as_deref())
+}
+
+/// The file with other keys for these controls. Every other control keeps the keys it had, also those the engine works
+/// out for controls without a line, which can depend on the ones that change.
+pub fn with_changes(text: &str, changes: &Keys) -> String {
+    let before = read(text);
+    let mut wanted = before.keys;
+    wanted.extend(changes.iter().map(|(name, keys)| (*name, keys.clone())));
+    let mut out = text.to_owned();
+    for (name, keys) in &wanted {
+        if changes.contains_key(name) || !before.has_camera {
+            out = with_keys(&out, name, keys);
+        }
+    }
+    let after = read(&out).keys;
+    for (name, keys) in &wanted {
+        if after[name] != *keys {
+            out = with_keys(&out, name, keys);
+        }
+    }
+    out
+}
+
+/// The file with the lines the engine does not take turned into comments. A control that has no other line gets one with
+/// the keys of the wrong line that are right, else with its first keys. So does one without any line, which may be what
+/// a wrong name meant: without a line it would have no key in the game.
+pub fn repaired(text: &str) -> String {
+    let bad: Vec<usize> = read(text)
+        .problems
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    let control = |line| match entry(line) {
+        Some(Ok((name, value))) => schema().control(name).map(|name| (name, value)),
+        _ => None,
+    };
+    let good = lines(text).enumerate();
+    let mut there: Vec<&str> = good
+        .filter(|(i, _)| !bad.contains(&(i + 1)))
+        .filter_map(|(_, (line, _))| Some(control(line)?.0))
+        .collect();
+    let mut out = String::with_capacity(text.len() + 64);
+    for (i, (line, end)) in lines(text).enumerate() {
+        if !bad.contains(&(i + 1)) {
+            out.push_str(line);
+            out.push_str(end);
+            continue;
+        }
+        out.push_str(&format!("# {line}{end}"));
+        let Some((name, value)) = control(line).filter(|(name, _)| !there.contains(name)) else {
+            continue;
+        };
+        there.push(name);
+        let mut keys: Vec<u8> = value.split(',').filter_map(key).collect();
+        if keys.is_empty() {
+            let first = schema().defaults.iter().find(|(own, _)| own == name);
+            keys = first.expect("one of them").1.clone();
+        }
+        if name != OPTIONAL || !keys.is_empty() {
+            push_line(&mut out, &format!("{name} = {}", list(&keys)), end_of(text));
+        }
+    }
+    let after = read(&out).keys;
+    for (name, keys) in &schema().defaults {
+        let is_lost = !there.contains(&name.as_str()) && after[name.as_str()].is_empty();
+        if is_lost && !came_later(name) && !keys.is_empty() {
+            push_line(&mut out, &format!("{name} = {}", list(keys)), end_of(text));
+        }
+    }
+    out
+}

@@ -1,9 +1,10 @@
-// Regenerates schema/settings.json, schema/addons.json and src/locales/*.json from release/jaxe.ps1 and release/launcher/*.ps1.
+// Regenerates schema/settings.json, schema/addons.json and src/locales/*.json from release/jaxe.ps1 and release/launcher/*.ps1,
+// and schema/controls.json from the engine's source.
 //
 //   pnpm sync           writes the files
 //   pnpm sync --check   only reports files that are out of date (exit code 1)
 //
-// Run it after a change to the PowerShell launcher's settings, texts or themes. tests/sync.test.mjs runs the check.
+// Run it after a change to the PowerShell launcher's settings, texts or themes, or to the engine's controls. tests/sync.test.mjs runs the check.
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -63,10 +64,40 @@ function withoutNativeMochi({ locales, ...schema }) {
   return { locales, ...schema };
 }
 
+const engine = join(launcher, "..", "crates", "jaxe-hle", "src", "modules", "gameinput");
+
+/** The part of `text` between two marks. An error when the source looks different now. */
+function between(text, from, to) {
+  const start = text.indexOf(from);
+  const end = text.indexOf(to, start + from.length);
+  if (start < 0 || end < 0) throw new Error(`The engine's source has no "${from}" any more`);
+  return text.slice(start + from.length, end);
+}
+
+const quoted = (text) => [...text.matchAll(/"([^"]*)"/g)].map(([, name]) => name);
+
+/** What the game's controls are: from `mnk.rs` those of keyboard and mouse, from `padcfg.rs` the controller's buttons. */
+export function controls(mnk = readFileSync(join(engine, "mnk.rs"), "utf8"), padcfg = readFileSync(join(engine, "padcfg.rs"), "utf8")) {
+  const list = between(mnk, "const CONTROLS: &[ControlMeta] = &[", "\n];");
+  const found = [...list.matchAll(/key: "(\w+)",[^]*?default_text: "([^"]*)"/g)];
+  const defaults = found.map(([, key, keys]) => [key, keys === "none" ? [] : keys.split(",").map((name) => name.trim())]);
+  // Where a control counts, one bit each: on foot, in a vehicle, in an aircraft. Two share a key only where both do.
+  const context = between(mnk, "fn context(name: &str) -> u8 {", "\n        }\n");
+  const groups = [...context.matchAll(/((?:"\w+"\s*\|?\s*)+)=>\s*(\d)/g)].flatMap(([, names, bits]) => quoted(names).map((name) => [name, Number(bits)]));
+  const aircraft = Number(/starts_with\("Aircraft"\) \{\s*return (\d)/.exec(context)[1]);
+  const others = Number(/_ => (\d)/.exec(context)[1]);
+  const where = new Map(groups);
+  const contexts = Object.fromEntries(defaults.map(([key]) => [key, key.startsWith("Aircraft") ? aircraft : (where.get(key) ?? others)]));
+  const buttons = between(padcfg, "pub const BUTTONS:", "\n];");
+  const pad = [...buttons.matchAll(/\(\w+, "(\w+)", "([^"]+)", "([^"]+)"\)/g)].map(([, id, xbox, playstation]) => ({ id, xbox, playstation }));
+  if (found.length !== list.split("ControlMeta {").length - 1 || pad.length !== 14) throw new Error("The engine lists its controls in another way now");
+  return { controls: defaults, contexts, pad };
+}
+
 /** The generated files by path, relative to launcher/. */
 export function generate() {
   const { locales, ...schema } = withoutNativeMochi(extract());
-  const files = { "schema/settings.json": `${format(schema)}\n`, "schema/addons.json": `${format(extract("addons.ps1"))}\n` };
+  const files = { "schema/settings.json": `${format(schema)}\n`, "schema/addons.json": `${format(extract("addons.ps1"))}\n`, "schema/controls.json": `${format(controls())}\n` };
   for (const [code, texts] of Object.entries(locales)) {
     const sorted = Object.fromEntries(Object.entries(texts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
     files[`src/locales/${code}.json`] = `${JSON.stringify(sorted, null, 2)}\n`;
@@ -101,7 +132,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       console.error(`Out of date: ${changed.join(", ")}. Run "pnpm sync" in launcher/.`);
       process.exit(1);
     }
-    console.log("The schema and the translations match release/jaxe.ps1, apart from Native Mochi.");
+    console.log("The schema and the translations match release/jaxe.ps1, apart from Native Mochi, and the controls match the engine.");
   } else {
     const changed = update(files);
     console.log(changed.length ? `Updated ${changed.join(", ")}` : "Nothing changed.");

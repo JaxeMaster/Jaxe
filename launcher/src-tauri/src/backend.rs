@@ -206,7 +206,7 @@ pub fn save_settings(
 
 #[tauri::command(async)]
 pub fn open_item(backend: State<'_, Backend>, item: Item) -> Result<(), OpenError> {
-    open(item, backend.ctx.as_ref().map(|c| &c.install))
+    open(item, backend.ctx.as_deref())
 }
 
 /// Runs an action of an area, `area.action`.

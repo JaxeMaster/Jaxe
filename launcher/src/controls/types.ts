@@ -13,5 +13,7 @@ export interface ControlOptions {
   /** Ids of the elements that name and describe the control. */
   labelledBy: string;
   describedBy: string;
+  /** A list where a pick does more than set its value: the arrows and letters open it while it is closed. */
+  deliberate?: boolean;
   pick(value: string): void;
 }

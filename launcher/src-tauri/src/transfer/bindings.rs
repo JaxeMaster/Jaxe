@@ -1,14 +1,12 @@
 //! The mouse and keyboard controls in and out of a file. The engine does it: it knows its own files, checks an import
 //! and backs up the active controls before it replaces them.
 
+use crate::controls::OWN_FILE;
 use crate::ctx::Ctx;
 use crate::launch::{self, Run};
 use crate::process;
 use crate::text;
 use crate::ui::{Done, Kind, Pick, Picked, Stop, Ui};
-
-/// Names another file for the controls, in Advanced switches.
-const OWN_FILE: &str = "JAXE_MNK_BINDINGS";
 
 /// `Invoke-BindingTransfer`.
 pub fn transfer(ctx: &Ctx, ui: &dyn Ui, import: bool) -> Done {

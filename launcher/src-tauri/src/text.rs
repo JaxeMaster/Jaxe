@@ -87,6 +87,7 @@ fn english() -> &'static HashMap<String, String> {
             "strings/saves",
             "strings/shaders",
             "strings/transfer",
+            "strings/controls",
             "strings/updates",
             "strings/tune",
             "strings/reports",

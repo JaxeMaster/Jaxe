@@ -24,13 +24,13 @@ test("own texts do not hide texts of the PowerShell launcher", () => {
 });
 
 test("every text the window and the backend ask for exists, and every own text is asked for", () => {
-  const rust = rustSources().map((file) => file.replace(/#\[cfg\(test\)\]\s*mod tests[^]*$/, ""));
+  const rust = rustSources().map((file) => file.replace(/#\[cfg\(test\)\]\s*(?:pub )?mod tests \{[^]*$/, ""));
   const code = [...sources(), ...rust].join("\n");
   const asked = [...code.matchAll(/\b(?:t\(|text!\()\s*"([^"]+)"/g)].map((m) => m[1]);
   assert.ok(asked.length > 40);
   assert.deepEqual(asked.filter((key) => !has(key)), []);
-  // Keys put together at run time. theme.test.mjs looks at those of the themes.
-  const built = /^(app\.(none|missing|unreadable)|sec\..+|themes\.(group|token|choice)\..+)$/;
+  // Keys put together at run time. theme.test.mjs looks at those of the themes, controls.test.mjs at those of the keys.
+  const built = /^(app\.(none|missing|unreadable)|sec\..+|themes\.(group|token|choice)\..+|controls\.(act|key|reserved)\..+)$/;
   assert.deepEqual(Object.keys(strings).filter((key) => !built.test(key) && !code.includes(`"${key}"`)), []);
 });
 

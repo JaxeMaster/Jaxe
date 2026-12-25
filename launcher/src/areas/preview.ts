@@ -3,6 +3,7 @@ import type { Question } from "../bridge/types.ts";
 import type { Facts } from "../state/facts.ts";
 import type { Text } from "../state/i18n.ts";
 import { preview as addons } from "./addons/preview.ts";
+import { preview as controls } from "./controls/preview.ts";
 import { preview as fixes } from "./fixes/preview.ts";
 import { preview as hardware } from "./hardware/preview.ts";
 import { preview as launch } from "./launch/preview.ts";
@@ -47,4 +48,4 @@ export interface PreviewArea {
   refresh?(world: World): void;
 }
 
-export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports, themes, mcp };
+export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, controls, updates, tune, reports, themes, mcp };

@@ -1,6 +1,7 @@
 // The two references: the game's keys, and every JAXE_ switch.
 import type { App } from "../app.ts";
 import { switchesFor, switchValues } from "../areas/launch/switches.ts";
+import { defaults, isChanged } from "../areas/controls/rules.ts";
 import { button } from "../controls/button.ts";
 import { openDialog } from "../controls/dialog.ts";
 import { setTip } from "../controls/tooltip.ts";
@@ -10,6 +11,13 @@ import { t } from "../state/i18n.ts";
 import { schema } from "../state/schema.ts";
 import { withSwitch } from "../state/values.ts";
 
+/** Whether the player has other keys in the game than the ones in the guide. With a file it cannot read it has those. */
+function hasOwnKeys({ facts: { known } }: App): boolean {
+  const { controls } = known;
+  if (!controls || controls.unreadable || controls.encoding || controls.problems.length) return false;
+  return Object.keys(defaults).some((action) => isChanged(controls.keys, action));
+}
+
 export function openKeybindsGuide(app: App): void {
   const cards = schema.keybinds.map(({ title, keyWidth, keys }) => {
     const list = h("dl", { class: "keys" }, ...keys.map(([key, action]) => h("div", {}, h("dt", {}, h("kbd", {}, t(`g.${key}`))), h("dd", {}, t(`g.${action}`)))));
@@ -17,7 +25,7 @@ export function openKeybindsGuide(app: App): void {
     return h("section", { class: "card guide-card" }, h("h3", {}, t(`g.${title}`)), list);
   });
   // The first two cards on the left, as in the PowerShell launcher.
-  const body = h("div", { class: "guide", attrs: { tabindex: 0 } }, h("p", { class: "guide-note" }, t("ctl.note")), h("div", { class: "guide-columns" }, h("div", {}, ...cards.slice(0, 2)), h("div", {}, ...cards.slice(2))));
+  const body = h("div", { class: "guide", attrs: { tabindex: 0 } }, h("p", { class: "guide-note" }, t(hasOwnKeys(app) ? "controls.guideOwn" : "ctl.note")), h("div", { class: "guide-columns" }, h("div", {}, ...cards.slice(0, 2)), h("div", {}, ...cards.slice(2))));
   void openDialog({
     title: t("ctl.title"),
     width: 980,

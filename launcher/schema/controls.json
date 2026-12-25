@@ -1,0 +1,308 @@
+{
+  "controls": [
+    [
+      "MoveUp",
+      ["W"]
+    ],
+    [
+      "MoveDown",
+      ["S"]
+    ],
+    [
+      "MoveLeft",
+      ["A"]
+    ],
+    [
+      "MoveRight",
+      ["D"]
+    ],
+    [
+      "RT",
+      ["Mouse1"]
+    ],
+    [
+      "LT",
+      ["Mouse2"]
+    ],
+    [
+      "A",
+      ["Space", "Enter"]
+    ],
+    [
+      "B",
+      ["Ctrl", "Backspace"]
+    ],
+    [
+      "X",
+      ["R", "X"]
+    ],
+    [
+      "Handbrake",
+      ["Space"]
+    ],
+    [
+      "Y",
+      ["F"]
+    ],
+    [
+      "LB",
+      ["Tab"]
+    ],
+    [
+      "RB",
+      ["Q"]
+    ],
+    [
+      "LS",
+      ["Shift", "H"]
+    ],
+    [
+      "RS",
+      ["Mouse3", "C"]
+    ],
+    [
+      "Camera",
+      ["V"]
+    ],
+    [
+      "Focus",
+      ["CapsLock", "Mouse4"]
+    ],
+    [
+      "Menu",
+      ["Esc"]
+    ],
+    [
+      "View",
+      ["M"]
+    ],
+    [
+      "DpadUp",
+      ["Up", "1"]
+    ],
+    [
+      "DpadDown",
+      ["Down", "2"]
+    ],
+    [
+      "DpadLeft",
+      ["Z", "Left", "3"]
+    ],
+    [
+      "DpadRight",
+      ["E", "Right", "4"]
+    ],
+    [
+      "RightStickMouse",
+      ["Alt"]
+    ],
+    [
+      "LookUp",
+      ["I"]
+    ],
+    [
+      "LookDown",
+      ["K"]
+    ],
+    [
+      "LookLeft",
+      ["J"]
+    ],
+    [
+      "LookRight",
+      ["L"]
+    ],
+    [
+      "LightLT",
+      ["U"]
+    ],
+    [
+      "LightRT",
+      ["O"]
+    ],
+    [
+      "LTLess",
+      ["7"]
+    ],
+    [
+      "LTMore",
+      ["8"]
+    ],
+    [
+      "RTLess",
+      ["9"]
+    ],
+    [
+      "RTMore",
+      ["0"]
+    ],
+    [
+      "FullRT",
+      ["G"]
+    ],
+    [
+      "AircraftThrottleUp",
+      ["W"]
+    ],
+    [
+      "AircraftThrottleDown",
+      ["S"]
+    ],
+    [
+      "AircraftYawLeft",
+      ["A"]
+    ],
+    [
+      "AircraftYawRight",
+      ["D"]
+    ],
+    [
+      "AircraftPitchDown",
+      ["Num8"]
+    ],
+    [
+      "AircraftPitchUp",
+      ["Num5"]
+    ],
+    [
+      "AircraftRollLeft",
+      ["Num4"]
+    ],
+    [
+      "AircraftRollRight",
+      ["Num6"]
+    ],
+    [
+      "AircraftGear",
+      ["G"]
+    ],
+    [
+      "AircraftFire",
+      ["Mouse1", "Space"]
+    ],
+    [
+      "OnFootHold",
+      []
+    ]
+  ],
+  "contexts": {
+    "MoveUp": 3,
+    "MoveDown": 3,
+    "MoveLeft": 3,
+    "MoveRight": 3,
+    "RT": 3,
+    "LT": 3,
+    "A": 3,
+    "B": 3,
+    "X": 3,
+    "Handbrake": 2,
+    "Y": 3,
+    "LB": 3,
+    "RB": 3,
+    "LS": 3,
+    "RS": 3,
+    "Camera": 7,
+    "Focus": 1,
+    "Menu": 7,
+    "View": 7,
+    "DpadUp": 7,
+    "DpadDown": 7,
+    "DpadLeft": 7,
+    "DpadRight": 7,
+    "RightStickMouse": 3,
+    "LookUp": 3,
+    "LookDown": 3,
+    "LookLeft": 3,
+    "LookRight": 3,
+    "LightLT": 2,
+    "LightRT": 3,
+    "LTLess": 2,
+    "LTMore": 2,
+    "RTLess": 3,
+    "RTMore": 3,
+    "FullRT": 2,
+    "AircraftThrottleUp": 4,
+    "AircraftThrottleDown": 4,
+    "AircraftYawLeft": 4,
+    "AircraftYawRight": 4,
+    "AircraftPitchDown": 4,
+    "AircraftPitchUp": 4,
+    "AircraftRollLeft": 4,
+    "AircraftRollRight": 4,
+    "AircraftGear": 4,
+    "AircraftFire": 4,
+    "OnFootHold": 1
+  },
+  "pad": [
+    {
+      "id": "a",
+      "xbox": "A",
+      "playstation": "Cross"
+    },
+    {
+      "id": "b",
+      "xbox": "B",
+      "playstation": "Circle"
+    },
+    {
+      "id": "x",
+      "xbox": "X",
+      "playstation": "Square"
+    },
+    {
+      "id": "y",
+      "xbox": "Y",
+      "playstation": "Triangle"
+    },
+    {
+      "id": "lb",
+      "xbox": "LB",
+      "playstation": "L1"
+    },
+    {
+      "id": "rb",
+      "xbox": "RB",
+      "playstation": "R1"
+    },
+    {
+      "id": "ls",
+      "xbox": "LS (click)",
+      "playstation": "L3"
+    },
+    {
+      "id": "rs",
+      "xbox": "RS (click)",
+      "playstation": "R3"
+    },
+    {
+      "id": "view",
+      "xbox": "View",
+      "playstation": "Create / Share"
+    },
+    {
+      "id": "menu",
+      "xbox": "Menu",
+      "playstation": "Options"
+    },
+    {
+      "id": "up",
+      "xbox": "D-pad up",
+      "playstation": "D-pad up"
+    },
+    {
+      "id": "down",
+      "xbox": "D-pad down",
+      "playstation": "D-pad down"
+    },
+    {
+      "id": "left",
+      "xbox": "D-pad left",
+      "playstation": "D-pad left"
+    },
+    {
+      "id": "right",
+      "xbox": "D-pad right",
+      "playstation": "D-pad right"
+    }
+  ]
+}

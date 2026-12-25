@@ -21,6 +21,7 @@ pub mod ui;
 mod actions;
 mod addons;
 mod backend;
+mod controls;
 mod fixes;
 mod job;
 mod mcp;

@@ -2,6 +2,7 @@
 // src/locales, which `pnpm sync` makes from that launcher. One file for each area; the Rust side reads the same files.
 import addons from "./addons.json" with { type: "json" };
 import app from "./app.json" with { type: "json" };
+import controls from "./controls.json" with { type: "json" };
 import fixes from "./fixes.json" with { type: "json" };
 import hardware from "./hardware.json" with { type: "json" };
 import launch from "./launch.json" with { type: "json" };
@@ -29,6 +30,7 @@ export const strings: Readonly<Record<string, string>> = {
   ...saves,
   ...shaders,
   ...transfer,
+  ...controls,
   ...updates,
   ...tune,
   ...reports,
