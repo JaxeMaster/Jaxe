@@ -12,21 +12,32 @@ export type Counts = ReadonlyMap<string, number>;
 
 export const tweaks = (count: number) => `${count} ${t(count === 1 ? "footer.tweak" : "footer.tweaks")}`;
 
+/** Whether there was a window before: one that is built again in another language only has other words. */
+let opened = false;
+
+/** Start-NavTextFx: the name of the picked page runs through the accent colours and settles on its own. */
+function run(name: HTMLElement): void {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  // Without a last colour it ends at the one the name has. A newer run takes the place of an older one.
+  name.animate({ color: ["var(--accent2)", "var(--accent)"], offset: [0, 280 / 750] }, 750);
+}
+
 export function sidebar(app: App) {
   const items = schema.pages.map((page, i) => {
     const count = h("span", { class: "nav-count" });
     const name = t(`nav.${page.key}`);
+    const label = h("span", { class: "nav-name" }, name);
     const item = h(
       "button",
       { class: "nav-item", attrs: { type: "button", "aria-label": name, tabindex: -1 }, onclick: () => app.show(page.key) },
       icon(page.icon, 18),
-      h("span", { class: "nav-name" }, name),
+      label,
       count,
     );
     item.dataset.page = page.key;
     // The number keys open the first eight pages.
     setTip(item, i < 8 ? `${name}  (${i + 1})` : name, true);
-    return { page, item, count, name };
+    return { page, item, label, count, name };
   });
   const buttons = items.map(({ item }) => item);
   const pill = h("span", { class: "nav-pill" });
@@ -67,6 +78,8 @@ export function sidebar(app: App) {
     ),
   );
 
+  let quiet = opened;
+  opened = true;
   let marked: HTMLElement | undefined;
   const placePill = () => {
     if (marked) pill.style.transform = `translateY(${marked.offsetTop}px)`;
@@ -90,8 +103,11 @@ export function sidebar(app: App) {
         else item.removeAttribute("aria-current");
         item.tabIndex = page.key === tabStop ? 0 : -1;
       }
-      marked = items.find(({ page }) => page.key === key)?.item;
+      const picked = items.find(({ page }) => page.key === key);
+      marked = picked?.item;
       pill.hidden = !marked;
+      if (picked && !quiet) run(picked.label);
+      quiet = false;
       if (!marked) return;
       // It glides from page to page, but appears in place.
       pill.classList.toggle("still", !move);
