@@ -20,15 +20,6 @@ use crate::text;
 use crate::text::Text;
 use crate::ui::{Done, Stop, Ui};
 
-/// Everything of the engine that could have the install's files open.
-const ENGINES: [&str; 4] = [
-    "jaxe.exe",
-    "jaxe-rx6000.exe",
-    "jaxe-rx6000-auto.exe",
-    "jaxe-irradiance-limit.exe",
-];
-/// How long the engine may run on. The launcher itself asks it for the graphics card, which takes about a second.
-const ENGINE_ENDS: Duration = Duration::from_secs(3);
 /// How long the new launcher may take to show its window.
 const WINDOW_SHOWS: Duration = Duration::from_secs(45);
 /// Far more than a release has, about 100 MB, and far more than it unpacks to.
@@ -40,7 +31,7 @@ fn check_idle(root: &Path) -> Done {
     if root.join("bin").join("jaxe.exe.new").exists() {
         return Err(text!("updates.enginePending").into());
     }
-    if !process::wait_gone(&process::running(&ENGINES), ENGINE_ENDS) {
+    if !process::none_runs(&process::ALL_ENGINES) {
         return Err(text!("updates.closeGame").into());
     }
     Ok(())

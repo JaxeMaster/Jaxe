@@ -19,6 +19,8 @@ export interface World {
 
 /** An area's rules. Undefined: this area has nothing to say about the row. */
 export interface Rules {
+  /** What is left of the row's choices now. */
+  offers?(row: Row, choices: readonly string[], world: World): readonly string[];
   availability?(row: Row, world: World): Availability | undefined;
   visible?(row: Row, world: World): boolean | undefined;
   /** What the row's default is on this PC, when that is not `row.base`. */
@@ -38,6 +40,10 @@ export function availability(row: Row, world: World): Availability {
   }
   return basic(row, world.values, world.rx6000);
 }
+
+/** Those of a row's choices that can be picked now. */
+export const offered = (row: Row, choices: readonly string[], world: World): readonly string[] =>
+  all.reduce((left, rules) => rules.offers?.(row, left, world) ?? left, choices);
 
 export const visible = (row: Row, world: World): boolean => all.every((rules) => rules.visible?.(row, world) !== false);
 

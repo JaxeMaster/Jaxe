@@ -20,6 +20,8 @@ export interface Area {
   cards?: Record<string, (app: App, cards: readonly Card[]) => View>;
   /** Cards above the settings of a page, by its key. */
   above?: Record<string, readonly Extra[]>;
+  /** Cards under a section of settings, by its page's key and its title in schema/settings.json: `Neural/Quick setup`. */
+  below?: Record<string, readonly Extra[]>;
   /** Buttons in a page's heading, by its key. */
   actions?: Record<string, (app: App) => HTMLElement[]>;
   /** Something under a row, by the setting's key. */

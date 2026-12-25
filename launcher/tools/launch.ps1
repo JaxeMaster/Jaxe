@@ -93,7 +93,7 @@ foreach ($line in ($json | Select-Object -Skip 1)) {
     if ($case.bench) { $s['_Bench'] = $case.bench }
     $menus = if ($case.menus) { @{ Vise = $case.menus[0]; Kerosene = $case.menus[1] } }
     $trial = ''
-    # The neural area ports this one, so its answer goes along.
+    # Whether the quick neural setup changes something.
     $resolved = Resolve-AmdNrQuick $s $hw
     $neural = @(foreach ($k in $s.Keys) { if ($s[$k] -cne $resolved[$k]) { "$k=$($resolved[$k])" } }) -join $part
     $engine = Select-PlayEngine $hw $s

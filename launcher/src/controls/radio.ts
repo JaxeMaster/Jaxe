@@ -19,7 +19,8 @@ function group(name: string, { choices, labelledBy, describedBy, pick }: Control
       class: name,
       attrs: { role: "radiogroup", "aria-labelledby": labelledBy, "aria-describedby": describedBy },
       onkeydown: (event) => {
-        const next = arrowTarget(event, items, "row") ?? arrowTarget(event, items, "column");
+        const there = items.filter((item) => !item.hidden);
+        const next = arrowTarget(event, there, "row") ?? arrowTarget(event, there, "column");
         if (!next) return;
         event.preventDefault();
         next.focus();
@@ -30,9 +31,10 @@ function group(name: string, { choices, labelledBy, describedBy, pick }: Control
   );
   const control: Control = {
     element,
-    show: (value) => {
+    show: (value, offered) => {
       for (const item of items) {
         const on = item.dataset.value === value;
+        item.hidden = !offered.includes(item.dataset.value!);
         setAttributes(item, { "aria-checked": on ? "true" : "false", tabindex: on ? 0 : -1 });
       }
     },

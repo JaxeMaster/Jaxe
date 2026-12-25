@@ -33,8 +33,7 @@ use rooms::{Room, Rooms};
 /// Between the parts of a result, and inside a part.
 const FIELD: char = '\u{1e}';
 const PART: char = '\u{1f}';
-const FIELDS: [&str; 22] = [
-    "neural",
+const FIELDS: [&str; 21] = [
     "engine",
     "lens effects",
     "env",
@@ -211,12 +210,9 @@ fn join(list: &[String]) -> String {
 }
 
 /// This launcher's answer in the same form.
-fn here(ctx: &Ctx, pcs: &[Hardware], case: &Case, neural: &str) -> Fields {
+fn here(ctx: &Ctx, pcs: &[Hardware], case: &Case) -> Fields {
     let mut settings = defaults();
     for (key, value) in &case.settings {
-        settings.set(key, value);
-    }
-    for (key, value) in neural.split(PART).filter_map(|pair| pair.split_once('=')) {
         settings.set(key, value);
     }
     let pc = &pcs[case.pc];
@@ -269,7 +265,6 @@ fn here(ctx: &Ctx, pcs: &[Hardware], case: &Case, neural: &str) -> Fields {
     });
     let bench = bench.map(|bench| if bench.custom { "custom" } else { "1" });
     vec![
-        neural.to_owned(),
         program.to_str().unwrap().to_owned(),
         boolean(lens),
         table(&env),
@@ -358,10 +353,11 @@ fn every_plan_is_the_one_of_the_powershell_launcher() {
             different.push(format!("{}: jaxe.ps1 fails: {}", case.name, parts[2]));
             continue;
         }
-        let there: Fields = parts[1..].iter().map(|part| (*part).to_owned()).collect();
+        // What the quick neural setup changes.
+        let quick_neural = parts[1];
+        let there: Fields = parts[2..].iter().map(|part| (*part).to_owned()).collect();
         assert_eq!(there.len(), FIELDS.len(), "{answer}");
-        let quick_neural = &there[0];
-        let here = here(ctx, &pcs, case, quick_neural);
+        let here = here(ctx, &pcs, case);
         for ((name, there), here) in FIELDS.iter().zip(&there).zip(&here) {
             // jaxe.ps1 notes a route of the tester's own in its copy of the settings, which Start-Game does not see
             // while the quick neural setup is on. Here the run always counts as one of the tester's own.

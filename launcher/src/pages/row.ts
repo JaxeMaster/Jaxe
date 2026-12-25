@@ -12,7 +12,7 @@ import type { Control, ControlOptions } from "../controls/types.ts";
 import { h, newId } from "../dom.ts";
 import { helpParagraphs, hint, t } from "../state/i18n.ts";
 import type { Row } from "../state/schema.ts";
-import { availability, isChanged, shown, visible } from "../state/rules.ts";
+import { availability, isChanged, offered, shown, visible } from "../state/rules.ts";
 import { choices, isOn, picked } from "../state/values.ts";
 import { openSwitchesGuide } from "./guides.ts";
 import { helpDetails } from "../shell/inspector.ts";
@@ -25,18 +25,32 @@ export interface View {
   close?(): void;
 }
 
+/** Shows only the choices that can be picked now. */
+function offering(app: App, row: Row, own: Control): Control {
+  let last: readonly string[] = [];
+  return {
+    ...own,
+    show: (value, choices) => {
+      const now = offered(row, choices, app.world());
+      // The same list as before does not close one that is open.
+      if (now.join("\n") !== last.join("\n")) last = now;
+      own.show(value, last);
+    },
+  };
+}
+
 function control(app: App, row: Row, options: ControlOptions): Control {
   switch (row.kind) {
     case "toggle":
       return toggle(options);
     case "seg":
-      return segmented(options);
+      return offering(app, row, segmented(options));
     case "swatch":
       return swatches(options);
     case "slider":
       return slider(options);
     case "combo":
-      return combo(options);
+      return offering(app, row, combo(options));
     case "text":
       return switchesBox(options, () => openSwitchesGuide(app));
   }

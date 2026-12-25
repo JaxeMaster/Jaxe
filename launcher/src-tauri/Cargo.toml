@@ -30,10 +30,11 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-# Only for COM, which windows-sys has no interfaces for: the questions to WMI, and the desktop shortcut. Tauri uses the
-# same version.
+# Only for COM, which windows-sys has no interfaces for: the questions to WMI, the desktop shortcut and the background
+# transfers. Tauri uses the same version.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Networking_BackgroundIntelligentTransferService",
     "Win32_System_Com",
     "Win32_System_Ole",
     "Win32_System_Rpc",
@@ -59,6 +60,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",

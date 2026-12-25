@@ -60,7 +60,7 @@ pub fn plan(
     around: &Surroundings,
 ) -> Plan {
     let install = &ctx.install;
-    let mut s = neural::resolve_quick(settings, hw);
+    let mut s = neural::resolve_quick(settings);
     // Ray reconstruction is hidden (no title call to replace): a value saved while it showed is not applied.
     s.set("AmdNrOtterRR", "Off");
     s.set("AmdNrRayRegen", "Off");

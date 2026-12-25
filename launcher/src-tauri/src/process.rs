@@ -8,6 +8,15 @@ use std::time::{Duration, Instant};
 
 /// The engine's programs.
 pub const ENGINES: [&str; 2] = ["jaxe.exe", "jaxe-rx6000.exe"];
+/// Everything of the engine that can have the install's files open, those of earlier releases included.
+pub const ALL_ENGINES: [&str; 4] = [
+    "jaxe.exe",
+    "jaxe-rx6000.exe",
+    "jaxe-rx6000-auto.exe",
+    "jaxe-irradiance-limit.exe",
+];
+/// How long the launcher's own check of the graphics card may run on. It takes about a second.
+const GPU_CHECK_ENDS: Duration = Duration::from_secs(3);
 
 /// A command that opens no console window.
 pub fn hidden(program: &Path) -> Command {
@@ -48,7 +57,7 @@ pub fn gpu_check_ended() {
     *own_check() = None;
 }
 
-/// The GPU check that runs now. `bin\jaxe.exe` cannot be replaced until it is done.
+/// The GPU check that runs now.
 pub fn gpu_check() -> Option<u32> {
     *own_check()
 }
@@ -63,6 +72,12 @@ pub fn running(names: &[&str]) -> Vec<u32> {
         })
         .map(|(id, _)| id)
         .collect()
+}
+
+/// Whether none of these programs has the install's files open. Waits for the launcher's own GPU check, which has.
+pub fn none_runs(names: &[&str]) -> bool {
+    let check: Vec<u32> = gpu_check().into_iter().collect();
+    running(names).is_empty() && wait_gone(&check, GPU_CHECK_ENDS)
 }
 
 pub fn engine_running() -> bool {

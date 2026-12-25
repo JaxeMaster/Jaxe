@@ -1,6 +1,6 @@
 // The pages: settings in cards, with what the areas add above and between, and the pages the areas make themselves.
 import type { App } from "../app.ts";
-import { each } from "../areas/index.ts";
+import { areas, each } from "../areas/index.ts";
 import { button } from "../controls/button.ts";
 import { ask } from "../controls/dialog.ts";
 import { setTip } from "../controls/tooltip.ts";
@@ -86,7 +86,8 @@ function settingsPage(app: App, page: Page): View {
   const above = each("above", page.key)
     .flat()
     .map((extra) => extra(app));
-  const sections = page.sections.map((own) => section(t(`sec.${own.title}`), own.rows.map((row) => settingRow(app, row))));
+  const below = (title: string) => areas.flatMap((area) => area.below?.[`${page.key}/${title}`] ?? []).map((extra) => extra(app));
+  const sections = page.sections.flatMap((own) => [section(t(`sec.${own.title}`), own.rows.map((row) => settingRow(app, row))), ...below(own.title)]);
   const reset = button({ text: t("btn.resetTab"), glyph: "E777", look: "ghost", click: () => void resetPage(app, page) });
   const actions = each("actions", page.key).flatMap((make) => make(app));
   if (page.key === "System" || page.key === "Controls") {

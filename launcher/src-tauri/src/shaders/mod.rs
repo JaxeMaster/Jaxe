@@ -10,7 +10,6 @@ mod packs;
 mod repair;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,17 +27,6 @@ pub use compile::{compile, compiling};
 pub use inventory::{Group, groups};
 pub use packs::check as check_pack;
 
-/// Every program of jaxe's that uses the cache, the older engines of earlier releases included.
-const PROGRAMS: [&str; 4] = [
-    "jaxe.exe",
-    "jaxe-rx6000.exe",
-    "jaxe-rx6000-auto.exe",
-    "jaxe-irradiance-limit.exe",
-];
-
-/// The launcher's own check of the graphics card runs the engine too, for about this long.
-const GPU_CHECK: Duration = Duration::from_secs(2);
-
 /// Whether no engine runs, so that its files and the cache can be changed.
 pub(crate) fn idle() -> bool {
     // Tests run beside each other, some with a stand-in for the engine.
@@ -46,8 +34,7 @@ pub(crate) fn idle() -> bool {
     if let Some(idle) = tests::IDLE.get() {
         return idle;
     }
-    let check: Vec<u32> = process::gpu_check().into_iter().collect();
-    process::running(&PROGRAMS).is_empty() && process::wait_gone(&check, GPU_CHECK)
+    process::none_runs(&process::ALL_ENGINES)
 }
 
 /// What the window knows about shaders: the `shaders` fact.
@@ -216,8 +203,8 @@ mod tests {
         testing::program(&engine, "sleep 30\nexit 0");
         let mut game = std::process::Command::new(&engine).spawn().unwrap();
         IDLE.set(None);
-        while !process::running(&PROGRAMS).contains(&game.id()) {
-            std::thread::sleep(Duration::from_millis(10));
+        while !process::running(&process::ALL_ENGINES).contains(&game.id()) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!idle());
         let _ = game.kill();

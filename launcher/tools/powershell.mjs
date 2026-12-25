@@ -20,6 +20,7 @@ export function runScript(file, args) {
   const run = spawnSync(powershell(), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file, ...args], {
     env,
     encoding: "utf8",
+    maxBuffer: 1 << 28,
   });
   if (run.error) throw run.error;
   if (run.status !== 0) throw new Error(`${file} failed:\n${run.stderr || run.stdout}`);
