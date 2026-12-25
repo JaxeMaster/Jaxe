@@ -159,7 +159,7 @@ const BUFFER: u32 = 1;
 /// write, kept off the lines of what every one of them reads at each view
 /// it names (a write to a line sends it from the other processors' caches).
 #[repr(align(64))]
-struct Apart<T>(T);
+pub(crate) struct Apart<T>(pub(crate) T);
 
 impl<T> std::ops::Deref for Apart<T> {
     type Target = T;

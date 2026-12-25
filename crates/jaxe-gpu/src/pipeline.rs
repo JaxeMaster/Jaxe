@@ -243,6 +243,17 @@ impl Shader {
             }
             if let Ok(t) = &done {
                 // Once per successfully resolved shader, including translation cache hits.
+                if !t.replaced
+                    && self.stage == "compute"
+                    && let Ok(hash) = u64::from_str_radix(&self.hash, 16)
+                    && let Some(passes) = jaxe_shader::emit::rx6000_gather_passes(hash)
+                {
+                    tracing::info!(
+                        hash = %self.hash,
+                        passes,
+                        "RX 6000 classified gather optimizer requested (JAXE_RX6000_GATHER_OPT)"
+                    );
+                }
                 // A custom replacement has its own discard behavior.
                 if !t.replaced
                     && self.stage == "pixel"
@@ -252,6 +263,19 @@ impl Shader {
                         tracing::info!(
                             hash = %self.hash,
                             "Radeon shader guard: immediate discard selected"
+                        );
+                    }
+                    if let Some(passes) = jaxe_shader::emit::rx6000_glass_passes(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            passes,
+                            "Radeon shader guard: glass optimizer requested (JAXE_RX6000_GLASS_OPT)"
+                        );
+                    }
+                    if jaxe_shader::emit::rx6000_quad_edges(hash) {
+                        tracing::info!(
+                            hash = %self.hash,
+                            "Radeon shader guard: quad edge trial requested (JAXE_RX6000_QUAD_EDGES=1)"
                         );
                     }
                     if jaxe_shader::emit::amd_lod_fix(hash) {
@@ -671,7 +695,9 @@ pub(crate) fn bound(this: This) {
         return;
     }
     let p = pipeline(this);
-    if p.bound.swap(true, std::sync::atomic::Ordering::Relaxed) {
+    // (Read first: every thread that binds it asks, and one writes, once.)
+    use std::sync::atomic::Ordering::Relaxed;
+    if p.bound.load(Relaxed) || p.bound.swap(true, Relaxed) {
         return;
     }
     let frame = crate::frame::current();
@@ -688,6 +714,14 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     make::ready(&pipeline(this).host)
+}
+
+/// Inspect without queuing a build, waiting or changing the first-use record.
+pub(crate) fn published_host<'a>(this: This) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    pipeline(this).host.published()
 }
 
 /// A worker-qualified non-mesh RET-B replacement for AMD weapon reticles.

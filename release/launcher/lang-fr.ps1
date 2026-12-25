@@ -33,7 +33,7 @@ nav.Tools|Outils
 nav.Changelog|Nouveaut\u00e9s
 btn.play|JOUER - F5
 btn.resetTab|R\u00e9initialiser
-btn.controls|? Commandes
+btn.controls|? Touches
 btn.switches|Variables
 footer.launchWith|LANCER AVEC
 footer.tweak|r\u00e9glage personnalis\u00e9
@@ -64,6 +64,7 @@ play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
 play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
+ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
 ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
@@ -172,7 +173,7 @@ help.Compile|Les deux modes utilisent le m\u00eame cache de shaders. Smooth limi
 help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F1 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
-help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). Insert l'ouvre. Inclut 3 mods Luau dans bin\\scripts (Autosave toutes les 5 min, succ\u00e8s EarnedIt, Nap Mod sur bancs/chaises ; Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
+help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). Insert l'ouvre. Vos mods Luau vont dans bin\\scripts (Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
 help.Ultrawide|Rend en taille ultra-large avec le bon champ de vision et le bon HUD (les patchs de VI-Ultrawide, int\u00e9gr\u00e9s \u00e0 jaxe : rien \u00e0 t\u00e9l\u00e9charger).\nAuto conserve le format de cet \u00e9cran et limite la hauteur \u00e0 la r\u00e9solution choisie (seulement s'il est plus large que 16:9). Off : 16:9 avec bandes noires sur les c\u00f4t\u00e9s. Plus lourd que le 16:9 : \u00e0 associer \u00e0 FSR ou XeSS.\nPeut casser la carte de pause ; mettez Off si quelque chose semble anormal.
 help.D_texture_detail|Nettet\u00e9 des textures. Moins \u00e9conomise la m\u00e9moire vid\u00e9o.
 help.D_texture_streaming_quality|Vitesse et quantit\u00e9 de textures charg\u00e9es en continu. Plus exige plus de m\u00e9moire vid\u00e9o et de vitesse de disque.
@@ -250,6 +251,13 @@ help.ShadowDistance|Bas r\u00e9duit la distance. Auto suit le jeu.
 help.ShadowCascades|Limite les cascades. Auto suit le jeu.
 tool.Cache Storage|Stockage du cache
 tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
+tool.Delete Mod|Supprimer un mod
+tooldesc.Delete Mod|Mettre un fichier DLL ou ASI \u00e0 la corbeille. Pour les mods communautaires, utiliser la page Mods.
+btn.deleteMod|Supprimer
+msg.deleteAddon|D\u00e9sactiver {0} et supprimer ses fichiers install\u00e9s ?
+msg.closeModGame|Fermez d\u2019abord le jeu.
+msg.noModFiles|Aucun mod DLL ou ASI trouv\u00e9.
+msg.deleteMod|Mettre ce fichier \u00e0 la corbeille ? Les mods g\u00e9r\u00e9s peuvent revenir au lancement.
 tool.Mod Order|Ordre des mods
 tooldesc.Mod Order|Cochez les mods, s\u00e9parez les d\u00e9pendances par des virgules et changez l\u2019ordre avec les fl\u00e8ches.
 lbl.PauseFps|FPS en pause

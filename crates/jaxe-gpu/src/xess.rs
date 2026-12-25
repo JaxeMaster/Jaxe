@@ -409,7 +409,7 @@ pub(crate) fn dispatch(ctx: &Context, desc: *const u8, title_list: This) -> u32 
         }
     }
     let mut code = FFX_ERROR;
-    crate::list::with_state(title_list, |list, state| {
+    crate::list::with_state_now(title_list, |list, state| {
         // Inputs read by compute shaders, the output written: one stated otherwise is moved for the call and back.
         const COMPUTE_READ: u32 = 1 << 2;
         const UNORDERED: u32 = 1 << 1;

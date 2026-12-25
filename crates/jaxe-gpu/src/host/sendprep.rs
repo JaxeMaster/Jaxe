@@ -751,7 +751,9 @@ fn protect_readback(lists: &[This]) -> bool {
 // Plan while the original pointers are valid. The worker receives only owned lists.
 // Preserve the same dependency-checked cuts as synchronous send-as-prepared.
 pub(crate) fn split_points(lists: &[This]) -> Vec<usize> {
-    if mode() != LIVE || lists.len() < 2 {
+    // A split sends the first lists sooner, for a card that waits for them.
+    let behind = super::card_behind();
+    if mode() != LIVE || lists.len() < 2 || behind {
         return vec![0, lists.len()];
     }
     let p = plan(lists);

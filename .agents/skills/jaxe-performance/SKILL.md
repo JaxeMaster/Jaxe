@@ -36,6 +36,12 @@ When matched benchmarks are required, use the same setup for both builds and ver
 | Startup, launcher or offline tool | Measure the actual operation with consistent start and ready markers, cold and warm repeats, failure and cancellation paths. Include responsiveness, CPU or memory as relevant. Add gameplay comparisons when runtime settings or output change. |
 | Frame generation, pacing or latency | Separate base presents, generated/displayed frames and latency. Verify input and motion with an appropriate independent measurement. Include FG off as a control. |
 
+## Diagnostic A/B for ranked reviews
+
+For [process PRs](../jaxe-process-prs/SKILL.md), reuse existing evidence first. If testing is allowed and necessary, default to at most **one A then B pair across the review, without warmup**. Prefer an isolated component check when it answers the question. Use the same workload and build settings, change one variable and measure from the first call. Compare output and include an edge case and a nearby control. For gameplay use one isolated lap per arm and record the starting cache state.
+
+Label the pair diagnostic. Report missing evidence and any observed slowdown. Do not silently add launches, warmups, retries or a full benchmark series. The [merge requirements](#before-merging) still apply. A single pair cannot establish a gameplay gain or clear the timing checks.
+
 ## Collect and evaluate
 
 Use one timing owner, matched release builds and isolated data. Stop competing work you own. Run two balanced A B B A blocks per scored condition, retain every attempt and compare independently per workload. For the built-in drive use the [offline checker](scripts/compare.py). It reads existing evidence only.

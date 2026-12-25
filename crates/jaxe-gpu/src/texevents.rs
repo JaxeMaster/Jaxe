@@ -3460,12 +3460,13 @@ pub(crate) fn slot_freed(handle: u64) {
 /// made from its record, which names no view (null), before the texture it
 /// showed is let go. After the push the pool may give the slot to a view on
 /// any thread, whose making finds no hold and is made as from nothing.
-pub(crate) fn slot_returning(handle: u64) {
+/// Returns true when this already refreshed the host slot.
+pub(crate) fn slot_returning(handle: u64) -> bool {
     if FREED_COUNT.load(Relaxed) == 0 {
-        return;
+        return false;
     }
     let Some(f) = freed().remove(&handle) else {
-        return;
+        return false;
     };
     FREED_COUNT.fetch_sub(1, Relaxed);
     add(FREED_ENDED, 1);
@@ -3480,6 +3481,17 @@ pub(crate) fn slot_returning(handle: u64) {
     }
     crate::descriptor::mirror_now(handle);
     drop(f);
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn hold_returning_test_slot(handle: u64) -> std::sync::Weak<Hosted> {
+    let showed = Hosted::for_handle(&bc7_handle_shape(0, 0)).unwrap();
+    let held = Arc::downgrade(&showed);
+    let entry = Freed { began: 0, frame: 0, showed };
+    assert!(freed().insert(handle, entry).is_none());
+    FREED_COUNT.fetch_add(1, Relaxed);
+    held
 }
 
 /// A title slot the title freed ([`slot_freed`]) while it showed a texture

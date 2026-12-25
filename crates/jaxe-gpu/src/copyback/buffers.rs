@@ -468,6 +468,12 @@ pub(crate) fn forget(resource: usize) {
     });
 }
 
+/// Whether a texture (its resource) has a buffer its writes are copied to.
+pub(super) fn kept_of() -> impl Fn(usize) -> bool {
+    let kepts = kept();
+    move |resource| kepts.by_resource.contains_key(&resource)
+}
+
 /// Preview written() without consuming first copies or changing accounting.
 pub(crate) fn will_copy(runs: &[Vec<&HostList>]) -> bool {
     let kepts = kept();

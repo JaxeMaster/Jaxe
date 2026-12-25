@@ -46,6 +46,7 @@ pub mod reflections;
 mod registry;
 pub mod runtime;
 pub mod screenfx;
+mod revstep;
 pub mod settings;
 mod snapgun;
 pub mod switch;

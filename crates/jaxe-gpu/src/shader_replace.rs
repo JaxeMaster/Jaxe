@@ -136,6 +136,10 @@ impl std::fmt::Display for Binding {
 /// A usable file of the folder.
 struct File {
     measured: Option<Box<File>>,
+    // Loaded on first use of a supported ray pass on Polaris only.
+    polaris: OnceLock<Option<Box<File>>>,
+    ray_miss: bool,
+    allows_wave64: bool,
     // Only the bundled hybrid temporal program opts in to the later light pass.
     final_light: bool,
     instrumented: std::sync::atomic::AtomicBool,
@@ -186,10 +190,82 @@ struct Interface {
     samplers: Vec<([u32; 4], bool)>,
 }
 
+pub(crate) const POLARIS_MISSES: &str = include_str!("../../../shaders/replace/polaris-compute.txt");
+
+fn polaris_miss(base: &File) -> Option<File> {
+    let key = blake3::hash(&base.bytes).to_hex();
+    let path = base.path.parent()?.join("polaris").join(&key[..16]).join(base.path.file_name()?);
+    let (_, mut variant) = load(&path).ok()?;
+    // A miss can drop bindings, never add a new one. Do not copy native
+    // structure declarations, counters or position buffers from the base.
+    if base.digest_set || variant.digest_set || !variant.allows_wave64 || reads_positions(&variant)
+        || variant.bindings.iter().any(|b| b.structure || !base.bindings.contains(b))
+    {
+        return None;
+    }
+    variant.ray_miss = true;
+    Some(variant)
+}
+
 /// The usable file for program `hash` of `stage`.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
-    files().get(&(hash.to_owned(), stage))
+    let file = files().get(&(hash.to_owned(), stage))?;
+    // The Polaris translations already emulate mesh output and ray misses.
+    // Gate both apply() and without_translation() before adding any bindings.
+    if !crate::barriers::legacy::enabled() {
+        return Some(file);
+    }
+    legacy_file(hash, stage, file, crate::barriers::legacy::supports_wave32())
+}
+
+fn legacy_file<'a>(hash: &str, stage: &str, file: &'a File, wave32: bool) -> Option<&'a File> {
+    if stage == "mesh"
+        || file.heap
+        || !file.views.is_empty()
+        || file.bindings.iter().any(|b| b.structure)
+        || reads_positions(file)
+    {
+        if stage == "compute" && POLARIS_MISSES.lines().any(|h| h == hash) {
+            return file.polaris.get_or_init(|| {
+                let variant = polaris_miss(file);
+                if variant.is_none() {
+                    tracing::warn!(hash, "no matching Polaris miss variant, retaining guarded translation");
+                }
+                variant.map(Box::new)
+            }).as_deref();
+        }
+        return None;
+    }
+    // Applying a fixed-width replacement after translation can reintroduce
+    // a WaveSize(32) requirement that the selected device cannot satisfy.
+    (wave32 || file.allows_wave64).then_some(file)
+}
+
+#[test]
+#[ignore = "isolated native D3D12 process with the bundled JAXE_SHADER_REPLACE folder"]
+fn polaris_keeps_picture_replacement_and_excludes_rt() {
+    open().unwrap();
+    let host = crate::host::host().unwrap();
+    let ray = "b58eb3ca6ee46427";
+    let picture = "7c649c422f6208e4";
+    assert!(!file(ray, "compute").unwrap().views.is_empty());
+    for hash in POLARIS_MISSES.lines() {
+        let base = file(hash, "compute").unwrap();
+        assert!(!base.allows_wave64, "{hash}");
+        let fallback = legacy_file(hash, "compute", base, false).unwrap();
+        assert!(fallback.ray_miss && fallback.allows_wave64, "{hash}");
+    }
+    let (key, fixed) = files().iter().find(|((_, stage), base)| {
+        *stage == "compute" && !base.allows_wave64 && base.views.is_empty()
+            && !base.heap && !base.bindings.iter().any(|b| b.structure) && !reads_positions(base)
+    }).unwrap();
+    assert!(legacy_file(&key.0, "compute", fixed, false).is_none());
+    assert!(legacy_file(&key.0, "compute", fixed, true).is_some());
+    let native = file(picture, "pixel").unwrap();
+    crate::barriers::legacy::enable(&host.device);
+    assert!(file(ray, "compute").is_none());
+    assert!(std::ptr::eq(native, file(picture, "pixel").unwrap()));
 }
 
 const RAY_BINNING: &str = "6d7fe7745ab9c6d8";
@@ -742,7 +818,7 @@ pub(crate) fn final_light_active() -> bool {
 
 fn denoise_folder(value: Option<&str>) -> Option<&'static str> {
     match value {
-        Some("0") => None,
+        None | Some("0") => None,
         Some("motion") => Some(MOTION_DIR),
         Some("spatial") => Some(SPATIAL_DIR),
         _ => Some(HYBRID_DIR),
@@ -786,8 +862,8 @@ fn motion_denoise(dir: &Path, files: &mut Files, guard: bool, mode: &str) -> Res
 }
 
 #[test]
-fn denoise_defaults_to_hybrid_and_preserves_opt_out() {
-    assert_eq!(denoise_folder(None), Some(HYBRID_DIR));
+fn denoise_is_opt_in() {
+    assert_eq!(denoise_folder(None), None);
     assert_eq!(denoise_folder(Some("1")), Some(HYBRID_DIR));
     assert_eq!(denoise_folder(Some("motion")), Some(MOTION_DIR));
     assert_eq!(denoise_folder(Some("spatial")), Some(SPATIAL_DIR));
@@ -1391,6 +1467,13 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
         );
     }
     let bindings = bindings(&c)?;
+    // PSVRuntimeInfo0 starts after its u32 size. Its lane bounds follow
+    // the 16-byte stage union, as in jaxe_shader::emit::container.
+    let allows_wave64 = c.part(FourCC::PSV0).is_some_and(|p| {
+        let Some(info) = p.data.get(..28) else { return false };
+        let word = |i| u32::from_le_bytes(info[i..i + 4].try_into().unwrap());
+        word(0) >= 24 && word(20) <= 64 && word(24) >= 64
+    });
     let digest = jaxe_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -1398,6 +1481,9 @@ fn load(path: &Path) -> Result<((String, &'static str), File), String> {
     }
     let file = File {
         measured: None,
+        polaris: OnceLock::new(),
+        ray_miss: false,
+        allows_wave64,
         final_light: false,
         instrumented: Default::default(),
         path: path.to_owned(),
@@ -1598,8 +1684,11 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
 pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static Path> {
+    if host.mesh_emu.is_some() {
+        return None;
+    }
     let file = file(hash, stage)?;
-    let file = if hash == RAY_BINNING && stage == "compute" && GUARD_BINNING.load(Relaxed) {
+    let file = if hash == RAY_BINNING && stage == "compute" && !file.ray_miss && GUARD_BINNING.load(Relaxed) {
         static GUARDED: OnceLock<Option<File>> = OnceLock::new();
         GUARDED
             .get_or_init(|| {
@@ -1655,6 +1744,12 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    if file.ray_miss {
+        // These are the translation's software walk, which the miss DXIL
+        // never uses. The binding check below still rejects any such read.
+        with.root_srvs.retain(|&s| s != jaxe_shader::emit::SLOT_MEMORY);
+        with.root_uavs.retain(|&s| s != jaxe_shader::emit::SLOT_FAULTS);
+    }
     if verify_gather()
         && stage == "compute"
         && matches!(hash, "b58eb3ca6ee46427" | "3592426e3e9142d8")
@@ -1802,6 +1897,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        mesh_emu: None,
     };
     for p in &native.layout {
         match p.root {

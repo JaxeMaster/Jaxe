@@ -8,6 +8,7 @@ use jaxe_shader::emit::{
 };
 use std::{collections::HashMap, fs, process::Command};
 
+const CARPET: (&str, &str) = ("4e12d1e7c112dfc2", "a5650efaef2741c6");
 const ALPHA: [&str; 9] = [
     "f1406e86aae17e7e",
     "0fbc5c91bdab02d2",
@@ -20,6 +21,10 @@ const ALPHA: [&str; 9] = [
     "b8ca32a6899b87fb",
 ];
 const FALLBACK: [&str; 3] = ["4bb6ceeea27c569d", "617abdf6d571589a", "cf6a7269ef722b15"];
+const EDGES: [(&str, &str); 2] = [
+    ("45f081396c2c59ba", "59b1ba494f18c894"),
+    ("63083c777948927a", "b8ca32a6899b87fb"),
+];
 const LOADING: [(&str, &str); 3] = [
     ("b33a788ba3adc9bf", "7b5e713a559fc728"),
     ("c6181160bd6502cd", "2cbe6dcb808ceb68"),
@@ -54,6 +59,10 @@ fn rx6000_live_views_reach_the_driver() {
         let hash = blake3::hash(input).to_hex();
         let id = &hash[..16];
         if ALPHA.contains(&id)
+            || id == CARPET.0
+            || id == CARPET.1
+            || EDGES.iter().any(|&(mesh, _)| id == mesh)
+            || id == "16400b2f082a2006"
             || FALLBACK.contains(&id)
             || COMPUTE.contains(&id)
             || id == "012a82c089afd62f"
@@ -72,19 +81,102 @@ fn rx6000_live_views_reach_the_driver() {
     emit::set_view_title_limit(606_782);
     let host = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
-    let mut translate = |id: &str| {
-        let shader = emit::translate(samples[id]).unwrap();
+    let mut checked = |id: &str, masked: bool| {
+        let shader = if masked {
+            emit::translate_quad_masked(samples[id])
+        } else {
+            emit::translate(samples[id])
+        }
+        .unwrap();
         validator.validate(&mut shader.dxil.clone()).unwrap();
         shader
     };
     // A forced profile on another adapter must not activate the RX 6000 path.
     emit::set_host_rx6000(false);
     assert!(!emit::guard_pixel_lanes());
-    let control = translate("012a82c089afd62f");
-    let prior = translate(ALPHA[0]);
+    let control = checked("012a82c089afd62f", false);
+    let prior = checked(ALPHA[0], false);
+    let keys = EDGES.map(|(_, ps)| emit::rules_for(samples[ps]));
+    let carpet_key = emit::rules_for(samples[CARPET.1]);
+    let windows = emit::rules_for(samples["b37565055f2f7d3b"]);
+    let plain_key = emit::rules_for(samples["012a82c089afd62f"]);
+    let base_mask = emit::shader_opt();
     emit::set_host_rx6000(true);
     assert!(emit::guard_pixel_lanes());
-    assert_ne!(prior.dxil, translate(ALPHA[0]).dxil);
+    assert_ne!(prior.dxil, checked(ALPHA[0], false).dxil);
+    let edges = std::env::var("JAXE_RX6000_QUAD_EDGES").is_ok_and(|s| s.trim() == "1");
+    let glass = std::env::var("JAXE_RX6000_GLASS_OPT").unwrap_or_default();
+    for (hash, word) in [
+        (0xb375_6505_5f2f_7d3b, "windows"),
+        (0xc5d4_ff74_b695_d1f2, "vehicle"),
+    ] {
+        let enabled = (glass.trim() == word || glass.trim() == "both")
+            && base_mask == 196_863
+            && !emit::heap_nonuniform_programs().contains(&hash);
+        assert_eq!(emit::rx6000_glass_passes(hash).is_some(), enabled);
+    }
+    assert_eq!(
+        windows != emit::rules_for(samples["b37565055f2f7d3b"]),
+        emit::rx6000_glass_passes(0xb375_6505_5f2f_7d3b).is_some()
+    );
+    assert_eq!(plain_key, emit::rules_for(samples["012a82c089afd62f"]));
+    assert_ne!(carpet_key, emit::rules_for(samples[CARPET.1]));
+    let carpet_mesh = checked(CARPET.0, false);
+    for masked in [false, true] {
+        let pixel = checked(CARPET.1, masked);
+        assert!(emit::live_quads_fell_back().is_none());
+        assert_eq!(emit::live_quads_lowered(), [0, 2]);
+        let asm = dump(&pixel.dxil);
+        assert!(asm.contains("call i32 @dx.op.waveReadLaneAt.i32"));
+        assert!(asm.contains("call void @dx.op.discard(i32 82, i1 true)"));
+        host.mesh_pipeline(&carpet_mesh, &pixel).unwrap();
+    }
+    for ((mesh, ps), key) in EDGES.into_iter().zip(keys) {
+        let mesh = checked(mesh, false);
+        for masked in [false, true] {
+            let pixel = checked(ps, masked);
+            assert!(emit::live_quads_fell_back().is_none(), "{ps}");
+            assert_eq!(
+                emit::live_quads_lowered(),
+                if edges { [2, 0] } else { [0, 1] },
+                "{ps} masked={masked}"
+            );
+            assert_eq!(key != emit::rules_for(samples[ps]), edges, "{ps}");
+            let asm = dump(&pixel.dxil);
+            assert_eq!(
+                asm.matches("call i32 @dx.op.waveReadLaneFirst").count(),
+                1,
+                "{ps}"
+            );
+            let sample = "call %dx.types.ResRet.f32 @dx.op.sample.";
+            let bias = "call %dx.types.ResRet.f32 @dx.op.sampleBias.";
+            assert_eq!(asm.matches(sample).count(), 9, "{ps}");
+            assert_eq!(asm.matches(bias).count(), 3, "{ps}");
+            assert_eq!(
+                asm.matches("call void @dx.op.storeOutput").count(),
+                11,
+                "{ps}"
+            );
+            assert!(asm.contains("call i32 @dx.op.waveReadLaneAt"));
+            // The old form has six unrelated quad reads late in the shader.
+            // Check the actual cut between bias samples and the next texture.
+            let before_sample = asm.split_once(sample).unwrap().0;
+            let cut = before_sample.rsplit_once(bias).unwrap().1;
+            assert_eq!(
+                cut.matches("call i32 @dx.op.quadReadLaneAt").count(),
+                if edges { 4 } else { 0 }
+            );
+            assert_eq!(cut.contains("call void @dx.op.discard"), edges, "{ps}");
+            host.mesh_pipeline(&mesh, &pixel).unwrap();
+        }
+    }
+    let mut translate = |id: &str| checked(id, false);
+    let small = translate("16400b2f082a2006");
+    assert_eq!(
+        emit::live_quads_lowered(),
+        if edges { [2, 0] } else { [0, 1] }
+    );
+    host.pipeline(&stub_vs(&small).unwrap(), &small).unwrap();
     for ps in FALLBACK {
         let shader = translate(ps);
         assert!(emit::live_quads_fell_back().is_some(), "{ps}");
@@ -92,6 +184,7 @@ fn rx6000_live_views_reach_the_driver() {
     }
     for ps in ALPHA {
         let shader = translate(ps);
+        assert_eq!(emit::shader_opt(), base_mask, "{ps}");
         assert!(emit::live_quads_fell_back().is_none(), "{ps}");
         let asm = dump(&shader.dxil);
         assert!(asm.contains("call i32 @dx.op.waveReadLaneAt.i32"), "{ps}");

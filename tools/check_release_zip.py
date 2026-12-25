@@ -48,6 +48,8 @@ def check_release(path, *, tag=None):
             raise ValueError("package the standalone jaxe.ps1 from tools/Export-Launcher.ps1")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")
+        if any(name.lower().startswith("vise-scripts/") for name in names):
+            raise ValueError("vise-scripts is no longer part of the package")
         if any(name.lower() == "mods/quicksave.dll" for name in names):
             for file in QUICKSAVE_FILES:
                 required = "licenses/quicksave/" + file

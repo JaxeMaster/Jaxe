@@ -87,7 +87,7 @@
 use crate::host::HostList;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_READBACK, D3D12_QUERY_HEAP_DESC,
@@ -157,7 +157,19 @@ pub(crate) fn draws_by_pipeline() -> bool {
 /// Marks a list keeps: one timestamp each and one at the close. By
 /// pipeline a list marks far more often than for the profiler's zones.
 fn limit() -> usize {
-    if capture() { 4095 } else { 255 }
+    if !capture() {
+        return 255;
+    }
+    // The opt-in legacy trace marks preparation, compute, unpack and the
+    // end of each unpack. Keep native and ordinary captures at their old size.
+    static MESH_TIMES: OnceLock<bool> = OnceLock::new();
+    if crate::barriers::legacy::enabled()
+        && *MESH_TIMES.get_or_init(|| std::env::var("JAXE_POLARIS_TIMES").as_deref() == Ok("1"))
+    {
+        16383
+    } else {
+        4095
+    }
 }
 
 /// Marks not taken since the last report because their list was full.
@@ -401,7 +413,9 @@ fn marked(
     if !m.on {
         return;
     }
-    if m.marks.len() == limit() {
+    // Always use the capacity of this list's allocated heap. Reserve two
+    // timestamps for closing and probing the read-back.
+    if m.marks.len() + 2 >= m.stamps.as_ref().unwrap().count as usize {
         FULL.fetch_add(1, Ordering::Relaxed);
         return;
     }
@@ -585,19 +599,23 @@ pub(crate) fn layer_close(list: &ID3D12GraphicsCommandList) {
 
 /// A wait a host queue was told to make before it runs what is sent to it
 /// from then on ([`behind`]): for the copy queue's fence.
-pub(crate) const WAIT_COPY: u8 = 1;
+pub(crate) const WAIT_COPY: u16 = 1;
 /// For the other host queue's fence.
-pub(crate) const WAIT_OTHER: u8 = 2;
+pub(crate) const WAIT_OTHER: u16 = 2;
 /// The compute queue's, for the relay's fetch of card copies.
-pub(crate) const WAIT_FETCH: u8 = 4;
+pub(crate) const WAIT_FETCH: u16 = 4;
+/// Why it waits for the other host queue: bit `WAIT_WHY` + a `WHY_` place of
+/// `crate::queues`, and for the layer's sends bit `WAIT_SEND` + the send's kind.
+pub(crate) const WAIT_WHY: usize = 3;
+pub(crate) const WAIT_SEND: usize = 8;
 
 /// The waits (`WAIT_`) put on each host queue since a submission's first
 /// lists were last sent to it.
-static WAITS: [AtomicU8; 2] = [const { AtomicU8::new(0) }; 2];
+static WAITS: [AtomicU16; 2] = [const { AtomicU16::new(0) }; 2];
 
 /// Host queue `queue` was told to make the wait `what` (a `WAIT_`): the
 /// next submission sent to it stands behind it. With the sums on only.
-pub(crate) fn behind(queue: usize, what: u8) {
+pub(crate) fn behind(queue: usize, what: u16) {
     if times() {
         WAITS[queue].fetch_or(what, Ordering::Relaxed);
     }
@@ -605,14 +623,31 @@ pub(crate) fn behind(queue: usize, what: u8) {
 
 /// What a submission stood behind, for the report: the waits `behind`
 /// (`WAIT_` bits) put on its queue ahead of it.
-fn behind_name(behind: u8) -> &'static str {
-    match behind {
-        0 => "no wait put on the queue",
-        WAIT_COPY => "behind a wait for the copy queue",
-        WAIT_OTHER => "behind a wait for the other queue",
-        WAIT_FETCH => "behind a wait for the relay's fetch",
-        _ => "behind waits of several kinds",
+fn behind_name(behind: u16) -> String {
+    const NAMES: [&str; 14] = [
+        "the copy queue",
+        "the other queue",
+        "the relay's fetch",
+        "[title value]",
+        "[shared]",
+        "[send, named]",
+        "[untold]",
+        "[setup]",
+        "[readback or upload send]",
+        "[texture event send]",
+        "[mip send]",
+        "[object texture send]",
+        "[card copy send]",
+        "[tile send]",
+    ];
+    if behind == 0 {
+        return "no wait put on the queue".into();
     }
+    let on: Vec<_> = (0..NAMES.len())
+        .filter(|i| behind >> i & 1 != 0)
+        .map(|i| NAMES[i])
+        .collect();
+    format!("behind a wait for {}", on.join(" + "))
 }
 
 /// How lists came to their queue: the submission they were sent as, by a
@@ -623,20 +658,22 @@ fn behind_name(behind: u8) -> &'static str {
 pub(crate) struct Sending {
     submission: u64,
     clock: u64,
-    behind: u8,
+    behind: u16,
 }
 
 impl Sending {
     /// A submission about to go to host queue `queue`.
     fn now(host: &crate::host::Host, queue: usize) -> Self {
         static SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
+        let submission = SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1;
         Sending {
-            submission: SUBMISSIONS.fetch_add(1, Ordering::Relaxed) + 1,
+            submission,
             clock: host.queue_clock(queue).map_or(0, |(now, _)| now),
             behind: WAITS[queue].swap(0, Ordering::Relaxed),
         }
     }
 }
+
 
 thread_local! {
     /// How the submission this thread prepares was sent, from its first
@@ -864,10 +901,26 @@ struct Sum {
 static SUMS: [Mutex<Option<std::collections::HashMap<String, Sum>>>; 2] =
     [const { Mutex::new(None) }; 2];
 
+pub(crate) const MESH_PREP: &str = "Polaris mesh indirect preparation";
+pub(crate) const MESH_COMPUTE: &str = "Polaris mesh compute";
+pub(crate) const MESH_UNPACK: &str = "Polaris mesh unpack draw";
+
+// Keep even small phases that would fall outside the sampled top ten.
+// Direct dispatches do not have an indirect preparation phase.
+fn mesh_phases(sums: &std::collections::HashMap<String, Sum>) -> Option<[Sum; 3]> {
+    let phases = [MESH_PREP, MESH_COMPUTE, MESH_UNPACK]
+        .map(|name| sums.get(name).copied().unwrap_or_default());
+    phases.iter().any(|s| s.stretches != 0).then_some(phases)
+}
+
 /// Adds a landed list's stretches to the sums of `queue`.
 fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
     let mut sums = SUMS[queue].lock().unwrap_or_else(|e| e.into_inner());
     let sums = sums.get_or_insert_with(Default::default);
+    add_stretches(sums, marks, t);
+}
+
+fn add_stretches(sums: &mut std::collections::HashMap<String, Sum>, marks: &[Mark], t: &[u64]) {
     for (k, mark) in marks.iter().enumerate() {
         let ticks = t[k + 1].saturating_sub(t[k]);
         let s = match sums.get_mut(mark.name.as_ref()) {
@@ -878,6 +931,29 @@ fn sum(queue: usize, marks: &[Mark], t: &[u64]) {
         s.ticks += ticks;
         s.longest = s.longest.max(ticks);
     }
+}
+
+#[test]
+fn polaris_stretches_split_repeated_draws_and_skip_native_work() {
+    let mut sums = std::collections::HashMap::new();
+    let run = |names: &[&'static str], t: &[u64], sums: &mut _| {
+        let marks: Vec<_> = names
+            .iter()
+            .map(|&name| Mark {
+                name: name.into(),
+                scope: None,
+            })
+            .collect();
+        add_stretches(sums, &marks, t);
+    };
+    run(&["draws: pixel test"], &[0, 100], &mut sums);
+    assert!(mesh_phases(&sums).is_none());
+    run(&[MESH_COMPUTE, MESH_UNPACK, "draws"], &[0, 3, 10, 90], &mut sums);
+    assert_eq!(mesh_phases(&sums).unwrap().map(|s| s.ticks), [0, 3, 7]);
+    run(&[MESH_PREP, MESH_COMPUTE, MESH_UNPACK], &[0, 2, 6, 12], &mut sums);
+    let phases = mesh_phases(&sums).unwrap();
+    assert_eq!(phases.map(|s| s.ticks), [2, 7, 13]);
+    assert_eq!(phases.map(|s| s.stretches), [1, 2, 2]);
 }
 
 /// The name of the time on a queue between its lists ([`between`]).
@@ -925,14 +1001,14 @@ struct Gaps {
     /// Before a submission's first list, from when it was sent; and by the
     /// waits put on the queue ahead of the submission (`WAIT_` bits).
     sent: Sum,
-    sent_behind: [Sum; 8],
+    sent_behind: std::collections::BTreeMap<u16, Sum>,
     /// Of `sent_behind`, the stretches before a submission sent less than
     /// [`SENT_LATE_MS`] before the list ahead of it ended, or after: what
     /// the queue was told to wait for may still have been running.
-    sent_late: [Sum; 8],
+    sent_late: std::collections::BTreeMap<u16, Sum>,
     /// By the same waits: how long a submission had been sent when the
     /// list ahead of it ended, of those sent before that.
-    sent_lead: [Sum; 8],
+    sent_lead: std::collections::BTreeMap<u16, Sum>,
     /// Before a submission's first list, when it was sent not read.
     unknown: Sum,
     /// `inside` and `sent`, by the last kind of work before the stretch.
@@ -980,12 +1056,12 @@ fn between(queue: usize, late: u64) -> Gaps {
                 let cut = s.sent.clock.clamp(spans.reach, s.start);
                 gaps.unsent.add(cut - spans.reach);
                 gaps.sent.add(s.start - cut);
-                let behind = usize::from(s.sent.behind & 7);
-                gaps.sent_behind[behind].add(s.start - cut);
+                let behind = s.sent.behind;
+                gaps.sent_behind.entry(behind).or_default().add(s.start - cut);
                 let lead = spans.reach.saturating_sub(s.sent.clock);
-                gaps.sent_lead[behind].add(lead);
+                gaps.sent_lead.entry(behind).or_default().add(lead);
                 if lead < late {
-                    gaps.sent_late[behind].add(s.start - cut);
+                    gaps.sent_late.entry(behind).or_default().add(s.start - cut);
                 }
                 s.start - cut
             };
@@ -1043,6 +1119,22 @@ pub(crate) fn report() {
             continue;
         };
         let ms = |ticks: u64| ticks as f64 * 1e3 / hz as f64;
+        if crate::barriers::legacy::enabled()
+            && let Some([prep, compute, unpack]) = mesh_phases(&sums)
+        {
+            tracing::info!(
+                queue,
+                sampled = sampled() && !jaxe_tracy::ON,
+                prep_ms = ms(prep.ticks),
+                compute_ms = ms(compute.ticks),
+                unpack_ms = ms(unpack.ticks),
+                prep_intervals = prep.stretches,
+                compute_intervals = compute.stretches,
+                unpack_intervals = unpack.stretches,
+                dropped_marks = FULL.load(Ordering::Relaxed),
+                "Polaris mesh GPU totals across marked lists"
+            );
+        }
         let mut rt: Vec<_> = sums
             .iter()
             .filter(|(name, _)| name.starts_with("layer: RT "))
@@ -1134,14 +1226,15 @@ pub(crate) fn report() {
             gaps.sent,
             format!("{BETWEEN}: a submission sent and not begun{tag}"),
         );
-        for (behind, s) in gaps.sent_behind.into_iter().enumerate() {
+        for (behind, s) in gaps.sent_behind {
             if s.stretches > 0 {
-                let (late, lead) = (gaps.sent_late[behind], gaps.sent_lead[behind]);
+                let at = |m: &std::collections::BTreeMap<u16, Sum>| m.get(&behind).copied().unwrap_or_default();
+                let (late, lead) = (at(&gaps.sent_late), at(&gaps.sent_lead));
                 stood.push(format!(
                     "{}{tag} {:.3} ms in {:.1} stretches, of them {:.3} ms in {:.1} before a submission sent under \
                      {SENT_LATE_MS} ms before the list ahead of it ended or after; {:.1} were sent before that, by {:.2} \
                      ms on average and {:.2} at most",
-                    behind_name(behind as u8),
+                    behind_name(behind),
                     ms(s.ticks) / frames,
                     s.stretches as f64 / frames,
                     ms(late.ticks) / frames,
@@ -1155,7 +1248,7 @@ pub(crate) fn report() {
                 s,
                 format!(
                     "{BETWEEN}: a submission sent and not begun, {}{tag}",
-                    behind_name(behind as u8)
+                    behind_name(behind)
                 ),
             );
         }

@@ -49,6 +49,14 @@ pub const GARAGE_FRAME: u32 = 5;
 static GARAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the garage door break-in's step is running: its right-stick prompts show the mouse.
+/// The frame for the car rev event: the throttle's icon shows both of its keys.
+pub const REV_FRAME: u32 = 6;
+static REV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_rev(active: bool) {
+    REV.store(active, Ordering::Relaxed);
+}
+
 pub fn set_garage(active: bool) {
     GARAGE.store(active, Ordering::Relaxed);
 }
@@ -73,6 +81,8 @@ pub fn visible_frame() -> u32 {
         SNAP_GUN_FRAME
     } else if device == Device::Keyboard as u8 && GARAGE.load(Ordering::Relaxed) {
         GARAGE_FRAME
+    } else if device == Device::Keyboard as u8 && REV.load(Ordering::Relaxed) {
+        REV_FRAME
     } else if device == Device::Keyboard as u8 && DRIVING.load(Ordering::Relaxed) {
         3
     } else {
@@ -703,6 +713,56 @@ fn read_icons(movie: &[u8]) -> Result<Icons<'_>, Refusal> {
     Ok(Icons { movie, icons })
 }
 
+/// The rev event's throttle icon, one key cap: the driver seat's throttle key
+/// over its brake key.
+fn rev_label(
+    controls: &[PadControl],
+    glyphs: &HashMap<char, Glyph>,
+) -> Option<Vec<Contour>> {
+    if controls != [PadControl::RightTrigger] {
+        return None;
+    }
+    let (up, down) = drawing_driving(true, || {
+        Some((
+            *input_labels(&[PadControl::RightTrigger])?.first()?,
+            *input_labels(&[PadControl::LeftTrigger])?.first()?,
+        ))
+    })?;
+    // Four entries are laid out as two rows, so each key gets its own.
+    label(&[up, "", down, ""], glyphs)
+}
+
+/// The driver seat's key caps, with the throttle's as [`rev_label`].
+fn rev_bodies(
+    icons: &[IconEntry],
+    glyph: &dyn Fn(char) -> Option<Glyph>,
+) -> Result<Vec<ShapeBody>, Refusal> {
+    let mut bodies = drawing_driving(true, || key_caps_bodies(icons, glyph, None))?;
+    let glyphs: HashMap<char, Glyph> = drawing_driving(true, || {
+        [PadControl::RightTrigger, PadControl::LeftTrigger]
+            .iter()
+            .filter_map(|&c| input_labels(&[c]))
+            .flatten()
+            .flat_map(str::chars)
+            .filter_map(|c| Some((c, glyph(c)?)))
+            .collect()
+    });
+    for icon in icons {
+        let [_, (_, front), ..] = icon.shapes.as_slice() else {
+            continue;
+        };
+        let Some(outline) = controls(icon.number).and_then(|c| rev_label(c, &glyphs)) else {
+            continue;
+        };
+        if let Some(shape) = gfx::shape(*front, BLACK, &outline)
+            && let Some(body) = bodies.iter_mut().find(|body| body.id() == *front)
+        {
+            *body = shape;
+        }
+    }
+    Ok(bodies)
+}
+
 fn key_caps_bodies(
     icons: &[IconEntry],
     glyph: &dyn Fn(char) -> Option<Glyph>,
@@ -776,13 +836,14 @@ pub(crate) fn key_caps(
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
-/// Builds a 6-frame dynamic icon movie:
+/// Builds a 7-frame dynamic icon movie:
 /// - Frame 0: original Xbox shapes (unchanged)
 /// - Frame 1: PlayStation symbols
 /// - Frame 2: Keyboard and mouse on foot
 /// - Frame 3: Keyboard and mouse while driving
 /// - Frame 4: Keyboard and mouse on foot with the left stick's directions as the mouse (the door snap gun)
 /// - Frame 5: Keyboard and mouse on foot with the right stick's directions as the mouse (the garage door)
+/// - Frame 6: Keyboard and mouse while driving, the throttle's icon with both keys (the car rev event)
 ///
 /// Paired with the `GFx::Sprite::AdvanceFrame` vtable hook so active prompts
 /// switch live mid-game based on the last active input device.
@@ -806,11 +867,12 @@ pub(crate) fn auto_movie(
     let driving = drawing_driving(true, || key_caps_bodies(&icons, glyph, None))?;
     let snap_gun = key_caps_bodies(&icons, glyph, Some(Stick::Left))?;
     let garage = key_caps_bodies(&icons, glyph, Some(Stick::Right))?;
+    let rev = rev_bodies(&icons, glyph)?;
     let used = movie.used_ids();
     let mut ids = (1..=u16::MAX).filter(|id| !used.contains(id));
     let mut extra_shapes = Vec::new();
     let mut sprite_frames = HashMap::<u16, Vec<_>>::new();
-    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage] {
+    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage, rev] {
         let mut replacements = HashMap::with_capacity(bodies.len());
         for body in bodies {
             let id = ids.next().ok_or(Refusal::Unreadable)?;
@@ -1235,7 +1297,21 @@ mod tests {
     }
 
     #[test]
-    fn auto_movie_packs_xbox_playstation_keycaps_and_the_two_steps_into_six_frames() {
+    fn the_rev_label_is_on_the_throttle_alone_and_in_two_rows() {
+        let glyphs: HashMap<char, super::Glyph> = ('!'..='~')
+            .filter_map(|c| Some((c, square(c)?)))
+            .collect();
+        for other in [PadControl::LeftTrigger, PadControl::A] {
+            assert_eq!(super::rev_label(&[other], &glyphs), None);
+        }
+        let outline = super::rev_label(&[PadControl::RightTrigger], &glyphs).expect("drawn");
+        let ys: Vec<i32> = outline.iter().map(|c| c.start.y).collect();
+        let middle = super::CELL_TWIPS / 2;
+        assert!(ys.iter().any(|&y| y < middle) && ys.iter().any(|&y| y > middle));
+    }
+
+    #[test]
+    fn auto_movie_packs_xbox_playstation_keycaps_and_the_steps_into_seven_frames() {
         let mut icons = known_icons();
         // Unknown icon keeps 1 frame and original picture.
         icons.push((3, vec![1, 2]));
@@ -1258,13 +1334,13 @@ mod tests {
             );
         }
 
-        // Every known icon sprite must now have 6 frames (Xbox/PS/on foot/driving/snap gun/garage);
+        // Every known icon sprite must now have 7 frames (Xbox/PS/on foot/driving/snap gun/garage/rev);
         // the unknown icon stays 1 frame.
         let mut six_frame_sprites = 0usize;
         let mut one_frame_sprites = 0usize;
         for sprite in parsed.sprites().expect("auto movie sprites must parse") {
             let max_frame = sprite.placements.iter().map(|p| p.frame).max().unwrap_or(0);
-            if max_frame == 5 {
+            if max_frame == 6 {
                 six_frame_sprites += 1;
             } else if max_frame == 0 {
                 one_frame_sprites += 1;

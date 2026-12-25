@@ -258,16 +258,14 @@ pub(crate) fn presented_besides(pictures: u32) {
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
-/// the first): the card's busy share and estimated busy time per title frame.
+/// the first): the card's busy share and the mean time per title frame.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
-static GPU_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+static FRAME_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// The frame line's figures of the second just counted (`host`'s meter).
 pub(crate) fn second(busy_percent: f64, frame_ms: f64) {
     BUSY.store((busy_percent as f32).to_bits(), Ordering::Relaxed);
-    // Estimate from the same interval as GPU busy, per title frame.
-    let gpu_ms = (frame_ms * busy_percent / 100.0) as f32;
-    GPU_MS.store(gpu_ms.to_bits(), Ordering::Relaxed);
+    FRAME_MS.store((frame_ms as f32).to_bits(), Ordering::Relaxed);
 }
 
 pub(super) use sampler::cpu_name;
@@ -280,7 +278,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use super::super::{sensors::Readings, threads};
-    use super::{BUSY, CLOCKS, CPU_TEMP, GPU_MS, Ordering, PRESENTS, STATES, TOGGLES, toggles};
+    use super::{BUSY, CLOCKS, CPU_TEMP, FRAME_MS, Ordering, PRESENTS, STATES, TOGGLES, toggles};
     use super::{
         CPU, ERRORS, FPS, FRAME_GEN, FRAME_GRAPH, GPU, GPU_TEMP, LOWS, PIPELINES, POOLS, RAM,
         RENDER, STUTTER, SYSTEM,
@@ -429,12 +427,12 @@ mod sampler {
             let valid = n > 0 && sum > 0.0 && sum.is_finite();
             let shown = shown.filter(|v| valid && v.is_finite());
             if shown.is_some() {
-                push("GAME".into(), Tone::Value, 1);
+                push("GAME".into(), VALUE, 1);
             }
             if valid {
                 let ms = sum / n as f32;
                 push(format!("{:>3.0} FPS", 1000.0 / ms), Tone::Rgb(WHITE), 1);
-                push(format!("{ms:>5.1} ms"), Tone::Value, 2);
+                push(format!("{ms:>5.1} ms"), VALUE, 2);
             } else {
                 push(" -- FPS    -- ms".into(), Tone::Dim, 2);
             }
@@ -446,7 +444,7 @@ mod sampler {
             if mask & bit == 0 {
                 continue;
             }
-            push(label.into(), Tone::Value, 1);
+            push(label.into(), VALUE, 1);
             if load.is_finite() {
                 push(format!("{load:>3.0}%"), Tone::Rgb(WHITE), 2);
             } else {
@@ -554,30 +552,8 @@ mod sampler {
         panel
     }
 
-    /// A frame time as the rate it makes and itself, in the columns every
-    /// such row shares: "<rate> fps  <time> ms", the time with a decimal
-    /// under 100 ms.
-    fn rate_and_time(ms: f32) -> String {
-        let time = if ms < 99.95 {
-            format!("{ms:.1}")
-        } else {
-            format!("{ms:.0}")
-        };
-        format!("{:>3.0} fps {time:>6} ms", 1000.0 / ms.max(0.001))
-    }
-
     fn gb(bytes: u64) -> f64 {
         bytes as f64 / f64::from(1u32 << 30)
-    }
-
-    /// A size as the pools' rows give it: GB with a decimal from 1 GB on,
-    /// else MB.
-    fn size(bytes: u64) -> String {
-        if bytes >= 1 << 30 {
-            format!("{:.1} GB", gb(bytes))
-        } else {
-            format!("{} MB", bytes >> 20)
-        }
     }
 
     /// A pool's colour, distinct from the others' on the panel's dark
@@ -600,11 +576,61 @@ mod sampler {
         }
     }
 
-    /// The jaxe F1 panel's colours: names cyan, values orange, the FPS label pink, figures white.
-    const CYAN: [u8; 3] = [120, 220, 230];
-    const ORANGE: [u8; 3] = [245, 140, 50];
-    const PINK: [u8; 3] = [240, 90, 160];
-    const WHITE: [u8; 3] = [236, 236, 238];
+    /// The F1 panel's colours: names quiet, figures white, amber for what needs a look. The skin's accent marks
+    /// the graph, the bars and the card's top.
+    const NAME: [u8; 3] = [180, 171, 174];
+    const WARN: [u8; 3] = [245, 166, 60];
+    const WHITE: [u8; 3] = [245, 242, 242];
+    const VALUE: Tone = Tone::Rgb(WHITE);
+
+    /// A bar for a share of the whole, the figure after it at the right.
+    fn bar(label: &str, share: f32, figure: String, tone: Tone) -> Row {
+        const BAR: u16 = 15;
+        let level = (share.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+        Row {
+            band: Band::Plain,
+            spans: vec![
+                span(0, cut(label, 11), Tone::Dim),
+                span(12, " ".repeat(usize::from(BAR)), Tone::Slider(level)),
+                right(figure, tone),
+            ],
+        }
+    }
+
+    /// The frames' times as a filled graph with lines at 30 and 60 frames a second.
+    fn graph(times: &VecDeque<f32>) -> Row {
+        let longest = times.iter().copied().fold(0.0f32, f32::max);
+        // One long hitch must not flatten the rest.
+        let top = longest.clamp(40.0, 80.0);
+        let tall = |ms: f32| (ms / top * 255.0).clamp(0.0, 255.0) as u8;
+        Row {
+            band: Band::Curve {
+                points: times.iter().map(|&ms| tall(ms)).collect(),
+                marks: vec![(tall(1000.0 / 30.0), "33"), (tall(1000.0 / 60.0), "17")],
+            },
+            spans: Vec::new(),
+        }
+    }
+
+    /// Only show a hint when the load points one way. Allow 3% for pacing
+    /// jitter. The meter counts base frames even with frame generation on.
+    fn limit(busy: f32, busiest: f32, frame_ms: f32, interval: Duration) -> Option<&'static str> {
+        let cap_ms = interval.as_secs_f32() * 1000.0;
+        if !(0.0..=100.0).contains(&busy)
+            || !(0.0..=100.0).contains(&busiest)
+            || !frame_ms.is_finite()
+            || frame_ms <= cap_ms * 1.03
+        {
+            return None;
+        }
+        if busy >= 95.0 && busiest < 90.0 {
+            Some(jaxe_core::i18n::text("perf.likely_gpu"))
+        } else if busy < 90.0 && busiest >= 90.0 {
+            Some(jaxe_core::i18n::text("perf.likely_cpu"))
+        } else {
+            None
+        }
+    }
 
     /// The "FPS" mark in the launcher's skin's accent (`super::super::accent`), as the F10 menu's headings.
     fn fps_mark() -> Tone {
@@ -822,12 +848,12 @@ mod sampler {
                 values.push(format!("~{ms:.1} ms"));
             }
         }
-        let mut tone = Tone::Value;
+        let mut tone = VALUE;
         if mask & GPU_TEMP != 0
             && let Some(t) = s.gpu.temp
         {
             if t >= 85.0 {
-                tone = Tone::Rgb(PINK);
+                tone = Tone::Rgb(WARN);
             }
             values.push(format!("{t:.0} °C"));
             if s.gpu.rpm > 0 {
@@ -837,39 +863,46 @@ mod sampler {
         (values.join("  "), tone)
     }
 
-    fn hardware_rows(rows: &mut Vec<Row>, compact: bool, readings: Readings, mask: u32) {
+    fn hardware_rows(rows: &mut Vec<Row>, readings: Readings, mask: u32, busy: f32) {
         let on = |bit: u32| mask & bit != 0;
         if mask == CLOCKS {
             for (name, reading) in [("CPU", readings.cpu_ghz), ("GPU", readings.gpu.ghz)] {
                 if let Some(ghz) = reading {
-                    rows.push(line(name, format!("{ghz:.2} GHz"), Tone::Value))
+                    rows.push(line(name, format!("{ghz:.2} GHz"), VALUE))
                 }
             }
         }
-        if on(CPU) || on(CPU_TEMP) {
-            let figures = on(CPU).then(threads::figures).flatten();
-            let text = cpu_text(figures.as_ref().map(|f| f.process), readings, mask);
-            if !text.is_empty() {
-                rows.push(line("CPU", text, Tone::Value));
-            } else if on(CPU) {
-                rows.push(line("CPU", "-", Tone::Dim));
-            }
-            if !compact && let Some(f) = figures {
-                cpu_rows(rows, &f);
-            }
+        let frame_ms = f32::from_bits(FRAME_MS.load(Ordering::Relaxed));
+        let figures = on(CPU | GPU).then(threads::figures).flatten();
+        // VSync can pace presents independently of the title clock.
+        if on(GPU)
+            && !crate::host::vsync()
+            && let Some(top) = figures.as_ref().and_then(|f| f.top.first())
+            && let Some(interval) = crate::frame::pacing_interval()
+            && let Some(what) = limit(busy, top.percent, frame_ms, interval)
+        {
+            rows.push(Row { band: Band::Plain, spans: vec![span(0, what, Tone::Heading)] });
         }
-        let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
-        let ms = f32::from_bits(GPU_MS.load(Ordering::Relaxed));
-        let gpu_mask = if compact { mask } else { mask & !GPU_TEMP };
-        let (gpu, tone) = gpu_text(busy, ms, readings, gpu_mask, compact);
-        if !gpu.is_empty() {
-            rows.push(line("GPU", gpu, tone));
+        let ms = frame_ms * busy / 100.0;
+        if on(GPU) && busy.is_finite() {
+            rows.push(bar("GPU", busy / 100.0, format!("{busy:.0}%"), VALUE));
         }
-        if !compact && on(GPU_TEMP) {
-            let (heat, tone) = gpu_text(busy, ms, readings, GPU_TEMP, false);
-            if !heat.is_empty() {
-                rows.push(line("GPU TEMP", heat, tone));
-            }
+        let (detail, tone) = gpu_text(f32::NAN, ms, readings, mask, false);
+        if !detail.is_empty() {
+            rows.push(line(if on(GPU) { "" } else { "GPU" }, detail, if tone == VALUE { Tone::Dim } else { tone }));
+        }
+        if on(CPU) {
+            rows.push(match &figures {
+                Some(f) => bar("CPU", f.process / 100.0, format!("{:.0}%", f.process), VALUE),
+                None => line("CPU", "-", Tone::Dim),
+            });
+        }
+        let detail = cpu_text(None, readings, mask);
+        if !detail.is_empty() {
+            rows.push(line(if on(CPU) { "" } else { "CPU" }, detail, Tone::Dim));
+        }
+        if on(CPU) && let Some(f) = figures {
+            cpu_rows(rows, &f);
         }
     }
 
@@ -878,9 +911,9 @@ mod sampler {
     fn errors_row() -> Row {
         let (errors, warnings) = jaxe_core::logging::counts();
         let tone = if errors > 0 {
-            Tone::Rgb(PINK)
+            Tone::Rgb(WARN)
         } else {
-            Tone::Value
+            VALUE
         };
         line("ERRORS", format!("{errors}  WARN {warnings}"), tone)
     }
@@ -944,7 +977,7 @@ mod sampler {
             .chain([(share(unnamed), UNNAMED)])
             .collect();
         if bar {
-            rows.push(meter(stacked, Some(share(budget)), 4));
+            rows.push(meter(stacked, Some(share(budget)), 6));
         }
         if !pools {
             return;
@@ -962,22 +995,22 @@ mod sampler {
         let small: u64 = parts.iter().filter(|p| p.1 < ROW_LEAST).map(|p| p.1).sum();
         parts.retain(|p| p.1 >= ROW_LEAST);
         if small > 0 {
-            parts.push((jaxe_core::i18n::text("perf.smaller_pools"), small, OTHER));
+            parts.push(("Other", small, OTHER));
         }
-        for (name, bytes, c) in parts {
-            // The remainder's name in the panel's dim tone: its colour is
-            // dimmer, as its bar's place is.
-            let tone = if c == UNNAMED {
-                Tone::Dim
-            } else {
-                Tone::Rgb(c)
-            };
-            let spans = vec![span(0, name, tone), right(size(bytes), Tone::Text)];
-            rows.push(Row {
-                band: Band::Plain,
-                spans,
-            });
-            rows.push(meter(vec![(share(bytes), c)], None, 2));
+        const HALF: u16 = COLUMNS / 2;
+        for pair in parts.chunks(2) {
+            let mut spans = Vec::new();
+            for (n, &(name, bytes, c)) in pair.iter().enumerate() {
+                let tone = if c == UNNAMED { Tone::Dim } else { Tone::Rgb(c) };
+                let size = format!("{:.1}", gb(bytes));
+                spans.push(span(n as u16 * (HALF + 1), cut(name, 13), tone));
+                if n == 0 {
+                    spans.push(span(HALF - 2 - size.len() as u16, size, VALUE));
+                } else {
+                    spans.push(right(size, VALUE));
+                }
+            }
+            rows.push(Row { band: Band::Plain, spans });
         }
     }
 
@@ -985,9 +1018,9 @@ mod sampler {
     fn cpu_rows(rows: &mut Vec<Row>, f: &threads::Figures) {
         let tone = |percent: f32| {
             if percent >= 90.0 {
-                Tone::Rgb(PINK)
+                Tone::Rgb(WARN)
             } else {
-                Tone::Value
+                VALUE
             }
         };
         let mut row = |b: &threads::Busy| {
@@ -1010,7 +1043,7 @@ mod sampler {
         // The performance log's marks (Ctrl+F1), once there is one.
         let marks = crate::perflog::marks();
         if marks > 0 {
-            rows.push(line("Mark", format!("{marks}"), Tone::Value));
+            rows.push(line("Mark", format!("{marks}"), VALUE));
         }
     }
 
@@ -1045,14 +1078,14 @@ mod sampler {
                 ),
                 (false, "I/O pending at poll", format!("{pending}/{total}")),
             ] {
-                rows.push(line(label, value, Tone::Value));
+                rows.push(line(label, value, VALUE));
                 let bars = self
                     .samples
                     .iter()
                     .map(|&(mem, io)| {
                         let h = if vram { mem } else { io };
                         let high = if vram { h >= 230 } else { h > 0 };
-                        (h, Tone::Rgb(if high { PINK } else { WHITE }))
+                        (h, Tone::Rgb(if high { WARN } else { WHITE }))
                     })
                     .collect();
                 rows.push(Row {
@@ -1101,9 +1134,9 @@ mod sampler {
             match self.stutters() {
                 Some((count, share)) => {
                     let tone = if share >= 1.0 {
-                        Tone::Rgb(PINK)
+                        Tone::Rgb(WARN)
                     } else {
-                        Tone::Value
+                        VALUE
                     };
                     line("STUTTER", format!("{share:.1} %  ({count})"), tone)
                 }
@@ -1140,29 +1173,8 @@ mod sampler {
                     spans: head,
                 });
             }
-            // The frames' graph, as the full panel draws it.
-            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
-            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
-            sorted.sort_by(f32::total_cmp);
-            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
-            let top = longest.max(1000.0 / 30.0);
-            let bars = self
-                .times
-                .iter()
-                .map(|&ms| {
-                    let tone = if ms > 1.5 * median {
-                        Tone::Rgb(PINK)
-                    } else {
-                        Tone::Rgb(WHITE)
-                    };
-                    ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
-                })
-                .collect();
             if on(FRAME_GRAPH) {
-                rows.push(Row {
-                    band: Band::Bars(bars),
-                    spans: Vec::new(),
-                });
+                rows.push(graph(&self.times));
             }
             // The lows of the last minute (the slowest hundredth's and thousandth's mean, as frame rates) and its
             // stutters, on one line.
@@ -1186,7 +1198,7 @@ mod sampler {
             }
             if on(STUTTER) {
                 let (text, tone) = match self.stutters() {
-                    Some((_, share)) if share >= 1.0 => (format!("{share:.1}%"), Tone::Rgb(PINK)),
+                    Some((_, share)) if share >= 1.0 => (format!("{share:.1}%"), Tone::Rgb(WARN)),
                     Some((_, share)) => (format!("{share:.1}%"), Tone::Rgb(WHITE)),
                     None => ("-".to_owned(), Tone::Dim),
                 };
@@ -1201,19 +1213,6 @@ mod sampler {
                 });
             }
             // A bar each for the GPU's and the CPU's load and the memories in use, the figure after it.
-            const BAR: u16 = 18;
-            let bar = |label: &str, share: f32, figure: String, tone: Tone| Row {
-                band: Band::Plain,
-                spans: vec![
-                    span(0, label, Tone::Dim),
-                    span(
-                        6,
-                        " ".repeat(usize::from(BAR)),
-                        Tone::Slider((share.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16),
-                    ),
-                    span(6 + BAR + 2, figure, tone),
-                ],
-            };
             let readings = threads::readings();
             let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
             if on(GPU) && busy.is_finite() {
@@ -1239,7 +1238,7 @@ mod sampler {
             {
                 let (budget, used) = (g[0][0], g[0][1]);
                 let tone = if used > budget {
-                    Tone::Rgb(PINK)
+                    Tone::Rgb(WARN)
                 } else {
                     Tone::Rgb(WHITE)
                 };
@@ -1337,7 +1336,6 @@ mod sampler {
             if mode == super::COMPACT {
                 return self.compact_panel(n, sum, shown, mask);
             }
-            let longest = self.times.iter().copied().fold(0.0f32, f32::max);
             let mut head = Vec::new();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
@@ -1350,7 +1348,7 @@ mod sampler {
                     after += width + 1;
                 }
                 head.push(span(after, "fps", Tone::Dim));
-                head.push(right(format!("{:.1} ms", sum / n as f32), Tone::Value));
+                head.push(right(format!("{:.1} ms", sum / n as f32), VALUE));
             } else {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "fps", Tone::Dim));
@@ -1372,83 +1370,21 @@ mod sampler {
                 };
             }
             let mut rows = Vec::new();
-            // jaxe F1 layout: names in cyan with their figures in orange, then the FPS line in pink and white.
             let host = crate::host::host();
             let readings = threads::readings();
             let groups = readings.vram;
             let gpu_name = host.as_ref().map(|h| h.adapter_name()).unwrap_or_default();
             let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
             let mean_ms = if n > 0 { sum / n as f32 } else { 0.0 };
-            let fig = |label: &str, value: String| {
-                vec![span(0, label, Tone::Dim), right(value, Tone::Rgb(ORANGE))]
-            };
-            if on(SYSTEM) {
+            // The release (the launcher passes version.txt): testers asked which build a screenshot shows.
+            if on(VERSION) {
+                let release = std::env::var("JAXE_RELEASE").unwrap_or_default();
                 rows.push(Row {
                     band: Band::Plain,
-                    spans: {
-                        let mut v = vec![span(0, cut(cpu_name(), 18), Tone::Rgb(CYAN))];
-                        let ram = readings
-                            .resident
-                            .map_or_else(String::new, |n| format!("{:.1} GB  ", gb(n)));
-                        v.push(right(format!("{ram}{mean_ms:.1} MS"), Tone::Rgb(ORANGE)));
-                        v
-                    },
-                });
-                if let Some(available) = readings.available {
-                    let total = readings.total;
-                    let used = total.saturating_sub(available);
-                    let percent = used as f64 * 100.0 / total.max(1) as f64;
-                    rows.push(Row {
-                        band: Band::Plain,
-                        spans: vec![
-                            span(0, format!("{:.0} GB RAM", gb(total)), Tone::Rgb(CYAN)),
-                            right(
-                                format!("{percent:.0} %  {:.1} GB", gb(used)),
-                                Tone::Rgb(ORANGE),
-                            ),
-                        ],
-                    });
-                }
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: {
-                        let (sticks, latency) = memory_kind();
-                        let mut v = vec![span(0, sticks.to_owned(), Tone::Rgb(CYAN))];
-                        if let Some(ns) = latency {
-                            v.push(right(format!("{ns:.0} ns"), Tone::Rgb(ORANGE)));
-                        }
-                        v
-                    },
-                });
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: {
-                        let mut v = vec![span(
-                            0,
-                            cut(&gpu_name.replace("AMD ", "").replace("NVIDIA ", ""), 18),
-                            Tone::Rgb(CYAN),
-                        )];
-                        let vram =
-                            groups.map_or(String::new(), |g| format!("  {:.1} GB", gb(g[0][1])));
-                        let busy = if busy.is_nan() {
-                            String::new()
-                        } else {
-                            format!("{busy:.0} %")
-                        };
-                        v.push(right(format!("{busy}{vram}"), Tone::Rgb(ORANGE)));
-                        v
-                    },
-                });
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: vec![
-                        span(0, "SESSION", Tone::Rgb(CYAN)),
-                        right(session(), Tone::Rgb(ORANGE)),
-                    ],
+                    spans: vec![span(0, "JAXE", Tone::Heading), right(release.trim(), Tone::Dim)],
                 });
             }
-            let _ = fig;
-            // FPS: the big pink-and-white line.
+            // The rate, large, the sizes it is drawn at, and the frame time over its graph.
             head.clear();
             if n > 0 {
                 let rate = format!("{:.0}", n as f32 * 1000.0 / sum);
@@ -1461,7 +1397,6 @@ mod sampler {
                     after += width + 1;
                 }
                 head.push(span(after, "FPS", fps_mark()));
-                head.push(right(format!("{:.1} MS", mean_ms), Tone::Rgb(WHITE)));
             } else {
                 head.push(span(0, "-", Tone::Dim));
                 head.push(span(3, "FPS", fps_mark()));
@@ -1472,30 +1407,20 @@ mod sampler {
                     spans: head,
                 });
             }
-            // The frames' times, a bar each, the top of the graph the
-            // longest (at least 33.3 ms, a frame at 30 fps); one more than
-            // half again as long as the median is a hitch.
-            let mut sorted: Vec<f32> = self.times.iter().copied().collect();
-            sorted.sort_by(f32::total_cmp);
-            let median = sorted.get(sorted.len() / 2).copied().unwrap_or(0.0);
-            let top = longest.max(1000.0 / 30.0);
-            let bars = self
-                .times
-                .iter()
-                .map(|&ms| {
-                    let tone = if ms > 1.5 * median {
-                        Tone::Rgb(PINK)
-                    } else {
-                        Tone::Rgb(WHITE)
-                    };
-                    ((ms / top * 255.0).clamp(0.0, 255.0) as u8, tone)
-                })
-                .collect();
+            if on(FPS) {
+                let [rw, rh, ow, oh] = crate::dlss::sizes();
+                if rw > 0 && ow > 0 {
+                    let from = format!("{rw}x{rh}");
+                    let to = from.len() as u16 + 1;
+                    rows.push(Row {
+                        band: Band::Plain,
+                        spans: vec![span(0, from, VALUE), span(to, format!("to {ow}x{oh}"), Tone::Dim)],
+                    });
+                }
+                rows.push(line("Frame time", format!("{mean_ms:.1} ms"), VALUE));
+            }
             if on(FRAME_GRAPH) {
-                rows.push(Row {
-                    band: Band::Bars(bars),
-                    spans: Vec::new(),
-                });
+                rows.push(graph(&self.times));
             }
             // The last minute's frames: the slowest hundredth and the
             // slowest thousandth of them, each as the mean of those
@@ -1506,39 +1431,34 @@ mod sampler {
                 let k = ((slowest.len() as f32 * share).ceil() as usize).max(1);
                 slowest[..k].iter().sum::<f32>() / k as f32
             };
-            if on(LOWS) && slowest.len() >= LOWS_LEAST {
-                rows.push(line(
-                    jaxe_core::i18n::text("perf.1pct_low"),
-                    rate_and_time(low(0.01)),
-                    Tone::Value,
-                ));
-                rows.push(line(
-                    jaxe_core::i18n::text("perf.01pct_low"),
-                    rate_and_time(low(0.001)),
-                    Tone::Value,
-                ));
-                rows.push(line(
-                    jaxe_core::i18n::text("perf.longest"),
-                    rate_and_time(slowest[0]),
-                    Tone::Dim,
-                ));
-            } else if on(LOWS) {
-                for key in ["perf.1pct_low", "perf.01pct_low", "perf.longest"] {
-                    rows.push(line(jaxe_core::i18n::text(key), "-", Tone::Dim));
-                }
+            if on(LOWS) {
+                let known = slowest.len() >= LOWS_LEAST;
+                let rate = |ms: f32| if known { format!("{:.0}", 1000.0 / ms.max(0.001)) } else { "-".to_owned() };
+                let (one, tenth) = if known { (low(0.01), low(0.001)) } else { (0.0, 0.0) };
+                let long = if known { format!("{:.1} ms", slowest[0]) } else { "-".to_owned() };
+                let name = |key| cut(jaxe_core::i18n::text(key), 12);
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        span(0, name("perf.1pct_low"), Tone::Dim),
+                        span(13, name("perf.01pct_low"), Tone::Dim),
+                        right(name("perf.longest"), Tone::Dim),
+                    ],
+                });
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: vec![span(0, rate(one), VALUE), span(13, rate(tenth), VALUE), right(long, VALUE)],
+                });
             }
             if on(STUTTER) {
                 rows.push(self.stutter_row());
             }
-            hardware_rows(&mut rows, false, readings, mask);
+            hardware_rows(&mut rows, readings, mask, busy);
             if on(RAM)
                 && let Some(resident) = readings.resident
             {
-                let mut ram = format!("{:.1} GB", gb(resident));
-                if let Some(bytes) = readings.available {
-                    ram.push_str(&format!("  {:.1} GB FREE", gb(bytes)));
-                }
-                rows.push(line("RAM", ram, Tone::Value));
+                let all = resident + readings.available.unwrap_or(0);
+                rows.push(bar("RAM", resident as f32 / all.max(1) as f32, format!("{:.1} GB", gb(resident)), VALUE));
             }
             // The card's memory as asked once above for this refresh.
             if let Some(g) = groups {
@@ -1546,7 +1466,7 @@ mod sampler {
                     if group[1] > group[0] {
                         Tone::Fixed
                     } else {
-                        Tone::Value
+                        VALUE
                     }
                 };
                 let target = crate::cardmem::figures().map_or(g[0][0], |f| f.target());
@@ -1563,7 +1483,7 @@ mod sampler {
                     ));
                 }
                 if on(VRAM) && let Some(status) = crate::cardmem::auto::status() {
-                    rows.push(line("Memory auto", status, Tone::Value));
+                    rows.push(line("Memory auto", status, VALUE));
                 }
                 if on(super::PRESSURE_HISTORY) {
                     self.pressure.rows(&mut rows, g[0][1], g[0][0]);
@@ -1588,6 +1508,71 @@ mod sampler {
                     });
                 }
             }
+            if on(SYSTEM) {
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: {
+                        let mut v = vec![span(0, cut(cpu_name(), 22), Tone::Rgb(NAME))];
+                        let ram = readings
+                            .resident
+                            .map_or_else(String::new, |n| format!("{:.1} GB  ", gb(n)));
+                        v.push(right(format!("{ram}{mean_ms:.1} MS"), Tone::Rgb(WHITE)));
+                        v
+                    },
+                });
+                if let Some(available) = readings.available {
+                    let total = readings.total;
+                    let used = total.saturating_sub(available);
+                    let percent = used as f64 * 100.0 / total.max(1) as f64;
+                    rows.push(Row {
+                        band: Band::Plain,
+                        spans: vec![
+                            span(0, format!("{:.0} GB RAM", gb(total)), Tone::Rgb(NAME)),
+                            right(
+                                format!("{percent:.0} %  {:.1} GB", gb(used)),
+                                Tone::Rgb(WHITE),
+                            ),
+                        ],
+                    });
+                }
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: {
+                        let (sticks, latency) = memory_kind();
+                        let mut v = vec![span(0, sticks.to_owned(), Tone::Rgb(NAME))];
+                        if let Some(ns) = latency {
+                            v.push(right(format!("{ns:.0} ns"), Tone::Rgb(WHITE)));
+                        }
+                        v
+                    },
+                });
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: {
+                        let mut v = vec![span(
+                            0,
+                            cut(&gpu_name.replace("AMD ", "").replace("NVIDIA ", ""), 18),
+                            Tone::Rgb(NAME),
+                        )];
+                        let vram =
+                            groups.map_or(String::new(), |g| format!("  {:.1} GB", gb(g[0][1])));
+                        let busy = if busy.is_nan() {
+                            String::new()
+                        } else {
+                            format!("{busy:.0} %")
+                        };
+                        v.push(right(format!("{busy}{vram}"), Tone::Rgb(WHITE)));
+                        v
+                    },
+                });
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        span(0, "SESSION", Tone::Rgb(NAME)),
+                        right(session(), Tone::Rgb(WHITE)),
+                    ],
+                });
+            }
             // Host pipelines made and loaded so far; and, while any is being
             // made, those being made now and those queued behind them (the
             // queue's count holds both).
@@ -1602,9 +1587,15 @@ mod sampler {
             };
             let major = |v: &str| v.trim().split('.').next().unwrap_or("?").to_owned();
             if on(RENDER) {
-                if let Some(console) = std::env::var("JAXE_CONSOLE_SHOWN").ok() {
-                    rows.push(line("PROFILE", console, Tone::Value));
+                if let Ok(console) = std::env::var("JAXE_CONSOLE_SHOWN") {
+                    rows.push(line("PROFILE", console, VALUE));
                 }
+                let profile = std::env::var("JAXE_GPU_PROFILE_SHOWN").unwrap_or_default();
+                let profile = ["RX 9000", "RX 7000", "RX 6000", "Legacy"]
+                    .into_iter()
+                    .find(|name| name.eq_ignore_ascii_case(profile.trim()))
+                    .unwrap_or("Other");
+                rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
                 // AMD-NR (Neural Rendering page): the launcher names what it set up (JAXE_NR_SHOWN) and the proxy DLL
                 // it put in bin (JAXE_NR_PROXY); ON only while that DLL is loaded in this process. Path tracing: the
@@ -1645,13 +1636,13 @@ mod sampler {
                     (crate::dlss::FSR, Some(v)) => {
                         (format!("FSR {} ({v})", major(&v)), Tone::Rgb(GENERATED))
                     }
-                    (_, Some(v)) => (format!("FSR {} ({v}) GAME", major(&v)), Tone::Value),
+                    (_, Some(v)) => (format!("FSR {} ({v}) GAME", major(&v)), VALUE),
                     _ => ("GAME OWN".to_owned(), Tone::Dim),
                 };
                 rows.push(line("UPSCALER", up.0, up.1));
-                // Its mode (XeSS: the one it was made with; others: by the render size's part of the output's) and the sizes
-                // of the last upscale.
-                let [rw, rh, ow, oh] = crate::dlss::sizes();
+                // Its mode (XeSS: the one it was made with; others: by the render size's part of the output's) at the
+                // last upscale (the sizes stand under the rate).
+                let [rw, _, ow, _] = crate::dlss::sizes();
                 if rw > 0 && ow > 0 {
                     let ratio = f64::from(ow) / f64::from(rw);
                     let mode = match crate::dlss::upscaler() {
@@ -1668,12 +1659,7 @@ mod sampler {
                         }
                         .to_owned(),
                     };
-                    rows.push(line("MODE", format!("{mode} {ratio:.2}x"), Tone::Value));
-                    rows.push(line(
-                        "RESOLUTION",
-                        format!("{rw}x{rh} > {ow}x{oh}"),
-                        Tone::Value,
-                    ));
+                    rows.push(line("MODE", format!("{mode} {ratio:.2}x"), VALUE));
                 }
             }
             if on(FRAME_GEN) {
@@ -1739,7 +1725,7 @@ mod sampler {
                 rows.push(line(
                     jaxe_core::i18n::text("perf.pipelines"),
                     format!("{}", made + loaded),
-                    Tone::Value,
+                    VALUE,
                 ));
             }
             if on(PIPELINES) && waiting > 0 {
@@ -1749,16 +1735,6 @@ mod sampler {
                     jaxe_core::i18n::format("perf.compiling_detail", &[&making, &queued]),
                     Tone::Fixed,
                 ));
-            }
-            // The release (the launcher passes version.txt): testers asked which build a screenshot shows.
-            if let Some(v) = std::env::var("JAXE_RELEASE")
-                .ok()
-                .filter(|v| on(VERSION) && !v.trim().is_empty())
-            {
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: vec![span(0, format!("jaxe {}", v.trim()), Tone::Dim)],
-                });
             }
             // No line left at the bottom when nothing the HUD tab keeps comes after it.
             while rows.last().is_some_and(|r| r.band == Band::Rule) {
@@ -1891,6 +1867,38 @@ mod sampler {
         }
 
         #[test]
+        fn limit_needs_valid_loads_and_headroom_below_the_cap() {
+            let hint = |gpu, cpu, ms| limit(gpu, cpu, ms, Duration::from_millis(20));
+            assert_eq!(hint(95.0, 80.0, 25.0), Some("Likely GPU limit"));
+            assert_eq!(hint(70.0, 90.0, 25.0), Some("Likely CPU limit"));
+            assert_eq!(hint(70.0, 50.0, 25.0), None);
+            assert_eq!(hint(94.9, 95.0, 25.0), None);
+            assert_eq!(hint(95.0, 90.0, 25.0), None);
+            assert_eq!(hint(99.0, 50.0, 20.5), None);
+            assert_eq!(hint(70.0, 95.0, 20.0), None);
+            for bad in [f32::NAN, f32::INFINITY, -1.0, 101.0] {
+                assert_eq!(hint(bad, 95.0, 25.0), None);
+                assert_eq!(hint(99.0, bad, 25.0), None);
+            }
+            assert_eq!(hint(99.0, 50.0, f32::NAN), None);
+        }
+
+        #[test]
+        fn the_graph_is_filled_in_the_accent_and_keeps_its_card_at_every_scale() {
+            use crate::overlay::{Look, accent, raster};
+            let times: VecDeque<f32> = (0..GRAPH).map(|n| 16.0 + (n % 7) as f32).collect();
+            let panel = Panel {
+                columns: COLUMNS,
+                rows: vec![bar("GPU", 0.97, "97%".to_owned(), VALUE), graph(&times), graph(&VecDeque::new())],
+            };
+            for scale in [0.75, 1.0, 1.5, 2.0] {
+                let p = raster(&panel, Look::performance(scale, &panel));
+                let [r, g, b] = accent();
+                assert!(p.pixels.iter().filter(|&&q| q == [r, g, b, 255]).count() > p.width as usize);
+            }
+        }
+
+        #[test]
         fn hud_choices_have_unique_bits_and_defaults() {
             let mut used = 0;
             for &(name, bit, _) in ITEMS {
@@ -1909,7 +1917,7 @@ mod sampler {
             assert_eq!(status_text(2, 1536 << 20), "High, 1.5 GiB freed");
             for level in 0..5 {
                 for mib in [0, 142, 1023, 1024, 10_239, 10_240, 9_999 << 10] {
-                    let row = line("Memory auto", status_text(level, mib << 20), Tone::Value);
+                    let row = line("Memory auto", status_text(level, mib << 20), VALUE);
                     let end = |s: &Span| s.column + s.text.chars().count() as u16;
                     let (label, value) = (&row.spans[0], &row.spans[1]);
                     assert!(value.column >= end(label) + 2, "{}", value.text);

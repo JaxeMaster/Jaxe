@@ -4,6 +4,7 @@ Read the relevant guides below even if your agent does not discover skills autom
 
 | Task | Guide |
 |---|---|
+| `process prs` or rank incoming PRs by potential | [$jaxe-process-prs](.agents/skills/jaxe-process-prs/SKILL.md) · Defaults to open performance PRs, including drafts. GitHub writes require separate authorization. |
 | Change code, investigate a regression, verify a fix or choose tests | [$jaxe-regression](.agents/skills/jaxe-regression/SKILL.md) |
 | Change a hot path, scheduling, rendering, caches, memory, startup, a performance setting or a default, or evaluate a speed claim | [$jaxe-performance](.agents/skills/jaxe-performance/SKILL.md) before editing and again before reporting |
 | Find, file, update, retest or close a GitHub issue | [$jaxe-issues](.agents/skills/jaxe-issues/SKILL.md) |

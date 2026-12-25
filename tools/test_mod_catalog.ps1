@@ -1,0 +1,96 @@
+# Community mods: install, update, turn off, multiplayer. Offline by default. -Real also downloads the named mods from
+# their authors (-Real AddContractor,AddLeonida) and puts them into a disposable folder. Nothing is loaded or run.
+param([string[]]$Real = @(), [string]$RealRoot)
+$ErrorActionPreference = 'Stop'
+$Root = if ($RealRoot) { $RealRoot } else { Join-Path $env:TEMP ('jaxe-catalog-' + [guid]::NewGuid().ToString('N')) }
+$Bin = "$Root\bin"
+$script:notice = ''; $script:gameOpen = $false; $script:release = $null; $script:checks = 0
+function Get-Process { if ($script:gameOpen) { 'jaxe' } }
+$script:answer = 'Yes'; $script:app = $true
+function Show-Msg($text) { $script:notice = $text; $script:answer }
+function Show-Toast($text) { $script:notice = $text }
+function TL($key, $en) { $en }
+. "$PSScriptRoot\..\release\launcher\mod-catalog.ps1"
+function Test-AddonApp { $script:app }
+function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS) {
+    if ($work -eq $AddonCheck -and !$Real) { $script:checks++; return $script:release }
+    & $work @workArgs
+}
+function Assert($ok, $case) { if (!$ok) { throw "FAIL $case ($script:notice)" }; "PASS $case" }
+function Write-Fixture($file, $text) { [void][IO.Directory]::CreateDirectory((Split-Path $file)); [IO.File]::WriteAllText($file, $text) }
+function New-Release($tag, $files) {
+    $src = "$Root\src-$tag"; foreach ($f in $files.Keys) { Write-Fixture "$src\$f" $files[$f] }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem, System.IO.Compression
+    $zip = "$Root\$tag.zip"; $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    foreach ($f in $files.Keys) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, "$src\$f", $f.Replace('\', '/')) }
+    $z.Dispose()
+    [pscustomobject]@{ Tag = $tag; Name = "$tag.zip"; Url = ([Uri]$zip).AbsoluteUri; Sha = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower(); Mb = 0 }
+}
+$s = @{ Mods = 'On'; ModMenu = 'On'; Multiplayer = 'Off'; AddAutoUpdate = 'Off' }
+foreach ($k in $ModCatalog.Keys) { $s[$k] = 'Off' }
+try {
+    [void][IO.Directory]::CreateDirectory($Bin)
+    if ($Real) {
+        foreach ($key in $Real) {
+            $pin = $ModCatalog[$key].Pin
+            if ($pin) { Assert (!(Install-Addon $key -Pinned)) "$key pinned download" }
+            $t = Get-Date; $fail = Install-Addon $key
+            Assert (!$fail) "$key download $fail"
+            $files = [IO.Directory]::GetFiles("$AddonDir\$key\files", '*', 'AllDirectories')
+            Assert (Set-Addon $key $true) "$key on"
+            "  $(Get-AddonVersion $key): $($files.Count) files, $([int](($files | Get-Item | Measure-Object Length -Sum).Sum / 1MB)) MB, $([int]((Get-Date) - $t).TotalSeconds) s"
+            $files | Where-Object { $_ -match '\.(asi|dll|exe)$' } | ForEach-Object { '    ' + $_.Substring("$AddonDir\$key\files".Length) }
+            Assert (!@([IO.Directory]::GetFiles($Bin, '*', 'AllDirectories') | Where-Object { $_ -notlike '*\bin\mods\ViceHook.dll' -and $_ -match '\\(vise[-_][^\\]*\.(asi|dll)|xinput1_4[^\\]*\.dll|ViceHook\.dll)$' })) "$key brings no VISE copy"
+            Assert (Set-Addon $key $false) "$key off"
+            Assert (!@($files | Where-Object { Test-Path -LiteralPath (Join-Path $Root $_.Substring("$AddonDir\$key\files".Length + 1)) })) "$key leaves nothing behind"
+        }
+        return
+    }
+    $dll = "$Root\mods\phonemod-v1.dll"; $ini = "$Root\mods\pandamart.ini"
+    Write-Fixture $dll 'by hand'; Write-Fixture "$Root\mods\other.dll" 'player'
+    $script:release = New-Release 'v1' @{ 'mods\phonemod-v1.dll' = 'one'; 'mods\pandamart.ini' = 'defaults'; 'README.txt' = 'no' }
+    [void](Set-Addons $s $true)
+    Assert ($script:checks -eq 0 -and [IO.File]::ReadAllText($dll) -eq 'by hand') 'off: nothing fetched or touched'
+    $s.AddPandaMart = 'On'; [void](Set-Addons $s $false)
+    Assert ([IO.File]::ReadAllText($dll) -eq 'one' -and !(Test-Path "$Root\mods\README.txt")) 'on: installed without VISE'
+    Assert ([IO.File]::ReadAllText("$AddonDir\AddPandaMart\yours\mods\phonemod-v1.dll") -eq 'by hand') 'a copy installed by hand is kept aside'
+    Start-Sleep 3; [IO.File]::WriteAllText($ini, 'player settings')
+    $s.Multiplayer = 'On'; [void](Set-Addons $s $true)
+    Assert (!(Test-Path $dll) -and [IO.File]::ReadAllText($ini) -eq 'player settings') 'multiplayer takes the mod out, settings stay'
+    $s.Multiplayer = 'Off'; $before = $script:checks
+    $script:release = New-Release 'v2' @{ 'mods\phonemod-v2.dll' = 'two'; 'mods\pandamart.ini' = 'new defaults' }
+    [void](Set-Addons $s $true)
+    Assert ((Test-Path $dll) -and $script:checks -eq $before) 'no automatic update while its toggle is off'
+    $s.AddAutoUpdate = 'On'; [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddPandaMart\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    [void](Set-Addons $s $true)
+    Assert ((Test-Path "$Root\mods\phonemod-v2.dll") -and !(Test-Path $dll) -and [IO.File]::ReadAllText($ini) -eq 'player settings') 'automatic update replaces the old version'
+    [void](Set-Addons $s $true)
+    Assert ($script:checks -eq $before + 1) 'checked once in six hours'
+    $good = $script:release; $script:release = New-Release 'v3' @{ 'mods\phonemod-v3.dll' = 'three' }; $script:release.Sha = '0' * 64
+    Update-Addon 'AddPandaMart'
+    Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v2' -and $script:notice -match 'checksum') 'a wrong download changes nothing'
+    $script:release = New-Release 'v4' @{ 'mods\xinput1_4.dll' = 'loader' }; Update-Addon 'AddPandaMart'
+    Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v2') 'a loader inside a mod is refused'
+    $script:gameOpen = $true; $script:release = $good; Update-Addon 'AddPandaMart'; $script:gameOpen = $false
+    Assert ($script:notice -match 'Close the game') 'no update while the game runs'
+    $s.AddEmotes = 'On'; $script:notice = ''; [void](Set-Addons $s $false)
+    Assert ($script:notice -match 'VI Emotes: it needs Mod menu') 'a mod that needs VISE says so'
+    $s.AddEmotes = 'Off'; $s.AddGarage = 'On'; $script:release = New-Release 'g1' @{ 'ViceGarage.asi' = 'lots'; 'READ ME FIRST.txt' = 'no' }
+    [void](Set-Addons $s $true); $garage = "$Bin\plugins\ViceGarage.asi"; $script:answer = 'No'; $s.Multiplayer = 'On'
+    Assert ((Test-Path $garage) -and (Set-Addons $s $true) -eq $false -and (Test-Path $garage) -and $script:notice -match 'gone for good') 'no start without the garage unless the player agrees'
+    $script:answer = 'Yes'; Assert ((Set-Addons $s $true) -and !(Test-Path $garage)) 'the player agreed'
+    $s.AddGarage = 'Off'; $s.Multiplayer = 'Off'
+    $good = New-Release 'p1' @{ 'prone-firing.asi' = 'prone' }; $ModCatalog.AddProne.Pin = @{ Tag = 'p1'; Name = $good.Name; Url = $good.Url; Sha = $good.Sha }
+    $s.AddProne = 'On'; $before = $script:checks; [void](Set-Addons $s $false)
+    Assert ((Test-Path "$Root\mods\prone-firing.asi") -and $script:checks -eq $before) 'on by default: exactly the pinned file'
+    [void](Set-Addon 'AddProne' $false); [IO.Directory]::Move("$AddonDir\AddProne", "$Root\moved"); [void][IO.Directory]::CreateDirectory("$Root\preinstalled")
+    $ModCatalog.AddProne.Pin.Url = 'http://127.0.0.1:9/none'; $ModCatalog.AddProne.Pin.Packed = $good.Sha; [IO.File]::Copy("$Root\p1.zip", "$Root\preinstalled\AddProne.zip")
+    [void](Set-Addons $s $false)
+    Assert (Test-Path "$Root\mods\prone-firing.asi") 'preinstalled: no download needed'
+    $s.AddSpotify = 'On'; $script:app = $false; $script:notice = ''; [void](Set-Addons $s $false)
+    Assert (!(Get-AddonVersion 'AddSpotify') -and !$script:notice) 'Spotify Radio stays out quietly without Spotify'
+    $s._Bench = '1'; [void](Set-Addons $s $false)
+    Assert (!(Test-Path "$Root\mods\phonemod-v2.dll") -and (Test-Path "$Root\mods\other.dll")) 'benchmark runs without them, own mods stay'
+} finally {
+    if (!$RealRoot -and [IO.Path]::GetFileName($Root) -match '^jaxe-catalog-[a-f0-9]{32}$') { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue }
+}

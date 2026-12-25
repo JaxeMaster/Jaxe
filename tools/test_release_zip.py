@@ -49,6 +49,10 @@ class ReleaseZip(unittest.TestCase):
     def test_slashes_extract_nested_files(self):
         self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 7)
 
+    def test_old_vise_scripts_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "vise-scripts"):
+            self.check_layout("bin/jaxe.exe", "vise-scripts/autosave.luau")
+
     def test_quicksave_dll_requires_its_source_and_license(self):
         entries = ["bin/jaxe.exe", "mods/quicksave.dll"]
         source = ["licenses/quicksave/" + name for name in QUICKSAVE_FILES]

@@ -33,7 +33,7 @@ nav.Tools|Herramientas
 nav.Changelog|Novedades
 btn.play|JUGAR - F5
 btn.resetTab|Reiniciar
-btn.controls|? Controles
+btn.controls|? Asignaci\u00f3n de teclas
 btn.switches|Variables
 footer.launchWith|INICIAR CON
 footer.tweak|ajuste personalizado
@@ -64,6 +64,7 @@ play.detect|Detectar mejores ajustes para este PC
 play.tune|Ajustar fps (ejecuta el juego)
 play.tuneStopped|El ajuste autom\u00e1tico se detuvo porque no hubo suficientes mediciones de FPS durante la partida. Se conservan los ajustes del lanzador. Inicia el juego normalmente y carga una partida antes de volver a intentarlo.
 play.tuneNote|Ajustar ejecuta una prueba: el juego se reinicia solo varias veces (hasta 25 min).
+ui.polarisAuto|Compatibilidad autom\u00e1tica con Polaris (experimental).
 ui.profLowNote|Se reduce el detalle con menos de 10 GB de VRAM o 15 GB de RAM y en ciertas GPU port\u00e1tiles.
 ui.smallCard|Memoria de v\u00eddeo limitada. Series S puede reducir su uso.
 ui.seriesSNoFg|Series S sin generaci\u00f3n de fotogramas
@@ -172,7 +173,7 @@ help.Compile|Ambos modos usan la misma cach\u00e9 de shaders. Smooth limita la e
 help.Theme|Los colores de este launcher y del men\u00fa F10 y el panel F1 del juego.\nPurple: noche ne\u00f3n con siluetas de palmeras. Red: negro y rojo con un tenue tejido de carbono. Midnight: azul pizarra y cian el\u00e9ctrico con una cuadr\u00edcula de micropuntos. Santos: grafito y verde esmeralda con siluetas del horizonte de Los Santos a los lados. Gold: obsidiana y oro de lujo con un tenue patr\u00f3n dorado. Synth: ciruela medianoche y rosa ne\u00f3n con l\u00edneas de cuadr\u00edcula retro. Slate: gris de estudio neutro y limpio con acentos plateados fr\u00edos, sin patr\u00f3n. Red, Santos y Gold dan a los men\u00fas del juego el aspecto oscuro (JAXE_THEME red); los dem\u00e1s conservan los colores del juego. El launcher cambia de color al instante, sin reiniciar.
 help.AutoHideHelp|Off (predeterminado): mantiene visible la barra de ayuda inferior en las pesta\u00f1as de ajustes. On: la oculta hasta que el rat\u00f3n pasa directamente sobre una opci\u00f3n.
 help.Language|El idioma de los textos del propio launcher: pesta\u00f1as, t\u00edtulos, etiquetas, ayuda y botones. Cambia al instante, sin reiniciar. Los textos que a\u00fan no tienen traducci\u00f3n siguen en ingl\u00e9s.
-help.ModMenu|Men\u00fa de mods VISE y extensor de scripts (de terceros, MIT; se descarga una vez). Insert lo abre. Incluye 3 mods Luau en bin\\scripts (Autosave cada 5 min, logros EarnedIt, Nap Mod en bancos/sillas; Herramientas > Abrir scripts de VISE). Solo un jugador sin conexi\u00f3n.\nOff: no se carga en absoluto.
+help.ModMenu|Men\u00fa de mods VISE y extensor de scripts (de terceros, MIT; se descarga una vez). Insert lo abre. Tus mods Luau van en bin\\scripts (Herramientas > Abrir scripts de VISE). Solo un jugador sin conexi\u00f3n.\nOff: no se carga en absoluto.
 help.Ultrawide|Renderiza en tama\u00f1o ultrapanor\u00e1mico con el campo de visi\u00f3n y el HUD correctos (un mod gratuito de la comunidad, descargado una vez de su autor).\nAuto: el tama\u00f1o propio de este monitor (solo si es m\u00e1s ancho que 16:9). Off: 16:9 con barras negras a los lados. M\u00e1s pesado que 16:9: comb\u00ednalo con FSR o XeSS.\nPuede romper el mapa de pausa; ponlo en Off si algo se ve mal.
 help.D_texture_detail|Nitidez de las texturas. Menos ahorra memoria de v\u00eddeo.
 help.D_texture_streaming_quality|Con qu\u00e9 rapidez y cantidad el juego carga texturas. M\u00e1s requiere m\u00e1s memoria de v\u00eddeo y velocidad de disco.
@@ -250,6 +251,13 @@ help.ShadowDistance|Bajo reduce la distancia de sombras. Auto usa el juego.
 help.ShadowCascades|Limita las cascadas del sol. Auto usa el juego.
 tool.Cache Storage|Almacenamiento de cach\u00e9
 tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
+tool.Delete Mod|Eliminar mod
+tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
+btn.deleteMod|Eliminar
+msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
+msg.closeModGame|Cierra el juego primero.
+msg.noModFiles|No hay mods DLL ni ASI.
+msg.deleteMod|\u00bfEnviar el archivo a la Papelera? Los mods gestionados pueden volver al jugar.
 tool.Mod Order|Orden de mods
 tooldesc.Mod Order|Activa los mods, escribe los requisitos separados por comas y ordena con las flechas.
 lbl.PauseFps|FPS en pausa

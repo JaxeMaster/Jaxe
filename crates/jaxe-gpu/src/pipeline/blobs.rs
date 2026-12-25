@@ -69,6 +69,9 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 fn entries() -> Option<PathBuf> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
+    if crate::barriers::legacy::enabled() {
+        return Some(dir.join("blobs-polaris-v1"));
+    }
     Some(
         ENTRIES
             .get_or_init(|| {

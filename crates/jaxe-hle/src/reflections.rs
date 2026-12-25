@@ -171,6 +171,15 @@ pub unsafe fn install(blake3_hex: &str, base: usize) -> bool {
     // SAFETY: the caller's promise.
     let placed = unsafe { place(on(), blake3_hex, base) };
     PLACED.store(placed, Relaxed);
+    if placed == PLACED_NOT_ASKED && blake3_hex == RETAIL_BUILD {
+        BASE.store(base, Relaxed);
+        // SAFETY: the exact retail image, no title code runs yet; `hook_entry` checks
+        // the prologue, pushes only, without a relative operand.
+        let seen = unsafe { callhook::hook_entry(base + SETUP, &SETUP_PROLOGUE, setup_seen) };
+        if let Err(e) = seen {
+            tracing::warn!("reflections: the setup is not hooked, grid size not known: {e}");
+        }
+    }
     placed == PLACED_YES
 }
 
@@ -252,20 +261,48 @@ fn upscale_off_for(shifts: [u32; 3]) -> bool {
     shifts[0] == 0
 }
 
+/// The preset an armed reflection setup sizes for and its shifts, told to the
+/// indirect dispatches of the reflections' filters; `None` if it is not armed.
+///
+/// # Safety
+/// The exact retail image at `base`, at the entry of its setup with `regs`.
+unsafe fn setup_shifts(base: usize, regs: *const Regs) -> Option<(usize, [u32; 3])> {
+    // SAFETY: the caller's; `rcx` is the setup's settings, which the setup itself
+    // reads at `+0x58` once its armed byte is 1.
+    let (preset, shifts) = unsafe {
+        if *((base + SETUP_ARMED) as *const u8) != 1 {
+            return None;
+        }
+        let preset = (*(((*regs).rcx as usize + SETUP_PRESET) as *const i32)).clamp(0, 3) as usize;
+        let shifts = *((base + PRESETS + preset * PRESET_BYTES + PRESET_SHIFTS) as *const [u32; 3]);
+        (preset, shifts)
+    };
+    jaxe_gpu::set_reflection_grid(full_size_grid(shifts));
+    Some((preset, shifts))
+}
+
+/// Whether a preset's shifts give any layer a grid of the full render size.
+fn full_size_grid(shifts: [u32; 3]) -> bool {
+    shifts.contains(&0)
+}
+
+/// Entered at the reflection setup with the option off: reads, changes nothing.
+unsafe extern "C" fn setup_seen(regs: *mut Regs) {
+    // SAFETY: hooked by `install` on the exact retail image only.
+    unsafe { setup_shifts(BASE.load(Relaxed), regs) };
+}
+
 /// Entered at the reflection setup: for a preset whose layer 0 is full size,
 /// turns the upscale off; for one whose layer 0 is not, after that, gives the
 /// title's 1 back.
 unsafe extern "C" fn setup_entered(regs: *mut Regs) {
     let base = BASE.load(Relaxed);
     // SAFETY: the exact retail image at `base` (`place`); the thunk passes its saved
-    // registers; `rcx` is the setup's settings, which the setup itself reads at
-    // `+0x58` once its armed byte is 1.
+    // registers.
     unsafe {
-        if *((base + SETUP_ARMED) as *const u8) != 1 {
+        let Some((preset, shifts)) = setup_shifts(base, regs) else {
             return;
-        }
-        let preset = (*(((*regs).rcx as usize + SETUP_PRESET) as *const i32)).clamp(0, 3) as usize;
-        let shifts = *((base + PRESETS + preset * PRESET_BYTES + PRESET_SHIFTS) as *const [u32; 3]);
+        };
         let switch = (base + UPSCALE_SWITCH) as *mut u8;
         if upscale_off_for(shifts) {
             *switch = 0;
@@ -387,6 +424,16 @@ mod tests {
         assert!(!upscale_off_for(HIGH_STOCK_SHIFTS)); // low to high as shipped
         // Only layer 0 decides: glass or water alone at full size keep the upscale.
         assert!(!upscale_off_for([1, 0, 0]));
+    }
+
+    #[test]
+    fn a_grid_is_full_size_if_any_layer_is() {
+        assert!(!full_size_grid(HIGH_STOCK_SHIFTS)); // low to high as shipped
+        assert!(full_size_grid([0, 0, 0])); // Ultra
+        for (glass, water) in [(false, false), (true, false), (false, true)] {
+            assert!(full_size_grid(high_shifts_for(glass, water)));
+        }
+        assert!(full_size_grid([1, 0, 1]));
     }
 
     #[test]

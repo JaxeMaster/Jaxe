@@ -40,6 +40,11 @@
 //! - A long report continues on lines indented two spaces; no line much
 //!   past 200 characters.
 
+use std::collections::VecDeque;
+use std::io::Write;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::Duration;
+
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
@@ -112,7 +117,102 @@ pub fn init() {
         .with(
             tracing_subscriber::fmt::layer()
                 .with_target(true)
-                .with_writer(std::io::stderr),
+                .with_writer(Lines),
         )
         .try_init();
+}
+
+/// Lines not yet written, and whether [`Lines`]' thread is at one.
+static WAITING: Mutex<(VecDeque<Vec<u8>>, bool)> = Mutex::new((VecDeque::new(), false));
+/// A line came; the last one is written.
+static CAME: Condvar = Condvar::new();
+static WRITTEN: Condvar = Condvar::new();
+
+/// Writes the log on a thread of its own: a write to the log's file now and
+/// then takes a tenth of a second, and the threads that log are a frame's.
+/// A warning or error is on the file when its call returns, with all before
+/// it, for the case that nothing runs after it.
+struct Lines;
+struct Line {
+    at_once: bool,
+}
+
+/// Whether the thread runs (else every line is written by its caller).
+fn thread() -> bool {
+    static RUNS: OnceLock<bool> = OnceLock::new();
+    *RUNS.get_or_init(|| {
+        let write = || {
+            let mut waiting = lock();
+            loop {
+                let Some(line) = waiting.0.pop_front() else {
+                    waiting.1 = false;
+                    WRITTEN.notify_all();
+                    waiting = CAME.wait(waiting).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                };
+                waiting.1 = true;
+                drop(waiting);
+                let _ = std::io::stderr().write_all(&line);
+                waiting = lock();
+            }
+        };
+        std::thread::Builder::new().name("jaxe-log".into()).spawn(write).is_ok()
+    })
+}
+
+fn lock() -> std::sync::MutexGuard<'static, (VecDeque<Vec<u8>>, bool)> {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Waits until the lines logged so far are written, two seconds at most.
+/// Call before the process ends.
+pub fn flush() {
+    let busy = |w: &mut (VecDeque<Vec<u8>>, bool)| !w.0.is_empty() || w.1;
+    drop(WRITTEN.wait_timeout_while(lock(), Duration::from_secs(2), busy));
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Lines {
+    type Writer = Line;
+
+    fn make_writer(&'a self) -> Line {
+        Line { at_once: true }
+    }
+
+    fn make_writer_for(&'a self, meta: &tracing::Metadata<'_>) -> Line {
+        Line { at_once: *meta.level() <= tracing::Level::WARN || !thread() }
+    }
+}
+
+impl Write for Line {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        if self.at_once {
+            flush();
+            // An error here would make the subscriber print it, and panic.
+            let _ = std::io::stderr().write_all(line);
+        } else {
+            lock().0.push_back(line.to_vec());
+            CAME.notify_one();
+        }
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flush_waits_for_every_line() {
+        assert!(thread());
+        for _ in 0..100 {
+            Line { at_once: false }.write_all(b"").unwrap();
+        }
+        flush();
+        let waiting = lock();
+        assert!(waiting.0.is_empty() && !waiting.1);
+    }
 }

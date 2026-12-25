@@ -180,9 +180,12 @@ foreach ($mode in '0','1','history','coords') {
 }
 $Defaults.Extra = ''
 if ($defaultLaunch.Env.Contains('JAXE_MOTION_DENOISE')) { throw 'Launcher must inherit the engine motion filter default' }
+$Defaults.SpeckleFilter = 'On'
+if ((Get-Launch $hw $Defaults).Env.JAXE_MOTION_DENOISE -ne '1') { throw 'Speckle filter setting lost' }
 $Defaults.Extra = 'JAXE_MOTION_DENOISE=0'
 $motion = Get-Launch $hw $Defaults
 if ($motion.Env.JAXE_MOTION_DENOISE -ne '0') { throw 'Motion filter opt-out lost' }
+$Defaults.SpeckleFilter = 'Off'
 foreach ($mode in 'motion','spatial') {
     $Defaults.Extra = "JAXE_MOTION_DENOISE=$mode"
     if ((Get-Launch $hw $Defaults).Env.JAXE_MOTION_DENOISE -ne $mode) { throw "Denoise mode $mode lost" }

@@ -23,8 +23,8 @@
 //! span's drop counts the users down. A chunk is unmapped (no memory), taken (its piece, the
 //! mapping not yet on a queue) or mapped. A taken chunk whose users go to none gives its piece
 //! back at once: nothing on a queue maps it. A mapped chunk with no user for [`IDLE_US`] is
-//! unmapped: a structure freed and another built in its place a frame later costs no queue
-//! operation.
+//! unmapped at the next look ([`LOOK_US`]) if the card is short of room ([`ROOM`]): a structure
+//! freed and another built in its place later costs no queue operation.
 //!
 //! Acceleration structures (the ray-tracing specification, "Acceleration structure memory
 //! restrictions"): "if a tile is ever mapped into an ASB and a non-ASB simultaneously ... this
@@ -65,7 +65,7 @@
 //! made (`crate::made`, a new heap). The submission lock is held around
 //! [`send`] and never taken under [`SPARSE`]; nothing is retired under it.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -76,8 +76,24 @@ use windows::core::Interface;
 /// D3D12's tile.
 const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
-/// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
+/// How long a mapped chunk stands with no user before it may be unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+
+/// How often the chunks are looked over for idle ones, which are then unmapped together: a
+/// submission that maps or unmaps anything holds the graphics queue up, however little it is
+/// (RX 9070 XT, AMD driver 32.0.32012: 0.23 to 0.31 ms for one tile, 0.5 ms for four calls),
+/// and an unmapping puts it behind every compute flight besides. One by one, as each got idle,
+/// the structures' chunks alone went at 100 to 200 a second.
+const LOOK_US: u64 = 1_000_000;
+
+/// The card's room under the layer's target ([`crate::cardmem::room`]) from which idle chunks
+/// stay mapped: the title comes back to the same memory and finds it there.
+const ROOM: u64 = 2 << 30;
+
+/// Whether idle chunks are unmapped with `room` bytes of the card free (`None`: not known).
+fn unmaps_idle(room: Option<u64>) -> bool {
+    room.is_none_or(|r| r < ROOM)
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -158,14 +174,12 @@ struct Entry {
     dead: bool,
 }
 
-/// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped), chunks
-/// whose last user went (by that time, oldest first; one used again since is passed over), and
+/// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped) and
 /// buffers ended with chunks mapped.
 struct Registry {
     buffers: BTreeMap<u64, Entry>,
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
-    idle: VecDeque<(u64, u64, u32)>,
     dead: Vec<u64>,
 }
 
@@ -176,7 +190,6 @@ static SPARSE: Mutex<Registry> = Mutex::new(Registry {
     buffers: BTreeMap::new(),
     next: 0,
     to_map: BTreeSet::new(),
-    idle: VecDeque::new(),
     dead: Vec::new(),
 });
 
@@ -184,8 +197,10 @@ fn registry() -> std::sync::MutexGuard<'static, Registry> {
     SPARSE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether [`send`] has work: set under [`SPARSE`]'s lock, read without it.
+/// Whether [`send`] has work but for idle chunks: set under [`SPARSE`]'s lock, read without it.
 static PENDING: AtomicBool = AtomicBool::new(false);
+/// When [`send`] looks for idle chunks next, in [`crate::host::now_us`]'s microseconds.
+static LOOK_AT: AtomicU64 = AtomicU64::new(0);
 
 /// The device's tiled resources tier, asked once (-1: not yet).
 static TIER: AtomicI32 = AtomicI32::new(-1);
@@ -201,6 +216,8 @@ static WHOLE: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static REFUSED: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static MAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
 static UNMAPS: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; CLASSES];
+/// Submissions that mapped or unmapped anything, of any class, since the start.
+static SENDS: AtomicU64 = AtomicU64::new(0);
 
 /// The device's tiled resources tier (0 where it is not known).
 pub(crate) fn tier(device: &ID3D12Device) -> i32 {
@@ -492,10 +509,7 @@ impl Drop for Span {
 /// stands idle from now.
 fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
     let Registry {
-        buffers,
-        to_map,
-        idle,
-        ..
+        buffers, to_map, ..
     } = r;
     let Some(entry) = buffers.get_mut(&id) else {
         return;
@@ -511,8 +525,6 @@ fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
         }
         if k.mapped {
             k.idle_at = Some(now);
-            idle.push_back((now, id, c));
-            PENDING.store(true, Ordering::Release);
         } else {
             entry.chunks.remove(&c);
             to_map.remove(&(id, c));
@@ -531,14 +543,19 @@ struct Op {
 }
 
 /// The buffers' queue operations, ahead of the lists of the submission being prepared
-/// (`Host::submit`, under the submission lock): every taken chunk mapped; every chunk idle for
-/// [`IDLE_US`], and every mapped chunk of a buffer that ended, mapped to NULL, its piece going
-/// back once this submission has finished (and an ended buffer with it).
+/// (`Host::submit`, under the submission lock): every taken chunk mapped; at a look
+/// ([`LOOK_US`]) with the card short of room every chunk idle for [`IDLE_US`], and every mapped
+/// chunk of a buffer that ended, mapped to NULL, its piece going back once this submission has
+/// finished (and an ended buffer with it).
 pub(crate) fn send(host: &crate::host::Host) {
-    if !PENDING.load(Ordering::Acquire) {
+    let now = crate::host::now_us();
+    let look = now >= LOOK_AT.load(Ordering::Relaxed);
+    if !look && !PENDING.load(Ordering::Acquire) {
         return;
     }
-    let now = crate::host::now_us();
+    if look {
+        LOOK_AT.store(now + LOOK_US, Ordering::Relaxed);
+    }
     let (mut maps, mut unmaps) = (Vec::new(), Vec::new());
     // Whether a chunk of the pieces' buffers is among those mapped (module comment).
     let mut geometry = false;
@@ -551,7 +568,6 @@ pub(crate) fn send(host: &crate::host::Host) {
         let Registry {
             buffers,
             to_map,
-            idle,
             dead,
             ..
         } = &mut *r;
@@ -578,37 +594,31 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
-                break;
+        if look && unmaps_idle(crate::cardmem::room().1) {
+            for e in buffers.values_mut().filter(|e| !e.dead) {
+                let idle: Vec<u32> = (e.chunks.iter())
+                    .filter(|(_, k)| k.mapped && k.users == 0)
+                    .filter(|(_, k)| k.idle_at.is_some_and(|at| at + IDLE_US <= now))
+                    .map(|(&c, _)| c)
+                    .collect();
+                let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
+                for c in idle {
+                    let Some(k) = e.chunks.remove(&c) else {
+                        continue;
+                    };
+                    geometry_any |= e.class == Class::Geometry;
+                    unmaps.push(Op {
+                        resource: e.resource.clone(),
+                        tile: c * tiles,
+                        tiles,
+                        heap: None,
+                    });
+                    back.push(k.tiles);
+                    MAPPED[class].fetch_sub(1, Ordering::Relaxed);
+                    UNMAPS[class].fetch_add(1, Ordering::Relaxed);
+                    HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
+                }
             }
-            idle.pop_front();
-            let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else {
-                continue;
-            };
-            if !e
-                .chunks
-                .get(&c)
-                .is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at))
-            {
-                continue;
-            }
-            let Some(k) = e.chunks.remove(&c) else {
-                continue;
-            };
-            geometry_any |= e.class == Class::Geometry;
-            let tiles = (e.chunk / TILE) as u32;
-            unmaps.push(Op {
-                resource: e.resource.clone(),
-                tile: c * tiles,
-                tiles,
-                heap: None,
-            });
-            back.push(k.tiles);
-            let class = e.class as usize;
-            MAPPED[class].fetch_sub(1, Ordering::Relaxed);
-            UNMAPS[class].fetch_add(1, Ordering::Relaxed);
-            HELD[class].fetch_sub(e.chunk, Ordering::Relaxed);
         }
         for id in std::mem::take(dead) {
             let Some(e) = buffers.remove(&id) else {
@@ -633,7 +643,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             ended.push(e.resource);
         }
         PENDING.store(
-            !to_map.is_empty() || !idle.is_empty() || !dead.is_empty(),
+            !to_map.is_empty() || !dead.is_empty(),
             Ordering::Release,
         );
     }
@@ -643,6 +653,9 @@ pub(crate) fn send(host: &crate::host::Host) {
     // page fault on an RX 9070 XT): the graphics queue goes behind the copies sent so far
     // first. The copy queue only waits for mappings signalled before this, so neither waits
     // for the other. `JAXE_TILES_AFTER_COPIES=0` leaves it out.
+    if !unmaps.is_empty() || !maps.is_empty() {
+        SENDS.fetch_add(1, Ordering::Relaxed);
+    }
     if geometry_any && (!unmaps.is_empty() || !maps.is_empty()) && tiles_after_copies() {
         host.tiles_behind_copies();
     }
@@ -773,13 +786,16 @@ pub(crate) fn counts(class: Class) -> Counts {
 }
 
 /// A class's state for the ray-tracing line of a build without diagnostics (`crate::rt`, whose
-/// report there is only in diagnostics builds): bytes with memory, chunks mapped, spans refused
-/// for want of heap memory, and chunks mapped and unmapped, all since the start (nothing takes
-/// them back to 0 in such a build).
+/// report there is only in diagnostics builds): bytes reserved, bytes with memory, chunks
+/// mapped, spans refused for want of heap memory, and chunks mapped and unmapped, all since the
+/// start (nothing takes them back to 0 in such a build); and [`SENDS`].
 #[cfg(not(feature = "diagnostics"))]
-pub(crate) fn totals(class: Class) -> [u64; 5] {
+pub(crate) fn totals(class: Class) -> ([u64; 6], u64) {
     let i = class as usize;
-    [&HELD, &MAPPED, &REFUSED, &MAPS, &UNMAPS].map(|a| a[i].load(Ordering::Relaxed))
+    (
+        [&RESERVED, &HELD, &MAPPED, &REFUSED, &MAPS, &UNMAPS].map(|a| a[i].load(Ordering::Relaxed)),
+        SENDS.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]
@@ -808,6 +824,13 @@ mod span_tests {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
     }
+}
+
+#[test]
+fn idle_chunks_are_unmapped_only_when_the_card_is_short_of_room() {
+    assert!(unmaps_idle(None));
+    assert!(unmaps_idle(Some(ROOM - 1)));
+    assert!(!unmaps_idle(Some(ROOM)));
 }
 
 #[cfg(test)]

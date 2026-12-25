@@ -92,6 +92,12 @@ pub enum Band {
     /// the right margin: each bar's height (255 the row's) and colour.
     /// Its spans are not drawn.
     Bars(Vec<(u8, Tone)>),
+    /// A filled line graph across a row of three lines' height, oldest point first, the newest at the right
+    /// margin: each point's height (255 the row's), and the heights that have a line and a label at the left.
+    Curve {
+        points: Vec<u8>,
+        marks: Vec<(u8, &'static str)>,
+    },
     /// A row of two lines' height whose first span is drawn at twice the
     /// size (each of its characters takes two columns); the other spans
     /// stand on its baseline.
@@ -460,7 +466,7 @@ fn palette() -> Palette {
 
 /// The launcher's skin as it passes it (`JAXE_THEME_ACCENT` and `JAXE_THEME_BG`, each "#RRGGBB"): Purple and Red
 /// keep their drawn palettes, every other skin (Midnight, Santos, Gold, Synth, Slate) its own from its colours.
-/// Without them, `JAXE_THEME` (red or purple) as before.
+/// Without them, red and black, or `JAXE_THEME=purple`.
 fn launched() -> &'static Palette {
     static PICK: std::sync::OnceLock<Palette> = std::sync::OnceLock::new();
     PICK.get_or_init(|| {
@@ -468,17 +474,17 @@ fn launched() -> &'static Palette {
             .ok()
             .and_then(|a| hex(&a));
         let ground = std::env::var("JAXE_THEME_BG").ok().and_then(|b| hex(&b));
-        let red = || {
+        let purple = || {
             std::env::var("JAXE_THEME")
                 .ok()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("red"))
+                .is_some_and(|t| t.trim().eq_ignore_ascii_case("purple"))
         };
         match (skin, ground) {
             (Some([0xFF, 0xA8, 0x46]), Some([0x3A, 0x1A, 0x5C])) => PURPLE,
             (Some([0xED, 0x1C, 0x24]), Some([0x16, 0x16, 0x19])) => RED,
             (Some(accent), Some(background)) => derived(accent, background),
-            _ if red() => RED,
-            _ => PURPLE,
+            _ if purple() => PURPLE,
+            _ => RED,
         }
     })
 }
@@ -514,6 +520,7 @@ fn row_height(band: &Band, look: &Look) -> u32 {
         Band::Title => TITLE_H,
         Band::Rule => RULE_H,
         Band::Bars(_) | Band::Head | Band::Counter => 2 * look.row,
+        Band::Curve { .. } => 3 * look.row,
         Band::Meter { thick, .. } => u32::from(*thick) + 3,
         Band::Gap(high) => u32::from(*high),
         Band::Plain | Band::Selected | Band::Strip => look.row,
@@ -676,6 +683,8 @@ impl Canvas {
 
 /// Glass: how much of the panel's tint lies over the blurred frame, and the faint lines' colour and cover.
 const GLASS_TINT: f32 = 0.60;
+/// The corner card's: darker, its figures are read at a glance over bright scenery.
+const CARD_TINT: f32 = 0.74;
 const GLASS_LINE: [u8; 3] = [255, 255, 255];
 const WHITE: [u8; 3] = [255, 255, 255];
 
@@ -839,13 +848,19 @@ fn raster_with_font(panel: &Panel, look: Look, smooth: bool) -> Picture {
     };
     let whole = (0.0, 0.0, width as f32, height as f32);
     let radius = pf(14.0).min(height as f32 / 2.0);
+    // The corner card: the skin's accent along its top.
+    let card = !look.border && !look.bare && look.margin > 6;
     if look.glass {
-        c.round(whole, radius, pal.background, GLASS_TINT, (0, height));
+        let tint = if card { CARD_TINT } else { GLASS_TINT };
+        c.round(whole, radius, pal.background, tint, (0, height));
     } else if look.border {
         c.rect(0, 0, width, one, pal.border, 1.0);
         c.rect(0, height - one, width, height, pal.border, 1.0);
         c.rect(0, 0, one, height, pal.border, 1.0);
         c.rect(width - one, 0, width, height, pal.border, 1.0);
+    }
+    if card {
+        c.round(whole, if look.glass { radius } else { 0.0 }, pal.heading, 1.0, (0, px(3).max(one)));
     }
     // Each row's top before scaling, and the cards over rows (their first and last rows).
     let first_top = top(panel, &look);
@@ -939,6 +954,40 @@ fn raster_with_font(panel: &Panel, look: Look, smooth: bool) -> Picture {
                     let bar = (u32::from(tall) * (rh - 2) / 255).max(u32::from(tall > 0));
                     c.rect(px(x), px(base - bar), px(x + 2), px(base), tone(tone_of), 1.0);
                     x += 3;
+                }
+                continue;
+            }
+            Band::Curve { points, marks } => {
+                const LABELS: u32 = 3 * CELL_W;
+                let (left, right) = (px(look.margin + LABELS), px(w - look.margin));
+                let (top, base) = (px(y + 4), px(y + rh - 4));
+                let at = |tall: f32| base - (tall / 255.0 * (base - top) as f32).round() as u32;
+                for &(tall, label) in marks {
+                    let line = at(f32::from(tall));
+                    c.rect(left, line, right, line + one, if look.glass { GLASS_LINE } else { pal.rule }, if look.glass { 0.14 } else { 1.0 });
+                    match smooth.then(|| font::line(label, look.px(13), false)).flatten() {
+                        Some(set) => lines.push((pf(look.margin as f32), line as f32 + pf(4.5), set, pal.dim)),
+                        None => texts.push((0, y + (255 - u32::from(tall)) * (rh - 8) / 255, 1, label, pal.dim)),
+                    }
+                }
+                if points.len() < 2 || right <= left {
+                    continue;
+                }
+                // A point for each three pixels before scaling, the newest at the right margin.
+                let step = pf(3.0);
+                let height_at = |x: u32| {
+                    let back = (right - 1 - x) as f32 / step;
+                    let (n, part) = (back as usize, back.fract());
+                    let of = |n: usize| points.len().checked_sub(n + 1).map(|i| f32::from(points[i]));
+                    Some(of(n)? + (of(n + 1)? - of(n)?) * part)
+                };
+                let mut before: Option<u32> = None;
+                for x in left..right {
+                    let Some(edge) = height_at(x).map(at) else { continue };
+                    c.rect(x, edge, x + 1, base, pal.heading, 0.26);
+                    let last = before.replace(edge).unwrap_or(edge);
+                    let line = 2 * one;
+                    c.rect(x, edge.min(last), x + 1, edge.max(last).max(edge.min(last) + line), pal.heading, 1.0);
                 }
                 continue;
             }

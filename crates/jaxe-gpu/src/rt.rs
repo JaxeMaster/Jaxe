@@ -99,7 +99,21 @@
 
 pub(crate) mod current;
 mod static_reuse;
-pub(crate) use static_reuse::enabled as retaining_statics;
+pub(crate) use static_reuse::{SourceMiss, enabled as retaining_statics};
+
+#[cfg(feature = "bench")]
+pub(crate) fn append_build_profile(counts: &mut String) {
+    use std::fmt::Write;
+    static_reuse::append_profile(counts);
+    crate::rtfast::append_profile(counts);
+    for (name, counter) in ["linear", "u16", "u32"].iter().zip(&POSITION_INPUTS) {
+        let _ = write!(counts, " rt_position_{name}={}", counter.load(Ordering::Relaxed));
+    }
+    let _ = write!(
+        counts, " rehydrate_over={}",
+        C[C_REHYDRATE_OVER].load(Ordering::Relaxed)
+    );
+}
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -227,6 +241,29 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_DRIVE_BENCH=1 and JAXE_SMOKE_POLARIS=1"]
+fn polaris_smoke_disables_host_rt_and_uses_direct_lists() {
+    let h = host().expect("D3D12 device");
+    assert!(crate::barriers::legacy::enabled());
+    if std::env::var_os("JAXE_FSR_PATH").is_some() {
+        let versions = crate::ffx::prepare().expect("load the drive's FidelityFX runtime");
+        assert!(!versions.contains("upscaler versions none"), "{versions}");
+        eprintln!("{versions}");
+    }
+    assert!(jaxe_shader::emit::polaris());
+    assert!(!h.dynamic_depth_bias);
+    assert_eq!(crate::queues::compute_type(), D3D12_COMMAND_LIST_TYPE_DIRECT);
+    let kind = crate::queues::allocator_kind(crate::queues::COMPUTE);
+    assert_eq!(kind, crate::allocators::DIRECT);
+    let list = h.new_list_for(kind).unwrap();
+    // SAFETY: this list belongs to the test's live host device.
+    assert_eq!(unsafe { list.list.GetType() }, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    list.close();
+    assert!(make_ready().is_none());
+    assert_eq!(TIER.load(Ordering::Relaxed), 0);
+}
+
 fn make_ready() -> Option<Ready> {
     let _zone = jaxe_tracy::zone!("ray tracing: set-up");
     // `JAXE_RT=off`: no host ray tracing, as on a card without it (the launcher's Ray tracing Off).
@@ -235,6 +272,12 @@ fn make_ready() -> Option<Ready> {
         return None;
     }
     let host = host()?;
+    // Device creation selects the renderer. A forced Polaris run on a DXR
+    // device must follow the same no-structure path as actual Polaris.
+    if crate::barriers::legacy::enabled() {
+        tracing::info!("host ray tracing: off (Polaris legacy renderer)");
+        return None;
+    }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();
     // SAFETY: a plain query into a struct of its size.
     let asked = unsafe {
@@ -623,7 +666,12 @@ fn only_navi2x_limits_parallel_rt_builds() {
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
 fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
-    let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
+    let packed = crate::cardmem::radeon::options().packed_positions;
+    let triangles = if packed {
+        triangle_pass(device, true).or_else(|| triangle_pass(device, false))
+    } else {
+        triangle_pass(device, false)
+    }?;
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(
         device,
@@ -4446,7 +4494,6 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             // SAFETY: a live buffer.
             let instance_descs = instances.map_or(0, |t| unsafe { t.0.GetGPUVirtualAddress() });
             let inputs = host_inputs(job.top, flags, job.count, &job.geometries, instance_descs);
-            crate::rtfast::built(job.top, flags); // `JAXE_RT_FAST_TRACE` (counts)
             let info = job.info;
             let updating = flags & PERFORM_UPDATE != 0;
             // A compacted copy can be updated, but must not be compacted again.
@@ -4774,7 +4821,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         // with no barrier between them at once: one that reads or writes bytes another of them
         // writes goes behind a barrier ([`hazard`]), and with `JAXE_RT_BUILD_BARRIERS` every one.
         let mut since = 0;
-        for (i, ((desc, _, slot), at)) in descs.iter_mut().zip(&scratch_at).enumerate() {
+        for (i, ((desc, k, slot), at)) in descs.iter_mut().zip(&scratch_at).enumerate() {
             if since < i {
                 let met = hazard(&shapes[since..i], &shapes[i]);
                 if let Some(h) = met {
@@ -4808,6 +4855,9 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 },
             );
             l4.BuildRaytracingAccelerationStructure(desc, info.as_ref().map(std::slice::from_ref));
+            // Count recorded commands only. An update may have fallen back
+            // to a full build, or allocation may have failed before this loop.
+            crate::rtfast::built(top, jobs[*k].flags, desc.Inputs.Flags.0 as u32, rehydrate);
         }
         l4.ResourceBarrier(&[uav_barrier()]);
     }
@@ -5017,7 +5067,8 @@ fn say_summary(when: &str) {
         .into_iter()
         .map(c)
         .sum::<u64>();
-    let [held, mapped, spans_refused, maps, unmaps] = crate::sparse::totals(Class::Structures);
+    let ([reserved, held, mapped, spans_refused, maps, unmaps], sends) =
+        crate::sparse::totals(Class::Structures);
     tracing::info!(
         calls = c(C_CALL_BUILDS),
         builds = c(C_BUILDS),
@@ -5033,8 +5084,10 @@ fn say_summary(when: &str) {
         scratch_short = c(C_SCRATCH_SHORT),
         no_memory = c(C_NO_MEMORY),
         tiles = format_args!(
-            "{} MB held, {mapped} chunks mapped, {maps} maps, {unmaps} unmaps, {spans_refused} spans refused",
-            held >> 20
+            "{} MB held of {} MB, {mapped} chunks mapped, {maps} maps, {unmaps} unmaps, {spans_refused} spans \
+             refused; submissions that mapped or unmapped anything {sends}",
+            held >> 20,
+            reserved >> 20
         ),
         "host ray tracing, {when}"
     );
@@ -5253,6 +5306,9 @@ fn array_at(dest: u64, len: u64) -> Option<Arc<Range>> {
     made
 }
 
+#[cfg(feature = "bench")]
+static POSITION_INPUTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
 /// Records [`TRIANGLES`] for each bottom level of `writes` (its job in `jobs`, its range):
 /// one dispatch a geometry, from the geometry descriptions as the build takes them (the
 /// decoded indices and positions in place of the console's formats).
@@ -5279,6 +5335,8 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
                 DXGI_FORMAT_R32_UINT => 4,
                 _ => 0,
             };
+            #[cfg(feature = "bench")]
+            POSITION_INPUTS[index_size as usize / 2].fetch_add(1, Ordering::Relaxed);
             // (a view nothing reads, where a geometry has no such buffer: the vertices', or the
             // pool's)
             let any = if t.VertexBuffer.StartAddress != 0 {
@@ -5431,6 +5489,21 @@ const INSTANCES_ROOT: RootShape = RootShape {
     srvs: 3,
     uavs: 3,
 };
+
+/// Compile the selected position-copy kernel once, outside the build loop.
+pub(crate) fn triangle_pass(device: &ID3D12Device, packed: bool) -> Option<Pass> {
+    let source;
+    let shader = if packed {
+        source = format!("#define PACKED_INDICES 1\n{TRIANGLES}");
+        &source
+    } else {
+        TRIANGLES
+    };
+    let pass = pass(device, "triangle positions", shader, &TRIANGLES_ROOT)?;
+    tracing::info!(packed, "ray tracing position copy indices");
+    Some(pass)
+}
+
 const TRIANGLES_ROOT: RootShape = RootShape {
     constants: 16,
     srvs: 3,
@@ -5729,6 +5802,19 @@ float3 placed(float3 p, float4 r0, float4 r1, float4 r2) {
     if (transform == 0u) return p;
     return float3(dot(r0.xyz, p) + r0.w, dot(r1.xyz, p) + r1.w, dot(r2.xyz, p) + r2.w);
 }
+#ifdef PACKED_INDICES
+uint3 triangle_indices(uint k) {
+    if (index_size == 0u) return k + uint3(0u, 1u, 2u);
+    if (index_size == 4u) return ib.Load3(ibias + 4u * k);
+    // Three consecutive halves touch exactly two aligned words, even
+    // with an odd first half. Use the same word footprint as index_of.
+    uint a = ibias + 2u * k;
+    uint2 words = ib.Load2(a & ~3u);
+    uint3 even = uint3(words.x, words.x >> 16u, words.y);
+    uint3 odd = uint3(words.x >> 16u, words.y, words.y >> 16u);
+    return ((a & 2u) == 0u ? even : odd) & 0xFFFFu;
+}
+#endif
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x == 0u) {
@@ -5746,9 +5832,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     uint area = 4u * (geometries + 2u);
     for (uint t = id.x; t < triangles; t += threads) {
+#ifdef PACKED_INDICES
+        uint3 indices = triangle_indices(3u * t);
+        float3 p0 = placed(vertex(indices.x), r0, r1, r2);
+        float3 p1 = placed(vertex(indices.y), r0, r1, r2);
+        float3 p2 = placed(vertex(indices.z), r0, r1, r2);
+#else
         float3 p0 = placed(vertex(index_of(3u * t)), r0, r1, r2);
         float3 p1 = placed(vertex(index_of(3u * t + 1u)), r0, r1, r2);
         float3 p2 = placed(vertex(index_of(3u * t + 2u)), r0, r1, r2);
+#endif
         uint at = area + 36u * (first + t);
         outb.Store3(at, asuint(p0));
         outb.Store3(at + 12u, asuint(p1));

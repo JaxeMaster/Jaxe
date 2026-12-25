@@ -584,7 +584,10 @@ fn end() {
     // Compiled host pipelines kept for the next run.
     jaxe_gpu::pipeline::save_pipeline_cache();
     // SAFETY: ends this process, as the console ends a suspended title.
-    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    unsafe {
+        jaxe_core::logging::flush();
+        TerminateProcess(GetCurrentProcess(), 0)
+    };
 }
 
 pub(crate) fn module() -> HleModule {

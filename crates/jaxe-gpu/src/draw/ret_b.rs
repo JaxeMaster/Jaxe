@@ -407,7 +407,7 @@ impl State {
             );
         }
         if ok {
-            DRAWN.fetch_add(1, Ordering::Relaxed);
+            DRAWN.add(1);
         }
         ok
     }

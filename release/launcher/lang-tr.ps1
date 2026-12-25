@@ -33,7 +33,7 @@ nav.Tools|Ara\u00e7lar
 nav.Changelog|De\u011fi\u015fiklikler
 btn.play|OYNA - F5
 btn.resetTab|S\u0131f\u0131rla
-btn.controls|? Kontroller
+btn.controls|? Tu\u015f atamalar\u0131
 btn.switches|Anahtarlar
 footer.launchWith|\u015eUNUNLA BA\u015eLAT
 footer.tweak|\u00f6zel ayar
@@ -64,6 +64,7 @@ play.detect|Bu PC i\u00e7in en iyi ayarlar\u0131 alg\u0131la
 play.tune|Bu fps i\u00e7in ayarla (oyunu \u00e7al\u0131\u015ft\u0131r\u0131r)
 play.tuneStopped|Oyun s\u0131ras\u0131nda yeterli FPS \u00f6l\u00e7\u00fcm\u00fc al\u0131namad\u0131\u011f\u0131 i\u00e7in otomatik ayarlama durduruldu. Ba\u015flat\u0131c\u0131 ayarlar\u0131 de\u011fi\u015fmedi. Tekrar denemeden \u00f6nce oyunu normal \u015fekilde ba\u015flat\u0131p bir kay\u0131t y\u00fckleyin.
 play.tuneNote|Ayarlama bir k\u0131yaslama \u00e7al\u0131\u015ft\u0131r\u0131r: oyun kendili\u011finden birka\u00e7 kez yeniden ba\u015flar (en fazla 25 dk).
+ui.polarisAuto|Otomatik Polaris uyumlulu\u011fu (deneysel).
 ui.profLowNote|10 GB alt\u0131 VRAM, 15 GB alt\u0131 RAM veya baz\u0131 mobil ekran kartlar\u0131nda ayr\u0131nt\u0131 d\u00fczeyi azal\u0131r.
 ui.smallCard|Ekran kart\u0131 belle\u011fi s\u0131n\u0131rl\u0131. Series S bellek kullan\u0131m\u0131n\u0131 azaltabilir.
 ui.seriesSNoFg|Series S, kare \u00fcretimi kapal\u0131
@@ -175,7 +176,34 @@ help.Compile|\u0130ki mod da ayn\u0131 shader \u00f6nbelle\u011fini kullan\u0131
 help.Theme|Bu ba\u015flat\u0131c\u0131n\u0131n, oyunun F10 men\u00fcs\u00fcn\u00fcn ve F1 panelinin renkleri.\nPurple: palmiye sil\u00fcetli neon gece. Red: siyah ve k\u0131rm\u0131z\u0131, hafif karbon dokulu. Midnight: arduvaz lacivert ve elektrik camg\u00f6be\u011fi, mikro nokta \u0131zgaral\u0131. Santos: grafit ve z\u00fcmr\u00fct ye\u015fili, yanlarda Los Santos siluetli. Gold: obsidyen ve l\u00fcks alt\u0131n, hafif alt\u0131n desenli. Synth: gece eri\u011fi ve neon g\u00fcl, retro \u0131zgara \u00e7izgili. Slate: temiz, n\u00f6tr st\u00fcdyo grisi ve so\u011fuk g\u00fcm\u00fc\u015f vurgular, desensiz. Red, Santos ve Gold oyunun men\u00fclerine koyu g\u00f6r\u00fcn\u00fcm verir (JAXE_THEME red); di\u011ferleri oyunun kendi renklerini korur. Ba\u015flat\u0131c\u0131 yeniden ba\u015flatmadan an\u0131nda renk de\u011fi\u015ftirir.
 help.AutoHideHelp|Off (varsay\u0131lan): alttaki yard\u0131m \u00e7ubu\u011funu ayar sekmelerinde g\u00f6r\u00fcn\u00fcr tutar. On: fare do\u011frudan bir ayar se\u00e7ene\u011finin \u00fczerine gelene kadar alttaki yard\u0131m \u00e7ubu\u011funu gizler.
 help.Language|Ba\u015flat\u0131c\u0131n\u0131n kendi metinlerinin dili: sekmeler, ba\u015fl\u0131klar, etiketler, yard\u0131m ve d\u00fc\u011fmeler. Yeniden ba\u015flatmadan an\u0131nda de\u011fi\u015fir. Hen\u00fcz \u00e7evirisi olmayan metinler \u0130ngilizce kal\u0131r.
-help.ModMenu|VISE mod men\u00fcs\u00fc ve betik geni\u015fleticisi (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). Insert a\u00e7ar. bin\\scripts i\u00e7inde 3 haz\u0131r Luau modu i\u00e7erir (5 dakikada bir Autosave, EarnedIt ba\u015far\u0131mlar\u0131, bank/sandalyelerde Nap Mod; Ara\u00e7lar > VISE Betik Klas\u00f6r\u00fc). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.\nOff: hi\u00e7 y\u00fcklenmez.
+help.ModMenu|VISE mod men\u00fcs\u00fc ve betik geni\u015fleticisi (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). Insert a\u00e7ar. Kendi Luau modlar\u0131n\u0131z bin\\scripts klas\u00f6r\u00fcne gider (Ara\u00e7lar > VISE Betik Klas\u00f6r\u00fc). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.\nOff: hi\u00e7 y\u00fcklenmez.
+lbl.AddProne|Yatarak ate\u015f etme (F3)
+lbl.AddSpotify|Spotify radyosu
+lbl.AddHustling|Vice Hustling (VISE gerekir)
+lbl.AddGarage|ViceGarage (VISE gerekir)
+help.AddProne|Yere yat\u0131n, s\u00fcr\u00fcn\u00fcn ve yatarken ate\u015f edin (Prone Firing, StuartVoid; Zyder ve worldsmithh \u00e7al\u0131\u015fmas\u0131ndan, GPL-3.0). F3 veya A bas\u0131l\u0131yken sol \u00e7ubuk. VISE olmadan \u00e7al\u0131\u015f\u0131r. Varsay\u0131lan olarak a\u00e7\u0131kt\u0131r ve \u00f6nceden y\u00fckl\u00fcd\u00fcr. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. \u00dc\u00e7\u00fcnc\u00fc taraf.
+help.AddSpotify|Ara\u00e7 radyosunda WKTT istasyonunun yerine kendi Spotify m\u00fczi\u011finiz (Spotify Radio Bridge, Geovannisz, GPL-3.0). Oturum a\u00e7\u0131lm\u0131\u015f ve Bu bilgisayarda \u00e7alan Spotify masa\u00fcst\u00fc uygulamas\u0131 gerekir; uygulama yoksa y\u00fcklenmez. Ctrl+Shift+O panelini a\u00e7ar. Radyo \u00e7ark\u0131nda yine WKTT yazar: oyun dosyalar\u0131 de\u011fi\u015ftirilmez. VISE olmadan \u00e7al\u0131\u015f\u0131r. Varsay\u0131lan olarak a\u00e7\u0131kt\u0131r ve \u00f6nceden y\u00fckl\u00fcd\u00fcr. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. \u00dc\u00e7\u00fcnc\u00fc taraf.
+help.AddHustling|Telefon uygulamas\u0131ndan y\u00fcr\u00fct\u00fclen sokak sat\u0131c\u0131l\u0131\u011f\u0131 kariyeri (Vice Hustling, sylvester, CC BY-NC 4.0). Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (1 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddGarage|Ara\u00e7lar\u0131n\u0131z i\u00e7in sat\u0131n al\u0131nabilen d\u00f6rt otopark, tekneleriniz i\u00e7in marinalar ve teslimat uygulamas\u0131nda resimler (ViceGarage, MIT). Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. UYARI: oyun bu mod olmadan kaydederse otoparklar\u0131nda ve marinalar\u0131nda tuttu\u011funuz ara\u00e7lar ve tekneler kal\u0131c\u0131 olarak kaybolur. Kapatmadan veya \u00c7ok oyunculuyu a\u00e7madan \u00f6nce onlar\u0131 ta\u015f\u0131y\u0131n. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (4 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+sec.Community mods|Topluluk modlar\u0131
+lbl.AddEmotes|VI Emotes (VISE gerekir)
+lbl.AddContractor|The Contractor (VISE gerekir)
+lbl.AddProtagonist|Protagonist Swap (F5) modu
+lbl.AddLeonida|Leonida Exchange (VISE gerekir)
+lbl.AddPandaMart|PandaMart modu
+lbl.AddViceNet|ViceNet (VISE gerekir)
+lbl.AddAutoUpdate|Topluluk modlar\u0131n\u0131 otomatik g\u00fcncelle
+lbl.SpeckleFilter|Benek filtresi
+help.AddEmotes|150'den fazla dans ve grup hareketi i\u00e7eren ifade \u00e7ark\u0131 (VI Emotes, skicarver522, MIT). Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (594 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddContractor|Telefon uygulamas\u0131ndan suikast s\u00f6zle\u015fmeleri, k\u0131l\u0131k de\u011fi\u015ftirme ve gizlilik (The Contractor, ZazaTsar, GPL-3.0, beta). Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (4 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddProtagonist|Ana karakterlerin yerine bir yan karakterle oynay\u0131n; men\u00fcs\u00fcn\u00fc F5 a\u00e7ar (Protagonist Swap, Sweet-Victory, GPL-3.0). VISE olmadan \u00e7al\u0131\u015f\u0131r: varsay\u0131lan olarak a\u00e7\u0131k olan Modlar (mods klas\u00f6r\u00fc) onu y\u00fckler. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (798 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddLeonida|Telefonda hisse senedi ve kripto borsas\u0131 (Leonida Exchange, Geovannisz, MIT). Kay\u0131t onarma arac\u0131 kurulmaz. Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (43 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddPandaMart|Telefon ma\u011fazas\u0131ndan ev, ara\u00e7, evcil hayvan, koruma ve mobilya sat\u0131n al\u0131n (PandaMart, Leering). VISE olmadan \u00e7al\u0131\u015f\u0131r: varsay\u0131lan olarak a\u00e7\u0131k olan Modlar (mods klas\u00f6r\u00fc) onu y\u00fckler. Telefon simgesi i\u00e7in Mod men\u00fcs\u00fc (VISE) a\u00e7\u0131k olmal\u0131d\u0131r; yoksa telefonun ana ekran\u0131nda Y tu\u015funa bas\u0131n. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (291 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddViceNet|\u015eehirdeki insanlarla konu\u015fun, size cevap versinler (ViceNet, trevaun23, MIT). Bir yapay zek\u00e2 sa\u011flay\u0131c\u0131 anahtar\u0131 veya yerel bir yapay zek\u00e2 modeli gerekir; oyun \u00e7al\u0131\u015f\u0131rken http://localhost:8080 adresinden ayarlan\u0131r. \u00c7evrimi\u00e7i sa\u011flay\u0131c\u0131da s\u00f6yledikleriniz ve yazd\u0131klar\u0131n\u0131z o sa\u011flay\u0131c\u0131ya g\u00f6nderilir. Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (14 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
+help.AddAutoUpdate|A\u00e7\u0131k: Oyna, a\u00e7t\u0131\u011f\u0131n\u0131z topluluk modlar\u0131n\u0131n yeni s\u00fcr\u00fcmlerini en fazla 6 saatte bir GitHub'da arar ve kurar. Kapal\u0131: yaln\u0131zca G\u00fcncelle d\u00fc\u011fmesine bast\u0131\u011f\u0131n\u0131zda de\u011fi\u015firler.
+help.SpeckleFilter|Hareketli ara\u00e7lar\u0131n alt\u0131ndaki ve g\u00f6lgelerdeki noktalar\u0131 yumu\u015fat\u0131r. Varsay\u0131lan olarak kapal\u0131. A\u00e7\u0131kken RX 9070 XT'de yakla\u015f\u0131k 2 fps'ye mal olur ve k\u00fc\u00e7\u00fck ayr\u0131nt\u0131lar biraz daha yumu\u015fak g\u00f6r\u00fcnebilir.
+btn.install|Y\u00fckle
+btn.update|G\u00fcncelle
 help.Ultrawide|Do\u011fru g\u00f6r\u00fc\u015f alan\u0131 ve HUD ile ultra geni\u015f boyutta \u00e7izer (VI-Ultrawide yamalar\u0131 jaxe i\u00e7inde yerle\u015fiktir, indirme gerekmez).\nOtomatik: bu monit\u00f6r\u00fcn kendi boyutu (yaln\u0131zca 16:9'dan geni\u015fse). Kapal\u0131: yanlarda siyah bantl\u0131 16:9. 16:9'dan daha a\u011f\u0131rd\u0131r: FSR veya XeSS ile kullan.\nDuraklatma haritas\u0131n\u0131 bozabilir; bir \u015fey yanl\u0131\u015f g\u00f6r\u00fcn\u00fcrse Kapal\u0131 yap.
 help.D_texture_detail|Doku keskinli\u011fi. D\u00fc\u015f\u00fcrmek video belle\u011finden tasarruf sa\u011flar.
 help.D_texture_streaming_quality|Oyunun dokular\u0131 ne kadar h\u0131zl\u0131 ve ne kadar ak\u0131tt\u0131\u011f\u0131. Y\u00fckse\u011fi daha fazla video belle\u011fi ve disk h\u0131z\u0131 ister.
@@ -253,6 +281,13 @@ help.ShadowDistance|D\u00fc\u015f\u00fck mesafeyi azalt\u0131r. Otomatik oyun ay
 help.ShadowCascades|Kademe say\u0131s\u0131n\u0131 s\u0131n\u0131rlar. Otomatik oyun ayar\u0131n\u0131 kullan\u0131r.
 tool.Cache Storage|\u00d6nbellek alan\u0131
 tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu geri d\u00f6n\u00fc\u015f\u00fcm kutusuna ta\u015f\u0131y\u0131n.
+tool.Delete Mod|Modu sil
+tooldesc.Delete Mod|Bir DLL veya ASI dosyas\u0131n\u0131 Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131. Topluluk modlar\u0131n\u0131 Modlar sayfas\u0131ndan sil.
+btn.deleteMod|Sil
+msg.deleteAddon|{0} kapat\u0131ls\u0131n ve kurulu dosyalar\u0131 silinsin mi?
+msg.closeModGame|\u00d6nce oyunu kapat\u0131n.
+msg.noModFiles|DLL veya ASI modu bulunamad\u0131.
+msg.deleteMod|Dosya Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131ns\u0131n m\u0131? Y\u00f6netilen modlar oyun a\u00e7\u0131ld\u0131\u011f\u0131nda geri gelebilir.
 tool.Mod Order|Mod s\u0131ras\u0131
 tooldesc.Mod Order|Modlar\u0131 i\u015faretleyin, ba\u011f\u0131ml\u0131l\u0131klar\u0131 virg\u00fclle ay\u0131r\u0131n ve oklarla s\u0131ralay\u0131n.
 lbl.PauseFps|Duraklatma kare h\u0131z\u0131

@@ -277,19 +277,22 @@ pub fn view_slot_freed(handle: u64) {
 /// from its record, which names no view (null), and lets the resource go.
 /// The lists that could pick the slot by an index have run by then, which
 /// is all the slot held the resource for, and no view is written in it
-/// until the pool has it again. A slot that showed a texture of
-/// `crate::texevents`' registry was made so just before
-/// (`crate::texevents::slot_returning`); this is for every other: without
-/// it a slot that showed a texture object held it until the pool handed the
+/// until the pool has it again. Registry holds refresh the slot before
+/// releasing their texture. Otherwise a texture object could stay held until the pool handed the
 /// slot out again. The title releases every render-size target at a change
 /// of its settings and makes the new ones while the old slots still wait
 /// here, so in other slots, and the old targets' memory stayed.
 pub(crate) fn view_slot_returning(handle: u64) {
+    if crate::texevents::slot_returning(handle) {
+        return;
+    }
     if let Some((heap, index)) = shader_slot(handle)
         && let Some(Some(host)) = heap.host.get()
-        && (host.keeps(index) || jaxe_shader::emit::host_is_amd_vendor())
+        && (jaxe_shader::emit::host_is_amd_vendor() || host.keeps(index))
     {
-        mirror_now(handle);
+        // The published host is already known here. AMD always drains the
+        // slot, including empty slots without a retained resource.
+        host.mirror_by(index, handle, host::By::Drain);
     }
 }
 
@@ -438,6 +441,19 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    /// A recorded view as plain words, zeros for none.
+    pub(crate) fn words(view: Option<Self>) -> [u64; 5] {
+        // SAFETY: plain words of the same size, no padding.
+        view.map_or([0; 5], |v| unsafe { std::mem::transmute::<Self, [u64; 5]>(v) })
+    }
+
+    /// The view [`Self::words`] was given.
+    pub(crate) fn from_words(words: [u64; 5]) -> Option<Self> {
+        // SAFETY: plain words of the same size.
+        let view = unsafe { std::mem::transmute::<[u64; 5], Self>(words) };
+        (view.tag != 0).then_some(view)
+    }
+
     /// The view description in the host's type (the same layout).
     pub(crate) fn desc(
         &self,
@@ -662,12 +678,18 @@ static SHAPE_INDEX: [std::sync::atomic::AtomicU32; SHAPES * 2] =
     [const { std::sync::atomic::AtomicU32::new(0) }; SHAPES * 2];
 
 /// A shape's hash: its low bits place it in a thread's [`SHAPE_NUMBERS`],
-/// its high bits in [`SHAPE_INDEX`].
+/// its high bits in [`SHAPE_INDEX`]. Four words a step, as it is made at
+/// every view of placed memory the title creates.
 fn shape_hash(shape: &Shape) -> u64 {
+    let mut words = [0u32; 28];
+    words[..14].copy_from_slice(&shape.1);
+    words[14..].copy_from_slice(&shape.2);
+    let two = |lo: u32, hi: u32| u64::from(lo) | u64::from(hi) << 32;
     let mut h = u64::from(shape.0);
-    for &word in shape.1.iter().chain(&shape.2) {
-        h = (h ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        h ^= h >> 29;
+    for &[a, b, c, d] in words.as_chunks::<4>().0 {
+        let product = u128::from(two(a, b) ^ 0x9E37_79B9_7F4A_7C15)
+            * u128::from(two(c, d) ^ h ^ 0xC2B2_AE3D_27D4_EB4F);
+        h = product as u64 ^ (product >> 64) as u64;
     }
     h
 }
@@ -1324,8 +1346,9 @@ fn write_words(handle: u64, i: u32, generation: u32, carried: Option<[u32; 5]>) 
 /// keeps what it read only if no write was under way and none finished
 /// meanwhile; else it reads again. The reader pays two loads and takes no
 /// lock; writers in a stripe count with no lock either, and the stripes
-/// are a line of memory each, so writers of slots apart do not share one
-/// (each aligned group of 4096 slots visits every stripe once).
+/// are a line of memory each, so writers of slots apart do not share one.
+/// Eight slots in a row share a stripe: a copied table then counts one write
+/// for each eight records (as Vodka 0.9 does, GPL-3.0).
 ///
 /// The title's own stores into records are not counted: the pool's push
 /// of a freed slot (`crate::slotfree`) stores one word, the free list's
@@ -1344,11 +1367,14 @@ static STRIPE: [Stripe; STRIPES] =
 /// units of it.
 const STRIPE_DONE: u64 = 1 << 16;
 
-/// The stripe of the record at `handle`: by its 32-byte slot.
+/// A stripe's slots in a row, in bytes.
+const STRIPE_SPAN: u64 = 8 * 32;
+
+/// The stripe of the record at `handle`: by its [`STRIPE_SPAN`].
 fn stripe(handle: u64) -> &'static std::sync::atomic::AtomicU64 {
     // Fold in the page bits so the same offset in different descriptor
     // heaps does not always wait on the same writer.
-    let slot = (handle >> 5) as usize;
+    let slot = (handle / STRIPE_SPAN) as usize;
     &STRIPE[(slot ^ (slot >> 12) ^ (slot >> 24)) % STRIPES].0
 }
 
@@ -1913,13 +1939,19 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
     let step = u64::from(increment(kind).unwrap_or(0));
     let len = u64::from(count) * step;
     if dst != 0 && src != 0 {
-        // Slot by slot, each write counted in its stripe ([`writing`]); from
-        // the last slot back where the destination overlaps the source past
-        // its start, as a copy of the whole range would.
+        // Slot by slot, the writes to one stripe counted as one ([`writing`]);
+        // from the last slot back where the destination overlaps the source
+        // past its start, as a copy of the whole range would.
         let back = dst > src && dst < src + len;
+        let mut guard: Option<(u64, Writing)> = None;
         for k in 0..u64::from(count) {
             let at = (if back { u64::from(count) - 1 - k } else { k }) * step;
-            let _writing = writing(dst + at);
+            let span = (dst + at) / STRIPE_SPAN;
+            if guard.as_ref().is_none_or(|g| g.0 != span) {
+                // The one before counts done first: at most one is held.
+                drop(guard.take());
+                guard = Some((span, writing(dst + at)));
+            }
             // SAFETY: both ranges are descriptor slots the title owns.
             unsafe {
                 std::ptr::copy(
@@ -1929,6 +1961,7 @@ pub(crate) extern "system" fn copy_simple(_: This, count: u32, dst: u64, src: u6
                 )
             };
         }
+        drop(guard);
         for i in 0..u64::from(count) {
             mirror(dst + i * step, host::By::Write);
         }
@@ -2106,13 +2139,14 @@ mod tests {
 
     #[test]
     fn stripes_separate_slots_and_repeated_heap_offsets() {
-        let stripe = |slot: u64| std::ptr::from_ref(super::stripe(slot << 5));
+        let stripe = |span: u64| std::ptr::from_ref(super::stripe(span * super::STRIPE_SPAN));
         let group: std::collections::HashSet<_> = (0..4096).map(stripe).collect();
         assert_eq!(group.len(), 4096);
         for stride in [1, 64, 4096, 1 << 24] {
             assert_ne!(stripe(0), stripe(stride));
         }
-        assert!(std::ptr::eq(super::stripe(32), super::stripe(63)));
+        assert!(std::ptr::eq(super::stripe(0), super::stripe(255)));
+        assert!(!std::ptr::eq(super::stripe(0), super::stripe(256)));
     }
 
     #[test]

@@ -134,13 +134,44 @@ try {
                 $hw.VramGB = $gb
                 Test-TextureLaunch $(if ($gb -lt 6) {'1 level down'} elseif ($gb -lt 10) {'full'} else {'default'})
             }
+            # Restore the setting from disk, including the opposite Advanced override.
+            foreach ($choice in 'Off','On') {
+                $s.DepthOfField = $choice
+                foreach ($override in '', 'on', 'off') {
+                    $s.Extra = if ($override) { "JAXE_DOF=$override" } else { '' }
+                    Save-Settings $s
+                    $s = Load-Settings
+                    $want = if ($override) { $override } else { $choice.ToLowerInvariant() }
+                    foreach ($game in $false,$true) {
+                        $map = (Get-Launch $hw $s -ForGame:$game).Env
+                        if ($map.JAXE_DOF -cne $want) { throw "DOF restart $choice / $override / Play=$game" }
+                    }
+                }
+            }
+            $s.Extra = ''
+            $s.DepthOfField = 'Off'
             foreach ($value in 'Off','Auto') {
                 $s.CrashFix = $value
                 Save-Settings $s
                 $s = Load-Settings
                 $envMap = (Get-Launch $hw $s -ForGame).Env
-                if (($envMap.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($value -eq 'Auto')) {
+                if (($envMap.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($value -eq 'Auto') -or
+                    ($envMap.JAXE_RX6000_QUAD_EDGES -eq '1') -ne ($value -eq 'Auto')) {
                     throw "Restart lost RX 6000 crash setting $value"
+                }
+            }
+            foreach ($value in '', '1', '0', '') {
+                $s.Extra = if ($value) { "JAXE_RX6000_QUAD_EDGES=$value" } else { '' }
+                Save-Settings $s
+                $s = Load-Settings
+                foreach ($game in $false,$true) {
+                    $map = (Get-Launch $hw $s -ForGame:$game).Env
+                    $expected = if ($value -eq '0') { '0' } else { '1' }
+                    if ([string]$map.JAXE_RX6000_QUAD_EDGES -ne $expected -or
+                        $map.JAXE_RX6000_LIVE_LANES -ne 1 -or $map.JAXE_HEAP_FIRST_LANE -ne 1 -or
+                        $map.JAXE_MESH_COUNTS -ne 'exact' -or $map.JAXE_HEAP_NONUNIFORM) {
+                        throw "Quad edge default or override changed the crash guards: '$value' / Play=$game"
+                    }
                 }
             }
             foreach ($value in '', '0', '1', 'extended', 'standard', '') {
@@ -160,15 +191,229 @@ try {
             }
         }
     }
+    & {
+        $profile = @{} + $Defaults
+        $profile.Profile = 'Auto'
+        $profile.Extra = ''
+        $device = $hw.Clone()
+        foreach ($model in '580 2048SP','9070 XT') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            $device.Threads = 24
+            foreach ($ram in 16,22,23,62) {
+                $device.RamGB = $ram
+                $map = (Get-Launch $device $profile -ForGame).Env
+                if ($map.JAXE_DSTORAGE_WORKERS -ne 8) { throw "Storage workers on $model" }
+                if ($map.Contains('JAXE_LAZY_COMPUTE') -ne ($ram -ge 23) -or
+                    ($ram -ge 23 -and [string]$map.JAXE_LAZY_COMPUTE -ne '0')) {
+                    throw "Compute preload on $model at $ram GB"
+                }
+                if ($map.Contains('JAXE_POLARIS_AUTO') -ne ($model -eq '580 2048SP')) { throw "Wrong renderer for $model" }
+            }
+            $profile.Extra = 'JAXE_LAZY_COMPUTE=1'
+            if ((Get-Launch $device $profile -ForGame).Env.JAXE_LAZY_COMPUTE -ne '1') { throw 'Lost preload override' }
+            $profile.Extra = ''
+        }
+        $device = $hw.Clone()
+        foreach ($model in '460','470','480','550','560','570','580 2048SP','590 GME') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            if ((Get-SeriesProfile $device $profile) -ne 'RX 400/500') { throw "Missed Polaris $model" }
+            foreach ($play in $true,$false) {
+                $map = (Get-Launch $device $profile -ForGame:$play).Env
+                if ($map.JAXE_POLARIS_AUTO -ne '1') { throw "Polaris Auto missing on $model" }
+                $profile.Extra = 'JAXE_POLARIS_AUTO=0'
+                if ((Get-Launch $device $profile -ForGame:$play).Env.JAXE_POLARIS_AUTO -ne '0') { throw 'Polaris opt-out' }
+                $profile.Extra = ''
+                if ($map.JAXE_RX6000_RENDER_AUTO -or $map.JAXE_RX7000_AUTO) { throw "RDNA preset on $model" }
+            }
+        }
+        $savedClassic = $script:classicHardware
+        $savedUpdated = $script:updatedHardware
+        try {
+            $script:classicHardware = $device
+            $script:updatedHardware = $device.Clone()
+            $script:updatedHardware.Gpu = 'AMD Radeon RX 9070 XT'
+            $script:updatedHardware.Gen = 'RDNA4'
+            if ((Get-Launch $device $profile -ForGame).Env.Contains('JAXE_POLARIS_AUTO')) {
+                throw 'Stale Classic adapter enabled legacy mode on RDNA4'
+            }
+        } finally {
+            $script:classicHardware = $savedClassic
+            $script:updatedHardware = $savedUpdated
+        }
+        foreach ($model in '5500 XT','5700 XT','5800','Vega 56','7900 XT','9070 XT','6700 XT') {
+            $device.Gpu = "AMD Radeon RX $model"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            $profile.Extra = 'JAXE_POLARIS_AUTO=1'
+            if ((Get-Launch $device $profile -ForGame).Env.Contains('JAXE_POLARIS_AUTO')) { throw "Stale Polaris setting on $model" }
+            if ((Get-GpuGeneration "AMD Radeon RX $model") -eq 'Polaris') { throw "Polaris leaked to $model" }
+        }
+    }
     # Re-evaluate the selected engine and card for preparation as well as Play.
     $guards = @{} + $Defaults
+    & {
+        $profile = @{} + $guards
+        $profile.Profile = 'Auto'
+        $profile.Extra = ''
+        $profile.Engine = 'Newest'
+        $device = $hw.Clone()
+        $device.Gpu = 'AMD Radeon RX 6700 XT'
+        $keys = 'JAXE_RT_PACKED_INDICES','JAXE_RT_EXACT_PACKED_REUSE','JAXE_STAGED_UPLOAD_BATCH'
+        function Assert-RadeonDefaults($want, $marker = 'JAXE_RX7000_AUTO') {
+            foreach ($play in $true,$false) {
+                $map = (Get-Launch $device $profile -ForGame:$play).Env
+                $gather = $want -and $marker -eq 'JAXE_RX6000_RENDER_AUTO'
+                if (($map.JAXE_RX6000_GATHER_OPT -eq '1') -ne $gather) { throw "Gather default on $($device.Gpu)" }
+                foreach ($other in 'JAXE_RX6000_RENDER_AUTO','JAXE_RX7000_AUTO') {
+                    if ($other -ne $marker -and $map.Contains($other)) { throw "$other leaked to $($device.Gpu)" }
+                }
+                foreach ($key in @($marker) + $keys) {
+                    if ($want -and $map[$key] -ne '1') { throw "Missing $key on $($device.Gpu)" }
+                    if (!$want -and $map.Contains($key)) { throw "$key leaked to $($device.Gpu)" }
+                }
+            }
+        }
+        foreach ($model in 'RX 7600','RX7600M XT','RX 7700S','RX 7700 XT','RX 7800 XT','RX 7900 GRE','RX 7900 XTX') {
+            $probe = @{Gpu="AMD Radeon $model";Kind='discrete';Pci='1002:7480';DedicatedMB=8192}
+            [void](Update-ProfileAdapter $device $probe)
+            Assert-RadeonDefaults $true
+        }
+        foreach ($rules in 'Classic','Updated') {
+            $profile.ProfileRules = $rules
+            foreach ($console in 'Series S','Series X') {
+                $profile.Console = $console
+                foreach ($mode in 'Auto','Staged') {
+                    $profile.UploadMode = $mode
+                    $profile.Profile = 'RX 7000'
+                    Assert-RadeonDefaults $true
+                    $map = (Get-Launch $device $profile -ForGame).Env
+                    if ($map.JAXE_FEED_DIRECT -ne [int]($mode -eq 'Auto')) { throw 'Upload preference changed' }
+                }
+            }
+        }
+        foreach ($key in $keys) {
+            $profile.Extra = "$key=0"
+            $map = (Get-Launch $device $profile -ForGame).Env
+            foreach ($option in $keys) {
+                if ($map[$option] -ne [int]($option -ne $key)) { throw "Override $key changed $option" }
+            }
+        }
+        $profile.Extra = ''
+        $profile.UploadMode = 'Off'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.Contains('JAXE_STAGED_UPLOAD_BATCH') -or $map.JAXE_GPU_UPLOAD -ne 0 -or
+            $map.JAXE_RT_PACKED_INDICES -ne '1' -or $map.JAXE_RT_EXACT_PACKED_REUSE -ne '1') { throw 'Upload Off' }
+        $profile.UploadMode = 'Auto'
+        $profile.Extra = 'JAXE_RX7000_AUTO=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        foreach ($key in $keys) { if ($map.Contains($key)) { throw "Group opt-out left $key" } }
+        $profile.Extra = ''
+        $profile.Profile = 'Auto'
+        & {
+            # Classic keeps its detail settings, while defaults must follow the engine probe.
+            $oldClassic = $script:classicHardware
+            $oldUpdated = $script:updatedHardware
+            try {
+                $script:classicHardware = $device
+                $script:updatedHardware = $device.Clone()
+                $script:updatedHardware.Gpu = 'AMD Radeon RX 9070 XT'
+                $script:updatedHardware.Gen = 'RDNA4'
+                Assert-RadeonDefaults $false
+                $device = $script:updatedHardware
+                $script:updatedHardware = $script:classicHardware
+                $script:classicHardware = $device
+                Assert-RadeonDefaults $true
+            } finally {
+                $script:classicHardware = $oldClassic
+                $script:updatedHardware = $oldUpdated
+            }
+        }
+        $profile.Profile = 'Other'
+        Assert-RadeonDefaults $false
+        $profile.Profile = 'RX 7000'
+        $profile.Engine = 'RX 6000 build'
+        Assert-RadeonDefaults $false
+        $profile.Engine = 'Newest'
+        foreach ($name in 'AMD Radeon RX 79000','AMD Radeon 780M','AMD Radeon 890M','AMD Radeon RX 6600M','AMD Radeon RX 9070 XT','NVIDIA GeForce RTX 4070') {
+            $device.Gpu = $name
+            $device.Gen = Get-GpuGeneration $name
+            $device.IsAMD = $name.StartsWith('AMD')
+            Assert-RadeonDefaults $false
+        }
+        $device.Gpu = 'AMD Radeon RX 7900 XT'
+        $device.Gen = 'RDNA3'
+        $device.IsAMD = $false
+        Assert-RadeonDefaults $false
+        $marker = 'JAXE_RX6000_RENDER_AUTO'
+        $profile.Profile = 'Auto'
+        $profile.Engine = 'Auto'
+        foreach ($model in 'RX 6400','RX6500M','RX 6600 XT','RX 6700S','RX 6750 GRE','RX 6800M','RX 6900 XT','RX 6950 XT') {
+            [void](Update-ProfileAdapter $device @{Gpu="AMD Radeon $model";Kind='discrete';Pci='1002:73df';DedicatedMB=8192})
+            Assert-RadeonDefaults $true $marker
+        }
+        foreach ($rules in 'Classic','Updated') {
+            $profile.ProfileRules = $rules
+            foreach ($console in 'Series S','Series X') {
+                $profile.Console = $console
+                foreach ($mode in 'Auto','Staged') {
+                    $profile.UploadMode = $mode
+                    $profile.Profile = 'RX 6000'
+                    Assert-RadeonDefaults $true $marker
+                    $map = (Get-Launch $device $profile -ForGame).Env
+                    if ($map.JAXE_FEED_DIRECT -ne [int]($mode -eq 'Auto') -or
+                        $map.JAXE_RX6000_LIVE_LANES -ne 1 -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
+                        $map.JAXE_SHADER_OPT -ne 196863) { throw 'RX 6000 feed or guards changed' }
+                }
+            }
+        }
+        $profile.Engine = 'Newest'
+        $profile.UploadMode = 'Off'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.Contains('JAXE_STAGED_UPLOAD_BATCH') -or $map.JAXE_RT_PACKED_INDICES -ne '1' -or
+            $map.JAXE_RT_EXACT_PACKED_REUSE -ne '1') { throw 'RX 6000 Upload Off' }
+        $profile.UploadMode = 'Auto'
+        foreach ($key in $keys) {
+            $profile.Extra = "$key=0"
+            $map = (Get-Launch $device $profile -ForGame).Env
+            foreach ($option in $keys) {
+                if ($map[$option] -ne [int]($option -ne $key)) { throw "RX 6000 override $key changed $option" }
+            }
+        }
+        $profile.Extra = 'JAXE_RX6000_GATHER_OPT=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        if ($map.JAXE_RX6000_GATHER_OPT -ne '0' -or $map.JAXE_RX6000_GLASS_OPT -ne 'both' -or
+            $map.JAXE_RT_PACKED_INDICES -ne '1') { throw 'Gather opt-out changed glass or RT' }
+        $profile.Extra = 'JAXE_RX6000_AUTO=0'
+        Assert-RadeonDefaults $true $marker
+        $profile.Extra = 'JAXE_RX6000_RENDER_AUTO=0'
+        $map = (Get-Launch $device $profile -ForGame).Env
+        foreach ($key in $keys + 'JAXE_RX6000_GATHER_OPT') {
+            if ($map.Contains($key)) { throw "RX 6000 opt-out left $key" }
+        }
+        if ($map.JAXE_RX6000_LIVE_LANES -ne 1) { throw 'Rendering opt-out changed crash protection' }
+        $profile.Extra = ''
+        $profile.Engine = 'RX 6000 build'
+        Assert-RadeonDefaults $false
+        $profile.Engine = 'Newest'
+        $profile.Profile = 'Other'
+        Assert-RadeonDefaults $false
+        $profile.Profile = 'RX 6000'
+        foreach ($name in 'RX 60000','RX 7600M XT','RX 9070 XT','Radeon 680M','Radeon Pro W6800') {
+            $device.Gpu = "AMD Radeon $name"
+            $device.Gen = Get-GpuGeneration $device.Gpu
+            Assert-RadeonDefaults $false
+        }
+        Write-Output 'RX 6000/7000 hardware, Play, preparation, profiles and overrides passed'
+    }
     $selected = $hw.Clone()
     foreach ($name in 'AMD Radeon RX 6700 XT','AMD Radeon RX 9070 XT','AMD Radeon RX 6600M') {
         $probe = @{Gpu=$name; Kind='discrete'; DedicatedMB=8192; Pci='1002:0000'}
         if (!(Update-ProfileAdapter $selected $probe)) { throw "Adapter probe ignored $name" }
         foreach ($game in $false,$true) {
             $map = (Get-Launch $selected $guards -ForGame:$game).Env
-            if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($name -match 'RX 6')) {
+            if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne ($name -match 'RX 6') -or
+                ($map.JAXE_RX6000_QUAD_EDGES -eq '1') -ne ($name -match 'RX 6')) {
                 throw "Auto guard did not follow $name"
             }
         }
@@ -184,7 +429,9 @@ try {
                 $want = $gen -eq 'RDNA2' -and $engine -ne 'RX 6000 build' -and $fix -ne 'Off'
                 foreach ($game in $false,$true) {
                     $map = (Get-Launch $card $guards -ForGame:$game).Env
-                    if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne $want) {
+                    if (($map.JAXE_RX6000_LIVE_LANES -eq '1') -ne $want -or
+                        ($map.JAXE_RX6000_QUAD_EDGES -eq '1') -ne $want -or
+                        ($map.JAXE_RX6000_GLASS_OPT -ceq 'both') -ne $want) {
                         throw "Live lanes selection: $gen / $engine / $fix / Play=$game"
                     }
                     if ($want -and ($map.JAXE_HEAP_FIRST_LANE -ne 1 -or $map.JAXE_MESH_COUNTS -ne 'exact')) {
@@ -197,8 +444,16 @@ try {
     $guards = @{} + $Defaults
     $guards.Extra = 'JAXE_RX6000_LIVE_LANES=0'
     if ((Get-Launch $hw $guards -ForGame).Env.JAXE_RX6000_LIVE_LANES -ne '0') { throw 'Live lane rollback' }
+    $guards.Extra = 'JAXE_RX6000_GLASS_OPT=off'
+    foreach ($game in $false,$true) {
+        $map = (Get-Launch $hw $guards -ForGame:$game).Env
+        if ($map.JAXE_RX6000_GLASS_OPT -ne 'off' -or $map.JAXE_RX6000_LIVE_LANES -ne 1 -or
+            $map.JAXE_RX6000_QUAD_EDGES -ne 1 -or $map.JAXE_SHADER_OPT -ne 196863) {
+            throw 'Glass rollback changed RX 6000 guards or the base optimizer mask'
+        }
+    }
     if ($Defaults.ShaderOptimizer -cne 'Auto') { throw 'New profiles must use Auto' }
-    foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716031), @('Other',200959))) {
+    foreach ($case in @(@('RDNA2',196863), @('RDNA3',33493247), @('RDNA4',16716287), @('Other',200959))) {
         $cardHw = $hw.Clone()
         $cardHw.Gen = $case[0]
         $cardHw.IsAMD = $case[0] -ne 'Other'

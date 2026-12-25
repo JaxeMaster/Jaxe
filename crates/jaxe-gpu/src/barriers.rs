@@ -87,6 +87,7 @@ use windows::Win32::Graphics::Direct3D12::{
 };
 use windows::core::Interface;
 
+pub(crate) mod legacy;
 use crate::host::HostList;
 
 // D3D12_BARRIER_SYNC bits.
@@ -167,8 +168,8 @@ const LAYOUTS: [u32; 5] = [
 
 /// The most groups a title call has (its batch holds 256), and records of
 /// one kind (1,024).
-const MOST_GROUPS: u32 = 256;
-const MOST_RECORDS: u32 = 1024;
+pub(crate) const MOST_GROUPS: u32 = 256;
+pub(crate) const MOST_RECORDS: u32 = 1024;
 
 const GROUP_TEXTURE: u32 = 1;
 const GROUP_BUFFER: u32 = 2;
@@ -179,6 +180,15 @@ struct Group {
     kind: u32,
     count: u32,
     records: *const u8,
+}
+
+/// The words of one record of a group of `kind`, if its records are read.
+pub(crate) fn record_words(kind: u32) -> Option<usize> {
+    match kind {
+        GROUP_BUFFER => Some(size_of::<BufferRecord>() / 8),
+        GROUP_TEXTURE => Some(size_of::<TextureRecord>() / 8),
+        _ => None,
+    }
 }
 
 /// `D3D12_BUFFER_BARRIER`.
@@ -1695,6 +1705,9 @@ pub(crate) fn wait(list: &HostList, wait: Wait) {
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    if legacy::enabled() {
+        return legacy::record(list7, globals, textures);
+    }
     let mut groups = [
         D3D12_BARRIER_GROUP::default(),
         D3D12_BARRIER_GROUP::default(),
@@ -4667,6 +4680,19 @@ mod alias_zero_tests {
 /// on all of `dst` (an open list; `dst` is borrowed from the caller).
 pub(crate) fn buffer_wait(list: &HostList, dst: &ID3D12Resource, sync: [u32; 2], access: [u32; 2]) {
     use windows::Win32::Graphics::Direct3D12::D3D12_BARRIER_TYPE_BUFFER;
+    if legacy::enabled() {
+        list.note_gpu_work();
+        list.legacy_buffer_use(
+            dst,
+            match access[1] {
+                ACCESS_COPY_DEST => crate::askwhy::Who::CopyDest,
+                ACCESS_UNORDERED_ACCESS => crate::askwhy::Who::RootUav,
+                _ => crate::askwhy::Who::RootSrv,
+            },
+        );
+        unsafe { list.list.ResourceBarrier(&[legacy::uav()]) };
+        return;
+    }
     let barrier = Buffer {
         sync,
         access,

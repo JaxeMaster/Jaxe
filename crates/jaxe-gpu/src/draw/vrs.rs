@@ -49,9 +49,21 @@ pub(crate) fn init(device: &ID3D12Device, rdna2: bool) {
 
 static AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(all(test, feature = "bench"))]
+pub(crate) fn test_auto_mode(enable: bool) -> u8 {
+    AUTO.store(enable, Ordering::Relaxed);
+    MODE.load(Ordering::Relaxed)
+}
+
 // The meter estimates queue occupancy. Require submission backpressure as well
 // as long frames, then use a wider recovery threshold to avoid rapid changes.
 fn next_mode(mode: u8, streak: &mut u8, busy: f64, ms: f64, stood: f64) -> u8 {
+    // Only Auto reaches this point. Losing the meter breaks a sustained
+    // run and returns eligible draws to their native shading rate.
+    if !busy.is_finite() {
+        *streak = 0;
+        return 0;
+    }
     let change = if mode == 0 {
         busy >= 96.0 && ms >= 28.0 && stood >= 1.0
     } else {
@@ -81,6 +93,16 @@ pub(crate) fn sample(busy: f64, ms: f64, stood: f64) {
         MODE.store(next, Ordering::Relaxed);
         tracing::info!(next, busy, ms, stood, "RX 6000 automatic VRS changed");
     }
+}
+
+#[test]
+fn unavailable_queue_load_clears_auto_pressure_and_restores_native_shading() {
+    let mut streak = 2;
+    assert_eq!(next_mode(0, &mut streak, f64::NAN, 33., 2.), 0);
+    assert_eq!(streak, 0);
+    assert_eq!(next_mode(0, &mut streak, 100., 33., 2.), 0);
+    assert_eq!(next_mode(1, &mut streak, f64::NAN, 33., 2.), 0);
+    assert_eq!(streak, 0);
 }
 
 #[test]

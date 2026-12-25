@@ -15,16 +15,16 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
 
 ## Dots under vehicles and in shade
 
-The hybrid filter is on by default. Set `JAXE_MOTION_DENOISE` in the launcher's Advanced
-variables and restart to compare modes. This works independently of frame generation and
+The filter is off by default. Turn on Speckle filter in the launcher's settings, or set
+`JAXE_MOTION_DENOISE` in its Advanced variables, and restart to compare modes. This works independently of frame generation and
 Radeon lighting. Extra texture reads can cost GPU time and small details can soften.
 
 | Value | Vehicle shadow filtering |
 | --- | --- |
-| `0` | Off |
+| Unset or `0` | Off |
 | `motion` | Original moving-vehicle filter from [#433](https://github.com/JaxeMaster/Jaxe/pull/433) |
 | `spatial` | New diffuse and specular checks alone |
-| Unset or `1` | Hybrid, including motion, stale shadow checks and final indirect light filtering |
+| `1` | Hybrid, including motion, stale shadow checks and final indirect light filtering |
 
 The [motion report](https://github.com/skuza-oss/vodka/issues/1196) and
 [sanleesam's investigation](https://github.com/skuza-oss/vodka/pull/3801) point to diffuse light on

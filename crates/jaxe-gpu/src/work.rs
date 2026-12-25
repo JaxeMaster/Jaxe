@@ -105,7 +105,10 @@ pub(crate) static ROW_HITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROW_MISSES: AtomicU64 = AtomicU64::new(0);
 pub(crate) static UPLOADS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GEOMETRY: AtomicU64 = AtomicU64::new(0);
-pub(crate) static GROUPS: AtomicU64 = AtomicU64::new(0);
+/// What the recording threads count at every draw ([`crate::readers::Tally`]), and its sum for
+/// the report.
+pub(crate) static GROUPED: crate::readers::Tally = crate::readers::Tally::new();
+static GROUPS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LIGHTS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static WAITABLE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GPU_DECODE: AtomicU64 = AtomicU64::new(0);
@@ -255,6 +258,7 @@ fn detail() {
         "busy or low headroom",
         "waiting for eligible work",
     ][IDLE_STATE.load(Relaxed) as usize];
+    GROUPS.store(GROUPED.get(), Relaxed);
     let mut inactive = Vec::new();
     let mut counts = String::new();
     use std::fmt::Write;
@@ -351,6 +355,8 @@ fn detail() {
     ] {
         let _ = write!(counts, " {name}={}", value.load(Relaxed));
     }
+    #[cfg(feature = "bench")]
+    crate::rt::append_build_profile(&mut counts);
     tracing::info!(%counts,inactive=%inactive.join(", "),"runtime activity");
 }
 

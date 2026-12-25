@@ -75,9 +75,11 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
+    // RX 6000 quad edges and glass optimization: rules_for includes each
+    // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x961510d99ec42ad8,
+        ours: 0xbdb5766967e13de0,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -88,11 +90,39 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.22.2/structure.rs.txt"),
         upstream_fnv: 0xf00508108f8f8273,
     },
+    // Polaris uses the original source texts plus mesh_emu.rs in sources().
+    // Keep the native path's pre-Polaris inputs for unchanged translations.
+    Kept {
+        path: "emit/host.rs",
+        ours: 0x3e4cc27f9d0ca136,
+        upstream: include_str!("../key-sources/ea616ed/emit/host.rs.txt"),
+        upstream_fnv: 0x234e6c087f14262f,
+    },
+    Kept {
+        path: "emit/rayquery.rs",
+        ours: 0x682b75a4d1d40fc1,
+        upstream: include_str!("../key-sources/ea616ed/emit/rayquery.rs.txt"),
+        upstream_fnv: 0x8a6bb11c635001f6,
+    },
+    Kept {
+        path: "emit/shader.rs",
+        ours: 0x731156e1512f03e0,
+        upstream: include_str!("../key-sources/ea616ed/emit/shader.rs.txt"),
+        upstream_fnv: 0x5deb40122648860d,
+    },
+    Kept {
+        path: "emit/sites.rs",
+        ours: 0x2812336f0c7b5a1c,
+        upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),
+        upstream_fnv: 0xc5f17e4ab2f4508b,
+    },
     // Only the private RET-B compute producer skips exact mesh counts. It is
     // built in memory and never uses the normal shader translation cache.
+    // The packed triangle rejection test only runs in mesh emulation.
+    // Polaris uses the current sources directly, bypassing this alias.
     Kept {
         path: "emit/lower.rs",
-        ours: 0x519c3daa38faf7ab,
+        ours: 0xb1cf706c61c6ace5,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -100,13 +130,15 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xbd51dc01fa9e7345,
+        ours: 0xd3f9a7fe94138b9a,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
+    // Glass and classified gather trials change the optimizer mask only
+    // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xc6ecc6422c637938,
+        ours: 0xa01eb990e845d73e,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
@@ -220,7 +252,8 @@ mod every_translator_file {
         // The road pass is included directly in the road program's rules_for hash.
         let tables = |f: &str| f.starts_with("emit/by_hash/") || f.starts_with("emit/sites/")
             || f == "emit/bitcode/opt/ped_search.rs"
-            || f == "emit/bitcode/opt/road.rs";
+            || f == "emit/bitcode/opt/road.rs"
+            || f == "emit/mesh_emu.rs"; // Polaris-only input in sources()
         let missing: Vec<_> = files
             .iter()
             .filter(|f| {

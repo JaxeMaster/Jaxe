@@ -116,7 +116,7 @@ struct List {
     /// calls record into (decision 0007), and the draw state the title set.
     uploads: std::sync::Mutex<Vec<Vec<u8>>>,
     host: Option<crate::host::HostList>,
-    state: std::sync::Mutex<crate::draw::State>,
+    state: crate::readers::Latch<crate::draw::State>,
     /// The parts of the recording before `host`, in order, each closed: the
     /// list is cut at its waits for memory values ([`cut`]).
     earlier: Vec<Part>,
@@ -131,6 +131,8 @@ struct List {
     /// The title's waits for earlier work (pipeline sync 0x420) recorded
     /// since its last reset ([`sync_wait`]).
     syncs: std::sync::atomic::AtomicU32,
+    /// Its calls written down and not yet made ([`noted`]).
+    noted: std::sync::Arc<noted::Stream>,
 }
 
 /// One part of a title list cut at its waits: the waits the queue stands
@@ -160,10 +162,20 @@ pub(crate) fn take_state_profile() -> (u64, u64, u64) {
     )
 }
 
+/// [`with_state`] for work of the layer's between the title's calls: those
+/// written down so far are made first ([`noted`]).
+pub(crate) fn with_state_now(
+    this: This,
+    f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
+) {
+    noted::drain(this);
+    with_state(this, f);
+}
+
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
 #[inline(always)]
-pub(crate) fn with_state(
+fn with_state(
     this: This,
     f: impl FnOnce(&crate::host::HostList, &mut crate::draw::State),
 ) {
@@ -173,7 +185,7 @@ pub(crate) fn with_state(
     let t0 = rdtsc_now();
     // SAFETY: the title passes one of our lists.
     let state = unsafe { &(*this.cast::<List>()).state };
-    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = state.lock();
     let t1 = rdtsc_now();
     f(list, &mut guard);
     let t2 = rdtsc_now();
@@ -196,10 +208,7 @@ pub(crate) fn tables_done(lists: &[This]) {
         // SAFETY: the title passes our lists.
         let list = unsafe { &*this.cast::<List>() };
         if !waits_in(list) {
-            list.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .tables_done();
+            list.state.lock().tables_done();
         }
     }
 }
@@ -265,14 +274,18 @@ pub(crate) fn with_recording<R>(
     // SAFETY: the title passes a command list, ours or not: an object whose first field is
     // its function table.
     let table = unsafe { this.cast::<*const ()>().read() };
-    if table != LIST_FUNCTIONS.0.as_ptr().cast() && table != NEWER_LIST_FUNCTIONS.0.as_ptr().cast()
-    {
+    let ours = [
+        &LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &noted::FUNCTIONS, &noted::NEWER_FUNCTIONS,
+        &noted::PAIR_FUNCTIONS, &noted::NEWER_PAIR_FUNCTIONS,
+    ];
+    if !ours.iter().any(|f| table == f.0.as_ptr().cast()) {
         return None;
     }
+    noted::drain(this);
     // SAFETY: one of our lists, by its table.
     let list = unsafe { &*this.cast::<List>() };
     let host = list.host.as_ref()?;
-    let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = list.state.lock();
     Some(f(host, &mut state))
 }
 
@@ -850,13 +863,13 @@ where
 /// list too ([`end_at_write`]), so that a waiter goes behind what was
 /// recorded before the write and nothing after it.
 fn cut(this: This, wait: ValueWait) {
-    waited_at(&wait);
     if this.is_null() {
         return;
     }
     // SAFETY: the title passes one of our lists; a list is recorded by one
     // thread at a time and is not submitted while it records.
     let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    waited_at(&wait, crate::queues::for_kind(list.kind));
     let Some(current) = list.host.as_ref() else {
         return;
     };
@@ -888,26 +901,26 @@ fn cut(this: This, wait: ValueWait) {
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
-        list.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replay(host);
+        list.state.lock().replay(host);
         crate::query::take_over(host, open);
     }
 }
 
-/// The memory value waits have named, as the 8-byte words they read: a
-/// bottom-of-pipe value write into one of them ends its host list
-/// ([`end_at_write`]). The title waits for values in slots it keeps for
-/// the purpose and writes them every frame (its cross-queue fences), so a
-/// slot is named by the first frame's waits; a write into a slot no wait
-/// has named yet counts when its flight has run, later than its place,
-/// never earlier.
-static WAITED: std::sync::Mutex<Option<std::collections::HashSet<u64>>> =
+/// The memory value waits have named, as the 8-byte words they read, each
+/// with the host queues of the lists that wait (a bit each): a
+/// bottom-of-pipe value write into a word the other host queue waits for
+/// ends its host list ([`end_at_write`]); on the queue of the write itself
+/// the queue's order is all such a wait asks for. The title waits for
+/// values in slots it keeps for the purpose and writes them every frame
+/// (its cross-queue fences), so a slot is named by the first frame's
+/// waits; a write into a slot no wait has named yet counts when its flight
+/// has run, later than its place, never earlier.
+static WAITED: std::sync::Mutex<Option<std::collections::HashMap<u64, u8>>> =
     std::sync::Mutex::new(None);
 
-/// Notes the memory `wait` reads ([`WAITED`]).
-fn waited_at(wait: &ValueWait) {
+/// Notes the memory `wait` of a list for host queue `queue` reads
+/// ([`WAITED`]).
+fn waited_at(wait: &ValueWait, queue: usize) {
     let (address, bytes) = wait.place();
     if address == 0 {
         return;
@@ -915,20 +928,34 @@ fn waited_at(wait: &ValueWait) {
     let mut waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     let words = waited.get_or_insert_with(Default::default);
     for word in (address as u64 & !7..address as u64 + bytes as u64).step_by(8) {
-        words.insert(word);
+        *words.entry(word).or_default() |= 1 << queue;
     }
 }
 
-/// Whether a value wait has named any of the `bytes` at `address`
-/// ([`WAITED`]).
-fn waited(address: u64, bytes: usize) -> bool {
+/// Whether a value wait of a list for the other host queue than `queue`
+/// has named any of the `bytes` at `address` ([`WAITED`]).
+fn waited(address: u64, bytes: usize, queue: usize) -> bool {
     let waited = WAITED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(words) = waited.as_ref() else {
         return false;
     };
+    let own = 1 << queue;
     (address & !7..address + bytes as u64)
         .step_by(8)
-        .any(|word| words.contains(&word))
+        .any(|word| words.get(&word).is_some_and(|by| by & !own != 0))
+}
+
+#[test]
+fn only_the_other_queues_waits_cut_a_list_at_a_write() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    let wait = |address| ValueWait { address, comparison: 3, reference: 1, wide: false };
+    let at = 0x7fff_1234_0000;
+    waited_at(&wait(at), COMPUTE);
+    assert!(waited(at, 4, GRAPHICS) && !waited(at, 4, COMPUTE));
+    // The other half of the 8-byte word counts too; the next word does not.
+    assert!(waited(at + 4, 4, GRAPHICS) && !waited(at + 8, 8, GRAPHICS));
+    waited_at(&wait(at), GRAPHICS);
+    assert!(waited(at, 4, GRAPHICS) && waited(at, 4, COMPUTE));
 }
 
 /// A bottom-of-pipe value write into memory a value wait has named
@@ -994,10 +1021,7 @@ fn end_at_write(this: This, address: u64, what: Written, bytes: usize) {
     }
     // What the title set so far, on the new host list.
     if let Some(host) = list.host.as_ref() {
-        list.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replay(host);
+        list.state.lock().replay(host);
         crate::query::take_over(host, open);
     }
     write(WRITE_ENDED);
@@ -1076,7 +1100,7 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
         let state = std::mem::replace(
-            &mut *list.state.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut *list.state.lock(),
             spare,
         );
         let single = gate.is_empty() && earlier.iter().all(|part| part.waits.is_empty());
@@ -1173,7 +1197,7 @@ pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
         let uploads = std::mem::take(&mut *list.uploads.lock().unwrap_or_else(|e| e.into_inner()));
         let spare = spare_state();
         let state = std::mem::replace(
-            &mut *list.state.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut *list.state.lock(),
             spare,
         );
         let mut places = Vec::with_capacity(earlier.len() + 1);
@@ -1264,11 +1288,11 @@ fn new_list(
     }
     tracing::debug!(kind, "command lists: made");
     let list = Box::new(List {
-        object: if crate::device::newer() {
-            Object::new(&NEWER_LIST_FUNCTIONS)
-        } else {
-            Object::new(&LIST_FUNCTIONS)
-        },
+        object: Object::new(match (crate::device::newer(), noted::on()) {
+            (true, false) => &NEWER_LIST_FUNCTIONS,
+            (false, false) => &LIST_FUNCTIONS,
+            (newer, true) => noted::functions(newer),
+        }),
         kind,
         put: [0; 5],
         reserved: [0; 64],
@@ -1289,13 +1313,14 @@ fn new_list(
         state: {
             let mut state = crate::draw::State::default();
             state.set_pipeline(pipeline);
-            std::sync::Mutex::new(state)
+            crate::readers::Latch::new(state)
         },
         earlier: Vec::new(),
         gate: Vec::new(),
         taken: std::sync::atomic::AtomicBool::new(false),
         worked: std::sync::atomic::AtomicBool::new(false),
         syncs: std::sync::atomic::AtomicU32::new(0),
+        noted: Default::default(),
     });
     object::hand_out(LIST, list, iid, &LIST_IIDS, out)
 }
@@ -2302,6 +2327,7 @@ extern "system" fn resolve(
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub(crate) struct Rect {
     left: i32,
     top: i32,
@@ -2316,9 +2342,23 @@ extern "system" fn clear_rtv(
     count: u32,
     rects: *const Rect,
 ) {
+    // SAFETY: the title passes four floats (null is tolerated).
+    let color = unsafe { color.as_ref() };
+    if let (Some(record), Some(color)) = (crate::descriptor::rtv_record(handle), color) {
+        clear_rtv_as(this, record, color, count, rects);
+    }
+}
+
+/// [`clear_rtv`] of the view recorded in the slot at the call.
+fn clear_rtv_as(
+    this: This,
+    record: crate::descriptor::RtvRecord,
+    color: &[f32; 4],
+    count: u32,
+    rects: *const Rect,
+) {
     let _zone = jaxe_tracy::zone_fine!("list: clear");
-    let (Some(list), Some(record)) = (host_list(this), crate::descriptor::rtv_record(handle))
-    else {
+    let Some(list) = host_list(this) else {
         return;
     };
     crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
@@ -2326,10 +2366,6 @@ extern "system" fn clear_rtv(
         crate::resource::host_resource(record.resource),
         crate::host::host(),
     ) else {
-        return;
-    };
-    // SAFETY: the title passes four floats (null is tolerated).
-    let Some(color) = (unsafe { color.as_ref() }) else {
         return;
     };
     let rects = (count > 0 && !rects.is_null()).then(|| {
@@ -2370,6 +2406,21 @@ extern "system" fn clear_dsv(
     count: u32,
     rects: *const Rect,
 ) {
+    if let Some(record) = crate::descriptor::dsv_record(handle) {
+        clear_dsv_as(this, record, flags, depth, stencil, count, rects);
+    }
+}
+
+/// [`clear_dsv`] of the view recorded in the slot at the call.
+fn clear_dsv_as(
+    this: This,
+    record: crate::descriptor::RtvRecord,
+    flags: u32,
+    depth: f32,
+    stencil: u8,
+    count: u32,
+    rects: *const Rect,
+) {
     let _zone = jaxe_tracy::zone_fine!("list: clear");
     use windows::Win32::Graphics::Direct3D12::D3D12_CLEAR_FLAGS;
     // Neither depth nor stencil: nothing to clear, and D3D12 refuses a
@@ -2378,8 +2429,7 @@ extern "system" fn clear_dsv(
         guarded(Guard::ClearWithoutFlags);
         return;
     }
-    let (Some(list), Some(record)) = (host_list(this), crate::descriptor::dsv_record(handle))
-    else {
+    let Some(list) = host_list(this) else {
         return;
     };
     crate::cardzones::title(list, crate::cardzones::TITLE_CLEARS);
@@ -2712,6 +2762,15 @@ extern "system" fn reset_x(this: This, allocator: This, pipeline: This, _flags: 
 /// its range, and a root view bound inside it takes the block's bytes
 /// (`crate::draw::State::upload_block`).
 extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mut u8 {
+    let at = upload_memory(this, size, alignment);
+    if !at.is_null() {
+        with_state(this, |_, s| s.upload_block(at as u64, u64::from(size)));
+    }
+    at
+}
+
+/// The memory of [`allocate_upload`], kept by the list; null on failure.
+fn upload_memory(this: This, size: u32, alignment: u32) -> *mut u8 {
     let _zone = jaxe_tracy::zone_fine!("list: allocate upload");
     // (both 32 bits wide: the upper halves of their registers are not the title's)
     let (size, align) = (u64::from(size), (alignment as usize).max(16));
@@ -2735,7 +2794,6 @@ extern "system" fn allocate_upload(this: This, size: u32, alignment: u32) -> *mu
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(block);
-    with_state(this, |_, s| s.upload_block(at as u64, size));
     at
 }
 
@@ -2858,7 +2916,7 @@ mod state {
     /// use it. Diagnostics: the bind is counted, and with
     /// `JAXE_WRITERS=1` its binder noted, apart if the hooks are in and
     /// gave no size.
-    fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
+    pub(super) fn root_size(compute: bool, uav: bool, slot: u32, address: u64) -> u64 {
         let size = crate::rootsize::bound(compute, uav, slot, address);
         #[cfg(feature = "diagnostics")]
         {
@@ -3313,7 +3371,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 /// 64 bits: made when the work recorded before them has run. Flag 1 writes
 /// the GPU timestamp instead (64-bit form), flag 2 the system timestamp.
 ///
-/// A value write into memory a value wait has named ends its host list
+/// A value write into memory a list for the other host queue waits for ends its host list
 /// there ([`end_at_write`]): a queue waiting for it goes on when the work
 /// recorded before it has run. Every write is stored in title memory when
 /// its flight has run, later than its place and never earlier; for the
@@ -3347,15 +3405,17 @@ extern "system" fn write64(this: This, address: u64, value: u64, _flush: u32, fl
     }
 }
 
-/// A bottom-of-pipe value write: at its place if a value wait has named
-/// its memory ([`end_at_write`]), else when its flight has run. Only where
+/// A bottom-of-pipe value write: at its place if a list for the other host
+/// queue waits for it ([`end_at_write`]), else when its flight has run. Only where
 /// submissions are sent ahead (`crate::host::late`): a submission that
 /// runs at once has nothing in the air for a queue to wait behind.
 fn write_value(this: This, address: u64, what: Written, bytes: usize) {
     if crate::lighting_probe::trace::enabled() && let Some(list) = host_list(this) {
         crate::lighting_probe::trace::write(list, "immediate_write", address, bytes as u64, None);
     }
-    if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes) {
+    // SAFETY: (with a host list) one of our lists.
+    let queue = || crate::queues::for_kind(unsafe { &*this.cast::<List>() }.kind);
+    if address != 0 && crate::host::late() && host_list(this).is_some() && waited(address, bytes, queue()) {
         crate::queues::write(crate::queues::WRITE_WAITED);
         end_at_write(this, address, what, bytes);
         return;
@@ -3535,3 +3595,5 @@ const fn list_table(newer: bool) -> [*const (); 160] {
 /// titles add.
 static LIST_FUNCTIONS: Table<160> = Table(list_table(false));
 static NEWER_LIST_FUNCTIONS: Table<160> = Table(list_table(true));
+
+pub(crate) mod noted;

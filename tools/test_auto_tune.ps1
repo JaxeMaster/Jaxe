@@ -34,6 +34,7 @@ function Use-Engine {}
 function Remove-OldMods {}
 function Get-Vise { $script:viseAvailable }
 function Set-Sixm {}
+function Set-Addons {}
 function Set-Kerosene($on) { $on -and $script:keroseneAvailable }
 function Get-Agility { $true }
 function Initialize-Cache { $script:cacheRates += @($s.FrameRate) }

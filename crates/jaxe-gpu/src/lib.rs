@@ -61,6 +61,7 @@ pub mod copyback;
 mod cullfirst;
 mod copyheaps;
 mod corona;
+pub use indirect::set_reflection_grid;
 pub use corona::set_flare_percent;
 #[cfg(feature = "diagnostics")]
 mod copystat;
@@ -140,6 +141,7 @@ pub use lighting_probe::set_lighting_ui;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
+mod mesh_emu;
 mod mesh_report;
 mod memory;
 pub mod memory_saver;
@@ -158,6 +160,7 @@ pub mod framewarp;
 pub mod planes;
 mod primitive;
 pub mod query;
+mod readers;
 pub mod queue;
 mod queues;
 mod submitahead;

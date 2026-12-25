@@ -76,6 +76,31 @@ fn clamps(code: &[u8]) -> Vec<(usize, u32)> {
     out
 }
 
+/// The effect's last pass, its composite (an indirect pixel draw that blends
+/// the blur over the scene's colour; about 0.16 ms a frame alone at
+/// 3440x1440 on an RX 7900 XT). With the clamps zeroed it has nothing to
+/// blend in, and being a blend it leaves the colour as it was when it is not
+/// drawn, so its pipelines are left out too. By DexterZoo.
+const COMPOSITE: &str = "456f02b52910aabc";
+
+/// Whether `JAXE_DOF_COMPOSITE` asks to draw the composite anyway (`1` or
+/// `on`; for A/B runs).
+fn composite_kept(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on"))
+}
+
+/// Whether a pipeline of `hashes` is the composite of a depth of field that
+/// is off: the reason to leave it out, if so.
+pub(crate) fn composite_left_out<'a>(
+    mut hashes: impl Iterator<Item = &'a str>,
+) -> Option<&'static str> {
+    static KEEP: OnceLock<bool> = OnceLock::new();
+    let keep =
+        *KEEP.get_or_init(|| composite_kept(std::env::var("JAXE_DOF_COMPOSITE").ok().as_deref()));
+    (!keep && off() && hashes.any(|h| h.eq_ignore_ascii_case(COMPOSITE)))
+        .then_some("depth of field off: its composite left out (JAXE_DOF_COMPOSITE=1 draws it)")
+}
+
 /// Borrow the original for ordinary shaders. Only copy depth-of-field programs
 /// when this process requests the variant.
 pub(crate) fn container<'a>(bytes: &'a [u8], hash: &str) -> Cow<'a, [u8]> {
@@ -260,6 +285,18 @@ const PROGRAMS: [&str; 23] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_composite_is_kept_only_when_asked() {
+        for v in [Some("1"), Some(" on "), Some("ON")] {
+            assert!(composite_kept(v));
+        }
+        for v in [None, Some(""), Some("0"), Some("off")] {
+            assert!(!composite_kept(v));
+        }
+        assert!(!PROGRAMS.contains(&COMPOSITE));
+        assert!(COMPOSITE.len() == 16 && COMPOSITE.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
 
     #[test]
     fn detached_drive_disables_focus_blur_even_if_play_has_it_on() {
