@@ -2,7 +2,7 @@
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
       [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test,
-      [string]$SaveIdentity, [ValidateSet('Export','Restore')][string]$PortableSave, [switch]$PreviewLaunch)
+      [string]$SaveIdentity, [ValidateSet('Export','Restore')][string]$PortableSave, [switch]$PreviewLaunch, [switch]$Classic)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -13,6 +13,47 @@ if (-not $NoGui) {
     Add-Type -Namespace jaxeLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
 }
 if (-not $NoGui) { [void][jaxeLauncher.Con]::ShowWindow([jaxeLauncher.Con]::GetConsoleWindow(), 0) }
+# jaxe-launcher.exe opens in place of this window when the release has it, however this script was started: shortcuts,
+# jaxe Launcher.cmd and the restart after an update stay as they are. It has an event of its own to say that its page is
+# there. If it does not, because it cannot start (no WebView2, blocked, damaged), hangs or stays blank, it is ended and
+# this window opens. -Classic always opens this one, and a start with any other switch stays with this script.
+function Open-NextLauncher([string]$Program, [int]$Seconds = 25) {
+    $updater = $env:JAXE_LAUNCHER_READY
+    $next = $null; $ready = $null; $opened = $false
+    try {
+        # The updater waits 45 seconds from the start of this process, and this window needs some of them if it has to open.
+        if ($updater) {
+            $spent = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds
+            $Seconds = [Math]::Max(5, $Seconds - [Math]::Ceiling($spent))
+        }
+        # As Initialize-LauncherFiles does for the engine: a downloaded zip marks our own files too.
+        Unblock-File -LiteralPath $Program -ErrorAction SilentlyContinue
+        $id = 'Local\JaxeReady-' + [guid]::NewGuid().ToString('N')
+        $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
+        $env:JAXE_LAUNCHER_READY = $id
+        $next = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
+        # Without the handle Windows PowerShell does not keep the exit code.
+        $null = $next.Handle
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        while (!($opened = $ready.WaitOne(100)) -and !$next.HasExited -and $limit.Elapsed.TotalSeconds -lt $Seconds) { }
+        # Closed by the player before its page was there.
+        if (!$opened -and $next.HasExited -and $next.ExitCode -eq 0) { $opened = $true }
+        if ($opened -and $updater -match '^Local\\JaxeReady-[a-f0-9]{32}$') {
+            # Only now, so that an update whose window never came can be taken back. If the updater has given up
+            # meanwhile, its event is gone and the program is closed, as its file cannot be deleted while it runs.
+            $opened = $false
+            $event = [Threading.EventWaitHandle]::OpenExisting($updater)
+            try { $opened = $event.Set() } finally { $event.Dispose() }
+        }
+    } catch { Write-Verbose $_ } finally {
+        $env:JAXE_LAUNCHER_READY = $updater
+        if ($ready) { $ready.Dispose() }
+        if (!$opened -and $next) { try { $next.Kill(); [void]$next.WaitForExit(5000) } catch { Write-Verbose $_ } }
+    }
+    $opened
+}
+if ($PSBoundParameters.Count -eq 0 -and [IO.File]::Exists("$PSScriptRoot\jaxe-launcher.exe") -and
+    (Open-NextLauncher "$PSScriptRoot\jaxe-launcher.exe")) { [Environment]::Exit(0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $Root = $PSScriptRoot
