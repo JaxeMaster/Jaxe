@@ -130,7 +130,9 @@ pub mod tests {
 
     pub fn engine() -> String {
         let path = "../../crates/jaxe-hle/src/modules/gameinput/mnk.rs";
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
+        // A checkout on Windows can have its line ends.
+        fs::read_to_string(source).unwrap().replace("\r\n", "\n")
     }
 
     #[test]

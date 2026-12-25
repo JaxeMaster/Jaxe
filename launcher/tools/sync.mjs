@@ -78,6 +78,8 @@ const quoted = (text) => [...text.matchAll(/"([^"]*)"/g)].map(([, name]) => name
 
 /** What the game's controls are: from `mnk.rs` those of keyboard and mouse, from `padcfg.rs` the controller's buttons. */
 export function controls(mnk = readFileSync(join(engine, "mnk.rs"), "utf8"), padcfg = readFileSync(join(engine, "padcfg.rs"), "utf8")) {
+  // A checkout on Windows can have its line ends.
+  [mnk, padcfg] = [mnk, padcfg].map((text) => text.replaceAll("\r\n", "\n"));
   const list = between(mnk, "const CONTROLS: &[ControlMeta] = &[", "\n];");
   const found = [...list.matchAll(/key: "(\w+)",[^]*?default_text: "([^"]*)"/g)];
   const defaults = found.map(([, key, keys]) => [key, keys === "none" ? [] : keys.split(",").map((name) => name.trim())]);

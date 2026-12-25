@@ -156,6 +156,8 @@ test("nothing can be changed while the game runs or its file is broken", () => {
 
 test("sync.mjs notices when the engine lists its controls in another way", () => {
   assert.equal(controls().controls.length, actions.length);
+  const [mnk, padcfg] = ["mnk", "padcfg"].map((name) => readFileSync(new URL(`../../crates/jaxe-hle/src/modules/gameinput/${name}.rs`, import.meta.url), "utf8").replace(/\r?\n/g, "\r\n"));
+  assert.deepEqual(controls(mnk, padcfg), controls(), "with the line ends of Windows");
   assert.throws(() => controls("const OTHER: u8 = 1;"), /has no "const CONTROLS/);
   assert.throws(() => controls(undefined, "pub const BUTTONS: [u8; 0] = [\n];"), /in another way now/);
 });
