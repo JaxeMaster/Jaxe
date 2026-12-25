@@ -5,7 +5,7 @@
   "app.previewTip": "Sample data. Nothing is read from this computer or saved to it.",
   "app.previewWindow": "The window buttons work in the app, not in a browser.",
   "app.none": "No jaxe install found. Put this launcher in the jaxe folder, next to jaxe.ps1.",
-  "app.missing": "There is no jaxe.ini yet. Open the current jaxe launcher once: it checks your hardware and creates the file.",
+  "app.missing": "There is no jaxe.ini. Open the launcher again: it checks your hardware and creates the file. If that does not help, the launcher may not be allowed to write to its folder.",
   "app.unreadable": "jaxe.ini cannot be read. Close programs that may be using it. This window tries again by itself.",
   "app.bootFailed": "The launcher could not load your settings. Close it and open it again.",
   "app.saveFailed": "Your last change is not saved: jaxe.ini could not be written.",

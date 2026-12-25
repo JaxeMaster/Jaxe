@@ -66,7 +66,7 @@ async function start(): Promise<void> {
   startTooltips(new AbortController().signal);
 
   let shell: Shell;
-  const open = (place: Place) => openShell(host, { bridge, frame, settings, facts, jobs, version: boot.version, rx6000: boot.rx6000, start: place });
+  const open = (place: Place) => openShell(host, { bridge, frame, settings, facts, jobs, version: boot.version, start: place });
   shell = open({ page: "Play", query: "", scroll: 0 });
   const rescale = startScale(frame, () => value("UiScale"));
 

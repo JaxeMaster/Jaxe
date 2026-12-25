@@ -20,9 +20,10 @@ pub const USER_AGENT: &str = concat!("jaxe-launcher/", env!("CARGO_PKG_VERSION")
 /// The most a page or an answer may have; downloads have no such limit.
 const LARGEST_ANSWER: u64 = 16 << 20;
 
-/// Plain HTTP is only for a test's own server.
+/// Plain HTTP is only for a test's own server, and tests ask no other.
 fn is_allowed(url: &str) -> bool {
-    url.starts_with("https://") || (cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:"))
+    let is_own = cfg!(debug_assertions) && url.starts_with("http://127.0.0.1:");
+    is_own || (!cfg!(test) && url.starts_with("https://"))
 }
 
 /// What asks `url`, or an error for an address that is not allowed; a redirect may only lead to HTTPS as well. `seconds`
@@ -63,12 +64,8 @@ pub fn get_json(url: &str, seconds: u64) -> io::Result<Value> {
     serde_json::from_str(&get_text(url, seconds)?).map_err(io::Error::other)
 }
 
-/// Downloads to `to` with progress. A file that is already there stays until the new one is complete.
-pub fn download(ui: &dyn Ui, name: &str, url: &str, to: &Path, seconds: u64) -> Done {
-    fetch(ui, name, url, to, seconds, u64::MAX, |_| Ok(()))
-}
-
-/// `is_right` sees the complete file before it takes the place of `to`. One with more than `most` bytes is refused.
+/// Downloads to `to` with progress. A file that is already there stays until the new one is complete, and `is_right`
+/// sees that before it takes the place of `to`. One with more than `most` bytes is refused.
 fn fetch(
     ui: &dyn Ui,
     name: &str,
@@ -241,7 +238,8 @@ mod tests {
         ui.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let url = server(vec!["body"]);
         let to = dir.path().join("x");
-        assert_eq!(download(&ui, "x", &url, &to, 5), Err(Stop::Cancelled));
+        let given_up = download_sized(&ui, "x", &url, "", u64::MAX, &to, 5);
+        assert_eq!(given_up, Err(Stop::Cancelled));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
         assert_eq!(get_text(&server(vec!["text"]), 5).unwrap(), "text");
     }

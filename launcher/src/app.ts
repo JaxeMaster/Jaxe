@@ -11,8 +11,6 @@ export interface App {
   facts: FactStore;
   jobs: Jobs;
   version: string;
-  /** The older engine for RX 6000 cards is installed. */
-  rx6000: boolean;
   preview: boolean;
   /** What the rules of the rows look at. */
   world(): World;
@@ -31,6 +29,8 @@ export interface App {
   run<T = unknown>(name: string, input?: unknown): Promise<T | undefined>;
   /** Runs an action that starts a job, and waits for its end. Whether it did what it should. */
   job(name: string, input?: unknown): Promise<boolean>;
+  /** Asks the running job to stop, like Cancel in the dock. */
+  cancel(): void;
   /** Runs a tool by its name in schema/settings.json. */
   tool(name: string): void;
 }

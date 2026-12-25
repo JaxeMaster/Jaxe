@@ -143,8 +143,6 @@ impl<R: Runtime> Window for Main<R> {
 #[derive(Serialize)]
 pub struct Boot {
     version: String,
-    /// The older engine for RX 6000 cards is installed. Some settings do nothing with it.
-    rx6000: bool,
     /// `None` when no install was found.
     settings: Option<Snapshot>,
     facts: BTreeMap<&'static str, Value>,
@@ -155,7 +153,6 @@ pub fn boot(backend: State<'_, Backend>) -> Boot {
     let ctx = backend.ctx.as_ref();
     let boot = Boot {
         version: ctx.map(|c| c.install.version()).unwrap_or_default(),
-        rx6000: ctx.is_some_and(|c| c.install.has_rx6000_engine()),
         settings: ctx.map(|c| c.store.load()),
         facts: ctx.map(|c| c.facts()).unwrap_or_default(),
     };

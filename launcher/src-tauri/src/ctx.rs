@@ -13,6 +13,7 @@ use crate::hardware::Machine;
 use crate::install::Install;
 use crate::job::Jobs;
 use crate::play;
+use crate::reports;
 use crate::settings::Settings;
 use crate::start::Game;
 use crate::store::{SaveError, Snapshot, Store};
@@ -56,6 +57,7 @@ pub struct Ctx {
     pub play: play::State,
     pub options: Options,
     pub window: Box<dyn Window>,
+    pub reports: reports::State,
     facts: Mutex<BTreeMap<&'static str, Value>>,
     touched: SyncSender<()>,
     touches: Mutex<Receiver<()>>,
@@ -74,6 +76,7 @@ impl Ctx {
             play: play::State::default(),
             options,
             window,
+            reports: reports::State::default(),
             facts: Mutex::default(),
             touched,
             touches: Mutex::new(touches),

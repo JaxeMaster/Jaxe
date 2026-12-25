@@ -99,14 +99,13 @@ export interface Availability {
   resets?: boolean;
 }
 
-/** Whether the row does anything with the other settings as they are. `rx6000`: that older engine is installed. */
-export function availability(row: Row, values: Values, rx6000: boolean): Availability {
+/** Whether the row does anything with the other settings as they are. */
+export function availability(row: Row, values: Values): Availability {
   if (row.key === "UpscaleQuality") {
     return { enabled: !["off", "game"].includes((values.Upscaler ?? "").toLowerCase()), resets: true };
   }
-  if (row.key === "ShaderOptimizer") {
-    if (rx6000 && same(values.Engine ?? "", "RX 6000 build")) return { enabled: false, why: "probe.newest", resets: true };
-    if (/(^|;)\s*JAXE_PROBE_OPT=/i.test(values.Extra ?? "")) return { enabled: false, why: "probe.override", resets: true };
+  if (row.key === "ShaderOptimizer" && /(^|;)\s*JAXE_PROBE_OPT=/i.test(values.Extra ?? "")) {
+    return { enabled: false, why: "probe.override", resets: true };
   }
   return { enabled: true };
 }

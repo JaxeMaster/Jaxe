@@ -5,7 +5,6 @@ import { rules as fixes } from "../areas/fixes/rules.ts";
 import { rules as hardware } from "../areas/hardware/rules.ts";
 import { rules as neural } from "../areas/neural/rules.ts";
 import { rules as play } from "../areas/play/rules.ts";
-import { rules as shaders } from "../areas/shaders/rules.ts";
 import type { Known } from "./facts.ts";
 import type { Row } from "./schema.ts";
 import { availability as basic, isChanged as differs, isCounted, same, shown as saved, type Availability, type Values } from "./values.ts";
@@ -13,8 +12,6 @@ import { availability as basic, isChanged as differs, isCounted, same, shown as 
 export interface World {
   values: Values;
   facts: Known;
-  /** The older engine for RX 6000 cards is installed. */
-  rx6000: boolean;
 }
 
 /** An area's rules. Undefined: this area has nothing to say about the row. */
@@ -31,14 +28,14 @@ export interface Rules {
   counts?(row: Row, world: World): boolean | undefined;
 }
 
-const all: readonly Rules[] = [hardware, play, fixes, addons, neural, shaders];
+const all: readonly Rules[] = [hardware, play, fixes, addons, neural];
 
 export function availability(row: Row, world: World): Availability {
   for (const rules of all) {
     const own = rules.availability?.(row, world);
     if (own) return own;
   }
-  return basic(row, world.values, world.rx6000);
+  return basic(row, world.values);
 }
 
 /** Those of a row's choices that can be picked now. */

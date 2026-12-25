@@ -23,7 +23,7 @@ foreach ($name in 'Test-WantOldEngine', 'Test-Rx6000Package', 'Test-OldEngine', 
     'Get-ProfileDisplay', 'Get-Series', 'Get-SeriesProfile', 'Get-Profile', 'Get-ThemeHex', 'Resolve-AmdNrQuick', 'Get-LinkedFrameGen',
     'Set-RadeonLighting', 'Test-MeshGuardGpu', 'Set-UploadPolicy', 'Set-StreamPolicy', 'Get-LensEffectsIssue', 'Set-LensEffects',
     'Get-IntelModel', 'Get-CpuWorkerPlan', 'Get-CpuBalance', 'Set-ReflectionSettings', 'Get-UltrawideSize', 'Get-GameDisplay',
-    'Get-GameResolution', 'Get-GameUltrawide', 'Get-GameQuality', 'Get-GameFsrVersion', 'Set-FrameGenKey', 'Get-Launch', 'Get-LaunchPreview') {
+    'Get-GameResolution', 'Get-GameUltrawide', 'Get-GameQuality', 'Get-GameFsrVersion', 'Set-FrameGenKey', 'Get-Launch', 'Get-LaunchPreview', 'Protect-ReportSecrets') {
     $text = (Find-Function $name).Extent.Text
     if ($swaps[$name]) {
         $from, $to = $swaps[$name]
@@ -46,7 +46,6 @@ $FlareEngines = @{}
 function New-Item { }
 function Set-Content { param($LiteralPath, $Encoding, [Parameter(ValueFromPipeline)]$Value) process { $script:trial += "$Value" } }
 function Test-WindowsHdr { $script:testHdr }
-function Protect-ReportSecrets($text) { $text }
 
 $json = [IO.File]::ReadAllLines($Cases)
 $given = $json[0] | ConvertFrom-Json

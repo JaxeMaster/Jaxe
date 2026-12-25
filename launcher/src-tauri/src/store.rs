@@ -21,6 +21,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// A file changed this recently may still be being written: `Set-Content` empties it first and fills it after.
 const SETTLED: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(40);
+/// Keys that `jaxe.ps1` gets with the tester login (pull request #659). Private, so no snapshot has them.
+const NEWER: [&str; 1] = ["TesterName"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,9 +105,10 @@ impl Store {
         self.write(&changes)
     }
 
-    /// Saves settings of the launcher's own accord: any key of the schema, also those the window may not set.
+    /// Saves settings of the launcher's own accord: any key of the schema and of `NEWER`, also those the window may not set.
     pub fn put(&self, changes: &[(&str, &str)]) -> Result<Snapshot, SaveError> {
-        let known = |key: &str| schema().defaults.iter().any(|(k, _)| k == key);
+        let known =
+            |key: &str| NEWER.contains(&key) || schema().defaults.iter().any(|(k, _)| k == key);
         let one_line = |value: &str| !value.contains(['\r', '\n']);
         if !changes.iter().all(|(k, v)| known(k) && one_line(v)) {
             return Err(SaveError::Refused);
@@ -153,6 +156,12 @@ impl Store {
             *known = Some(Settings::read(&doc));
         }
         known.clone()
+    }
+
+    /// A line of the file as it is, also of a key the schema does not know.
+    pub fn raw(&self, key: &str) -> Option<String> {
+        let bytes = read(&self.path).ok().flatten()?;
+        Document::decode(&bytes).get(key).map(str::to_owned)
     }
 
     pub fn exists(&self) -> bool {

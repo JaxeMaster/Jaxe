@@ -2,9 +2,12 @@
 //! also here, for the console and for files that are read by people who help.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
+use regex::{Captures, Regex};
 use serde::Serialize;
+
+use crate::schema::schema;
 
 /// A key of `src/locales/en.json` or `src/strings/*.json`, and what goes into its `{0}`, `{1}`, ...
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -46,6 +49,22 @@ macro_rules! english_files {
     };
 }
 
+macro_rules! locales {
+    ($code:expr, $($name:literal),* $(,)?) => {
+        match $code {
+            $($name => Some(include_str!(concat!("../../src/locales/", $name, ".json"))),)*
+            _ => None,
+        }
+    };
+}
+
+/// The texts of a language other than English.
+fn locale(code: &str) -> Option<&'static str> {
+    locales!(
+        code, "de", "es", "fr", "ja", "ko", "pt", "ru", "tr", "zhs", "zht"
+    )
+}
+
 /// Every English text by its key in lower case.
 fn english() -> &'static HashMap<String, String> {
     static ENGLISH: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -67,14 +86,16 @@ fn english() -> &'static HashMap<String, String> {
             "strings/tune",
             "strings/reports",
         ];
-        files
-            .iter()
-            .flat_map(|file| {
-                serde_json::from_str::<HashMap<String, String>>(file).expect("a file of texts")
-            })
-            .map(|(key, text)| (key.to_lowercase(), text))
-            .collect()
+        files.iter().copied().flat_map(read).collect()
     })
+}
+
+/// The texts of a file by their keys in lower case.
+fn read(file: &str) -> impl Iterator<Item = (String, String)> {
+    let texts: HashMap<String, String> = serde_json::from_str(file).expect("a file of texts");
+    texts
+        .into_iter()
+        .map(|(key, text)| (key.to_lowercase(), text))
 }
 
 impl Text {
@@ -84,23 +105,53 @@ impl Text {
     }
 
     pub fn english(&self) -> String {
-        let mut text = english()
-            .get(&self.key.to_lowercase())
-            .cloned()
-            .unwrap_or_else(|| self.key.clone());
-        for (i, arg) in self.args.iter().enumerate() {
-            let value = match arg {
-                Arg::Plain(value) => value.clone(),
-                Arg::Text(text) => text.english(),
+        self.with(&HashMap::new())
+    }
+
+    /// In a language by the name `jaxe.ini` has for it, with English for what that has not. For the system's dialogs.
+    pub fn in_language(&self, name: &str) -> String {
+        let mut languages = schema().languages.iter();
+        let code = languages.find(|language| language.name.eq_ignore_ascii_case(name));
+        let texts: HashMap<String, String> = code
+            .and_then(|language| locale(&language.code))
+            .map(|file| read(file).collect())
+            .unwrap_or_default();
+        self.with(&texts)
+    }
+
+    /// Some texts of the PowerShell launcher have a format in a place, `{0:F1}`. The values already have it.
+    fn with(&self, texts: &HashMap<String, String>) -> String {
+        static PLACE: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"\{([0-9]+)(?::[^}]*)?\}").expect("a valid pattern"));
+        let key = self.key.to_lowercase();
+        let text = texts.get(&key).or_else(|| english().get(&key));
+        let value =
+            |place: &Captures| match place[1].parse().ok().and_then(|i: usize| self.args.get(i)) {
+                Some(Arg::Plain(value)) => value.clone(),
+                Some(Arg::Text(text)) => text.with(texts),
+                None => place[0].to_owned(),
             };
-            text = text.replace(&format!("{{{i}}}"), &value);
-        }
-        text
+        PLACE
+            .replace_all(text.unwrap_or(&self.key), value)
+            .into_owned()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_language_has_its_texts_and_english_for_the_rest() {
+        for language in &super::schema().languages {
+            let name = &language.name;
+            let folder = text!("msg.pickCache", &"D").in_language(name);
+            let is_english = folder == text!("msg.pickCache", &"D").english();
+            assert_eq!(is_english, name == "English", "{name}");
+            assert!(folder.contains('D') && !folder.contains("{0}"), "{folder}");
+            assert_eq!(text!("app.ok").in_language(name), "OK");
+        }
+        assert_eq!(text!("ui.btn.no").in_language("Klingon"), "No");
+    }
+
     #[test]
     fn a_text_has_its_english_with_the_values_filled_in() {
         assert_eq!(text!("ui.btn.Yes").english(), "Yes");
@@ -108,6 +159,11 @@ mod tests {
         assert_eq!(text.english(), "Changed outside this window: No");
         assert!(text.exists() && !text!("no.such.text").exists());
         assert_eq!(text!("no.such.text").english(), "no.such.text");
+        let text = text!("msg.commitSample", "{1:F1}", &2.5);
+        assert_eq!(
+            text.english(),
+            "System commit near the refusal was {1:F1} of 2.5 MiB."
+        );
         assert_eq!(
             serde_json::to_string(&text!("a", &3, text!("b"))).unwrap(),
             r#"{"key":"a","args":["3",{"key":"b","args":[]}]}"#

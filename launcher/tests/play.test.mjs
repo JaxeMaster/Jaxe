@@ -20,7 +20,7 @@ test("a row goes back to the profile's value where it has one, else to the launc
   for (const { row } of rows.values()) {
     const expected = row.key === "Extra" ? "" : row.choices.includes("Profile") ? "Profile" : defaults[row.key];
     // Theme and Language are never reset, and the list shows a language by another name than the file.
-    if (row.key !== "Language") assert.equal(baseOf(row, { values: defaults, facts: {}, rx6000: false }), expected, row.key);
+    if (row.key !== "Language") assert.equal(baseOf(row, { values: defaults, facts: {} }), expected, row.key);
   }
 });
 

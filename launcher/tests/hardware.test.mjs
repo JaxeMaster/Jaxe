@@ -9,7 +9,7 @@ import { defaults, rows, schema } from "../src/state/schema.ts";
 const row = (key) => rows.get(key).row;
 const newest = { old: false, lens: true, flare: true };
 const older = { old: true, lens: false, flare: false };
-const world = (values, engine) => ({ values: { ...defaults, ...values }, facts: { engine }, rx6000: true });
+const world = (values, engine) => ({ values: { ...defaults, ...values }, facts: { engine } });
 
 test("the shader optimizer is off while Auto runs the older engine, and on with a newer one", () => {
   const optimizer = row("ShaderOptimizer");

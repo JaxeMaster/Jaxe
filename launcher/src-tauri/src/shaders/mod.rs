@@ -11,15 +11,13 @@ mod repair;
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::actions::{Refusal, Reply, input, reply};
 use crate::ctx::Ctx;
 use crate::job;
-use crate::launch::Run;
 use crate::process;
-use crate::start;
 
 pub use archive::{read as read_archive, tag as archive_tag, write as write_archive};
 pub use cache::initialize_cache;
@@ -37,22 +35,9 @@ pub(crate) fn idle() -> bool {
     process::none_runs(&process::ALL_ENGINES)
 }
 
-/// What the window knows about shaders: the `shaders` fact.
-#[derive(Serialize)]
-struct Fact {
-    /// The next launch uses the older engine for RX 6000 cards, which has no shader optimizer.
-    rx6000: bool,
-}
-
 pub fn begin(_: &Arc<Ctx>) {}
 
-pub fn refresh(ctx: &Arc<Ctx>) {
-    let settings = ctx.settings();
-    let hardware = ctx.machine.for_rules(&settings);
-    let engine = start::select_engine(&ctx.install, &hardware, &settings, Run::Preview);
-    let rx6000 = engine == ctx.install.rx6000_engine();
-    ctx.fact("shaders", &Fact { rx6000 });
-}
+pub fn refresh(_: &Arc<Ctx>) {}
 
 #[derive(Deserialize)]
 struct Which {

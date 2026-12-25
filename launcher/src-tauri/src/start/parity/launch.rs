@@ -345,23 +345,11 @@ fn the_engine_gets_the_environment_and_arguments_that_jaxe_ps1_gives_it() {
                 .filter(|p| p.extension().is_some_and(|e| e == "txt"));
             plain(&text(&found.next().unwrap()).unwrap(), place)
         };
-        let hidden = |ours: &str, theirs: &str| {
-            // MERGE: goes with `protect_secrets` of the reports area.
-            let end = theirs.strip_suffix("<redacted>");
-            match end.filter(|name| ours.starts_with(name)) {
-                Some(_) => theirs.to_owned(),
-                None => ours.to_owned(),
-            }
-        };
         let (own, mut other) = (notes(&place), notes(&twin));
         // Only outside Windows an empty variable is one.
         other = other.replace("JAXE_EMPTY=<redacted>\n", "");
-        let own: Vec<_> = own
-            .lines()
-            .zip(other.lines())
-            .map(|(a, b)| hidden(a, b))
-            .collect();
-        assert_eq!(own, other.lines().collect::<Vec<_>>(), "case {n}");
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(lines(&own), lines(&other), "case {n}");
         for file in [
             "local/jaxe/data/AB12/settings.ini",
             "local/jaxe/data/AB12/launcher-wrote.ini",

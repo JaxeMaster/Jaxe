@@ -1,9 +1,6 @@
 //! The jaxe launcher: a window over an install's `jaxe.ini`. It grows beside `release/jaxe.ps1` until it can replace
 //! it; `launcher/PORTING.md` says what is done.
 
-// TODO: goes when every area is there.
-#![allow(dead_code)]
-
 pub mod cli;
 pub mod ctx;
 pub mod files;

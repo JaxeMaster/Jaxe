@@ -5,8 +5,6 @@ import type { Changes } from "../state/values.ts";
 export interface Boot {
   /** The installed jaxe version, empty when unknown. */
   version: string;
-  /** The older engine for RX 6000 cards is installed. */
-  rx6000: boolean;
   /** Null when no install was found. */
   settings: Snapshot | null;
   /** What the backend already knows, by name. */

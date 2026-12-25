@@ -1537,6 +1537,7 @@ name = "jaxe-launcher"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "getrandom 0.4.4",
  "regex",
  "rfd",
  "same-file",

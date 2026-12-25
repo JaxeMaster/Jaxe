@@ -100,11 +100,6 @@ pub fn data_root(ctx: &Ctx) -> PathBuf {
     profiles::folders(&ctx.install).data
 }
 
-/// `$BackupRoot` of the active save profile.
-pub fn backup_root(ctx: &Ctx) -> PathBuf {
-    profiles::folders(&ctx.install).backups
-}
-
 /// `Get-ActiveIdentity`: `default` or the id of a save profile. Empty when the record cannot be read.
 pub fn active_identity(ctx: &Ctx) -> String {
     profiles::active_id(&ctx.install)

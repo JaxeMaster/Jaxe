@@ -7,15 +7,13 @@ import { join } from "node:path";
 import { before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { choiceText, setLanguage } from "../src/state/i18n.ts";
-import { availability, isChanged, visible } from "../src/state/rules.ts";
+import * as rules from "../src/state/rules.ts";
 import { defaults, rows, schema } from "../src/state/schema.ts";
 import { slide } from "../src/state/slide.ts";
 import { picked, resetChanges, shown } from "../src/state/values.ts";
 import { runScript } from "../tools/powershell.mjs";
 
 const row = (key) => rows.get(key).row;
-/** Rows that depend on the graphics card and the engine: src/areas/hardware/rules.ts. */
-const ofHardware = ["ShaderOptimizer", "D_global_illumination_quality", "LensEffects", "D_lens_flare_intensity", "StarburstStrength", "GhostStrength", "LensBloom", "LensPrecision", "LensExposure"];
 const inPages = (...pages) => [...rows.values()].filter(({ page }) => pages.includes(page.key)).map(({ row: own }) => own);
 
 /** Always the same numbers from 0 up to `end`. */
@@ -121,13 +119,12 @@ test("the same rows are there, can be used and count as changed in mixed situati
   const states = situations(40);
   const list = theirs.situations.flatMap(({ set, rows: real }, i) => {
     const { old, flare, starburst } = states[i];
-    const world = { values: { ...defaults, Extra: "", ...set }, facts: { engine: { old, flare, lens: starburst } }, rx6000: true };
+    const world = { values: { ...defaults, Extra: "", ...set }, facts: { engine: { old, flare, lens: starburst } } };
     return Object.entries(real)
-      .filter(([key]) => !ofHardware.includes(key))
       .map(([key, { value, enabled, visible: there, changed }]) => ({
         key,
         set,
-        ours: [shown(row(key), world.values), availability(row(key), world).enabled, visible(row(key), world), isChanged(row(key), world)],
+        ours: [rules.shown(row(key), world), rules.availability(row(key), world).enabled, rules.visible(row(key), world), rules.isChanged(row(key), world)],
         // There an ultrawide size counts only until the launcher is opened again.
         real: [value, enabled, there, changed || (key === "Resolution" && !!set.Ultrawide)],
       }));

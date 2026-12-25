@@ -13,6 +13,11 @@ export interface Card {
   text: string;
 }
 
+/** Tools that became something else than in the PowerShell launcher: the keys of their name and text. */
+const renamed: Record<string, readonly [name: string, text: string]> = {
+  "Tester Key": ["reports.testerLogin", "reports.testerAbout"],
+};
+
 /** The tools and fixes. */
 export function allCards(): Card[] {
   return [
@@ -21,8 +26,8 @@ export function allCards(): Card[] {
       id: `Tools/${name}`,
       group: has(`sec.${group}`) ? t(`sec.${group}`) : group,
       glyph,
-      name: t(`tool.${name}`),
-      text: t(`tooldesc.${name}`),
+      name: t(renamed[name]?.[0] ?? `tool.${name}`),
+      text: t(renamed[name]?.[1] ?? `tooldesc.${name}`),
     })),
     ...schema.fixes.map(({ key, icon: glyph }): Card => ({ page: "Fixes", id: `Fixes/${key}`, group: "", glyph, name: t(`fix.${key}.title`), text: t(`fix.${key}.desc`) })),
   ];

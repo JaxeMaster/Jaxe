@@ -304,12 +304,7 @@ fn difference(name: &str, there: &str, here: &str) -> Option<String> {
         return None;
     }
     let (a, b): (Vec<_>, Vec<_>) = (there.split(PART).collect(), here.split(PART).collect());
-    let at = (0..a.len().max(b.len())).find(|n| {
-        let (there, here) = (a.get(*n), b.get(*n));
-        // The secrets are the reports area's: its answer may hide what the script here does not.
-        let hidden = here.and_then(|line| line.strip_suffix("<redacted>"));
-        there != here && !hidden.is_some_and(|start| there.is_some_and(|t| t.starts_with(start)))
-    })?;
+    let at = (0..a.len().max(b.len())).find(|n| a.get(*n) != b.get(*n))?;
     let line = |list: &[&str]| {
         list.get(at)
             .map_or("nothing".to_owned(), |l| format!("{l:?}"))

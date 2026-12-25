@@ -1,7 +1,6 @@
 import type { Refusal } from "../../bridge/types.ts";
 import type { Text } from "../../state/i18n.ts";
 import type { PreviewArea, Stage } from "../preview.ts";
-import "./facts.ts";
 import type { Group } from "./storage.ts";
 
 const text = (key: string, ...args: (string | Text)[]): Text => ({ key, args });
@@ -29,7 +28,6 @@ async function activePack(stage: Stage, tool: string, pack: string): Promise<Tex
 }
 
 export const preview: PreviewArea = {
-  facts: { shaders: { rx6000: false } },
   actions: {
     inventory: () => groups,
     compile: (_, world) =>

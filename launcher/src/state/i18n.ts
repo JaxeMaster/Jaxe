@@ -51,10 +51,13 @@ function find(key: string): string | undefined {
 
 export const has = (key: string) => find(key) !== undefined;
 
-/** The text for a key with {0}, {1}, ... filled in. An unknown key shows as itself. */
+/**
+ * The text for a key with {0}, {1}, ... filled in. An unknown key shows as itself. Some texts of the PowerShell launcher
+ * have a format in a place, {0:F1}. The values already have it.
+ */
 export function t(key: string, ...values: (string | number)[]): string {
   const text = find(key) ?? key;
-  return values.length ? text.replace(/\{(\d+)\}/g, (all, n) => String(values[Number(n)] ?? all)) : text;
+  return values.length ? text.replace(/\{(\d+)(?::[^}]*)?\}/g, (all, n) => String(values[Number(n)] ?? all)) : text;
 }
 
 /** A text the backend names: its key and what goes into it, which can be texts again. */

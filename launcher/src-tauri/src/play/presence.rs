@@ -84,6 +84,11 @@ pub fn crashed(ctx: &Arc<Ctx>) {
     ctx.touch();
 }
 
+#[cfg(test)]
+pub fn is_crashed(ctx: &Ctx) -> bool {
+    matches!(lock(&ctx.play.presence.now).0, Some((State::Crashed, _)))
+}
+
 fn lock(now: &Mutex<Now>) -> std::sync::MutexGuard<'_, Now> {
     now.lock().unwrap_or_else(PoisonError::into_inner)
 }

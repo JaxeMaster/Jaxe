@@ -45,11 +45,10 @@ export interface ShellOptions {
   facts: FactStore;
   jobs: Jobs;
   version: string;
-  rx6000: boolean;
   start: Place;
 }
 
-export function openShell(host: HTMLElement, { bridge, frame, settings, facts, jobs, version, rx6000, start }: ShellOptions): Shell {
+export function openShell(host: HTMLElement, { bridge, frame, settings, facts, jobs, version, start }: ShellOptions): Shell {
   const stop = new AbortController();
   const { signal } = stop;
   const messages = toaster();
@@ -57,7 +56,7 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
   let query = "";
   let view: View | undefined;
 
-  const world = (): World => ({ values: settings.values, facts: facts.known, rx6000 });
+  const world = (): World => ({ values: settings.values, facts: facts.known });
 
   async function run<T>(name: string, input: unknown = null): Promise<T | undefined> {
     // The backend works with what jaxe.ini has.
@@ -86,6 +85,7 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
       const id = await run<number>(name, input);
       return typeof id === "number" && (await jobs.end(id));
     },
+    cancel: () => bridge.cancel(),
     tool: (name) => {
       const [tool] = each("tools", name);
       const why = tool?.blocked?.(app);
@@ -93,7 +93,6 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
       else messages.show(why ?? t("app.actionFailed"), "E946");
     },
     version,
-    rx6000,
     preview: bridge.preview,
     toast: messages.show,
     edit: (changes) => settings.edit(changes),

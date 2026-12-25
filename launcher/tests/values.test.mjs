@@ -69,13 +69,11 @@ test("theme and language are never counted or reset, other rows are", () => {
 
 test("rows that would do nothing are off and say why", () => {
   const quality = row("UpscaleQuality");
-  assert.deepEqual(availability(quality, { Upscaler: "Off" }, false), { enabled: false, resets: true });
-  assert.equal(availability(quality, { Upscaler: "FSR" }, false).enabled, true);
+  assert.deepEqual(availability(quality, { Upscaler: "Off" }), { enabled: false, resets: true });
+  assert.equal(availability(quality, { Upscaler: "FSR" }).enabled, true);
   const optimizer = row("ShaderOptimizer");
-  assert.equal(availability(optimizer, { Extra: "JAXE_A=1; jaxe_probe_opt=1" }, false).why, "probe.override");
-  assert.equal(availability(optimizer, { Extra: "JAXE_PROBE_OPTIONAL=1" }, false).enabled, true);
-  assert.equal(availability(optimizer, { Engine: "RX 6000 build" }, true).why, "probe.newest");
-  assert.equal(availability(optimizer, { Engine: "RX 6000 build" }, false).enabled, true);
+  assert.equal(availability(optimizer, { Extra: "JAXE_A=1; jaxe_probe_opt=1" }).why, "probe.override");
+  assert.equal(availability(optimizer, { Extra: "JAXE_PROBE_OPTIONAL=1" }).enabled, true);
 });
 
 test("a switch goes into Advanced switches once and the others stay", () => {

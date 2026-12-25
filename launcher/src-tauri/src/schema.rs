@@ -1,7 +1,7 @@
 //! What the launcher knows about its settings: `schema/settings.json`, made from `release/jaxe.ps1` by `pnpm
 //! sync`. The window reads the same file.
 
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 use serde::Deserialize;
 
@@ -55,6 +55,7 @@ pub struct Fix {
 #[derive(Deserialize)]
 pub struct Language {
     pub name: String,
+    pub code: String,
 }
 
 #[derive(Deserialize)]
@@ -159,9 +160,81 @@ pub fn user_switches(value: &str) -> String {
         .join(";")
 }
 
+/// `schema/places.json`: the switches of the engine whose value is a file or a folder.
+#[derive(Deserialize)]
+struct Places {
+    /// How their names end.
+    endings: Vec<String>,
+    /// Those with another name.
+    names: Vec<String>,
+}
+
+fn is_place(entry: &str) -> bool {
+    static PLACES: LazyLock<Places> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../schema/places.json")).expect("a valid list")
+    });
+    let (name, value) = entry.split_once('=').unwrap_or(("", entry));
+    // As `read_switches` in launch/plan.rs has it: a start knows more letters than those of a plain comparison.
+    let name = name.trim().to_uppercase();
+    let value = value.trim();
+    PLACES.endings.iter().any(|end| name.ends_with(end))
+        || PLACES.names.contains(&name)
+        || value.contains(['\\', '/', ':'])
+        || value.to_lowercase().ends_with(".dll")
+        || !value.is_empty() && value.chars().all(|c| c == '.')
+}
+
+/// The entries of Advanced switches that are not in `before` and name a file, a folder or an address. The engine loads
+/// and writes what they name, so the window alone cannot set them. `newPlaces` in src/state/values.ts is the same.
+pub fn new_places<'a>(before: &str, now: &'a str) -> Vec<&'a str> {
+    let known: Vec<&str> = before.split(';').map(str::trim).collect();
+    now.split(';')
+        .map(str::trim)
+        .filter(|entry| is_place(entry) && !known.contains(entry))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_switches_that_name_a_place_are_found() {
+        const BEFORE: &str = r"JAXE_VSYNC=1; JAXE_DATA_DIR=D:\jaxe";
+        for plain in [
+            "",
+            "JAXE_FRAME_RATE=60;JAXE_VSYNC=0",
+            r"JAXE_DATA_DIR=D:\jaxe;JAXE_A=x.y",
+            "JAXE_RECORD_FIRST=4;JAXE_MINIDUMPS=0;JAXE_CAPTURE_FRAMES=1,2",
+            "JAXE_FRAME_RATE=60.;JAXE_A=ı",
+        ] {
+            assert!(new_places(BEFORE, plain).is_empty(), "{plain}");
+        }
+        for place in [
+            r"JAXE_ULTRAWIDE_DLL=\\host\share\x.dll",
+            "jaxe_coop_dll = near.dll",
+            "JAXE_X=near.DLL",
+            "JAXE_LOG=c:log.txt",
+            "JAXE_CACHE_DIR=near",
+            r"JAXE_DATA_DIR=D:\other",
+            // `read_switches` makes the names upper case.
+            "JAXE_COOP_DıR=mods",
+            "JAXE_SCREENſHOTS=mods",
+            "JAXE_ULTRAWIDE_OPTıONS=mods",
+            "JAXE_X_ﬁLE=mods",
+            "JAXE_A=..",
+            "JAXE_A= . ",
+            "jaxe_shader_replace=near",
+            "JAXE_SHADER_SAVE=near",
+            "JAXE_SCREENSHOTS=near",
+            "JAXE_CAPTURE=near",
+            "JAXE_EMIT_DUMP=near",
+            "JAXE_UPLOAD_JOURNAL=near.bin",
+        ] {
+            let now = format!(r"JAXE_VSYNC=1; {place} ;JAXE_DATA_DIR=D:\jaxe");
+            assert_eq!(new_places(BEFORE, &now), [place.trim()], "{place}");
+        }
+    }
 
     #[test]
     fn the_window_never_sees_private_keys() {

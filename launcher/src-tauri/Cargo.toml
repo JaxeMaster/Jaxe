@@ -17,6 +17,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The system's random numbers, for the tester login.
+getrandom = "0.4"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -45,6 +47,7 @@ windows = { version = "0.62", features = [
 # Message boxes and file pickers without the launcher's window. The dialog plugin uses the same.
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 windows-sys = { version = "0.61", features = [
+    "Wdk_System_SystemServices",
     "Wdk_System_Threading",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",

@@ -434,7 +434,12 @@ fn an_unknown_or_half_profile_is_never_replaced_by_another() {
     let unavailable = |why: &str| {
         // Its own folder, or one that nobody uses. Never the default's.
         assert!(data_root(&world.test).starts_with(&home), "{why}");
-        assert!(backup_root(&world.test).starts_with(&home), "{why}");
+        assert!(
+            profiles::folders(&world.test.install)
+                .backups
+                .starts_with(&home),
+            "{why}"
+        );
         let error = Err(text!("saves.unavailable").into());
         assert_eq!(
             set_identity(&world.test, &active_identity(&world.test), false),

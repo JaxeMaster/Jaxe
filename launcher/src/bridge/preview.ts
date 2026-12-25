@@ -101,7 +101,7 @@ export function previewBridge(): Bridge {
     preview: true,
     boot: async () => {
       refresh();
-      return { version: "2026.12.24.1", rx6000: false, settings: snapshot(), facts: { ...facts } };
+      return { version: "2026.12.24.1", settings: snapshot(), facts: { ...facts } };
     },
     save: async (changes) => {
       if (refuse) throw refuse;

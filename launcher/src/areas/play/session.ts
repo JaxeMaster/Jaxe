@@ -4,13 +4,14 @@ import { h } from "../../dom.ts";
 import { note, panel } from "../../pages/parts.ts";
 import type { View } from "../../pages/row.ts";
 import { t } from "../../state/i18n.ts";
+import { flickerTip } from "../fixes/texts.ts";
 import type { Session } from "./facts.ts";
 import { dayAndClock, sessionTip } from "./texts.ts";
 
 const stat = (name: string, value: string, about: string, warn = false): HTMLElement =>
   h("div", {}, h("dt", {}, name), h("dd", { class: warn ? "play-stat warn" : "play-stat" }, value), h("dd", { class: "play-stat-about" }, about));
 
-function content(session: Session | null): HTMLElement[] {
+function content(session: Session | null, flicker: string | undefined): HTMLElement[] {
   if (!session) return [h("p", { class: "play-none" }, t("ui.lsNone"))];
   const { avg, busy, freezes, hitches } = session;
   const frozen =
@@ -26,21 +27,24 @@ function content(session: Session | null): HTMLElement[] {
       stat(t("ui.lsBusy"), busy ? t("play.fps", busy) : "-", t("ui.lsBusySub")),
       frozen,
     ),
-    note(sessionTip(session)),
+    note(flicker ?? sessionTip(session)),
   ];
 }
 
 export function sessionCard(app: App): View {
   const body = h("div", { class: "play-session" });
   let drawn: unknown;
+  let drawnTip: string | undefined;
   return {
     element: panel(t("sec.Last session"), body),
     sync: () => {
       const known = app.facts.known.lastSession;
       // Empty until the log is read, as reading a long one takes a moment.
-      if (!known || known === drawn) return;
+      const tip = flickerTip(app.facts.known);
+      if (!known || (known === drawn && tip === drawnTip)) return;
       drawn = known;
-      body.replaceChildren(...content(known.session));
+      drawnTip = tip;
+      body.replaceChildren(...content(known.session, tip));
     },
   };
 }
