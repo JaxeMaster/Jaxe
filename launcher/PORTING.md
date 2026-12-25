@@ -310,6 +310,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
       Recycle Bin, Windows asks. With `addons\<mod>\files` as a junction, only the junction goes.
 - [ ] *Add Mod* with a real mod, a single file and a zip: version and product are the ones Explorer shows, the game
       loads it at the next start and *Mod Order* turns it off. *Delete Mod* then removes its `.ini` and its folder too.
+- [ ] *Installed mods*: turn a mod off, start, and the game's log does not load it; on again, and it does. The rest of
+      `mods\order.ini` is as before. Delete one: the question names what goes, and the row goes.
 - [ ] Drag a mod from Explorer over the window and drop it, by hand: a sign says what the drop does, and the same dialog
       opens. A `.txt`, two files and a drop during a job do nothing and say why. The sign goes when the file leaves.
 - [ ] Neural Rendering: get each package, start with each renderer, import a real model file. Hold `bin\OptiScaler.dll`
@@ -495,6 +497,15 @@ What the player can notice, or what matters when both launchers work on one inst
   `quicksave.dll` and `order.ini` are refused, and so are mods the order cannot name (with `=` or `,`, or with `#`, `;`
   or a space at the start), names with letters that cannot be seen, and zips more than 32 folders deep. `mods\order.ini`
   stays the only switch, as in `jaxe.ps1`: nothing is moved to a folder for mods that are off.
+- **Installed mods** on the *Mods* page lists the files of the three folders the engine loads from, with a switch and
+  a delete button for the player's own, and a search once there are six. The switch is the mod's rule in
+  `mods\order.ini` and leaves the other lines and the remarks. The first switch of a mod without a rule writes one for
+  each mod that has none, so that they load in the same order as before. The list says why a mod does not load: one it
+  needs is off or missing, a file of the same name comes first, or the engine cannot read the order. Mods that Jaxe
+  puts there itself have no switch here: theirs are above. Neither has one that `ViceHook.dll` loads or that a file of
+  the same name hides, which can only be deleted. *Mod Order* and *Delete Mod* stay on *Tools*, as in `jaxe.ps1`.
+- **Find mods** on the same page is a list to search of mods that Jaxe does not install (`schema/discover.json`). It opens
+  a mod's page on GitHub in the browser and downloads nothing.
 - **Delete Mod** also removes what came with a mod that was added here (`Foo.ini`, `Foo\`), after the question named it.
   `<install>\addons\added-mods.json` has the record. A file that several added mods came with, such as a library, stays
   until the last of them goes. A new version with the same `.dll` and `.asi` files takes the old one's place. One that

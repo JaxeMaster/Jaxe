@@ -8,6 +8,7 @@ mod base;
 mod catalog;
 mod delete;
 mod kerosene;
+mod manage;
 mod mod_files;
 mod old;
 mod order;
@@ -186,6 +187,10 @@ struct Known {
     mods: Vec<KnownMod>,
     /// The file the player may add as a mod, once it was looked at.
     adding: Option<add::Plan>,
+    /// The mods in the folders.
+    installed: manage::List,
+    /// The mods of the list to find some that are there already, by their names in it.
+    found: Vec<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -210,6 +215,8 @@ pub fn refresh(ctx: &Arc<Ctx>) {
             menu_key: vise_menu::shown(&base),
             mods: mods.collect(),
             adding,
+            installed: manage::list(&base),
+            found: manage::there(&base),
         },
     );
 }
@@ -243,7 +250,7 @@ fn named(value: Value) -> Result<&'static pins::Mod, Refusal> {
     catalog::find(&input::<Key>(value)?.key).ok_or(Refusal::Unknown)
 }
 
-/// The place of a file in the list of Delete Mod.
+/// The place of a file in the list of Delete Mod, or its number in the list of the page.
 #[derive(Deserialize)]
 struct Id {
     id: usize,
@@ -337,6 +344,24 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
         "order" => reply(order::list(&base)?),
         "saveOrder" => {
             order::save(&base, &input::<Vec<order::Pick>>(value)?)?;
+            ctx.touch();
+            Ok(Value::Null)
+        }
+        "switchMod" => {
+            let done = manage::switch(&base, input(value)?);
+            // Also after a refusal: the list may be out of date.
+            refresh(ctx);
+            done.map(|()| Value::Null)
+        }
+        "deleteMod" => {
+            let file = manage::own_file(&base, input::<Id>(value)?.id).ok_or(Refusal::Unknown)?;
+            let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| {
+                delete::delete_file(&Base::of(ctx), ui, &file).map(|()| None)
+            };
+            Ok(job::start(ctx, "addons.deleteMod", work)?.into())
+        }
+        "openFound" => {
+            manage::open_page(&input::<Key>(value)?.key)?;
             Ok(Value::Null)
         }
         "files" => reply(delete::list(&base)?),

@@ -21,6 +21,9 @@ export class Element extends EventTarget {
   append(...children) {
     this.children.push(...children.filter(Boolean));
   }
+  insertBefore(child, next) {
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+  }
   replaceChildren(...children) {
     this.children = [];
     this.append(...children);

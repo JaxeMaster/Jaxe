@@ -29,8 +29,8 @@ test("every text the window and the backend ask for exists, and every own text i
   const asked = [...code.matchAll(/\b(?:t\(|text!\()\s*"([^"]+)"/g)].map((m) => m[1]);
   assert.ok(asked.length > 40);
   assert.deepEqual(asked.filter((key) => !has(key)), []);
-  // Keys put together at run time. theme.test.mjs looks at those of the themes, controls.test.mjs at those of the keys.
-  const built = /^(app\.(none|missing|unreadable)|sec\..+|themes\.(group|token|choice)\..+|controls\.(act|key|reserved)\..+)$/;
+  // Keys put together at run time. theme.test.mjs looks at those of the themes, controls.test.mjs at those of the keys, mods-page.test.mjs at the mods to find.
+  const built = /^(app\.(none|missing|unreadable)|sec\..+|themes\.(group|token|choice)\..+|controls\.(act|key|reserved)\..+|discover\..+)$/;
   assert.deepEqual(Object.keys(strings).filter((key) => !built.test(key) && !code.includes(`"${key}"`)), []);
 });
 

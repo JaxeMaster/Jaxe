@@ -299,3 +299,82 @@
     grid-area: needs;
   }
 }
+
+/* The mods in the folders, and the list to find some */
+.addons-own-head,
+.addons-find-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s10) var(--s12);
+}
+
+.addons-own-head .addons-about,
+.addons-own-notes .note {
+  margin-bottom: 0;
+}
+
+.addons-own-count {
+  flex: 1 1 220px;
+}
+
+.addons-find {
+  flex: 1 1 220px;
+}
+
+.addons-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+}
+
+.addons-kind[aria-pressed="true"],
+.addons-kind[aria-pressed="true"]:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.addons-own-notes:not(:empty) {
+  display: grid;
+  gap: var(--s10);
+  margin-top: var(--s14);
+}
+
+.addons-installed {
+  margin: var(--s6) 0 calc(-1 * var(--s8));
+  padding: 0;
+  list-style: none;
+}
+
+.addons-installed + *,
+.addons-own-head ~ .addons-about {
+  margin: var(--s10) 0 0;
+}
+
+.addons-own.off .item-title {
+  color: var(--muted);
+}
+
+.addons-own-why.warn {
+  color: var(--warn);
+}
+
+.addons-own .toggle-text {
+  min-width: 24px;
+}
+
+.addons-own > .action-row,
+.addons-own .action-row {
+  flex-wrap: nowrap;
+}
+
+.addons-by {
+  color: var(--faint);
+}
+
+.addons-found {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4) var(--s10);
+}

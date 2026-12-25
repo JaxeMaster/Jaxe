@@ -4,6 +4,7 @@
 mod add;
 mod delete;
 mod faults;
+mod manage;
 mod parity;
 mod together;
 

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use super::add::Staged;
+use super::manage::Known;
 use crate::ctx::Ctx;
 use crate::text;
 use crate::text::{Arg, Text};
@@ -79,6 +80,8 @@ pub struct Session {
     pub order: Vec<String>,
     /// The files of the open Delete Mod dialog, which names them in the same way.
     pub files: Vec<PathBuf>,
+    /// The files of the list on the Mods page.
+    pub known: Known,
     /// The copy of a file that the player may add as a mod, while the page shows what it is.
     pub adding: Option<Arc<Staged>>,
     /// How many such copies there were: the number of the next one names it.

@@ -1,0 +1,11 @@
+[
+  { "id": "fp-drivecam", "name": "FP Drivecam", "repo": "reqlay/fp-drivecam", "file": "fp_drivecam.dll", "folder": "mods" },
+  { "id": "sumonoir-achievements", "name": "SumoNoir Achievements", "repo": "Sumo1433/SumoNoir-Achievements", "file": "Achievements.dll", "folder": "mods" },
+  { "id": "vimenu", "name": "VImenu", "repo": "PEVsufferer/VImenu", "file": "VImenu.asi", "folder": "mods" },
+  { "id": "modmee-character-editor", "name": "Modmee Character Editor", "repo": "Modmee/modmee-character-editor", "file": "modmee.asi", "folder": "plugins" },
+  { "id": "simple-camera", "name": "Simple Camera", "repo": "crxhvrd/simplecameraVI", "file": "SimpleCamera.asi", "folder": "plugins" },
+  { "id": "quicksilvervi", "name": "QuicksilverVI", "repo": "ApolloVulpez/QuicksilverVI", "file": "quicksilver.asi", "folder": "plugins" },
+  { "id": "open-all-interiors", "name": "Open All Interiors", "repo": "AvixWinner/open-all-interiors", "file": "open_access.luau", "folder": "scripts" },
+  { "id": "flying-cars", "name": "Flying Cars", "repo": "iMex6K/FlyingCarsGTAVI", "file": "FlyingCars.luau", "folder": "scripts" },
+  { "id": "lightbar", "name": "Lightbar", "repo": "keiranross/lightbar", "file": "lightbar.luau", "folder": "scripts" }
+]

@@ -9,6 +9,8 @@ import { openDeleteMod } from "./delete.ts";
 import { followDrags } from "./drag.ts";
 import type {} from "./facts.ts";
 import { under } from "./mods.ts";
+import { findCard } from "./find.ts";
+import { installedCard } from "./installed.ts";
 import { openModOrder } from "./order.ts";
 import { withMenuKey } from "./rules.ts";
 
@@ -31,7 +33,7 @@ const tools: Record<string, Tool> = {
 };
 
 export const area: Area = {
-  below: { "Mods/Mods and content": [addCard] },
+  below: { "Mods/Mods and content": [installedCard, addCard], "Mods/Community mods": [findCard] },
   under,
   tools,
   start: (app, signal) => {

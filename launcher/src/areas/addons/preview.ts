@@ -2,7 +2,7 @@ import catalog from "../../../schema/addons.json" with { type: "json" };
 import type { Refusal } from "../../bridge/types.ts";
 import type { Text } from "../../state/i18n.ts";
 import type { PreviewArea, Stage, World } from "../preview.ts";
-import type { AddPlan, KnownMod } from "./facts.ts";
+import type { AddPlan, InstalledMod, KnownMod } from "./facts.ts";
 
 const text = (key: string, ...args: Text["args"]): Text => ({ key, args });
 
@@ -32,7 +32,35 @@ let files = [
   "C:\\Games\\jaxe\\mods\\vehicle-names.dll",
   "C:\\Games\\jaxe\\bin\\mods\\a-mod-with-a-name-that-is-much-longer-than-the-names-of-most-other-mods.dll",
   "C:\\Users\\Player\\AppData\\Local\\jaxe\\mods\\prone-firing.asi",
+  "C:\\Users\\Player\\AppData\\Local\\jaxe\\mods\\vehicle-names.dll",
+  "C:\\Games\\jaxe\\mods\\quicksave.dll",
 ];
+
+const numbers: string[] = [];
+const numberOf = (path: string): number => (numbers.includes(path) ? numbers.indexOf(path) : numbers.push(path) - 1);
+
+/** manage::list in src-tauri/src/addons, for the sample files. */
+function installed(): InstalledMod[] {
+  return files.map((path) => {
+    const name = path.split("\\").at(-1)!;
+    const rule = order.find((one) => one.name === name);
+    const [jaxes, hidden] = [name === "quicksave.dll", files.find((one) => one.endsWith(`\\${name}`)) !== path];
+    const on = rule?.on ?? true;
+    const out = rule?.needs && !order.find((one) => one.name === rule.needs)?.on ? rule.needs : undefined;
+    return {
+      id: numberOf(path),
+      name,
+      folder: path.includes("AppData") ? "shared" : path.includes("\\bin\\") ? "bin" : "mods",
+      size: 40_000 + name.length * 91_000,
+      version: name.startsWith("night") ? "2.0.1.0" : "",
+      product: name.startsWith("night") ? "Night Traffic" : "",
+      on: jaxes || hidden ? null : on,
+      why: jaxes ? text("addons.own.jaxe") : hidden ? text("addons.own.hidden") : on && out ? text("addons.own.needs", out) : null,
+      loads: !hidden && on && !out,
+      own: !jaxes,
+    };
+  });
+}
 
 /** A look at a zip that has all a mod can come with. */
 const sample: Omit<AddPlan, "id"> = {
@@ -73,7 +101,7 @@ const update = (name: string, end: Text) => (_: never, world: World) =>
   });
 
 export const preview: PreviewArea = {
-  refresh: (world) => world.fact("addons", { menuKey: "F5", mods: catalog.mods.map(({ key }) => mod(world, key)), adding }),
+  refresh: (world) => world.fact("addons", { menuKey: "F5", mods: catalog.mods.map(({ key }) => mod(world, key)), adding, installed: { mods: installed(), broken: null, stops: false }, found: ["fp-drivecam"] }),
   actions: {
     mod: ({ key }: { key: string }, world) => mod(world, key),
     update: ({ key }: { key: string }, world) => {
@@ -109,9 +137,27 @@ export const preview: PreviewArea = {
         files = files.filter((one) => one !== file);
       });
     },
+    switchMod: ({ id, on }: { id: number; on: boolean }, world) => {
+      const name = numbers[id]?.split("\\").at(-1);
+      if (name === undefined) throw { kind: "unknown" } satisfies Refusal;
+      const rule = order.find((one) => one.name === name);
+      if (rule) rule.on = on;
+      else order = [...order, { name, on, needs: "" }];
+      preview.refresh!(world);
+    },
+    deleteMod: ({ id }: { id: number }, world) => {
+      const file = numbers[id];
+      if (file === undefined) throw { kind: "unknown" } satisfies Refusal;
+      return world.job("addons.deleteMod", async (stage) => {
+        await sure(stage, text("msg.deleteMod"), text("addons.file", file));
+        files = files.filter((one) => one !== file);
+      });
+    },
+    openFound: () => {},
     order: () => order,
-    saveOrder: (picks: { id: number; on: boolean; needs: string }[]) => {
+    saveOrder: (picks: { id: number; on: boolean; needs: string }[], world) => {
       order = picks.map(({ id, on, needs }) => ({ name: order[id]!.name, on, needs: needs.trim() }));
+      preview.refresh!(world);
     },
     pickMod: (_: never, world) =>
       world.job("addons.pickMod", async (stage) => {

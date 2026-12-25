@@ -31,7 +31,7 @@ pub fn list(base: &Base) -> Done<Vec<String>> {
 }
 
 /// The mods right in a folder: no links, and nothing of the folders below.
-fn mods_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
+pub fn mods_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut files = vec![];
     if folder.is_dir() {
         for entry in fs::read_dir(folder)? {
