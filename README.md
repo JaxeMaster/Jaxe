@@ -493,11 +493,20 @@ Choose **Try next game** and keep the launcher open. After restarting the game, 
 
 **Off** suspends tests and saved changes. **Aggressive** tries the suggested change on every eligible launch, including Medium global illumination when you selected Low. Resetting manual RT sun shadows still requires an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
 
-### Testing RX 7900 XT crashes during the dive
+### Testing RX 7900 XT hangs during the dive or while driving
 
-For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
+On Windows, select the **Newest** engine. In **System → Diagnostics → Advanced switches**, remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` so the dive mesh draws. The targeted workaround is **on by default for detected RDNA 3 and 3.5 adapters**. Restart after changing a setting and replay the same section.
 
-This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
+| Setting | What changes |
+|---|---|
+| `JAXE_AMD_LOD_FIX=0` | Turn off the workaround for comparison. |
+| Unset, `JAXE_AMD_LOD_FIX=auto` or `JAXE_AMD_LOD_FIX=rdna3` | On RDNA 3, four pixel shaders skip the fade between detail levels for trees, water, world materials and ropes or carpet. The rope and carpet shader keeps its cutout test. |
+| `JAXE_AMD_LOD_FIX=all` | If the same hang persists, extend the RDNA 3 workaround to nine more fade shaders. |
+| `JAXE_AMD_LOD_FIX=1` | The original Windows AMD experiment skips fading in three shaders, including cables. |
+
+Both RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable fade and turn off conservative rasterization for one cable draw type. The indirect mesh guard stays at your chosen setting. Custom shaders take precedence.
+
+Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 
 ### Testing a missing red dot on AMD
 
