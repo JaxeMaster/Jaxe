@@ -4,10 +4,11 @@ The next jaxe launcher: a Rust backend and a TypeScript window in Microsoft Edge
 PowerShell launcher, `release/jaxe.ps1`. Until then both can be used on the same install and the same `jaxe.ini`, and
 `jaxe.ps1` stays the reference for what a setting does.
 
-**State:** all pages, tools and command-line parameters of `jaxe.ps1` are here and tested on macOS, mostly by running the
-functions of `jaxe.ps1` on the same input. **It has not run on Windows yet.** [PORTING.md](PORTING.md) says where each
-part is, what is different on purpose, and which [checks on Windows](PORTING.md#checks-on-windows) are open. Until they
-are done, use it with a copy of an install. It is not in the release zip.
+**State:** all pages, tools and command-line parameters of `jaxe.ps1` are here, tested on macOS and Windows 11, mostly by
+running the functions of `jaxe.ps1` on the same input. Playing the game with it is hardly tested yet.
+[PORTING.md](PORTING.md) says where each part is, what is different on purpose, and which
+[checks on Windows](PORTING.md#checks-on-windows) are open. Until they are done, use it with a copy of an install. It is
+not in the release zip.
 
 ## Run it
 
@@ -37,7 +38,9 @@ echo %ERRORLEVEL%
 $p = Start-Process .\jaxe-launcher.exe -ArgumentList '-NoGui' -PassThru; $null = $p.Handle; $p.WaitForExit(); $p.ExitCode
 ```
 
-`Start-Process -Wait` would also wait for the game that `-NoGui` starts.
+`Start-Process -Wait` would also wait for the game that `-NoGui` starts. What it prints goes into a file with
+`start "" /b /wait jaxe-launcher.exe -NoGui -PreviewLaunch > plan.txt` in a command prompt, and with
+`.\jaxe-launcher.exe -NoGui -PreviewLaunch | Set-Content plan.txt` in PowerShell, where `>` writes nothing.
 
 **Coding assistants.** With `-Mcp Read`, `Settings` or `Play` the program is an MCP server on standard input and output, for
 Claude Code, Codex and others. Players add it on the System page. [MCP.md](MCP.md) says what an assistant can do and see.

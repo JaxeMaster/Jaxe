@@ -6,9 +6,9 @@ at `af5bd66` unless another file is named; the function names outlive them. The 
 [vicity's launcher](https://github.com/saka-at/vicity) (`launcher/src-tauri/src`, or `launcher/src` for `.ts`) that
 ported the same thing. The projects have diverged: settings, launch and game code here come from `jaxe.ps1` itself.
 
-**Done** means: ported and tested on macOS, where most tests run the functions of `jaxe.ps1` on the same input and
-compare. The list of what only Windows can show is in [Checks on Windows](#checks-on-windows); none of it has been done
-yet. **Open**: not started.
+**Done** means: ported and tested, mostly by running the functions of `jaxe.ps1` on the same input and comparing, on
+macOS and on Windows 11. What still needs the real game, a mouse or another PC is in
+[Checks on Windows](#checks-on-windows). **Open**: not started.
 
 ## Pages
 
@@ -203,7 +203,7 @@ After `pnpm sync` with #659, use its texts (`lg.*`, `msg.reportBadKey`) in place
 
 ## What is left
 
-1. The [checks on Windows](#checks-on-windows).
+1. The open [checks on Windows](#checks-on-windows).
 2. **Packaging**: build the launcher in the release workflow, put it into the release zip beside `jaxe.ps1`, sign or
    list its hash like the other programs. `updates` replaces every file a release has, so nothing else is needed for
    later versions.
@@ -212,23 +212,28 @@ After `pnpm sync` with #659, use its texts (`lg.*`, `msg.reportBadKey`) in place
 
 ## Checks on Windows
 
-The code was written and tested on macOS; the parts for Windows alone are compiled and linted for it, but have never run.
-Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and note what does not in an issue.
+Ticked: done on 25 December 2026 on one Windows 11 PC with one screen at 100 %, with made-up installs and small programs
+in place of the engine. The rest needs the real game, a mouse, or another PC. Use a **copy** of an install and of
+`%LOCALAPPDATA%\jaxe`. Tick what works, and note what does not in an issue.
 
 **First of all**
 
-- [ ] `pnpm test` and `cargo test` in `src-tauri`, once with Windows PowerShell 5.1 and once with PowerShell 7. This
+- [x] `pnpm test` and `cargo test` in `src-tauri`, once with Windows PowerShell 5.1 and once with PowerShell 7. This
       also runs the tests only Windows has: junctions, files held open, replacing a running program.
-- [ ] `pnpm tauri build --no-bundle`, then start the program in the copy of the install. Close, minimise, maximise, snap
-      and resize the window, also at 150 % and 200 % scaling and with a Windows contrast theme.
-- [ ] Close and reopen: same place and size, also maximised, on a second screen with another scaling, and after that
-      screen is gone. Then open the same install in `jaxe.ps1`.
+- [x] `pnpm tauri build --no-bundle`, then start the program in the copy of the install. Close, minimise, maximise and
+      restore the window. All pages in English and German, down to 680x440 and with *UI scale* at 150 %.
+- [ ] Move, snap and resize the window with the mouse, also at 150 % and 200 % scaling and with a Windows contrast theme.
+- [x] Close and reopen: same place and size, also after closing it maximised. A place outside the screen is corrected.
+- [ ] The same on a second screen with another scaling, and after that screen is gone. Then open the same install in
+      `jaxe.ps1`.
 
 **This PC**
 
-- [ ] Compare graphics card, VRAM, RAM, threads, processor and every line of ReBAR *Details* with `jaxe.ps1`, with
-      Automatic profiles on Classic and on Updated.
-- [ ] Without `jaxe.ini`: the first start makes the file `jaxe.ps1` would make.
+- [x] Compare graphics card, VRAM, RAM, threads, processor and every line of ReBAR *Details* with `jaxe.ps1`, with
+      Automatic profiles on Classic and on Updated. `cargo test --test this_pc` does it for the PC it runs on; set
+      `JAXE_TEST_ENGINE` to a `jaxe.exe` for the *Details*.
+- [ ] The same on other PCs: NVIDIA, Intel, two graphics cards.
+- [x] Without `jaxe.ini`: the first start makes the file `jaxe.ps1` would make, byte for byte.
 - [ ] Resolution on Monitor on a scaled screen, and HDR on Auto with Windows HDR on and off: same summary, same
       `JAXE_HDR` in *Copy Launch Info* of both launchers. Paste that text into an editor.
 - [ ] On a Radeon RX 400 or 500: Play shows its own profile with a badge; picking *RX 6000* and then it again gives
@@ -240,6 +245,9 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 
 **Starting the game**
 
+- [x] With a program in place of the engine: its switches, arguments and folder, the exit code in
+      `logs\launcher\play-history.csv`, F10 changes taken over, a restart from F10, and a launcher closed and opened
+      during the game. For 39 settings files `-PreviewLaunch` prints what `jaxe.ps1` prints.
 - [ ] Play: the window hides and comes back at the end; `logs\launcher\play-history.csv` has the exit code. Compare
       `logs\settings-*.txt` with one of `jaxe.ps1` for the same settings.
 - [ ] Type `JAXE_LOG=C:\x` into Advanced switches: one question from Windows at Enter, none while typing. *Cancel* takes
@@ -247,8 +255,9 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 - [ ] Change settings in F10 and end the game: the launcher takes them over. Restart from F10: the window follows the new
       game, without a crash question.
 - [ ] Set the engine to *RX 6000 build* and play. A DualSense: the notes list `JAXE_SDL_PATH`.
-- [ ] `start "" /wait jaxe-launcher.exe -NoGui` in a command prompt, and `-NoGui -PreviewLaunch`, `-Tune 60`,
-      `-NoGui -Benchmark` and `-NoGui -PortableSave Export` from a prompt, PowerShell and a shortcut.
+- [x] `-NoGui -PreviewLaunch` in a command prompt, Windows PowerShell and PowerShell 7: output, waiting and exit codes.
+      `-NoGui -Benchmark` and `-NoGui -PortableSave Export` once each.
+- [ ] `start "" /wait jaxe-launcher.exe -NoGui` with the game, `-Tune 60`, and a start from a shortcut.
 - [ ] Tune at 60 fps from Play: the game closes after each step; check the report, the saved settings and *Undo*. Close
       the launcher during a step. Run the benchmark, and cancel one.
 - [ ] Fixes, on a Radeon card: *Try next game*, play, keep it, play, undo it. `jaxe.ps1` shows the same states.
@@ -260,23 +269,25 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 - [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
       multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
       `bin\D3D12\D3D12Core.dll`.
-- [ ] *Delete* on a mod's files: they are in the Recycle Bin and can be restored. Hold a file open in another program:
-      Windows says so, and after *Cancel* the file is still listed. Delete a whole mod while a file in `bin\plugins` is
-      held: "Could not remove all files", and it works once the file is free. On a drive without a Recycle Bin, Windows
-      asks. With `addons\<mod>\files` as a junction, only the junction goes.
+- [x] Delete a mod's file that another program holds open: Windows says so, and the file is still listed.
+- [ ] *Delete* on a mod's files: they are in the Recycle Bin and can be restored. Delete a whole mod while a file in
+      `bin\plugins` is held: "Could not remove all files", and it works once the file is free. On a drive without a
+      Recycle Bin, Windows asks. With `addons\<mod>\files` as a junction, only the junction goes.
 - [ ] Neural Rendering: get each package, start with each renderer, import a real model file. Hold `bin\OptiScaler.dll`
       open and press Play: the question names the program. Start once in `jaxe.ps1` with it off: all placed files are
       gone, and the other way round. An older package is updated in the background (BITS) and installed at a later start.
 - [ ] Shaders: compile, cancel, close the launcher during it; update, install local, roll back, repair; *Cache Storage*
       recycles into the Recycle Bin; move the cache to another drive and back, and cancel once.
-- [ ] *Create Desktop Shortcut*; deleted by hand, it stays away.
+- [ ] *Create Desktop Shortcut*; deleted by hand, it stays away. The first start leaves one alone that opens another
+      install.
 
 **Themes of your own**
 
 - [ ] Import each file of `themes/`, export one, choose a picture in the editor, delete a theme and restore it from the
       Recycle Bin. Edit the file in another editor: the window follows.
-- [ ] Turn on a theme with `"css": "* { display: none !important }"` and wait 15 seconds: the look before is back. Again
-      with Ctrl+Shift+F8, again at 150 % scaling, and once by starting with `-DefaultTheme`.
+- [x] Turn on a theme with `"css": "* { display: none !important }"` and wait 15 seconds: the look before is back. The
+      three examples of `themes/` look as they should, also after a restart.
+- [x] Ctrl+Shift+F8 during such a question, and a start with `-DefaultTheme`: the theme is off, its file is still there.
 - [ ] Sidebar on the right and Play bar on top at 150 % UI scale. With a Windows contrast theme, picture and `css` are
       gone. With *Animation effects* off in Windows nothing moves.
 - [ ] In the editor: Ctrl+Z inside a text box, the colour picker, closing the window with unsaved changes.
@@ -284,18 +295,19 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 
 **Coding assistants**
 
-- [ ] System, *AI assistants*: add to Claude Code and to Codex, change the level, remove. `claude mcp get jaxe` and
-      `codex mcp list` agree each time, also while the assistant runs, and everything else in their files is as before.
-- [ ] With an install in a folder with an umlaut, `&` or `%`. Move the folder: the card offers *Update*.
+- [x] Add to Claude Code and to Codex, change the level, remove, in empty configurations. Claude Code connects, Codex
+      lists it and starts it, and everything else in their files is as before. Also with an install in a folder with an
+      umlaut, `&` and `%`.
+- [ ] The same in a configuration that is used, while the assistant runs. Move the folder: the card offers *Update*.
 - [ ] Ask the assistant for a setting, let it change one, and see it in the open window. With `Play`: let it start the
       game, then close the assistant; the game goes on.
-- [ ] `start /wait jaxe-launcher.exe -Mcp x` ends with exit code 2.
+- [x] `start /wait jaxe-launcher.exe -Mcp x` ends with exit code 2 and says why.
 
 **Updates**, with a test release
 
+- [x] End the launcher at each step of an update and start it again: the old version or the new one, never a mix.
 - [ ] Switch to an older version and back. The launcher starts again each time, and `.jaxe-update` is gone after a moment.
-- [ ] Hold `bin\jaxe.exe` open and update: the previous version comes back. End the launcher in Task Manager during
-      "Replacing the files" and start it again: old version, with a message.
+- [ ] Hold `bin\jaxe.exe` open and update: the previous version comes back.
 
 **Reports**, against a relay of your own (`JAXE_REPORT_URL`)
 
@@ -348,6 +360,8 @@ What the player can notice, or what matters when both launchers work on one inst
   question of its own. *Cancel* also ends an upload. A crash whose question was not answered is asked about again, and so
   is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.
   `jaxe.ps1` counts it as handled before it sends or saves. *Cancel* once either has begun is final here too.
+- **Desktop shortcut.** The first start leaves a `jaxe.lnk` alone that opens another install which is still there.
+  `jaxe.ps1` replaces it. *Create Desktop Shortcut* replaces it in both.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
 - **Themes of your own**: JSON files in `%LOCALAPPDATA%\jaxe\themes` ([THEMES.md](THEMES.md)). `jaxe.ini` keeps the built-in
   theme they start from, which is what `jaxe.ps1` shows. A theme can only show pictures it holds itself. New `css` or
@@ -367,4 +381,7 @@ What the player can notice, or what matters when both launchers work on one inst
   says that it was skipped.
 - An OptiScaler DLL that `jaxe.ps1` left without its mark (closed at the wrong moment), of a version no package has any
   more, counts as the player's. The message names the file to remove.
+- Both launchers find a running game by the name `jaxe.exe`. With two installs, one can follow the other's game and ask
+  about a crash of it.
+- An install in a folder with a path of about 260 characters cannot start the game in either launcher.
 - `jaxe.ps1` takes no lock for add-ons. If it replaces VISE at the same moment as this launcher, they can collide.
