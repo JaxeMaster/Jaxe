@@ -257,16 +257,17 @@ struct Look {
     sure: bool,
 }
 
-/// A file was dropped on the window. Only Rust hears its path. One file with the ending of a mod is looked at, as if
-/// it had been picked; nothing is added by it.
 /// The launcher closes.
 pub fn end(ctx: &Arc<Ctx>) {
     add::end(ctx);
 }
 
+/// Files were dropped on the window. One file with the ending of a mod is looked at, as if it had been picked; nothing
+/// is added by it. While the page shows another it does nothing: one question after the other.
 pub fn dropped(ctx: &Arc<Ctx>, paths: &[PathBuf]) {
     if let [path] = paths
         && add::is_offered(path)
+        && Base::of(ctx).session().adding.is_none()
     {
         let path = path.clone();
         let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| add::pick(ctx, ui, Some(path));

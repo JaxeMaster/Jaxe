@@ -10,7 +10,8 @@ use super::super::{action, added, delete, dropped, order};
 use super::*;
 use crate::actions::Refusal;
 use crate::testing;
-use crate::ui::{Script, Stop};
+use crate::text::Text;
+use crate::ui::{Pick, Question, Script, Stop, Ui};
 
 const LIMITS: Limits = Limits {
     bytes: 1 << 20,
@@ -120,6 +121,7 @@ fn a_zip_is_added_from_the_folder_that_has_its_mod() {
             ("Foo 1.2/Foo/data.bin", "data"),
             ("Foo 1.2/Foo/more/deep.txt", "deep"),
             ("Foo 1.2/shared/mine.txt", "mine"),
+            ("Foo 1.2/empty/", ""),
         ],
     );
     let staged = look(&place, &zip).unwrap();
@@ -781,6 +783,10 @@ fn the_window_can_only_confirm_the_copy_it_was_shown() {
     wait();
     assert!(!root.join("mods").exists());
     assert_eq!(adding()["id"], id);
+    // Nor does a file that is dropped while the look at another is open take its place.
+    dropped(&test.ctx, &[picked(&place, "Bar.dll", "bar")]);
+    wait();
+    assert_eq!(adding()["id"], id);
 
     run("addMod", json!({ "id": id, "sure": true })).unwrap();
     wait();
@@ -808,6 +814,244 @@ fn the_window_can_only_confirm_the_copy_it_was_shown() {
     assert_eq!(adding()["id"], id);
     run("forgetMod", json!({ "id": id })).unwrap();
     assert_eq!(adding(), Value::Null);
+}
+
+/// Adds a zip with these files.
+fn add_zip(place: &Place, name: &str, files: Files) -> Done {
+    let staged = look(place, &zipped(place, name, files))?;
+    add::add(&place.base(), &Script::default(), &staged)
+}
+
+const A: Files = &[("A.asi", "a"), ("common.dll", "1"), ("A.ini", "a's")];
+const B: Files = &[("B.asi", "b"), ("common.dll", "2"), ("B.ini", "b's")];
+
+#[test]
+fn mods_that_share_a_file_stay_two_mods() {
+    let place = Place::new("add-shared");
+    let (root, base) = (place.root(), place.base());
+    add_zip(&place, "A.zip", A).unwrap();
+    let staged = look(&place, &zipped(&place, "B.zip", B)).unwrap();
+    let both = ("common.dll".to_owned(), "A.asi".to_owned());
+    assert_eq!(staged.plan.shared, [both]);
+    assert_eq!(staged.plan.replaces.len(), 1);
+    add::add(&base, &Script::default(), &staged).unwrap();
+    assert_eq!(record(&root)["added"].as_array().unwrap().len(), 2);
+
+    // B goes alone: what A came with stays, and so does the file both have.
+    let (done, told) = delete_listed(&base, "B.asi", 1);
+    assert_eq!(done, Ok(()));
+    let gone = |name: &str| told[0].contains(&root.join("mods").join(name).display().to_string());
+    assert!(gone("B.ini"), "{told:?}");
+    assert!(!gone("common.dll") && !gone("A.asi") && !gone("A.ini"));
+    assert_eq!(left(&root), ["mods/A.asi", "mods/A.ini", "mods/common.dll"]);
+    // Now it is A's alone.
+    assert_eq!(delete_listed(&base, "A.asi", 1).0, Ok(()));
+    assert!(left(&root).is_empty());
+
+    // The shared file itself goes without either mod, and the question names both.
+    add_zip(&place, "A.zip", A).unwrap();
+    add_zip(&place, "B.zip", B).unwrap();
+    let (done, told) = delete_listed(&base, "common.dll", 1);
+    assert_eq!(done, Ok(()));
+    assert!(
+        told[0].contains("A.asi") && told[0].contains("B.asi"),
+        "{told:?}"
+    );
+    assert_eq!(
+        left(&root),
+        ["mods/A.asi", "mods/A.ini", "mods/B.asi", "mods/B.ini"]
+    );
+    assert_eq!(delete_listed(&base, "A.asi", 1).0, Ok(()));
+    assert_eq!(left(&root), ["mods/B.asi", "mods/B.ini"]);
+}
+
+#[test]
+fn a_mod_does_not_take_the_other_files_of_one_it_shares_a_file_with() {
+    let place = Place::new("add-shared-take");
+    let root = place.root();
+    add_zip(&place, "A.zip", A).unwrap();
+    let thief = add_zip(
+        &place,
+        "B.zip",
+        &[("B.asi", "b"), ("common.dll", "2"), ("a.INI", "b's")],
+    );
+    assert_eq!(why(thief), "addons.add.owned");
+    assert_eq!(install(&root)["mods/A.ini"], "a's");
+    // The mod to delete first is the one of its own, not the file that others have too.
+    let other = Place::new("add-shared-named");
+    add_zip(
+        &other,
+        "Z.zip",
+        &[("z.asi", "z"), ("common.dll", "1"), ("z.ini", "")],
+    )
+    .unwrap();
+    add_zip(&other, "B.zip", B).unwrap();
+    let Err(Stop::Failed(lines)) = add_zip(&other, "C.zip", &[("C.asi", "c"), ("z.ini", "")])
+    else {
+        panic!("it was added")
+    };
+    let said = lines[0].english();
+    assert!(
+        said.contains("z.asi") && !said.contains("common.dll"),
+        "{said}"
+    );
+    // The same mod once more may replace all of its own.
+    add_zip(
+        &place,
+        "A.zip",
+        &[("A.asi", "a2"), ("common.dll", "3"), ("A.ini", "new")],
+    )
+    .unwrap();
+    assert_eq!(install(&root)["mods/A.ini"], "new");
+    assert_eq!(record(&root)["added"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_mod_that_is_gone_keeps_its_files_from_no_other() {
+    let place = Place::new("add-stale");
+    let root = place.root();
+    let foo: Files = &[("Foo.dll", "foo"), ("shared.ini", "foo's")];
+    let bar: Files = &[("Bar.dll", "bar"), ("shared.ini", "bar's")];
+    add_zip(&place, "Foo.zip", foo).unwrap();
+    assert_eq!(why(add_zip(&place, "Bar.zip", bar)), "addons.add.owned");
+    // As Delete Mod of the PowerShell launcher or the Explorer does it.
+    fs::remove_file(root.join("mods/Foo.dll")).unwrap();
+    add_zip(&place, "Bar.zip", bar).unwrap();
+    assert_eq!(install(&root)["mods/shared.ini"], "bar's");
+    let added = record(&root)["added"].clone();
+    assert_eq!(added.as_array().unwrap().len(), 1);
+    assert_eq!(added[0]["mods"], json!(["Bar.dll"]));
+
+    // Nor does a file that another mod has too keep an entry whose own mod is gone.
+    let place = Place::new("add-stale-shared");
+    add_zip(&place, "A.zip", A).unwrap();
+    add_zip(&place, "B.zip", B).unwrap();
+    fs::remove_file(place.root().join("mods/A.asi")).unwrap();
+    let c: Files = &[("C.asi", "c"), ("A.ini", "c's")];
+    add_zip(&place, "C.zip", c).unwrap();
+    assert_eq!(record(&place.root())["added"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_name_with_letters_that_cannot_be_seen_is_refused() {
+    let place = Place::new("add-hidden");
+    let root = place.root();
+    // The first reads as `Fooexe.dll` in a window that follows it.
+    for hidden in ['\u{202e}', '\u{200b}', '\u{feff}'] {
+        let single = picked(&place, &format!("Foo{hidden}lld.dll"), "mod");
+        assert_eq!(why(look(&place, &single)), "addons.add.hidden");
+        let inside = format!("Foo/read{hidden}me.txt");
+        let zip = zipped(&place, "hidden.zip", &[("Foo.dll", "mod"), (&inside, "x")]);
+        assert_eq!(why(look(&place, &zip)), "addons.add.hidden");
+        let named = zipped(&place, &format!("F{hidden}oo.zip"), &[("Foo.dll", "mod")]);
+        assert_eq!(why(look(&place, &named)), "addons.add.hidden");
+    }
+    assert!(whole(&root).is_empty());
+    // What the file says of itself is shown without them.
+    assert_eq!(add::tidy(" My\u{202e}\u{200b}\u{7} Mod "), "My Mod");
+    // Letters of any language are fine.
+    assert!(look(&place, &picked(&place, "Größe 車.dll", "mod")).is_ok());
+}
+
+#[test]
+fn a_record_that_cannot_be_read_is_kept_beside_the_new_one() {
+    let place = Place::new("add-damaged");
+    let root = place.root();
+    let copies = |root: &Path| {
+        let files = whole(root).into_iter();
+        let is_copy = |name: &str| name.starts_with("addons/added-mods-damaged-");
+        let files = files.filter(|(name, _)| is_copy(name));
+        files.map(|(_, text)| text).collect::<Vec<_>>()
+    };
+    tree(&root, &[("addons/added-mods.json", "{\"added\": [oh")]);
+    add_zip(&place, "A.zip", A).unwrap();
+    assert_eq!(copies(&root), ["{\"added\": [oh"]);
+    assert_eq!(record(&root)["added"].as_array().unwrap().len(), 1);
+    // A good one is not copied.
+    add_zip(&place, "B.zip", B).unwrap();
+    assert_eq!(copies(&root).len(), 1);
+}
+
+#[test]
+fn the_quick_save_mod_of_jaxe_is_left_alone() {
+    let place = Place::new("add-quicksave");
+    let (root, base) = (place.root(), place.base());
+    let own = picked(&place, "QuickSave.dll", "mine");
+    assert_eq!(why(look(&place, &own)), "addons.add.managed");
+    let named = r#"{"added":[{"mods":["Foo.dll","quicksave.dll"],"with":["quicksave.dll"]}]}"#;
+    tree(
+        &root,
+        &[
+            ("mods/quicksave.dll", "jaxe's"),
+            ("mods/Foo.dll", "mod"),
+            ("addons/added-mods.json", named),
+        ],
+    );
+    assert_eq!(delete_listed(&base, "Foo.dll", 1).0, Ok(()));
+    assert_eq!(left(&root), ["mods/quicksave.dll"]);
+}
+
+#[test]
+fn a_zip_with_endless_folders_or_the_same_name_in_two_cases_is_refused() {
+    let place = Place::new("add-deep");
+    let deep = |levels: usize| "a/".repeat(levels) + "x.txt";
+    let zip = |name: &str| zipped(&place, "deep.zip", &[("Foo.dll", "mod"), (name, "x")]);
+    assert_eq!(why(look(&place, &zip(&deep(15_000)))), "addons.add.zipDeep");
+    assert_eq!(why(look(&place, &zip(&deep(33)))), "addons.add.zipDeep");
+    assert!(look(&place, &zip(&deep(32))).is_ok());
+    assert_eq!(why(look(&place, &zip("foo.DLL"))), "addons.add.zipTwice");
+}
+
+#[test]
+fn a_cancel_ends_a_look_and_leaves_nothing() {
+    let place = Place::new("add-cancel");
+    let many: Vec<String> = (0..50).map(|n| format!("Foo/{n}.txt")).collect();
+    let mut many: Vec<(&str, &str)> = many.iter().map(|name| (name.as_str(), "x")).collect();
+    many.push(("Foo.dll", "mod"));
+    let zip = zipped(&place, "Foo.zip", &many);
+    // Given up at every point at which the look asks.
+    let mut points = 0;
+    loop {
+        let ui = Patience::new(points);
+        match add::stage_within(&place.base(), &ui, &zip, LIMITS) {
+            Err(stop) => assert_eq!(stop, Stop::Cancelled, "{points}"),
+            Ok(_) => break,
+        }
+        assert!(content(&place.root()).is_empty(), "{points}");
+        points += 1;
+    }
+    // While it unpacks and while it hashes, not only between the two.
+    assert!(points > 2 * 51, "{points}");
+}
+
+/// Somebody who gives up after so many looks at the progress.
+struct Patience(Script, std::sync::atomic::AtomicUsize);
+
+impl Patience {
+    fn new(looks: usize) -> Self {
+        Self(Script::default(), looks.into())
+    }
+}
+
+impl Ui for Patience {
+    fn step(&self, step: Text, part: Option<f64>) {
+        self.0.step(step, part);
+    }
+    fn ask(&self, question: Question) -> Option<usize> {
+        self.0.ask(question)
+    }
+    fn toast(&self, glyph: &'static str, text: Text) {
+        self.0.toast(glyph, text);
+    }
+    fn pick(&self, pick: Pick) -> Option<PathBuf> {
+        self.0.pick(pick)
+    }
+    fn cancelled(&self) -> bool {
+        let less = |left: usize| left.checked_sub(1);
+        let order = std::sync::atomic::Ordering::Relaxed;
+        self.1.fetch_update(order, order, less).is_err()
+    }
+    fn carry_on(&self) {}
 }
 
 #[cfg(windows)]

@@ -72,10 +72,23 @@ pub fn write_then(
 
 /// The SHA-256 in upper case, as `Get-FileHash` writes it.
 pub fn sha256(path: &Path) -> io::Result<String> {
+    sha256_while(path, &|| true)
+}
+
+/// What the `_while` functions say when they were told to stop.
+fn stopped() -> io::Error {
+    io::Error::other("stopped")
+}
+
+/// The same for a large file: ends with an error once `go_on` says no.
+pub fn sha256_while(path: &Path, go_on: &dyn Fn() -> bool) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 256 << 10];
     loop {
+        if !go_on() {
+            return Err(stopped());
+        }
         match file.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => hash.update(&buffer[..n]),
@@ -84,6 +97,28 @@ pub fn sha256(path: &Path) -> io::Result<String> {
         }
     }
     Ok(hash.finalize().iter().map(|b| format!("{b:02X}")).collect())
+}
+
+/// Copies up to one byte more than `most`, which tells the caller that there is more, and says how many it copied. Ends
+/// with an error once `go_on` says no.
+pub fn copy_while(
+    from: impl Read,
+    to: &mut impl Write,
+    most: u64,
+    go_on: &dyn Fn() -> bool,
+) -> io::Result<u64> {
+    let mut from = from.take(most.saturating_add(1));
+    let mut copied = 0;
+    loop {
+        if !go_on() {
+            return Err(stopped());
+        }
+        // A piece at a time, so that a large file can be stopped too.
+        match io::copy(&mut (&mut from).take(1 << 20), to)? {
+            0 => return Ok(copied),
+            piece => copied += piece,
+        }
+    }
 }
 
 /// A folder under the system's temporary one, removed with its content when dropped.
@@ -187,6 +222,26 @@ pub fn entry_path(name: &str) -> Option<PathBuf> {
         .then(|| name.split(['/', '\\']).collect())
 }
 
+/// Characters that show nothing but change how the text around them is laid out or read.
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{ffa0}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
+}
+
 /// Whether a part of `path` below `root` is a link, which would lead a write out of `root`.
 pub fn passes_link(root: &Path, path: &Path) -> bool {
     path.ancestors()
@@ -226,6 +281,11 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 /// Unpacks a zip into `to`. Refuses the whole zip for an entry outside the folder or a link, and once it has more than
 /// `limit` bytes. Writes through no link that is already in the folder.
 pub fn unzip(zip: &Path, to: &Path, limit: u64) -> io::Result<()> {
+    unzip_while(zip, to, limit, &|| true)
+}
+
+/// The same, which ends with an error once `go_on` says no.
+pub fn unzip_while(zip: &Path, to: &Path, limit: u64, go_on: &dyn Fn() -> bool) -> io::Result<()> {
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
     let mut archive = zip::ZipArchive::new(File::open(zip)?).map_err(io::Error::other)?;
     if has_name_twice(zip, &archive)? {
@@ -250,10 +310,7 @@ pub fn unzip(zip: &Path, to: &Path, limit: u64) -> io::Result<()> {
         }
         fs::create_dir_all(path.parent().unwrap_or(to))?;
         // Counted while writing: a zip may hold more than it says.
-        let written = io::copy(
-            &mut (&mut entry).take(left.saturating_add(1)),
-            &mut File::create(&path)?,
-        )?;
+        let written = copy_while(&mut entry, &mut File::create(&path)?, left, go_on)?;
         left = left
             .checked_sub(written)
             .ok_or_else(|| bad("the zip is too large"))?;

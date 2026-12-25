@@ -477,11 +477,17 @@ What the player can notice, or what matters when both launchers work on one inst
   to `<install>\mods`. `jaxe.ps1` has no such thing: there the file is copied by hand. The file is copied to
   `<install>\addons\jaxe-mod-add-*` first and shown with its size, version, product and SHA-256, and with what it would
   replace; it is added after a tick and a click, whole or not at all, and never while the game runs. Files of VISE,
-  Kerosene, multiplayer and the catalogue's mods, `order.ini` and names with `=` or `,` are refused. `mods\order.ini`
-  stays the only switch, as in `jaxe.ps1`: nothing is moved to a folder for mods that are off.
-  `<install>\addons\added-mods.json` records what came with a mod (`Foo.ini`, `Foo\`), and *Delete Mod* here removes
-  that too. `jaxe.ps1` does not read the record: its *Delete Mod* removes the one file and leaves the rest, and an
-  entry whose mod is gone is dropped here.
+  Kerosene, multiplayer and the catalogue's mods, `quicksave.dll` and `order.ini` are refused, and so are mods the order
+  cannot name (with `=` or `,`, or with `#`, `;` or a space at the start), names with letters that cannot be seen, and
+  zips more than 32 folders deep. `mods\order.ini` stays the only switch, as in `jaxe.ps1`: nothing is moved to a folder
+  for mods that are off.
+- **Delete Mod** also removes what came with a mod that was added here (`Foo.ini`, `Foo\`), after the question named it.
+  `<install>\addons\added-mods.json` has the record. A file that several added mods came with, such as a library, stays
+  until the last of them goes. A new version with the same `.dll` and `.asi` files takes the old one's place. One that
+  brings others too counts as another mod, and is refused while the old one still has a file of its own (`Foo.ini`) that
+  it would replace: delete the old one first. `jaxe.ps1` does not read the record: its *Delete Mod* removes the one file
+  and leaves the rest. An entry whose mods are gone keeps no other mod from being added, and goes when the record is next
+  written. A record that is damaged is kept as `added-mods-damaged-*.json` then.
 - **Keys and buttons** are changed on the *Controls* page. `jaxe.ps1` only opens `bindings.ini`. The names of the keys, the
   standard keys, the places of the file and its older versions are the engine's (`gameinput/mnk.rs`, `padcfg.rs`), and
   the tests read them from its source. A change touches the line of its action and nothing else. The page offers only

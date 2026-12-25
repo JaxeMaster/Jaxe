@@ -3,12 +3,13 @@
 //! Anyone can change the file, so nothing in it is trusted: `delete.rs` looks at every path again.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
 use super::base::Base;
-use crate::files::entry_path;
+use crate::files::{entry_path, stamp};
 
 const FILE: &str = "added-mods.json";
 
@@ -73,6 +74,22 @@ impl Package {
         self.mods.iter().any(|own| key(own) == key(name))
     }
 
+    /// A mod of it that is there, and not the one called `not`: one that none of the other packages in `all` has, if
+    /// there is one, as that is what a player knows it by.
+    pub fn there(&self, base: &Base, not: &str, all: &[Self]) -> Option<&String> {
+        let is_there = |name: &&String| key(name) != key(not) && base.mods().join(name).is_file();
+        let is_own = |name: &&String| !all.iter().any(|p| p != self && p.has_mod(name));
+        let mut there: Vec<_> = self.mods.iter().filter(is_there).collect();
+        there.sort_by_key(|name| !is_own(name));
+        there.first().copied()
+    }
+
+    /// Whether this entry of another package's `with`, a file or a folder, is this package's too, or has a file of it.
+    pub fn shares(&self, with: &str) -> bool {
+        let inside = |own: &String| with.ends_with('/') && key(own).starts_with(&key(with));
+        self.claims(with) || self.with.iter().any(inside)
+    }
+
     /// Whether a file, named from `mods` on with `/`, came with this package.
     pub fn claims(&self, file: &str) -> bool {
         let file = key(file);
@@ -87,9 +104,25 @@ impl Package {
 /// The packages of the record, none when there is no record or it cannot be read.
 pub fn read(base: &Base) -> Vec<Package> {
     let text = fs::read(path(base)).unwrap_or_default();
-    let record: Record = serde_json::from_slice(&text).unwrap_or_default();
-    let packages = record.added.into_iter();
+    let packages = parsed(&text).unwrap_or_default().into_iter();
     packages.filter_map(Package::checked).collect()
+}
+
+fn parsed(text: &[u8]) -> Option<Vec<Package>> {
+    let record: Record = serde_json::from_slice(text).ok()?;
+    Some(record.added)
+}
+
+/// Before a new record is written: keeps a copy of one that is there and is no record, as after a slip in an editor.
+pub fn keep_damaged(base: &Base) -> io::Result<()> {
+    match fs::read(path(base)) {
+        Ok(text) if parsed(&text).is_none() => {
+            let copy = format!("added-mods-damaged-{}.json", stamp());
+            fs::write(path(base).with_file_name(copy), text)
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// The record as it is written.
@@ -98,18 +131,20 @@ pub fn bytes(packages: Vec<Package>) -> Vec<u8> {
     serde_json::to_vec_pretty(&record).expect("a record is plain data")
 }
 
-/// The package a file came with, when it is one of its mods in `<install>\mods`.
-pub fn of(base: &Base, file: &Path) -> Option<Package> {
-    let name = file.file_name()?.to_str()?;
-    if file.parent() != Some(&base.mods()) {
-        return None;
-    }
-    read(base).into_iter().find(|p| p.has_mod(name))
-}
-
-/// Without the packages that have none of their mods left, as after a Delete Mod of the PowerShell launcher.
+/// Without the packages whose mods are gone, as after a Delete Mod of the PowerShell launcher. A mod that another
+/// package has too does not say that this one is there, unless it has no other.
 pub fn present(base: &Base, packages: Vec<Package>) -> Vec<Package> {
-    let mods = base.mods();
-    let left = |p: &Package| p.mods.iter().any(|name| mods.join(name).is_file());
-    packages.into_iter().filter(left).collect()
+    let there = |name: &String| base.mods().join(name).is_file();
+    let is_present = |(i, p): (usize, &Package)| {
+        let is_shared = |name: &&String| {
+            let mut others = packages.iter().enumerate();
+            others.any(|(j, other)| j != i && other.has_mod(name))
+        };
+        let (shared, own): (Vec<_>, Vec<_>) = p.mods.iter().partition(is_shared);
+        let tell = if own.is_empty() { shared } else { own };
+        tell.iter().any(|name| there(name))
+    };
+    let keep: Vec<bool> = packages.iter().enumerate().map(is_present).collect();
+    let packages = packages.into_iter().zip(keep);
+    packages.filter_map(|(p, keep)| keep.then_some(p)).collect()
 }

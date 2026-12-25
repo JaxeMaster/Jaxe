@@ -23,6 +23,8 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use crate::files::is_invisible;
+
 const LENGTH: usize = 0x170;
 const STORY: u32 = 1;
 /// The slot the game saves to by itself. The mark at 0x150 does not say it: it stays on a copy of that save in
@@ -108,25 +110,6 @@ fn title(text: &str) -> Option<String> {
     }
     let cut: String = line.chars().take(LONGEST - 1).collect();
     Some(format!("{}…", cut.trim_end()))
-}
-
-/// Characters that show nothing but change how the text around them is laid out or read.
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{61c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{2800}'
-            | '\u{3164}'
-            | '\u{ffa0}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}'
-    )
 }
 
 #[cfg(test)]

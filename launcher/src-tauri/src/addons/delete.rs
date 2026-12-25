@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::add::Taken;
-use super::added;
+use super::added::{self, Package};
 use super::base::Base;
 use super::catalog;
 use super::pins::Mod;
@@ -75,23 +75,44 @@ fn has_link(dir: &Path) -> bool {
 /// How many of the files that go with a mod the question names one by one.
 const NAMED: usize = 12;
 
-/// What is still there of the things that were added with a mod from a file (`add.rs`): the other mods of its package,
-/// its files and the folders that were made for it. Never what a link leads to, and nothing that Jaxe or a community
-/// mod puts there: the record is a file that anyone can change.
-fn added_with(base: &Base, file: &Path) -> Vec<PathBuf> {
-    let Some(package) = added::of(base, file) else {
-        return vec![];
-    };
-    let (mods, taken) = (base.mods(), Taken::new(base));
-    let own = file.file_name().map(|name| name.to_string_lossy());
-    let own = own.map(|name| added::key(&name));
-    let others = package.mods.iter();
-    let others = others.filter(|name| Some(added::key(name)) != own);
+/// What Delete Mod knows of a mod that was added from a file (`add.rs`).
+struct Added {
+    /// What goes with it.
+    with: Vec<PathBuf>,
+    /// Mods it came with that stay, because it came with others too.
+    users: Vec<String>,
+    /// The packages of the record that go with it.
+    leaving: Vec<Package>,
+}
+
+/// What is still there of the things that were added with a mod: the other mods of its package, its files and the
+/// folders that were made for it. Never what another added mod has too, nor what a link leads to, nor anything that Jaxe
+/// or a community mod puts there: the record is a file that anyone can change. `None` for a mod that was not added.
+fn added_with(base: &Base, file: &Path) -> Option<Added> {
+    let mods = base.mods();
+    let name = file.file_name()?.to_str()?;
+    let packages = added::present(base, added::read(base));
+    let having = packages.iter().filter(|p| p.has_mod(name)).count();
+    if file.parent() != Some(&mods) || having == 0 {
+        return None;
+    }
+    // A file that several mods came with, such as a library, goes without them.
+    let leaves =
+        |p: &Package| p.has_mod(name) && (having == 1 || p.there(base, name, &packages).is_none());
+    let (leaving, staying): (Vec<_>, Vec<_>) = packages.iter().cloned().partition(leaves);
+    let users = staying.iter().filter(|p| p.has_mod(name));
+    let users = users.filter_map(|p| p.there(base, name, &packages).cloned());
+    let users = users.collect();
+
+    let taken = Taken::new(base);
     let mut found = vec![];
-    for with in others.chain(&package.with) {
+    for with in leaving.iter().flat_map(|p| p.mods.iter().chain(&p.with)) {
         let Some((path, is_folder)) = added::entry(with) else {
             continue;
         };
+        if added::key(with) == added::key(name) || staying.iter().any(|p| p.shares(with)) {
+            continue;
+        }
         let full = mods.join(&path);
         let theirs = |file: &Path| taken.of_catalogue(file).is_some() || Taken::is_jaxes(file);
         let is_theirs = match is_folder {
@@ -118,18 +139,27 @@ fn added_with(base: &Base, file: &Path) -> Vec<PathBuf> {
             found.push(full);
         }
     }
-    found
+    Some(Added {
+        with: found,
+        users,
+        leaving,
+    })
 }
 
 /// The button of `Show-DeleteMod`. A mod that was added from a file goes with what was added with it.
 pub fn delete_file(base: &Base, ui: &dyn Ui, file: &Path) -> Done {
-    let with = added_with(base, file);
+    let added = added_with(base, file);
     let mut lines = vec![text!("msg.deleteMod"), named(file)];
-    if !with.is_empty() {
-        lines.push(text!("addons.add.goesToo"));
-        lines.extend(with.iter().take(NAMED).map(|path| named(path)));
+    if let Some(Added { with, users, .. }) = &added {
+        if !with.is_empty() {
+            lines.push(text!("addons.add.goesToo"));
+            lines.extend(with.iter().take(NAMED).map(|path| named(path)));
+        }
         if with.len() > NAMED {
             lines.push(text!("addons.add.more", &(with.len() - NAMED)));
+        }
+        if !users.is_empty() {
+            lines.push(text!("addons.add.usedBy", &users.join(", ")));
         }
     }
     sure(ui, lines)?;
@@ -138,27 +168,26 @@ pub fn delete_file(base: &Base, ui: &dyn Ui, file: &Path) -> Done {
     if !is_plain(file) {
         return Err(Stop::Failed(vec![text!("addons.fileChanged"), named(file)]));
     }
-    if added::of(base, file).is_none() {
+    let Some(shown) = added else {
         return recycle(file);
-    }
+    };
     let _turn = Turn::wait(base, ui)?;
     game_closed(base, ui)?;
     // Only what the question named, and of that what is still as it was. The mod itself goes last: while it is there,
     // it is in the list, and what failed half way can be tried again.
-    let now = added_with(base, file);
-    for path in with.iter().filter(|path| now.contains(path)) {
+    let (with, leaving) = match added_with(base, file) {
+        Some(now) => (now.with, now.leaving),
+        None => (vec![], vec![]),
+    };
+    for path in shown.with.iter().filter(|path| with.contains(path)) {
         recycle(path)?;
     }
     recycle(file)?;
-    let name = file.file_name().map(|name| name.to_string_lossy());
-    let name = name.unwrap_or_default();
     let mut left = added::read(base);
-    left.retain(|package| !package.has_mod(&name));
+    left.retain(|package| !leaving.contains(package));
+    let left = added::bytes(added::present(base, left));
     // A record that could not be written names files that are gone, which harms nothing.
-    let _ = write_whole(
-        &added::path(base),
-        &added::bytes(added::present(base, left)),
-    );
+    let _ = added::keep_damaged(base).and_then(|()| write_whole(&added::path(base), &left));
     Ok(())
 }
 

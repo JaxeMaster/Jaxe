@@ -44,6 +44,7 @@ const sample: Omit<AddPlan, "id"> = {
   files: 14,
   bytes: 3_960_000,
   replaces: ["mods\\night-traffic.asi", "mods\\night-traffic.ini"],
+  shared: [],
   shadows: [],
   off: ["night-traffic.asi"],
 };

@@ -135,7 +135,7 @@ pub fn run() -> ExitCode {
                 ..
             }
             | RunEvent::ExitRequested { .. } => window::remember(app),
-            // A file dropped on the window. Its path stays here: the page does not listen for it.
+            // A file dropped on the window. The page does not listen for it: Rust picks what to do with the path.
             RunEvent::WindowEvent {
                 event: WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }),
                 ..

@@ -37,6 +37,8 @@ export interface AddPlan {
   bytes: number;
   /** Files that are there now. */
   replaces: string[];
+  /** Mods here that another added mod came with too, each with that mod. */
+  shared: [name: string, owner: string][];
   /** Mods of the same name in the other folders, which the engine then leaves out. */
   shadows: string[];
   /** Mods that Mod Order has turned off. */

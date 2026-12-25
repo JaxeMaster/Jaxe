@@ -12,6 +12,7 @@ import type { Settings } from "../state/settings.ts";
  */
 export const WITHOUT_SETTINGS: ReadonlySet<string> = new Set([
   "addons.files",
+  "addons.forgetMod",
   "addons.mod",
   "addons.openAmd",
   "addons.openMods",

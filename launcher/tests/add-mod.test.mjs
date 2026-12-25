@@ -15,6 +15,7 @@ const plan = {
   files: 3,
   bytes: 5 * 1024 * 1024,
   replaces: [],
+  shared: [],
   shadows: [],
   off: [],
 };
@@ -36,6 +37,12 @@ test("the look at a file shows its name, size, version, product and hashes, and 
   assert.equal(alone.split("C".repeat(64)).length, 2);
   assert.equal(alone.split("not stated").length, 3);
   assert.ok(!alone.includes("go into the mods folder"));
+});
+
+test("one file is counted as one, and a file that another mod uses too is named", () => {
+  const text = reviewBody({ ...plan, files: 1, bytes: 10, shared: [["common.dll", "Other.asi"]] }, false, new Element("input")).text;
+  assert.ok(text.includes("1 file, 10 B, goes into the mods folder."), text);
+  assert.ok(text.includes("common.dll came with Other.asi too"), text);
 });
 
 test("what an add would replace, hide or leave turned off is said before it", () => {

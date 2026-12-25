@@ -1,14 +1,14 @@
 //! A mod of the player's own from a file: a `.dll`, an `.asi`, or a `.zip` with one. The file is picked in a dialog of
 //! Windows or dropped on the window, so its path never comes from the page. A copy of it is looked at first, in a
-//! folder of its own in `addons`, and the page shows what it is and what it would do. Only that copy is added, after a tick and a
-//! click: all of it or nothing, into `<install>\mods`, with a record of what came with it (`added.rs`).
+//! folder of its own in `addons`, and the page shows what it is and what it would do. Only that copy is added, after a
+//! tick and a click: all of it or nothing, into `<install>\mods`, with a record of what came with it (`added.rs`).
 //!
 //! `order.ini` stays the switch for a mod, and nothing here writes it. How the top of a zip is found and how the version
 //! resource is read are after `mods.rs` of the vicity launcher (GPL-3.0-or-later).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -25,7 +25,9 @@ use super::place::{files_in, place_all};
 use super::turn::Turn;
 use super::{catalog, order};
 use crate::ctx::Ctx;
-use crate::files::{self, TempDir, entry_path, passes_link, sha256};
+use crate::files::{
+    TempDir, copy_while, entry_path, is_invisible, passes_link, sha256, sha256_while, unzip_while,
+};
 use crate::text;
 use crate::text::Text;
 use crate::ui::{Done, Pick, Stop, Ui};
@@ -42,6 +44,9 @@ const LIMITS: Limits = Limits {
     bytes: 4 << 30,
     files: 20_000,
 };
+
+/// How many folders deep a file of a zip may be.
+const DEEPEST: usize = 32;
 
 /// The endings of the files that can be added.
 const ENDINGS: [&str; 3] = ["dll", "asi", "zip"];
@@ -75,6 +80,8 @@ pub struct Plan {
     pub bytes: u64,
     /// Files that are there now, as `mods\name`.
     pub replaces: Vec<String>,
+    /// Mods here that another added mod came with too, each with that mod: `common.dll` and `Other.asi`.
+    pub shared: Vec<(String, String)>,
     /// Mods of the same name in the other folders, which the engine then leaves out.
     pub shadows: Vec<String>,
     /// Mods that Mod Order has turned off.
@@ -162,6 +169,15 @@ fn too_large() -> Stop {
     ))
 }
 
+/// A name that shows as it is: without letters that cannot be seen, which can make it look like another.
+fn is_visible(name: &str) -> Done {
+    if !name.contains(is_invisible) {
+        return Ok(());
+    }
+    let seen: String = name.chars().filter(|c| !is_invisible(*c)).collect();
+    Err(refused(text!("addons.add.hidden", &seen)))
+}
+
 /// Why a zip was not unpacked, in the player's language: `files::unzip` says it in English.
 fn zip_refusal(error: &io::Error) -> Stop {
     let told = error.to_string();
@@ -174,10 +190,32 @@ fn zip_refusal(error: &io::Error) -> Stop {
     })
 }
 
+/// Whether the names of a zip can be unpacked: not endlessly deep, and none twice in other letters, `Foo.ini` and
+/// `foo.INI`, of which Windows would keep the last.
+fn zip_names(archive: &zip::ZipArchive<File>) -> Done {
+    let mut seen = HashSet::new();
+    for name in archive.file_names() {
+        if name
+            .trim_end_matches(['/', '\\'])
+            .split(['/', '\\'])
+            .count()
+            > DEEPEST + 1
+        {
+            return Err(refused(text!("addons.add.zipDeep", &DEEPEST)));
+        }
+        if !name.ends_with(['/', '\\']) && !seen.insert(key(name)) {
+            return Err(refused(text!("addons.add.zipTwice")));
+        }
+    }
+    Ok(())
+}
+
 /// A copy of at most `most` bytes, and how many it has.
-fn copy_limited(from: &Path, to: &Path, most: u64) -> Done<u64> {
-    let mut read = File::open(from)?.take(most.saturating_add(1));
-    let size = io::copy(&mut read, &mut File::create_new(to)?)?;
+fn copy_limited(ui: &dyn Ui, from: &Path, to: &Path, most: u64) -> Done<u64> {
+    let (from, mut to) = (File::open(from)?, File::create_new(to)?);
+    let size = copy_while(from, &mut to, most, &|| !ui.cancelled());
+    ui.check()?;
+    let size = size?;
     if size > most {
         return Err(too_large());
     }
@@ -221,8 +259,8 @@ fn content_root(top: &Path) -> Option<PathBuf> {
     has_mod(&root).then_some(root)
 }
 
-/// Copies the picked file, or unpacks it, into a folder of its own in `addons` and says what adding that would do. Refuses what must
-/// not be added.
+/// Copies the picked file, or unpacks it, into a folder of its own in `addons` and says what adding that would do.
+/// Refuses what must not be added.
 pub fn stage(base: &Base, ui: &dyn Ui, source: &Path) -> Done<Staged> {
     stage_within(base, ui, source, LIMITS)
 }
@@ -237,6 +275,13 @@ pub fn stage_within(base: &Base, ui: &dyn Ui, source: &Path, limits: Limits) -> 
     if !is_offered(source) {
         return Err(refused(text!("addons.add.wrongType")));
     }
+    is_visible(&name)?;
+    let go_on = || !ui.cancelled();
+    let hashed = |file: &Path| {
+        let sha = sha256_while(file, &go_on);
+        ui.check()?;
+        Done::Ok(sha?)
+    };
     ui.step(text!("addons.add.reading", &name), None);
     // Beside the add-ons, on the drive of the mods, where `clean_up` finds what a launcher that was stopped left.
     let addons = base.root.join("addons");
@@ -252,24 +297,25 @@ pub fn stage_within(base: &Base, ui: &dyn Ui, source: &Path, limits: Limits) -> 
             return Err(no_file());
         }
         let copy = top.join(&name);
-        let size = copy_limited(source, &copy, limits.bytes)?;
-        (top, size, sha256(&copy)?)
+        let size = copy_limited(ui, source, &copy, limits.bytes)?;
+        (top, size, hashed(&copy)?)
     } else {
         // What is unpacked is the copy, which no other program changes meanwhile.
         let zip = dir.path().join("picked.zip");
-        let size = copy_limited(source, &zip, limits.bytes)?;
-        ui.check()?;
+        let size = copy_limited(ui, source, &zip, limits.bytes)?;
         let archive = zip::ZipArchive::new(File::open(&zip)?);
         let archive = archive.map_err(|e| zip_refusal(&io::Error::other(e)))?;
         if archive.len() > limits.files {
             return Err(too_large());
         }
+        zip_names(&archive)?;
         drop(archive);
-        files::unzip(&zip, &top, limits.bytes).map_err(|e| zip_refusal(&e))?;
+        let unpacked = unzip_while(&zip, &top, limits.bytes, &go_on);
+        ui.check()?;
+        unpacked.map_err(|e| zip_refusal(&e))?;
         let root = content_root(&top).ok_or_else(|| refused(text!("addons.add.zipNoMod")))?;
-        (root, size, sha256(&zip)?)
+        (root, size, hashed(&zip)?)
     };
-    ui.check()?;
     let files = files_in(&root)?;
     if files.len() > limits.files {
         return Err(too_large());
@@ -282,17 +328,20 @@ pub fn stage_within(base: &Base, ui: &dyn Ui, source: &Path, limits: Limits) -> 
             let (version, product) = version_info(&file);
             mods.push(Loaded {
                 size: fs::metadata(&file)?.len(),
-                sha256: sha256(&file)?,
+                sha256: hashed(&file)?,
                 name,
                 version,
                 product,
             });
         }
     }
+    let tops: HashSet<_> = files.iter().filter_map(|file| file.iter().next()).collect();
     let with = names_in(&root).into_iter().filter_map(|name| {
         let is_folder = root.join(&name).is_dir();
         let is_loaded = mods.iter().any(|m| m.name == name);
-        (!is_loaded).then(|| if is_folder { name + "\\" } else { name })
+        // An empty folder is not made.
+        let is_put = tops.contains(std::ffi::OsStr::new(&name));
+        (is_put && !is_loaded).then(|| if is_folder { name + "\\" } else { name })
     });
     let (mut bytes, mut hashes) = (0, vec![]);
     for file in &files {
@@ -303,7 +352,7 @@ pub fn stage_within(base: &Base, ui: &dyn Ui, source: &Path, limits: Limits) -> 
             return Err(no_file());
         }
         bytes += size.len();
-        hashes.push(sha256(&copy)?);
+        hashes.push(hashed(&copy)?);
     }
     let id = {
         let mut session = base.session();
@@ -320,6 +369,7 @@ pub fn stage_within(base: &Base, ui: &dyn Ui, source: &Path, limits: Limits) -> 
         files: files.len(),
         bytes,
         replaces: found.replaces,
+        shared: found.shared,
         shadows: found.shadows,
         off: found.off,
     };
@@ -337,9 +387,11 @@ struct Found {
     replaces: Vec<String>,
     shadows: Vec<String>,
     off: Vec<String>,
-    /// The packages of the record that have one of these mods, by their place in it: the new one takes their place.
-    earlier: Vec<usize>,
-    packages: Vec<Package>,
+    shared: Vec<(String, String)>,
+    /// The packages of the record with the same mods, also when those are gone: the new one takes their place.
+    earlier: Vec<Package>,
+    /// The other packages that are there.
+    others: Vec<Package>,
 }
 
 /// A path from `mods` on with `/`.
@@ -380,7 +432,7 @@ impl Taken {
         }
     }
 
-    /// The mod menus, their host, multiplayer and the mod order: the launcher writes and removes these by itself.
+    /// The mod menus, their host, multiplayer, quick save and the mod order: Jaxe brings or writes these itself.
     pub fn is_jaxes(file: &Path) -> bool {
         static VISE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"(?i)^(vise[-_].*\.(asi|dll)|xinput1_4.*\.dll|ViceHook\.dll)$")
@@ -391,7 +443,7 @@ impl Taken {
         let own = ["kerosene", "sixm", "kerosene.asi", "sixm_host.dll"];
         let whole = key(&slashed(file));
         own.contains(&first.as_str())
-            || whole == "order.ini"
+            || ["order.ini", "quicksave.dll"].contains(&whole.as_str())
             || file.iter().any(|name| VISE.is_match(&part(name)))
     }
 
@@ -416,16 +468,19 @@ impl Taken {
 fn look(base: &Base, files: &[PathBuf]) -> Done<Found> {
     let mods = base.mods();
     let taken = Taken::new(base);
-    let packages = added::read(base);
     let loaded = |file: &&PathBuf| file.components().count() == 1 && is_mod_name(&slashed(file));
     let loaded: Vec<String> = files.iter().filter(loaded).map(|f| slashed(f)).collect();
-    let earlier = |p: &Package| loaded.iter().any(|name| p.has_mod(name));
-    let earlier: Vec<usize> = (0..packages.len())
-        .filter(|i| earlier(&packages[*i]))
-        .collect();
-    let mut replaces = vec![];
+    // The same mods are the same mod, in another version. One in common is not enough: it can be a library that
+    // several mods bring.
+    let is_same =
+        |p: &Package| p.mods.len() == loaded.len() && loaded.iter().all(|name| p.has_mod(name));
+    let (mut earlier, mut others) = (added::read(base), added::present(base, added::read(base)));
+    earlier.retain(|p| is_same(p));
+    others.retain(|p| !is_same(p));
+    let (mut replaces, mut shared) = (vec![], vec![]);
     for file in files {
         let name = slashed(file);
+        is_visible(&name)?;
         // Checked before for a zip, and here once more for all: this becomes a path in the install.
         // Nor a short name of Windows, `KEROSE~1.ASI`, which is another file's second name.
         if entry_path(&name).is_none_or(|path| path != *file) || name.contains('~') {
@@ -447,11 +502,13 @@ fn look(base: &Base, files: &[PathBuf]) -> Done<Found> {
                 &m.name
             )));
         }
-        let others = packages.iter().enumerate();
-        let mut others = others.filter(|(i, p)| !earlier.contains(i) && p.claims(&name));
-        if let Some((_, other)) = others.next() {
-            let owner = &other.mods[0];
-            return Err(refused(text!("addons.add.owned", &shown(file), owner)));
+        for other in others.iter().filter(|p| p.claims(&name)) {
+            let owner = other.there(base, &name, &others);
+            if !other.has_mod(&name) {
+                let owner = owner.unwrap_or(&other.mods[0]);
+                return Err(refused(text!("addons.add.owned", &shown(file), owner)));
+            }
+            shared.extend(owner.map(|owner| (name.clone(), owner.clone())));
         }
         let to = mods.join(file);
         if passes_link(&base.root, &to) {
@@ -469,9 +526,9 @@ fn look(base: &Base, files: &[PathBuf]) -> Done<Found> {
             }
         }
     }
-    let [_, others @ ..] = base.mod_folders();
+    let [_, elsewhere @ ..] = base.mod_folders();
     let mut shadows = vec![];
-    for folder in others {
+    for folder in elsewhere {
         let same = loaded.iter().map(|name| folder.join(name));
         shadows.extend(
             same.filter(|file| file.is_file())
@@ -483,8 +540,9 @@ fn look(base: &Base, files: &[PathBuf]) -> Done<Found> {
         replaces,
         shadows,
         off: off.cloned().collect(),
+        shared,
         earlier,
-        packages,
+        others,
     })
 }
 
@@ -514,7 +572,7 @@ impl Staged {
     }
 
     /// The record after this add: its package in the place of the earlier ones with these mods.
-    fn record(&self, base: &Base, found: &Found, new_folders: &[PathBuf]) -> Vec<Package> {
+    fn record(&self, found: Found, new_folders: &[PathBuf]) -> Vec<Package> {
         let outer = |file: &Path| {
             let made = |folder: &&PathBuf| file.starts_with(folder);
             // The first is the outermost: they are sorted.
@@ -533,18 +591,9 @@ impl Staged {
             .filter(|file| !package.has_mod(&slashed(file)))
             .map(|file| outer(file).unwrap_or_else(|| slashed(file)))
             .collect();
-        let mut others = vec![];
-        for (i, earlier) in found.packages.iter().enumerate() {
-            if found.earlier.contains(&i) {
-                // What an older version of the mod brought stays a part of it.
-                package.mods.extend(earlier.mods.iter().cloned());
-                with.extend(earlier.with.iter().cloned());
-            } else {
-                others.push(earlier.clone());
-            }
-        }
+        // What an older version of the mod brought stays a part of it.
+        with.extend(found.earlier.into_iter().flat_map(|p| p.with));
         let mut seen = HashSet::new();
-        package.mods.retain(|name| seen.insert(key(name)));
         let folders: Vec<String> = with
             .iter()
             .filter(|w| w.ends_with('/'))
@@ -556,7 +605,7 @@ impl Staged {
         };
         with.retain(|w| !inside(w) && seen.insert(key(w)));
         package.with = with;
-        let mut record = added::present(base, others);
+        let mut record = found.others;
         record.push(package);
         record
     }
@@ -570,20 +619,25 @@ pub fn add(base: &Base, ui: &dyn Ui, staged: &Staged) -> Done {
     game_closed(base, ui)?;
     ui.step(text!("addons.add.placing"), None);
     let found = look(base, &staged.files)?;
-    if found.replaces != staged.plan.replaces || !staged.is_as_shown() {
+    let is_same = found.replaces == staged.plan.replaces && found.shared == staged.plan.shared;
+    if !is_same || !staged.is_as_shown() {
         return Err(refused(text!("addons.add.changed")));
     }
     if passes_link(&base.root, &added::path(base)) {
         return Err(refused(text!("addons.add.link", &"addons")));
     }
+    let not_placed = |e: io::Error| {
+        Stop::Failed(vec![
+            text!("addons.add.notPlaced"),
+            text!("app.fileError", &e),
+        ])
+    };
+    added::keep_damaged(base).map_err(not_placed)?;
     let mods = base.mods();
     let had_mods = mods.is_dir();
     let new_folders = staged.new_folders(&mods);
     let record = staged.dir.path().join("record.json");
-    fs::write(
-        &record,
-        added::bytes(staged.record(base, &found, &new_folders)),
-    )?;
+    fs::write(&record, added::bytes(staged.record(found, &new_folders)))?;
     let files = staged.files.iter();
     let mut files: Vec<_> = files
         .map(|file| (staged.root.join(file), mods.join(file)))
@@ -598,16 +652,15 @@ pub fn add(base: &Base, ui: &dyn Ui, staged: &Staged) -> Done {
         if !had_mods {
             let _ = fs::remove_dir(&mods);
         }
-        Stop::Failed(vec![
-            text!("addons.add.notPlaced"),
-            text!("app.fileError", &e),
-        ])
+        not_placed(e)
     })
 }
 
 /// What a version resource says without letters that would change the page, and not endlessly much of it.
-fn tidy(text: &str) -> String {
-    let text: String = text.chars().filter(|c| !c.is_control()).collect();
+#[cfg(any(windows, test))]
+pub fn tidy(text: &str) -> String {
+    let seen = |c: &char| !c.is_control() && !is_invisible(*c);
+    let text: String = text.chars().filter(seen).collect();
     text.trim().chars().take(120).collect()
 }
 
