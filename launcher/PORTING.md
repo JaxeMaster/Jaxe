@@ -33,7 +33,7 @@ macOS and on Windows 11. What still needs the real game, a mouse or another PC i
 |---|---|---|---|---|
 | Window, title bar, sidebar | 9506–9670, `launcher/styles.ps1`, `launcher/navigation.ps1`; `winpos.json`, 13542–13599 | `window.rs`, `src/shell` | `winfit` | **Done** |
 | Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven. New: [themes of your own](THEMES.md) in `themes` |
-| Languages | 7515–7692, `launcher/lang-*.ps1` | `src/locales`, `src/strings` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. New texts are English only |
+| Languages | 7515–7692, `launcher/lang-*.ps1` | `src/locales`, `src/strings`, `src/translations` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. German is complete, with a file of its own for new texts and for what `lang-de.ps1` lacks. The others show those in English |
 | Rows, help hints | 9792–10017, `launcher/settings-rows.ps1` | `src/pages`, `src/controls` | – | **Done** |
 | Search | 12375–12618 | `src/state/search.ts` | `search.ts` | **Done** |
 | Help panel | 12620–12739 | `src/shell/inspector.ts` | – | **Done** |

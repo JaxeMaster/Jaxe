@@ -1,4 +1,5 @@
-// The texts, from src/locales/*.json. English is complete; the other languages fall back to it.
+// The texts, from src/locales/*.json. English is complete; the other languages fall back to it. src/translations has
+// translations of what the PowerShell launcher has in English only, and of this launcher's own texts.
 import english from "../locales/en.json" with { type: "json" };
 import { strings } from "../strings/index.ts";
 import { rows, schema } from "./schema.ts";
@@ -18,6 +19,9 @@ const files: Record<string, () => Promise<{ default: Texts }>> = {
   ko: () => import("../locales/ko.json", { with: { type: "json" } }),
   ja: () => import("../locales/ja.json", { with: { type: "json" } }),
 };
+const translations: typeof files = {
+  de: () => import("../translations/de.json", { with: { type: "json" } }),
+};
 
 // PowerShell looks texts up without regard to case, and the languages rely on it (opt.Off also names "off").
 const table = (texts: Texts) => new Map(Object.entries(texts).map(([key, text]) => [key.toLowerCase(), text]));
@@ -33,8 +37,8 @@ export const languageTag = () => ({ zhs: "zh-Hans", zht: "zh-Hant" })[code] ?? c
 /** Switches to a language by the name jaxe.ini has for it. An unknown name is English. */
 export async function setLanguage(name: string): Promise<void> {
   const next = schema.languages.find((l) => l.name.toLowerCase() === name.toLowerCase())?.code ?? "en";
-  const texts = next === "en" ? undefined : (await files[next]!()).default;
-  current = table(texts ?? {});
+  const [own, texts] = await Promise.all([translations, files].map(async (all) => (await all[next]?.())?.default));
+  current = table({ ...own, ...texts });
   code = next;
 }
 

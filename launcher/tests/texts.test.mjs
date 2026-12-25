@@ -9,6 +9,7 @@ import { rustSources, sources } from "./sources.mjs";
 const folder = new URL("../src/locales/", import.meta.url);
 const locales = Object.fromEntries(readdirSync(folder).map((name) => [name.replace(".json", ""), JSON.parse(readFileSync(new URL(name, folder), "utf8"))]));
 const { en: english, ...others } = locales;
+const translations = { de: JSON.parse(readFileSync(new URL("../src/translations/de.json", import.meta.url), "utf8")) };
 const lower = (texts) => new Set(Object.keys(texts).map((key) => key.toLowerCase()));
 
 afterEach(() => setLanguage("English"));
@@ -51,8 +52,8 @@ test("pages, sections, settings, tools and fixes all have their texts", () => {
 
 test("translations keep the placeholders of the English text", () => {
   const slots = (text) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort().join();
-  const byKey = new Map(Object.entries(english).map(([key, text]) => [key.toLowerCase(), text]));
-  const wrong = Object.entries(others).flatMap(([code, texts]) =>
+  const byKey = new Map(Object.entries({ ...english, ...strings }).map(([key, text]) => [key.toLowerCase(), text]));
+  const wrong = [...Object.entries(others), ...Object.entries(translations)].flatMap(([code, texts]) =>
     Object.entries(texts)
       .filter(([key, text]) => byKey.has(key.toLowerCase()) && slots(byKey.get(key.toLowerCase())) !== slots(text))
       .map(([key]) => `${code}: ${key}`),
@@ -60,13 +61,24 @@ test("translations keep the placeholders of the English text", () => {
   assert.deepEqual(wrong, []);
 });
 
+test("German is complete, and its own file has only what jaxe.ps1 has not translated, line for line", () => {
+  const all = { ...english, ...strings };
+  const [theirs, own] = [lower(others.de), lower(translations.de)];
+  assert.deepEqual(Object.keys(all).filter((key) => !theirs.has(key.toLowerCase()) && !own.has(key.toLowerCase())), [], "without German");
+  assert.deepEqual(Object.keys(translations.de).filter((key) => !(key in all)), [], "without English");
+  assert.deepEqual(Object.keys(translations.de).filter((key) => theirs.has(key.toLowerCase())), [], "now in lang-de.ps1: remove them here");
+  const lines = (text) => text.split("\n").length;
+  assert.deepEqual(Object.keys(translations.de).filter((key) => lines(translations.de[key]) !== lines(all[key])), []);
+});
+
 test("a language translates what it has and leaves the rest in English", async () => {
   for (const { name, code } of schema.languages) {
     await setLanguage(name);
     if (code === "en") continue;
     assert.equal(t("nav.Graphics"), others[code]["nav.Graphics"], name);
-    assert.equal(t("app.preview"), "Preview", name);
-    const missing = Object.keys(english).find((key) => !lower(others[code]).has(key.toLowerCase()));
+    const own = translations[code] ?? {};
+    assert.equal(t("app.preview"), own["app.preview"] ?? "Preview", name);
+    const missing = Object.keys(english).find((key) => !lower({ ...others[code], ...own }).has(key.toLowerCase()));
     if (missing) assert.equal(t(missing), english[missing], name);
   }
   await setLanguage("Klingon");

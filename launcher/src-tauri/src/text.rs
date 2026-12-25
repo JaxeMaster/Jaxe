@@ -65,6 +65,11 @@ fn locale(code: &str) -> Option<&'static str> {
     )
 }
 
+/// What the PowerShell launcher has in English only, and this launcher's own texts, in the languages that have them.
+fn translations(code: &str) -> Option<&'static str> {
+    (code == "de").then_some(include_str!("../../src/translations/de.json"))
+}
+
 /// Every English text by its key in lower case.
 fn english() -> &'static HashMap<String, String> {
     static ENGLISH: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -114,10 +119,9 @@ impl Text {
     pub fn in_language(&self, name: &str) -> String {
         let mut languages = schema().languages.iter();
         let code = languages.find(|language| language.name.eq_ignore_ascii_case(name));
-        let texts: HashMap<String, String> = code
-            .and_then(|language| locale(&language.code))
-            .map(|file| read(file).collect())
-            .unwrap_or_default();
+        let files = code.map(|language| [translations(&language.code), locale(&language.code)]);
+        let files = files.into_iter().flatten().flatten();
+        let texts: HashMap<String, String> = files.flat_map(read).collect();
         self.with(&texts)
     }
 
@@ -152,6 +156,10 @@ mod tests {
             assert_eq!(text!("app.ok").in_language(name), "OK");
         }
         assert_eq!(text!("ui.btn.no").in_language("Klingon"), "No");
+        // A text of this launcher's own.
+        let retry = text!("app.retry");
+        assert_eq!(retry.in_language("deutsch"), "Erneut versuchen");
+        assert_eq!(retry.in_language("Türkçe"), retry.english());
     }
 
     #[test]

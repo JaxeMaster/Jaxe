@@ -77,6 +77,9 @@ This writes `schema/settings.json` (defaults, pages, rows, choices, themes, tool
 `release/launcher/*.ps1`. Do not edit those files by hand. English is the fallback for every text a language does not
 have. Texts only this launcher has are in `src/strings/`, one file for each area.
 
+`src/translations/de.json` is written by hand: German for those texts and for what `lang-de.ps1` lacks. A new text needs
+its German there, and one that `lang-de.ps1` got meanwhile has to go; `pnpm test` names both.
+
 New defaults, rows, choices and texts come along by themselves. A change to what a function does has to be made here too;
 the tests above fail until it is.
 
@@ -95,7 +98,7 @@ theme can set is in `schema/theme.json`, by hand, with its texts in `src/strings
 | `src/shell/` | Sidebar, title bar, help panel, launch dock, questions, keyboard |
 | `src/pages/`, `src/controls/` | Pages and setting rows, and what they are made of |
 | `src/state/` | Schema, values, rules of the rows, saving, search, languages; no DOM, so Node tests them as they are |
-| `src/strings/`, `src/locales/` | Texts: this launcher's own, and the generated ones |
+| `src/strings/`, `src/locales/`, `src/translations/` | Texts: this launcher's own, the generated ones, and German for what those lack |
 | `src/theme/`, `src/styles/` | Themes, UI scale, styles. `theme.css` has every value a theme can change, `layout.css` its layouts, `background.css` its picture, `small.css` the small windows, `contrast.css` Windows contrast themes |
 | `themes/` | Example themes. [THEMES.md](THEMES.md) says how to make one |
 | `src/bridge/` | The way to the backend, and the preview's stand-in for it |
