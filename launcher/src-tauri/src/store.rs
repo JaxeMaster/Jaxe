@@ -253,6 +253,10 @@ fn is_busy(error: &io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
+fn is_read_only(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+}
+
 /// The file's bytes once nobody is writing it; `None` when there is no file.
 fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     let start = Instant::now();
@@ -279,7 +283,8 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 fn write(path: &Path, changes: &[(String, String)]) -> Result<(), SaveError> {
     let failed = |e: io::Error| match e.kind() {
         ErrorKind::NotFound => SaveError::Missing,
-        _ if is_busy(&e) => SaveError::Busy,
+        // Windows refuses to replace a read-only file in the same way as one that is in use.
+        _ if is_busy(&e) && !is_read_only(path) => SaveError::Busy,
         _ => SaveError::Failed,
     };
     // A link stays a link: its target is what gets replaced.
@@ -538,6 +543,28 @@ mod tests {
                 .unwrap()
                 .contains("TesterKey=jxt_private\r\n")
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_is_not_said_to_be_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = Folder::new();
+        let store = dir.store("Theme=Red\r\n");
+        let read_only = |on| {
+            let mut may = fs::metadata(dir.ini()).unwrap().permissions();
+            may.set_readonly(on);
+            fs::set_permissions(dir.ini(), may).unwrap();
+        };
+        let save = || store.save(&picks(&[("Theme", "Gold")]), |_| false);
+        read_only(true);
+        assert_eq!(save(), Err(SaveError::Failed));
+        read_only(false);
+        // Another program that lets others read but not replace it.
+        let held = File::options().read(true).share_mode(1).open(dir.ini());
+        assert_eq!(save(), Err(SaveError::Busy));
+        drop(held);
+        assert_eq!(save().unwrap().values["Theme"], "Gold");
     }
 
     #[test]
