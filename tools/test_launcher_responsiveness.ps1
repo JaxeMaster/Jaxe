@@ -57,6 +57,12 @@ try {
     $script:gameTimer.Stop()
     $script:padTimer.Stop()
     $script:nrAutoPrompted = $true
+    # A WPF callback queued behind a Tune wait must run before the timeout.
+    $script:tuneChild = [pscustomobject]@{ HasExited = $false }
+    $script:tuneChild | Add-Member ScriptMethod WaitForExit { param($ms) [Threading.Thread]::Sleep($ms); $false }
+    [void]$script:uiWin.Dispatcher.BeginInvoke([Action]{ $script:tuneChild.HasExited = $true })
+    Wait-TuneStep $script:tuneChild 1000
+    Assert-Ui $script:tuneChild.HasExited 'Tune must continue dispatching WPF events'
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 

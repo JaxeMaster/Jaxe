@@ -709,7 +709,22 @@ function Measure-RunFps($err, [switch]$Started) {
     ($v[$mid - 1] + $v[$mid]) / 2
 }
 
+# The hidden window still owns the dispatcher. Service it during the sampling
+# intervals and during the child's graceful shutdown, including a launcher close.
+function Wait-TuneStep($process, [int]$milliseconds, [switch]$Stopping) {
+    if ($process.HasExited) { return }
+    if (!$f) { [void]$process.WaitForExit($milliseconds); return }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (!$process.HasExited) {
+        [Windows.Forms.Application]::DoEvents()
+        if ($script:closing -and !$Stopping) { return }
+        $left = $milliseconds - [int]$clock.ElapsedMilliseconds
+        if ($left -le 0 -or $process.WaitForExit([Math]::Min(50, $left))) { return }
+    }
+}
+
 function Invoke-Tune($target) {
+    if ($script:tuning -or $script:closing) { return }
     if (-not (Test-Ready $s)) { return }
     if (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) { Show-Msg 'Close the game first.' 'OK' 'Warning' | Out-Null; return }
     if (-not $script:Tune -and (Show-Msg "BENCHMARK: this runs the game as a test, not to play.`n`nThe game starts and closes by itself once per step (about 3-4 minutes each, up to 6 steps). Each time it presses through the menus, loads your save and turns the camera around the busiest view, to measure median game FPS against your $target fps target. Tune applies 1080p, FSR and default TAA on success. Frame generation is off during testing. RX 7000 on Auto also tries FSR 3.1 before reducing detail.`n`nDon't touch the mouse, keyboard or controller until the result shows. Start?" 'YesNo' 'Warning') -ne 'Yes') { return }
@@ -718,8 +733,9 @@ function Invoke-Tune($target) {
     [void](Sync-FromGame)
     $tuneInput = Join-Path $env:TEMP ("jaxe-tune-{0}.txt" -f [guid]::NewGuid())
     $results = @(); $chosen = $null; $best = $null; $bestFps = 0
-    if ($f) { $f.Hide() }
+    $script:tuning = $true
     try {
+        if ($f) { $f.Hide() }
         Set-Content -LiteralPath $tuneInput -Value @('45s press A', '60s press A', '75s press A', '90s press A', '20s stick r 0.6 0') -Encoding ASCII
         $trial = $hw.Gen -eq 'RDNA3' -and $s.FsrVersion -eq 'Auto' -and $s.Engine -ne 'RX 6000 build'
         $display = Get-ProfileDisplay $hw $s
@@ -757,16 +773,22 @@ function Invoke-Tune($target) {
             $seen[$key] = $true
             $p = Start-Game $run $hw -TuneInput $tuneInput
             if (-not $p) { $best = $null; break }
-            Start-Sleep -Seconds 3
+            Wait-TuneStep $p 3000
             $err = $p.JaxeRunLog
             # Allow up to seven minutes overall, including 100 s in the world.
             $inWorld = $null; $t0 = Get-Date
-            while (-not $p.HasExited -and ((Get-Date) - $t0).TotalMinutes -lt 7) {
-                Start-Sleep -Seconds 5
+            while (!$script:closing -and !$p.HasExited -and ((Get-Date) - $t0).TotalMinutes -lt 7) {
+                Wait-TuneStep $p 5000
+                if ($script:closing -or $p.HasExited) { break }
                 if (-not $inWorld -and (Measure-RunFps $err -Started)) { $inWorld = Get-Date }
                 if ($inWorld -and ((Get-Date) - $inWorld).TotalSeconds -ge 100) { break }
             }
-            if (-not $p.HasExited) { [void]$p.CloseMainWindow(); if (-not $p.WaitForExit(25000)) { Stop-Process -Id $p.Id -Force } }
+            if (!$p.HasExited) {
+                [void]$p.CloseMainWindow()
+                Wait-TuneStep $p 25000 -Stopping
+                if (!$p.HasExited) { $p.Kill() }
+            }
+            if ($script:closing) { return }
             $fps = Measure-RunFps $err
             $results += "$($st.N): $(if ($fps) { "$fps fps" } else { 'no reading' })  $([IO.Path]::GetFileName($err))"
             # A stalled step would repeat the same menu on every remaining launch.
@@ -778,8 +800,10 @@ function Invoke-Tune($target) {
     } finally {
         if ($env:JAXE_INPUT_SCRIPT -eq $tuneInput) { Remove-Item Env:JAXE_INPUT_SCRIPT }
         Remove-Item -LiteralPath $tuneInput -Force -ErrorAction SilentlyContinue
-        if ($f) { $f.Show() }
+        try { if ($f -and !$script:closing) { $f.Show() } }
+        finally { $script:tuning = $false }
     }
+    if ($script:closing) { return }
     if ($best) {
         $last = if ($chosen) { $chosen } else { $best }
         foreach ($k in @($s.Keys)) { if ($k -like 'D_*') { $s[$k] = 'Profile' } }
@@ -5009,7 +5033,7 @@ function Confirm-LaunchPreview([string[]]$lines) {
 
 function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Replay) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
-    if ($script:bgBusy -or $script:closing) { return }
+    if ($script:bgBusy -or $script:closing -or ($script:tuning -and !$TuneInput)) { return }
     $savedSettings = $s
     if ($script:IdentityHome -and !$s.Contains('_Bench') -and !$TuneInput) {
         Set-SaveIdentity (Get-ActiveIdentity)
@@ -12867,6 +12891,7 @@ function Remove-OldRunLogs([int]$keep = 30, $Root = $script:Root) {
     }
 }
 function Update-GameRunning {
+    if ($script:tuning) { return }
     # The game is a jaxe.exe started as "run <the game's exe> --execute"; a
     # shader compile is the same exe started as "precompile" (the one this
     # launcher started is left out by its pid). Without the command line a
@@ -13191,6 +13216,7 @@ function Send-PadDir([int]$m) {
     [jaxeUi.Native]::Key($(if ($left) { 0x25 } else { 0x27 }), $false)
 }
 function Step-Pad {
+    if ($script:tuning) { return }
     $b = [jaxeUi.Pad]::Read()
     # XInput scans once a second with no device. Keep 40 ms responsiveness
     # while connected, without waking the dispatcher 25 times/s while unplugged.
@@ -13608,6 +13634,7 @@ $script:uiWin.Add_Closing({
 })
 $script:uiWin.Add_Closed({ try { $script:padTimer.Stop() } catch { }; $script:uiApp.Shutdown() })
 $script:uiWin.Add_Activated({
+    if ($script:tuning) { return }
     try { [void](Sync-FromGame) } catch { Write-LauncherDiagnostic 'SyncFromGame' $_ }
     try { Update-Status } catch { Write-LauncherDiagnostic 'Status' $_ }
     try { Update-GameRunning } catch { Write-LauncherDiagnostic 'GameRunning' $_ }

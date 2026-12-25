@@ -6,7 +6,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
+$functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
     'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
@@ -617,6 +617,40 @@ try {
     $launch = Get-Launch $hw $s
     if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
     'PASS launcher and F10 upscaler changes respect the latest edit'
+    # Put a close request on the UI thread after Tune starts its child.
+    & {
+        $control = [Windows.Forms.Control]::new()
+        [void]$control.Handle
+        $f = [pscustomobject]@{ Hidden = $false }
+        $f | Add-Member ScriptMethod Hide { $this.Hidden = $true }
+        $f | Add-Member ScriptMethod Show { $this.Hidden = $false }
+        $child = [pscustomobject]@{ HasExited = $false; Waited = 0; Closing = $false }
+        $child | Add-Member ScriptMethod WaitForExit {
+            param($ms)
+            if ($ms -gt 100 -or ++$this.Waited -gt 100) { throw 'Tune blocked the UI' }
+            $this.HasExited
+        }
+        $child | Add-Member ScriptMethod CloseMainWindow {
+            $this.Closing = $true
+            [void]$control.BeginInvoke([Action]{ $child.HasExited = $true })
+            $true
+        }
+        function Start-Game($s, $hw, $TuneInput) {
+            if (!$f.Hidden -or $script:closing) { throw 'Unexpected Tune launch' }
+            $env:JAXE_INPUT_SCRIPT = $script:inputPath = $TuneInput
+            [void]$control.BeginInvoke([Action]{ $script:closing = $true })
+            $child
+        }
+        function Start-Sleep { throw 'Tune slept on the UI thread' }
+        function Save-Settings { throw 'Cancelled Tune saved settings' }
+        function Measure-RunFps { throw 'Cancelled Tune measured FPS' }
+        try {
+            Invoke-Tune 60
+            if (!$script:closing -or !$child.Closing -or !$child.HasExited -or !$f.Hidden -or $script:tuning -or
+                $env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath)) { throw 'Tune close failed to clean up' }
+        } finally { $script:closing = $false; $control.Dispose() }
+    }
+    'PASS Tune services UI requests and closes the child without applying partial settings'
     'Auto Tune checks passed'
 } finally {
     $env:TEMP = $oldTemp
