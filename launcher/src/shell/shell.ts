@@ -1,6 +1,7 @@
 // Puts the window together and keeps its parts in step with the settings.
 import type { App } from "../app.ts";
 import { areas, each } from "../areas/index.ts";
+import { resetLook } from "../areas/themes/look.ts";
 import type { Bridge, Frame, Refusal } from "../bridge/index.ts";
 import { toaster } from "../controls/toast.ts";
 import { h } from "../dom.ts";
@@ -189,6 +190,7 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
         app.show(schema.pages[(at + by + schema.pages.length) % schema.pages.length]!.key);
       },
       show: app.show,
+      plainTheme: () => void resetLook(app),
     },
     signal,
   );

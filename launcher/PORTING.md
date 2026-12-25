@@ -32,7 +32,7 @@ yet. **Open**: not started.
 | Part | In `jaxe.ps1` | Here | vicity | Status |
 |---|---|---|---|---|
 | Window, title bar, sidebar | 9506–9670, `launcher/styles.ps1`, `launcher/navigation.ps1`; `winpos.json`, 13542–13599 | `window.rs`, `src/shell` | `winfit` | **Done** |
-| Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven |
+| Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven. New: [themes of your own](THEMES.md) in `themes` |
 | Languages | 7515–7692, `launcher/lang-*.ps1` | `src/locales`, `src/strings` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. New texts are English only |
 | Rows, help hints | 9792–10017, `launcher/settings-rows.ps1` | `src/pages`, `src/controls` | – | **Done** |
 | Search | 12375–12618 | `src/state/search.ts` | `search.ts` | **Done** |
@@ -66,6 +66,7 @@ yet. **Open**: not started.
 | Saves | 5358–5853 | `saves` | `saves`, `savesafe`, `safefs`, `savecat` | **Done** |
 | Updates | 5854–6256 | `updates` | `update`, `update/readiness` | **Done** for an install. What a release contains is packaging, see below |
 | Reports | 6319–7120 | `reports` | `reports` | **Done** |
+| Coding assistants | – | `mcp`, see [MCP.md](MCP.md) | – | New |
 | Tester login | not in `jaxe.ps1` before #659 | `reports/login.rs` | – | **Done**, needs the relay of #659, see below |
 
 ## Tools
@@ -144,7 +145,8 @@ does not know is an error.
 | `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7505, 1942, 5001 | – | **Done** |
 | `JAXE_LAUNCHER_READY` | Event set for `jaxe Launcher.exe` once the window is up | 19 | – | **Done** in `updates/ready.rs` |
 | `JAXE_REPORT_URL` | Another address for reports | 270 | – | **Done** |
-| `-Mcp Read\|Settings\|Play` | Serves coding assistants over standard input and output, see [MCP.md](MCP.md) | – | – | **Done** in `mcp/`, only in this launcher |
+| `-DefaultTheme` | Turns off the theme of your own that is on, and keeps its file. For a theme that hides the window | – | – | New, in `themes/` |
+| `-Mcp Read\|Settings\|Play` | Serves coding assistants over standard input and output, see [MCP.md](MCP.md) | – | – | New, in `mcp/` |
 
 This launcher is a program with a window, so a command prompt does not wait for it. A script that needs the end or the
 exit code starts it with `start /wait` or `Start-Process -Wait -PassThru`.
@@ -229,6 +231,8 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 - [ ] Without `jaxe.ini`: the first start makes the file `jaxe.ps1` would make.
 - [ ] Resolution on Monitor on a scaled screen, and HDR on Auto with Windows HDR on and off: same summary, same
       `JAXE_HDR` in *Copy Launch Info* of both launchers. Paste that text into an editor.
+- [ ] On a Radeon RX 400 or 500: Play shows its own profile with a badge; picking *RX 6000* and then it again gives
+      `Profile=Auto`. With `JAXE_POLARIS_AUTO=0` it is Series X. F1 shows *Legacy*.
 - [ ] Set the page file: refuse the administrator prompt once, accept it once, compare with Windows' own dialog.
 - [ ] Close the launcher during "Checking...": no `jaxe.exe` stays.
 - [ ] Discord: "In the launcher", then the game, then "Crashed" after a crash. Close and reopen Discord.
@@ -256,12 +260,36 @@ Use a **copy** of an install and of `%LOCALAPPDATA%\jaxe`. Tick what works, and 
 - [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
       multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
       `bin\D3D12\D3D12Core.dll`.
+- [ ] *Delete* on a mod's files: they are in the Recycle Bin and can be restored. Hold a file open in another program:
+      Windows says so, and after *Cancel* the file is still listed. Delete a whole mod while a file in `bin\plugins` is
+      held: "Could not remove all files", and it works once the file is free. On a drive without a Recycle Bin, Windows
+      asks. With `addons\<mod>\files` as a junction, only the junction goes.
 - [ ] Neural Rendering: get each package, start with each renderer, import a real model file. Hold `bin\OptiScaler.dll`
       open and press Play: the question names the program. Start once in `jaxe.ps1` with it off: all placed files are
       gone, and the other way round. An older package is updated in the background (BITS) and installed at a later start.
 - [ ] Shaders: compile, cancel, close the launcher during it; update, install local, roll back, repair; *Cache Storage*
       recycles into the Recycle Bin; move the cache to another drive and back, and cancel once.
 - [ ] *Create Desktop Shortcut*; deleted by hand, it stays away.
+
+**Themes of your own**
+
+- [ ] Import each file of `themes/`, export one, choose a picture in the editor, delete a theme and restore it from the
+      Recycle Bin. Edit the file in another editor: the window follows.
+- [ ] Turn on a theme with `"css": "* { display: none !important }"` and wait 15 seconds: the look before is back. Again
+      with Ctrl+Shift+F8, again at 150 % scaling, and once by starting with `-DefaultTheme`.
+- [ ] Sidebar on the right and Play bar on top at 150 % UI scale. With a Windows contrast theme, picture and `css` are
+      gone. With *Animation effects* off in Windows nothing moves.
+- [ ] In the editor: Ctrl+Z inside a text box, the colour picker, closing the window with unsaved changes.
+- [ ] Start the game with it: F1 and F10 have its accent and background.
+
+**Coding assistants**
+
+- [ ] System, *AI assistants*: add to Claude Code and to Codex, change the level, remove. `claude mcp get jaxe` and
+      `codex mcp list` agree each time, also while the assistant runs, and everything else in their files is as before.
+- [ ] With an install in a folder with an umlaut, `&` or `%`. Move the folder: the card offers *Update*.
+- [ ] Ask the assistant for a setting, let it change one, and see it in the open window. With `Play`: let it start the
+      game, then close the assistant; the game goes on.
+- [ ] `start /wait jaxe-launcher.exe -Mcp x` ends with exit code 2.
 
 **Updates**, with a test release
 
@@ -321,6 +349,10 @@ What the player can notice, or what matters when both launchers work on one inst
   is one whose sending or saving was cut off: by closing the launcher, or by *Cancel* at the question about GPU data.
   `jaxe.ps1` counts it as handled before it sends or saves. *Cancel* once either has begun is final here too.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
+- **Themes of your own**: JSON files in `%LOCALAPPDATA%\jaxe\themes` ([THEMES.md](THEMES.md)). `jaxe.ini` keeps the built-in
+  theme they start from, which is what `jaxe.ps1` shows. A theme can only show pictures it holds itself. New `css` or
+  layout, or text nobody can read, goes back after 15 seconds unless the player keeps it. The gamepad does not reach
+  that question or the editor.
 - **Coding assistants** can use this launcher: `-Mcp` makes it an MCP server without a window ([MCP.md](MCP.md)). It
   changes settings by the rules of the window, reads logs only through the redaction of reports, and saves no switch that
   names a file, a folder or an address, as there is nobody to ask.

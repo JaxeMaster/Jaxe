@@ -13,6 +13,7 @@ import { preview as reports } from "./reports/preview.ts";
 import { preview as saves } from "./saves/preview.ts";
 import { preview as shaders } from "./shaders/preview.ts";
 import { preview as start } from "./start/preview.ts";
+import { preview as themes } from "./themes/preview.ts";
 import { preview as transfer } from "./transfer/preview.ts";
 import { preview as tune } from "./tune/preview.ts";
 import { preview as updates } from "./updates/preview.ts";
@@ -46,4 +47,4 @@ export interface PreviewArea {
   refresh?(world: World): void;
 }
 
-export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports, mcp };
+export const previews: Readonly<Record<string, PreviewArea>> = { hardware, launch, start, play, fixes, addons, neural, saves, shaders, transfer, updates, tune, reports, themes, mcp };

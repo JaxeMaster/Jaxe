@@ -12,15 +12,15 @@
 }
 
 .tune-unit {
-  margin-right: 6px;
+  margin-right: var(--s6);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
 }
 
 .tune-result {
   display: grid;
   flex: 1 0 100%;
-  gap: 8px;
+  gap: var(--s8);
   justify-items: start;
 }
 
@@ -34,47 +34,47 @@
 
 .tune-runs {
   margin: 0;
-  padding: 0 0 0 26px;
+  padding: 0 0 0 var(--s26);
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 20px;
+  font-size: var(--f12-5);
+  line-height: var(--l20);
   list-style: none;
   overflow-wrap: anywhere;
   user-select: text;
 }
 
 .tune-result > button {
-  margin-left: 14px;
+  margin-left: var(--s14);
 }
 
 .tune-consent {
   display: grid;
-  gap: 18px;
+  gap: var(--s18);
   overflow: auto;
 }
 
 .tune-consent p + p {
-  margin-top: 10px;
+  margin-top: var(--s10);
   color: var(--muted);
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--f13);
+  line-height: var(--l19);
 }
 
 .tune-consent-title {
-  font-size: 15px;
-  font-weight: 600;
+  font-size: var(--f15);
+  font-weight: var(--strong);
 }
 
 /* Fills while it is held. */
 .tune-hold {
   position: relative;
-  height: 40px;
+  height: calc(var(--control) + 2px);
   overflow: hidden;
   border-radius: var(--r2);
   background: var(--surface2);
   color: var(--text);
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--f14);
+  font-weight: var(--strong);
   touch-action: none;
   user-select: none;
 }

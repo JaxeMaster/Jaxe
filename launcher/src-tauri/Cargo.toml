@@ -16,6 +16,8 @@ name = "jaxe_launcher"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The pictures in themes. Tauri uses the same version.
+base64 = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The system's random numbers, for the tester login.
 getrandom = "0.4"

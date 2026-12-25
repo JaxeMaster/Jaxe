@@ -8,12 +8,29 @@ export interface Shortcuts {
   /** Opens the page this many places further, around the end. */
   step(by: 1 | -1): void;
   show(page: string): void;
+  /** Back to a built-in theme, for when nothing can be seen any more. */
+  plainTheme(): void;
 }
 
-const isTyping = (target: EventTarget | null) => target instanceof HTMLInputElement && target.type === "text";
+/** Outside a shadow tree, such as the theme editor's, only the first of the path is what has the focus. */
+const isTyping = (event: Event) => {
+  const [target] = event.composedPath();
+  return (target instanceof HTMLInputElement && target.type === "text") || target instanceof HTMLTextAreaElement;
+};
 
 /** The launcher's keys. The ones a browser would act on by itself (reload, print, find) do nothing else here. */
 export function startKeyboard(shortcuts: Shortcuts, signal: AbortSignal): void {
+  // Before anything else can take it, and also in dialogs.
+  addEventListener(
+    "keydown",
+    (event) => {
+      if (event.key !== "F8" || !event.ctrlKey || !event.shiftKey) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) shortcuts.plainTheme();
+    },
+    { signal, capture: true },
+  );
   document.addEventListener(
     "keydown",
     (event) => {
@@ -31,12 +48,12 @@ export function startKeyboard(shortcuts: Shortcuts, signal: AbortSignal): void {
       if (key === "F5" || (ctrl && key === "Enter")) return own(shortcuts.play);
       if (ctrl && key === "Tab") return own(() => shortcuts.step(shift ? -1 : 1));
       if (ctrl && !alt && !shift && (letter === "f" || letter === "k")) return own(shortcuts.search);
-      if (isTyping(event.target) || ctrl || shift || alt || meta) return;
+      if (isTyping(event) || ctrl || shift || alt || meta) return;
       const page = /^[1-8]$/.test(key) ? schema.pages[Number(key) - 1] : undefined;
       if (page) own(() => shortcuts.show(page.key));
     },
     { signal },
   );
   // The web view's own menu offers to reload and to save the page. Text boxes keep theirs, for the clipboard.
-  document.addEventListener("contextmenu", (event) => !isTyping(event.target) && event.preventDefault(), { signal });
+  document.addEventListener("contextmenu", (event) => !isTyping(event) && event.preventDefault(), { signal });
 }

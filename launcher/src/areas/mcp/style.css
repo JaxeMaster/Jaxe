@@ -6,7 +6,7 @@
 
 .mcp-about {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--f13);
   line-height: 19px;
 }
 

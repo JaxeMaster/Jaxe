@@ -6,10 +6,10 @@
   flex-direction: column;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--line2);
+  border: var(--line-width) solid var(--line2);
   border-radius: var(--r3);
-  background: var(--bg);
-  box-shadow: 0 16px 60px rgb(0 0 0 / 45%);
+  background: var(--dialog);
+  box-shadow: var(--shadow-dialog);
   color: var(--text);
 }
 
@@ -18,7 +18,7 @@
 }
 
 .dialog::backdrop {
-  background: rgb(0 0 0 / 50%);
+  background: var(--veil);
 }
 
 .dialog-head {
@@ -30,9 +30,9 @@
 
 .dialog-head h2 {
   align-self: center;
-  margin-left: 24px;
+  margin-left: var(--s24);
   overflow: hidden;
-  font: 600 15px var(--display);
+  font: var(--heading-weight) var(--h15) var(--display);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -42,7 +42,7 @@
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  margin: 4px 24px 0;
+  margin: var(--s4) var(--s24) 0;
   container: dialog / inline-size;
 }
 
@@ -51,8 +51,8 @@
   flex: none;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 10px;
-  padding: 20px 24px 22px;
+  gap: var(--s10);
+  padding: var(--s20) var(--s24) calc(22px * var(--space));
 }
 
 .dialog-foot .button {
@@ -61,7 +61,7 @@
 
 .question {
   display: flex;
-  gap: 18px;
+  gap: var(--s18);
   overflow: auto;
 }
 
@@ -87,25 +87,25 @@
 }
 
 .question p + p {
-  margin-top: 8px;
+  margin-top: var(--s8);
 }
 
 .question p {
   padding-top: 2px;
-  font-size: 14px;
-  line-height: 21px;
+  font-size: var(--f14);
+  line-height: var(--l21);
 }
 
 /* A long text to read, such as what a start uses */
 .listing {
   min-height: 0;
   flex: 1;
-  padding: 14px 16px;
+  padding: var(--s14) var(--s16);
   border: 0;
   border-radius: var(--r2);
   background: var(--surface);
   color: var(--text);
-  font: 12.5px / 19px var(--mono);
+  font: var(--f12-5) / var(--l19) var(--mono);
   resize: none;
 }
 
@@ -115,40 +115,40 @@
 }
 
 .guide-note {
-  margin-bottom: 14px;
+  margin-bottom: var(--s14);
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--f12-5);
+  line-height: var(--l18);
 }
 
 .guide-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--s14);
 }
 
 .guide-card {
-  margin-bottom: 14px;
-  padding: 18px 20px 9px;
+  margin-bottom: var(--s14);
+  padding: var(--s18) var(--s20) calc(9px * var(--space));
 }
 
 .guide-card h3 {
-  margin-bottom: 12px;
-  font-size: 13.5px;
-  font-weight: 600;
+  margin-bottom: var(--s12);
+  font-size: var(--size);
+  font-weight: var(--strong);
 }
 
 .keys > div {
   display: grid;
   align-items: start;
   grid-template-columns: minmax(0, var(--keys)) minmax(0, 1fr);
-  margin-bottom: 9px;
+  margin-bottom: calc(9px * var(--space));
 }
 
 .keys dd {
-  margin: 2px 0 0 12px;
+  margin: 2px 0 0 var(--s12);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--f13);
 }
 
 .keys kbd {
@@ -167,7 +167,7 @@
 /* In a low window the whole body scrolls, not only the table. */
 .switch-table {
   flex: 1 0 170px;
-  padding: 0 6px 8px;
+  padding: 0 var(--s6) var(--s8);
   overflow: hidden auto;
 }
 
@@ -175,7 +175,7 @@
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 12.5px;
+  font-size: var(--f12-5);
   table-layout: fixed;
 }
 
@@ -183,11 +183,11 @@
   position: sticky;
   z-index: 1;
   top: 0;
-  padding: 12px 12px 10px;
+  padding: var(--s12) var(--s12) var(--s10);
   background: var(--surface);
   color: var(--faint);
-  font-size: 11px;
-  font-weight: 700;
+  font-size: var(--f11);
+  font-weight: var(--heavy);
   text-align: left;
 }
 
@@ -204,19 +204,19 @@
 }
 
 .switch-table td {
-  padding: 9px 12px;
+  padding: calc(9px * var(--space)) var(--s12);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .switch-table td:first-child {
-  border-radius: 6px 0 0 6px;
-  font-weight: 600;
+  border-radius: var(--r2-in) 0 0 var(--r2-in);
+  font-weight: var(--strong);
 }
 
 .switch-table td:last-child {
-  border-radius: 0 6px 6px 0;
+  border-radius: 0 var(--r2-in) var(--r2-in) 0;
 }
 
 .switch-table td:nth-child(n + 2) {
@@ -225,7 +225,7 @@
 
 .switch-table td:nth-child(3):not(.none) {
   color: var(--text);
-  font-weight: 600;
+  font-weight: var(--strong);
 }
 
 .switch-table td:nth-child(3).own,
@@ -235,7 +235,7 @@
 
 /* Beside the colour, for those who do not see it. */
 .switch-mark {
-  margin-left: 6px;
+  margin-left: var(--s6);
   vertical-align: -2px;
 }
 
@@ -259,16 +259,16 @@
 .switch-about {
   max-height: 110px;
   flex: none;
-  margin-top: 14px;
-  padding: 14px 18px;
+  margin-top: var(--s14);
+  padding: var(--s14) var(--s18);
   overflow: auto;
-  font-size: 13px;
+  font-size: var(--f13);
 }
 
 .switch-about h3 {
-  margin-bottom: 4px;
+  margin-bottom: var(--s4);
   color: var(--accent);
-  font-weight: 700;
+  font-weight: var(--heavy);
 }
 
 .switch-about h3:empty {
@@ -280,13 +280,13 @@
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
+  gap: var(--s10);
+  margin-top: var(--s14);
 }
 
 .switch-insert label {
   color: var(--muted);
-  font-weight: 600;
+  font-weight: var(--strong);
 }
 
 .switch-insert .text {
@@ -296,14 +296,14 @@
 .switch-status {
   min-width: 200px;
   flex: 1;
-  margin-left: 6px;
+  margin-left: var(--s6);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
 }
 
 .switch-card {
   flex: none;
-  margin-top: 12px;
+  margin-top: var(--s12);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
 }

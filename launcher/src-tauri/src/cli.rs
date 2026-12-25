@@ -16,6 +16,9 @@ pub struct Options {
     pub mesh_guard_test: bool,
     /// `-MeshLaneTest`.
     pub mesh_lane_test: bool,
+    /// `-DefaultTheme`: starts without the player's own theme, for one that makes the window unusable. Not in `jaxe.ps1`,
+    /// which has no such themes.
+    pub default_theme: bool,
     /// There is no window: `-NoGui`, and `-Tune`, which never had one.
     pub no_gui: bool,
 }
@@ -46,8 +49,9 @@ enum Kind {
     Text,
 }
 
-/// The names, in the order of `param()`. The ones that are no switch also have a place in it.
-const PARAMETERS: [(&str, Kind); 10] = [
+/// The names, in the order of `param()`, and then the one `jaxe.ps1` does not have. The ones that are no switch also have
+/// a place in it.
+const PARAMETERS: [(&str, Kind); 11] = [
     ("NoGui", Kind::Switch),
     ("Tune", Kind::Number),
     ("Benchmark", Kind::Switch),
@@ -58,6 +62,7 @@ const PARAMETERS: [(&str, Kind); 10] = [
     ("SaveIdentity", Kind::Text),
     ("PortableSave", Kind::Text),
     ("PreviewLaunch", Kind::Switch),
+    ("DefaultTheme", Kind::Switch),
 ];
 
 /// `-Mcp <level>`, a parameter that only this launcher has: it serves coding assistants (`mcp/serve.rs`). It has no place
@@ -154,6 +159,7 @@ impl Line {
             "MeshGuardTest" => &mut self.options.mesh_guard_test,
             "MeshLaneTest" => &mut self.options.mesh_lane_test,
             "Rx6700Test" => &mut self.options.rx6700_test,
+            "DefaultTheme" => &mut self.options.default_theme,
             _ => &mut self.preview_launch,
         }
     }
@@ -267,11 +273,20 @@ mod tests {
             rx6700_test: true,
             mesh_guard_test: true,
             mesh_lane_test: true,
+            default_theme: false,
             no_gui: true,
         };
         assert_eq!(all.options, options);
         assert!(all.benchmark && all.preview_launch && all.save_identity == "abc");
         assert_eq!(all.portable_save, Some(PortableSave::Restore));
+        for line in [
+            "-DefaultTheme",
+            "-defaulttheme",
+            "-D",
+            "-DefaultTheme -NoGui",
+        ] {
+            assert!(parse(line).unwrap().options.default_theme, "{line}");
+        }
         // By their place: the first that has no value yet.
         let places = parse("abc -NoGui -Tune 0 Export").unwrap();
         assert_eq!(places.save_identity, "abc");

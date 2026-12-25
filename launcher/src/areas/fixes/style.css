@@ -1,7 +1,7 @@
 /* The Fixes page */
 .fixes-page {
   display: grid;
-  gap: 12px;
+  gap: var(--s12);
 }
 
 .fixes-flicker-head {
@@ -9,19 +9,19 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 24px;
+  gap: var(--s10) var(--s24);
 }
 
 .fixes-flicker > .action-row {
-  margin-top: 14px;
+  margin-top: var(--s14);
 }
 
 .fixes-flicker > .item-about {
-  margin-top: 8px;
+  margin-top: var(--s8);
 }
 
 .fixes-list {
-  padding-block: 4px;
+  padding-block: var(--s4);
 }
 
 .fixes-item {
@@ -31,7 +31,7 @@
 .fixes-item > .action-row {
   /* Under each other the names of the states would not line up. */
   min-width: 190px;
-  min-height: 36px;
+  min-height: var(--button);
   justify-content: flex-end;
 }
 
@@ -47,6 +47,6 @@
   .fixes-item > .action-row {
     width: 100%;
     justify-content: flex-start;
-    padding-left: 50px;
+    padding-left: calc(36px + var(--s14));
   }
 }

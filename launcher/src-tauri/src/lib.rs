@@ -32,6 +32,7 @@ mod process;
 mod reports;
 mod saves;
 mod start;
+mod themes;
 mod title;
 mod tune;
 mod updates;
@@ -69,8 +70,15 @@ pub fn run() -> ExitCode {
     } else {
         let line = Line::parse(words);
         match start::windowless::check(line) {
-            Ok(line) if line.is_windowless() => return start::windowless::run(&line).into(),
-            Ok(line) => line,
+            Ok(line) => {
+                if line.options.default_theme {
+                    themes::default_theme();
+                }
+                if line.is_windowless() {
+                    return start::windowless::run(&line).into();
+                }
+                line
+            }
             Err(code) => return code.into(),
         }
     };

@@ -77,20 +77,27 @@ have. Texts only this launcher has are in `src/strings/`, one file for each area
 New defaults, rows, choices and texts come along by themselves. A change to what a function does has to be made here too;
 the tests above fail until it is.
 
+## After a change to the look
+
+Colours, sizes, distances and times are variables in `src/styles/theme.css`, so that a theme reaches all of them. What a
+theme can set is in `schema/theme.json`, by hand, with its texts in `src/strings/themes.json`. After a change to either,
+`node tools/themes.mjs` writes `schema/theme.schema.json` and the tables of [THEMES.md](THEMES.md).
+
 ## Where things are
 
 | Folder | What |
 |---|---|
-| `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons |
-| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`, `mcp`. The same name on both sides |
+| `schema/` | One description of all settings, read by the window, the search and the backend; the add-ons; `theme.json`, everything a theme can set |
+| `src/areas/`, `src-tauri/src/<area>/` | What the launcher does, by area: `hardware`, `launch`, `start`, `play`, `fixes`, `addons`, `neural`, `saves`, `shaders`, `transfer`, `tune`, `updates`, `reports`, `themes`, `mcp`. The same name on both sides |
 | `src/shell/` | Sidebar, title bar, help panel, launch dock, questions, keyboard |
 | `src/pages/`, `src/controls/` | Pages and setting rows, and what they are made of |
 | `src/state/` | Schema, values, rules of the rows, saving, search, languages; no DOM, so Node tests them as they are |
 | `src/strings/`, `src/locales/` | Texts: this launcher's own, and the generated ones |
-| `src/theme/`, `src/styles/` | Themes, UI scale, styles. `small.css` has the small windows, `contrast.css` Windows contrast themes |
+| `src/theme/`, `src/styles/` | Themes, UI scale, styles. `theme.css` has every value a theme can change, `layout.css` its layouts, `background.css` its picture, `small.css` the small windows, `contrast.css` Windows contrast themes |
+| `themes/` | Example themes. [THEMES.md](THEMES.md) says how to make one |
 | `src/bridge/` | The way to the backend, and the preview's stand-in for it |
 | `src-tauri/src/` | `ini` the file format, `settings` its rules, `store` the file on disk, `backend` and `actions` what the window can ask for, `job` and `ui` long work and its questions, `files`, `net`, `process` the outside world |
-| `tools/` | PowerShell for `pnpm sync` and the comparing tests |
+| `tools/` | PowerShell for `pnpm sync` and the comparing tests; `themes.mjs` |
 
 How the two sides talk:
 

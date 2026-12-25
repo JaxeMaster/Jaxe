@@ -2,14 +2,14 @@
 .neural-card,
 .neural-downloads {
   display: grid;
-  gap: 14px;
+  gap: var(--s14);
 }
 
 .neural-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px 24px;
+  gap: var(--s12) var(--s24);
 }
 
 .neural-head > p {
@@ -19,14 +19,14 @@
 .neural-head > p,
 .neural-reason {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--f13);
+  line-height: var(--l19);
 }
 
 .neural-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s6);
 }
 
 .neural-downloads {
@@ -34,21 +34,21 @@
 }
 
 .dialog:has(.neural-downloads) .button[aria-disabled="true"] {
-  opacity: 0.4;
+  opacity: var(--disabled);
 }
 
 .neural-progress {
   display: flex;
   justify-content: space-between;
-  gap: 14px;
+  gap: var(--s14);
   color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--f13);
+  font-weight: var(--strong);
 }
 
 .neural-name {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: var(--s4) var(--s10);
 }

@@ -321,8 +321,10 @@ impl Draft<'_> {
             e.set("JAXE_THEME", "red");
         }
         let (accent, back) = profile::theme_colors(s.get("Theme"));
-        e.set("JAXE_THEME_ACCENT", accent);
-        e.set("JAXE_THEME_BG", back);
+        // The player's own theme, where it has these.
+        let own = &self.overlay;
+        e.set("JAXE_THEME_ACCENT", own.accent.as_deref().unwrap_or(accent));
+        e.set("JAXE_THEME_BG", own.back.as_deref().unwrap_or(back));
         // Apart from what an Advanced switch makes of it later. Empty without the file, unlike `Install::version`.
         let release = fs::read_to_string(self.install.root.join("version.txt")).unwrap_or_default();
         let release = release.trim_start_matches('\u{feff}').trim().to_owned();

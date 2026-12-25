@@ -41,6 +41,8 @@ pub struct Theme {
 #[serde(rename_all = "PascalCase")]
 pub struct Colors {
     pub bg: String,
+    pub surface: String,
+    pub text: String,
 }
 
 /// A fix sets switches or settings.

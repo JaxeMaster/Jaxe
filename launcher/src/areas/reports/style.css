@@ -3,10 +3,10 @@
   min-height: 0;
   flex-direction: column;
   overflow: auto;
-  gap: 14px;
+  gap: var(--s14);
   /* The focus rings of what is inside. */
-  margin: 0 -4px;
-  padding: 0 4px 4px;
+  margin: 0 calc(var(--s4) * -1);
+  padding: 0 var(--s4) var(--s4);
 }
 
 .reports-form > * {
@@ -15,8 +15,8 @@
 
 .reports-note {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--f13);
+  line-height: var(--l19);
 }
 
 /* Gives way in a small window, so that what goes with the text stays in view. */
@@ -25,16 +25,16 @@
   min-height: 62px;
   flex: 0 1 auto;
   margin: 0;
-  padding: 10px 12px;
+  padding: var(--s10) var(--s12);
   font: inherit;
-  line-height: 20px;
+  line-height: var(--l20);
   resize: none;
 }
 
 .reports-state {
-  min-height: 18px;
+  min-height: var(--l18);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
 }
 
 .reports-state.bad {

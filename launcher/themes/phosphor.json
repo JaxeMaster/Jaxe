@@ -1,0 +1,47 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JaxeMaster/Jaxe/main/launcher/schema/theme.schema.json",
+  "name": "Phosphor",
+  "author": "jaxe",
+  "base": "Santos",
+  "colors": {
+    "bg": "#07100b",
+    "side": "#050c08",
+    "surface": "#0a1710",
+    "surface2": "#10241a",
+    "surface3": "#183527",
+    "line": "#173324",
+    "line2": "#2c5c43",
+    "text": "#c8ffdc",
+    "muted": "#86cfa3",
+    "faint": "#6bb189",
+    "accent": "#4dff9a",
+    "accent2": "#22c96b",
+    "accentFg": "#04130a",
+    "good": "#4dff9a",
+    "warn": "#ffd84d",
+    "bad": "#ff8a80",
+    "cardLine": "#1d4330",
+    "controlLine": "#1d4330"
+  },
+  "shape": {
+    "smallRadius": 0,
+    "controlRadius": 0,
+    "cardRadius": 0,
+    "roundRadius": 0,
+    "shadow": 0
+  },
+  "text": {
+    "font": "Cascadia Mono, Consolas, monospace",
+    "headingFont": "Cascadia Mono, Consolas, monospace",
+    "size": 13,
+    "strongWeight": 500
+  },
+  "layout": {
+    "density": "compact",
+    "sidebarWidth": 240
+  },
+  "motion": {
+    "animations": "off"
+  },
+  "css": "/* A prompt before the page's title, and a cursor after it */\n.page-head h1::before { content: \"> \"; color: var(--faint); }\n.page-head h1::after { content: \"_\"; color: var(--accent); }\n\n/* Section headings and the Play button in capitals */\n.eyebrow { text-transform: uppercase; letter-spacing: 0.08em; }\n\n/* The open page is marked by a full bar */\n.nav-pill { background: var(--accent); }\n.nav-item[aria-current],\n.nav-item[aria-current] > .icon,\n.nav-item[aria-current] > .nav-count { color: var(--accentfg); }\n\n/* Faint lines across the window, behind everything */\nbody { background-image: repeating-linear-gradient(#ffffff06 0 1px, transparent 1px 3px); }\n"
+}

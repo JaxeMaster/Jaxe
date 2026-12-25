@@ -11,7 +11,7 @@ use crate::hardware::{Gen, Hardware, detect};
 use crate::install::Install;
 use crate::pairs::Pairs;
 use crate::settings::Settings;
-use crate::{files, neural, saves, title};
+use crate::{files, neural, saves, themes, title};
 
 use super::policy::{is_one_of, set_radeon_lighting, set_stream};
 use super::profile::{series, series_profile};
@@ -53,6 +53,7 @@ pub(super) struct Draft<'a> {
     pub frame_gen: String,
     pub opti: Option<Opti>,
     pub amdnr: Option<Pairs>,
+    pub overlay: themes::Overlay,
 }
 
 pub fn plan(
@@ -108,6 +109,7 @@ pub fn plan(
         frame_gen: String::new(),
         opti: None,
         amdnr: None,
+        overlay: themes::overlay(ctx, settings),
     };
     d.detail();
     d.densities();

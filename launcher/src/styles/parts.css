@@ -1,16 +1,16 @@
 /* The parts of src/pages/parts.ts, and what a running job shows. */
 .panel {
-  padding: 17px 20px;
+  padding: calc(17px * var(--space)) var(--s20);
 }
 
 .chip {
   display: inline-block;
-  padding: 1px 8px 2px;
+  padding: 1px var(--s8) 2px;
   border-radius: var(--r1);
   background: var(--surface3);
   color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: var(--f11-5);
+  font-weight: var(--strong);
   white-space: nowrap;
 }
 
@@ -40,12 +40,12 @@
 .facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
-  gap: 14px 24px;
+  gap: var(--s14) var(--s24);
 }
 
 .facts dt {
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--f12);
 }
 
 .facts dd {
@@ -59,13 +59,13 @@
   flex: none;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--s8);
 }
 
 .item {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: var(--s14);
 }
 
 .item-icon {
@@ -90,33 +90,33 @@
 }
 
 .item-title {
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--f14);
+  font-weight: var(--strong);
   overflow-wrap: anywhere;
 }
 
 .item-about {
   margin-top: 2px;
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--f12-5);
+  line-height: var(--l18);
   overflow-wrap: anywhere;
 }
 
 .item-list > .item {
-  padding: 12px 0;
+  padding: var(--s12) 0;
 }
 
 .item-list > .item + .item {
-  border-top: 1px solid var(--line);
+  border-top: var(--line-width) solid var(--line);
 }
 
 .note {
   display: flex;
-  gap: 10px;
+  gap: var(--s10);
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--f12-5);
+  line-height: var(--l18);
 }
 
 .note > .icon {
@@ -146,14 +146,14 @@
   flex: 1;
   align-items: center;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 18px;
-  margin: 0 20px 0 14px;
+  gap: var(--s8) var(--s18);
+  margin: 0 var(--s20) 0 var(--s14);
 }
 
 .job-line {
   display: flex;
-  gap: 14px;
-  font-weight: 600;
+  gap: var(--s14);
+  font-weight: var(--strong);
 }
 
 .job-text {
@@ -166,14 +166,14 @@
 
 .job-amount {
   color: var(--muted);
-  font: 12.5px var(--mono);
+  font: var(--f12-5) var(--mono);
 }
 
 .job-bar {
   height: 4px;
   grid-row: 2;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: var(--bar-round);
   background: var(--surface3);
 }
 
@@ -181,14 +181,14 @@
   display: block;
   width: 0;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--bar-round);
   background: var(--accent);
-  transition: width 150ms linear;
+  transition: width calc(150ms / var(--speed)) linear;
 }
 
 .job-bar.unknown > span {
   width: 30%;
-  animation: job 1.4s ease-in-out infinite;
+  animation: job calc(1.4s / var(--speed)) ease-in-out infinite;
 }
 
 @keyframes job {
@@ -211,4 +211,9 @@
     width: 100%;
     opacity: 0.5;
   }
+}
+
+:root[data-animations="off"] .job-bar.unknown > span {
+  width: 100%;
+  opacity: 0.5;
 }

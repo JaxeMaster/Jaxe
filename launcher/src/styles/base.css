@@ -12,10 +12,10 @@ body {
 }
 
 body {
-  /* Red's background until the settings are loaded. */
-  background: var(--bg, #111112);
-  color: var(--text, #ededef);
-  font: 13.5px/1.35 var(--font);
+  background: var(--bg);
+  color: var(--text);
+  font: var(--weight) var(--size)/calc(1.35 * var(--leading)) var(--font);
+  letter-spacing: var(--letter-spacing);
   cursor: default;
   user-select: none;
 }
@@ -69,7 +69,7 @@ input:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: var(--focus-width) solid var(--focus);
   outline-offset: 1px;
 }
 
@@ -90,15 +90,15 @@ kbd {
 
 .eyebrow {
   color: var(--muted);
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--f13);
+  font-weight: var(--strong);
 }
 
 /* The clear border shows in Windows' contrast themes. */
 .card {
-  border: 1px solid transparent;
+  border: var(--line-width) solid var(--card-line);
   border-radius: var(--r3);
-  background: var(--surface);
+  background: var(--card-fill);
 }
 
 ::-webkit-scrollbar {
@@ -109,8 +109,8 @@ kbd {
 ::-webkit-scrollbar-thumb {
   border: solid transparent;
   border-width: 2px 3px;
-  border-radius: 7px;
-  background: var(--line2) padding-box;
+  border-radius: calc(var(--round) * 7 / 12);
+  background: var(--scrollbar) padding-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
@@ -121,6 +121,7 @@ kbd {
   background-color: var(--accent);
 }
 
+/* For our own styles. theme.ts takes what moves out of the css of a theme. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -128,4 +129,11 @@ kbd {
     animation: none !important;
     transition: none !important;
   }
+}
+
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  animation: none !important;
+  transition: none !important;
 }

@@ -17,9 +17,11 @@ let opened = false;
 
 /** Start-NavTextFx: the name of the picked page runs through the accent colours and settles on its own. */
 function run(name: HTMLElement): void {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const root = document.documentElement;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches || root.dataset.animations === "off") return;
+  const speed = Number(getComputedStyle(root).getPropertyValue("--speed")) || 1;
   // Without a last colour it ends at the one the name has. A newer run takes the place of an older one.
-  name.animate({ color: ["var(--accent2)", "var(--accent)"], offset: [0, 280 / 750] }, 750);
+  name.animate({ color: ["var(--accent2)", "var(--accent)"], offset: [0, 280 / 750] }, 750 / speed);
 }
 
 export function sidebar(app: App) {
@@ -41,6 +43,7 @@ export function sidebar(app: App) {
   });
   const buttons = items.map(({ item }) => item);
   const pill = h("span", { class: "nav-pill" });
+  const list = h("div", { class: "nav-list" }, ...items.flatMap(({ page, item }) => (page.heading ? [h("h2", { class: "nav-group" }, t(page.heading)), item] : [item])));
   const nav = h(
     "nav",
     {
@@ -54,7 +57,7 @@ export function sidebar(app: App) {
       },
     },
     pill,
-    ...items.flatMap(({ page, item }) => (page.heading ? [h("h2", { class: "nav-group" }, t(page.heading)), item] : [item])),
+    list,
   );
 
   const version = h(
@@ -84,12 +87,13 @@ export function sidebar(app: App) {
   const placePill = () => {
     if (marked) pill.style.transform = `translateY(${marked.offsetTop}px)`;
   };
-  // Small windows have lower entries.
+  // Small windows have lower entries, and a theme can change the space between them.
   const resized = new ResizeObserver(() => {
     pill.classList.add("still");
     placePill();
   });
   resized.observe(nav);
+  resized.observe(list);
   for (const item of buttons) resized.observe(item);
 
   return {

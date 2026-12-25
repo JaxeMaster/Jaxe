@@ -1,21 +1,21 @@
 /* The card of this PC, and its dialogs. */
 .hardware-card {
   display: grid;
-  gap: 14px;
+  gap: var(--s14);
 }
 
 .hardware-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--s6);
 }
 
 .hardware-rebar {
   display: flex;
   width: 100%;
   align-items: center;
-  gap: 14px;
-  padding: 11px 14px 11px 12px;
+  gap: var(--s14);
+  padding: calc(11px * var(--space)) var(--s14) calc(11px * var(--space)) var(--s12);
   border-radius: var(--r2);
   background: var(--surface2);
   text-align: left;
@@ -33,8 +33,8 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  font-weight: 600;
+  gap: var(--s6);
+  font-weight: var(--strong);
 }
 
 .hardware-rebar:disabled .hardware-more {
@@ -48,32 +48,32 @@
 
 .hardware-dialog {
   display: grid;
-  gap: 14px;
+  gap: var(--s14);
   overflow: hidden auto;
-  font-size: 13.5px;
-  line-height: 20px;
+  font-size: var(--size);
+  line-height: var(--l20);
 }
 
 .hardware-dialog h3 {
-  margin: 6px 0 -8px;
-  font-size: 14px;
-  font-weight: 600;
+  margin: var(--s6) 0 calc(var(--s8) * -1);
+  font-size: var(--f14);
+  font-weight: var(--strong);
 }
 
 .hardware-dialog .quiet {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--f13);
 }
 
 .hardware-readings {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: var(--s12);
+  padding: var(--s12) var(--s14);
   border-radius: var(--r2);
   background: var(--surface);
-  font-size: 13px;
+  font-size: var(--f13);
   user-select: text;
 }
 
@@ -83,7 +83,7 @@
 
 .hardware-drive {
   display: grid;
-  gap: 10px;
+  gap: var(--s10);
 }
 
 .hardware-drive > .combo-box {

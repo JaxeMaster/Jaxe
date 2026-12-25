@@ -20,6 +20,11 @@ export function setTip(element: HTMLElement, text: string | undefined, beside = 
   if (name !== text) element.setAttribute("aria-description", text);
 }
 
+let watch: ((root: ShadowRoot) => void) | undefined;
+
+/** Shows those of a shadow tree too. The document does not hear of what moves within one. */
+export const tipsIn = (root: ShadowRoot): void => watch?.(root);
+
 export function startTooltips(signal: AbortSignal): void {
   const tip = h("div", { class: "tooltip", attrs: { popover: "manual", "aria-hidden": "true" } });
   document.body.append(tip);
@@ -36,11 +41,15 @@ export function startTooltips(signal: AbortSignal): void {
     tip.textContent = target.dataset.tip;
     tip.showPopover();
     const box = target.getBoundingClientRect();
-    const anchor = "tipBeside" in target.dataset ? { left: box.right + 8, top: box.top, bottom: box.top - 6 } : box;
+    // Beside a sidebar on the right there is only room to the left.
+    const left = box.left > innerWidth / 2 ? box.left - 8 - tip.getBoundingClientRect().width : box.right + 8;
+    const anchor = "tipBeside" in target.dataset ? { left, top: box.top, bottom: box.top - 6 } : box;
     place(tip, at ? { left: at.x, top: at.y, bottom: at.y + 14 } : anchor, 6);
   };
   const enter = (event: Event, at?: () => { x: number; y: number }) => {
-    const target = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-tip]") : null;
+    // Outside a shadow tree the event only names the tree.
+    const [inner] = event.composedPath();
+    const target = inner instanceof Element ? inner.closest<HTMLElement>("[data-tip]") : null;
     if (target === owner) return;
     hide();
     if (!target) return;
@@ -52,8 +61,13 @@ export function startTooltips(signal: AbortSignal): void {
   const options = { signal, passive: true };
   document.addEventListener("pointermove", (event) => (pointer = { x: event.clientX, y: event.clientY }), options);
   document.addEventListener("pointerover", (event) => event.pointerType !== "touch" && enter(event, () => pointer), options);
-  document.addEventListener("focusin", (event) => (event.target as Element).matches(":focus-visible") && enter(event), options);
+  document.addEventListener("focusin", (event) => (event.composedPath()[0] as Element).matches(":focus-visible") && enter(event), options);
   document.addEventListener("focusout", hide, options);
+  watch = (root) => {
+    root.addEventListener("pointerover", (event) => (event as PointerEvent).pointerType !== "touch" && enter(event, () => pointer), options);
+    root.addEventListener("focusin", (event) => (event.target as Element).matches(":focus-visible") && enter(event), options);
+    root.addEventListener("focusout", hide, options);
+  };
   document.addEventListener("pointerdown", hide, options);
   document.addEventListener("scroll", hide, { ...options, capture: true });
   document.addEventListener("keydown", (event) => event.key === "Escape" && hide(), options);

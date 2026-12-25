@@ -75,6 +75,7 @@ impl Case {
             rx6700_test,
             mesh_guard_test,
             mesh_lane_test,
+            default_theme: _,
             no_gui: _,
         } = self.options;
         let options = [
@@ -476,6 +477,7 @@ fn runs(cases: &mut Vec<Case>) {
             rx6700_test: on(2),
             mesh_guard_test: on(4),
             mesh_lane_test: on(8),
+            default_theme: false,
             no_gui: false,
         };
         for pc in [0, 1, 2, 4, 13] {

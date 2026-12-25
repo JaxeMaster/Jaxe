@@ -5,27 +5,27 @@
 /* Room for the focus rings at the edge of what scrolls. */
 .saves-profiles,
 .saves-sources {
-  margin: 0 -4px;
-  padding: 0 4px 4px;
+  margin: 0 calc(var(--s4) * -1);
+  padding: 0 var(--s4) var(--s4);
 }
 
 .saves-profiles .note {
-  margin-bottom: 16px;
+  margin-bottom: var(--s16);
 }
 
 .saves-profiles fieldset {
   min-width: 0;
-  margin: 0 0 20px;
+  margin: 0 0 var(--s20);
   padding: 0;
   border: 0;
 }
 
 .saves-profiles :is(legend, fieldset ~ label) {
   display: block;
-  margin-bottom: 8px;
+  margin-bottom: var(--s8);
   padding: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--f13);
 }
 
 .saves-choices {
@@ -38,10 +38,10 @@
 .saves-profile {
   position: relative; /* Holds the hidden input, so that focus scrolls the list and not the dialog. */
   display: flex;
-  min-height: 46px;
+  min-height: calc(var(--control) + var(--s8));
   align-items: center;
-  gap: 12px;
-  padding: 0 16px;
+  gap: var(--s12);
+  padding: 0 var(--s16);
   border-radius: var(--r2);
   cursor: pointer;
 }
@@ -52,7 +52,7 @@
 
 .saves-profile:has(:checked) {
   background: var(--accent-soft);
-  font-weight: 600;
+  font-weight: var(--strong);
 }
 
 .saves-profile input {
@@ -75,7 +75,7 @@
 }
 
 .saves-profile:has(:focus-visible) {
-  outline: 2px solid var(--accent);
+  outline: var(--focus-width) solid var(--focus);
   outline-offset: -2px;
 }
 
@@ -88,7 +88,7 @@
 .saves-new {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: var(--s10);
 }
 
 .saves-new .text {
@@ -100,7 +100,7 @@
   min-height: 0;
   flex: 1;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--s10);
   overflow: hidden auto;
 }
 
@@ -108,15 +108,15 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 4px;
-  padding: 14px 18px;
+  gap: var(--s4);
+  padding: var(--s14) var(--s18);
   color: var(--text);
   cursor: pointer;
   text-align: left;
 }
 
 .saves-source:hover {
-  background: var(--surface2);
+  background: var(--card-fill-hover);
 }
 
 .saves-source:focus-visible {
@@ -127,23 +127,23 @@
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 2px 16px;
-  font-size: 14px;
+  gap: 2px var(--s16);
+  font-size: var(--f14);
 }
 
 .saves-date {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
   font-variant-numeric: tabular-nums;
 }
 
 .saves-slots {
-  font-size: 13px;
+  font-size: var(--f13);
   overflow-wrap: anywhere;
 }
 
 .saves-path {
   color: var(--faint);
-  font-size: 12px;
+  font-size: var(--f12);
   overflow-wrap: anywhere;
 }

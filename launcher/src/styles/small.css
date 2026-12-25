@@ -1,22 +1,23 @@
 /* Small windows and high UI scales. Sizes are those of the content, so 150 % counts like a window two thirds as large.
-   The PowerShell launcher only narrows the help panel; here the parts make room for each other. */
+   The PowerShell launcher only narrows the help panel; here the parts make room for each other. Where a theme's larger
+   text needs the room earlier, 37em is 499.5px at the normal size. */
 
 @container body (width < 980px) {
   .inspector {
-    width: 274px;
+    width: min(var(--help-width) - 60px, 32cqw);
   }
 
   .with-help:not(.hide-help) > :is(.scroll, .banner) {
-    --help: 300px;
+    --help: calc(min(var(--help-width) - 60px, 32cqw) + var(--edge-end));
   }
 }
 
 /* Beside the narrow panel, a setting's name goes above its control. */
-@container body (860px <= width < 980px) {
+@container body ((860px <= width < max(980px, 480.5px + 37em)) and (not style(--help-place: hidden))) {
   .with-help:not(.hide-help) .row {
-    padding-right: 22px;
+    padding-right: calc(22px * var(--space));
     grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
-    row-gap: 12px;
+    row-gap: var(--s12);
   }
 
   .with-help:not(.hide-help) .row .row-text {
@@ -40,8 +41,8 @@
   }
 }
 
-/* No room for the panel: each setting unfolds its own help instead. */
-@container body (width < 860px) {
+/* No room for the panel, or a theme without it: each setting unfolds its own help instead. */
+@container body ((width < 860px) or style(--help-place: hidden)) {
   .with-help:not(.hide-help) > .inspector {
     display: none;
   }
@@ -56,27 +57,27 @@
 
   .with-help:not(.hide-help) .row-help {
     display: block;
-    padding-bottom: 6px;
+    padding-bottom: var(--s6);
   }
 }
 
-@container body (width < 700px) {
+@container body (width < max(700px, 200.5px + 37em)) {
   .scroll {
-    padding: 8px 16px 16px 24px;
+    padding: var(--s8) var(--s16) var(--s16) var(--s24);
   }
 
   .banner:not(:empty) {
-    padding: 8px 28px 0 24px;
+    padding: var(--s8) calc(28px * var(--space)) 0 var(--s24);
   }
 
   .page-head {
-    margin-bottom: 18px;
+    margin-bottom: var(--s18);
   }
 
   .row {
-    padding-right: 22px;
+    padding-right: calc(22px * var(--space));
     grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
-    row-gap: 12px;
+    row-gap: var(--s12);
   }
 
   .row .row-text {
@@ -97,10 +98,10 @@
   }
 }
 
-/* The sidebar keeps its icons; their names show as tooltips. */
-@container app (width < 900px) {
+/* The sidebar keeps its icons; their names show as tooltips. A theme can ask for this in a wide window too. */
+@container app ((width < 900px) or style(--sidebar-look: icons)) {
   .app {
-    grid-template-columns: 64px minmax(0, 1fr);
+    --sidebar: 64px;
   }
 
   .logo {
@@ -120,8 +121,8 @@
   }
 
   .nav-group {
-    height: 1px;
-    margin: 10px 14px;
+    height: var(--line-width);
+    margin: var(--s10) var(--s14);
     overflow: hidden;
     background: var(--line);
     text-indent: 100%;
@@ -140,13 +141,13 @@
     position: absolute;
     top: 1px;
     right: 4px;
-    font-size: 10px;
+    font-size: var(--f10);
   }
 
   .sidebar-foot {
     justify-items: center;
     grid-template-columns: 1fr;
-    padding: 8px 0;
+    padding: var(--s8) 0;
   }
 
   .sidebar-foot .button {
@@ -154,13 +155,15 @@
     justify-content: center;
     padding: 0;
   }
+}
 
+@container app (width < 900px) {
   .titlebar {
-    padding-left: 24px;
+    padding-left: var(--s24);
   }
 
   .dock {
-    margin: 10px 16px 14px 24px;
+    margin: var(--s10) var(--s16) var(--s14) var(--s24);
   }
 }
 
@@ -178,41 +181,57 @@
   }
 }
 
+/* Large text needs the place of the chip: below 700px at 17px, but only below 500px at the normal 13.5px. */
+@container app (width < calc(57em - 270px)) {
+  .tweak-chip {
+    display: none;
+  }
+}
+
+/* A wide sidebar or large text can leave too little for the chip and the state's title in a larger window, too. */
+@container app (width >= 680px) {
+  @container dock-text (width < 14em) {
+    .tweak-chip {
+      display: none;
+    }
+  }
+}
+
 /* Low windows: the page gets the height. */
 @container app (height < 600px) {
   .app {
-    grid-template-rows: 52px minmax(0, 1fr) auto;
+    --titlebar-now: min(var(--titlebar-height), 52px);
   }
 
   .logo {
-    margin-block: 10px 10px;
+    margin-block: calc(var(--titlebar-now) / 2 - 16px) var(--s10);
   }
 
   .nav-item,
   .nav-pill {
-    height: 33px;
+    height: calc(var(--button) - 3px);
   }
 
   .search {
-    height: 36px;
-    margin-top: 8px;
+    --search: min(var(--button), var(--titlebar-now) - 16px);
+    margin-top: calc((var(--titlebar-now) - var(--search)) / 2);
   }
 
   .preview-label {
-    margin-top: 14px;
+    margin-top: calc(var(--titlebar-now) / 2 - 12px);
   }
 
   .page-head {
-    margin: 0 0 16px;
+    margin: 0 0 var(--s16);
   }
 
   .page-head h1 {
-    font-size: 24px;
+    font-size: var(--h24);
   }
 
   .dock {
-    margin-block: 8px 10px;
-    padding: 6px 6px 6px 10px;
+    margin-block: var(--s8) var(--s10);
+    padding: 6px 6px 6px var(--s10);
   }
 
   .dock-icon {
@@ -221,11 +240,11 @@
   }
 
   .play {
-    height: 40px;
+    height: calc(var(--dock-height) - 28px);
   }
 
   .toast {
-    bottom: 8px;
+    bottom: var(--s8);
   }
 }
 

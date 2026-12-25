@@ -18,6 +18,7 @@ use crate::settings::Settings;
 use crate::start::Game;
 use crate::store::{SaveError, Snapshot, Store};
 use crate::text::Text;
+use crate::themes;
 use crate::ui::Pick;
 
 /// Sent with a `Snapshot` when `jaxe.ini` changed other than by the window's own save.
@@ -63,6 +64,7 @@ pub struct Ctx {
     pub options: Options,
     pub window: Box<dyn Window>,
     pub reports: reports::State,
+    pub themes: themes::State,
     facts: Mutex<BTreeMap<&'static str, Value>>,
     touched: SyncSender<()>,
     touches: Mutex<Receiver<()>>,
@@ -79,6 +81,7 @@ impl Ctx {
             machine: Machine::new(options.rx6700_test),
             game: Game::default(),
             play: play::State::default(),
+            themes: themes::State::new(options.default_theme),
             options,
             window,
             reports: reports::State::default(),

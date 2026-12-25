@@ -24,6 +24,15 @@ export interface DialogOptions {
   signal?: AbortSignal;
 }
 
+const above = new Set<() => void>();
+
+/** Runs `raise` now and whenever a dialog opened or closed, for what has to stay above all of them. Returns how to stop. */
+export function stayAbove(raise: () => void): () => void {
+  above.add(raise);
+  raise();
+  return () => above.delete(raise);
+}
+
 /** Opens a dialog over the window. Resolves with the index of the button that closed it, -1 for Esc or the cross. */
 export function openDialog({ title, width, height, body, buttons, signal }: DialogOptions): Promise<number> {
   return new Promise((resolve) => {
@@ -47,6 +56,7 @@ export function openDialog({ title, width, height, body, buttons, signal }: Dial
         attrs: { "aria-labelledby": id },
         onclose: () => {
           dialog.remove();
+          for (const raise of above) raise();
           resolve(answer);
         },
       },
@@ -58,6 +68,7 @@ export function openDialog({ title, width, height, body, buttons, signal }: Dial
     if (height) dialog.style.setProperty("--height", `${height}px`);
     document.body.append(dialog);
     dialog.showModal();
+    for (const raise of above) raise();
     signal?.addEventListener("abort", () => dialog.open && close(-1));
   });
 }

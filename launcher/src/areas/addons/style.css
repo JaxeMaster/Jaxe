@@ -17,8 +17,8 @@
   display: flex;
   align-items: center;
   grid-area: get;
-  gap: 12px;
-  margin-right: 16px;
+  gap: var(--s12);
+  margin-right: var(--s16);
 }
 
 .addons-get .button {
@@ -31,48 +31,48 @@
 }
 
 .row:hover .addons-get .button:hover:enabled {
-  background: color-mix(in srgb, var(--surface3), var(--text) 8%);
+  background: var(--button-raised-hover);
 }
 
 .addons-version {
   color: var(--muted);
-  font: 12px var(--mono);
+  font: var(--f12) var(--mono);
 }
 
 .addons-out {
   position: relative;
   grid-area: out;
-  margin-top: 8px;
+  margin-top: var(--s8);
 }
 
 /* The same places at which a row's name goes above its control in small.css. */
-@container body (860px <= width < 980px) {
+@container body ((860px <= width < max(980px, 480.5px + 37em)) and (not style(--help-place: hidden))) {
   .with-help:not(.hide-help) .row:has(> .addons-mod) {
     grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
     row-gap: 0;
   }
 
   .with-help:not(.hide-help) .row:has(> .addons-mod) > .row-control {
-    margin-top: 12px;
+    margin-top: var(--s12);
   }
 
   .with-help:not(.hide-help) .addons-get {
-    margin: 12px 0 0 16px;
+    margin: var(--s12) 0 0 var(--s16);
   }
 }
 
-@container body (width < 700px) {
+@container body (width < max(700px, 200.5px + 37em)) {
   .row:has(> .addons-mod) {
     grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
     row-gap: 0;
   }
 
   .row:has(> .addons-mod) > .row-control {
-    margin-top: 12px;
+    margin-top: var(--s12);
   }
 
   .addons-get {
-    margin: 12px 0 0 16px;
+    margin: var(--s12) 0 0 var(--s16);
   }
 }
 
@@ -92,17 +92,17 @@
 }
 
 .addons-about {
-  margin-bottom: 14px;
+  margin-bottom: var(--s14);
   color: var(--muted);
-  font-size: 12.5px;
-  line-height: 18px;
+  font-size: var(--f12-5);
+  line-height: var(--l18);
 }
 
 .addons-order {
   min-height: 0;
   flex: 0 1 auto;
   margin: 0;
-  padding: 6px 8px 6px 18px;
+  padding: var(--s6) var(--s8) var(--s6) var(--s18);
   overflow: hidden auto;
   list-style: none;
 }
@@ -111,12 +111,12 @@
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
-  gap: 12px;
-  padding: 7px 0;
+  gap: var(--s12);
+  padding: calc(7px * var(--space)) 0;
 }
 
 .addons-line + .addons-line {
-  border-top: 1px solid var(--line);
+  border-top: var(--line-width) solid var(--line);
 }
 
 .addons-line .check {
@@ -125,7 +125,7 @@
 
 .addons-name {
   min-width: 0;
-  font-weight: 600;
+  font-weight: var(--strong);
   overflow-wrap: anywhere;
 }
 
@@ -142,16 +142,16 @@
 }
 
 .addons-told {
-  min-height: 18px;
-  margin-top: 10px;
+  min-height: var(--l18);
+  margin-top: var(--s10);
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--f12-5);
 }
 
 @container dialog (width < 540px) {
   .addons-line {
     grid-template: "name moves" auto "needs needs" auto / minmax(0, 1fr) auto;
-    gap: 6px 12px;
+    gap: var(--s6) var(--s12);
   }
 
   .addons-line > .text {

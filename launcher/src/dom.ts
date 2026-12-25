@@ -33,7 +33,9 @@ export const newId = (name: string) => `${name}-${++ids}`;
 /** Moves focus among the items of one tab stop with the arrow keys, Home and End. Returns the new item, if any. */
 export function arrowTarget<T extends Element>(event: KeyboardEvent, items: readonly T[], direction: "row" | "column"): T | undefined {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || !items.length) return;
-  const at = items.findIndex((item) => item === document.activeElement);
+  // Of their own tree: outside a shadow tree, the element that has it counts as the active one.
+  const { activeElement } = items[0]!.getRootNode() as Document | ShadowRoot;
+  const at = items.findIndex((item) => item === activeElement);
   const [back, forward] = direction === "row" ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
   const last = items.length - 1;
   if (event.key === back) return items[Math.max(0, at - 1)];

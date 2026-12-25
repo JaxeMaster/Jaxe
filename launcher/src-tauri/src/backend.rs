@@ -21,6 +21,7 @@ use crate::open::{Item, OpenError, open};
 use crate::store::{SaveError, Snapshot};
 use crate::text;
 use crate::text::Text;
+use crate::themes;
 use crate::ui::{Pick, Picked};
 
 const WATCH_EVERY: Duration = Duration::from_secs(1);
@@ -176,6 +177,10 @@ pub struct Boot {
 #[tauri::command(async)]
 pub fn boot(backend: State<'_, Backend>) -> Boot {
     let ctx = backend.ctx.as_ref();
+    // Among the facts from the start, so that nothing is drawn in other colours first.
+    if let Some(ctx) = ctx {
+        themes::open(ctx);
+    }
     let boot = Boot {
         version: ctx.map(|c| c.install.version()).unwrap_or_default(),
         settings: ctx.map(|c| c.store.load()),

@@ -1,5 +1,6 @@
 @import "./theme.css";
 @import "./base.css";
+@import "./background.css";
 @import "./controls.css";
 @import "./shell.css";
 @import "./pages.css";
@@ -18,6 +19,8 @@
 @import "../areas/updates/style.css";
 @import "../areas/tune/style.css";
 @import "../areas/reports/style.css";
+@import "../areas/themes/style.css";
 @import "../areas/mcp/style.css";
 @import "./small.css";
+@import "./layout.css";
 @import "./contrast.css";

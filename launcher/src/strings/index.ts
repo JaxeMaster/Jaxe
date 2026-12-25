@@ -12,6 +12,7 @@ import reports from "./reports.json" with { type: "json" };
 import saves from "./saves.json" with { type: "json" };
 import shaders from "./shaders.json" with { type: "json" };
 import start from "./start.json" with { type: "json" };
+import themes from "./themes.json" with { type: "json" };
 import transfer from "./transfer.json" with { type: "json" };
 import tune from "./tune.json" with { type: "json" };
 import updates from "./updates.json" with { type: "json" };
@@ -31,5 +32,6 @@ export const strings: Readonly<Record<string, string>> = {
   ...updates,
   ...tune,
   ...reports,
+  ...themes,
   ...mcp,
 };

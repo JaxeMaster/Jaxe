@@ -1,4 +1,6 @@
 import "./styles/index.css";
+import { leaveEditor } from "./areas/themes/editor.ts";
+import { showTheme, startLook } from "./areas/themes/look.ts";
 import { connect, type Boot, type Frame } from "./bridge/index.ts";
 import { ask } from "./controls/dialog.ts";
 import { startTooltips } from "./controls/tooltip.ts";
@@ -60,7 +62,7 @@ async function start(): Promise<void> {
   for (const [name, value] of Object.entries(boot.facts)) if (!(name in facts.known)) facts.receive(name, value);
   const settings = new Settings(boot.settings, bridge.save);
   const value = (key: string) => settings.values[key] ?? "";
-  applyTheme(value("Theme"));
+  startLook(facts, () => value("Theme"));
   await setLanguage(value("Language"));
   document.documentElement.lang = languageTag();
   startTooltips(new AbortController().signal);
@@ -71,7 +73,7 @@ async function start(): Promise<void> {
   const rescale = startScale(frame, () => value("UiScale"));
 
   async function changed(update: Update): Promise<void> {
-    if (update.keys.has("Theme")) applyTheme(value("Theme"));
+    if (update.keys.has("Theme")) showTheme(update.from === "user");
     if (update.keys.has("UiScale")) rescale();
     if (update.keys.has("Language")) {
       const before = languageCode();
@@ -99,6 +101,7 @@ async function start(): Promise<void> {
   if (early) receive(early);
 
   frame.onClose(async () => {
+    if (!(await leaveEditor())) return false;
     if (!(await settings.flush()) && !(await ask(t("app.closeUnsaved")))) return false;
     return !jobs.now || (await ask(t("app.closeWorking")));
   });

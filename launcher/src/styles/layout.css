@@ -1,0 +1,76 @@
+/* The choices of a theme that move parts of the window. small.css asks for --sidebar-look and --help-place. */
+:root[data-sidebar-look="icons"] {
+  --sidebar-look: icons;
+}
+
+:root[data-help="hidden"] {
+  --help-place: hidden;
+}
+
+/* The window buttons stay in the corner, so the bar goes on over the sidebar and the logo stands under them. */
+:root[data-sidebar="right"] {
+  .app {
+    grid-template-columns: minmax(0, 1fr) var(--sidebar);
+  }
+
+  .titlebar {
+    grid-row: 1;
+    grid-column: 1 / -1;
+  }
+
+  .sidebar {
+    grid-column: 2;
+    padding-top: calc(var(--titlebar-now) / 2 + 15px);
+  }
+
+  .body,
+  .dock {
+    grid-column: 1;
+  }
+}
+
+:root[data-dock="top"] {
+  .app {
+    /* The Tab key goes through the bar before the page, as the eyes do. */
+    reading-flow: grid-order;
+    grid-template-rows: var(--titlebar-now) auto minmax(0, 1fr);
+  }
+
+  .sidebar,
+  .titlebar {
+    order: -2;
+  }
+
+  .body {
+    grid-row: 3;
+  }
+
+  .dock {
+    order: -1;
+    grid-row: 2;
+    margin-block: var(--s6) var(--s10);
+  }
+}
+
+:root[data-help="left"] {
+  .scroll,
+  .banner {
+    --help-left: var(--help);
+    --help-right: 0px;
+  }
+
+  .inspector {
+    right: auto;
+    left: calc(var(--edge) - var(--s14));
+    border-right: var(--line-width) solid var(--line);
+    border-left: 0;
+  }
+
+  .inspector-body {
+    margin-inline: var(--s14) var(--s24);
+  }
+}
+
+:root[data-content-align="left"] .page {
+  margin-inline: 0;
+}
