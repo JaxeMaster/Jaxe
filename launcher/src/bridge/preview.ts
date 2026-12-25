@@ -3,6 +3,7 @@
 import { previews, type Stage, type World } from "../areas/preview.ts";
 import { defaults, rows } from "../state/schema.ts";
 import type { FileState, SaveError, Snapshot } from "../state/settings.ts";
+import { savedSwitches } from "../state/values.ts";
 import type { Bridge, Frame, JobNews, Refusal } from "./types.ts";
 
 /** A few changed settings, so counts and dots have something to show. */
@@ -26,6 +27,7 @@ export function previewBridge(): Bridge {
   let serial = 1;
   let state: FileState = "ready";
   let refuse: SaveError | undefined;
+  let only: string | undefined;
   let tell: (snapshot: Snapshot) => void = () => {};
   let tellFact: (name: string, value: unknown) => void = () => {};
   let tellJob: (news: JobNews) => void = () => {};
@@ -92,7 +94,8 @@ export function previewBridge(): Bridge {
       outside: (changes: Record<string, string>) => change(changes, false),
       fact: world.fact,
       state: (next: FileState) => ((state = next), serial++, tell(snapshot())),
-      failSaves: (error?: SaveError) => (refuse = error),
+      // With a key, only saves that have it fail: `failSaves("refused", "Extra")` is the player who does not allow a switch.
+      failSaves: (error?: SaveError, key?: string) => ((refuse = error), (only = key)),
       values: () => ({ ...values }),
     },
   });
@@ -104,8 +107,9 @@ export function previewBridge(): Bridge {
       return { version: "2026.12.24.1", settings: snapshot(), facts: { ...facts } };
     },
     save: async (changes) => {
-      if (refuse) throw refuse;
-      Object.assign(values, changes);
+      if (refuse && (!only || only in changes)) throw refuse;
+      // The backend cleans typed text, see `accept_switches` in schema.rs.
+      Object.assign(values, changes, "Extra" in changes ? { Extra: savedSwitches(changes.Extra!) } : {});
       serial++;
       refresh();
       return snapshot();

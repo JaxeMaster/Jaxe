@@ -367,6 +367,10 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - A key that is missing from the file is only added when it is changed. `Save-Settings` adds all of them.
 - When `jaxe.ini` cannot be read, nothing is started or saved from defaults. The window says so and goes on by itself
   once the file is free. Until then it shows what it last read, or the defaults if it never could.
+- When a change could not be saved to `jaxe.ini`, Play and everything else that works with the settings or changes
+  them does not run, and neither does any job: the window would show other settings than the game gets. It says why,
+  and *Try again* is above the page. Only what `WITHOUT_SETTINGS` in `src/shell/actions.ts` lists goes on: looking
+  something up, opening a folder or a page.
 - XeSS and ANR files that a pick needs are downloaded at Play without a question, as `jaxe.ps1` does. The AMD-NR
   packages ask first.
 - Only the switches the launcher sets reach the engine. `JAXE_*` variables of the launcher's own environment are
@@ -390,6 +394,7 @@ What the player can notice, or what matters when both launchers work on one inst
   are refused, and so are multiplayer files without a checksum. Links inside imported saves are refused.
 - **Advanced switches** that name a file, a folder or an address are saved with Enter or on leaving the box, after a
   question in a dialog of Windows. The engine loads what they name, and the window alone must not be able to set them.
+  They are saved by themselves, after the other changes, so a "no" takes nothing else back; Play does not start then.
 - **During a start** the settings are locked, as in `jaxe.ps1`. What the other launcher saves meanwhile counts for the
   next start.
 - **Benchmark** is part of the launcher, not of a hidden script, so *Cancel* ends it. `-NoGui -Benchmark` returns when

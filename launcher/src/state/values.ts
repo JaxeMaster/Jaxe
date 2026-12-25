@@ -132,6 +132,18 @@ export function newPlaces(before: string, now: string): string[] {
   return entries(now).filter((entry) => isPlace(entry) && !known.includes(entry));
 }
 
+/**
+ * Advanced switches as the file has them after a save: without empty entries and without the scripted input of a Tune
+ * run. `accept_switches` in schema.rs cleans them once for the file and `Settings::read` once more when it is read, and
+ * the second time finds what the first left: the `;` of `A=1; `, whose last entry was a space.
+ */
+export function savedSwitches(typed: string): string {
+  const once = (list: string) => list.split(";").filter((entry) => entry && !/^\s*JAXE_INPUT_SCRIPT=/i.test(entry)).join(";").trim();
+  let now = typed;
+  for (let next = once(now); next !== now; next = once(now)) now = next;
+  return now;
+}
+
 /** The switch list with `name=value` in it once: an earlier entry of the same switch goes, the others stay. */
 export function withSwitch(list: string, name: string, value: string): string {
   const kept = list

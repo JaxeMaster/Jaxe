@@ -48,8 +48,8 @@ Claude Code, Codex and others. Players add it on the System page. [MCP.md](MCP.m
 **Preview.** In a browser, and on macOS, the window runs on sample data with no backend and is labelled *Preview*. On
 macOS, setting `JAXE_LAUNCHER_ROOT` turns the backend on, to work on a copy of an install. In a browser's console,
 `jaxePreview` plays the other programs: `jaxePreview.outside({ VSync: "On" })`, `jaxePreview.state("missing")`,
-`jaxePreview.failSaves("busy")`. `pnpm build && pnpm vite preview` serves the built page under the content security policy
-it has in the app.
+`jaxePreview.failSaves("busy")`, or `failSaves("refused", "Extra")` for saves of one setting only.
+`pnpm build && pnpm vite preview` serves the built page under the content security policy it has in the app.
 
 ## Test it
 

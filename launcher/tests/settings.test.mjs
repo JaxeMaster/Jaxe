@@ -164,3 +164,59 @@ test("the first look at a file that was locked at the start is no change from ou
   later.settings.receive({ serial: 3, state: "ready", values: { A: "other" } });
   assert.deepEqual(later.updates, [["status"], ["outside", "A"]]);
 });
+
+test("a switch the player does not allow goes back alone: an edit of the same pause is saved", async () => {
+  const { settings, saves, updates, file } = open({ A: "1", Extra: "JAXE_VSYNC=1" });
+  settings.edit({ Extra: "JAXE_VSYNC=1;JAXE_LOG=D:\\log" });
+  settings.edit({ A: "2" });
+  const flushed = settings.saved();
+  assert.deepEqual(saves[0].changes, { A: "2" }, "not held up by the question");
+  saves[0].done();
+  await tick();
+  assert.deepEqual(saves[1].changes, { Extra: "JAXE_VSYNC=1;JAXE_LOG=D:\\log" });
+  saves[1].reject("refused");
+  assert.equal(await flushed, false, "the file does not have all that was edited");
+  assert.equal(await settings.flush(), true, "and nothing is left that closing the window would lose");
+  assert.deepEqual([settings.values, file, settings.error], [{ A: "2", Extra: "JAXE_VSYNC=1" }, { A: "2", Extra: "JAXE_VSYNC=1" }, "refused"]);
+  assert.deepEqual(updates.at(-1), ["status", "Extra"]);
+  assert.equal(await settings.saved(), true, "nothing is left to save");
+});
+
+test("switches that are allowed are saved after the other edits, and alone when there are no others", async () => {
+  const { settings, saves, file } = open({ A: "1", Extra: "" });
+  settings.edit({ Extra: "JAXE_HDR=1" });
+  let flushed = settings.flush();
+  assert.deepEqual(saves[0].changes, { Extra: "JAXE_HDR=1" });
+  saves[0].done();
+  assert.equal(await flushed, true);
+  settings.edit({ Extra: "JAXE_HDR=0", A: "2" });
+  flushed = settings.flush();
+  saves[1].done();
+  await tick();
+  saves[2].done();
+  assert.equal(await flushed, true);
+  assert.deepEqual([saves.length, file], [3, { A: "2", Extra: "JAXE_HDR=0" }]);
+});
+
+test("an edit made while a save is being refused is not dropped with it", async () => {
+  const { settings, saves, file } = open();
+  settings.edit({ A: "bad" });
+  const flushed = settings.saved();
+  settings.edit({ B: "2" });
+  saves[0].reject("refused");
+  await tick();
+  assert.deepEqual([settings.values, saves[1].changes], [{ A: "1", B: "2" }, { B: "2" }]);
+  saves[1].done();
+  assert.equal(await flushed, false);
+  assert.deepEqual(file, { A: "1", B: "2" });
+});
+
+test("a file that is gone takes every edit with it", async () => {
+  const { settings, saves } = open({ A: "1", Extra: "" });
+  settings.edit({ A: "2", Extra: "JAXE_HDR=1" });
+  const flushed = settings.saved();
+  saves[0].reject("missing");
+  assert.equal(await flushed, false);
+  assert.equal(await settings.flush(), true);
+  assert.deepEqual([settings.values, settings.state, saves.length], [{ A: "1", Extra: "" }, "missing", 1]);
+});

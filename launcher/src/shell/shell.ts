@@ -2,7 +2,7 @@
 import type { App } from "../app.ts";
 import { areas, each } from "../areas/index.ts";
 import { resetLook } from "../areas/themes/look.ts";
-import type { Bridge, Frame, Refusal } from "../bridge/index.ts";
+import type { Bridge, Frame } from "../bridge/index.ts";
 import { toaster } from "../controls/toast.ts";
 import { h } from "../dom.ts";
 import { pageView } from "../pages/page.ts";
@@ -15,6 +15,7 @@ import { isChanged, type World } from "../state/rules.ts";
 import { rows, schema } from "../state/schema.ts";
 import type { Settings, Update } from "../state/settings.ts";
 import { isOn } from "../state/values.ts";
+import { runner } from "./actions.ts";
 import { banner } from "./banner.ts";
 import { dock } from "./dock.ts";
 import { inspector } from "./inspector.ts";
@@ -59,22 +60,7 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
 
   const world = (): World => ({ values: settings.values, facts: facts.known });
 
-  async function run<T>(name: string, input: unknown = null): Promise<T | undefined> {
-    // The backend works with what jaxe.ini has.
-    await settings.flush();
-    try {
-      return (await bridge.run(name, input)) as T;
-    } catch (reason) {
-      const { kind, lines } = { kind: "unknown", lines: [], ...(reason as Partial<Refusal>) };
-      if (kind === "busy") messages.show(t("app.busy"), "E946");
-      else if (kind === "unknown" && bridge.preview) messages.show(t("app.previewOnly"), "E946");
-      else if (kind === "unknown") {
-        console.error(name, reason);
-        showFailure([]);
-      } else if (lines.length) showFailure(lines);
-      return;
-    }
-  }
+  const run = runner({ bridge, settings, toast: messages.show, fail: showFailure });
 
   const app: App = {
     settings,

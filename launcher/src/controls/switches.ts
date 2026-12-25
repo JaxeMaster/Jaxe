@@ -1,6 +1,6 @@
 import { h } from "../dom.ts";
 import { t } from "../state/i18n.ts";
-import { newPlaces } from "../state/values.ts";
+import { newPlaces, savedSwitches } from "../state/values.ts";
 import { button } from "./button.ts";
 import type { Control, ControlOptions } from "./types.ts";
 
@@ -11,7 +11,7 @@ export function switchesBox({ labelledBy, describedBy, pick }: ControlOptions, o
   const commit = () => {
     if (!waiting) return;
     waiting = false;
-    pick(input.value.trim());
+    pick(savedSwitches(input.value));
   };
   let saved = "";
   const input = h("input", {
@@ -19,18 +19,24 @@ export function switchesBox({ labelledBy, describedBy, pick }: ControlOptions, o
     attrs: { type: "text", spellcheck: "false", autocomplete: "off", placeholder: "KEY=value;KEY=value", "aria-labelledby": labelledBy, "aria-describedby": describedBy },
     oninput: () => {
       waiting = newPlaces(saved, input.value).length > 0;
-      if (!waiting) pick(input.value.trim());
+      if (!waiting) pick(savedSwitches(input.value));
     },
-    onblur: commit,
+    onblur: () => {
+      commit();
+      // No longer being typed: the box shows what is saved, without the `;` and the entries a save leaves out. When
+      // only the window lost the focus, the player comes back to the box and types on.
+      if (document.activeElement !== input) input.value = saved;
+    },
     onkeydown: ({ key }) => ["Enter", "F5"].includes(key) && commit(),
   });
   return {
     element: h("div", { class: "switches-row" }, input, button({ glyph: "E8FD", label: t("btn.switches"), class: "square", click: openGuide })),
-    // What is being typed stays as it is, a space at the end included.
+    // What is being typed stays as it is, also where a save writes it differently: a `;` or a space at the end, an
+    // entry that is still empty. Only another value replaces it.
     show: (value) => {
       saved = value;
       if (waiting) return;
-      if (input.value.trim() !== value) input.value = value;
+      if (savedSwitches(input.value) !== value) input.value = value;
     },
     enable: (on) => (input.disabled = !on),
     focus: () => input.focus(),

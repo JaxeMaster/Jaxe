@@ -24,12 +24,19 @@ export interface Update {
 /** Edits are saved together once the player pauses this long. */
 const PAUSE = 200;
 
+/**
+ * Saved by itself, after the others. It is typed text, which can be refused when no choice of a row can: for its
+ * length, or by the player, whom Rust asks in a dialog of Windows about a switch that names a file. Then nothing
+ * else goes back with it, and nothing else waits for the answer.
+ */
+const ALONE = "Extra";
+
 export class Settings {
   #saved: Record<string, string>;
   #pending: Changes = {};
   #values: Values;
   #serial: number;
-  #writing: Promise<void> | undefined;
+  #writing: Promise<boolean> | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #locked = false;
   /** The file has not been read yet, as another program keeps it: the values are the defaults. */
@@ -80,11 +87,20 @@ export class Settings {
     this.#timer = setTimeout(() => void this.flush(), PAUSE);
   }
 
-  /** Saves what is pending. False when it could not be saved. */
+  /** Saves what is pending. False when it could not be saved, and is still pending. */
   async flush(): Promise<boolean> {
-    clearTimeout(this.#timer);
-    await (this.#writing ??= this.#drain().finally(() => (this.#writing = undefined)));
+    await this.saved();
     return !Object.keys(this.#pending).length;
+  }
+
+  /**
+   * Saves what is pending. False when the file does not have all that was edited: an edit is still pending, or one
+   * was not accepted and is gone. For what must not go on with other settings than the player set.
+   */
+  async saved(): Promise<boolean> {
+    clearTimeout(this.#timer);
+    const whole = await (this.#writing ??= this.#drain().finally(() => (this.#writing = undefined)));
+    return whole && !Object.keys(this.#pending).length;
   }
 
   /** The file as it is now, after a change that was not made by an edit here. */
@@ -94,30 +110,46 @@ export class Settings {
 
   // After the vicity launcher's persistence.ts (GPL-3.0-or-later): an edit stays pending while it is being written, so
   // nothing that arrives meanwhile replaces it, and what was edited again in that time is written once more.
-  async #drain(): Promise<void> {
+  /** False when an edit was dropped or is left pending. */
+  async #drain(): Promise<boolean> {
+    let whole = true;
     while (Object.keys(this.#pending).length) {
-      const batch = { ...this.#pending };
+      const batch = this.#next();
       let snapshot: Snapshot;
       try {
         snapshot = await this.#save(batch);
       } catch (reason) {
         this.#fail(batch, reason);
-        return;
+        whole = false;
+        // The others can still be saved.
+        if (this.error === "refused") continue;
+        return false;
       }
       for (const [key, value] of Object.entries(batch)) if (this.#pending[key] === value) delete this.#pending[key];
       this.error = undefined;
       this.#take(snapshot, batch);
     }
+    return whole;
+  }
+
+  /** What is saved next: all that is pending, `ALONE` apart. */
+  #next(): Changes {
+    const { [ALONE]: alone, ...others } = this.#pending;
+    return alone === undefined || !Object.keys(others).length ? { ...this.#pending } : others;
   }
 
   #fail(batch: Changes, reason: unknown): void {
     this.error = reason === "refused" || reason === "missing" || reason === "busy" ? reason : "failed";
     let dropped: string[] = [];
-    if (this.error === "refused" || this.error === "missing") {
-      // Trying again would not help: show what the file has.
-      dropped = Object.keys(batch);
+    if (this.error === "refused") {
+      // Trying again would not help: show what the file has. An edit made meanwhile is another one, and is saved next.
+      dropped = Object.keys(batch).filter((key) => this.#pending[key] === batch[key]);
+      for (const key of dropped) delete this.#pending[key];
+    } else if (this.error === "missing") {
+      // Nothing can be saved without the file.
+      dropped = Object.keys(this.#pending);
       this.#pending = {};
-      if (this.error === "missing") this.state = "missing";
+      this.state = "missing";
     }
     this.#publish(dropped, "status");
   }
