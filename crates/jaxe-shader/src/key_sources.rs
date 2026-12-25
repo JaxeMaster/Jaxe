@@ -38,7 +38,7 @@ const KEPT: &[Kept] = &[
     // Fog reconstruction changes only four code rules (feed_code). Packed
     // coordinates key the writer and both readers via fog_fix::feed. The
     // unchanged unsigned-view list carries their slots through the cache.
-    // JAXE_AMD_LOD_FIX selects three code ranges in emit/by_hash.rs.
+    // JAXE_AMD_LOD_FIX selects exact code ranges in emit/by_hash.rs.
     // feed_code keys those ranges for both normal and quad-mask translations.
     // emit/mod.rs re-exports the log query, lib.rs adds the switch to a test.
     // The probe variants key their sources and selected passes in
@@ -79,7 +79,7 @@ const KEPT: &[Kept] = &[
     // trial's source only for selected programs.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0xbdb5766967e13de0,
+        ours: 0x7c3438155f6402cc,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -138,7 +138,7 @@ const KEPT: &[Kept] = &[
     // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xa01eb990e845d73e,
+        ours: 0xdf1479ab5815c23f,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

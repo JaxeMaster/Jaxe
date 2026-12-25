@@ -181,6 +181,35 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
+// VIctoryBogdy #303. Keep the cable shader's fade in the RDNA3 trials.
+// Only this native mesh/material pair uses the alternate coverage rule.
+fn cable_raster(
+    raster: &mut D3D12_RASTERIZER_DESC,
+    mesh: &str,
+    pixel: &str,
+    replaced: bool,
+) {
+    if !replaced && mesh == "38ad582f523fd7cf" && pixel == "d42a2d8a9d2c954a" {
+        raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    }
+}
+
+#[test]
+fn cable_raster_preserves_other_materials_and_replacements() {
+    let g = GraphicsState::default();
+    let mut raster = g.rasterizer;
+    raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+    let original = g.describe_raster(raster);
+    let (mesh, pixel) = ("38ad582f523fd7cf", "d42a2d8a9d2c954a");
+    cable_raster(&mut raster, mesh, "other", false);
+    cable_raster(&mut raster, "other", pixel, false);
+    cable_raster(&mut raster, mesh, pixel, true);
+    assert_eq!(g.describe_raster(raster), original);
+    cable_raster(&mut raster, mesh, pixel, false);
+    assert_ne!(g.describe_raster(raster), original);
+    assert_eq!(g.describe_raster(raster), g.describe());
+}
+
 impl GraphicsState {
     /// Takes in one subobject of a stream: its type, then its data at +4
     /// (+8 for those holding pointers). Whether it took anything from it.
@@ -1513,6 +1542,20 @@ impl HostPipeline {
                 g.targets.NumRenderTargets != 0
                     || g.depth.DepthEnable.as_bool()
                     || g.depth.StencilEnable.as_bool(),
+            );
+        }
+        // Change the descriptor before naming the PSO. An old conservative
+        // blob must never satisfy this request (including the quad variant).
+        if raster.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON
+            && let Some(ms) = mesh
+            && let Some(ps) = find("pixel")
+            && jaxe_shader::emit::rdna3_lod_trial()
+        {
+            cable_raster(
+                &mut raster,
+                &ms.hash,
+                &ps.hash,
+                ms.translated()?.replaced || translation(ps, quad)?.replaced,
             );
         }
         let mut state = g.describe_raster(raster);
