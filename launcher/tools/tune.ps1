@@ -76,13 +76,13 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $p
 }
 
-$cases = Get-Content -LiteralPath $In -Raw | ConvertFrom-Json
+$cases = [IO.File]::ReadAllText($In) | ConvertFrom-Json
 $result = [ordered]@{
     rates = [string[]]$LinkedRate.Keys
     preset = Get-Pairs $BenchPreset
 }
 
-$result.logs = [object[]]@(foreach ($path in $cases.logs) { @{ started = [bool](Measure-RunFps $path -Started); fps = Measure-RunFps $path } })
+$result.logs = [object[]]@(foreach ($path in $cases.logs) { @{ started = [bool](Measure-RunFps $path -Started); fps = Get-Given (Measure-RunFps $path) } })
 
 $oldTemp = $env:TEMP
 $Root = $Work
@@ -130,7 +130,7 @@ $result.laps = [object[]]@(foreach ($lap in $cases.laps) {
     @{
         seconds = ($global:clock - $start).TotalSeconds
         result = [string[]][IO.File]::ReadAllLines((Join-Path $lap.dir 'result.txt'))
-        balance = if ([IO.File]::Exists($state)) { [IO.File]::ReadAllText($state) }
+        balance = Get-Given $(if ([IO.File]::Exists($state)) { [IO.File]::ReadAllText($state) })
     }
 })
 [IO.File]::WriteAllText($Out, (ConvertTo-Json -InputObject $result -Depth 8 -Compress), (New-Object Text.UTF8Encoding $false))

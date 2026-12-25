@@ -470,8 +470,12 @@ fn a_lap_is_scored_as_bench_watch_does() {
         let written = fs::read_to_string(folder.dir.join("result.txt")).unwrap();
         let written: Vec<_> = written.trim_start_matches('\u{feff}').lines().collect();
         assert_eq!(written, expected_lines, "{name}: result.txt");
+        // Windows PowerShell writes 40 where the others write 40.0.
+        let number = |value: serde_json::Value| value.as_f64().map_or(value, |n| n.into());
         let json = |text: &str| -> BTreeMap<String, serde_json::Value> {
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap()
+            let read: BTreeMap<_, _> =
+                serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+            read.into_iter().map(|(k, v)| (k, number(v))).collect()
         };
         let balance = fs::read_to_string(logs.join("cpu-balance.json")).ok();
         assert_eq!(

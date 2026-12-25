@@ -70,7 +70,7 @@ fn install(name: &str) -> Test {
     t.file(
         "jaxe/jaxe.ini",
         format!(
-            "Theme=Gold\r\nProfile=RX 6000\r\nResolution=1440p\r\nTesterKey=synthetic-key\r\nGameDir={}\r\n\
+            "\u{feff}Theme=Gold\r\nProfile=RX 6000\r\nResolution=1440p\r\nTesterKey=synthetic-key\r\nGameDir={}\r\n\
              Extra=JAXE_PRIVATE=1\r\nCrashData=On\r\nLanguage=Español\r\nD_texture_detail=★ full\r\n",
             game.display()
         ),

@@ -2,6 +2,14 @@
 # which set $Release first.
 Set-StrictMode -Version 2
 $ErrorActionPreference = 'Stop'
+# What a script prints is read as UTF-8. Windows PowerShell writes it in the console's code page, where a bullet becomes
+# a control character.
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+# Errors in English, whatever this PC speaks.
+[Threading.Thread]::CurrentThread.CurrentUICulture = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+
+# What a function or $(...) gives, or null when that is nothing. Windows PowerShell writes nothing as {} in JSON.
+function Get-Given($value) { , $value }
 
 $Release = (Resolve-Path -LiteralPath $Release).ProviderPath
 function Read-Ast([string]$path) {

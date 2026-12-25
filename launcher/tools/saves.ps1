@@ -101,7 +101,7 @@ function Invoke-Step([string]$step) {
     $script:said
 }
 
-$all = [object[]]@(foreach ($case in (Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json)) {
+$all = [object[]]@(foreach ($case in ([IO.File]::ReadAllText($Cases) | ConvertFrom-Json)) {
     $Root = Join-Path $case.dir 'jaxe'
     $env:LOCALAPPDATA = Join-Path $case.dir 'local'
     $env:APPDATA = Join-Path $case.dir 'roaming'

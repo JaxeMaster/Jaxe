@@ -30,7 +30,7 @@ $tables = 'LinkedQuality', 'LinkedFsr', 'LinkedFrameGen', 'LinkedRes', 'LinkedUw
 foreach ($statement in @($main) + $parts | ForEach-Object { $_.EndBlock.Statements }) {
     if ($statement -is [Management.Automation.Language.AssignmentStatementAst] -and (Get-Target $statement) -in $tables) { . (New-Piece $statement.Extent.Text) }
 }
-$rows = @((Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../schema/settings.json') | ConvertFrom-Json).pages.sections.rows)
+$rows = @(([IO.File]::ReadAllText((Join-Path $PSScriptRoot '../schema/settings.json')) | ConvertFrom-Json).pages.sections.rows)
 $allChoices = @{}
 foreach ($row in $rows) { $allChoices[$row.key] = @($row.choices) }
 
@@ -113,7 +113,7 @@ function Test-Engine {
 function Test-Recovery {
     $choices = $allChoices
     $plan = Get-PlayRecovery $s $hw $case.hash
-    $answer = @{ none = !$plan; retry = $(if ($plan.Retry) { Get-Pairs $plan.Retry }) }
+    $answer = @{ none = !$plan; retry = Get-Given $(if ($plan.Retry) { Get-Pairs $plan.Retry }) }
     foreach ($run in $case.runs) {
         Complete-PlayRecovery $plan $run.log $run.code
         $plan = Get-PlayRecovery $s $hw $case.hash
@@ -156,7 +156,8 @@ function Test-Start {
     @{ started = $script:begun; settings = Get-Pairs $s; saved = $script:saved }
 }
 
-$answers = foreach ($case in Get-Content -Raw -LiteralPath $Cases | ConvertFrom-Json) {
+# The parentheses make Windows PowerShell take the list apart, which it otherwise passes on as one.
+$answers = foreach ($case in ([IO.File]::ReadAllText($Cases) | ConvertFrom-Json)) {
     $Root = $case.root
     $Bin = Join-Path $Root 'bin'
     $ExeMain = Join-Path $Bin 'jaxe.exe'

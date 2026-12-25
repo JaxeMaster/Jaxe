@@ -164,7 +164,7 @@ $run = @{
     }
 }
 
-$results = foreach ($case in (Get-Content -Raw -LiteralPath $Cases | ConvertFrom-Json)) {
+$results = foreach ($case in ([IO.File]::ReadAllText($Cases) | ConvertFrom-Json)) {
     $said.Clear()
     , (. { param($what) & $run[$what] } $case.what)
 }
