@@ -108,9 +108,10 @@ test("no text keeps the window busy", () => {
   const parts = ["*", "**a ", "_a", "`", "`a", "[", "[a](", "[a](<", "![", "[a](b \"", "\\", "<!--", "<!-- -->", "|", "| ", "#", "- ", "1. ", "*a **b _c __d ", "**a** *b* ", "[*a*](b)", " ", "a "];
   for (const part of parts) {
     for (const text of [part.repeat(size / part.length), `${part}\n`.repeat(size / (part.length + 1)), `- a\n${`  ${part}\n`.repeat(size / (part.length + 3))}`]) {
-      const start = performance.now();
+      const start = process.cpuUsage();
       blocks(text);
-      const took = performance.now() - start;
+      const { user, system } = process.cpuUsage(start);
+      const took = (user + system) / 1000;
       assert.ok(took < 1000, `${JSON.stringify(part)}: ${took} ms`);
     }
   }

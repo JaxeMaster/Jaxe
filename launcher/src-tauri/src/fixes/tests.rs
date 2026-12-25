@@ -657,16 +657,25 @@ fn a_test_that_did_not_start_is_still_there_for_the_next_game() {
 #[test]
 fn the_last_log_is_read_once_and_again_when_it_changes() {
     let t = testing::ctx("fixes-log");
-    let read = || {
+    let look = || {
         refresh(&t.ctx);
-        let start = Instant::now();
         while memory(&t, |m| m.reading) {
-            assert!(start.elapsed() < Duration::from_secs(20));
             thread::sleep(Duration::from_millis(5));
         }
         memory(&t, |m| m.last.clone())
     };
-    assert_eq!(read(), None);
+    // Logs are not read while an engine runs, and another test can have started its stand-in for one.
+    let read = |before: Option<&session::Log>| {
+        let start = Instant::now();
+        loop {
+            match look() {
+                Some(last) if Some(&last.0) != before => return last,
+                _ => assert!(start.elapsed() < Duration::from_secs(90)),
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(look(), None);
 
     let log = "jaxe/logs/run-20261220-200000.log.err";
     let fps =
@@ -676,7 +685,7 @@ fn the_last_log_is_read_once_and_again_when_it_changes() {
         "shadowTest=v1-a trial\n",
     );
     t.file(log, "");
-    let (known, session) = read().unwrap();
+    let (known, session) = read(None);
     assert!(session.is_none(), "it never got into the city");
 
     refresh(&t.ctx);
@@ -686,6 +695,6 @@ fn the_last_log_is_read_once_and_again_when_it_changes() {
     );
 
     t.file(log, fps);
-    let (changed, session) = read().unwrap();
-    assert!(changed != known && session.unwrap().was_trial());
+    let (_, session) = read(Some(&known));
+    assert!(session.unwrap().was_trial());
 }

@@ -1,6 +1,7 @@
 //! The queue of ended runs, and what happens with the player's answers.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -36,7 +37,7 @@ fn crashed_with(name: &str, ini: &str, relay: Relay) -> (Test, PathBuf) {
     );
     outside(&test, |outside| {
         outside.relay = relay;
-        outside.pause = std::time::Duration::from_millis(50);
+        outside.pause = Duration::from_millis(50);
     });
     test.reports.checks.asking.store(true, Ordering::Relaxed);
     (test, log)
@@ -61,10 +62,25 @@ fn next_start(test: &Test, name: &str) -> (Test, bool) {
     put(&next, log, format!("{DEVICE_REMOVED}\r\n"), at(100));
     next.file("jaxe/jaxe.ini", fs::read(test.install.ini()).unwrap());
     outside(&next, |_| {});
-    startup(&next.ctx);
-    until("look", || !notes(&next).is_empty());
-    let asks = notes(&next)[0].starts_with("detected");
+    let asks = start(&next).starts_with("detected");
     (next, asks)
+}
+
+/// The launcher starts, and what it notes first. It does not look while the game runs, and another test can have
+/// started its stand-in for one: then again.
+fn start(test: &Test) -> String {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    loop {
+        let before = notes(test).len();
+        startup(&test.ctx);
+        until("look", || notes(test).len() > before);
+        let first = notes(test).remove(before);
+        if first != super::DEFER {
+            return first;
+        }
+        assert!(Instant::now() < deadline, "a game runs all the time");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// The open question: its job, its number and its lines and buttons.
@@ -151,12 +167,8 @@ fn a_crash_is_asked_about_and_sent_once() {
     );
     assert!(!all_told(&test).contains("jxt_"));
     // The next look, with the launcher's next start, does not ask again.
-    startup(&test.ctx);
+    assert_eq!(start(&test), "skip: already handled, exit unknown");
     idle(&test);
-    assert_eq!(
-        notes(&test).last().unwrap(),
-        "skip: already handled, exit unknown"
-    );
 }
 
 #[test]

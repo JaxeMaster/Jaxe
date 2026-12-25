@@ -167,7 +167,7 @@ impl Held {
 
     /// Waits until the report is there.
     pub fn arrived(&self) {
-        self.has.recv_timeout(Duration::from_secs(20)).unwrap();
+        self.has.recv_timeout(Duration::from_secs(90)).unwrap();
     }
 
     pub fn answer(&self) {
@@ -221,7 +221,7 @@ pub fn outside(test: &Test, change: impl FnOnce(&mut Outside)) {
     let mut outside = Outside {
         relay: Relay::find(),
         ports: vec![],
-        patience: Duration::from_secs(20),
+        patience: Duration::from_secs(90),
         browse: Box::new(|page| panic!("nobody asked for {page}")),
         pause: Duration::from_millis(5),
     };
@@ -232,7 +232,7 @@ pub fn outside(test: &Test, change: impl FnOnce(&mut Outside)) {
 pub fn until(what: &str, done: impl Fn() -> bool) {
     let start = Instant::now();
     while !done() {
-        assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
+        assert!(start.elapsed() < Duration::from_secs(90), "no {what}");
         std::thread::sleep(Duration::from_millis(3));
     }
 }
