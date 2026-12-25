@@ -181,7 +181,7 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
-// VIctoryBogdy #303. Keep the cable shader's fade in the RDNA3 trials.
+// VIctoryBogdy #303. Keep the cable shader's fade in the RDNA3 modes.
 // Only this native mesh/material pair uses the alternate coverage rule.
 fn cable_raster(
     raster: &mut D3D12_RASTERIZER_DESC,

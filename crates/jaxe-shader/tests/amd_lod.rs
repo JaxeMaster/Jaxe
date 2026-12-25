@@ -40,8 +40,10 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
     if std::env::var_os("JAXE_TEST_LOD_CHILD").is_none() {
         // RX 7000 with native half arithmetic, and the capability fallback.
         for (mask, mode) in [
+            ("33493247", ""),
             ("33493247", "rdna3"),
             ("33493247", "all"),
+            ("16716031", ""),
             ("16716031", "rdna3"),
             ("16716031", "all"),
             ("33493247", "0"),
@@ -49,14 +51,19 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
             ("16716031", "0"),
             ("16716031", "1"),
         ] {
-            let result = Command::new(std::env::current_exe().unwrap())
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            if mode.is_empty() {
+                child.env_remove("JAXE_AMD_LOD_FIX");
+            } else {
+                child.env("JAXE_AMD_LOD_FIX", mode);
+            }
+            let result = child
                 .args([
                     "--ignored",
                     "--exact",
                     "lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks",
                 ])
                 .env("JAXE_TEST_LOD_CHILD", "1")
-                .env("JAXE_AMD_LOD_FIX", mode)
                 .env("JAXE_SHADER_OPT", mask)
                 .output()
                 .unwrap();
@@ -91,8 +98,8 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
     emit::set_view_title_limit(606_782);
     let host = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
-    let mode = std::env::var("JAXE_AMD_LOD_FIX").unwrap();
-    let trial = matches!(mode.as_str(), "rdna3" | "all");
+    let mode = std::env::var("JAXE_AMD_LOD_FIX").unwrap_or_default();
+    let trial = matches!(mode.as_str(), "" | "rdna3" | "all");
     assert_eq!(emit::rdna3_lod_trial(), trial);
     // One remaining kill alone could also mean the alpha test was lost.
     // Check both positions in the native program that feeds translation.
@@ -111,7 +118,7 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
                 pixel,
                 "6590393ed93ff071" | "b5640b1075483a54" | "d42a2d8a9d2c954a"
             ),
-            "rdna3" => matches!(
+            "" | "rdna3" => matches!(
                 pixel,
                 "6590393ed93ff071" | "b5640b1075483a54" | "271a87c54ac648a5" | "a5650efaef2741c6"
             ),

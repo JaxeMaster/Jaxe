@@ -82,7 +82,7 @@ const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
 // RX 7900 XT hangs in Jaxe #213 and #158. DominickDuh and panvarg traced
 // stops to LOD fades in VIctoryBogdy #199 and #303. Keep the original
-// three-program experiment separate from the RDNA3 trials.
+// three-program experiment separate from the RDNA3 modes.
 //
 // Skip the noise > fade comparison and mask update before shading. Removing
 // just the final discards could export undefined colours. Keep unrelated
@@ -181,7 +181,7 @@ impl LodFix {
     fn parse(value: &str) -> Self {
         match value.trim() {
             "1" => Self::Legacy,
-            "rdna3" => Self::Rdna3,
+            "auto" | "rdna3" => Self::Rdna3,
             "all" => Self::All,
             _ => Self::Off,
         }
@@ -207,8 +207,13 @@ impl LodFix {
 
 fn lod_fix() -> LodFix {
     static ASKED: std::sync::OnceLock<LodFix> = std::sync::OnceLock::new();
-    let mode = *ASKED
-        .get_or_init(|| LodFix::parse(&std::env::var("JAXE_AMD_LOD_FIX").unwrap_or_default()));
+    let mode = *ASKED.get_or_init(|| {
+        LodFix::parse(
+            &std::env::var("JAXE_AMD_LOD_FIX")
+                .as_deref()
+                .unwrap_or("auto"),
+        )
+    });
     if mode == LodFix::Off {
         return mode;
     }
@@ -218,7 +223,7 @@ fn lod_fix() -> LodFix {
     )
 }
 
-/// The RDNA3 trials keep the cable fade and change only its raster state.
+/// The RDNA3 modes keep the cable fade and change only its raster state.
 pub fn rdna3_lod_trial() -> bool {
     matches!(lod_fix(), LodFix::Rdna3 | LodFix::All)
 }
@@ -233,7 +238,8 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
     for (value, mode, count) in [
         ("", Off, 0),
         ("0", Off, 0),
-        ("auto", Off, 0),
+        ("invalid", Off, 0),
+        ("auto", Rdna3, 4),
         (" 1 ", Legacy, 3),
         ("rdna3", Rdna3, 4),
         ("all", All, 13),
