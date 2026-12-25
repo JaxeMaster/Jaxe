@@ -2289,9 +2289,7 @@ unsafe fn is_aircraft_vehicle(veh: u64) -> bool {
         let aircraft = veh_type <= 6 && ((VEH_TYPE_AIRCRAFT_MASK >> veh_type) & 1) != 0;
         if aircraft {
             let drone = ((model_info + DRONE_MODEL_OFF) as *const [u32; 3]).read_unaligned() == DRONE_MODEL;
-            if DRONE.swap(drone, Ordering::Relaxed) != drone {
-                tracing::info!(drone, "drone controls changed");
-            }
+            DRONE.store(drone, Ordering::Relaxed);
         }
         aircraft
     }
