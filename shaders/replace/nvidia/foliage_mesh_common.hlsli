@@ -29,6 +29,8 @@ static const uint NULL_VIEW_SLOT   = NULL_SLOT;
 static const uint SHIFT_MAX_SLOT   = 2097151u;
 static const uint RAW_MAX_OFFSET   = 2147483584u;
 
+static const float FOLIAGE_SWAY_DEPTH = 60.0f;
+
 static const float INV_255    = 0.00392156886f;
 static const float INV_127    = 0.00787401572f;
 static const float INV_32767  = 3.05185094e-05f;
@@ -944,6 +946,14 @@ void main(
         mDesc0 = meshletBuf.buf.Load2(safe_addr(meshletBuf.base, 12u + (wp0.y << 4)));
         outV   = (mDesc0.x & 127u) + 1u;
         outP   = ((mDesc0.x >> 7) & 127u) + 1u;
+        // One instance per group here: a culled one emits nothing at all instead of a meshlet of
+        // degenerate triangles.
+        RawBuf metaBuf = open_raw(tabB, FOLIAGE_INST_META_OFF);
+        uint   id0     = metaBuf.buf.Load(safe_addr(metaBuf.base, wp0.x * 4u)) & 65535u;
+        RawBuf maskBuf = open_raw(tabB, FOLIAGE_CULL_MASK_OFF);
+        uint   mask0   = maskBuf.buf.Load(safe_addr(maskBuf.base, (id0 >> 5) << 2));
+        if ((mask0 & (1u << (id0 & 31u))) != 0u)
+            outV = 0u;
     }
     else
     {
@@ -1209,6 +1219,11 @@ void main(
 
     RawBuf jitterBuf = open_raw(tabB, FOLIAGE_JITTER_OFF);
 
+    float4 vp0 = asfloat(camCb.buf.Load4(camCb.base + 352u));
+    float4 vp1 = asfloat(camCb.buf.Load4(camCb.base + 368u));
+    float4 vp2 = asfloat(camCb.buf.Load4(camCb.base + 384u));
+    float4 vp3 = asfloat(camCb.buf.Load4(camCb.base + 400u));
+
     // Phase 3: Foliage wind simulation (cur + prev frames in a compact 2-iteration loop)
     [branch]
     if (!skipWind)
@@ -1303,8 +1318,13 @@ void main(
         float3 curDelta      = float3(0.0f, 0.0f, 0.0f);
         float3 prevDelta     = float3(0.0f, 0.0f, 0.0f);
 
+        // shortcut: this far from the camera a plant sways less than about a third of a pixel between two
+        // frames at 640x368, so its motion vector leaves the sway out; scale it with the height for more.
+        float instDepth = curInstPos.x * vp0.w + curInstPos.y * vp1.w + curInstPos.z * vp2.w + vp3.w;
+        uint  frames    = (instDepth > FOLIAGE_SWAY_DEPTH) ? 1u : 2u;
+
         [loop]
-        for (uint frame = 0u; frame < 2u; ++frame)
+        for (uint frame = 0u; frame < frames; ++frame)
         {
             bool   isPrev = (frame != 0u);
             float3 fPos   = isPrev ? prevInstPos : curInstPos;
@@ -1360,6 +1380,9 @@ void main(
                 curDelta = d;
         }
 
+        if (frames == 1u)
+            prevDelta = curDelta;
+
         curLocalPos  += curDelta;
         prevLocalPos += prevDelta;
     }
@@ -1378,10 +1401,6 @@ void main(
     float3 vR3 = asfloat(camCb.buf.Load3(camCb.base + 48u));
     float3 viewPos = curWorldPos.x * vR0 + curWorldPos.y * vR1 + curWorldPos.z * vR2 + vR3;
 
-    float4 vp0 = asfloat(camCb.buf.Load4(camCb.base + 352u));
-    float4 vp1 = asfloat(camCb.buf.Load4(camCb.base + 368u));
-    float4 vp2 = asfloat(camCb.buf.Load4(camCb.base + 384u));
-    float4 vp3 = asfloat(camCb.buf.Load4(camCb.base + 400u));
     float4 curClip = curWorldPos.x * vp0 + curWorldPos.y * vp1 + curWorldPos.z * vp2 + vp3;
 
     float4 pvp0 = asfloat(camCb.buf.Load4(camCb.base + 416u));
