@@ -292,6 +292,7 @@ try {
     foreach ($name in $keep) { Assert-Text $name 'player' }
     # The current launcher holds the transaction open until the window acknowledges startup.
     Write-Fixture "$source\jaxe.ps1" 'JAXE_LAUNCHER_READY'
+    Write-Fixture "$Root\jaxe Launcher.exe" 'left behind'
     $archive = Join-Path $testDir 'ready.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
     $ready = New-Release '2026.12.20.1'
@@ -300,6 +301,25 @@ try {
     Install-Update $ready
     if ($restarts -ne 2 -or $env:JAXE_LAUNCHER_READY) { throw "Window acknowledgement failed. $message" }
     Assert-Text 'version.txt' '2026.12.20.1'
+    Assert-Text 'jaxe Launcher.exe' 'left behind'
+    # A downgrade can include both starters. Never copy the retired EXE back.
+    Write-Fixture "$source\jaxe Launcher.exe" 'legacy'
+    $archive = Join-Path $testDir 'legacy.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
+    $legacy = New-Release '2026.12.19.1'
+    $legacy.assets[0].digest = 'sha256:' + (Get-FileHash $archive).Hash
+    $legacy.assets[0].size = (Get-Item $archive).Length
+    Install-Update $legacy
+    if ($restarts -ne 3) { throw "Downgrade with both starters failed. $message" }
+    Assert-Text 'jaxe Launcher.exe' 'left behind'
+    Assert-Text 'version.txt' '2026.12.19.1'
+    [IO.File]::Delete("$Root\jaxe Launcher.exe")
+    Install-Update $legacy
+    if ($restarts -ne 4 -or [IO.File]::Exists("$Root\jaxe Launcher.exe")) { throw 'Restored a missing EXE' }
+    [IO.File]::Delete("$source\jaxe Launcher.cmd")
+    try { Install-LauncherFiles $source '1.0'; throw 'Accepted EXE-only package' }
+    catch { if ($_.Exception.Message -notlike '*missing jaxe Launcher.cmd*') { throw } }
+    Assert-Text 'version.txt' '2026.12.19.1'
     'Release tags, Play checks, download integrity, fallback checksum, file rollback, startup acknowledgement and downgrade passed'
 } finally {
     if ((Split-Path $testDir -Parent) -eq $env:TEMP -and (Split-Path $testDir -Leaf) -like 'jx-release-*') {

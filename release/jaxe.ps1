@@ -5980,18 +5980,16 @@ function Install-LauncherFiles($source, [string]$build, [scriptblock]$Restart) {
     $archivedPack = $null
     Assert-LauncherIdle
     if ($build -notmatch '^\d+(?:\.\d+){1,3}$') { throw 'Invalid release version.' }
-    foreach ($required in 'jaxe.ps1','bin\jaxe.exe') {
+    foreach ($required in 'jaxe.ps1','bin\jaxe.exe','jaxe Launcher.cmd') {
         if (![IO.File]::Exists("$source\$required")) { throw "The package is missing $required." }
-    }
-    if (![IO.File]::Exists("$source\jaxe Launcher.cmd") -and ![IO.File]::Exists("$source\jaxe Launcher.exe")) {
-        throw 'The package has no launcher shortcut.'
     }
     # Some older archives shipped the previous build's version.txt.
     [IO.File]::WriteAllText("$source\version.txt", $build, [Text.Encoding]::ASCII)
     $keep = 'jaxe.ini','profiles.json','winpos.json','data','backups','cache','logs','ultrawide','mods'
     $files = foreach ($file in Get-ChildItem -LiteralPath $source -Force -File -Recurse) {
         $rel = $file.FullName.Substring($source.Length + 1)
-        if (($rel -split '\\', 2)[0] -in $keep -or $rel -eq 'version.txt') { continue }
+        # Older releases also included a starter EXE. Never reinstall a quarantined copy.
+        if (($rel -split '\\', 2)[0] -in $keep -or $rel -in 'version.txt','jaxe Launcher.exe') { continue }
         if ($rel -eq 'bin\bindings.ini' -and [IO.File]::Exists("$Root\$rel")) { continue }
         $rel
     }
@@ -6170,8 +6168,7 @@ function Install-Update($r) {
         $src = @(Get-ChildItem -LiteralPath $out -Recurse -File -Filter 'jaxe.ps1')
         if ($src.Count -ne 1) { throw 'Expected one launcher in the release ZIP.' }
         Install-LauncherFiles $src[0].DirectoryName $build {
-            $again = Join-Path $Root 'jaxe Launcher.exe'
-            if (!(Test-Path -LiteralPath $again)) { $again = Join-Path $Root 'jaxe Launcher.cmd' }
+            $again = Join-Path $Root 'jaxe Launcher.cmd'
             $ErrorActionPreference = 'Stop'
             # New packages acknowledge a rendered window. Older releases
             # can only report a launch error or an immediate failed exit.
@@ -6255,15 +6252,21 @@ function Check-Update([switch]$BeforePlay) {
 
 # A desktop shortcut with jaxe's icon, made once (deleting it is respected unless $force is set from Tools).
 function New-DesktopShortcut($s, [bool]$force = $false) {
-    if (-not $force -and $s.Shortcut -eq 'Made') { return $false }
     try {
         $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'jaxe.lnk'
+        $starter = Join-Path $Root 'jaxe Launcher.cmd'
+        $repair = !$force -and [IO.File]::Exists($lnk)
+        if (!$force -and !$repair -and $s.Shortcut -eq 'Made') { return $false }
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
-        # jaxe Launcher.exe when the folder has it (the shortcut then opens a program, not PowerShell).
-        $starter = Join-Path $Root 'jaxe Launcher.exe'
-        if (Test-Path -LiteralPath $starter) { $l.TargetPath = $starter; $l.Arguments = '' }
+        if ($repair) {
+            # Repair only a shortcut we made for this installation, even if its EXE is gone.
+            if ($l.TargetPath -ne "$Root\jaxe Launcher.exe" -or $l.WorkingDirectory -ne $Root -or
+                $l.Description -ne 'jaxe launcher' -or $l.Arguments -or ![IO.File]::Exists($starter)) { return $false }
+        }
+        if ([IO.File]::Exists($starter)) { $l.TargetPath = $starter; $l.Arguments = '' }
         else {
+            # Source checkouts have the script but no packaged CMD.
             $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
         }
@@ -6271,7 +6274,7 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
         $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
         $l.Description = 'jaxe launcher'
         $l.Save()
-        $s.Shortcut = 'Made'; Save-Settings $s
+        if ($s.Shortcut -ne 'Made') { $s.Shortcut = 'Made'; Save-Settings $s }
         return $true
     } catch { return $false }
 }

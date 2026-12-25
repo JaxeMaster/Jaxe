@@ -10,7 +10,7 @@ from check_release_zip import QUICKSAVE_FILES, check_release
 
 class ReleaseZip(unittest.TestCase):
     def check_layout(self, engine="bin/jaxe.exe", *extra, name="jaxe.zip", version=None, tag=None,
-                     starters=("jaxe Launcher.exe", "jaxe Launcher.cmd"), launcher=b"fixture"):
+                     starters=("jaxe Launcher.cmd",), launcher=b"fixture"):
         with TemporaryDirectory() as tmp:
             archive = Path(tmp) / name
             with ZipFile(archive, "w") as out:
@@ -27,7 +27,7 @@ class ReleaseZip(unittest.TestCase):
     def test_source_launcher_needs_export(self):
         with self.assertRaisesRegex(ValueError, "Export-Launcher"):
             self.check_layout(launcher=rb'. "$PSScriptRoot\launcher\navigation.ps1"')
-        self.assertEqual(self.check_layout(launcher=b"param([switch]$NoGui)"), 6)
+        self.assertEqual(self.check_layout(launcher=b"param([switch]$NoGui)"), 5)
 
     def test_published_name_requires_matching_version(self):
         name = "jaxe-v2026.12.11.2.zip"
@@ -39,15 +39,25 @@ class ReleaseZip(unittest.TestCase):
     def test_tag_matches_asset_and_utf8_version(self):
         name = "jaxe-v2026.12.11.2.zip"
         for tag in ("v2026.12.11.2", "jaxe-v2026.12.11.2"):
-            self.assertEqual(self.check_layout(name=name, version="\ufeff2026.12.11.2\r\n", tag=tag), 7)
+            self.assertEqual(self.check_layout(name=name, version="\ufeff2026.12.11.2\r\n", tag=tag), 6)
         for tag in ("v2026.12.11.3", "v2026.12.11.2-rc"):
             with self.assertRaisesRegex(ValueError, "tag"):
                 self.check_layout(name=name, version="2026.12.11.2", tag=tag)
         with self.assertRaisesRegex(ValueError, "name"):
             self.check_layout(name="other.zip", version="2026.12.11.2", tag="v2026.12.11.2")
 
+    def test_nvidia_prerelease_requires_cmd_only_and_its_own_tag(self):
+        name = "jaxe-nvidia-4gb-v2026.12.25.1.zip"
+        version = "2026.12.25.1"
+        tag = "nvidia-v" + version
+        self.assertEqual(self.check_layout(name=name, tag=tag, version=version), 6)
+        with self.assertRaisesRegex(ValueError, "tag"):
+            self.check_layout(name=name, tag="v" + version, version=version)
+        with self.assertRaisesRegex(ValueError, "jaxe Launcher.exe"):
+            self.check_layout("bin/jaxe.exe", "jaxe Launcher.exe", name=name, tag=tag, version=version)
+
     def test_slashes_extract_nested_files(self):
-        self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 7)
+        self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 6)
 
     def test_old_vise_scripts_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "vise-scripts"):
@@ -56,7 +66,7 @@ class ReleaseZip(unittest.TestCase):
     def test_quicksave_dll_requires_its_source_and_license(self):
         entries = ["bin/jaxe.exe", "mods/quicksave.dll"]
         source = ["licenses/quicksave/" + name for name in QUICKSAVE_FILES]
-        self.assertEqual(self.check_layout(*entries, *source), 7 + len(source))
+        self.assertEqual(self.check_layout(*entries, *source), 6 + len(source))
         for missing in ("source/LICENSE", "source/src/Main.cpp", "build.ps1"):
             with self.assertRaisesRegex(ValueError, "quicksave"):
                 self.check_layout(*entries, *(name for name in source if not name.endswith(missing)))
@@ -69,11 +79,14 @@ class ReleaseZip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "backslashes"):
             self.check_layout("bin/jaxe.exe", r"docs\readme.txt")
 
-    def test_each_launcher_starter_is_required(self):
-        starters = ("jaxe Launcher.exe", "jaxe Launcher.cmd")
-        for missing in starters:
-            with self.assertRaisesRegex(ValueError, missing):
-                self.check_layout(starters=[name for name in starters if name != missing])
+    def test_cmd_is_required(self):
+        with self.assertRaisesRegex(ValueError, "jaxe Launcher.cmd"):
+            self.check_layout(starters=())
+
+    def test_retired_launcher_is_rejected_even_alongside_cmd(self):
+        for starter in ("jaxe Launcher.exe", "JAXE LAUNCHER.EXE", "old/jaxe Launcher.exe"):
+            with self.assertRaisesRegex(ValueError, "jaxe Launcher.exe"):
+                self.check_layout(starters=("jaxe Launcher.cmd", starter))
 
     def test_flat_engine_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "bin/jaxe.exe"):
