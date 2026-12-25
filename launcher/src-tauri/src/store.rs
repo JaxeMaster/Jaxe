@@ -55,6 +55,7 @@ pub enum SaveError {
 #[derive(Default)]
 struct Seen {
     serial: u64,
+    state: Option<State>,
     stamp: Option<(SystemTime, u64)>,
     bytes: Option<Vec<u8>>,
 }
@@ -87,12 +88,14 @@ impl Store {
     /// can make another program's write to it fail.
     pub fn poll(&self) -> Option<Snapshot> {
         let mut seen = self.lock();
-        if stamp(&self.path) == seen.stamp {
+        // A file that could not be read has the same size and time once it can be: only reading tells.
+        let locked = seen.state == Some(State::Unreadable);
+        if stamp(&self.path) == seen.stamp && !(locked && fs::read(&self.path).is_ok()) {
             return None;
         }
-        let before = seen.bytes.take();
+        let before = (seen.state, seen.bytes.take());
         let snapshot = self.look(&mut seen);
-        (seen.bytes != before || snapshot.state == State::Unreadable).then_some(snapshot)
+        (before.0 != seen.state || before.1 != seen.bytes).then_some(snapshot)
     }
 
     /// Saves changes the window asks for. All of them must be allowed, or none is saved.
@@ -199,14 +202,20 @@ impl Store {
             Ok(None) => (State::Missing, None),
             Err(_) => (State::Unreadable, None),
         };
-        let settings = Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default());
+        let mut settings =
+            Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default());
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         if state != State::Unreadable {
-            *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+            *known = Some(settings.clone());
+        } else if let Some(before) = &*known {
+            settings = before.clone();
         }
+        drop(known);
         let values = schema()
             .visible()
             .map(|key| (key.to_owned(), settings.get(key).to_owned()))
             .collect();
+        seen.state = Some(state);
         seen.bytes = bytes;
         Snapshot {
             serial: seen.serial,
@@ -250,12 +259,10 @@ fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn write(path: &Path, changes: &[(String, String)]) -> Result<(), SaveError> {
-    let failed = |e: io::Error| {
-        if is_busy(&e) {
-            SaveError::Busy
-        } else {
-            SaveError::Failed
-        }
+    let failed = |e: io::Error| match e.kind() {
+        ErrorKind::NotFound => SaveError::Missing,
+        _ if is_busy(&e) => SaveError::Busy,
+        _ => SaveError::Failed,
     };
     // A link stays a link: its target is what gets replaced.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -275,7 +282,7 @@ fn write(path: &Path, changes: &[(String, String)]) -> Result<(), SaveError> {
 }
 
 /// Puts a complete new file in place of the old one, so a crash or a full drive never leaves half a file. False when
-/// another program saved in the meantime: its changes must go in first.
+/// another program saved in the meantime: its changes must go in first. A file that was removed stays removed.
 fn replace(path: &Path, before: &[u8], after: &[u8]) -> io::Result<bool> {
     let temp = path.with_extension(format!("ini.{}.tmp", std::process::id()));
     let result = (|| {
@@ -285,10 +292,13 @@ fn replace(path: &Path, before: &[u8], after: &[u8]) -> io::Result<bool> {
         drop(file);
         let start = Instant::now();
         loop {
-            if fs::read(path).is_ok_and(|now| now != before) {
-                return Ok(false);
-            }
-            match fs::rename(&temp, path) {
+            // Only a file that was seen to be the old one is replaced.
+            let done = match fs::read(path) {
+                Ok(now) if now != before => return Ok(false),
+                Ok(_) => fs::rename(&temp, path),
+                Err(e) => Err(e),
+            };
+            match done {
                 Ok(()) => return Ok(true),
                 Err(e) if !is_busy(&e) || start.elapsed() > PATIENCE => return Err(e),
                 Err(_) => sleep(PAUSE),
@@ -392,6 +402,65 @@ mod tests {
         assert!(!dir.ini().exists());
         fs::write(dir.ini(), "Theme=Gold\r\n").unwrap();
         assert_eq!(store.poll().expect("the new file").state, State::Ready);
+        fs::remove_file(dir.ini()).unwrap();
+        assert_eq!(store.poll().expect("the removal").state, State::Missing);
+    }
+
+    #[test]
+    fn a_file_removed_while_a_save_is_under_way_stays_removed() {
+        let dir = Folder::new();
+        dir.store("Theme=Red\r\n");
+        fs::remove_file(dir.ini()).unwrap();
+        let result = replace(&dir.ini(), b"Theme=Red\r\n", b"Theme=Gold\r\n");
+        assert_eq!(result.map_err(|e| e.kind()), Err(ErrorKind::NotFound));
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0, "nothing is left");
+    }
+
+    #[test]
+    fn a_file_changed_while_a_save_is_under_way_is_not_replaced() {
+        let dir = Folder::new();
+        dir.store("Theme=Santos\r\n");
+        let result = replace(&dir.ini(), b"Theme=Red\r\n", b"Theme=Gold\r\n");
+        assert!(!result.unwrap());
+        assert_eq!(fs::read_to_string(dir.ini()).unwrap(), "Theme=Santos\r\n");
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_can_be_read_again_is_noticed_although_it_has_not_changed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Folder::new();
+        let store = dir.store("Theme=Gold\r\n");
+        let allow =
+            |mode| fs::set_permissions(dir.ini(), fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        assert_eq!(store.load().state, State::Unreadable);
+        assert_eq!(store.poll(), None, "still locked: nothing new");
+        assert_eq!(Store::new(dir.ini()).load().values["Theme"], "Red");
+        allow(0o600);
+        let seen = store.poll().expect("the unlocked file");
+        assert_eq!((seen.state, &*seen.values["Theme"]), (State::Ready, "Gold"));
+        assert_eq!(store.poll(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_file_is_reported_once_and_its_removal_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = Folder::new();
+        let store = dir.store("Theme=Gold\r\n");
+        let before = store.load().values;
+        // Written and locked, twice: the player is told once.
+        for (text, told) in [("Theme=Red\r\n", true), ("Theme=Santos\r\n", false)] {
+            fs::set_permissions(dir.ini(), fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(dir.ini(), text).unwrap();
+            fs::set_permissions(dir.ini(), fs::Permissions::from_mode(0o000)).unwrap();
+            let seen = store.poll().map(|s| (s.state, s.values));
+            // The window keeps showing what it had, not the defaults.
+            let kept = (State::Unreadable, before.clone());
+            assert_eq!(seen, told.then_some(kept), "{text}");
+        }
         fs::remove_file(dir.ini()).unwrap();
         assert_eq!(store.poll().expect("the removal").state, State::Missing);
     }

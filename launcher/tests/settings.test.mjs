@@ -132,3 +132,14 @@ test("while the game is being started nothing is edited, and what was edited bef
   settings.edit({ B: "2" });
   assert.deepEqual([settings.editable, settings.values.B], [true, "2"]);
 });
+
+test("a file that can be read again can be edited again, although nothing in it has changed", () => {
+  const { settings, updates, snapshot } = open();
+  settings.receive(snapshot("unreadable"));
+  settings.edit({ A: "2" });
+  assert.deepEqual([settings.editable, settings.values.A], [false, "1"]);
+  settings.receive(snapshot());
+  settings.edit({ A: "2" });
+  assert.deepEqual([settings.editable, settings.values.A], [true, "2"]);
+  assert.deepEqual(updates, [["status"], ["status"], ["user", "A"]]);
+});
