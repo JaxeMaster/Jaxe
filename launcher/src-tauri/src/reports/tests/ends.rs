@@ -29,7 +29,11 @@ const HISTORIES: &[Option<&str>] = &[
     Some(""),
 ];
 
-fn world(log: usize, history: usize, title: Option<u64>) -> (Test, Option<PathBuf>) {
+fn world(
+    log: usize,
+    history: usize,
+    title: Option<u64>,
+) -> (Test, Option<PathBuf>, Option<testing::Held>) {
     let test = install(&format!("crash-world-{log}-{history}-{title:?}"));
     test.machine.set(Hardware {
         is_amd: true,
@@ -38,11 +42,9 @@ fn world(log: usize, history: usize, title: Option<u64>) -> (Test, Option<PathBu
     });
     let run = "jaxe/logs/run-20261217-205432.log.err";
     let path = LOGS[log].map(|content| put(&test, run, content, at(100)));
-    #[cfg(unix)]
-    if LOGS[log] == Some("unreadable") {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path.as_ref().unwrap(), fs::Permissions::from_mode(0o000)).unwrap();
-    }
+    let is_unreadable = |_: &&PathBuf| LOGS[log] == Some("unreadable");
+    let unreadable = path.as_ref().filter(is_unreadable);
+    let unreadable = unreadable.map(|path| testing::unreadable(path));
     let data = "local/jaxe/data/ABCD";
     fs::create_dir_all(test.dir().join(data)).unwrap();
     if let Some(record) = HISTORIES[history] {
@@ -63,7 +65,7 @@ fn world(log: usize, history: usize, title: Option<u64>) -> (Test, Option<PathBu
             at(seconds),
         );
     }
-    (test, path)
+    (test, path, unreadable)
 }
 
 struct Case {
@@ -232,10 +234,12 @@ fn the_same_ends_are_crashes_as_in_the_powershell_launcher() {
     let mut worlds = vec![];
     let mut paths_of = vec![];
     let mut named = vec![];
+    let mut unreadable = vec![];
     for (log, content) in LOGS.iter().enumerate() {
         for (history, record) in HISTORIES.iter().enumerate() {
             for title in [None, Some(60), Some(102)] {
-                let (test, path) = world(log, history, title);
+                let (test, path, held) = world(log, history, title);
+                unreadable.extend(held);
                 outside(&test, |_| {});
                 worlds.push(test);
                 paths_of.push(path);
@@ -276,7 +280,6 @@ fn the_same_ends_are_crashes_as_in_the_powershell_launcher() {
     }
     // Each kind of end is among them.
     assert!(decisions.len() >= 9, "{decisions:?}");
-    #[cfg(unix)]
     assert!(
         decisions.contains_key("skip unreadable log"),
         "{decisions:?}"

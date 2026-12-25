@@ -256,17 +256,9 @@ mod tests {
         test.change(&[("DiscordPresence", "Off")]).unwrap();
         assert_eq!(wanted(), None);
         // Not even while the file cannot be read, though the default is On.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let allow = |mode| {
-                fs::set_permissions(test.install.ini(), fs::Permissions::from_mode(mode)).unwrap();
-            };
-            allow(0o0);
-            let unread = wanted();
-            allow(0o644);
-            assert_eq!(unread, None);
-        }
+        let unreadable = testing::unreadable(&test.install.ini());
+        assert_eq!(wanted(), None);
+        drop(unreadable);
         test.change(&[("DiscordPresence", "On")]).unwrap();
         assert_eq!(wanted().as_deref(), Some("In the launcher"));
     }

@@ -299,47 +299,26 @@ fn a_file_that_cannot_be_read_stops_an_import_before_anything_moves() {
     let world = World::new("locked");
     let before = world.mine();
     let file = account_in(&world.other.join("saves")).join("SARC0002~f3a9/v1/0");
-    #[cfg(windows)]
-    let lock = {
-        use std::os::windows::fs::OpenOptionsExt;
-        File::options()
-            .read(true)
-            .share_mode(0)
-            .open(&file)
-            .unwrap()
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
-    }
+    let held = testing::unreadable(&file);
     let result = world.import(false, &Console);
-    #[cfg(windows)]
-    drop(lock);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    drop(held);
     assert!(result.is_err());
     assert_eq!(world.mine(), before);
     assert_eq!(world.leftovers(), Vec::<String>::new());
 }
 
-#[cfg(unix)]
 #[test]
 fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
-    use std::os::unix::fs::PermissionsExt;
     let world = World::new("closed-saves");
     let before = world.mine();
     let saves = world.place.saves();
-    fs::set_permissions(&saves, fs::Permissions::from_mode(0o0)).unwrap();
+    let held = testing::unreadable(&saves);
     let results = [
         backup_before_start(&world.test),
         install_bundled(&world.test),
         world.import(false, &Console),
     ];
-    fs::set_permissions(&saves, fs::Permissions::from_mode(0o755)).unwrap();
+    drop(held);
     assert!(results.iter().all(Result::is_err), "{results:?}");
     assert_eq!(world.mine(), before);
 }

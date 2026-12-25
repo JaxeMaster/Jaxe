@@ -370,18 +370,16 @@ mod tests {
         assert!((2..100).contains(&found.shaders) && (5..100).contains(&found.pipelines));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_cache_that_cannot_be_read_to_its_end_has_no_known_size() {
-        use std::os::unix::fs::PermissionsExt;
         let test = testing::ctx("play-status-locked");
         test.file("local/jaxe/cache/shaders/a.bin", "12345");
         let locked = test.dir().join("local/jaxe/cache/pipelines");
         fs::create_dir(&locked).unwrap();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o0)).unwrap();
+        let held = testing::unreadable(&locked);
         measure_if_due(&test.ctx);
         let told = wait(&test, |t| t["measured"] == true);
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        drop(held);
         assert!(told["cache"].is_null());
     }
 }

@@ -407,18 +407,13 @@ mod tests {
         assert_ne!(test.settings().get("Console"), "PS5 Pro");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_setup_is_not_replaced_by_defaults_when_the_settings_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
         let test = testing::ctx("play-slots-unread");
         let file = test.file("jaxe/profiles.json", NAMED);
-        let allow = |mode| {
-            fs::set_permissions(test.install.ini(), fs::Permissions::from_mode(mode)).unwrap();
-        };
-        allow(0o0);
+        let unreadable = testing::unreadable(&test.install.ini());
         let said = save(&test, 1).unwrap();
-        allow(0o644);
+        drop(unreadable);
         assert_eq!(said["lines"][0]["key"], "app.unreadable");
         fs::remove_file(test.install.ini()).unwrap();
         let said = save(&test, 1).unwrap();
@@ -465,18 +460,13 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_setup_that_cannot_be_written_leaves_the_old_ones() {
-        use std::os::unix::fs::PermissionsExt;
         let test = testing::ctx("play-slots-locked");
         let file = test.file("jaxe/profiles.json", NAMED);
-        let allow = |mode| {
-            fs::set_permissions(&test.install.root, fs::Permissions::from_mode(mode)).unwrap();
-        };
-        allow(0o500);
+        let held = testing::hold(&test.install.root);
         let answers = [kind(save(&test, 2)), kind(rename(&test, 1, "New"))];
-        allow(0o755);
+        drop(held);
         assert_eq!(answers, ["warning", "warning"]);
         assert_eq!(fs::read_to_string(file).unwrap(), NAMED);
         assert_eq!(

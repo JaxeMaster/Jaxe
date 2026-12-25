@@ -130,6 +130,79 @@ pub fn unlink(at: &Path) {
     }
 }
 
+/// While this lives, a file or a folder is open for another program (Windows), or without the rights for something.
+pub struct Held {
+    #[cfg(windows)]
+    _files: Vec<fs::File>,
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(unix)]
+    mode: u32,
+}
+
+impl Held {
+    #[cfg(windows)]
+    fn new(paths: &[PathBuf], share: u32) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS, without which no folder is opened.
+        let mut options = fs::File::options();
+        options
+            .read(true)
+            .custom_flags(0x0200_0000)
+            .share_mode(share);
+        assert!(!paths.is_empty(), "nothing to hold");
+        let files = paths.iter().map(|path| options.open(path).unwrap());
+        Self {
+            _files: files.collect(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn new(path: &Path, mode: u32) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let before = fs::metadata(path).unwrap().permissions().mode();
+        set_mode(path, mode);
+        Self {
+            path: path.to_owned(),
+            mode: before,
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        set_mode(&self.path, self.mode);
+    }
+}
+
+#[cfg(unix)]
+pub fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Nobody can read this file, or what is in this folder.
+pub fn unreadable(path: &Path) -> Held {
+    #[cfg(windows)]
+    return Held::new(&[path.to_owned()], 0);
+    #[cfg(unix)]
+    Held::new(path, 0)
+}
+
+/// The files of this folder cannot be removed, renamed or replaced.
+pub fn hold(folder: &Path) -> Held {
+    #[cfg(windows)]
+    {
+        let entries = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
+        let files: Vec<_> = entries.filter(|path| path.is_file()).collect();
+        // FILE_SHARE_READ and FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
+        Held::new(&files, 3)
+    }
+    #[cfg(unix)]
+    Held::new(folder, 0o555)
+}
+
 /// PowerShell: `JAXE_PWSH`, `pwsh` or `powershell.exe`. Tests that compare with `release/jaxe.ps1` fail without one
 /// rather than pass untested.
 pub fn powershell() -> &'static str {
@@ -167,10 +240,9 @@ pub fn script(name: &str, args: &[&str]) -> String {
 /// A stand-in for a program: a shell script at `path` that can be started.
 #[cfg(unix)]
 pub fn program(path: &Path, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    set_mode(path, 0o755);
 }
 
 /// A stand-in for a program on Windows, which starts no scripts: the file that the C# compiler of Windows makes of this

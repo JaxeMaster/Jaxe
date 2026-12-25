@@ -245,13 +245,8 @@ mod tests {
         assert_eq!(found[0].recovered.as_deref(), Some("v1"));
         assert!(read(dir.path(), true).is_err());
         // No permission to read it is no reason to take the older one.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            put("v2", "SARC0001");
-            let file = slot.join("v2/manifest");
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o0)).unwrap();
-            assert!(read(dir.path(), false).is_err());
-        }
+        put("v2", "SARC0001");
+        let _unreadable = crate::testing::unreadable(&slot.join("v2/manifest"));
+        assert!(read(dir.path(), false).is_err());
     }
 }

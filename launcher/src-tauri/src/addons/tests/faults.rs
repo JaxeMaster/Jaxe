@@ -9,7 +9,7 @@ use super::super::turn::Turn;
 use super::super::{action, agility, begin, kerosene, order, refresh, set_up, sixm, vise_files};
 use super::*;
 use crate::actions::Refusal;
-use crate::testing;
+use crate::testing::{self, hold};
 use crate::ui::{Script, Stop};
 
 const WHOLE_VISE: Files = &[
@@ -84,46 +84,6 @@ fn giving_up_a_download_changes_nothing_and_starts_nothing() {
     }
     assert!(!root.join("mods").join("prone-firing.asi").exists());
     assert_eq!(content(&root.join("vise")).len(), WHOLE_VISE.len());
-}
-
-/// While this lives, the files of a folder cannot be removed or renamed, because another program has them open.
-pub struct Held {
-    #[cfg(windows)]
-    _files: Vec<File>,
-    #[cfg(unix)]
-    folder: std::path::PathBuf,
-}
-
-#[cfg(windows)]
-pub fn hold(folder: &Path) -> Held {
-    use std::os::windows::fs::OpenOptionsExt;
-    // Others may read and write it: FILE_SHARE_READ and FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
-    let open = |path| File::options().read(true).share_mode(3).open(path).unwrap();
-    let paths = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
-    let files: Vec<_> = paths.filter(|path| path.is_file()).map(open).collect();
-    assert!(!files.is_empty(), "nothing to hold");
-    Held { _files: files }
-}
-
-#[cfg(unix)]
-pub fn hold(folder: &Path) -> Held {
-    set_access(folder, 0o555);
-    Held {
-        folder: folder.to_owned(),
-    }
-}
-
-#[cfg(unix)]
-fn set_access(folder: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-#[cfg(unix)]
-impl Drop for Held {
-    fn drop(&mut self) {
-        set_access(&self.folder, 0o755);
-    }
 }
 
 #[test]

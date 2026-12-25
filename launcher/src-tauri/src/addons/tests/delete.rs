@@ -5,7 +5,7 @@ use std::cell::Cell;
 use serde_json::{Value, json};
 
 use super::super::{action, catalog, delete, refresh, turn_off};
-use super::faults::{hold, mod_in_game};
+use super::faults::mod_in_game;
 use super::*;
 use crate::actions::Refusal;
 use crate::testing;
@@ -72,7 +72,7 @@ fn a_mod_that_cannot_be_deleted_whole_can_be_deleted_again() {
     let dir = root.join("addons").join("AddViceNet");
 
     // One of its files in the game is open.
-    let held = hold(&root.join("bin/plugins"));
+    let held = testing::hold(&root.join("bin/plugins"));
     let refused = failed(&[text!("addons.notRemoved", &m.name)]);
     assert_eq!(delete_net(&base), (true, refused));
     drop(held);
@@ -84,7 +84,7 @@ fn a_mod_that_cannot_be_deleted_whole_can_be_deleted_again() {
     // Windows shows a message of its own for that, which nobody could close in a test.
     #[cfg(unix)]
     {
-        let held = hold(&dir);
+        let held = testing::hold(&dir);
         let refused = [
             text!("addons.notRecycled"),
             text!("addons.file", &files.display()),
@@ -222,7 +222,7 @@ fn a_file_in_use_stays_and_can_be_deleted_later() {
     // Windows shows a message of its own for a file that is open, which nobody could close in a test.
     #[cfg(unix)]
     {
-        let held = hold(&root.join("mods"));
+        let held = testing::hold(&root.join("mods"));
         let refused = [
             text!("addons.notRecycled"),
             text!("addons.file", &file.display()),

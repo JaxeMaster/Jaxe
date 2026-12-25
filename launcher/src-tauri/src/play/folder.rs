@@ -248,20 +248,14 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn no_other_games_saves_are_opened_while_the_settings_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
         let test = testing::ctx("play-saves-unread");
         // The game beside the install, which is only taken when no other folder is saved.
         test.file("MicrosoftGame.Config", CONFIG);
-        let allow = |mode| {
-            let mode = std::fs::Permissions::from_mode(mode);
-            std::fs::set_permissions(test.install.ini(), mode).unwrap();
-        };
-        allow(0o0);
+        let unreadable = testing::unreadable(&test.install.ini());
         let stopped = open_saves(&test.ctx, &Player::default());
-        allow(0o644);
+        drop(unreadable);
         assert_eq!(stopped, Err(Stop::Failed(vec![text!("app.unreadable")])));
     }
 }

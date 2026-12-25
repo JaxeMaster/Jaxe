@@ -571,13 +571,11 @@ fn a_desktop_or_log_that_cannot_be_used_is_told_and_leaves_nothing() {
     try_with(&temp(&test.ctx), 0o555);
 }
 
-#[cfg(unix)]
 #[test]
 fn an_unreadable_log_makes_no_report() {
-    use std::os::unix::fs::PermissionsExt;
     let test = private_install("send-unreadable");
     let log = test.install.logs().join("run-20261217-205432.log.err");
-    fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+    let _unreadable = testing::unreadable(&log);
     outside(&test, |_| {});
     assert_eq!(send_feedback(&test, true), Err("prepare".to_owned()));
 }
