@@ -639,14 +639,19 @@
   white-space: nowrap;
 }
 
+/* Where its text is long, as in German, it gets shorter before the title does. Its number comes first. */
 .tweak-chip {
-  flex: none;
+  min-width: 2.5em;
+  flex: 0 1000 auto;
   padding: 1px var(--s8) 2px;
+  overflow: hidden;
   border-radius: var(--r1);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--f11-5);
   font-weight: var(--strong);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dock-summary {
