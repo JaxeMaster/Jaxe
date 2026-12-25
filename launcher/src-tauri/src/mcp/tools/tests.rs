@@ -145,24 +145,35 @@ fn what_an_assistant_added_it_can_see_and_take_out_again() {
 }
 
 /// Without the file nobody knows what has to be hidden.
-#[cfg(unix)]
 #[test]
 fn nothing_is_read_while_the_testers_name_is_not_known() {
-    use std::os::unix::fs::PermissionsExt;
     let test = install("mcp-locked", "TesterName=Zed Testperson\r\n");
     let log = "Zed Testperson was here\n";
     test.file("jaxe/logs/run-20261220-200000.log.err", log);
-    let allow = |mode| {
-        let rights = std::fs::Permissions::from_mode(mode);
-        std::fs::set_permissions(test.install.ini(), rights).unwrap();
-    };
     let read = || {
         let tools = ["read_log", "status", "preview_launch", "list_settings"];
         tools.map(|tool| call(&test, tool, json!({})))
     };
+    #[cfg(unix)]
+    let allow = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        let rights = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(test.install.ini(), rights).unwrap();
+    };
+    #[cfg(unix)]
     allow(0o000);
+    // Another program has it and lets nobody read it.
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut options = std::fs::File::options();
+        options.read(true).share_mode(0).open(test.install.ini())
+    };
     let locked = read();
+    #[cfg(unix)]
     allow(0o600);
+    #[cfg(windows)]
+    drop(held.unwrap());
     for answer in locked {
         assert!(answer.unwrap_err().contains("jaxe.ini"));
     }
