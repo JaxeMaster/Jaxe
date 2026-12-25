@@ -824,6 +824,11 @@ pub(super) fn poll_wheel_key() -> Option<u8> {
     wheel().poll(ms)
 }
 
+#[cfg(test)]
+pub(super) fn queue_wheel(delta: i32) {
+    wheel().scroll(delta);
+}
+
 pub(super) fn clear_wheel() {
     *wheel() = Wheel::default();
 }

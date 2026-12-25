@@ -2413,6 +2413,10 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         notify_window_cursor(hwnd);
     }
 
+    // Notches scrolled where the bindings do not act must not act later, back in play.
+    if !matches!(mode, InputMode::Gameplay | InputMode::Idle) {
+        mnk::clear_wheel();
+    }
     if !matches!(mode, InputMode::Gameplay | InputMode::RadialWheel) {
         ON_FOOT_HELD.store(false, Ordering::Relaxed);
         if *RADIO_SCROLL {
@@ -2734,6 +2738,28 @@ mod tests {
         };
         assert_eq!(merged(typed, mouse).right_trigger, 0.52);
         assert_eq!(merged(merged(host, typed), mouse).right_trigger, 0.8);
+    }
+
+    #[test]
+    fn notches_scrolled_in_the_pause_menu_do_not_act_back_in_play() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "notches_scrolled_in_the_pause_menu_do_not_act_back_in_play"
+        );
+        if mnk::alone(NAME, Some(b"RB = WheelUp\n"), &[]).is_none() {
+            return;
+        }
+        let poll = || sample_overlay(&[None; PADS], &[]);
+        crate::mousehook::test_pause(true);
+        mnk::queue_wheel(3 * 120);
+        poll();
+        crate::mousehook::test_pause(false);
+        poll();
+        assert_eq!(mnk::poll_wheel_key(), None);
+        // In play, not over a menu, a notch waits for the poll that maps it.
+        mnk::queue_wheel(120);
+        poll();
+        assert_eq!(mnk::poll_wheel_key(), Some(mnk::WHEEL_UP));
     }
 
     #[test]
