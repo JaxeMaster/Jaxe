@@ -2440,15 +2440,27 @@ pub(super) fn prompt_keys_for(b: &Bindings) -> Vec<(jaxe_game::prompts::PadContr
         .collect()
 }
 
+/// Whether Shift or Ctrl on `button` is the sprint or crouch of on foot, which means something else in a vehicle:
+/// the stick's click (LS), and B or A (crouch, A in the Standard FPS preset). Any other button is the player's own
+/// choice and works in every seat.
+pub(super) fn on_foot_modifier(vk: u8, button: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3) && matches!(button, LEFT_STICK | A | B)
+}
+
 /// [`prompt_keys`] as they act in a land or water vehicle's driver seat (`fallback_with_bindings` and
-/// `overlay_mouse_mapping` with `VehicleSeat::Driver`, not in cinematic mode): Shift and Ctrl press none of their
-/// buttons and are the left stick's up and down; the handbrake keys are A (not X); the move up and down keys are the
+/// `overlay_mouse_mapping` with `VehicleSeat::Driver`, not in cinematic mode): Shift and Ctrl press no LS, A or B
+/// ([`on_foot_modifier`]) and are the left stick's up and down; the handbrake keys are A (not X); the move up and down keys are the
 /// triggers; the mouse's trigger buttons are the bumpers. Aircraft pilots keep W A S D as the stick, with Shift as the
 /// throttle and Ctrl as the brake (`native_mouse::fallback_with_bindings`).
 pub fn prompt_keys_driving() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
+    prompt_keys_driving_for(&current())
+}
+
+pub(super) fn prompt_keys_driving_for(
+    b: &Bindings,
+) -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
     use jaxe_game::prompts::PadControl as C;
-    let b = current();
-    let modifier = |vk: &u8| matches!(*vk, 0x10 | 0x11 | 0xA0..=0xA3);
+    let modifier = |vk: &u8| on_foot_modifier(*vk, A);
     let keyboard = |vk: &u8| !is_mouse_button(*vk);
     let without = |keys: Vec<u8>, drop: &dyn Fn(&u8) -> bool| {
         keys.into_iter().filter(|vk| !drop(vk)).collect::<Vec<u8>>()
@@ -2456,18 +2468,16 @@ pub fn prompt_keys_driving() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
     let handbrake = b.handbrake.clone();
     let mut a = handbrake.clone();
     a.extend(without(b.keys_for("A"), &modifier));
-    let x = without(b.keys_for("X"), &|vk| {
-        modifier(vk) || handbrake.contains(vk)
-    });
+    let x = without(b.keys_for("X"), &|vk| handbrake.contains(vk));
     let mut lt = without(b.keys_for("LT"), &|vk| !keyboard(vk));
     lt.splice(0..0, b.keys_for("MoveDown"));
     let mut rt = without(b.keys_for("RT"), &|vk| !keyboard(vk));
     rt.splice(0..0, b.keys_for("MoveUp"));
-    let mut lb = without(b.keys_for("LB"), &modifier);
+    let mut lb = b.keys_for("LB");
     lb.extend(b.keys_for("LT").into_iter().filter(|vk| !keyboard(vk)));
-    let mut rb = without(b.keys_for("RB"), &modifier);
+    let mut rb = b.keys_for("RB");
     rb.extend(b.keys_for("RT").into_iter().filter(|vk| !keyboard(vk)));
-    prompt_keys()
+    prompt_keys_for(b)
         .into_iter()
         .map(|(control, keys)| {
             let keys = match control {
@@ -2479,7 +2489,8 @@ pub fn prompt_keys_driving() -> Vec<(jaxe_game::prompts::PadControl, Vec<u8>)> {
                 C::RightShoulder => rb.clone(),
                 C::LeftStickUp => vec![0x10],
                 C::LeftStickDown => vec![0x11],
-                _ => without(keys, &modifier),
+                C::LeftStick | C::B => without(keys, &modifier),
+                _ => keys,
             };
             (control, keys)
         })

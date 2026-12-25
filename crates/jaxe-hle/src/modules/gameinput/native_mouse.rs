@@ -2167,7 +2167,7 @@ fn fallback_with_bindings(
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, _)| !(strip_mod && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
+        .filter(|&&(vk, bit)| !(strip_mod && mnk::on_foot_modifier(vk, bit)))
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
         .filter(|&&(vk, _)| !(flying && is_aircraft_key(b, vk)))
         .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
@@ -3332,6 +3332,41 @@ mod tests {
             }];
             let pad = fallback_with_bindings(&b, &keys, VehicleSeat::None, false, true, None);
             assert_eq!(pad.buttons, A);
+        }
+    }
+
+    #[test]
+    fn shift_and_ctrl_leave_the_car_but_do_not_sprint_or_crouch_in_a_vehicle() {
+        use jaxe_game::prompts::PadControl as C;
+        use VehicleSeat::{AircraftPilot, Driver};
+        const CTRL: u8 = 0xA2;
+        const SHIFT: u8 = 0xA0;
+        let press = |b: &mnk::Bindings, seat, virtual_key| {
+            let key = KeyState { virtual_key, ..Default::default() };
+            fallback_with_bindings(b, &[key], seat, false, false, None).buttons
+        };
+        let own = mnk::parse("Y = Ctrl\nX = Shift\nLB = Shift, Tab\nMenu = Ctrl").unwrap();
+        for seat in [Driver, AircraftPilot] {
+            assert_eq!(press(&own, seat, CTRL), super::super::Y | super::super::MENU, "{seat:?}");
+            assert_eq!(press(&own, seat, SHIFT), X | LEFT_SHOULDER, "{seat:?}");
+            // The pairs of on foot: sprint, and crouch in both presets.
+            for b in [mnk::Bindings::default(), mnk::standard_fps()] {
+                assert_eq!(press(&b, seat, CTRL), 0, "{seat:?}");
+                assert_eq!(press(&b, seat, SHIFT), 0, "{seat:?}");
+            }
+        }
+        // The key caps in the car name what works there.
+        let caps = |b: &mnk::Bindings, control| {
+            let caps = mnk::prompt_keys_driving_for(b);
+            caps.into_iter().find(|c| c.0 == control).unwrap().1
+        };
+        assert_eq!(caps(&own, C::Y), [0x11]);
+        assert_eq!(caps(&own, C::X), [0x10]);
+        assert_eq!(caps(&own, C::LeftShoulder), [0x10, 9]);
+        for b in [mnk::Bindings::default(), mnk::standard_fps()] {
+            for control in [C::A, C::B, C::LeftStick] {
+                assert!(!caps(&b, control).iter().any(|vk| matches!(vk, 0x10 | 0x11)));
+            }
         }
     }
 
