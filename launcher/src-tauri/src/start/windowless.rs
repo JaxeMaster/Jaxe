@@ -177,10 +177,12 @@ mod system {
 
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType,
+    };
     use windows_sys::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
-        STD_OUTPUT_HANDLE, SetStdHandle,
+        ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleMode, GetConsoleWindow, GetStdHandle,
+        STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible};
 
@@ -196,15 +198,22 @@ mod system {
                 let (handle, mut flags) = (GetStdHandle(which), 0);
                 // Without a redirection it can be the number of a handle that only the parent has.
                 let is_ours = GetHandleInformation(handle, &mut flags) != 0
-                    && flags & HANDLE_FLAG_INHERIT != 0
-                    && matches!(GetFileType(handle), FILE_TYPE_DISK | FILE_TYPE_PIPE);
+                    && flags & HANDLE_FLAG_INHERIT != 0;
                 (which, handle, is_ours)
             });
             // A debug build has a console already, and then this fails.
             AttachConsole(ATTACH_PARENT_PROCESS);
-            // It takes the place of a file or a pipe that `cmd` has sent the output to.
+            // It takes the place of a file, a pipe or NUL that `cmd` has sent the output to.
             for (which, handle, _) in given.into_iter().filter(|(.., is_ours)| *is_ours) {
-                SetStdHandle(which, handle);
+                let is_elsewhere = match GetFileType(handle) {
+                    FILE_TYPE_DISK | FILE_TYPE_PIPE => true,
+                    // NUL is one like the console, but has no console mode.
+                    FILE_TYPE_CHAR => GetConsoleMode(handle, &mut 0) == 0,
+                    _ => false,
+                };
+                if is_elsewhere {
+                    SetStdHandle(which, handle);
+                }
             }
             let window = GetConsoleWindow();
             if window.is_null() {

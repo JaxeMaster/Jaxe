@@ -54,6 +54,20 @@ impl Install {
             .output()
             .unwrap()
     }
+
+    /// The first lines of the console after this was typed.
+    fn screen(&self, line: &str) -> String {
+        self.put(
+            "screen.ps1",
+            b"$ui = $Host.UI.RawUI
+            $top = New-Object Management.Automation.Host.Rectangle 0, 0, ($ui.BufferSize.Width - 1), 9
+            [Console]::Out.Write(-join $ui.GetBufferContents($top).ForEach('Character'))",
+        );
+        let look = "powershell -NoProfile -ExecutionPolicy Bypass -File screen.ps1";
+        let output = self.cmd(&format!("{line} & {look}"));
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
 }
 
 impl Drop for Install {
@@ -87,15 +101,21 @@ fn a_wrong_level_for_assistants_is_told_in_the_console_and_on_standard_error() {
     assert_eq!(wrong.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&wrong.stdout), "");
 
-    // What stands in the console afterwards.
-    install.put(
-        "screen.ps1",
-        b"$ui = $Host.UI.RawUI
-        $top = New-Object Management.Automation.Host.Rectangle 0, 0, ($ui.BufferSize.Width - 1), 9
-        [Console]::Out.Write(-join $ui.GetBufferContents($top).ForEach('Character'))",
-    );
-    let typed = "start \"\" /wait .\\launcher.exe -Mcp x 2> CON & \
-        powershell -NoProfile -ExecutionPolicy Bypass -File screen.ps1";
-    let shown = String::from_utf8_lossy(&install.cmd(typed).stdout).into_owned();
+    let shown = install.screen("start \"\" /wait .\\launcher.exe -Mcp x 2> CON");
     assert!(shown.contains(LEVELS), "{shown:?}");
+}
+
+#[test]
+fn what_is_sent_to_nul_does_not_show_in_the_console() {
+    let install = Install::new("nul");
+    // To the console first, which shows that it would be seen there.
+    for (line, is_seen) in [
+        ("-NoGui -PreviewLaunch > CON", true),
+        ("-NoGui -PreviewLaunch > nul", false),
+        ("-Mcp x 2> CON", true),
+        ("-Mcp x 2> nul", false),
+    ] {
+        let shown = install.screen(&format!("start \"\" /b /wait .\\launcher.exe {line}"));
+        assert_eq!(!shown.trim().is_empty(), is_seen, "{line}: {shown:?}");
+    }
 }
