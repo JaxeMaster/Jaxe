@@ -11,7 +11,7 @@ import { say, t } from "../../state/i18n.ts";
 import { themeOf, type Look } from "../../theme/theme.ts";
 import { isEditing, leaveEditor, openEditor } from "./editor.ts";
 import type { OwnTheme, Themes } from "./facts.ts";
-import { allowOwn, ownOff, stop } from "./look.ts";
+import { allowOwn, ownOff, resetLook, stop } from "./look.ts";
 import { menu } from "./menu.ts";
 import { focused } from "./shelter.ts";
 
@@ -178,7 +178,7 @@ export function ownThemes(app: App): View {
   // that is its base, which is no change of the setting.
   const builtIn = () => {
     if (current(themes(app)) === null) stop();
-    else void ownOff(app, () => app.run("themes.use", { id: null }));
+    else void resetLook(app);
   };
   let swatches: HTMLElement | null | undefined;
   function follow(on: boolean): void {

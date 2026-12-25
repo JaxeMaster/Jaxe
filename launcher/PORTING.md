@@ -370,7 +370,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - When a change could not be saved to `jaxe.ini`, Play and everything else that works with the settings or changes
   them does not run, and neither does any job: the window would show other settings than the game gets. It says why,
   and *Try again* is above the page. Only what `WITHOUT_SETTINGS` in `src/shell/actions.ts` lists goes on: looking
-  something up, opening a folder or a page.
+  something up, opening a folder or a page that no setting decides, changing the mods' order or a setup's name, which
+  have files of their own, and turning a theme of the player's off.
 - XeSS and ANR files that a pick needs are downloaded at Play without a question, as `jaxe.ps1` does. The AMD-NR
   packages ask first.
 - Only the switches the launcher sets reach the engine. `JAXE_*` variables of the launcher's own environment are
