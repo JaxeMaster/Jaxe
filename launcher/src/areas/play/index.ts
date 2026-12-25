@@ -13,7 +13,8 @@ import { profileSection } from "./profiles.ts";
 import { sessionCard } from "./session.ts";
 import { setupsCard } from "./setups.ts";
 
-function quickSetup(app: App): View {
+/** Also what the search shows for it. */
+export function quickSetup(app: App): View {
   const detect = button({ text: t("ui.detectBtn"), click: () => void app.job("hardware.detect") });
   const tune = tuneCard(app);
   return {

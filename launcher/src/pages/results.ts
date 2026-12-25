@@ -1,14 +1,55 @@
-// The search results: the settings themselves, ready to change, and the tools and fixes that match.
+// The search results: the settings themselves, ready to change, and the tools, fixes, cards and switches that match.
+// The best hit comes first: the pages in the order of their best hit, and what was found of a page in that order too.
 import type { App } from "../app.ts";
+import { hardwareCard } from "../areas/hardware/card.ts";
 import { each } from "../areas/index.ts";
+import { switchesFor } from "../areas/launch/switches.ts";
+import { folderCard } from "../areas/play/folder.ts";
+import { quickSetup } from "../areas/play/index.ts";
+import { profileSection } from "../areas/play/profiles.ts";
+import { sessionCard } from "../areas/play/session.ts";
+import { setupsCard } from "../areas/play/setups.ts";
+import { button } from "../controls/button.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
-import { allCards, searchEntries, type Card } from "../state/entries.ts";
+import { allCards, foundByPage, searchEntries, type Card, type Found } from "../state/entries.ts";
 import { t } from "../state/i18n.ts";
-import { schema, type Page, type Row } from "../state/schema.ts";
+import type { Page } from "../state/schema.ts";
 import { searcher } from "../state/search.ts";
+import { openSwitchesGuide } from "./guides.ts";
 import { pageName, toolGrid } from "./page.ts";
+import { item, itemList } from "./parts.ts";
 import { settingRow, type View } from "./row.ts";
+
+/** The cards of the Play page as that page shows them, by their ids in the search. */
+const playCards: Record<string, (app: App) => View> = {
+  "Play/folder": folderCard,
+  "Play/hardware": hardwareCard,
+  "Play/profiles": profileSection,
+  "Play/quick": quickSetup,
+  "Play/session": sessionCard,
+  "Play/setups": setupsCard,
+};
+
+/** The switches that were found, each with the way to its row in the guide. */
+function switchList(app: App, found: readonly Card[]): View {
+  const rows = found.map(({ name, text }) =>
+    item({ glyph: "E8FD", title: h("span", { class: "mono" }, name), text, end: [button({ text: t("btn.switches"), label: `${t("btn.switches")}: ${name}`, click: () => openSwitchesGuide(app, name) })] }),
+  );
+  return { element: h("div", { class: "card panel" }, itemList(...rows)), sync: () => {} };
+}
+
+/** What shows the cards that were found of a page. A page of its own cards, such as Fixes, shows them itself. */
+function cardViews(app: App, page: Page, found: readonly Card[]): View[] {
+  if (!found.length) return [];
+  if (page.key === "Tools") return [toolGrid(app, found)];
+  if (page.key === "Play") {
+    const views = found.flatMap(({ id }) => (playCards[id] ? [playCards[id](app)] : []));
+    return [{ element: h("div", { class: "play-page" }, ...views.map((view) => view.element)), sync: () => views.forEach((view) => view.sync()), close: () => views.forEach((view) => view.close?.()) }];
+  }
+  if (page.key === "System") return [switchList(app, found)];
+  return each("cards", page.key).map((make) => make(app, found));
+}
 
 /** Searches the texts of the language of now. Make a new one when it changes. */
 export function resultsFor(app: App): (query: string) => View {
@@ -16,12 +57,9 @@ export function resultsFor(app: App): (query: string) => View {
   const search = searcher(searchEntries(cards));
 
   return (query) => {
-    const hits = new Set(search(query));
-    const groups = schema.pages.flatMap((page) => {
-      const rows = page.sections.flatMap((section) => section.rows).filter((row) => hits.has(row.key));
-      const found = cards.filter((card) => card.page === page.key && hits.has(card.id));
-      return rows.length + found.length ? [group(app, page, rows, found)] : [];
-    });
+    // The guide lists a switch only on a PC with a graphics card it is for.
+    const listed = new Set(switchesFor(app.facts.known.hardware?.generation).map(({ name }) => `Switches/${name}`));
+    const groups = foundByPage(search(query), cards, (card) => card.page !== "System" || listed.has(card.id)).map((found) => group(app, found));
     const summary = h("p", { attrs: { role: "status" } });
     return {
       element: h("div", {}, h("header", { class: "page-head" }, h("div", {}, h("h1", {}, t("search.title")), summary)), ...groups.map((view) => view.element)),
@@ -30,7 +68,8 @@ export function resultsFor(app: App): (query: string) => View {
         const settings = groups.reduce((sum, view) => sum + view.settings(), 0);
         const others = groups.reduce((sum, view) => sum + view.others, 0);
         const found = t(`search.found.${settings === 1 ? "one" : "many"}`, settings);
-        const more = t("search.found.cards", others);
+        // Not search.found.cards, which names tools and fixes only.
+        const more = t("app.foundMore", others);
         const text = !settings && !others ? t("search.none") : [settings > 0 && found, others > 0 && more].filter(Boolean).join(" ");
         // Only when it is another one: a screen reader reads it out again each time it is set.
         if (summary.textContent !== text) summary.textContent = text;
@@ -41,13 +80,13 @@ export function resultsFor(app: App): (query: string) => View {
 }
 
 /** What was found of one page. Rows come and go with the settings, as they do on their page. */
-function group(app: App, page: Page, rows: readonly Row[], found: readonly Card[]): View & { settings(): number; others: number } {
+function group(app: App, { page, rows, cards: found, cardsFirst }: Found): View & { settings(): number; others: number } {
   const own = rows.map((row) => settingRow(app, row));
-  // A page of its own cards, such as Fixes, shows the matching ones itself.
-  const parts = found.length ? (page.key === "Tools" ? [toolGrid(app, found)] : each("cards", page.key).map((make) => make(app, found))) : [];
+  const parts = cardViews(app, page, found);
   const name = h("span");
   const list = h("div", { class: "card rows" }, ...own.map((view) => view.element));
-  const element = h("section", { class: "section" }, h("h2", { class: "result-page" }, icon(page.icon, 15), name), list, ...parts.map((view) => view.element));
+  const cardElements = parts.map((view) => view.element);
+  const element = h("section", { class: "section" }, h("h2", { class: "result-page" }, icon(page.icon, 15), name), ...(cardsFirst ? [...cardElements, list] : [list, ...cardElements]));
   const views = [...own, ...parts];
   // The keys of an action are changed right here too, like a setting.
   const live = page.key === "Controls" ? found.length : 0;

@@ -46,8 +46,8 @@ function hardwareLine({ facts: { known } }: App): string {
   return t(launch.hardware.length ? "sw.hwYes" : "sw.hwNo", hardware.gpu, hardware.generation, memory);
 }
 
-/** Show-SwitchesGuide. */
-export function openSwitchesGuide(app: App): void {
+/** Show-SwitchesGuide. `at` names the switch whose row it opens at, for the search. */
+export function openSwitchesGuide(app: App, at?: string): void {
   let picked: (typeof schema.switches)[number] | undefined;
 
   const name = h("h3", { class: "mono" });
@@ -146,4 +146,10 @@ export function openSwitchesGuide(app: App): void {
     card,
   );
   void openDialog({ title: t("sw.title"), width: 1120, height: 800, body, buttons: [{ text: t("ui.close"), first: true }] }).then(stop);
+  const wanted = at === undefined ? undefined : lines.find(({ entry }) => entry.name === at);
+  // Picked and in view, but not focused: there Enter would add the switch, and here it still closes the guide.
+  if (wanted) {
+    pick(wanted.entry);
+    wanted.line.scrollIntoView({ block: "center" });
+  }
 }

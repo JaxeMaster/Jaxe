@@ -89,6 +89,7 @@
   "app.closeUnsaved": "Deine letzte Änderung konnte nicht in jaxe.ini gespeichert werden. Trotzdem schließen?",
   "app.closeWorking": "Der Launcher arbeitet noch. Abbrechen und schließen?",
   "app.credit": "Hauptsächlich entwickelt von sak0a (saka.at)",
+  "app.foundMore": "Tools, Fixes, Karten und Schalter: {0} Treffer weiter unten.",
   "app.dialogClose": "Schließen",
   "app.download": "{0} wird heruntergeladen",
   "app.fileError": "Eine Datei konnte nicht gelesen oder geschrieben werden: {0}",

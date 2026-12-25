@@ -425,6 +425,10 @@ What the player can notice, or what matters when both launchers work on one inst
   what the engine acts on: no mouse button for a stick, no wheel for a key that is held. The game reads the files once
   at its start and writes them from F10, so nothing is changed here while it runs. A file the engine refuses is repaired
   on request, with a copy beside it.
+- **Search** puts the best hit first and no longer keeps the order of the pages: a word in the name before one in the
+  help, a whole word before a part of one. `RT` or `AF` is no longer found inside other words. A setting is also found by
+  its key in `jaxe.ini`, the labels of its choices, the switches it sets and names players have for it
+  (`src/state/entries.ts`), and so are the cards of the Play page and the rows of the switches guide, which opens there.
 - **Coding assistants** can use this launcher: `-Mcp` makes it an MCP server without a window ([MCP.md](MCP.md)). It
   changes settings by the rules of the window, reads logs only through the redaction of reports, and saves no switch that
   names a file, a folder or an address, as there is nobody to ask.

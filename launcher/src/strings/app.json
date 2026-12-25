@@ -20,6 +20,7 @@
   "app.help": "About this setting",
   "app.pages": "Pages",
   "app.clearSearch": "Clear search",
+  "app.foundMore": "Tools, fixes, cards and switches: {0} found below.",
   "app.minimize": "Minimize",
   "app.maximize": "Maximize",
   "app.restore": "Restore",
