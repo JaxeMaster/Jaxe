@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, Manager, Runtime, State};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, Runtime, State};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons, MessageDialogKind};
 
 use crate::actions::{self, Refusal, Reply};
@@ -69,10 +69,14 @@ impl Backend {
         });
     }
 
-    /// Files were dropped on the window.
-    pub fn dropped(&self, paths: &[PathBuf]) {
-        if let Some(ctx) = &self.ctx {
-            crate::addons::dropped(ctx, paths);
+    /// Files are dragged over the window or dropped on it.
+    pub fn drag(&self, event: &DragDropEvent) {
+        let Some(ctx) = &self.ctx else { return };
+        match event {
+            DragDropEvent::Enter { paths, .. } => crate::addons::dragged(ctx, paths),
+            DragDropEvent::Drop { paths, .. } => crate::addons::dropped(ctx, paths),
+            DragDropEvent::Leave => crate::addons::dragged(ctx, &[]),
+            _ => {}
         }
     }
 

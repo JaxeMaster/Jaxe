@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::actions::{Refusal, Reply, input, reply};
 use crate::ctx::Ctx;
@@ -262,18 +262,54 @@ pub fn end(ctx: &Arc<Ctx>) {
     add::end(ctx);
 }
 
-/// Files were dropped on the window. One file with the ending of a mod is looked at, as if it had been picked; nothing
-/// is added by it. While the page shows another it does nothing: one question after the other.
+/// What dropping files on the window would do.
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Drag {
+    /// One file with the ending of a mod is looked at.
+    Mod,
+    Several,
+    Other,
+    /// A job runs, or the page shows a look at another file: one question after the other.
+    Busy,
+}
+
+impl Drag {
+    fn of(ctx: &Arc<Ctx>, paths: &[PathBuf]) -> Option<Self> {
+        Some(match paths {
+            [] => return None,
+            [path] if !add::is_offered(path) => Self::Other,
+            [_] if ctx.jobs.busy() || Base::of(ctx).session().adding.is_some() => Self::Busy,
+            [_] => Self::Mod,
+            _ => Self::Several,
+        })
+    }
+
+    /// The page shows it over the window and never hears a name or a path. After a drop it only says why nothing
+    /// happens.
+    fn show(ctx: &Ctx, drag: Option<Self>, dropped: bool) {
+        let shown = drag.map(|what| json!({ "what": what, "dropped": dropped }));
+        ctx.fact("drag", &shown);
+    }
+}
+
+/// Files are held over the window, or have left it again when there are none.
+pub fn dragged(ctx: &Arc<Ctx>, paths: &[PathBuf]) {
+    Drag::show(ctx, Drag::of(ctx, paths), false);
+}
+
+/// Files were dropped on the window. A mod is looked at as if it had been picked; nothing is added by it.
 pub fn dropped(ctx: &Arc<Ctx>, paths: &[PathBuf]) {
-    if let [path] = paths
-        && add::is_offered(path)
-        && Base::of(ctx).session().adding.is_none()
-    {
+    let mut drag = Drag::of(ctx, paths);
+    if let (Some(Drag::Mod), [path]) = (drag, paths) {
         let path = path.clone();
         let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| add::pick(ctx, ui, Some(path));
-        // While another job runs the drop does nothing, like a click on a button.
-        let _ = job::start(ctx, "addons.pickMod", work);
+        // A job may have started since.
+        drag = job::start(ctx, "addons.pickMod", work)
+            .err()
+            .map(|_| Drag::Busy);
     }
+    Drag::show(ctx, drag, true);
 }
 
 pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {

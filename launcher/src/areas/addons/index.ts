@@ -6,6 +6,7 @@ import type { Area, Tool } from "../area.ts";
 import { addCard, followAdds } from "./add.ts";
 import { followSwitches } from "./catalog.ts";
 import { openDeleteMod } from "./delete.ts";
+import { followDrags } from "./drag.ts";
 import type {} from "./facts.ts";
 import { under } from "./mods.ts";
 import { openModOrder } from "./order.ts";
@@ -37,5 +38,6 @@ export const area: Area = {
     for (const key of ["lbl.ModMenu", "help.ModMenu"]) adjust(key, (text) => withMenuKey(key, text, app.facts.known.addons?.menuKey));
     followSwitches(app, signal);
     followAdds(app, signal);
+    followDrags(app, signal);
   },
 };

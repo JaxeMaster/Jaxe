@@ -6,9 +6,11 @@ use std::io::Write;
 use serde_json::{Value, json};
 
 use super::super::add::{self, Limits, Staged};
-use super::super::{action, added, delete, dropped, order};
+use super::super::{action, added, delete, dragged, dropped, order};
 use super::*;
 use crate::actions::Refusal;
+use crate::ctx::Ctx;
+use crate::job;
 use crate::testing;
 use crate::text::Text;
 use crate::ui::{Pick, Question, Script, Stop, Ui};
@@ -1068,4 +1070,50 @@ fn the_version_and_the_product_are_read_from_the_file() {
     let place = Place::new("add-version");
     let none = picked(&place, "none.dll", "MZ no resource");
     assert_eq!(add::version_info(&none), (String::new(), String::new()));
+}
+
+#[test]
+fn a_file_over_the_window_is_told_apart_before_and_after_the_drop() {
+    let test = testing::ctx("add-drag");
+    let place = Place::new("add-drag-files");
+    let source = picked(&place, "Foo.ZIP", "no zip");
+    let text = picked(&place, "notes.txt", "");
+    let shown = || test.facts()["drag"].clone();
+    let is = |what: &str, dropped: bool| json!({ "what": what, "dropped": dropped });
+
+    dragged(&test.ctx, std::slice::from_ref(&source));
+    assert_eq!(shown(), is("mod", false));
+    dragged(&test.ctx, &[]);
+    assert_eq!(shown(), Value::Null);
+    dragged(&test.ctx, std::slice::from_ref(&text));
+    assert_eq!(shown(), is("other", false));
+    dropped(&test.ctx, &[text]);
+    assert_eq!(shown(), is("other", true));
+    dropped(&test.ctx, &[source.clone(), source.clone()]);
+    assert_eq!(shown(), is("several", true));
+    assert!(!test.jobs.busy());
+
+    // While a job runs a drop does nothing, and says so.
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let hold = move |_: &Arc<Ctx>, _: &dyn Ui| {
+        let _ = wait.recv();
+        Ok(None)
+    };
+    job::start(&test.ctx, "test.hold", hold).unwrap();
+    dragged(&test.ctx, std::slice::from_ref(&source));
+    assert_eq!(shown(), is("busy", false));
+    dropped(&test.ctx, std::slice::from_ref(&source));
+    assert_eq!(shown(), is("busy", true));
+    go.send(()).unwrap();
+    while test.jobs.busy() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The sign goes when the look at the file begins.
+    dragged(&test.ctx, std::slice::from_ref(&source));
+    dropped(&test.ctx, &[source]);
+    assert_eq!(shown(), Value::Null);
+    let told = format!("{:?}", test.events());
+    assert!(told.contains("addons.pickMod"));
+    assert!(!told.contains("notes.txt") && !told.contains("Foo.ZIP"));
 }

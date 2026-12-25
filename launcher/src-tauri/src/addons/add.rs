@@ -109,8 +109,9 @@ pub fn is_offered(path: &Path) -> bool {
 pub fn pick(ctx: &Arc<Ctx>, ui: &dyn Ui, dropped: Option<PathBuf>) -> Done<Option<Text>> {
     let base = Base::of(ctx);
     let staged = pick_in(&base, ui, dropped)?;
-    base.session().adding = Some(Arc::new(staged));
+    let before = base.session().adding.replace(Arc::new(staged));
     super::refresh(ctx);
+    drop(before);
     Ok(None)
 }
 
@@ -129,7 +130,8 @@ pub fn pick_in(base: &Base, ui: &dyn Ui, dropped: Option<PathBuf>) -> Done<Stage
 
 /// The launcher closes: the copy that was looked at goes with it.
 pub fn end(ctx: &Arc<Ctx>) {
-    Base::of(ctx).session().adding = None;
+    let gone = Base::of(ctx).session().adding.take();
+    drop(gone);
 }
 
 /// The second step, after the tick and the click.
@@ -151,9 +153,11 @@ pub fn forget(ctx: &Arc<Ctx>, id: u64) {
     let base = Base::of(ctx);
     let mut session = base.session();
     if session.adding.as_ref().is_some_and(|s| s.plan.id == id) {
-        session.adding = None;
+        // Deleting a large copy takes a while, and a drag over the window asks for the session on the main thread.
+        let gone = session.adding.take();
         drop(session);
         super::refresh(ctx);
+        drop(gone);
     }
 }
 

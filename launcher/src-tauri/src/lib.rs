@@ -42,7 +42,7 @@ mod window;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use tauri::{DragDropEvent, Manager, RunEvent, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 use backend::Backend;
 use cli::Line;
@@ -135,13 +135,13 @@ pub fn run() -> ExitCode {
                 ..
             }
             | RunEvent::ExitRequested { .. } => window::remember(app),
-            // A file dropped on the window. The page does not listen for it: Rust picks what to do with the path.
+            // Files over the window. The page does not listen for them: Rust picks what to do with the paths.
             RunEvent::WindowEvent {
-                event: WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }),
+                event: WindowEvent::DragDrop(event),
                 ..
             } => {
                 if let Some(backend) = app.try_state::<Backend>() {
-                    backend.dropped(&paths);
+                    backend.drag(&event);
                 }
             }
             RunEvent::Exit => {

@@ -82,6 +82,88 @@
   margin-top: var(--s4);
 }
 
+.addons-drop {
+  display: flex;
+  align-items: center;
+  gap: var(--s14);
+  margin-bottom: var(--s14);
+  padding: var(--s14) var(--s16);
+  border: 1px dashed var(--line2);
+  border-radius: var(--r2);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+.addons-drop .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.addons-drop-title {
+  color: var(--text);
+  font-size: var(--f14);
+  font-weight: var(--strong);
+}
+
+/* Over the whole window while a file is dragged over it */
+.addons-drag {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: var(--s16);
+  border: 0;
+  background: var(--veil);
+  pointer-events: none;
+}
+
+.addons-drag:popover-open {
+  display: grid;
+  place-items: center;
+}
+
+.addons-drag::before {
+  position: absolute;
+  inset: var(--s12);
+  border: 2px dashed var(--accent);
+  border-radius: var(--r3);
+  content: "";
+}
+
+.addons-drag.no::before {
+  border-color: var(--line2);
+}
+
+.addons-drag-box {
+  display: flex;
+  max-width: min(460px, 100%);
+  align-items: center;
+  gap: var(--s18);
+  padding: var(--s20) var(--s24);
+  border: var(--line-width) solid var(--line2);
+  border-radius: var(--r3);
+  background: var(--dialog);
+  box-shadow: var(--shadow-dialog);
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: var(--l19);
+}
+
+.addons-drag-box .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.addons-drag.no .icon {
+  color: var(--warn);
+}
+
+.addons-drag .addons-drop-title {
+  margin-bottom: var(--s4);
+  font: var(--heading-weight) var(--h15) var(--display);
+}
+
 .addons-review {
   display: flex;
   flex-direction: column;

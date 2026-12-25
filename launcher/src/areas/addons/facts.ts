@@ -54,8 +54,16 @@ export interface Addons {
   adding: AddPlan | null;
 }
 
+/** Files over the window, by what dropping them does: looks at a mod, or nothing and why. */
+export interface Drag {
+  what: "mod" | "several" | "other" | "busy";
+  /** They were let go, and nothing came of it. */
+  dropped: boolean;
+}
+
 declare module "../../state/facts.ts" {
   interface Facts {
     addons: Addons;
+    drag: Drag | null;
   }
 }

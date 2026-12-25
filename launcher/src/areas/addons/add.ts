@@ -25,7 +25,7 @@ export function addCard(app: App): View {
   const open = button({ text: t("tool.Open Mods Folder"), glyph: "E8B7", click: () => void app.run("addons.openMods") });
   const about = h("p", { class: "addons-about" }, t("addons.add.about"));
   // No file can be dropped on a page in a browser: its path would not reach anyone.
-  const drop = !app.preview && h("p", { class: "addons-about" }, t("addons.add.drop"));
+  const drop = !app.preview && h("div", { class: "addons-drop" }, icon("E896", 22), h("div", {}, h("p", { class: "addons-drop-title" }, t("addons.add.drop")), h("p", {}, t("addons.add.dropAbout"))));
   return { element: panel(t("addons.add.title"), h("div", { class: "addons-add" }, about, drop, actionRow(add, open))), sync: () => {} };
 }
 
