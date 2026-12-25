@@ -547,8 +547,9 @@ mod tests {
             panic!("the game would start");
         };
         assert_eq!(lines[0].key, "updates.stuck");
-        assert_eq!(engine(&test), "new");
+        // On Windows nobody can read it before.
         drop(lock);
+        assert_eq!(engine(&test), "new");
         assert_eq!(check_before_play(&test.ctx, &ui), Ok(true));
         assert_eq!(engine(&test), "old");
         assert!(

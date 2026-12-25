@@ -326,22 +326,26 @@ fn a_newer_login_survives_the_end_of_the_one_before() {
 
 #[test]
 fn a_slow_relay_is_a_timeout_and_a_closed_one_is_offline() {
-    let ask = |url: &str| {
+    let ask = |url: &str, seconds: u64| {
         let mut body = Body::new("text/plain", b"x".to_vec());
         body.key = Some(KEY.to_owned());
-        (call(url, "9.9", 1, None), call(url, "9.9", 1, Some(body)))
+        (
+            call(url, "9.9", seconds, None),
+            call(url, "9.9", seconds, Some(body)),
+        )
     };
     let slow = Server::new(vec![SILENCE.to_owned(), SILENCE.to_owned()]);
     let start = Instant::now();
-    assert_eq!(ask(&slow.address).0, Err("timeout".to_owned()));
+    assert_eq!(ask(&slow.address, 1).0, Err("timeout".to_owned()));
     assert!(start.elapsed() < Duration::from_secs(6));
     let offline = Err("offline".to_owned());
+    // Windows knocks at a closed port of its own for two seconds before it gives up.
     assert_eq!(
-        ask("http://127.0.0.1:1/"),
+        ask("http://127.0.0.1:1/", 10),
         (offline.clone(), offline.clone())
     );
     // Not a mistake that could name the address or the key.
-    assert_eq!(ask("http://example.org/"), (offline.clone(), offline));
+    assert_eq!(ask("http://example.org/", 1), (offline.clone(), offline));
 }
 
 #[test]
