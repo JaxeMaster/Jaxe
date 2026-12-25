@@ -21,7 +21,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 /// A file changed this recently may still be being written: `Set-Content` empties it first and fills it after.
 const SETTLED: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(40);
-/// Keys that `jaxe.ps1` gets with the tester login (pull request #659). Private, so no snapshot has them.
+/// Keys that only this launcher has, for the tester login. `jaxe.ps1` drops them when it saves. Private, so no
+/// snapshot has them.
 const NEWER: [&str; 1] = ["TesterName"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

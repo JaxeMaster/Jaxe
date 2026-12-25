@@ -67,7 +67,7 @@ macOS and on Windows 11. What still needs the real game, a mouse or another PC i
 | Updates | 5854–6256 | `updates` | `update`, `update/readiness` | **Done** for an install. What a release contains is packaging, see below |
 | Reports | 6319–7120 | `reports` | `reports` | **Done** |
 | Coding assistants | – | `mcp`, see [MCP.md](MCP.md) | – | New |
-| Tester login | not in `jaxe.ps1` before #659 | `reports/login.rs` | – | **Done**, needs the relay of #659, see below |
+| Tester login | not in `jaxe.ps1` | `reports/login.rs` | – | **Done**, needs the relay of #659, see below |
 
 ## Tools
 
@@ -161,7 +161,7 @@ merge that changes generated files; run `pnpm sync` then.
 |---|---|---|
 | [#628](https://github.com/JaxeMaster/Jaxe/pull/628) | Two causes in `Get-LaunchDiagnosis`: a file that is not 64-bit, a full drive (`msg.notPe64`, `msg.diskFull`) | Both cases in `reports/diagnosis.rs`. The texts come with `pnpm sync` |
 | [#632](https://github.com/JaxeMaster/Jaxe/pull/632) | Spotify Radio 1.9.4 in `launcher/mod-catalog.ps1` | Only `pnpm sync`: the pins are read from the catalogue into `schema/addons.json` |
-| [#659](https://github.com/JaxeMaster/Jaxe/pull/659) | Testers log in with Fluxer instead of typing a key; new setting `TesterName` | The launcher's side is in `reports/login.rs`, see below. After `pnpm sync`, check that `schema.rs` still keeps `TesterKey` from the window |
+| [#659](https://github.com/JaxeMaster/Jaxe/pull/659) | The relay's side of the tester login. `jaxe.ps1` is not changed | Nothing: the launcher's side is in `reports/login.rs`, see below |
 
 Merged since `ea616ed`, and where each is here:
 
@@ -182,7 +182,7 @@ side, `tools/report-relay` in #659, merged and deployed, with these set in Cloud
 secret, the server and the roles that count as testers. Until then the relay answers `login_off` or not at all, and the
 launcher says that logging in is not switched on. A key saved earlier keeps working for reports.
 
-From "The login's calls, for another launcher" in `tools/report-relay/README.md` on the branch of #659:
+From "The login's calls, for a launcher" in `tools/report-relay/README.md` on the branch of #659:
 
 - The launcher never shows the key and never asks for one. Rust holds it; the window gets the name and whether someone
   is logged in.
@@ -196,11 +196,11 @@ From "The login's calls, for another launcher" in `tools/report-relay/README.md`
 3. `POST /v1/login` with `code`, `verifier` and `redirect_uri` gives `key` and `name`, or `not_tester`, `bad_login`,
    `too_many_logins`, `fluxer_failed`, `login_off`. Allow it 40 seconds.
 4. Save `TesterKey` and `TesterName` to `jaxe.ini`, which both launchers read. Send the key as `X-Jaxe-Tester` with
-   reports. `bad_tester_key` means that the login has ended: a login (`jxt_fx_...`) is then removed, a key saved before
-   #659 stays. Logging out also calls `POST /v1/logout`.
+   reports. `bad_tester_key` means that the login has ended: a login (`jxt_fx_...`) is then removed, a key typed into
+   `jaxe.ps1` stays. Logging out also calls `POST /v1/logout`.
 
-After `pnpm sync` with #659, use its texts (`lg.*`, `msg.reportBadKey`) in place of the ones in
-`src/strings/reports.json`. They are translated.
+`jaxe.ps1` keeps its *Tester Key* dialog and does not know `TesterName`: the dialog shows a login's key in its field, and
+the name is gone once `jaxe.ps1` saves. The login then still works, and the window shows it without a name.
 
 ## What is left
 

@@ -56,7 +56,7 @@ fn random(bytes: &mut [u8]) -> std::io::Result<()> {
 /// The world outside the launcher, so that tests have their own.
 struct Outside {
     relay: Relay,
-    /// `$LoginPorts`, the first free one is used. They are registered with Fluxer: a change here needs one there
+    /// The first free one is used for the login. They are registered with Fluxer: a change here needs one there
     /// (tools/report-relay/README.md).
     ports: Vec<u16>,
     /// How long the login waits for the browser.

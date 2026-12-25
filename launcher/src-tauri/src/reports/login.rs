@@ -68,7 +68,7 @@ fn patiently<T: Send + 'static>(
     }
 }
 
-/// `Invoke-FluxerLogin`: the relay's answer, or a word about what went wrong.
+/// The relay's answer, or a word about what went wrong.
 fn run(ui: &dyn Ui, outside: &Arc<Outside>, install: &str) -> Done<Result<Login, String>> {
     let failed = |word: &str| Ok(Err(word.to_owned()));
     let relay = outside.relay.clone();
@@ -295,7 +295,7 @@ fn unescape(text: &str) -> String {
     String::from_utf8_lossy(&plain).into_owned()
 }
 
-/// `Get-LoginErrorText`.
+/// What to tell the player about such a word.
 fn error_text(word: &str, ports: &[u16]) -> Text {
     match word {
         "not_tester" => text!("reports.notTester"),

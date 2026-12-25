@@ -69,7 +69,7 @@ async function writeFeedback(app: App): Promise<void> {
   if (sending) settle = giveUp("reports.feedback", app.jobs, app.cancel);
 }
 
-/** `Show-TesterLoginDialog`. The login goes on in the browser, and the dock shows the wait. */
+/** The login goes on in the browser, and the dock shows the wait. */
 async function testerLogin(app: App): Promise<void> {
   const { tester } = app.facts.known;
   const loggedIn = !!tester?.loggedIn;
