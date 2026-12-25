@@ -964,11 +964,13 @@ fn overlay_mouse_mapping(
     held: impl Fn(u8) -> bool + Copy,
 ) -> (u32, f32, f32, bool) {
     let handbrake_active = seat == VehicleSeat::Driver && !cinematic;
+    // At a pilot's controls a button bound to an aircraft key is that key only: neither its button nor its trigger.
+    let taken = |vk: u8| seat == VehicleSeat::AircraftPilot && is_aircraft_key(b, vk);
     let mut buttons = b
         .buttons
         .iter()
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && b.handbrake.contains(&vk)))
-        .filter(|&&(vk, _)| !(seat == VehicleSeat::AircraftPilot && is_aircraft_key(b, vk)))
+        .filter(|&&(vk, _)| !taken(vk))
         .filter(|&&(vk, _)| held(vk))
         .fold(0u32, |acc, &(_, bit)| acc | bit);
 
@@ -979,8 +981,9 @@ fn overlay_mouse_mapping(
         buttons |= LEFT_STICK | RIGHT_STICK;
     }
 
-    let lt_mouse = b.axes[0].iter().copied().any(held);
-    let rt_mouse = b.axes[1].iter().copied().any(held);
+    let trigger = |i: usize| b.axes[i].iter().any(|&vk| !taken(vk) && held(vk));
+    let lt_mouse = trigger(0);
+    let rt_mouse = trigger(1);
 
     // On-foot optics use D-pad zoom, including stick-controlled telescope views.
     let scoped = !wheel_active && !stick_camera && !b.uses_wheel()
@@ -3103,6 +3106,26 @@ mod tests {
         let mouse1 = |seat| overlay_mouse_mapping(&b, seat, false, false, false, None, |vk| vk == 1);
         let (buttons, _, rt, _) = mouse1(VehicleSeat::AircraftPilot);
         assert_eq!((buttons & RIGHT_SHOULDER, rt), (0, 1.0));
+    }
+
+    #[test]
+    fn a_mouse_button_remapped_to_an_aircraft_key_no_longer_pulls_its_trigger_when_piloting() {
+        // LT = Mouse2 and RT = Mouse1 are the defaults; the roll takes over one button at a time.
+        for (action, vk, roll) in [("AircraftRollLeft", 2, -1.0), ("AircraftRollRight", 1, 1.0)] {
+            let mut b = mnk::Bindings::default();
+            assert!(b.set_keys_for(action, vec![vk]));
+            let mouse = |seat| overlay_mouse_mapping(&b, seat, false, false, false, None, |k| k == vk);
+            let (_, lt, rt, _) = mouse(VehicleSeat::AircraftPilot);
+            let ac = aircraft_pad(&b, |k| k == vk);
+            assert_eq!(
+                (ac.left_x, lt.max(ac.left_trigger), rt.max(ac.right_trigger)),
+                (roll, 0.0, 0.0),
+                "{action}"
+            );
+            // On foot the button is still its trigger.
+            let (_, lt, rt, _) = mouse(VehicleSeat::None);
+            assert_eq!((lt, rt), if vk == 2 { (1.0, 0.0) } else { (0.0, 1.0) }, "{action}");
+        }
     }
 
     #[test]
