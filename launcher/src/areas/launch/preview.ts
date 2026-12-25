@@ -22,8 +22,28 @@ const stock = {
 };
 const sample = { JAXE_FRAME_GENERATION: "2x", JAXE_FRAME_GENERATOR: "fsr", JAXE_EVEN_PACING: "1", JAXE_PERF_OVERLAY: "1" };
 
+/** What "Profile" stands for on that PC. */
+const profile = {
+  Console: "Series X",
+  Resolution: "1440p",
+  Upscaler: "FSR",
+  UpscaleQuality: "monitor",
+  FrameRate: "60",
+  D_directional_shadow_quality: "medium",
+  D_reflection_quality: "medium",
+  D_full_size_glass: "off",
+  D_full_size_water: "off",
+  D_motion_blur: "off",
+  D_upscaler_sharpening: "1.0",
+  D_exposure: "0.0",
+  D_lens_flare_intensity: "1.0",
+  ...Object.fromEntries(
+    ["texture_detail", "texture_streaming_quality", "lod_scale", "grass_lod", "small_cull_threshold", "global_illumination_quality", "rt_directional_shadows", "rt_dynamic_shadows", "volumetrics_quality", "particle_quality", "hair_gpu_memory_budget"].map((name) => [`D_${name}`, "console"]),
+  ),
+};
+
 /** The sample plan with the Advanced switches on top, so that one inserted in the guide shows there. */
-function launch(extra = ""): Launch {
+function launch(extra = "", console = "Profile"): Launch {
   const own = extra
     .split(";")
     .map((entry) => entry.trim().split(/=(.*)/s))
@@ -33,6 +53,7 @@ function launch(extra = ""): Launch {
     stock,
     active: { ...stock, ...sample, ...Object.fromEntries(own) },
     hardware: ["JAXE_HEAP_FIRST_LANE", "JAXE_MESH_COUNTS"],
+    profile: { console: console === "Profile" ? "Series X" : console, values: profile },
   };
 }
 
@@ -41,5 +62,5 @@ export const preview: PreviewArea = {
   actions: {
     info: (_: null, { values }: World) => `jaxe launch info (sample)\r\nLaunch summary: ${launch(values.Extra).summary}`,
   },
-  refresh: ({ values, fact }) => fact("launch", launch(values.Extra)),
+  refresh: ({ values, fact }) => fact("launch", launch(values.Extra, values.Console)),
 };

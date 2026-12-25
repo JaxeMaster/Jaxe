@@ -133,6 +133,20 @@ pub struct Plan {
     pub lighting_conflicts: Vec<String>,
     /// For a benchmark. Call its `prepare` before the start.
     pub bench: Option<BenchRun>,
+    pub suited: Suited,
+}
+
+/// What the choice *Profile* stands for on the rows of the picture, whatever they are set to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Suited {
+    pub console: &'static str,
+    pub resolution: &'static str,
+    /// `Monitor` is no choice of the row: the engine takes a scale that fits the monitor.
+    pub quality: &'static str,
+    pub upscaler: &'static str,
+    pub rate: &'static str,
+    /// The console that runs, whose own values the game keeps where the profile has none.
+    pub runs: String,
 }
 
 /// What a plan reads of the PC beside its hardware.

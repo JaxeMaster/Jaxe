@@ -15,7 +15,7 @@ use crate::{files, neural, saves, themes, title};
 
 use super::policy::{is_one_of, set_radeon_lighting, set_stream};
 use super::profile::{series, series_profile};
-use super::{BenchRun, CpuTrial, Menus, Opti, Plan, Run, Surroundings};
+use super::{BenchRun, CpuTrial, Menus, Opti, Plan, Run, Suited, Surroundings};
 use super::{cpu, engine, links, profile};
 
 /// What is known so far. The steps are methods, in `picture.rs` and `switches.rs`.
@@ -54,6 +54,7 @@ pub(super) struct Draft<'a> {
     pub opti: Option<Opti>,
     pub amdnr: Option<Pairs>,
     pub overlay: themes::Overlay,
+    pub suited: Suited,
 }
 
 pub fn plan(
@@ -110,6 +111,7 @@ pub fn plan(
         opti: None,
         amdnr: None,
         overlay: themes::overlay(ctx, settings),
+        suited: Suited::default(),
     };
     d.detail();
     d.densities();
@@ -167,6 +169,7 @@ pub fn plan(
         game: d.game,
         opti: d.opti,
         amdnr: d.amdnr,
+        suited: d.suited,
         ..plan
     }
     .with_frame_gen_key()

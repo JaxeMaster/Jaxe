@@ -1,8 +1,10 @@
+import type { Stands } from "../state/profile.ts";
+
 /** What a settings row holds. It never saves by itself: it reports a pick and is shown what is set. */
 export interface Control {
   element: HTMLElement;
-  /** Shows a value, one of `choices` except for free text. Does not report it as a pick. */
-  show(value: string, choices: readonly string[]): void;
+  /** Shows a value, one of `choices` except for free text. Does not report it as a pick. `stands`: for "Profile". */
+  show(value: string, choices: readonly string[], stands?: Stands): void;
   enable(on: boolean): void;
   focus(): void;
 }

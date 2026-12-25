@@ -3,6 +3,7 @@
 import { h, newId, pageScale, setAttributes } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { choiceText } from "../state/i18n.ts";
+import { choiceWith, type Stands } from "../state/profile.ts";
 import { place } from "./place.ts";
 import type { Control, ControlOptions } from "./types.ts";
 
@@ -11,6 +12,7 @@ const TALLEST = 340;
 export function combo({ key, choices: first, labelledBy, describedBy, deliberate, pick }: ControlOptions): Control {
   let choices = first;
   let value = first[0] ?? "";
+  let stands: Stands | undefined;
   let marked = 0;
   let typed = "";
   let typing: ReturnType<typeof setTimeout> | undefined;
@@ -63,7 +65,7 @@ export function combo({ key, choices: first, labelledBy, describedBy, deliberate
           onpointermove: () => marked !== i && mark(i, false),
           onclick: () => choose(i),
         },
-        choiceText(key, choice),
+        choiceWith(key, choice, stands),
       );
       popup!.append(option);
     });
@@ -140,11 +142,12 @@ export function combo({ key, choices: first, labelledBy, describedBy, deliberate
 
   return {
     element: h("div", { class: "combo-box" }, element),
-    show: (next, list) => {
+    show: (next, list, profile) => {
       if (popup && (list !== choices || next !== value)) close();
       choices = list;
       value = next;
-      text.textContent = choiceText(key, next);
+      stands = profile;
+      text.textContent = choiceWith(key, next, stands);
     },
     enable: (on) => {
       if (!on) close();

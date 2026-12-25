@@ -252,6 +252,8 @@ fn here(ctx: &Ctx, pcs: &[Hardware], case: &Case) -> Fields {
         lighting_default,
         lighting_conflicts,
         bench,
+        // For the window only: `jaxe.ps1` has nothing like it to compare with.
+        suited: _,
     } = plan;
     let opti = opti.map(|o| {
         let count = o.count.to_string();

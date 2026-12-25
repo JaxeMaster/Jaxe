@@ -6,7 +6,7 @@ use crate::pairs::Pairs;
 use super::plan::{Draft, starts_with, text};
 use super::policy::{LOW_GLOBAL_ILLUMINATION, is_one_of, set_reflections};
 use super::profile::{display, generation};
-use super::{Opti, links};
+use super::{Opti, Suited, links};
 
 /// `$GameKeys`: the settings of the game the launcher writes. The second half are F10's Untested ones, always the
 /// stock value the title sets for the console picked.
@@ -173,6 +173,14 @@ impl Draft<'_> {
         }
         self.quality = profile(s.get("UpscaleQuality"), suits.quality);
         self.upscaler = profile(s.get("Upscaler"), "FSR");
+        self.suited = Suited {
+            console: suited,
+            resolution: suits.resolution,
+            quality: suits.quality,
+            upscaler: "FSR",
+            rate: suits.cap,
+            runs: self.console.clone(),
+        };
 
         // 30 game, 60 shown: the game runs at its own 30, its clock steps in 1/30 s, and frame generation shows 60.
         // XeSS's, because FSR's generated frames came out uneven.

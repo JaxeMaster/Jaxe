@@ -1,0 +1,12 @@
+/* Above the settings that can follow the profile */
+.profile-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s10) var(--s18);
+  margin-bottom: var(--s24);
+}
+
+.profile-note > .note {
+  flex: 1 1 320px;
+}

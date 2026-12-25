@@ -543,6 +543,10 @@
   margin-top: var(--s10);
 }
 
+.help-profile {
+  margin-top: var(--s14);
+}
+
 .help {
   margin-top: var(--s18);
   color: var(--muted);

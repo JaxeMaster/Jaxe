@@ -408,6 +408,11 @@ What the player can notice, or what matters when both launchers work on one inst
   pages. *Upscale quality* says why it is off while the upscaler is Off or Game, there and on *Graphics*; `jaxe.ps1` only greys
   it out. A theme
   hides the group with `layout.everyday`.
+- **What *Profile* stands for** is under each setting of *Graphics* and *Detail* that has the choice, in its list and slider,
+  and in the help: "Profile (1440p)". Both pages say above the settings what a profile is and which one this PC has.
+  Where the engine keeps the console's own value, it says so without a number: the launcher does not know it. It comes
+  from the plan of a start with these settings on *Profile* (`launch/facts.rs`), and changes nothing. `jaxe.ps1` only
+  has it in the help and on Play. A slider that leaves *Profile* starts at the profile's value, not at its first step.
 - **Reset.** *Reset tab* and *Back to default* also turn an ultrawide size off.
 - **Files of the player** that `jaxe.ps1` would overwrite or delete are kept: changed VISE scripts in
   `bin\yours\scripts`, a foreign `ViceHook.dll` in `mods\yours`. A DLL of the player in the place Neural Rendering

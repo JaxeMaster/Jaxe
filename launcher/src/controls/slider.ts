@@ -1,5 +1,6 @@
 import { h } from "../dom.ts";
 import { choiceText, t } from "../state/i18n.ts";
+import { choiceWith } from "../state/profile.ts";
 import { slide } from "../state/slide.ts";
 import { button } from "./button.ts";
 import type { Control, ControlOptions } from "./types.ts";
@@ -25,15 +26,15 @@ export function slider({ key, choices, labelledBy, describedBy, pick }: ControlO
   const element = h("div", { class: "slider-row" }, profile, input, text);
   return {
     element,
-    show: (value) => {
-      now.show(value);
+    show: (value, _, stands) => {
+      now.show(value, stands?.value);
       const follows = value === "Profile";
       element.classList.toggle("follows", follows);
       if (profile) profile.setAttribute("aria-pressed", String(follows));
       input.valueAsNumber = now.at();
       input.style.setProperty("--part", String(now.at() / Math.max(1, now.steps.length - 1)));
-      text.textContent = choiceText(key, value);
-      input.setAttribute("aria-valuetext", follows ? t("opt.Profile") : text.textContent);
+      text.textContent = (follows && stands?.text) || choiceText(key, value);
+      input.setAttribute("aria-valuetext", follows ? (stands ? choiceWith(key, value, stands) : t("opt.Profile")) : text.textContent);
     },
     enable: (on) => {
       input.disabled = !on;

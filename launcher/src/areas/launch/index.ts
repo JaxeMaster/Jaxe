@@ -1,7 +1,9 @@
 import { t } from "../../state/i18n.ts";
 import type { Area } from "../area.ts";
+import { profileNote } from "./note.ts";
 
 export const area: Area = {
+  above: { Graphics: [profileNote], Detail: [profileNote] },
   tools: {
     "Copy Launch Info": {
       run: async (app) => {

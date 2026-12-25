@@ -1793,5 +1793,14 @@
   "addons.add.notPlaced": "Die Mod konnte nicht an ihren Platz gelegt werden, und nichts von ihr wurde hinzugefügt. Schließe Programme, die den Mods-Ordner benutzen, und versuche es noch einmal.",
   "addons.add.goesToo": "Sie wurde mit diesen hinzugefügt, die mit ihr gehen:",
   "addons.add.usedBy": "Auch andere Mods kamen mit dieser Datei. Sie bleiben, laufen ohne diese Datei aber vielleicht nicht: {0}",
-  "addons.add.more": "und {0} weitere"
+  "addons.add.more": "und {0} weitere",
+  "profile.console": "Wert der {0}",
+  "profile.monitor": "passend zum Monitor",
+  "profile.is": "Profile: Jaxe wählt, was zu diesem PC passt. Im Moment ist das {0}.",
+  "profile.isConsole": "Profile: Jaxe wählt, was zu diesem PC passt. Im Moment behält das Spiel hier seinen eigenen Wert für die {0}. F10 im Spiel zeigt, welcher das ist.",
+  "profile.isMonitor": "Profile: Jaxe wählt, was zu diesem PC passt. Im Moment ist das eine Rendergröße, die zu deinem Monitor passt.",
+  "profile.about": "Profile heißt: Jaxe wählt den Wert für dich, passend zu diesem PC. Deins ist {0}. Unter jeder Einstellung siehst du, was das gerade ist. Wähle einen anderen Wert, wenn du deinen eigenen willst.",
+  "profile.lighter": "{0} mit weniger Details",
+  "profile.change": "Profil ändern",
+  "profile.row": "Profile = {0}"
 }

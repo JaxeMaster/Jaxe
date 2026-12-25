@@ -11,6 +11,7 @@ import { setTip } from "../controls/tooltip.ts";
 import type { Control, ControlOptions } from "../controls/types.ts";
 import { h, newId } from "../dom.ts";
 import { helpParagraphs, hint, t } from "../state/i18n.ts";
+import { PROFILE, standsFor } from "../state/profile.ts";
 import type { Row } from "../state/schema.ts";
 import { availability, isChanged, offered, shown, visible } from "../state/rules.ts";
 import { choices, isOn, picked } from "../state/values.ts";
@@ -30,11 +31,11 @@ function offering(app: App, row: Row, own: Control): Control {
   let last: readonly string[] = [];
   return {
     ...own,
-    show: (value, choices) => {
+    show: (value, choices, stands) => {
       const now = offered(row, choices, app.world());
       // The same list as before does not close one that is open.
       if (now.join("\n") !== last.join("\n")) last = now;
-      own.show(value, last);
+      own.show(value, last, stands);
     },
   };
 }
@@ -94,6 +95,8 @@ export function settingRow(app: App, row: Row): View {
   const name = h("span", { attrs: { id: label } });
   const line = h("p", { class: "row-hint", attrs: { id: about } });
 
+  const profile = h("p", { class: "row-profile", attrs: { hidden: true } });
+
   const own = rowHelp(app, row.key);
   // Every row's button has the same name; this says whose help it is.
   own.more.setAttribute("aria-describedby", label);
@@ -103,7 +106,7 @@ export function settingRow(app: App, row: Row): View {
     "div",
     { class: "row", attrs: { "data-key": row.key }, onpointerenter: () => app.describe(row.key), onfocusin: () => app.describe(row.key) },
     h("div", { class: "row-text" }, h("div", { class: "row-name" }, dot, name), line),
-    h("div", { class: "row-control" }, input.element),
+    h("div", { class: "row-control" }, input.element, row.choices.includes(PROFILE) && profile),
     own.more,
     own.help,
     ...under.map((view) => view.element),
@@ -124,7 +127,14 @@ export function settingRow(app: App, row: Row): View {
       line.hidden = !text;
       // Why a setting is as it is shows in full; only a hint has its long form in the help.
       line.classList.toggle("whole", !!why);
-      input.show(shown(row, world), choices(row, values));
+      const stands = standsFor(row, world.facts.launch);
+      const value = shown(row, world);
+      const follows = value === PROFILE;
+      input.show(value, choices(row, values), stands);
+      // A list and a slider that follow the profile show a value of their own themselves.
+      profile.hidden = !stands || (follows && row.kind !== "seg" && stands.value !== undefined);
+      profile.classList.toggle("on", follows);
+      profile.textContent = stands ? t("profile.row", stands.text) : "";
       input.enable(enabled && editable);
       own.sync(element);
       for (const view of under) view.sync();

@@ -6,7 +6,9 @@ import { setTip } from "../controls/tooltip.ts";
 import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { openSwitchesGuide } from "../pages/guides.ts";
-import { choiceText, helpParagraphs, t } from "../state/i18n.ts";
+import { note } from "../pages/parts.ts";
+import { helpParagraphs, t } from "../state/i18n.ts";
+import { choiceWith, standsFor } from "../state/profile.ts";
 import { baseOf, isOther, resets, shown } from "../state/rules.ts";
 import { rows } from "../state/schema.ts";
 import { changesFor } from "../state/values.ts";
@@ -22,19 +24,21 @@ export function helpDetails(app: App, key: string): HTMLElement[] {
   const { row } = rows.get(key)!;
   const world = app.world();
   const base = baseOf(row, world);
+  const stands = standsFor(row, world.facts.launch);
   const { editable } = app.settings;
   const changed = isOther(row, world);
   const parts: HTMLElement[] = [
     h(
       "dl",
       { class: "values" },
-      valueBox(t("ui.now"), choiceText(key, shown(row, world)), changed),
-      valueBox(t("ui.default"), choiceText(key, key === "Language" ? "English" : base), false),
+      valueBox(t("ui.now"), choiceWith(key, shown(row, world), stands), changed),
+      valueBox(t("ui.default"), choiceWith(key, key === "Language" ? "English" : base, stands), false),
     ),
   ];
   if (editable && resets(row, world)) {
     parts.push(button({ text: t("ui.resetSetting"), glyph: "E777", class: "wide reset", click: () => app.edit(changesFor(row, base)) }));
   }
+  if (stands) parts.push(h("div", { class: "help-profile" }, note(stands.about, "accent", "E8FB")));
   parts.push(h("div", { class: "help" }, ...helpParagraphs(key).map((text) => h("p", {}, text))));
   if (key === "Extra") parts.push(button({ text: t("btn.switches"), glyph: "E8FD", click: () => openSwitchesGuide(app) }));
   return parts;
