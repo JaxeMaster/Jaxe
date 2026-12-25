@@ -4,6 +4,7 @@
   "app.preview": "Preview",
   "app.previewTip": "Sample data. Nothing is read from this computer or saved to it.",
   "app.previewWindow": "The window buttons work in the app, not in a browser.",
+  "app.credit": "Mainly built by sak0a (saka.at)",
   "app.none": "No jaxe install found. Put this launcher in the jaxe folder, next to jaxe.ps1.",
   "app.missing": "There is no jaxe.ini. Open the launcher again: it checks your hardware and creates the file. If that does not help, the launcher may not be allowed to write to its folder.",
   "app.unreadable": "jaxe.ini cannot be read. Close programs that may be using it. This window tries again by itself.",

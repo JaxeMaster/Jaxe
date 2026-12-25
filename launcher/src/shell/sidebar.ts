@@ -6,6 +6,7 @@ import { arrowTarget, h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { t } from "../state/i18n.ts";
 import { schema } from "../state/schema.ts";
+import { account } from "./account.ts";
 
 /** Counts of changed settings by page. */
 export type Counts = ReadonlyMap<string, number>;
@@ -67,6 +68,8 @@ export function sidebar(app: App) {
     h("span", { class: "version-number" }, app.version || "–"),
   );
   setTip(version, t("tool.Switch Version"));
+  const focus = () => buttons.find((item) => item.tabIndex === 0)?.focus();
+  const login = account(app, focus);
   const element = h(
     "aside",
     { class: "sidebar" },
@@ -75,6 +78,7 @@ export function sidebar(app: App) {
     h(
       "footer",
       { class: "sidebar-foot" },
+      login.element,
       version,
       button({ glyph: "E895", label: t("tool.Check Updates"), look: "ghost", class: "square update", click: () => app.tool("Check Updates") }),
       button({ text: t("ui.fluxerServer"), glyph: "fluxer", look: "ghost", class: "community", click: () => app.open("community") }),
@@ -118,7 +122,8 @@ export function sidebar(app: App) {
       placePill();
       marked.scrollIntoView({ block: "nearest" });
     },
-    count: (counts: Counts) => {
+    sync: (counts: Counts) => {
+      login.sync();
       for (const { page, item, count, name } of items) {
         const [own] = each("badges", page.key).map((badge) => badge(app));
         const n = own?.count ?? counts.get(page.key) ?? 0;
@@ -127,6 +132,6 @@ export function sidebar(app: App) {
         item.setAttribute("aria-label", n ? `${name}, ${own?.text ?? tweaks(n)}` : name);
       }
     },
-    focus: () => buttons.find((item) => item.tabIndex === 0)?.focus(),
+    focus,
   };
 }

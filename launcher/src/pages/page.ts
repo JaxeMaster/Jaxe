@@ -96,7 +96,7 @@ function settingsPage(app: App, page: Page): View {
   if (page.key === "System") actions.push(button({ text: t("btn.switches"), glyph: "E8FD", click: () => openSwitchesGuide(app) }));
   const parts = [...above, ...sections];
   return {
-    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`), ...actions, reset), ...parts.map((view) => view.element)),
+    element: h("div", {}, pageHead(t(`page.${page.key}.title`), t(`page.${page.key}.sub`), ...actions, reset), ...parts.map((view) => view.element), page.key === "System" && h("p", { class: "credit" }, t("app.credit"))),
     sync: () => {
       reset.disabled = !app.settings.editable;
       for (const view of parts) view.sync();

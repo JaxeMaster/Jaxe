@@ -10,6 +10,7 @@ import { Element } from "./dom.mjs";
 import { sources } from "./sources.mjs";
 
 const { area } = await import("../src/areas/reports/index.ts");
+const { account } = await import("../src/shell/account.ts");
 
 afterEach(() => setLanguage("English"));
 
@@ -172,4 +173,30 @@ test("the tester key is a login in the window and keeps its place", () => {
   }
   // The window never has the key itself.
   assert.ok(!sources().some((file) => /\bTesterKey\b|jxt_/.test(file)));
+});
+
+test("the sidebar names who is logged in with Fluxer, and nobody otherwise", () => {
+  const known = {};
+  const ran = [];
+  let left = 0;
+  const entry = account({ facts: { known }, tool: (name) => ran.push(name) }, () => left++);
+  const shown = (tester) => {
+    known.tester = tester;
+    entry.sync();
+    return entry.element.hidden ? undefined : [entry.element.text, entry.element.getAttribute("aria-label")];
+  };
+  assert.equal(shown(undefined), undefined);
+  assert.equal(shown({ loggedIn: false, earlier: false, name: null }), undefined);
+  assert.deepEqual(shown({ loggedIn: true, earlier: false, name: "Example Tester" }), ["Logged in asExample Tester", "Logged in as Example Tester"]);
+  assert.deepEqual(shown({ loggedIn: true, earlier: false, name: null }), ["Logged in as–", "Logged in. The name is not known."]);
+  entry.element.dispatchEvent(new Event("click"));
+  assert.deepEqual(ran, ["Tester Key"]);
+  assert.equal(left, 0);
+  document.activeElement = entry.element;
+  // A key of an earlier launcher belongs to nobody the window knows, and after a logout the name is gone.
+  assert.equal(shown({ loggedIn: false, earlier: true, name: null }), undefined);
+  assert.equal(left, 1);
+  document.activeElement = undefined;
+  assert.equal(shown({ loggedIn: false, earlier: false, name: null }), undefined);
+  assert.equal(left, 1);
 });

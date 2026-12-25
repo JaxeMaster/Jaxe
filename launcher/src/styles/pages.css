@@ -38,6 +38,13 @@
   margin-bottom: 0;
 }
 
+.credit {
+  margin-top: var(--s26);
+  color: var(--faint);
+  font-size: var(--f12);
+  text-align: center;
+}
+
 /* A setting */
 .row {
   position: relative;

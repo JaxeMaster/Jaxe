@@ -224,6 +224,53 @@
   text-overflow: ellipsis;
 }
 
+.sidebar-foot .account {
+  justify-content: flex-start;
+  grid-column: 1 / -1;
+  gap: var(--s10);
+  min-height: var(--button);
+  padding: var(--s6) var(--s10);
+  text-align: left;
+}
+
+/* Fluxer's logo with a green light. */
+.account-mark {
+  position: relative;
+  flex: none;
+  line-height: 0;
+}
+
+.account-mark::after {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--side);
+  border-radius: 50%;
+  background: var(--good);
+  content: "";
+}
+
+.account-text {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.account-label {
+  color: var(--faint);
+  font-size: var(--f11-5);
+}
+
+.account-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--f12-5);
+  font-weight: var(--strong);
+  text-overflow: ellipsis;
+}
+
 .sidebar-foot .square {
   width: 32px;
   padding: 0;

@@ -164,7 +164,7 @@ export function openShell(host: HTMLElement, { bridge, frame, settings, facts, j
     help.sync(update.keys);
     alert.sync();
     const changed = counts();
-    side.count(changed);
+    side.sync(changed);
     launch.sync(changed);
     body.classList.toggle("hide-help", isOn(settings.values, "AutoHideHelp"));
   }

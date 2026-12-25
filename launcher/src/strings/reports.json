@@ -5,6 +5,7 @@
   "reports.testerNote": "Testers in the jaxe Fluxer community can send more reports, each posted in full with their name. Log in with the Fluxer account that has the Tester role. jaxe only learns which account it is.",
   "reports.loggedInAs": "Logged in with Fluxer as {0}",
   "reports.loggedInNoName": "Logged in. The name is not known.",
+  "reports.account": "Logged in as",
   "reports.earlierKey": "This PC still uses an earlier tester key",
   "reports.loggedOut": "Not logged in",
   "reports.logIn": "Log in with Fluxer",
