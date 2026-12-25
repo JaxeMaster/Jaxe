@@ -719,6 +719,8 @@ mod with_an_engine {
 
     #[test]
     fn a_start_that_cannot_be_says_what_is_missing() {
+        let _alone = alone();
+        wait_for("no other game runs on this PC", || engines() == 0);
         let install = Install::new("missing", "exit 1");
         fs::remove_file(install.dir.join("game/Game.exe")).unwrap();
         let mut server = install.server("Play");
