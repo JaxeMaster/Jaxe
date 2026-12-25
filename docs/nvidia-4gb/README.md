@@ -107,7 +107,7 @@ the game twice, takes pictures of the game's window only and counts flickering t
 ## Known faults
 
 - **The first start takes about 9 minutes** here, at full processor load: 1,548 pipelines are made anew. The second took 54 s.
-- `JAXE_ALIAS_USED` saves nothing yet. Its list does not survive a restart ([memory.md](memory.md) says why).
+- `JAXE_ALIAS_USED=1` probably causes white blotches. It is off by default ([memory.md](memory.md) says why).
 - Near roads and walls stay blurry without `JAXE_STREAM_KEEP_TOTAL=1`, and that switch costs about 12 ms a frame here.
 - Dark grain along the pillars under a petrol station's roof. The cause has not been looked at.
 - The replaced foliage program `64ea0f3428db6a24` lacks the title's fade variant.

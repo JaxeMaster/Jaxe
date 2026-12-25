@@ -73,14 +73,14 @@ Read from its code (`cardmem/auto.rs`) and from the logs of three drives.
 | 9 diagnostics | none | More detail in the memory lines | None | seen working in the game |
 | 10 geometry chunks | `JAXE_GEOMETRY_CHUNK_MB` (1 on NVIDIA, else 4) | Maps geometry memory in 1 MB steps | Expected 41 to 66 MB. Geometry was 499 to 548 MB in one run with it and 580 to 600 MB in two runs without, but other things differed too | seen working in the game |
 | 11 graphics heap priority | `JAXE_FED_HEAP_HIGH` (on for NVIDIA) | Asks Windows to keep the title's graphics heap on the card | No memory. Speed gain not measured here | seen working in the game |
-| 12 alias pool | `JAXE_ALIAS_USED` (on for NVIDIA) | Reserves room only for the shared targets the last run really used. Meant to work from the second run with the same settings | **None yet.** The pool stayed at 515 MB on the second start (see below) | seen in the game, has no effect yet |
+| 12 alias pool | `JAXE_ALIAS_USED=1` (**off by default** since 25 December) | Reserves room only for the shared targets earlier runs really used | The pool fell from 515 to 301 MB, but the picture had faults (see below) | seen in the game, **faulty** |
 | 13 list buffers | `JAXE_LIST_TIGHT` (on for NVIDIA) | About 770 lists each hold two or three tiny buffers that take 64 KB each. They now use 4 KB pages | Measured: the lists' part on the card fell from 121 to 124 MB to 22 MB at the same points of the drive (one run each). The part in the PC's memory stayed at about 108 MB | seen working in the game |
 
 Patches 4 and 5 were part of builds that ran, but I did not check their effect. For 10 and 11 the log shows the switch is active; that is all I saw.
-**Why 12 saves nothing yet:** the list of used targets is filed under a hash of all 644 targets of the pool. Two starts with the same settings gave two different hashes, so the second start found no list of its own and kept room for all. Next step: file each target under its own place and description (`Seen` in `poolheap.rs`), so that a small difference between two starts does not matter.
+**Why 12 is off:** its list was filed under a hash of all 644 targets, and that hash changed from start to start, so it had no effect. Now each target has its own key. The first run that found its list had white blotches on a pillar and a glowing car. The next run had the full pool and none of that. One run each, so the pool is the likely cause, not a proven one. 109 unused targets had no place in the smaller pool. Whether they cause it has not been looked at. No gain in speed was seen.
 Sources: 3 follows the "bandaid" fork; 10 follows kodachromez and dilih; 11 follows TrustNo1/Darner #1180; the idea behind 13 is also in Nerr/larp-nerr #1. All are GPL-3.0-or-later and are named in the code.
 
-**What to watch with 12:** if a target gets a wrong place, there would be coloured dots or lines at water edges, or wrong blocks in shadows and reflections. Compare with `JAXE_ALIAS_USED=0`.
+**What to watch with 12:** if a target gets a wrong place, there would be coloured dots or lines at water edges, or wrong blocks in shadows and reflections. Compare with the switch left out.
 
 ## Tests
 
@@ -99,7 +99,7 @@ The full unit test suites of the changed library crates ran later, on the publis
 |---|---:|---|---|
 | 1. Ray tracing off | 364 to 392 (392 measured between two older runs) | Lighting changes | seen working in the game |
 | 2. Move geometry unused for some seconds to PC memory in 64 KB tiles, and back when a draw names it | 250 to 400 | Most work. Late reads over the bus. Based on one captured frame | idea |
-| 3. Alias pool, patch 12 | 100 to 240 | Its list must first survive a restart, see above | only written in that form |
+| 3. Alias pool, patch 12 | 214 measured | Picture faults, see above | seen in the game, faulty |
 | 4. List buffers, patch 13 | done: about 100 measured | Low | seen working in the game |
 | 5. Interface surfaces at half size, with their depth | 48 to 96 | Softer interface. Halving only the colour breaks it. Effects that use screen positions must be checked | idea |
 | 6. DLSS preset E instead of K | 40 to 90, a rough guess | Different picture | idea |

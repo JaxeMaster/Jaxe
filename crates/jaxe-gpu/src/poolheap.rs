@@ -44,11 +44,12 @@
 //! **Only what is used has room.** The title makes an object for whatever its
 //! settings may ask: a drive at low settings used 460 of the 644, 757 of
 //! 1,469 MB, all of them before the world was up, in a heap of 515 MB with
-//! room for every one. So on an NVIDIA card a run notes the members it gives
-//! a host copy ([`Seen`]), and the next one with the same members sizes the
-//! heap by those. Another member gets a place in it where the rule above
+//! room for every one. So with `JAXE_ALIAS_USED=1` a run notes the members it gives
+//! a host copy ([`Seen`]), and the next one sizes the heap by
+//! those. Another member gets a place in it where the rule above
 //! leaves one, else memory of its own when it is used after all.
-//! `JAXE_ALIAS_USED=0`: room for all, nothing noted.
+//! Off by default, room for all and nothing noted: in the one run that found
+//! its list (301 MB in place of 515) cars and pillars had white blotches.
 //!
 //! A placed resource holds its heap (private data), so a layout whose
 //! reservation the title freed is dropped here and its heap goes with the
@@ -117,12 +118,14 @@ struct Layout {
     seen: Option<Seen>,
 }
 
-/// The members of a layout that a run used, by their offset in the
-/// reservation: a line `<layout> <offset>` each in [`SEEN_FILE`], beside the
-/// pipeline cache.
+/// The members that runs used, each by its own key ([`member_key`]): a line
+/// each in [`SEEN_FILE`], beside the pipeline cache. Not one key for the whole
+/// layout: a few members differ from start to start, and the list would never
+/// be found again.
 struct Seen {
-    layout: u64,
-    members: HashSet<usize>,
+    used: HashSet<u64>,
+    /// The key of each member of this layout, by address.
+    keys: HashMap<usize, u64>,
     file: std::fs::File,
 }
 
@@ -130,32 +133,41 @@ const SEEN_FILE: &str = "alias-pool-used.txt";
 
 impl Seen {
     /// `None` where the card's runs keep room for all, or there is no file.
-    fn open(host: &crate::host::Host, layout: u64) -> Option<Self> {
-        let on = match std::env::var("JAXE_ALIAS_USED").as_deref() {
-            Ok("1") => true,
-            Ok("0") => false,
-            _ => host.adapter_ids().is_some_and(|(vendor, _)| vendor == 0x10de),
-        };
+    fn open(keys: HashMap<usize, u64>) -> Option<Self> {
+        let on = std::env::var("JAXE_ALIAS_USED").as_deref() == Ok("1");
         let path = crate::pipeline::cache_dir().filter(|_| on)?.join(SEEN_FILE);
-        let members = seen_in(&std::fs::read_to_string(&path).unwrap_or_default(), layout);
+        let used = seen_in(&std::fs::read_to_string(&path).unwrap_or_default());
         let file = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()?;
-        Some(Self { layout, members, file })
+        Some(Self { used, keys, file })
     }
 
-    fn note(&mut self, offset: usize) {
-        if self.members.insert(offset) {
+    fn has(&self, address: usize) -> bool {
+        self.keys.get(&address).is_some_and(|key| self.used.contains(key))
+    }
+
+    fn note(&mut self, address: usize) {
+        let Some(&key) = self.keys.get(&address) else { return };
+        if self.used.insert(key) {
             // (One not written is noted by a later run.)
-            let line = format!("{:016x} {offset:x}\n", self.layout);
-            let _ = std::io::Write::write_all(&mut self.file, line.as_bytes());
+            let _ = std::io::Write::write_all(&mut self.file, format!("{key:016x}\n").as_bytes());
         }
     }
 }
 
-fn seen_in(text: &str, layout: u64) -> HashSet<usize> {
+/// Where the title has a member (its offset in the reservation) and what it is.
+fn member_key(offset: usize, d: &D3D12_RESOURCE_DESC) -> u64 {
+    let mut key = std::hash::DefaultHasher::new();
+    let extent = (d.Width, d.Height, d.DepthOrArraySize, d.MipLevels);
+    let is = (d.Dimension.0, extent, d.Format.0, d.SampleDesc.Count, d.Flags.0);
+    std::hash::Hash::hash(&(offset, is), &mut key);
+    std::hash::Hasher::finish(&key)
+}
+
+/// (A torn line, or one of the older form, is left out.)
+fn seen_in(text: &str) -> HashSet<u64> {
     text.lines()
-        .filter_map(|line| line.split_once(' '))
-        .filter(|(of, _)| u64::from_str_radix(of, 16) == Ok(layout))
-        .filter_map(|(_, offset)| usize::from_str_radix(offset, 16).ok())
+        .filter(|line| line.len() == 16)
+        .filter_map(|line| u64::from_str_radix(line, 16).ok())
         .collect()
 }
 
@@ -395,7 +407,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<(ID3D12Heap, u64,
         .iter_mut()
         .find(|l| l.range == range && l.placement == placement)?;
     if let Some(seen) = &mut layout.seen {
-        seen.note(address - range.0);
+        seen.note(address);
     }
     let Some(place) = layout.places.get(&address) else {
         COUNT[LATE].fetch_add(1, Relaxed);
@@ -587,20 +599,12 @@ fn lay_out(
             }
         }
     }
-    // Which layout this is, for the list of the members used: where the title
-    // has them and what they are.
-    let mut key = std::hash::DefaultHasher::new();
-    for o in &ones {
-        let d = &o.desc;
-        let extent = (d.Width, d.Height, d.DepthOrArraySize, d.MipLevels);
-        let is = (d.Dimension.0, extent, d.Format.0, d.SampleDesc.Count, d.Flags.0);
-        std::hash::Hash::hash(&(o.address - range.0, is), &mut key);
-    }
-    let seen = Seen::open(host, std::hash::Hasher::finish(&key));
+    let keys = ones.iter().map(|o| (o.address, member_key(o.address - range.0, &o.desc)));
+    let seen = Seen::open(keys.collect());
     let own: u64 = ones.iter().map(|o| o.size).sum();
     let mut used: Vec<bool> = ones
         .iter()
-        .map(|o| seen.as_ref().is_some_and(|s| s.members.contains(&(o.address - range.0))))
+        .map(|o| seen.as_ref().is_some_and(|s| s.has(o.address)))
         .collect();
     let used_of = |used: &[bool]| -> u64 {
         ones.iter().zip(used).filter(|u| *u.1).map(|u| u.0.size).sum()
@@ -723,11 +727,13 @@ mod used_tests {
     use super::*;
 
     #[test]
-    fn a_list_is_of_one_layout_and_a_torn_line_is_left_out() {
-        let text = "00000000000000aa 10000\n00000000000000bb 20000\n00000000000000aa 3\u{0}\n\
-                    00000000000000aa 400000";
-        assert_eq!(seen_in(text, 0xaa), HashSet::from([0x10000, 0x400000]));
-        assert_eq!(seen_in("", 0xaa), HashSet::new());
+    fn a_member_is_known_by_its_place_and_kind_and_a_torn_line_is_left_out() {
+        let a = D3D12_RESOURCE_DESC { Width: 640, Height: 368, ..Default::default() };
+        let b = D3D12_RESOURCE_DESC { Width: 320, ..a };
+        let (one, other) = (member_key(0x10000, &a), member_key(0x20000, &a));
+        assert!(one != other && one != member_key(0x10000, &b));
+        let text = format!("{one:016x}\n00000000000000aa 10000\n{other:016x}\n0000bb");
+        assert_eq!(seen_in(&text), HashSet::from([one, other]));
     }
 
     #[test]
