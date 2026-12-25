@@ -565,6 +565,28 @@ fn close(s: &mut State) {
     overlay::hide();
 }
 
+/// F10 > Controls listening for the next press for `control`.
+#[cfg(test)]
+pub(crate) fn listen_for_rebind(control: &str) {
+    let mut guard = super::state();
+    if guard.is_none() {
+        drop(guard);
+        super::load(mnk::bindings_path().with_file_name("settings.ini"));
+        guard = super::state();
+    }
+    let s = guard.as_mut().unwrap();
+    let control_idx = mnk::CONTROLS.iter().position(|c| c.key == control).unwrap();
+    s.menu.open = true;
+    super::set_menu_open(true);
+    s.menu.page = TAB_CONTROLS;
+    s.menu.rebind_swallow = false;
+    s.menu.rebind = Some(Rebind {
+        control_idx,
+        wait_release: false,
+    });
+    mnk::set_capturing_rebind(true);
+}
+
 fn keep_cursor_in_view(s: &mut State) {
     let page = s.menu.page;
     let at = s.menu.cursor[page];
@@ -1677,11 +1699,15 @@ fn controls_panel(s: &State) -> Panel {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         let meta = mnk::CONTROLS[i];
         let conflicts = mnk::current().conflicts(meta.key);
-        let mut text = jaxe_core::i18n::format("menu.binding.home", &[&meta.default_text]);
+        let default = match mnk::Bindings::default().keys_for(meta.key) {
+            keys if keys.is_empty() => meta.default_text.to_owned(),
+            keys => mnk::key_text(&keys),
+        };
+        let mut text = jaxe_core::i18n::format("menu.binding.home", &[&default]);
         if !conflicts.is_empty() {
             let shared = conflicts
                 .into_iter()
-                .map(|(vk, other)| format!("{} ({})", control_meta(other).label, mnk::vk_name(vk)))
+                .map(|(vk, other)| format!("{} ({})", control_meta(other).label, mnk::key_text(&[vk])))
                 .collect::<Vec<_>>()
                 .join(", ");
             text.push(' ');

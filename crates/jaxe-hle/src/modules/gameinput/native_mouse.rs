@@ -1982,6 +1982,15 @@ fn pad_key(key: &KeyState) -> u8 {
     }
 }
 
+/// What F10 stores for `key`, so that [`binding_held`] finds that very key again: the US letter
+/// of its place, else its virtual key.
+pub(super) fn rebind_vk(key: &KeyState) -> u8 {
+    match mnk::LETTER_POSITIONS.iter().find(|(scan, _)| *scan == key.scan_code) {
+        Some(&(_, letter)) => letter,
+        None => key.virtual_key,
+    }
+}
+
 fn same_key(bound: u8, held: u8) -> bool {
     bound == held
         || matches!(
@@ -2004,6 +2013,11 @@ fn binding_held(bound: u8, key: &KeyState) -> bool {
     } else {
         same_key(bound, key.virtual_key)
     }
+}
+
+#[cfg(test)]
+pub(super) fn presses(b: &mnk::Bindings, control: &str, key: KeyState) -> bool {
+    b.keys_for(control).iter().any(|&vk| binding_held(vk, &key))
 }
 
 /// Whether a key bound to the camera (`bindings.ini` `Camera`) is held (`crate::firstperson::camera`).

@@ -868,7 +868,11 @@ fn menu_input(
         let loading = jaxe_gpu::pipeline::holding_input() || crate::mousehook::awaiting_player();
         jaxe_gpu::frame::set_phase(!loading && crate::mousehook::pause_for_cap(), loading);
     }
-    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+    let raw_vks: Vec<u8> = if mnk::capturing_rebind() {
+        keys.iter().map(native_mouse::rebind_vk).collect()
+    } else {
+        keys.iter().map(|k| k.virtual_key).collect()
+    };
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
     padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
     let was_open = menu::menu_open();
@@ -887,6 +891,49 @@ fn menu_input(
     let (mut pads, mut keys) = (pads, keys);
     keep_held_at_close(&mut pads, &mut keys, &mut held_at_close);
     (pads, keys)
+}
+
+#[test]
+fn a_rebound_key_is_the_one_pressed_on_every_keyboard_layout() {
+    if mnk::alone(
+        "modules::gameinput::a_rebound_key_is_the_one_pressed_on_every_keyboard_layout",
+        None,
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    let key = |scan_code, virtual_key| KeyState {
+        scan_code,
+        virtual_key,
+        ..Default::default()
+    };
+    // The key pressed (scan code and the layout's virtual key), and another whose place or
+    // letter it could be taken for.
+    for (layout, pressed, other) in [
+        ("US Z", key(0x2C, b'Z'), key(0x15, b'Y')),
+        ("QWERTZ Z", key(0x15, b'Z'), key(0x2C, b'Y')),
+        ("QWERTZ Y", key(0x2C, b'Y'), key(0x15, b'Z')),
+        ("AZERTY A", key(0x10, b'A'), key(0x1E, b'Q')),
+        ("AZERTY W", key(0x2C, b'W'), key(0x11, b'Z')),
+        ("AZERTY comma", key(0x32, 0xBC), key(0x31, b'N')),
+        ("AZERTY M", key(0x27, b'M'), key(0x26, b'L')),
+        ("Space", key(0x39, 0x20), key(0x32, b'M')),
+    ] {
+        crate::settings::listen_for_rebind("Y");
+        menu_input([None; PADS], vec![pressed]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::current();
+        let acts = |key: KeyState| native_mouse::presses(&b, "Y", key);
+        assert!(acts(pressed), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(!acts(other), "{layout}: {:?}", b.keys_for("Y"));
+    }
+    // The menu's own keys while it listens.
+    mnk::rebind_control("Y", b'F').unwrap();
+    crate::settings::listen_for_rebind("Y");
+    menu_input([None; PADS], vec![key(1, 0x1B)]);
+    assert_eq!(mnk::current().keys_for("Y"), [b'F']);
 }
 
 /// Takes from `pads` and `keys` what `held` (held at the menu's close) still holds; forgets what was let go.

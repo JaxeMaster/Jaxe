@@ -467,6 +467,43 @@ pub(crate) fn vk_name(vk: u8) -> String {
     }
 }
 
+/// [`vk_name`] as the player's keyboard prints it: a letter in the bindings is a place on a US
+/// keyboard, so `Z` reads "Y" on QWERTZ. `printed` is from [`printed_letters`].
+fn printed_name(vk: u8, printed: &[u8; 26]) -> String {
+    let name = match vk {
+        // No letter at that place: AZERTY's M acts as M, though a comma sits at the US place.
+        b'A'..=b'Z' => Some(printed[usize::from(vk - b'A')]).filter(u8::is_ascii_uppercase),
+        _ => None,
+    };
+    vk_name(name.unwrap_or(vk))
+}
+
+/// The keys as F10 shows them, printed the way the player's keyboard prints them.
+pub(crate) fn key_text(keys: &[u8]) -> String {
+    let printed = printed_letters();
+    let names: Vec<_> = keys.iter().map(|&vk| printed_name(vk, &printed)).collect();
+    names.join(", ")
+}
+
+#[test]
+fn key_names_in_f10_are_the_printed_letters() {
+    let us: [u8; 26] = std::array::from_fn(|i| b'A' + i as u8);
+    let layout = |swaps: &[(u8, u8)]| {
+        let mut map = us;
+        for &(place, letter) in swaps {
+            map[usize::from(place - b'A')] = letter;
+        }
+        map
+    };
+    let qwertz = layout(&[(b'Y', b'Z'), (b'Z', b'Y')]);
+    let azerty = layout(&[(b'Q', b'A'), (b'A', b'Q'), (b'W', b'Z'), (b'Z', b'W'), (b'M', 0xBC)]);
+    let show = |keys: &[u8], map| keys.iter().map(|&vk| printed_name(vk, map)).collect::<Vec<_>>();
+    assert_eq!(show(b"WASDYZ", &us), ["W", "A", "S", "D", "Y", "Z"]);
+    assert_eq!(show(b"YZF", &qwertz), ["Z", "Y", "F"]);
+    assert_eq!(show(b"WASDM", &azerty), ["Z", "Q", "S", "D", "M"]);
+    assert_eq!(show(&[32, 1, 0x64, b'1'], &azerty), ["Space", "Mouse1", "Num4", "1"]);
+}
+
 /// Mouse buttons the window's message loop has seen down, one bit per VK.
 static LATCHED: AtomicU32 = AtomicU32::new(0);
 /// Set while `F10 -> Controls` is listening for the next key/mouse/wheel press.
@@ -1087,6 +1124,7 @@ impl Bindings {
             "# Mouse & Keyboard settings and key bindings for jaxe.\n\
              # Editable live in-game via F10 -> Controls, or by editing this file.\n\
              # Multiple keys per action are comma-separated (e.g. A = Shift, Enter).\n\
+             # A letter names the key at that place on a US keyboard. F10 shows it as yours prints it.\n\
              # Names: A-Z, 0-9, Mouse1..Mouse5, WheelUp, WheelDown, Shift, Ctrl, Alt,\n\
              # Space, Tab, Enter, Esc, Backspace, Up, Down, Left, Right, F1..F12, Num0..Num9, or 0xXX.\n",
         );
@@ -1943,7 +1981,7 @@ pub(crate) fn update(f: impl Fn(&mut Bindings)) -> Result<PathBuf, String> {
 /// and returns the formatted key name.
 pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
     let vk = normalize_rebind_vk(raw_vk);
-    let name = vk_name(vk);
+    let name = key_text(&[vk]);
     let path = update(|b| {
         b.set_keys_for(control_key, vec![vk]);
     })?;
@@ -1978,7 +2016,7 @@ pub(crate) fn format_binding(control_key: &str) -> String {
     if keys.is_empty() {
         "(unbound)".to_owned()
     } else {
-        keys.into_iter().map(vk_name).collect::<Vec<_>>().join(", ")
+        key_text(&keys)
     }
 }
 
