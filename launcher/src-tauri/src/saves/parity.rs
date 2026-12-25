@@ -44,7 +44,7 @@ fn ours(test: &Test, step: &str) -> String {
             import::run(&p, &newest.unwrap().path, true, &ui)
         }),
         "bundled" => install_bundled(test),
-        "backup" => backup_before_start(test),
+        "backup" => backup_before_start(test).flatten(),
         "migrate" => initialize_title(test, TITLE),
         "export" => place(test).and_then(|p| portable::export(&p, Path::new(one), &ui)),
         "benchmark" => initialize_benchmark(test, Path::new(one)),

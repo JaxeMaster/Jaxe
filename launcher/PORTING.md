@@ -266,8 +266,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
       Windows once, then Yes to both: `nv-profile` prints 2048 MiB, NVIDIA Profile Inspector shows the profile "Jaxe
       (shader heap)", and the launcher never showed the game as running. *Remove* brings "in no profile" back. With
       `jaxe.exe` added to a profile of your own in the NVIDIA app, the card offers nothing. After a "device removed"
-      crash the same question comes once for that crash, and not when the heap is 1024 MiB or more. On a PC with a Radeon or Intel
-      card none of it shows.
+      crash the same question comes once for that crash, and not when the heap is 1024 MiB or more. On a PC with a
+      Radeon or Intel card none of it shows.
 - [ ] Discord: "In the launcher", then the game, then "Crashed" after a crash. Close and reopen Discord.
 - [ ] A gamepad moves through the pages while the window is in front, and does nothing beside a game.
 
@@ -415,8 +415,9 @@ What the player can notice, or what matters when both launchers work on one inst
   the end, so a crash or a full disk during a slot's first save leaves a folder without a version, in which the game
   finds no save either. `Get-SaveSlots` takes it for a broken save: no backup before any start from then on, backups
   that hold one are not offered, and an export is refused. Here the other slots are backed up, offered and exported,
-  with that folder as it is, and saves of another launcher with one are listed and imported. A folder with versions
-  of which none is complete still stops them, in both.
+  and saves of another launcher with one are listed and imported. A folder with versions of which none is complete
+  still stops them, in both. A slot that lost all its versions some other way looks the same, so the backups that
+  still hold it are replaced by newer ones over time, as long as another slot is good.
 - **What a save is.** *Restore Save Backup* and *Import Saves from Other Launchers* show for each story slot the title
   of the game's load menu, the completion, when it was saved and whether it is the autosave, read from the first 0x170
   bytes of the save. `jaxe.ps1` shows the names of the slots, and so does this launcher for a save that does not say.
@@ -434,8 +435,8 @@ What the player can notice, or what matters when both launchers work on one inst
   *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the
   front. The dock names the step, how many there are at most, and what it is doing. An ordinary Play hides the window
   as before.
-- **One backup of the saves for a Tune**, before its first step. `Start-Game` makes one at every step, and with three
-  kept, a Tune of three steps leaves none from before it.
+- **One backup of the saves for a Tune**, before its first step, or before the next one when that failed. `Start-Game`
+  makes one at every step, and with three kept, a Tune of three steps leaves none from before it.
 - **A step of Tune whose game ended by itself, or that was not in the world for 100 seconds within 7 minutes, cannot
   win.** Tune stops there, saves nothing and says which of the two it was. `Invoke-Tune` scores whatever the log has by
   then, so it can keep the settings of a game that crashed.

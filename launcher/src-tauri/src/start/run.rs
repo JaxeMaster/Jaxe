@@ -1,5 +1,6 @@
 //! `Start-Game`: everything between the press of Play and the running engine, in the order of `jaxe.ps1`.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -37,9 +38,9 @@ pub struct How {
     pub replay: bool,
     /// `-TuneInput`: the file with the scripted input.
     pub input: Option<PathBuf>,
-    /// `Backup-LaunchSave` runs. Not for the later steps of a Tune: only three backups are kept, so its starts alone
-    /// would push out every one from before it.
-    pub backup: bool,
+    /// `Backup-LaunchSave` is still to run, until it did without an error. Not for the later steps of a Tune: only three
+    /// backups are kept, so its starts alone would push out every one from before it.
+    pub backup: Cell<bool>,
 }
 
 impl How {
@@ -49,15 +50,15 @@ impl How {
             review: false,
             replay: false,
             input: None,
-            backup: true,
+            backup: Cell::new(true),
         }
     }
 
-    /// A step of Tune with its scripted input. `first`: the one before which the saves are copied.
-    pub fn tune(input: PathBuf, first: bool) -> Self {
+    /// A step of Tune with its scripted input. `backup`: no step before it copied the saves.
+    pub fn tune(input: PathBuf, backup: bool) -> Self {
         Self {
             input: Some(input),
-            backup: first,
+            backup: Cell::new(backup),
             ..Self::new(Run::Tune)
         }
     }
@@ -282,8 +283,8 @@ impl Basis {
             return Ok(None);
         }
         launch.write_notes(ctx, ui, how, has_flare, &self.addons)?;
-        if how.backup {
-            launch.back_up(ctx, ui);
+        if how.backup.get() {
+            how.backup.set(!launch.back_up(ctx, ui));
         }
         ui.check()?;
         Ok(Some(launch))

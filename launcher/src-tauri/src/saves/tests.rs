@@ -314,7 +314,7 @@ fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
     let saves = world.place.saves();
     let held = testing::unreadable(&saves);
     let results = [
-        backup_before_start(&world.test),
+        backup_before_start(&world.test).flatten(),
         install_bundled(&world.test),
         world.import(false, &Console),
     ];
@@ -335,7 +335,7 @@ fn a_slot_that_never_finished_a_save_stops_no_backup_export_or_restore_of_the_ot
     let account = account_in(&world.place.saves());
     unfinished(&account);
     let before = world.mine();
-    backup_before_start(&world.test).unwrap();
+    backup_before_start(&world.test).flatten().unwrap();
     assert_eq!(world.mine(), before);
 
     // The backup is offered, with the whole folder in it.
@@ -454,7 +454,7 @@ fn a_slot_with_an_incomplete_newest_version_is_backed_up_with_the_one_before() {
     let world = World::new("recovered-backup");
     let account = account_in(&world.place.saves());
     put(account.join("SARC0001~f3a9/v4/manifest"), "half");
-    backup_before_start(&world.test).unwrap();
+    backup_before_start(&world.test).flatten().unwrap();
     let backups = sources::backups(&world.place);
     assert_eq!(backups.len(), 1);
     let slots = slots::read(&account_in(&backups[0].path), false).unwrap();
@@ -483,7 +483,7 @@ fn saves_without_a_complete_slot_make_no_backup() {
         let test = install(name);
         let place = place(&test).unwrap();
         make(&account_in(&place.saves()));
-        backup_before_start(&test).unwrap();
+        backup_before_start(&test).flatten().unwrap();
         assert_eq!(sources::backups(&place).len(), 0, "{name}");
         assert!(!content(test.dir()).keys().any(|n| n.contains("save-")));
         let zip = test.dir().join("out.zip");
@@ -582,7 +582,7 @@ fn an_unknown_or_half_profile_is_never_replaced_by_another() {
             error
         );
         assert_eq!(place(&world.test).map(|_| ()), error);
-        assert_eq!(backup_before_start(&world.test), error);
+        assert_eq!(backup_before_start(&world.test).flatten(), error);
         assert_eq!(install_bundled(&world.test), error);
         assert_eq!(identity_list(&world.test) + &identity_name(&world.test), "");
         initialize_title(&world.test, TITLE).unwrap();

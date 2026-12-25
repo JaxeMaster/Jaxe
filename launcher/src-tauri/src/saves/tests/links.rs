@@ -41,7 +41,7 @@ fn a_backup_without_what_a_dead_link_shows_is_not_made_and_no_older_one_goes() {
     for at in 0..5 {
         let world = World::new("dead-backup");
         for _ in 0..3 {
-            backup_before_start(&world.test).unwrap();
+            backup_before_start(&world.test).flatten().unwrap();
         }
         let good = content(&world.place.auto());
         let part = &parts(&world)[at];
@@ -52,7 +52,7 @@ fn a_backup_without_what_a_dead_link_shows_is_not_made_and_no_older_one_goes() {
         }
         // With the drive back all of it is in the next one.
         plug_in(&world);
-        backup_before_start(&world.test).unwrap();
+        backup_before_start(&world.test).flatten().unwrap();
         let newest = &sources::backups(&world.place)[0].path;
         let whole = content(newest.parent().unwrap());
         assert!(good.keys().any(|name| name.ends_with("v3/0")));
@@ -291,7 +291,7 @@ fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
     let slot_folder = account_in(&world.place.saves()).join("SARC0001~f3a9");
     fs::rename(slot_folder.join("v3"), &shared).unwrap();
     link(&shared, &slot_folder.join("v3"));
-    backup::before_start(&world.place).unwrap();
+    backup::before_start(&world.place).flatten().unwrap();
     let made = &sources::backups(&world.place)[0];
     let copy = account_in(&made.path).join("SARC0001~f3a9/v3");
     assert!(!crate::files::is_link(&copy));

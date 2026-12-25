@@ -273,6 +273,26 @@ fn a_tune_takes_one_place_among_the_backups_of_the_saves_and_every_play_one() {
 }
 
 #[test]
+fn a_backup_that_failed_is_still_to_be_made() {
+    let test = place("start-backup-failed");
+    save(&test);
+    let ui = Script::default();
+    let how = How::tune(test.dir().join("input.txt"), true);
+    // Something is in the way of the first copy: the game starts all the same.
+    let taken = test.dir().join("local/jaxe/backups");
+    fs::write(&taken, "").unwrap();
+    assert!(launch(&test, &ui, &how).unwrap().is_some());
+    assert!(how.backup.get());
+
+    fs::remove_file(&taken).unwrap();
+    assert!(launch(&test, &ui, &how).unwrap().is_some());
+    assert!(!how.backup.get());
+    assert_eq!(backups(&test).len(), 1);
+    assert!(launch(&test, &ui, &how).unwrap().is_some());
+    assert_eq!(backups(&test).len(), 1);
+}
+
+#[test]
 fn a_declined_preview_leaves_everything_as_it_was() {
     for replay in [false, true] {
         let test = place(&format!("start-declined-{replay}"));

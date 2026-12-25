@@ -148,13 +148,15 @@ impl Launch {
         Ok(())
     }
 
-    /// `Backup-LaunchSave`, for the player's own saves.
-    pub(super) fn back_up(&self, ctx: &Ctx, ui: &dyn Ui) {
-        if !has(&self.plan.env, "JAXE_DATA_DIR") {
-            warn(ui, saves::backup_before_start(ctx), |why| {
-                text!("start.noBackup", &why)
-            });
+    /// `Backup-LaunchSave`, for the player's own saves. Whether nothing is left to copy.
+    pub(super) fn back_up(&self, ctx: &Ctx, ui: &dyn Ui) -> bool {
+        if has(&self.plan.env, "JAXE_DATA_DIR") {
+            return true;
         }
+        let result = saves::backup_before_start(ctx);
+        let done = result.is_ok();
+        warn(ui, result.flatten(), |why| text!("start.noBackup", &why));
+        done
     }
 
     pub(super) fn command(&self, ctx: &Ctx) -> io::Result<Command> {

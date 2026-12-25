@@ -169,7 +169,7 @@ fn a_restore_brings_everything_back_after_a_launcher_ended_in_the_middle_and_ano
         }
         // The next start, which has a save with a storage of its own for a player without any.
         install_bundled(&world.test).unwrap();
-        backup_before_start(&world.test).unwrap();
+        backup_before_start(&world.test).flatten().unwrap();
         let whole = |now: &Files| {
             ["saves/", "storage/"]
                 .iter()
@@ -207,7 +207,7 @@ fn a_backup_before_a_start_that_fails_anywhere_harms_neither_saves_nor_older_bac
             let (at, harm) = harm::pause();
             run(world);
             harm::plan(at, harm);
-            backup::before_start(&world.place)
+            backup::before_start(&world.place).flatten()
         },
         |world, harm, result, before| {
             assert_eq!(&world.mine(), before);
@@ -311,4 +311,28 @@ fn data_of_an_older_install_that_cannot_be_brought_over_leaves_the_shared_folder
             },
         );
     }
+}
+
+/// Tune tries a copy again that was not made. One that was made must not count as that, whatever went wrong after it:
+/// each further one pushes out another from before.
+#[test]
+fn a_backup_says_whether_it_was_made_when_an_older_one_cannot_go() {
+    let mut late = 0;
+    for at in 1.. {
+        let world = World::new("backup-fault");
+        for _ in 0..3 {
+            backup_before_start(&world.test).flatten().unwrap();
+        }
+        let newest = || sources::backups(&world.place)[0].path.clone();
+        let before = newest();
+        harm::plan(at, Harm::Forever);
+        let result = backup_before_start(&world.test);
+        if !harm::came() {
+            break;
+        }
+        assert_eq!(result.is_ok(), newest() != before, "{at}: {result:?}");
+        late += usize::from(matches!(result, Ok(Err(_))));
+    }
+    // The oldest one could not be moved away.
+    assert!(late > 0);
 }

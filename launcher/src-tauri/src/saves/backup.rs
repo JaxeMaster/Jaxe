@@ -14,16 +14,16 @@ use crate::ui::{Console, Done};
 /// How many backups of starts are kept.
 const KEPT: usize = 3;
 
-/// `Backup-LaunchSave`.
-pub fn before_start(place: &Place) -> Done {
+/// `Backup-LaunchSave`. Within: whether the older ones could be removed, once there is nothing left to copy.
+pub fn before_start(place: &Place) -> Done<Done> {
     let here = place.here();
     match fs::read_dir(place.saves()) {
         Err(_) if tree::is_dead(&place.saves()) => return Err(tree::unreachable(&place.saves())),
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Ok(())),
         // One that cannot be read is no reason to go on without a word.
         entries => {
             if entries?.next().is_none() {
-                return Ok(());
+                return Ok(Ok(()));
             }
         }
     }
@@ -41,14 +41,14 @@ pub fn before_start(place: &Place) -> Done {
     // along in the copy and does not stop the backup of the others.
     let account = stage.path().join("saves").join(place.account());
     if !account.is_dir() || slots::read(&account, false)?.is_empty() {
-        return Ok(());
+        return Ok(Ok(()));
     }
     if !stage.path().join("storage").is_dir() {
         tree::write(&stage.path().join(swap::NO_STORAGE), "")?;
     }
     let made = swap::new_backup(&base);
     stage.publish(&made)?;
-    rotate(&base, &made)
+    Ok(rotate(&base, &made))
 }
 
 /// Removes all but the newest. `made` stays whatever its name says: a clock that was set back gives it an older one.

@@ -152,12 +152,13 @@ pub fn install_bundled(ctx: &Ctx) -> Done {
     Ok(())
 }
 
-/// `Backup-LaunchSave`: a copy of the saves before each start. An error is a warning, the start goes on.
-pub fn backup_before_start(ctx: &Ctx) -> Done {
-    if title_id(ctx).is_some() {
-        backup::before_start(&place(ctx)?)?;
+/// `Backup-LaunchSave`: a copy of the saves before each start. An error is a warning, the start goes on. The
+/// one within comes after the copy was made.
+pub fn backup_before_start(ctx: &Ctx) -> Done<Done> {
+    match title_id(ctx) {
+        Some(_) => backup::before_start(&place(ctx)?),
+        None => Ok(Ok(())),
     }
-    Ok(())
 }
 
 /// `Initialize-BenchmarkSave`: a verified copy of the benchmark's save in `data`, a new folder. The error is the one to

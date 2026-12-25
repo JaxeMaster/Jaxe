@@ -175,28 +175,27 @@ struct Real<'a> {
     ctx: &'a Arc<Ctx>,
     ui: &'a dyn Ui,
     input: PathBuf,
-    /// No step has asked for its start yet.
-    first: AtomicBool,
+    /// No step has copied the saves yet.
+    backup: AtomicBool,
 }
 
 impl<'a> Real<'a> {
     fn new(ctx: &'a Arc<Ctx>, ui: &'a dyn Ui, input: PathBuf) -> Self {
-        let first = AtomicBool::new(true);
         Self {
             ctx,
             ui,
             input,
-            first,
+            backup: AtomicBool::new(true),
         }
     }
 
-    /// How the next step starts. Only the first one copies the saves: the game is closed before it can save, and each
-    /// further copy would push out one from before Tune.
-    fn how(&self) -> How {
-        How::tune(
-            self.input.clone(),
-            self.first.swap(false, Ordering::Relaxed),
-        )
+    /// Starts the next step. The saves are copied once, by the first step that can: the game is closed before it can
+    /// save, and each further copy would push out one from before Tune.
+    fn step<T>(&self, start: impl FnOnce(&How) -> T) -> T {
+        let how = How::tune(self.input.clone(), self.backup.load(Ordering::Relaxed));
+        let started = start(&how);
+        self.backup.store(how.backup.get(), Ordering::Relaxed);
+        started
     }
 }
 
@@ -207,7 +206,7 @@ impl Launcher for Real<'_> {
     }
 
     fn start(&self, settings: &Settings) -> Done<Option<(PathBuf, Box<dyn Game>)>> {
-        let started = start::start(self.ctx, self.ui, settings, &self.how())?;
+        let started = self.step(|how| start::start(self.ctx, self.ui, settings, how))?;
         Ok(started.map(|run| -> (PathBuf, Box<dyn Game>) {
             (run.log, Box::new(Engine::step(run.child)))
         }))
@@ -394,18 +393,23 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_step_of_a_tune_copies_the_saves() {
+    fn a_tune_copies_the_saves_once_and_tries_again_when_that_failed() {
         let test = testing::ctx("tune-backup-once");
         let ui = Script::default();
         let real = Real::new(&test.ctx, &ui, PathBuf::from("input.txt"));
-        let steps: Vec<_> = (0..4).map(|_| real.how()).collect();
-        let copies: Vec<_> = steps.iter().map(|how| how.backup).collect();
-        assert_eq!(copies, [true, false, false, false]);
-        assert!(steps.iter().all(
-            |how| how.run == Run::Tune && how.input.as_deref() == Some(Path::new("input.txt"))
-        ));
-        // The next Tune has a first step of its own.
-        assert!(Real::new(&test.ctx, &ui, PathBuf::new()).how().backup);
+        // A file is busy at the first step, and free at the second.
+        let copies = [false, true, true, true].map(|works| {
+            real.step(|how| {
+                assert_eq!(how.run, Run::Tune);
+                assert_eq!(how.input.as_deref(), Some(Path::new("input.txt")));
+                let asked = how.backup.get();
+                how.backup.set(asked && !works);
+                asked
+            })
+        });
+        assert_eq!(copies, [true, true, false, false]);
+        // The next Tune copies them again.
+        assert!(Real::new(&test.ctx, &ui, PathBuf::new()).step(|how| how.backup.get()));
     }
 
     #[test]
