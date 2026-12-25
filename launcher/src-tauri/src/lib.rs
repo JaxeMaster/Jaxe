@@ -57,6 +57,23 @@ fn is_preview() -> bool {
     cfg!(target_os = "macos") && std::env::var_os(ROOT_VARIABLE).is_none()
 }
 
+/// Tells the backend about files over the window. On its own thread, one after the other: the program the files come from
+/// waits for the window's answer.
+#[cfg(windows)]
+fn hear(app: tauri::AppHandle) -> impl Fn(tauri::DragDropEvent) + 'static {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for event in told {
+            if let Some(backend) = app.try_state::<Backend>() {
+                backend.drag(&event);
+            }
+        }
+    });
+    move |event| {
+        let _ = tell.send(event);
+    }
+}
+
 pub fn run() -> ExitCode {
     let words = std::env::args_os().skip(1);
     let words: Vec<_> = words
@@ -124,7 +141,11 @@ pub fn run() -> ExitCode {
                     app.handle().clone(),
                 ));
             }
-            window::create(app, &title, &theme, preview)?;
+            let _window = window::create(app, &title, &theme, preview)?;
+            #[cfg(windows)]
+            if !preview {
+                window::files::receive(&_window, hear(app.handle().clone()));
+            }
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -135,7 +156,8 @@ pub fn run() -> ExitCode {
                 ..
             }
             | RunEvent::ExitRequested { .. } => window::remember(app),
-            // Files over the window. The page does not listen for them: Rust picks what to do with the paths.
+            // Files over the window. The page does not listen for them: Rust picks what to do with the paths. On Windows
+            // they come from `window::files`.
             RunEvent::WindowEvent {
                 event: WindowEvent::DragDrop(event),
                 ..

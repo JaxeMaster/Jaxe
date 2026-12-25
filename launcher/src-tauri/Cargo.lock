@@ -1551,6 +1551,7 @@ dependencies = [
  "toml_edit",
  "ureq",
  "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "zip",
 ]

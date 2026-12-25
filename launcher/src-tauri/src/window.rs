@@ -1,5 +1,8 @@
 //! The window: its place on the screen, its colour before the page is drawn, and what it may navigate to.
 
+#[cfg(windows)]
+pub mod files;
+
 use std::path::PathBuf;
 
 use tauri::utils::config::Color;

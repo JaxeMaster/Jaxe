@@ -36,18 +36,24 @@ ureq = { version = "3", default-features = false, features = ["native-tls-no-def
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-# Only for COM, which windows-sys has no interfaces for: the questions to WMI, the desktop shortcut and the background
-# transfers. Tauri uses the same version.
+# Only for COM, which windows-sys has no interfaces for: the questions to WMI, the desktop shortcut, the background
+# transfers and files dropped on the window. Tauri uses the same version.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Networking_BackgroundIntelligentTransferService",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Rpc",
+    "Win32_System_SystemServices",
     "Win32_System_Variant",
     "Win32_System_Wmi",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+# `windows::core::implement` names it.
+windows-core = "0.62"
 # Message boxes and file pickers without the launcher's window. The dialog plugin uses the same.
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 windows-sys = { version = "0.61", features = [

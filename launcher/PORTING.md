@@ -482,10 +482,11 @@ What the player can notice, or what matters when both launchers work on one inst
   that question or the editor.
 - **Add Mod** on the *Mods* page, or a `.dll`, `.asi` or `.zip` dropped on the window, adds a mod of the player's own to
   `<install>\mods`. While a file is dragged over the window a sign says what dropping it does. Windows blocks a drag
-  from Explorer onto a launcher that was started as administrator; the button still works there. `jaxe.ps1` has no such
-  thing: there the file is copied by hand. The file is copied to `<install>\addons\jaxe-mod-add-*` first and shown with
-  its size, version, product and SHA-256, and with what it would replace; it is added after a tick and a click, whole or
-  not at all, and never while the game runs. Files of VISE, Kerosene, multiplayer and the catalogue's mods,
+  from Explorer onto a launcher that was started as administrator; the button still works there. The launcher takes only
+  copies: the drop target of `wry` leaves the answer to a drop open, which a program could read as a move and delete its
+  file, so `src/window/files.rs` takes its place. `jaxe.ps1` has no such thing: there the file is copied by hand. The
+  file is copied to `<install>\addons\jaxe-mod-add-*` first and shown with its size, version, product and SHA-256, and
+  with what it would replace; it is added after a tick and a click, whole or not at all, and never while the game runs. Files of VISE, Kerosene, multiplayer and the catalogue's mods,
   `quicksave.dll` and `order.ini` are refused, and so are mods the order cannot name (with `=` or `,`, or with `#`, `;`
   or a space at the start), names with letters that cannot be seen, and zips more than 32 folders deep. `mods\order.ini`
   stays the only switch, as in `jaxe.ps1`: nothing is moved to a folder for mods that are off.
