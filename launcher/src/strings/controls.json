@@ -7,6 +7,7 @@
   "controls.keyboard": "Keyboard and mouse",
   "controls.controller": "Controller",
   "controls.about": "Pick a key to change it, or + to add another one. Changes are saved at once and count from the game's next start.",
+  "controls.scheme": "The actions here are those of the game's Default control scheme. With another one, such as Classic, some keys do something else, for example crouch instead of sprint. You can choose it in the game's settings, under Control Scheme.",
   "controls.search": "Search actions or keys...",
   "controls.none": "No action and no key matches.",
   "controls.count.one": "1 action found.",

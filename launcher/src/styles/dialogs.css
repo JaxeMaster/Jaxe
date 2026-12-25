@@ -121,6 +121,10 @@
   line-height: var(--l18);
 }
 
+.guide > .note {
+  margin-bottom: var(--s14);
+}
+
 .guide-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -173,7 +173,7 @@ export function keyboardView(app: App): View {
   }
 
   return {
-    element: h("div", {}, h("p", { class: "keys-about" }, t("controls.about")), warnings, h("div", { class: "keys-tools" }, input, reset), count, ...own.map(({ view }) => view.element), mouseSection.element),
+    element: h("div", {}, h("p", { class: "keys-about" }, t("controls.about")), note(t("controls.scheme")), warnings, h("div", { class: "keys-tools" }, input, reset), count, ...own.map(({ view }) => view.element), mouseSection.element),
     sync,
   };
 }

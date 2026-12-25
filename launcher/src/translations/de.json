@@ -120,6 +120,7 @@
   "btn.install": "Installieren",
   "btn.update": "Aktualisieren",
   "controls.about": "Klicke auf eine Taste, um sie zu ändern, oder auf +, um eine weitere hinzuzufügen. Änderungen werden sofort gespeichert und gelten ab dem nächsten Start des Spiels.",
+  "controls.scheme": "Die Aktionen hier gelten für das Steuerungsschema Default des Spiels. Mit einem anderen, etwa Classic, tun manche Tasten etwas anderes, zum Beispiel ducken statt sprinten. Du wählst es in den Einstellungen des Spiels unter Control Scheme.",
   "controls.act.A": "Springen, klettern, bestätigen",
   "controls.act.A.about": "A am Controller.",
   "controls.act.AircraftFire": "Waffen abfeuern",

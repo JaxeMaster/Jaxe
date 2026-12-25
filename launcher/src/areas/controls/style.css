@@ -15,6 +15,10 @@
   line-height: var(--l19);
 }
 
+.keys-about + .note {
+  margin-bottom: var(--s14);
+}
+
 .keys-notes {
   display: grid;
   gap: var(--s12);

@@ -10,6 +10,7 @@ import { icon } from "../icons/index.ts";
 import { t } from "../state/i18n.ts";
 import { schema } from "../state/schema.ts";
 import { withSwitch } from "../state/values.ts";
+import { note } from "./parts.ts";
 
 /** Whether the player has other keys in the game than the ones in the guide. With a file it cannot read it has those. */
 function hasOwnKeys({ facts: { known } }: App): boolean {
@@ -25,7 +26,7 @@ export function openKeybindsGuide(app: App): void {
     return h("section", { class: "card guide-card" }, h("h3", {}, t(`g.${title}`)), list);
   });
   // The first two cards on the left, as in the PowerShell launcher.
-  const body = h("div", { class: "guide", attrs: { tabindex: 0 } }, h("p", { class: "guide-note" }, t(hasOwnKeys(app) ? "controls.guideOwn" : "ctl.note")), h("div", { class: "guide-columns" }, h("div", {}, ...cards.slice(0, 2)), h("div", {}, ...cards.slice(2))));
+  const body = h("div", { class: "guide", attrs: { tabindex: 0 } }, h("p", { class: "guide-note" }, t(hasOwnKeys(app) ? "controls.guideOwn" : "ctl.note")), note(t("controls.scheme")), h("div", { class: "guide-columns" }, h("div", {}, ...cards.slice(0, 2)), h("div", {}, ...cards.slice(2))));
   void openDialog({
     title: t("ctl.title"),
     width: 980,
