@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { afterEach, test } from "node:test";
+import { followSwitches, mods } from "../src/areas/addons/catalog.ts";
+import { withMenuKey } from "../src/areas/addons/rules.ts";
+import { adjust, hint, helpParagraphs, setLanguage, t } from "../src/state/i18n.ts";
+import { rows, schema } from "../src/state/schema.ts";
+import { Settings } from "../src/state/settings.ts";
+
+afterEach(() => setLanguage("English"));
+
+test("every community mod of the catalogue has its switch on the Mods page", () => {
+  for (const { key } of mods) assert.equal(rows.get(key)?.section.title, "Community mods", key);
+  const others = schema.pages.find((page) => page.key === "Mods").sections.at(-1).rows.map(({ key }) => key);
+  assert.deepEqual(others.filter((key) => !mods.some((mod) => mod.key === key)), ["AddAutoUpdate"]);
+});
+
+test("the mod menu's texts name the key that opens it now, in every language", async () => {
+  let key;
+  for (const text of ["lbl.ModMenu", "help.ModMenu"]) adjust(text, (own) => withMenuKey(text, own, key));
+  for (const { name } of schema.languages) {
+    await setLanguage(name);
+    for (key of [undefined, "F5", "$&"]) {
+      const shown = key ?? "Insert";
+      assert.ok(t("lbl.ModMenu").includes(`(VISE, ${shown})`), `${name}: ${t("lbl.ModMenu")}`);
+      const help = helpParagraphs("ModMenu").join("\n");
+      assert.ok(help.includes(shown), `${name}: ${help}`);
+      assert.equal(help.includes("Insert"), shown === "Insert", name);
+    }
+  }
+  await setLanguage("English");
+  key = "Home";
+  assert.equal(hint("ModMenu"), "VISE mod menu and script extender (third-party, MIT; downloaded once).");
+  assert.equal(t("lbl.Kerosene"), "Kerosene menu (F12)");
+});
+
+/** An app whose mods are the ones given; what it was asked for is in `asked`. */
+function appWith(installed, out = null) {
+  const values = Object.fromEntries(mods.map(({ key }) => [key, "Off"]));
+  let serial = 1;
+  const settings = new Settings({ serial, state: "ready", values }, async (changes) => ({ serial: ++serial, state: "ready", values: Object.assign(values, changes) }));
+  const asked = [];
+  let ends = [];
+  const app = {
+    settings,
+    run: async (name, { key }) => (assert.equal(name, "addons.mod"), { key, version: installed.includes(key) ? "v1" : "", out }),
+    job: (name, { key }) => new Promise((resolve) => (asked.push(`${name} ${key}`), ends.push(resolve))),
+    toast: (text) => asked.push(text),
+  };
+  const later = () => new Promise((resolve) => setTimeout(resolve));
+  const end = async () => (ends.shift()(true), await later());
+  return { app, asked, later, end };
+}
+
+test("a mod that is turned on is fetched when it is missing, one after the other", async () => {
+  const { app, asked, later, end } = appWith(["AddProne"]);
+  const stop = new AbortController();
+  followSwitches(app, stop.signal);
+  app.settings.edit({ AddProne: "On", AddEmotes: "On", AddGarage: "On", AddViceNet: "On", Kerosene: "On" });
+  app.settings.edit({ AddHustling: "Off" });
+  await later();
+  assert.deepEqual(asked, ["addons.update AddEmotes"]);
+  // Not wanted any more by the time it is its turn.
+  app.settings.edit({ AddGarage: "Off" });
+  await end();
+  assert.deepEqual(asked, ["addons.update AddEmotes", "addons.update AddViceNet"]);
+  await end();
+
+  // Another program's change of the file does not start a download, nor does anything once the window is gone.
+  app.settings.receive({ serial: 99, state: "ready", values: { ...app.settings.values, AddLeonida: "On" } });
+  stop.abort();
+  app.settings.edit({ AddContractor: "On" });
+  await later();
+  assert.equal(asked.length, 2);
+});
+
+test("a mod that is there but stays out of the game says why when it is turned on", async () => {
+  const { app, asked, later } = appWith(["AddEmotes"], { key: "addons.out.vise", args: [] });
+  const stop = new AbortController();
+  followSwitches(app, stop.signal);
+  app.settings.edit({ AddEmotes: "On" });
+  await later();
+  stop.abort();
+  assert.deepEqual(asked, ["VI Emotes stays out of the game for now: it needs Mod menu (VISE) on."]);
+});

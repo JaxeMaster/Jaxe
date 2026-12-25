@@ -1,0 +1,152 @@
+/* Community mods: the version and its button stand beside the row's switch, and what keeps a mod out under both. */
+.addons-mod {
+  display: contents;
+}
+
+.row:has(> .addons-mod) {
+  grid-template: "text get control more" auto "out out out out" auto "help help help help" auto / minmax(0, 1fr) auto auto auto;
+}
+
+/* So that the buttons stand under each other beside "On" and "Off". */
+.row:has(> .addons-mod) .toggle-text {
+  min-width: 24px;
+}
+
+.addons-get {
+  position: relative;
+  display: flex;
+  align-items: center;
+  grid-area: get;
+  gap: 12px;
+  margin-right: 16px;
+}
+
+.addons-get .button {
+  min-width: 84px;
+}
+
+/* The row gets nearly the button's colour under the pointer. */
+.row:hover .addons-get .button:not(:hover) {
+  background: var(--surface3);
+}
+
+.row:hover .addons-get .button:hover:enabled {
+  background: color-mix(in srgb, var(--surface3), var(--text) 8%);
+}
+
+.addons-version {
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+
+.addons-out {
+  position: relative;
+  grid-area: out;
+  margin-top: 8px;
+}
+
+/* The same places at which a row's name goes above its control in small.css. */
+@container body (860px <= width < 980px) {
+  .with-help:not(.hide-help) .row:has(> .addons-mod) {
+    grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .with-help:not(.hide-help) .row:has(> .addons-mod) > .row-control {
+    margin-top: 12px;
+  }
+
+  .with-help:not(.hide-help) .addons-get {
+    margin: 12px 0 0 16px;
+  }
+}
+
+@container body (width < 700px) {
+  .row:has(> .addons-mod) {
+    grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .row:has(> .addons-mod) > .row-control {
+    margin-top: 12px;
+  }
+
+  .addons-get {
+    margin: 12px 0 0 16px;
+  }
+}
+
+/* Mod Order */
+.addons-order-body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.addons-about {
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.addons-order {
+  min-height: 0;
+  flex: 0 1 auto;
+  margin: 0;
+  padding: 6px 8px 6px 18px;
+  overflow: hidden auto;
+  list-style: none;
+}
+
+.addons-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
+  gap: 12px;
+  padding: 7px 0;
+}
+
+.addons-line + .addons-line {
+  border-top: 1px solid var(--line);
+}
+
+.addons-line .check {
+  position: relative;
+}
+
+.addons-name {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.addons-moves {
+  display: flex;
+}
+
+.addons-moves [aria-disabled="true"] {
+  opacity: 0.35;
+}
+
+.addons-up .icon {
+  transform: rotate(180deg);
+}
+
+.addons-told {
+  min-height: 18px;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+@container dialog (width < 540px) {
+  .addons-line {
+    grid-template: "name moves" auto "needs needs" auto / minmax(0, 1fr) auto;
+    gap: 6px 12px;
+  }
+
+  .addons-line > .text {
+    grid-area: needs;
+  }
+}

@@ -2,6 +2,8 @@
 
 mod command;
 mod engine;
+#[cfg(test)]
+mod f10;
 mod follow;
 mod game_settings;
 mod history;
@@ -32,7 +34,7 @@ use crate::launch::Run;
 use crate::settings::Settings;
 use crate::store::SaveError;
 use crate::ui::{Done, Ui};
-use crate::{job, saves, text};
+use crate::{job, saves, text, title};
 
 pub use engine::{runs_old_engine, select_engine, use_engine, wants_package};
 pub use follow::Game;
@@ -46,19 +48,42 @@ pub fn ready(ctx: &Ctx, ui: &dyn Ui, settings: &Settings) -> Done<bool> {
     Ok(follow::ready_with(ctx, ui, settings, &engine)?.is_some())
 }
 
-/// Keeps settings of a start in `jaxe.ini`. Without the file there is nothing to keep them in.
-fn save(ctx: &Ctx, changes: &[(String, String)]) -> Done {
+/// Keeps settings of a start in `jaxe.ini`, which is made when there is none, as `Save-Settings` does.
+fn save(ctx: &Ctx, changes: &[(impl AsRef<str>, impl AsRef<str>)]) -> Done {
     let changes: Vec<_> = changes
         .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .map(|(k, v)| (k.as_ref(), v.as_ref()))
         .collect();
     if changes.is_empty() {
         return Ok(());
     }
-    match ctx.change(&changes) {
-        Ok(_) | Err(SaveError::Missing) => Ok(()),
-        Err(SaveError::Busy) => Err(text!("app.saveBusy").into()),
-        Err(SaveError::Refused | SaveError::Failed) => Err(text!("app.saveFailed").into()),
+    let saved = match ctx.change(&changes) {
+        Err(SaveError::Missing) => make(ctx, &changes),
+        result => result.map(drop),
+    };
+    saved.map_err(|error| match error {
+        SaveError::Busy => text!("app.saveBusy").into(),
+        _ => text!("app.saveFailed").into(),
+    })
+}
+
+/// A `jaxe.ini` with the settings a launcher without one has, and these.
+fn make(ctx: &Ctx, changes: &[(&str, &str)]) -> Result<(), SaveError> {
+    let mut settings = ctx.settings();
+    if let Some((dir, _)) = title::current(&ctx.install, &settings) {
+        settings.set("GameDir", &dir.to_string_lossy());
+    }
+    for (key, value) in changes {
+        settings.set(key, value);
+    }
+    match ctx.store.create(&settings) {
+        Ok(snapshot) => {
+            ctx.show_settings(&snapshot);
+            Ok(())
+        }
+        // Something else made one in the meantime.
+        Err(SaveError::Busy) => ctx.change(changes).map(drop),
+        Err(error) => Err(error),
     }
 }
 

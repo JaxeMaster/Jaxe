@@ -92,7 +92,7 @@ pub fn import(place: &Place, from: &Path, restore: bool, ui: &dyn Ui) -> Done<Im
     ]
     .map(|folder| folder.join("saves"))
     .into_iter()
-    .find(|saves| saves.is_dir())
+    .find(|saves| saves.is_dir() || tree::is_dead(saves))
     .unwrap_or_else(|| base.clone());
     if tree::is_inside(&saves, &place.saves()) {
         return Err(text!("saves.isActive").into());
@@ -128,7 +128,7 @@ pub fn import(place: &Place, from: &Path, restore: bool, ui: &dyn Ui) -> Done<Im
     if slots.is_empty() || !restore && !story {
         return Err(text!("saves.noStory").into());
     }
-    if let Some(storage) = storage.filter(|storage| storage.is_dir()) {
+    if let Some(storage) = storage.filter(|s| s.is_dir() || tree::is_dead(s)) {
         source.check(&storage)?;
         tree::copy(&storage, &stage.path().join("storage"), links, ui)?;
     }
@@ -147,7 +147,7 @@ fn beside_program(program: &Path, title: &str) -> Done<PathBuf> {
         .skip(1)
         .take(2)
         .map(|folder| folder.join("data").join(title))
-        .find(|data| data.join("saves").exists());
+        .find(|data| tree::is_there(&data.join("saves")));
     Ok(found.ok_or_else(|| text!("saves.noneBeside"))?)
 }
 
@@ -222,6 +222,9 @@ fn unpack(zip: &Path, to: &Path) -> Done {
     let mut archive = zip::ZipArchive::new(File::open(zip)?).map_err(io::Error::from)?;
     if archive.len() > MOST {
         return Err(text!("saves.tooMany").into());
+    }
+    if files::has_name_twice(zip, &archive)? {
+        return Err(text!("saves.badZip").into());
     }
     let mut names = HashSet::new();
     let mut times = vec![];

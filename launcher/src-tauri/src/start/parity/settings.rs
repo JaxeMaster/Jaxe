@@ -197,6 +197,7 @@ fn the_games_settings_are_written_as_jaxe_ps1_writes_them() {
             tune,
             old_engine: false,
             window,
+            unsaved: &[],
         };
         let (mut game, mut settings) = (left.game.clone(), left.settings.clone());
         match (recovery, preview) {

@@ -37,6 +37,8 @@ pub struct Launch {
     pub(super) hardware: Hardware,
     pub(super) engine_hash: String,
     pub(super) recovery: Option<Recovery>,
+    /// The settings F10 changed that `jaxe.ini` could not take.
+    pub(super) unsaved: Vec<&'static str>,
     /// The line of the flicker test for the log.
     pub(super) flicker: Option<String>,
     /// Belongs into the history.
@@ -58,31 +60,38 @@ impl Launch {
         let own_data = PathBuf::from(self.plan.env.text("JAXE_DATA_DIR"));
         let data = saves::data_root(ctx);
         let bench = how.run.is_bench();
-        let files = Files::new(if bench { &own_data } else { &data }, &title.id);
+        // Without an id the game has no folder there, and its files would end up in that of all games.
+        let files = (!title.id.is_empty())
+            .then(|| Files::new(if bench { &own_data } else { &data }, &title.id));
         let rules = Rules {
             hardware: &self.hardware,
             tune: how.is_tune(),
             old_engine: self.engine != ctx.install.engine(),
             window: !ctx.options.no_gui,
+            unsaved: &self.unsaved,
         };
         if how.review || how.replay {
             let mut shown = self.plan.clone();
             shown.env = self.env.clone();
-            shown.game = match once {
-                true => game_settings::plain_values(&shown.game),
-                false => files.preview(&shown.game, &self.settings, &rules)?,
+            shown.game = match &files {
+                None => shown.game,
+                Some(_) if once => game_settings::plain_values(&shown.game),
+                Some(files) => files.preview(&shown.game, &self.settings, &rules)?,
             };
             if !confirm(ctx, ui, &self.hardware, &self.settings, &shown, self) {
                 return Ok(false);
             }
         }
+        let Some(files) = files else {
+            return Ok(true);
+        };
         if once {
             files.write_recovery(&self.plan.game)?;
         } else {
             let (game, settings) = (&mut self.plan.game, &mut self.settings);
             files.write(ctx, game, settings, &rules, !bench)?;
         }
-        if !bench && !own_data.as_os_str().is_empty() && !title.id.is_empty() {
+        if !bench && !own_data.as_os_str().is_empty() {
             // Into a data folder of the player's own only when the game was there before.
             let to = Files::new(&own_data, &title.id).settings();
             if to.parent().is_some_and(Path::is_dir)
@@ -209,8 +218,7 @@ impl Launch {
             });
         }
         if self.plan.capture_once {
-            let off = [("CrashData".to_owned(), "Off".to_owned())];
-            warn(ui, super::save(ctx, &off), |why| {
+            warn(ui, super::save(ctx, &[("CrashData", "Off")]), |why| {
                 text!("start.captureStays", &why)
             });
         }

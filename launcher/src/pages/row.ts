@@ -77,6 +77,7 @@ export function settingRow(app: App, row: Row): View {
   });
   const dot = h("span", { class: "dot", attrs: { role: "img", "aria-label": t("ui.changed") } });
   setTip(dot, t("ui.changed"));
+  const name = h("span", { attrs: { id: label } });
   const line = h("p", { class: "row-hint", attrs: { id: about } });
 
   const own = rowHelp(app, row.key);
@@ -85,7 +86,7 @@ export function settingRow(app: App, row: Row): View {
   const element = h(
     "div",
     { class: "row", attrs: { "data-key": row.key }, onpointerenter: () => app.describe(row.key), onfocusin: () => app.describe(row.key) },
-    h("div", { class: "row-text" }, h("div", { class: "row-name" }, dot, h("span", { attrs: { id: label } }, t(`lbl.${row.key}`))), line),
+    h("div", { class: "row-text" }, h("div", { class: "row-name" }, dot, name), line),
     h("div", { class: "row-control" }, input.element),
     own.more,
     own.help,
@@ -102,6 +103,7 @@ export function settingRow(app: App, row: Row): View {
       const { enabled, why } = availability(row, world);
       const text = why ? t(why) : hint(row.key);
       dot.hidden = !isChanged(row, world);
+      name.textContent = t(`lbl.${row.key}`);
       line.textContent = text;
       line.hidden = !text;
       input.show(shown(row, world), choices(row, values));

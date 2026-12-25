@@ -9,6 +9,7 @@ use chrono::{Local, TimeDelta};
 use regex::Regex;
 
 use crate::addons::Prepared;
+use crate::cli::Options;
 use crate::ctx::Ctx;
 use crate::hardware::Hardware;
 use crate::hardware::engine::{FLARE, knows};
@@ -23,7 +24,7 @@ use crate::{addons, files, fixes, neural, saves, shaders};
 use super::command::{Launch, arguments, environment, has};
 use super::recovery::{self, Recovery};
 use super::sync::sync;
-use super::{follow, irradiance, pads, recipe, use_engine};
+use super::{follow, irradiance, pads, recipe, select_engine, use_engine};
 
 /// How `Start-Game` is asked to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,8 +68,9 @@ pub struct Started {
     pub(super) recovery: Option<Recovery>,
 }
 
-/// `Start-Game`, with the settings given, which need not be the saved ones. `None` when the player chose not to start.
-/// Play goes through the action `start.play`; Tune and the benchmark call this and keep the child themselves.
+/// `Start-Game`. `None` when the player chose not to start. Play goes through the action `start.play`; Tune and the
+/// benchmark call this and keep the child themselves. Their settings need not be the saved ones; Play takes over what is
+/// saved until it starts.
 pub fn start(ctx: &Arc<Ctx>, ui: &dyn Ui, settings: &Settings, how: &How) -> Done<Option<Started>> {
     match prepare(ctx, ui, settings, how)? {
         Some(launch) => ctx.game.lend(ctx, how.run, || launch.go(ctx, ui)).map(Some),
@@ -102,6 +104,8 @@ pub(super) struct Basis {
     pub addons: Prepared,
     pub engine_hash: String,
     pub recovery: Option<Recovery>,
+    /// The settings F10 changed that `jaxe.ini` could not take.
+    pub unsaved: Vec<&'static str>,
 }
 
 impl Basis {
@@ -109,8 +113,12 @@ impl Basis {
     fn new(ctx: &Arc<Ctx>, ui: &dyn Ui, settings: &Settings, how: &How) -> Done<Option<Self>> {
         let install = &ctx.install;
         let mut settings = settings.clone();
+        if how.is_play() && ctx.store.known().is_none() {
+            // The defaults would be written over what the player changed in F10.
+            return Err(text!("app.unreadable").into());
+        }
         check_profile(ctx, &settings, how)?;
-        let hardware = ctx.machine.for_rules(&settings);
+        let mut hardware = ctx.machine.for_rules(&settings);
         if how.replay {
             if ctx.options.no_gui || !how.is_play() || newer(&install.engine()).is_file() {
                 return Err(text!("start.playFirst").into());
@@ -121,13 +129,7 @@ impl Basis {
             if let Some(problem) = ctx.machine.test_problem() {
                 return Err(problem.into());
             }
-            // Only for this start. The saved settings stay.
-            for (key, value) in [
-                ("Engine", "Auto"),
-                ("Profile", "RX 6000"),
-                ("ModMenu", "On"),
-                ("StreamBudget", "Auto"),
-            ] {
+            for (key, value) in only_now(&ctx.options) {
                 settings.set(key, value);
             }
         }
@@ -144,15 +146,15 @@ impl Basis {
             follow::look(ctx);
         }
         finish_update(&engine)?;
-        // MERGE: `addons::prepare_run(ctx, ui, &settings, how.run.is_bench())` of the add-ons area.
-        let addons = addons::prepare(ctx, ui, &settings)?;
+        let addons = addons::prepare_run(ctx, ui, &settings, how.run.is_bench())?;
         if !how.is_tune() {
             shaders::initialize_cache(ctx, ui)?;
         }
+        let mut unsaved = vec![];
         if how.is_play() && !how.replay {
-            for (key, value) in sync(ctx).unwrap_or_default() {
-                settings.set(key, value);
-            }
+            (settings, unsaved) = after_f10(ctx, &settings, &engine);
+            check_profile(ctx, &settings, how)?;
+            hardware = ctx.machine.for_rules(&settings);
         }
         let engine_hash = files::sha256(&engine).unwrap_or_else(|_| "unknown".to_owned());
         let can_recover =
@@ -173,6 +175,7 @@ impl Basis {
             addons,
             engine_hash,
             recovery,
+            unsaved,
         }))
     }
 
@@ -193,7 +196,13 @@ impl Basis {
         if let Some(input) = &how.input {
             plan.env.set("JAXE_INPUT_SCRIPT", input.display());
         }
-        addons::set_story_quicksave(ctx, &mut plan.env, &settings, self.addons.vise_wanted);
+        addons::set_story_quicksave(
+            ctx,
+            &mut plan.env,
+            &settings,
+            how.run.is_bench(),
+            self.addons.vise_wanted,
+        );
         if (options.irradiance_limit || plan.env.text("JAXE_RADEON_LIGHTING") == "1")
             && !has_radeon_lighting(&install.bin().join("shader-replace"))
         {
@@ -252,6 +261,7 @@ impl Basis {
             hardware,
             engine_hash: self.engine_hash,
             recovery: self.recovery,
+            unsaved: self.unsaved,
             flicker,
         };
         if !launch.write_game_settings(ctx, ui, how, &self.title, once)? {
@@ -262,6 +272,45 @@ impl Basis {
         ui.check()?;
         Ok(Some(launch))
     }
+}
+
+/// What the command line changes for one start. The saved settings stay.
+fn only_now(options: &Options) -> &'static [(&'static str, &'static str)] {
+    if options.rx6700_test {
+        &[
+            ("Engine", "Auto"),
+            ("Profile", "RX 6000"),
+            ("ModMenu", "On"),
+            ("StreamBudget", "Auto"),
+        ]
+    } else if options.irradiance_limit {
+        &[("Engine", "Newest")]
+    } else {
+        &[]
+    }
+}
+
+/// The settings of a Play with F10's changes, and which of them `jaxe.ini` could not take. All are read again: the
+/// window takes over F10's changes too, beside this start, and the player may have changed something there.
+pub(super) fn after_f10(
+    ctx: &Ctx,
+    before: &Settings,
+    engine: &Path,
+) -> (Settings, Vec<&'static str>) {
+    let unsaved = sync(ctx).unwrap_or_default();
+    let mut settings = ctx.settings();
+    for (key, value) in unsaved.iter().chain(only_now(&ctx.options)) {
+        settings.set(key, value);
+    }
+    // The game's folder and the engine are chosen and checked. Another pick is for the next start.
+    settings.set("GameDir", before.get("GameDir"));
+    let hardware = ctx.machine.for_rules(&settings);
+    if select_engine(&ctx.install, &hardware, &settings, Run::Play) != engine {
+        for key in ["Engine", "ProfileRules"] {
+            settings.set(key, before.get(key));
+        }
+    }
+    (settings, unsaved.into_iter().map(|(key, _)| key).collect())
 }
 
 /// A diagnostic start, which always runs the newest engine.

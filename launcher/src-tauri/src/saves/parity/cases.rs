@@ -1,10 +1,9 @@
 //! The folders and steps that `jaxe.ps1` and this launcher get.
 
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::super::tests::{TITLE, account_in, content, manifest, put, slot};
+use super::super::tests::{TITLE, account_in, link, manifest, put, same_names, slot, zip_of};
 
 pub const FIRST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 pub const SECOND: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -66,20 +65,6 @@ fn theirs(folder: &Path) {
 fn both(dir: &Path) {
     mine(dir);
     theirs(&dir.join("other/data").join(TITLE));
-}
-
-fn zip(from: &Path, to: &Path) {
-    let options = zip::write::SimpleFileOptions::default();
-    let time = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
-    let mut zip = zip::ZipWriter::new(File::create(to).unwrap());
-    for (name, data) in content(from) {
-        if let Some(data) = data {
-            zip.start_file(name, options.last_modified_time(time))
-                .unwrap();
-            zip.write_all(&data).unwrap();
-        }
-    }
-    zip.finish().unwrap();
 }
 
 fn profile(dir: &Path, id: &str, name: &str) {
@@ -169,7 +154,7 @@ pub fn cases() -> Vec<Case> {
             "import-zip",
             |d| {
                 both(d);
-                zip(&d.join("other"), &d.join("other.zip"));
+                zip_of(&d.join("other"), &d.join("other.zip"));
             },
             &["import @/other.zip"],
         ),
@@ -181,7 +166,7 @@ pub fn cases() -> Vec<Case> {
                 slot(&loose, "SARC0100", 7, "all done");
                 slot(&loose, "Player", 7, "player");
                 put(d.join("preset/some/readme.txt"), "hello");
-                zip(&d.join("preset"), &d.join("preset.zip"));
+                zip_of(&d.join("preset"), &d.join("preset.zip"));
                 fs::remove_dir_all(d.join("preset")).unwrap();
             },
             &["import @/preset.zip", "backups"],
@@ -192,7 +177,7 @@ pub fn cases() -> Vec<Case> {
                 mine(d);
                 slot(&d.join("preset/a/slots"), "SARC0100", 7, "all done");
                 put(d.join("preset/b/Storage/state"), "preset");
-                zip(&d.join("preset"), &d.join("preset.zip"));
+                zip_of(&d.join("preset"), &d.join("preset.zip"));
             },
             &["import @/preset.zip", "import @/preset"],
         ),
@@ -334,7 +319,7 @@ pub fn cases() -> Vec<Case> {
                 put(data(d).join("settings.ini"), "choices");
                 slot(&d.join("preset"), "SARC0000", 1, "start");
                 fs::create_dir_all(d.join("jaxe/saves")).unwrap();
-                zip(&d.join("preset"), &d.join("jaxe/saves/start.zip"));
+                zip_of(&d.join("preset"), &d.join("jaxe/saves/start.zip"));
             },
             &["bundled", "bundled"],
         ),
@@ -600,6 +585,55 @@ pub fn cases() -> Vec<Case> {
                 put(data(d).join("settings.ini.old"), "older");
             },
             &["reset-game"],
+        ),
+        loose(
+            "import-zip-with-a-name-twice",
+            |d| {
+                both(d);
+                let from = d.join("other/data").join(TITLE);
+                put(from.join("storage/other"), "other");
+                zip_of(&from, &d.join("twice.zip"));
+                same_names(&d.join("twice.zip"), "storage/state", "storage/other");
+            },
+            &["import @/twice.zip"],
+        ),
+        loose(
+            "dead-link",
+            |d| {
+                mine(d);
+                let old = "local/jaxe/backups/7952987A/auto/save-20200101-000000-000/saves/x";
+                put(d.join(old), "old");
+                let account = account_in(&data(d).join("saves"));
+                link(&d.join("unplugged"), &account.join("SARC0002~f3a9"));
+            },
+            &["backup", "backup", "export @/out.zip"],
+        ),
+        loose(
+            "dead-storage",
+            |d| {
+                mine(d);
+                fs::remove_dir_all(data(d).join("storage")).unwrap();
+                link(&d.join("unplugged"), &data(d).join("storage"));
+            },
+            &["backup", "backup"],
+        ),
+        case(
+            "export-linked-saves",
+            |d| {
+                mine(d);
+                fs::rename(data(d).join("saves"), d.join("moved")).unwrap();
+                link(&d.join("moved"), &data(d).join("saves"));
+            },
+            &["export @/out.zip"],
+        ),
+        loose(
+            "export-linked-storage",
+            |d| {
+                mine(d);
+                fs::rename(data(d).join("storage"), d.join("moved")).unwrap();
+                link(&d.join("moved"), &data(d).join("storage"));
+            },
+            &["export @/out.zip"],
         ),
         loose("held", both, &["import @/other/data", "export @/out.zip"]),
     ]

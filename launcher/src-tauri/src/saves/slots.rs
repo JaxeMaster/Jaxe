@@ -54,13 +54,15 @@ pub fn walk(path: &Path, links: Links, mut see: impl FnMut(&Path) -> bool) -> io
     Ok(whole)
 }
 
-/// The folders in a folder by name, and whether each is a link.
+/// The folders in a folder by name, and whether each is a link. A dead link is one of them, as for the script: there is
+/// something, and who looks into it gets the error.
 fn folders_in(path: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     let mut found = vec![];
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let kind = entry.file_type()?;
-        if kind.is_dir() || kind.is_symlink() && entry.path().is_dir() {
+        let shows_folder = || fs::metadata(entry.path()).map_or(true, |about| about.is_dir());
+        if kind.is_dir() || kind.is_symlink() && shows_folder() {
             found.push((entry.path(), kind.is_symlink()));
         }
     }
@@ -74,7 +76,7 @@ pub fn name_of(path: &Path) -> String {
 }
 
 /// `Test-HasSaves`: whether a saves folder holds at least one slot. One that could not be looked through to its end, or
-/// is a link to a drive that is not there now, counts as one with saves: an empty one may be replaced.
+/// is or has a link to a drive that is not there now, counts as one with saves: an empty one may be replaced.
 pub fn has_saves(saves: &Path) -> io::Result<bool> {
     match fs::metadata(saves) {
         Ok(about) if about.is_dir() => {}
@@ -86,8 +88,11 @@ pub fn has_saves(saves: &Path) -> io::Result<bool> {
     let whole = walk(saves, Links::Follow, |folder| {
         found = slot_name(&name_of(folder)).is_some();
         !found
-    })?;
-    Ok(found || !whole)
+    });
+    match whole {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        whole => Ok(!whole? || found),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

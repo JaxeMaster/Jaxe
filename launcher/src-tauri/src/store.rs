@@ -60,6 +60,8 @@ struct Seen {
 pub struct Store {
     path: PathBuf,
     seen: Mutex<Seen>,
+    /// The settings as they were last read, `None` before that.
+    known: Mutex<Option<Settings>>,
 }
 
 impl Store {
@@ -67,6 +69,7 @@ impl Store {
         Self {
             path,
             seen: Mutex::default(),
+            known: Mutex::default(),
         }
     }
 
@@ -134,10 +137,22 @@ impl Store {
         }
     }
 
-    /// The settings as the file has them now, defaults when it cannot be read.
+    /// The settings as the file has them now. While it cannot be read they are what they were before, as in
+    /// `jaxe.ps1`, which has them in memory. Defaults when there is no file, or none that was ever read.
     pub fn settings(&self) -> Settings {
-        let bytes = read(&self.path).ok().flatten();
-        Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default())
+        let known = self.known();
+        known.unwrap_or_else(|| Settings::read(&Document::default()))
+    }
+
+    /// As `settings`, but `None` when there is a file that was never read.
+    pub fn known(&self) -> Option<Settings> {
+        let now = read(&self.path);
+        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(bytes) = now {
+            let doc = bytes.as_deref().map(Document::decode).unwrap_or_default();
+            *known = Some(Settings::read(&doc));
+        }
+        known.clone()
     }
 
     pub fn exists(&self) -> bool {
@@ -164,6 +179,9 @@ impl Store {
             Err(_) => (State::Unreadable, None),
         };
         let settings = Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default());
+        if state != State::Unreadable {
+            *self.known.lock().unwrap_or_else(PoisonError::into_inner) = Some(settings.clone());
+        }
         let values = schema()
             .visible()
             .map(|key| (key.to_owned(), settings.get(key).to_owned()))
@@ -353,6 +371,22 @@ mod tests {
         assert_eq!(store.poll().expect("the new file").state, State::Ready);
         fs::remove_file(dir.ini()).unwrap();
         assert_eq!(store.poll().expect("the removal").state, State::Missing);
+    }
+
+    #[test]
+    fn settings_stay_known_while_the_file_cannot_be_read() {
+        let dir = Folder::new();
+        let store = dir.store("Theme=Gold\r\n");
+        let theme = |store: &Store| Some(store.known()?.get("Theme").to_owned());
+        assert_eq!(theme(&store).as_deref(), Some("Gold"));
+        // A folder cannot be read as a file.
+        fs::remove_file(dir.ini()).unwrap();
+        fs::create_dir(dir.ini()).unwrap();
+        assert_eq!(store.load().state, State::Unreadable);
+        assert_eq!(store.settings().get("Theme"), "Gold");
+        assert_eq!(theme(&Store::new(dir.ini())), None);
+        fs::remove_dir(dir.ini()).unwrap();
+        assert_eq!(theme(&store).as_deref(), Some("Red"));
     }
 
     #[test]

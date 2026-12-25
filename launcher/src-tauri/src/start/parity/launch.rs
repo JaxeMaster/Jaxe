@@ -284,6 +284,7 @@ fn the_engine_gets_the_environment_and_arguments_that_jaxe_ps1_gives_it() {
             engine_hash: files::sha256(&engine).unwrap(),
             engine,
             recovery: None,
+            unsaved: vec![],
         };
         let how = How {
             input: start.input.then(|| place.at("jaxe/tune.txt")),

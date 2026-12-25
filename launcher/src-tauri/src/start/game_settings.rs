@@ -7,6 +7,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::ctx::Ctx;
 use crate::files;
@@ -20,6 +21,7 @@ use crate::settings::Settings;
 use crate::ui::Done;
 
 use super::linked::{self, FLARE, SHARPENING, one_of, plain, same};
+use super::sync;
 
 /// Settings of the launcher that `launcher-wrote.ini` notes as they were when it was written.
 const PICKS: [&str; 19] = [
@@ -55,6 +57,8 @@ pub struct Rules<'a> {
     pub old_engine: bool,
     /// Without the window `$choices` is empty and only a few picks are taken over.
     pub window: bool,
+    /// Settings that F10 changed and `jaxe.ini` does not have yet.
+    pub unsaved: &'a [&'static str],
 }
 
 /// What the files should have.
@@ -66,6 +70,12 @@ pub struct Resolved {
     pub game: Pairs,
     /// Picks for the launcher's own settings.
     pub taken: Vec<(String, String)>,
+}
+
+/// Taken while both files are read or written: the window takes over F10's changes also beside a start.
+pub fn hold() -> MutexGuard<'static, ()> {
+    static FILES: Mutex<()> = Mutex::new(());
+    FILES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The text of a file, "" without one, as `[IO.File]::ReadAllText` reads it.
@@ -272,8 +282,9 @@ fn replace(text: &str, key: &str, new: &str) -> String {
     lines.collect()
 }
 
-/// `launcher-wrote.ini` after a write.
-fn note(game: &Pairs, settings: &Settings, before: &Pairs) -> String {
+/// `launcher-wrote.ini` after a write. For the settings in `unsaved` it stays as it was `before`, so that the next look
+/// at the game's file finds F10's changes again.
+fn note(game: &Pairs, settings: &Settings, before: &Pairs, unsaved: &[&str]) -> String {
     let mut lines = vec![];
     let pick = |key: &str| format!("pick_{key}={}", settings.get(key));
     if game.contains(FLARES) {
@@ -286,6 +297,10 @@ fn note(game: &Pairs, settings: &Settings, before: &Pairs) -> String {
     }
     lines.extend(game.iter().map(|(k, v)| format!("{k}={v}")));
     lines.extend(PICKS.map(pick));
+    for name in unsaved.iter().flat_map(|key| sync::noted_as(key)) {
+        lines.retain(|line| line.split_once('=').is_none_or(|(n, _)| n != name));
+        lines.extend(before.get(&name).map(|value| format!("{name}={value}")));
+    }
     joined(&lines)
 }
 
@@ -327,7 +342,7 @@ impl Files {
     }
 
     /// Writes the game's settings, and what F10 changed into `settings`. `save` keeps that in `jaxe.ini`, which a
-    /// benchmark does not.
+    /// benchmark does not. The start goes on when that fails.
     pub fn write(
         &self,
         ctx: &Ctx,
@@ -336,16 +351,18 @@ impl Files {
         rules: &Rules,
         save: bool,
     ) -> Done {
+        let _files = hold();
         let Work { wrote, resolved } = self.resolve(game, settings, rules)?;
         for (key, value) in &resolved.taken {
             settings.set(key, value);
         }
-        if save {
-            super::save(ctx, &resolved.taken)?;
+        let mut unsaved: Vec<&str> = rules.unsaved.to_vec();
+        if save && super::save(ctx, &resolved.taken).is_err() {
+            unsaved.extend(resolved.taken.iter().map(|(key, _)| key.as_str()));
         }
         *game = resolved.game;
         write(&self.settings(), &resolved.text)?;
-        write(&self.wrote(), &note(game, settings, &wrote))?;
+        write(&self.wrote(), &note(game, settings, &wrote, &unsaved))?;
         Ok(())
     }
 

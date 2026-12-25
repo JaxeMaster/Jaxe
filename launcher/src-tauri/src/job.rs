@@ -224,6 +224,18 @@ impl Ui for Window<'_> {
     fn cancelled(&self) -> bool {
         self.live.stop.load(Ordering::Relaxed)
     }
+
+    fn carry_on(&self) {
+        // Under the lock that `cancel` takes: `close` says that it closes before it cancels.
+        let _question = self
+            .live
+            .question
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !self.ctx.jobs.closing() {
+            self.live.stop.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 #[cfg(test)]

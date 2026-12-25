@@ -11,7 +11,7 @@ use zip::{ZipArchive, ZipWriter};
 
 use super::tree::{self, Entry, Links, Lock, harm, hash};
 use super::{Place, closed, import, slots, swap};
-use crate::files::{self, is_link, passes_link, patiently};
+use crate::files::{self, is_link, patiently};
 use crate::text;
 use crate::ui::{Done, Kind, Pick, Picked, Ui};
 
@@ -55,7 +55,7 @@ pub fn export(place: &Place, to: &Path, ui: &dyn Ui) -> Done {
     }
     let mut parts = vec![account];
     let storage = here.join("storage");
-    if storage.is_dir() {
+    if tree::is_there(&storage) {
         parts.push(storage);
     }
     let content = content(&here, &parts)?;
@@ -72,11 +72,12 @@ pub fn export(place: &Place, to: &Path, ui: &dyn Ui) -> Done {
     Ok(tree::place(&temp.0, to)?)
 }
 
-/// The files of these folders, their paths from `here`.
+/// The files of these folders, their paths from `here`. As in the script neither they nor what is in them may be linked.
+/// The `saves` folder around the account may.
 fn content(here: &Path, parts: &[PathBuf]) -> Done<Vec<Entry>> {
     let mut all = vec![];
     for part in parts {
-        if is_link(part) || passes_link(here, part) {
+        if is_link(part) {
             return Err(text!("saves.linked").into());
         }
         for mut entry in tree::list(part, Links::Refuse)? {

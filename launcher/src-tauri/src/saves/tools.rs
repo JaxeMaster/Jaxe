@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::sources::{self, Homes};
-use super::{closed, import, place, profiles};
+use super::{closed, import, place, profiles, title_id};
 use crate::actions::{Refusal, Reply, input, reply};
 use crate::ctx::Ctx;
 use crate::files::patiently;
@@ -49,11 +49,13 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
             picked(ctx, ui, what, None, |_| None)
         })?,
         "file" => job::start(ctx, "saves.file", |ctx, ui| {
+            has_game(ctx)?;
             let filter: Filter = ("Save zip or another install (jaxe.exe)", &["zip", "exe"]);
             let what = (Picked::Open, text!("saves.pickFile"), Some(filter));
             picked(ctx, ui, what, None, |_| None)
         })?,
         "preset" => job::start(ctx, "saves.preset", |ctx, ui| {
+            has_game(ctx)?;
             let what = (
                 Picked::Open,
                 text!("saves.pickPreset"),
@@ -132,6 +134,7 @@ fn change_profile(ctx: &Ctx, ui: &dyn Ui, change: &Change) -> Done<String> {
             new = profiles::create(install, &change.name, None, ui)?;
             &new
         }
+        What::Copy if title_id(ctx).is_none() => return Err(text!("saves.nothingToCopy").into()),
         What::Copy => {
             new = profiles::create(install, &change.name, Some(&place(ctx)?), ui)?;
             &new
@@ -184,6 +187,12 @@ pub fn from_list(ctx: &Ctx, ui: &dyn Ui, choice: &Choice) -> Done {
     Ok(())
 }
 
+/// `Import-Save` and `Load-SavePreset` say more than the other tools when there is no game folder.
+fn has_game(ctx: &Ctx) -> Done {
+    title_id(ctx).ok_or_else(|| text!("saves.pickGame"))?;
+    Ok(())
+}
+
 type Filter = (&'static str, &'static [&'static str]);
 
 /// Lets the player pick a folder or a file and imports it, after a question when `ask` has one.
@@ -210,7 +219,8 @@ fn picked(
     Ok(None)
 }
 
-/// `Reset-GameSettings`: the game's own settings, those of its F10 menu included.
+/// `Reset-GameSettings`: the game's own settings, those of its F10 menu included. The script looks only for the two main
+/// engines. The other two write the same file, so this one waits for them as well.
 pub fn reset_game(ctx: &Ctx, ui: &dyn Ui) -> Done {
     closed(text!("saves.close"))?;
     let file = place(ctx)?.here().join("settings.ini");

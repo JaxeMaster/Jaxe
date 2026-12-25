@@ -59,6 +59,8 @@ pub trait Ui: Send + Sync {
     fn pick(&self, pick: Pick) -> Option<PathBuf>;
     /// The player gave up, or the launcher closes. Loops and downloads look at it and stop.
     fn cancelled(&self) -> bool;
+    /// What the player gave up was a part that the rest can do without. When the launcher closes it stays given up.
+    fn carry_on(&self) {}
     /// Whether there is nobody to answer: `$NoGui`.
     fn is_console(&self) -> bool {
         false
@@ -200,5 +202,9 @@ impl Ui for Script {
 
     fn cancelled(&self) -> bool {
         self.stop.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn carry_on(&self) {
+        self.stop.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 }

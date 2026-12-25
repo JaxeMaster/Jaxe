@@ -216,9 +216,24 @@ pub fn sync_from_game(ctx: &Ctx) {
     let _ = sync(ctx);
 }
 
-/// Returns the settings that were taken over.
+/// The lines of `launcher-wrote.ini` about a setting of the launcher: what the game got for it, and the pick then.
+pub fn noted_as(own: &str) -> [String; 2] {
+    let linked = LINKS.iter().find(|link| link.pick == own);
+    let key = match (own, linked) {
+        ("Upscaler", _) => "fsr_version",
+        (_, Some(link)) => link.key,
+        (_, None) => own.strip_prefix("D_").unwrap_or(own),
+    };
+    [key.to_owned(), format!("pick_{own}")]
+}
+
+/// Saves what F10 changed. Returns it when `jaxe.ini` could not take it: a start has to use it all the same.
 pub fn sync(ctx: &Ctx) -> io::Result<Vec<(&'static str, &'static str)>> {
-    let settings = ctx.settings();
+    let _files = game_settings::hold();
+    // There is nothing to compare with when the player's own are not known.
+    let Some(settings) = ctx.store.known() else {
+        return Ok(vec![]);
+    };
     // Without its save profile the folder is not one to read or write.
     if saves::set_identity(ctx, &saves::active_identity(ctx), false).is_err() {
         return Ok(vec![]);
@@ -245,12 +260,14 @@ pub fn sync(ctx: &Ctx) -> io::Result<Vec<(&'static str, &'static str)>> {
         .iter()
         .map(|(k, v)| (*k, choice(k, v)))
         .collect();
-    ctx.change(&picks)
-        .map_err(|_| io::Error::other("jaxe.ini was not saved"))?;
+    if super::save(ctx, &picks).is_err() {
+        // Without a note the next look finds them again.
+        return Ok(picks);
+    }
     if !taken.noted.is_empty() {
         game_settings::write(&wrote, &with_notes(&before, &taken.noted))?;
     }
-    Ok(picks)
+    Ok(vec![])
 }
 
 /// The file with these lines in place of older ones of the same names.

@@ -1,4 +1,4 @@
-// Regenerates schema/settings.json and src/locales/*.json from release/jaxe.ps1 and release/launcher/*.ps1.
+// Regenerates schema/settings.json, schema/addons.json and src/locales/*.json from release/jaxe.ps1 and release/launcher/*.ps1.
 //
 //   pnpm sync           writes the files
 //   pnpm sync --check   only reports files that are out of date (exit code 1)
@@ -13,12 +13,12 @@ import { runScript } from "./powershell.mjs";
 const launcher = join(dirname(fileURLToPath(import.meta.url)), "..");
 const release = join(launcher, "..", "release");
 
-/** Everything the PowerShell launcher declares, read from its source. */
-export function extract() {
+/** Everything the PowerShell launcher declares, read from its source by a script of tools/. */
+export function extract(script = "extract.ps1") {
   const dir = mkdtempSync(join(tmpdir(), "jaxe-sync-"));
   try {
     const out = join(dir, "launcher.json");
-    runScript(join(launcher, "tools", "extract.ps1"), ["-Release", release, "-Out", out]);
+    runScript(join(launcher, "tools", script), ["-Release", release, "-Out", out]);
     return JSON.parse(readFileSync(out, "utf8"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -43,7 +43,7 @@ function format(value, indent = "") {
 /** The generated files by path, relative to launcher/. */
 export function generate() {
   const { locales, ...schema } = extract();
-  const files = { "schema/settings.json": `${format(schema)}\n` };
+  const files = { "schema/settings.json": `${format(schema)}\n`, "schema/addons.json": `${format(extract("addons.ps1"))}\n` };
   for (const [code, texts] of Object.entries(locales)) {
     const sorted = Object.fromEntries(Object.entries(texts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
     files[`src/locales/${code}.json`] = `${JSON.stringify(sorted, null, 2)}\n`;

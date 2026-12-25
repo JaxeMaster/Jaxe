@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 use crate::files::{self, patiently};
 use crate::text;
-use crate::ui::{Done, Ui};
+use crate::ui::{Done, Stop, Ui};
 
 /// Limits for a tree that turns in circles or was made to cause harm. The real ones are a few levels and files.
 const DEEPEST: usize = 64;
@@ -35,8 +35,21 @@ pub struct Entry {
     pub changed: Option<SystemTime>,
 }
 
-/// Everything in a folder, each folder before what is in it.
+/// A link to what is not there or cannot be looked at now, as a junction to a drive that is not connected.
+pub fn is_dead(path: &Path) -> bool {
+    files::is_link(path) && fs::metadata(path).is_err()
+}
+
+pub fn unreachable(link: &Path) -> Stop {
+    text!("saves.unreachable", &link.display()).into()
+}
+
+/// Everything in a folder, each folder before what is in it. A dead link is an error: what it shows would be missing
+/// without a word.
 pub fn list(root: &Path, links: Links) -> Done<Vec<Entry>> {
+    if is_dead(root) {
+        return Err(unreachable(root));
+    }
     let mut found: Vec<Entry> = vec![];
     let mut folders = vec![(PathBuf::new(), 0)];
     while let Some((folder, depth)) = folders.pop() {
@@ -49,8 +62,7 @@ pub fn list(root: &Path, links: Links) -> Done<Vec<Entry>> {
             }
             // Not the entry's own: Windows keeps the size of a file with several names there only for one of them.
             let about = match fs::metadata(entry.path()) {
-                // What the link showed is gone, so there is nothing to copy. The engine passes over it too.
-                Err(e) if link && e.kind() == ErrorKind::NotFound => continue,
+                Err(_) if link => return Err(unreachable(&entry.path())),
                 about => about?,
             };
             if link && about.is_dir() && circular(&entry.path())? {
@@ -337,6 +349,8 @@ pub mod harm {
         None,
         /// The change fails, later ones work.
         Once,
+        /// This change and the next one fail: also the first step of putting things back.
+        Twice,
         /// This change and all after it fail, as on a drive that went away.
         Forever,
         /// The drive is full half way through a file; everything after works.
@@ -374,7 +388,12 @@ pub mod harm {
     fn next() -> Harm {
         SEEN.set(SEEN.get() + 1);
         let (at, harm) = PLAN.get();
-        let now = SEEN.get() == at || harm == Harm::Forever && SEEN.get() > at;
+        let more = match harm {
+            Harm::Twice => 1,
+            Harm::Forever => usize::MAX - at,
+            _ => 0,
+        };
+        let now = (at..=at + more).contains(&SEEN.get());
         if now { harm } else { Harm::None }
     }
 
@@ -387,7 +406,7 @@ pub mod harm {
 
     pub fn file() -> io::Result<Harm> {
         match next() {
-            Harm::Once | Harm::Forever => Err(full()),
+            Harm::Once | Harm::Twice | Harm::Forever => Err(full()),
             harm => Ok(harm),
         }
     }
@@ -509,12 +528,11 @@ mod tests {
         let other = dir.path().join("other");
         files::write_whole(&other.join("0"), b"linked").unwrap();
         symlink(&other, from.join("s").join("v2")).unwrap();
-        symlink(dir.path().join("nowhere"), from.join("s").join("v3")).unwrap();
         assert!(copy(&from, &to, Links::Refuse, &Console).is_err());
         discard(&to).unwrap();
         copy(&from, &to, Links::Follow, &Console).unwrap();
         assert_eq!(fs::read(to.join("s/v2/0")).unwrap(), b"linked");
-        assert!(!files::is_link(&to.join("s/v2")) && !to.join("s/v3").exists());
+        assert!(!files::is_link(&to.join("s/v2")));
         discard(&from).unwrap();
         assert_eq!(fs::read(other.join("0")).unwrap(), b"linked");
         // One that shows a folder it is in would never end.

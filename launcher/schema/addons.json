@@ -1,0 +1,162 @@
+{
+  "vise": {
+    "repo": "letilav0/VISE",
+    "need": ["xinput1_4.dll", "vise_core.dll", "plugins\\vise-menu.asi"],
+    "first": {
+      "url": "https://github.com/letilav0/VISE/releases/download/v0.3.1/VISE-Runner-Bundle-0.3.1-windows-x64.zip",
+      "sha": "22FF9FFBA72709A61097597B82C5112A81E2294E123D322492BD9913B0493031"
+    },
+    "heldBack": ["v0.7.0"],
+    "instead": {
+      "url": "https://github.com/letilav0/VISE/releases/download/v0.6.2/VISE-Runner-Bundle-0.6.2-windows-x64.zip",
+      "sha": "55B56D9967B983A8C5E0F09A433E051B9914887EB33E6E427603B5F421FC5CB2"
+    },
+    "checkHours": 6
+  },
+  "sixm": {
+    "repo": "JaxeMaster/Jaxe",
+    "need": ["sixm_host.dll", "sixm\\sixm.dll"]
+  },
+  "kerosene": {
+    "tag": "v0.13.5-alpha",
+    "file": {
+      "url": "https://api.github.com/repos/ACDevkit/Kerosene/releases/assets/900904023",
+      "sha": "4B45EC4AFCD5E666E7FAFE6F1897EC344801C5C8EBD1540F3AF5F7274AA3D30E"
+    }
+  },
+  "agility": {
+    "version": "1.621.0",
+    "file": {
+      "url": "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.621.0/microsoft.direct3d.d3d12.1.621.0.nupkg",
+      "sha": "560FB6B1904812529FB505A71840674EC1F34BBE48FBA47729170370CDAF0141"
+    }
+  },
+  "radio": {
+    "url": "https://api.github.com/repositories/1488912107/releases/assets/861936190",
+    "sha": "A2DE59A442A136E3664E187F35A8416FD2FD13E741DF7FC708A5EF56D2DA09CA"
+  },
+  "modCheckHours": 6,
+  "mods": [
+    {
+      "key": "AddProne",
+      "name": "Prone Firing",
+      "repo": "StuartVoid/prone-firing",
+      "asset": "^prone-firing\\.zip$",
+      "vise": "",
+      "map": [
+        ["^(prone-firing\\.asi)$", "mods/$1"]
+      ],
+      "pin": {
+        "tag": "v1.0.1",
+        "name": "prone-firing.zip",
+        "packed": "B56308FC8AB9300FFD8663325FF6B0B0F85E2DCFBC77B383DDFCCF621586662C",
+        "url": "https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip",
+        "sha": "77C0982BA3B8E202F4D345526F700CFC05ED74514E419C8D2C4AA8045F0384C4"
+      }
+    },
+    {
+      "key": "AddSpotify",
+      "name": "Spotify Radio",
+      "repo": "Geovannisz/Spotify-Radio-Bridge",
+      "asset": "^SpotifyRadioBridgeCLI-v[\\d.]+\\.zip$",
+      "vise": "",
+      "app": "spotify",
+      "map": [
+        ["^engine/mods/([^/]+)$", "bin/mods/$1"]
+      ],
+      "pin": {
+        "tag": "v1.9.3",
+        "name": "SpotifyRadioBridgeCLI-v1.9.3.zip",
+        "packed": "469BC7468BCD456AAEF8B3E2561E7F61BEAFBE1231FCCD0FACC2FF596120A9C7",
+        "url": "https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.3/SpotifyRadioBridgeCLI-v1.9.3.zip",
+        "sha": "4ABF29DE51EE85865A372E65788BE923DA37F648085FD764EA4AA7CC42B0D5CF"
+      }
+    },
+    {
+      "key": "AddEmotes",
+      "name": "VI Emotes",
+      "repo": "skicarver522/VI-Emotes",
+      "asset": "^VI-Emotes-v[\\d.]+\\.zip$",
+      "vise": "Needed",
+      "map": [
+        ["^(plugins|scripts)/(.+)$", "bin/$1/$2"]
+      ]
+    },
+    {
+      "key": "AddContractor",
+      "name": "The Contractor",
+      "repo": "ZazaTsar/the-contractor",
+      "asset": "^The-Contractor-by-ZazaTsar-.+\\.zip$",
+      "vise": "Needed",
+      "pre": true,
+      "map": [
+        ["^[^/]+/2 - The Contractor/(plugins|scripts)/(.+)$", "bin/$1/$2"]
+      ]
+    },
+    {
+      "key": "AddProtagonist",
+      "name": "Protagonist Swap",
+      "repo": "Sweet-Victory/protagonist-swap-mod",
+      "asset": "^protagonist-swap\\.dll$",
+      "vise": "",
+      "map": [
+        ["^(protagonist-swap\\.dll)$", "mods/$1"]
+      ]
+    },
+    {
+      "key": "AddLeonida",
+      "name": "Leonida Exchange",
+      "repo": "Geovannisz/leonida-exchange",
+      "asset": "^Leonida-Exchange-[\\d.]+-win64\\.zip$",
+      "vise": "Needed",
+      "map": [
+        ["^Leonida-Exchange/runtime/plugins/(LeonidaExchange\\.asi)$", "bin/plugins/$1"],
+        ["^Leonida-Exchange/scripts/(leonida_exchange\\.luau)$", "bin/LeonidaExchange/$1"],
+        ["^Leonida-Exchange/scripts/lib/(lx_[^/]+\\.(luau|wav))$", "bin/LeonidaExchange/lib/$1"],
+        ["^Leonida-Exchange/scripts/leonida_exchange/(icon\\.png)$", "bin/scripts/leonida_exchange/$1"]
+      ]
+    },
+    {
+      "key": "AddPandaMart",
+      "name": "PandaMart",
+      "repo": "Leering/PandaMart",
+      "asset": "^PandaMart-v[\\d.]+\\.zip$",
+      "vise": "Optional",
+      "map": [
+        ["^mods/(.+)$", "mods/$1"]
+      ]
+    },
+    {
+      "key": "AddHustling",
+      "name": "Vice Hustling",
+      "repo": "Sylvester404/VICEHUSTLING",
+      "asset": "^VICEHUSTLING-[\\d.]+\\.zip$",
+      "vise": "Needed",
+      "map": [
+        ["^[^/]+/bin/(plugins|scripts)/(.+)$", "bin/$1/$2"]
+      ]
+    },
+    {
+      "key": "AddGarage",
+      "name": "ViceGarage",
+      "repo": "vicegarage/vicegarage",
+      "asset": "^ViceGarage-Suite\\.zip$",
+      "vise": "Needed",
+      "loses": "the cars and boats you keep in its lots and marinas",
+      "map": [
+        ["^(ViceGarage\\w*\\.asi)$", "bin/plugins/$1"]
+      ]
+    },
+    {
+      "key": "AddViceNet",
+      "name": "ViceNet",
+      "repo": "trevaun23/ViceNET",
+      "asset": "^ViceNet-[\\d.]+-vise\\.zip$",
+      "vise": "Needed",
+      "made": ["vicenet_ui.luau", "vicenet_apps.luau"],
+      "map": [
+        ["^[^/]+/bin/(plugins|scripts)/(.+)$", "bin/$1/$2"]
+      ]
+    }
+  ]
+}

@@ -121,6 +121,70 @@ fn a_restore_that_takes_the_storage_away_and_fails_anywhere_keeps_both() {
 }
 
 #[test]
+fn saves_that_cannot_be_put_back_can_be_restored_from_the_backup() {
+    let mut stuck = 0;
+    for at in 1.. {
+        let world = World::new("stuck");
+        let before = world.mine();
+        harm::plan(at, Harm::Twice);
+        let result = world.import(false, &Console);
+        if !harm::came() {
+            result.unwrap();
+            break;
+        }
+        if result.is_ok() || world.mine() == before {
+            continue;
+        }
+        stuck += 1;
+        let Err(Stop::Failed(lines)) = result else {
+            panic!("{result:?}")
+        };
+        assert_eq!(lines.last().unwrap().key, "saves.notUndone");
+        let backups = sources::backups(&world.place);
+        assert_eq!(backups.len(), 1, "{at}");
+        import::import(&world.place, &backups[0].path, true, &Console).unwrap();
+        for part in ["saves/", "storage/"] {
+            assert_eq!(only(&world.mine(), part), only(&before, part), "{at}");
+        }
+    }
+    // The second, third and fourth of the moves.
+    assert_eq!(stuck, 3);
+}
+
+/// `Harm::Forever` leaves the folders as a launcher does that ends in the middle: nothing is put back or removed.
+#[test]
+fn a_restore_brings_everything_back_after_a_launcher_ended_in_the_middle_and_another_start() {
+    for at in 1.. {
+        let world = World::new("ended");
+        let start = world.test.dir().join("jaxe/saves");
+        fs::create_dir_all(&start).unwrap();
+        zip_of(&world.other, &start.join("start.zip"));
+        let before = world.mine();
+        harm::plan(at, Harm::Forever);
+        let result = world.import(false, &Console);
+        if !harm::came() {
+            result.unwrap();
+            assert!(at > 10, "{at}");
+            break;
+        }
+        // The next start, which has a save with a storage of its own for a player without any.
+        install_bundled(&world.test).unwrap();
+        backup_before_start(&world.test).unwrap();
+        let whole = |now: &Files| {
+            ["saves/", "storage/"]
+                .iter()
+                .all(|part| only(now, part) == only(&before, part))
+        };
+        let back = whole(&world.mine())
+            || sources::backups(&world.place).iter().any(|backup| {
+                import::import(&world.place, &backup.path, true, &Console).unwrap();
+                whole(&world.mine())
+            });
+        assert!(back, "{at}");
+    }
+}
+
+#[test]
 fn a_backup_before_a_start_that_fails_anywhere_harms_neither_saves_nor_older_backups() {
     let run = |world: &World| {
         for day in 1..=3 {

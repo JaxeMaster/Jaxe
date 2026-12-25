@@ -175,6 +175,9 @@ fn checked_name(install: &Install, name: &str, own: Option<&str>) -> Done<String
 pub fn create(install: &Install, name: &str, copy: Option<&Place>, ui: &dyn Ui) -> Done<String> {
     closed(text!("saves.closeToChange"))?;
     let name = checked_name(install, name, None)?;
+    if copy.is_some_and(|from| is_link(&from.saves())) {
+        return Err(text!("saves.linked").into());
+    }
     if copy.is_some_and(|from| !from.saves().is_dir()) {
         return Err(text!("saves.nothingToCopy").into());
     }
@@ -184,9 +187,6 @@ pub fn create(install: &Install, name: &str, copy: Option<&Place>, ui: &dyn Ui) 
     let data = stage.path().join("data");
     tree::make(&data)?;
     if let Some(from) = copy {
-        if is_link(&from.saves()) {
-            return Err(text!("saves.linked").into());
-        }
         let _lock = tree::Lock::take(&from.here())?;
         let to = data.join(&from.title).join("saves");
         tree::copy(&from.saves(), &to, Links::Refuse, ui)?;

@@ -38,7 +38,16 @@ export async function setLanguage(name: string): Promise<void> {
   code = next;
 }
 
-const find = (key: string) => current.get(key.toLowerCase()) ?? fallback.get(key.toLowerCase());
+const adjusted = new Map<string, (text: string) => string>();
+
+/** Changes a text wherever it shows: one that names something the player can change elsewhere, such as a mod's key. */
+export const adjust = (key: string, change: (text: string) => string): void => void adjusted.set(key.toLowerCase(), change);
+
+function find(key: string): string | undefined {
+  const own = key.toLowerCase();
+  const text = current.get(own) ?? fallback.get(own);
+  return text === undefined ? undefined : (adjusted.get(own)?.(text) ?? text);
+}
 
 export const has = (key: string) => find(key) !== undefined;
 

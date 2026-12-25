@@ -37,6 +37,8 @@
   "saves.outside": "Pick a location outside the active save.",
   "saves.badZip": "The zip has two files with the same name.",
   "saves.linked": "Linked saves cannot be copied. Pick the folder the links lead to.",
+  "saves.unreachable": "The link {0} leads to a folder that cannot be reached. Connect its drive or remove the link, then try again.",
+  "saves.pickGame": "Pick the game folder first (the one with MicrosoftGame.Config and the game's .exe).",
   "saves.tooMany": "This folder holds too many files. Pick the save folder itself.",
   "saves.copying": "Copying the save",
   "saves.changed": "The save changed while it was copied. Close the programs that use it and try again.",

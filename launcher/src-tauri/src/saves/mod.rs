@@ -61,15 +61,19 @@ impl Place {
 /// install brought over.
 fn place(ctx: &Ctx) -> Done<Place> {
     let profile = profiles::active(&ctx.install)?;
-    let title = title::current(&ctx.install, &ctx.settings()).map(|(_, title)| title.id);
-    let title = title.filter(|id| !id.is_empty());
-    let title = title.ok_or_else(|| text!("save.pickGame"))?;
+    let title = title_id(ctx).ok_or_else(|| text!("save.pickGame"))?;
     initialize_title(ctx, &title)?;
     Ok(Place {
         data: profile.data,
         backups: profile.backups,
         title,
     })
+}
+
+/// `$TitleId`: `None` without a game folder.
+fn title_id(ctx: &Ctx) -> Option<String> {
+    let title = title::current(&ctx.install, &ctx.settings()).map(|(_, title)| title.id);
+    title.filter(|id| !id.is_empty())
 }
 
 /// Saves are only changed while the game is closed. `why` tells the player to close it.
@@ -125,8 +129,7 @@ pub fn identity_list(ctx: &Ctx) -> String {
 
 /// `Get-SaveAccount`: the account's folder name in the saves.
 pub fn account(ctx: &Ctx) -> String {
-    let title = title::current(&ctx.install, &ctx.settings());
-    account_of(&title.map(|(_, title)| title.id).unwrap_or_default())
+    account_of(&title_id(ctx).unwrap_or_default())
 }
 
 fn account_of(title: &str) -> String {
@@ -147,8 +150,7 @@ pub fn initialize_title(ctx: &Ctx, title_id: &str) -> Done {
 
 /// `Install-BundledSave`: the save that skips the intro, for a player without any. A start goes on without it.
 pub fn install_bundled(ctx: &Ctx) -> Done {
-    if title::current(&ctx.install, &ctx.settings()).is_some_and(|(_, title)| !title.id.is_empty())
-    {
+    if title_id(ctx).is_some() {
         import::bundled(&place(ctx)?, &ctx.install.root)?;
     }
     Ok(())
@@ -156,8 +158,7 @@ pub fn install_bundled(ctx: &Ctx) -> Done {
 
 /// `Backup-LaunchSave`: a copy of the saves before each start. An error is a warning, the start goes on.
 pub fn backup_before_start(ctx: &Ctx) -> Done {
-    if title::current(&ctx.install, &ctx.settings()).is_some_and(|(_, title)| !title.id.is_empty())
-    {
+    if title_id(ctx).is_some() {
         backup::before_start(&place(ctx)?)?;
     }
     Ok(())

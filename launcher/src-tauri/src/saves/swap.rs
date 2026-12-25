@@ -24,6 +24,9 @@ pub fn new_backup(folder: &Path) -> PathBuf {
     }
 }
 
+/// Where the current storage goes in the stage. The backup has a copy.
+const REPLACED: &str = "replaced-storage";
+
 /// Moves `saves` and `storage` from `stage` into the title's folder and the current ones into a new backup, whose
 /// folder it returns. With `clear_storage` the storage goes even when the stage has none. When a step fails, the
 /// current saves come back.
@@ -51,7 +54,7 @@ pub fn install(
         tree::make_all(&folder)?;
         let folder = new_backup(&folder);
         tree::make(&folder)?;
-        if let Err(stop) = note_storage(&here, &folder, parts.len() == 1, ui) {
+        if let Err(stop) = note_storage(&here, &folder, ui) {
             // Nothing was moved yet: only what this wrote is in it.
             let _ = tree::discard(&folder);
             return Err(stop);
@@ -59,10 +62,14 @@ pub fn install(
         backup = Some(folder);
     }
 
-    // The old saves go first and the new ones come last. Wherever a power cut stops this, the backup holds the saves and
-    // can be restored, and no saves are left with a storage they do not belong to.
+    // The backup has the storage already, so it is whole once the old saves are in it, which go first. The new ones come
+    // last. Wherever a power cut stops this, either nothing was moved or the backup can be restored, also when a start
+    // from either launcher puts the bundled save here before that.
     let out = old.iter().filter_map(|part| {
-        let to = backup.as_ref()?.join(part);
+        let to = match **part {
+            "saves" => backup.as_ref()?.join(part),
+            _ => stage.join(REPLACED),
+        };
         Some((here.join(part), to))
     });
     let new = parts
@@ -80,23 +87,21 @@ pub fn install(
 }
 
 /// A later restore needs the storage these saves were made with, also when that stays where it is.
-fn note_storage(here: &Path, backup: &Path, stays: bool, ui: &dyn Ui) -> Done {
+fn note_storage(here: &Path, backup: &Path, ui: &dyn Ui) -> Done {
     let storage = here.join("storage");
-    if !is_there(&storage) {
-        tree::write(&backup.join(NO_STORAGE), "")?;
-    } else if stays {
+    if is_there(&storage) {
         tree::copy(&storage, &backup.join("storage"), Links::Follow, ui)?;
+    } else {
+        tree::write(&backup.join(NO_STORAGE), "")?;
     }
     Ok(())
 }
 
-/// Moves everything back, the last first. Goes on when one cannot be moved, and says whether all were.
+/// Moves everything back, the last first, and says whether all could be. It ends at the first that cannot: the old saves
+/// come last, and without their storage they stay in the backup, which is whole and can be restored.
 fn undo(moves: &[(PathBuf, PathBuf)]) -> bool {
-    let mut all = true;
-    for (from, to) in moves.iter().rev() {
-        all &= tree::place(to, from).is_ok();
-    }
-    all
+    let mut back = moves.iter().rev();
+    back.all(|(from, to)| tree::place(to, from).is_ok())
 }
 
 fn tell(stop: Stop, undone: bool, backup: Option<&Path>) -> Stop {

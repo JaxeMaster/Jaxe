@@ -13,8 +13,13 @@ use crate::ui::{Console, Done, Stop};
 /// already is never touched. The older install keeps its own.
 pub fn bring(legacy: &Path, target: &Path) -> Done {
     let saves = target.join("saves");
-    if !legacy.is_dir() || tree::real(legacy) == tree::real(target) || has_saves(&saves)? {
+    let dead = tree::is_dead(legacy);
+    let there = legacy.is_dir() || dead;
+    if !there || tree::real(legacy) == tree::real(target) || has_saves(&saves)? {
         return Ok(());
+    }
+    if dead {
+        return Err(tree::unreachable(legacy));
     }
     let brought = copy_over(legacy, target);
     // Another launcher may have been faster.
@@ -36,7 +41,7 @@ fn copy_over(legacy: &Path, target: &Path) -> Done {
         // A start with settings only made the folder. The saves go last: without them the next start tries again.
         for part in ["storage", "saves"] {
             let (from, to) = (legacy.join(part), target.join(part));
-            if from.is_dir() && !is_there(&to) {
+            if (from.is_dir() || tree::is_dead(&from)) && !is_there(&to) {
                 let ready = stage.path().join(part);
                 tree::copy(&from, &ready, Links::Follow, &Console)?;
                 tree::place(&ready, &to)?;
@@ -51,7 +56,7 @@ fn copy_over(legacy: &Path, target: &Path) -> Done {
         if entry.file_name().eq_ignore_ascii_case("temp") {
             continue;
         }
-        if from.is_dir() {
+        if from.is_dir() || tree::is_dead(&from) {
             tree::copy(&from, &to, Links::Follow, &Console)?;
         } else if from.is_file() {
             tree::copy_file(&from, &to)?;

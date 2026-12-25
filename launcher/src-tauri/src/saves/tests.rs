@@ -14,6 +14,7 @@ use crate::testing::{self, Test};
 use crate::ui::{Console, Question, Script, Stop};
 
 mod faults;
+mod links;
 
 thread_local! {
     static RUNS: Cell<bool> = const { Cell::new(false) };
@@ -100,11 +101,62 @@ pub fn content(root: &Path) -> Files {
             if path.is_dir() {
                 folders.push(path);
             } else if !path.ends_with(".import.lock") {
-                found.insert(name(&path), Some(fs::read(&path).unwrap()));
+                // A dead link has nothing to read.
+                let data = (!tree::is_dead(&path)).then(|| fs::read(&path).unwrap());
+                found.insert(name(&path), data);
             }
         }
     }
     found
+}
+
+/// A link to a folder, which does not have to be there. On Windows a junction: those need no rights.
+pub fn link(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        // `mklink` takes a slash for an option.
+        let [to, at] = [to, at].map(|path| path.to_string_lossy().replace('/', r"\"));
+        let made = std::process::Command::new(crate::process::system32("cmd.exe"))
+            .args(["/C", "mklink", "/J", &at, &to])
+            .status();
+        assert!(made.unwrap().success());
+    }
+}
+
+/// A zip of what is in a folder.
+pub fn zip_of(from: &Path, to: &Path) {
+    use std::io::Write;
+    let options = zip::write::SimpleFileOptions::default();
+    let time = zip::DateTime::from_date_and_time(2024, 5, 6, 7, 8, 10).unwrap();
+    let mut zip = zip::ZipWriter::new(File::create(to).unwrap());
+    for (name, data) in content(from) {
+        if let Some(data) = data {
+            zip.start_file(name, options.last_modified_time(time))
+                .unwrap();
+            zip.write_all(&data).unwrap();
+        }
+    }
+    zip.finish().unwrap();
+}
+
+/// Gives the second of two entries with names of one length the name of the first. No program writes such a zip, but
+/// some read it.
+pub fn same_names(zip: &Path, first: &str, second: &str) {
+    assert_eq!(first.len(), second.len());
+    let mut data = fs::read(zip).unwrap();
+    let (from, to) = (second.as_bytes(), first.as_bytes());
+    let mut found = 0;
+    for at in 0..=data.len() - from.len() {
+        if &data[at..at + from.len()] == from {
+            data[at..at + from.len()].copy_from_slice(to);
+            found += 1;
+        }
+    }
+    // Before its data, and in the list at the end.
+    assert_eq!(found, 2);
+    fs::write(zip, data).unwrap();
 }
 
 /// The player's saves and what is made of them, and another launcher to import from.
@@ -286,7 +338,6 @@ fn a_file_that_cannot_be_read_stops_an_import_before_anything_moves() {
     assert_eq!(world.leftovers(), Vec::<String>::new());
 }
 
-/// Only Windows keeps a folder with an open file from being moved.
 #[cfg(unix)]
 #[test]
 fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
@@ -305,6 +356,7 @@ fn saves_that_cannot_be_looked_at_are_not_taken_for_none() {
     assert_eq!(world.mine(), before);
 }
 
+/// Only Windows keeps a folder with an open file from being moved.
 #[cfg(windows)]
 #[test]
 fn an_open_file_in_the_current_storage_brings_the_moved_saves_back() {
@@ -363,69 +415,6 @@ fn an_import_waits_for_no_other_launcher_and_says_so() {
     let result = world.import(false, &Console);
     assert_eq!(result, Err(text!("saves.locked").into()));
     assert_eq!(world.mine(), before);
-}
-
-#[cfg(unix)]
-#[test]
-fn links_in_a_save_from_elsewhere_are_refused_and_own_ones_are_backed_up() {
-    use std::os::unix::fs::symlink;
-    let secret = |world: &World| {
-        put(world.test.dir().join("secret/0"), "secret");
-        world.test.dir().join("secret")
-    };
-    type Tamper = fn(&World, &Path);
-    let tampers: [Tamper; 5] = [
-        |world, to| {
-            symlink(
-                to,
-                account_in(&world.other.join("saves")).join("SARC0009~x"),
-            )
-            .unwrap()
-        },
-        |world, to| {
-            let slot = account_in(&world.other.join("saves")).join("SARC0002~f3a9");
-            symlink(to, slot.join("v2")).unwrap();
-        },
-        |world, to| symlink(to.join("0"), world.other.join("storage/x")).unwrap(),
-        |world, to| {
-            fs::remove_dir_all(world.other.join("storage")).unwrap();
-            symlink(to, world.other.join("storage")).unwrap();
-        },
-        |world, to| {
-            // Loose slots, and one more that is only linked.
-            let account = account_in(&world.other.join("saves"));
-            fs::rename(
-                account.join("SARC0002~f3a9"),
-                world.other.join("SARC0002~f3a9"),
-            )
-            .unwrap();
-            fs::remove_dir_all(world.other.join("saves")).unwrap();
-            symlink(to, world.other.join("more")).unwrap();
-        },
-    ];
-    for tamper in tampers {
-        let world = World::new("links");
-        let before = world.mine();
-        tamper(&world, &secret(&world));
-        assert_eq!(
-            world.import(false, &Console),
-            Err(text!("saves.linked").into())
-        );
-        assert_eq!(world.mine(), before);
-        assert_eq!(world.leftovers(), Vec::<String>::new());
-    }
-
-    // The engine reads versions that are links, so a backup has what they show.
-    let world = World::new("own-links");
-    let shared = world.test.dir().join("shared");
-    let slot_folder = account_in(&world.place.saves()).join("SARC0001~f3a9");
-    fs::rename(slot_folder.join("v3"), &shared).unwrap();
-    symlink(&shared, slot_folder.join("v3")).unwrap();
-    backup::before_start(&world.place).unwrap();
-    let made = &sources::backups(&world.place)[0];
-    let copy = account_in(&made.path).join("SARC0001~f3a9/v3");
-    assert!(!crate::files::is_link(&copy));
-    assert_eq!(fs::read(copy.join("0")).unwrap(), b"my story");
 }
 
 #[test]
@@ -505,6 +494,48 @@ fn a_zip_with_odd_content_changes_nothing() {
         );
         assert_eq!(content(world.test.dir()), before);
     }
+}
+
+#[test]
+fn a_zip_with_one_name_twice_changes_nothing() {
+    let world = World::new("twice-zip");
+    let from = world.test.dir().join("from");
+    slot(&account_in(&from.join("saves")), "SARC0002", 1, "whole");
+    let extra = account_in(&from.join("saves")).join("SARC0002~f3a9/v1/2");
+    put(extra, "other");
+    let zip = world.test.dir().join("save.zip");
+    zip_of(&from, &zip);
+    import::import(&world.place, &zip, false, &Console).unwrap();
+    let before = world.mine();
+    same_names(&zip, "SARC0002~f3a9/v1/0", "SARC0002~f3a9/v1/2");
+    let result = import::import(&world.place, &zip, false, &Console).map(|_| ());
+    assert_eq!(result, Err(text!("saves.badZip").into()));
+    assert_eq!(world.mine(), before);
+    assert_eq!(world.leftovers(), Vec::<String>::new());
+}
+
+#[test]
+fn without_a_game_folder_each_tool_says_what_the_script_says() {
+    let test = testing::ctx("no-game");
+    let ended = |tool: &str, input: serde_json::Value| {
+        action(&test.ctx, tool, input).unwrap();
+        loop {
+            let news = test.events().pop();
+            match news {
+                Some((_, news)) if news["type"] == "ended" && !test.ctx.jobs.busy() => {
+                    return news["lines"][0]["key"].clone();
+                }
+                _ => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    };
+    let none = || serde_json::Value::Null;
+    assert_eq!(ended("file", none()), "saves.pickGame");
+    assert_eq!(ended("preset", none()), "saves.pickGame");
+    assert_eq!(ended("folder", none()), "save.pickGame");
+    assert_eq!(ended("resetGame", none()), "save.pickGame");
+    let copy = serde_json::json!({ "what": "copy", "id": "default", "name": "Second" });
+    assert_eq!(ended("profile", copy), "saves.nothingToCopy");
 }
 
 #[test]

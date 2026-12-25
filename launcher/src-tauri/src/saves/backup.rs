@@ -18,6 +18,7 @@ const KEPT: usize = 3;
 pub fn before_start(place: &Place) -> Done {
     let here = place.here();
     match fs::read_dir(place.saves()) {
+        Err(_) if tree::is_dead(&place.saves()) => return Err(tree::unreachable(&place.saves())),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         // One that cannot be read is no reason to go on without a word.
         entries => {
@@ -31,7 +32,8 @@ pub fn before_start(place: &Place) -> Done {
     let stage = Stage::new(&base, ".pending-")?;
     for part in ["saves", "storage"] {
         let from = here.join(part);
-        if from.is_dir() {
+        // Also a dead link: the copy fails, and with it the backup, before an older one goes.
+        if from.is_dir() || tree::is_dead(&from) {
             tree::copy(&from, &stage.path().join(part), Links::Follow, &Console)?;
         }
     }

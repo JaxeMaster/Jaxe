@@ -4,12 +4,10 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
 use crate::addons::Prepared;
-use crate::ctx::Ctx;
 use crate::files;
 use crate::hardware::engine::{LENS, knows};
 use crate::launch::policy::LIGHTING;
@@ -25,10 +23,10 @@ use super::recovery;
 use super::run::{Basis, How, finish_update, free_stamp};
 
 const FILE: &str = "[a]\r\nfov_scale = 1.1\r\nunknown = 1\r\n";
-const SETTINGS: &str = "local/jaxe/data/AB12/settings.ini";
+pub(super) const SETTINGS: &str = "local/jaxe/data/AB12/settings.ini";
 
 /// An install with a game and its settings.
-fn place(name: &str) -> Test {
+pub(super) fn place(name: &str) -> Test {
     let test = testing::ctx(name);
     test.file("jaxe/bin/jaxe.exe", "engine lens_flare_intensity");
     test.file("game/Game.exe", "game");
@@ -42,7 +40,7 @@ fn place(name: &str) -> Test {
     test
 }
 
-fn basis(test: &Test, settings: Settings) -> Basis {
+pub(super) fn basis(test: &Test, settings: Settings) -> Basis {
     let engine = test.install.engine();
     Basis {
         dir: test.dir().join("game"),
@@ -62,10 +60,11 @@ fn basis(test: &Test, settings: Settings) -> Basis {
         engine_hash: files::sha256(&engine).unwrap(),
         engine,
         recovery: None,
+        unsaved: vec![],
     }
 }
 
-fn plan() -> Plan {
+pub(super) fn plan() -> Plan {
     Plan {
         env: [("JAXE_LOG", "info"), ("JAXE_EMPTY", "")]
             .into_iter()
@@ -548,19 +547,29 @@ fn a_history_that_is_no_table_does_not_stop_a_start() {
 }
 
 #[test]
-fn a_change_from_f10_is_kept_when_the_launchers_file_cannot_be_saved() {
-    let test = place("start-sync-lost");
-    let wrote = "local/jaxe/data/AB12/launcher-wrote.ini";
-    test.file(wrote, "fov_scale=1.2\r\npick_CameraFov=Default\r\n");
-    let sync = |ctx: &Arc<Ctx>| super::sync_from_game(ctx);
-    // Without `jaxe.ini` there is nowhere to keep it, and the next time has to see the change again.
-    let ini = fs::read(test.install.ini()).unwrap();
-    fs::remove_file(test.install.ini()).unwrap();
-    sync(&test.ctx);
+fn a_game_without_a_title_id_gets_no_files_in_the_folder_of_all_games() {
+    let test = place("start-no-id");
+    let data = test.dir().join("local/jaxe/data");
+    let start = |how: How, answers: &[Option<usize>]| {
+        let mut basis = basis(&test, test.settings());
+        basis.title.id.clear();
+        let ui = Script::answering(answers);
+        let launch = basis.launch(&test.ctx, &ui, &how, plan()).unwrap().unwrap();
+        assert_eq!(in_folder(&data), ["AB12"]);
+        assert_eq!(launch.plan.game, plan().game);
+    };
+    start(How::new(Run::Play), &[]);
+    let how = How {
+        review: true,
+        ..How::new(Run::Play)
+    };
+    start(how.clone(), &[Some(0)]);
+    start(
+        How {
+            replay: true,
+            ..how
+        },
+        &[Some(0)],
+    );
     assert_eq!(fs::read_to_string(test.dir().join(SETTINGS)).unwrap(), FILE);
-    let noted = fs::read_to_string(test.dir().join(wrote)).unwrap();
-    assert_eq!(noted, "fov_scale=1.2\r\npick_CameraFov=Default\r\n");
-    fs::write(test.install.ini(), ini).unwrap();
-    sync(&test.ctx);
-    assert_eq!(test.settings().get("CameraFov"), "1.1");
 }

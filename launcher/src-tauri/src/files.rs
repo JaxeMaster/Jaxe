@@ -2,7 +2,7 @@
 //! launcher (GPL-3.0-or-later).
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::sleep;
@@ -95,10 +95,15 @@ impl TempDir {
 
     /// In a folder of choice, so that what is made in it can be moved into place on the same drive.
     pub fn inside(folder: &Path, name: &str) -> io::Result<Self> {
-        let path = folder.join(format!("jaxe-{name}-{}", unique()));
         fs::create_dir_all(folder)?;
-        fs::create_dir(&path)?;
-        Ok(Self(path))
+        loop {
+            let path = folder.join(format!("jaxe-{name}-{}", unique()));
+            match fs::create_dir(&path) {
+                // Left by an earlier program that Windows had given the same number.
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                result => return result.map(|()| Self(path)),
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -222,6 +227,9 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 pub fn unzip(zip: &Path, to: &Path, limit: u64) -> io::Result<()> {
     let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
     let mut archive = zip::ZipArchive::new(File::open(zip)?).map_err(io::Error::other)?;
+    if has_name_twice(zip, &archive)? {
+        return Err(bad("the zip has two files with the same name"));
+    }
     let mut paths = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let entry = archive.by_index_raw(i).map_err(io::Error::other)?;
@@ -252,6 +260,29 @@ pub fn unzip(zip: &Path, to: &Path, limit: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether two entries of a zip have the same name. Of those `archive` has only the last, so the list at the end of the
+/// file is counted.
+pub fn has_name_twice(zip: &Path, archive: &zip::ZipArchive<File>) -> io::Result<bool> {
+    let mut file = BufReader::new(File::open(zip)?);
+    file.seek(SeekFrom::Start(archive.central_directory_start()))?;
+    let mut count = 0;
+    loop {
+        // The mark of an entry, 24 bytes, the lengths of its name, extra field and comment, 12 bytes, and these three.
+        let mut entry = [0; 46];
+        match file.read_exact(&mut entry) {
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            read => read?,
+        }
+        if !entry.starts_with(b"PK\x01\x02") {
+            break;
+        }
+        let length = |at: usize| i64::from(u16::from_le_bytes([entry[at], entry[at + 1]]));
+        file.seek_relative(length(28) + length(30) + length(32))?;
+        count += 1;
+    }
+    Ok(count != archive.len())
+}
+
 /// Now, as the launcher stamps its files: `yyyyMMdd-HHmmss` in local time.
 pub fn stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
@@ -274,6 +305,19 @@ mod tests {
             hash,
             "3FC4CCFE745870E2C0D99F71F30FF0656C8DEDD41CC1D7D3D376B0DBE685E2F3"
         );
+    }
+
+    #[test]
+    fn a_folder_that_an_earlier_program_left_is_not_used_again() {
+        let dir = TempDir::new("left").unwrap();
+        let first = TempDir::inside(dir.path(), "x").unwrap();
+        let name = first.path().file_name().unwrap().to_str().unwrap();
+        let (start, number) = name.rsplit_once('-').unwrap();
+        let number: u32 = number.parse().unwrap();
+        for n in number + 1..number + 200 {
+            fs::create_dir(dir.path().join(format!("{start}-{n}"))).unwrap();
+        }
+        TempDir::inside(dir.path(), "x").unwrap();
     }
 
     fn zip_with(dir: &Path, names: &[&str]) -> PathBuf {
@@ -312,6 +356,16 @@ mod tests {
         assert!(unzip(&good, &to, 9).is_err());
         unzip(&good, &to, 10).unwrap();
         assert_eq!(fs::read(to.join("b").join("c.txt")).unwrap(), b"12345");
+    }
+
+    #[test]
+    fn a_zip_with_one_name_twice_is_not_unpacked() {
+        let dir = TempDir::new("twice").unwrap();
+        let to = dir.path().join("out");
+        let zip = zip_with(dir.path(), &["one", "b/c.txt", "two"]);
+        crate::saves::tests::same_names(&zip, "one", "two");
+        assert!(unzip(&zip, &to, 100).is_err());
+        assert!(!to.exists());
     }
 
     #[cfg(unix)]
