@@ -1709,7 +1709,7 @@ fn parse_player(file: &str) -> (Bindings, Vec<usize>) {
         Some((control.key, value.to_owned()))
     };
     let mut refused = Vec::new();
-    let mut misnamed = false;
+    let mut unnamed = false;
     let mut good = String::new();
     for (i, line) in file.trim_start_matches('\u{feff}').lines().enumerate() {
         if parse(line).is_ok() {
@@ -1726,13 +1726,13 @@ fn parse_player(file: &str) -> (Bindings, Vec<usize>) {
                 let keys: Vec<_> = keys.into_iter().map(vk_name).collect();
                 good.push_str(&format!("{name} = {}", keys.join(", ")));
             } else {
-                misnamed |= line.contains('=');
+                unnamed = true;
             }
         }
         good.push('\n');
     }
-    // A misspelt name may have been any control without a line. `parse` leaves these unbound.
-    if misnamed {
+    // Such a line may have been for any control without one. `parse` leaves these unbound.
+    if unnamed {
         let named: Vec<_> = good.lines().filter_map(entry).map(|e| e.0).collect();
         let names = BUTTONS.iter().map(|b| b.0).chain(AXES[..6].iter().copied());
         for name in names.filter(|name| !named.contains(name)) {
@@ -1933,6 +1933,26 @@ fn a_file_with_bad_lines_keeps_the_good_ones_and_a_copy_before_the_first_save() 
     assert_eq!((saved.keys_for("MoveUp"), saved.invert_y), (vec![b'P'], true));
     update(|b| b.invert_y = false).unwrap();
     assert_eq!(copies().len(), 1, "one copy of the player's file, not one a save");
+}
+
+#[test]
+fn a_bad_line_that_names_no_control_leaves_no_control_without_a_line_unbound() {
+    for bad in ["MoveUp W", "junk", "MovUp = W"] {
+        let file = format!("Camera = V\n{bad}\nA = Space\nMoveDown = none\n");
+        let (b, refused) = parse_player(&file);
+        assert_eq!(refused, [2], "{bad}");
+        assert_eq!(b.keys_for("A"), [32], "{bad}: a good line counts");
+        assert!(b.keys_for("MoveDown").is_empty(), "{bad}: unbound by the player");
+        let defaults = Bindings::default();
+        for control in CONTROLS.iter().filter(|c| !matches!(c.key, "A" | "MoveDown")) {
+            let keys = b.keys_for(control.key);
+            assert_eq!(keys, defaults.keys_for(control.key), "{bad}: {}", control.key);
+        }
+    }
+    // A valid file says all there is to say.
+    let (b, refused) = parse_player("Camera = V\nA = Space\n");
+    assert!(refused.is_empty());
+    assert!(b.keys_for("MoveUp").is_empty() && b.keys_for("Y").is_empty());
 }
 
 #[test]
