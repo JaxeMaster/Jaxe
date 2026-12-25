@@ -4,6 +4,20 @@
   margin-top: 14px;
 }
 
+.themes-look {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 18px;
+}
+
+.themes-look > .row-text {
+  flex: 1 1 260px;
+  margin-right: 0;
+}
+
 .themes-bar {
   display: flex;
   flex-wrap: wrap;
@@ -12,7 +26,7 @@
   gap: 8px 16px;
 }
 
-.themes-bar h3 {
+.themes-under h3 {
   color: var(--muted);
   font-size: var(--f13);
   font-weight: var(--strong);

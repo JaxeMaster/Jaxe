@@ -4,6 +4,10 @@ A theme changes how the launcher looks: colours, background, corners, fonts, lay
 else. It is one JSON file that you can keep, change and give to others. The seven built-in themes stay as they are; your
 theme starts from one of them and says only what is different.
 
+The built-in themes have two looks, which you choose under *Theme* on *System*: **Redline**, and **Legacy**, the one the
+launcher had before. Your own theme has the look its file names in `shape.look`, and Legacy without one, so it looks the
+same for everybody you give it to. *New theme* takes the one you picked.
+
 ## Make one
 
 1. Open *System* and choose *New theme* under *Theme*. You see every change at once.
@@ -43,7 +47,8 @@ picture is too lively, lower `imageOpacity` or raise `imageBlur`.
 - **Image**: the picture itself as a `data:` URL (PNG, JPEG, WebP or GIF, up to 8 MB). Choosing one in the launcher does
   this for you. An address or a path does not work, so a theme is always complete and loads nothing.
 
-"Follows other colours" means that the value fits itself to the rest until you set it. The last column has the CSS
+"Follows other colours" means that the value fits itself to the rest until you set it. The tables have what counts in the
+Legacy look; what Redline has instead is in [`schema/looks.json`](schema/looks.json). The last column has the CSS
 variable or the attribute of `<html>` for use in `css`, and for the image what draws it.
 
 <!-- made by tools/themes.mjs: begin -->
@@ -66,6 +71,9 @@ variable or the attribute of `<html>` for use in `css`, and for the image what d
 | `accent2` | Second accent, in the logo | colour | the base theme's | `--accent2` |
 | `accentFg` | Text on the accent | colour | the base theme's | `--accentfg` |
 | `accentHover` | Accent buttons under the pointer | colour | follows other colours | `--accent-hover` |
+| `solid` | Filled buttons, switches and picks | colour | follows other colours | `--solid` |
+| `solidHover` | Filled buttons under the pointer | colour | follows other colours | `--solid-hover` |
+| `solidText` | Text on filled buttons | colour | follows other colours | `--solidfg` |
 | `accentSoft` | Soft accent behind marks and picks | colour | follows other colours | `--accent-soft` |
 | `hover` | Rows under the pointer | colour | follows other colours | `--hover` |
 | `good` | Good | colour | `#5cc08a` | `--good` |
@@ -105,6 +113,7 @@ variable or the attribute of `<html>` for use in `css`, and for the image what d
 
 | Name | What | Values | Without it | In `css` |
 |---|---|---|---|---|
+| `look` | Look | `legacy`, `redline` | `legacy` | `data-look` |
 | `smallRadius` | Corners of small parts | 0 to 12 px | 5 px | `--r1` |
 | `controlRadius` | Corners of buttons and lists | 0 to 24 px | 8 px | `--r2` |
 | `cardRadius` | Corners of cards and dialogs | 0 to 40 px | 12 px | `--r3` |
@@ -181,6 +190,10 @@ These names are meant for you and stay:
 | Help panel | `.inspector`, `.inspector-title`, `.value-box`, `.help` |
 | Play bar | `.dock`, `.dock-icon`, `.dock-title`, `.dock-summary`, `.tweak-chip`, `.play`, `.job-bar` |
 | Dialogs | `.dialog`, `.dialog-head`, `.dialog-body`, `.dialog-foot` |
+
+With `"look": "redline"`, `body` draws the hatching, `.titlebar::before` and `.titlebar::after` the scale under the title
+bar, and the corners of `.play`, `.button.accent`, `.dock-icon`, `.item-icon`, `.logo-box` and `.nav-pill` are cut with
+`clip-path`, which `clip-path: none` takes back.
 
 Use the variables of the tables for colours and sizes, so that your CSS goes along when you change the theme. These are
 worth knowing too: `--space` (1, scales every distance), `--control` (the height of a control), `--disabled` (how visible

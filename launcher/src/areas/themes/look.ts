@@ -38,7 +38,7 @@ function show(): void {
   const [setting, themes] = known();
   const [name, own] = choose(setting, off ? undefined : themes, draft, refused);
   css = own?.css !== undefined;
-  applyTheme(name, own && bare ? { ...own, css: undefined } : own);
+  applyTheme(name, themes?.look ?? "redline", own && bare ? { ...own, css: undefined } : own);
 }
 
 /** Takes the css of the theme away until `putCss`. False when there is none. */

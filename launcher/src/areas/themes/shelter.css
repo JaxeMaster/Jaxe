@@ -1,6 +1,10 @@
 /* The editor and the question whether to keep a theme, in their shadow tree: see shelter.ts. Only the browser's and these
    styles count here. */
 .themes-shelter {
+  /* styles/theme.css has none for these, so those of the page would come in: a theme could hide "Keep it". */
+  --solid: initial;
+  --solid-hover: initial;
+  --solidfg: initial;
   height: 100%;
   color: var(--text);
   font: 13.5px/1.35 var(--font);

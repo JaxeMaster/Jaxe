@@ -140,8 +140,8 @@
   place-items: center;
   margin-left: auto;
   border-radius: min(50%, var(--round));
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 .play-profile:not([aria-pressed="true"]) .play-profile-mark {

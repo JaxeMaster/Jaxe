@@ -67,6 +67,7 @@ globalThis.requestAnimationFrame = (run) => setTimeout(run, 16);
 globalThis.cancelAnimationFrame = (id) => clearTimeout(id);
 
 const { cssValue, groups, tokens } = await import("../src/theme/tokens.ts");
+const { startOf } = await import("../src/theme/theme.ts");
 const { contrast, hardToRead, parse, toHex } = await import("../src/areas/themes/colors.ts");
 const { Draft, isSame, parts, withValue } = await import("../src/areas/themes/draft.ts");
 const { choose, preview: show, resetLook, startLook, whenStopped } = await import("../src/areas/themes/look.ts");
@@ -400,4 +401,20 @@ test("Ctrl+Shift+F8 turns the own theme off at once, also when the backend refus
     stop.abort();
     globalThis.addEventListener = added;
   }
+});
+
+test("the editor shows what a theme's look brings, and the colours it has set itself", () => {
+  const theme = { name: "Mine", base: "Red", shape: { look: "redline" } };
+  assert.deepEqual([startOf(theme).get("cardRadius"), startOf(theme).get("solid"), startOf({ ...theme, shape: {} }).get("cardRadius")], [3, "#cf333a", undefined]);
+  assert.deepEqual(hardToRead({ ...theme, colors: { solid: "#ffe0e0" } }).map(({ text, back }) => [text, back]), [["solidText", "solid"]]);
+  assert.deepEqual(hardToRead({ ...theme, colors: { solid: "#8a1016" } }), []);
+});
+
+test("picking a look in the preview goes back to the built-in themes", () => {
+  const told = [];
+  const world = { values: { Theme: "Red" }, change: () => {}, fact: (name, value) => told.push([name, value.look, value.active]) };
+  preview.actions.use({ id: "Paper Lantern" }, world);
+  preview.actions.look({ look: "legacy" }, world);
+  preview.actions.look({ look: "redline" }, world);
+  assert.deepEqual(told, [["themes", "redline", "Paper Lantern"], ["themes", "legacy", null], ["themes", "redline", null]]);
 });

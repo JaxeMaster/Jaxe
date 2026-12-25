@@ -1,5 +1,5 @@
 import type { Text } from "../../state/i18n.ts";
-import type { CustomTheme } from "../../theme/theme.ts";
+import type { CustomTheme, Look } from "../../theme/theme.ts";
 
 /** A theme of the player's: a file in the themes folder. */
 export interface OwnTheme {
@@ -18,6 +18,8 @@ export interface OwnTheme {
 }
 
 export interface Themes {
+  /** Of the built-in themes. The player's own have theirs in their file. */
+  look: Look;
   list: OwnTheme[];
   /** The one that is on. During a trial that is still the one before. */
   active: string | null;

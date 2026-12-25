@@ -47,6 +47,11 @@ struct Use {
 }
 
 #[derive(Deserialize)]
+struct Pick {
+    look: folder::Look,
+}
+
+#[derive(Deserialize)]
 struct Trial {
     number: u64,
 }
@@ -86,6 +91,10 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
                 }
             };
             reply(on_trial)
+        }
+        "look" => {
+            current::set_look(ctx, input::<Pick>(value)?.look)?;
+            reply(())
         }
         "keep" => {
             current::keep(ctx, input::<Trial>(value)?.number)?;

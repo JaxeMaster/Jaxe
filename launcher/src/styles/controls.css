@@ -46,12 +46,12 @@
 
 .button.accent {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 .button.accent:hover:enabled {
-  background: var(--accent-hover);
+  background: var(--solid-hover, var(--accent-hover));
 }
 
 .button.square {
@@ -97,8 +97,8 @@
 }
 
 .toggle[aria-checked="true"] .toggle-track {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--solid, var(--accent));
+  background: var(--solid, var(--accent));
 }
 
 .toggle-knob {
@@ -113,7 +113,7 @@
 }
 
 .toggle[aria-checked="true"] .toggle-knob {
-  background: var(--accentfg);
+  background: var(--solidfg, var(--accentfg));
   transform: translateX(18px);
 }
 
@@ -155,8 +155,8 @@
 
 .seg-item[aria-checked="true"],
 .seg-item[aria-checked="true"]:hover {
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 /* Themes */
@@ -327,8 +327,8 @@
 
 .slider-profile[aria-pressed="true"],
 .slider-profile[aria-pressed="true"]:hover:enabled {
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 .slider {
@@ -460,8 +460,8 @@
 
 .check :checked + .check-box {
   border-color: transparent;
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 .check :focus-visible + .check-box {

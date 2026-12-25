@@ -1,11 +1,18 @@
+import all from "../../schema/looks.json" with { type: "json" };
 import { schema } from "../state/schema.ts";
 import { cssValue, groups, tokens } from "./tokens.ts";
+
+/** What the window looks like apart from the theme's colours. Redline is the one without a choice. */
+export type Look = "redline" | "legacy";
+type Values = Record<string, string | number>;
+/** What a look sets, by the groups of schema/theme.json; the colours for each built-in theme. Legacy sets nothing. */
+const looks: Partial<Record<Look, { colors: Record<string, Values> } & Record<string, Record<string, Values | string | number>>>> = { redline: all.redline };
 
 /** A theme of the player's: what its file has. Everything it leaves out comes from the base theme and the defaults. */
 export interface CustomTheme {
   name: string;
   author?: string;
-  /** The built-in theme it starts from. */
+  /** The built-in theme it starts from. Its look is `shape.look`, Legacy without one. */
   base: string;
   css?: string;
   /** By the groups and tokens of schema/theme.json. */
@@ -19,15 +26,43 @@ const named = (name: string) => schema.themes.find((theme) => theme.name.toLower
 /** The theme with this name, Red for an unknown one. */
 export const themeOf = (name: string) => named(name) ?? named("Red")!;
 
-/** What the window shows with this theme, by token: the thirteen colours of the base, and what the theme itself sets. */
-function valuesOf(colors: Record<string, string>, custom?: CustomTheme): Map<string, string> {
-  const base = new Map(Object.entries(colors).map(([role, color]) => [role.toLowerCase(), color]));
+/** What a theme sets in a group of the catalogue. */
+function ownOf(theme: CustomTheme | undefined, group: string): Record<string, unknown> {
+  const given = theme?.[group];
+  return typeof given === "object" && given !== null ? (given as Record<string, unknown>) : {};
+}
+
+const lookOf = (theme: CustomTheme): Look => (ownOf(theme, "shape").look === "redline" ? "redline" : "legacy");
+
+/** What a built-in theme has in a look, by token: the thirteen colours, and what the look sets. */
+function builtIn(name: string, look: Look): Map<string, string | number> {
+  const theme = themeOf(name);
+  const ids = new Map(tokens.map(({ id }) => [id.toLowerCase(), id]));
+  const values = new Map<string, string | number>(Object.entries(theme.colors).map(([role, color]) => [ids.get(role.toLowerCase())!, color]));
+  const { colors, ...others } = looks[look] ?? { colors: {} };
+  for (const set of [colors[theme.name] ?? {}, ...Object.values(others)]) for (const [id, value] of Object.entries(set)) values.set(id, value as string | number);
+  if (look !== "legacy") values.set("look", look);
+  return values;
+}
+
+/** What a theme of the player's starts from: what counts, by token, for all it does not set itself. */
+export function startOf(theme: CustomTheme): Map<string, string | number> {
+  const values = builtIn(String(theme.base), lookOf(theme));
+  // Filled buttons go along with the theme's own accent, not with that of the base.
+  const { accent, accentFg, accentHover, solid } = ownOf(theme, "colors");
+  if (accent !== undefined || accentFg !== undefined) for (const id of ["solid", "solidHover", "solidText"]) values.delete(id);
+  if (accentHover !== undefined) values.delete("solidHover");
+  else if (typeof solid === "string") values.set("solidHover", solid);
+  return values;
+}
+
+/** What the window shows, by token, as CSS. */
+function valuesOf(start: Map<string, string | number>, custom?: CustomTheme): Map<string, string> {
   const values = new Map<string, string>();
   for (const group of groups) {
-    const given = custom?.[group.id];
-    const own = typeof given === "object" && given !== null ? (given as Record<string, unknown>) : {};
+    const own = ownOf(custom, group.id);
     for (const token of group.tokens) {
-      const value = (Object.hasOwn(own, token.id) ? cssValue(token, own[token.id]) : undefined) ?? base.get(token.id.toLowerCase());
+      const value = (Object.hasOwn(own, token.id) ? cssValue(token, own[token.id]) : undefined) ?? cssValue(token, start.get(token.id));
       if (value !== undefined) values.set(token.id, value);
     }
   }
@@ -73,14 +108,14 @@ let shown = new Map<string, string>();
 let shownCss = "";
 
 /**
- * Shows a built-in theme, or one of the player's. Everything the theme before had set goes away, and values that do not
+ * Shows a built-in theme in a look, or one of the player's, which has its own look. Everything the theme before had set goes away, and values that do not
  * fit the catalogue are left out. Variables go on :root, where styles/theme.css has the defaults, and layout choices on
  * <html> as attributes. The image is in a style sheet, because Chromium ignores a variable with more than two million
  * characters.
  */
-export function applyTheme(name: string, custom?: CustomTheme): void {
+export function applyTheme(name: string, look: Look, custom?: CustomTheme): void {
   const root = document.documentElement;
-  const values = valuesOf(themeOf(custom ? String(custom.base) : name).colors, custom);
+  const values = valuesOf(custom ? startOf(custom) : builtIn(name, look), custom);
   for (const token of tokens) {
     const value = values.get(token.id);
     // Setting a large image again takes a tenth of a second.

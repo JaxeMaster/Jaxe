@@ -74,8 +74,8 @@ input:disabled {
 }
 
 ::selection {
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 .icon {

@@ -27,6 +27,7 @@ const MOST: usize = 200;
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Names that no theme gets, as they begin with a dot.
 const ACTIVE: &str = ".active.json";
+const LOOK: &str = ".look";
 const LOCK: &str = ".lock";
 
 #[derive(Clone)]
@@ -64,6 +65,16 @@ pub struct Found {
     pub id: String,
     pub path: PathBuf,
     pub stamp: Stamp,
+}
+
+/// How the launcher looks with a built-in theme. Not in `jaxe.ini`: `jaxe.ps1` drops what it does not know when it saves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Look {
+    #[default]
+    Redline,
+    /// As the launcher was before, and as `jaxe.ps1` is.
+    Legacy,
 }
 
 /// The theme that is on in an install.
@@ -183,10 +194,25 @@ impl Folder {
             .unwrap_or_default()
     }
 
-    /// Tells whether another launcher turned a theme on or off.
-    pub fn marker_stamp(&self) -> Option<Stamp> {
-        let meta = fs::symlink_metadata(self.path.join(ACTIVE)).ok()?;
-        Some(Stamp::of(&meta))
+    /// Tells whether another launcher turned a theme on or off, or picked a look.
+    pub fn stamps(&self) -> [Option<Stamp>; 2] {
+        [ACTIVE, LOOK].map(|name| {
+            let meta = fs::symlink_metadata(self.path.join(name)).ok()?;
+            Some(Stamp::of(&meta))
+        })
+    }
+
+    /// The look of every install, Redline until the player picks one.
+    pub fn look(&self) -> Look {
+        let text = read_file(&self.path.join(LOOK), false, 100);
+        text.ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn set_look(&self, look: Look) -> io::Result<()> {
+        let _lock = self.lock()?;
+        write_whole(&self.path.join(LOOK), &serde_json::to_vec(&look)?)
     }
 
     /// What is on in this install.

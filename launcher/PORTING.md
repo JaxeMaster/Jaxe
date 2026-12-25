@@ -32,7 +32,7 @@ macOS and on Windows 11. What still needs the real game, a mouse or another PC i
 | Part | In `jaxe.ps1` | Here | vicity | Status |
 |---|---|---|---|---|
 | Window, title bar, sidebar | 9506–9670, `launcher/styles.ps1`, `launcher/navigation.ps1`; `winpos.json`, 13542–13599 | `window.rs`, `src/shell` | `winfit` | **Done** |
-| Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven. New: [themes of your own](THEMES.md) in `themes` |
+| Themes, UI scale | `Set-UiTheme` 8705, `Get-UiScaleWanted` 12743 | `src/theme` | – | **Done**, all seven. New: a second look, Redline, which is the default, and [themes of your own](THEMES.md) in `themes` |
 | Languages | 7515–7692, `launcher/lang-*.ps1` | `src/locales`, `src/strings`, `src/translations` | `i18n`, `i18n.ts` | **Done**, all eleven, generated. German is complete, with a file of its own for new texts and for what `lang-de.ps1` lacks. The others show those in English |
 | Rows, help hints | 9792–10017, `launcher/settings-rows.ps1` | `src/pages`, `src/controls` | – | **Done** |
 | Search | 12375–12618 | `src/state/search.ts` | `search.ts` | **Done** |
@@ -281,6 +281,12 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] *Create Desktop Shortcut*; deleted by hand, it stays away. The first start leaves one alone that opens another
       install.
 
+**Looks**
+
+- [ ] Redline in the real window: the headings are in Bahnschrift, Play and the page marks have clean cut corners at 100 %,
+      150 % and 200 %, nothing moves with *Animation effects* off in Windows, and a contrast theme shows whole borders.
+- [ ] Pick *Legacy*, save something in `jaxe.ps1`, start again: it is still Legacy.
+
 **Themes of your own**
 
 - [ ] Import each file of `themes/`, export one, choose a picture in the editor, delete a theme and restore it from the
@@ -371,6 +377,9 @@ What the player can notice, or what matters when both launchers work on one inst
 - **Desktop shortcut.** The first start leaves a `jaxe.lnk` alone that opens another install which is still there.
   `jaxe.ps1` replaces it. *Create Desktop Shortcut* replaces it in both.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
+- **Redline**: the window has a new look, in all seven colours. The one of `jaxe.ps1` stays as *Legacy* under *Theme* on
+  *System*. The choice is not in `jaxe.ini`, which `jaxe.ps1` would drop it from; it counts for every install on the PC.
+  `Theme` and the game's own menus are as before.
 - **Themes of your own**: JSON files in `%LOCALAPPDATA%\jaxe\themes` ([THEMES.md](THEMES.md)). `jaxe.ini` keeps the built-in
   theme they start from, which is what `jaxe.ps1` shows. A theme can only show pictures it holds itself. New `css` or
   layout, or text nobody can read, goes back after 15 seconds unless the player keeps it. The gamepad does not reach

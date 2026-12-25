@@ -18,6 +18,9 @@
         { "id": "accent2", "var": "--accent2", "type": "color" },
         { "id": "accentFg", "var": "--accentfg", "type": "color" },
         { "id": "accentHover", "var": "--accent-hover", "type": "color", "derived": "color-mix(in srgb, var(--accent), #fff 12%)" },
+        { "id": "solid", "var": "--solid", "type": "color", "derived": "var(--accent)" },
+        { "id": "solidHover", "var": "--solid-hover", "type": "color", "derived": "var(--accent-hover)" },
+        { "id": "solidText", "var": "--solidfg", "type": "color", "derived": "var(--accentfg)" },
         { "id": "accentSoft", "var": "--accent-soft", "type": "color", "derived": "color-mix(in srgb, var(--accent) calc(38 / 255 * 100%), transparent)" },
         { "id": "hover", "var": "--hover", "type": "color", "derived": "color-mix(in srgb, var(--text) 4%, transparent)" },
         { "id": "good", "var": "--good", "type": "color", "default": "#5cc08a" },
@@ -57,6 +60,7 @@
     {
       "id": "shape",
       "tokens": [
+        { "id": "look", "attr": "data-look", "type": "choice", "choices": ["legacy", "redline"], "default": "legacy" },
         { "id": "smallRadius", "var": "--r1", "type": "number", "unit": "px", "min": 0, "max": 12, "step": 1, "default": 5 },
         { "id": "controlRadius", "var": "--r2", "type": "number", "unit": "px", "min": 0, "max": 24, "step": 1, "default": 8 },
         { "id": "cardRadius", "var": "--r3", "type": "number", "unit": "px", "min": 0, "max": 40, "step": 1, "default": 12 },

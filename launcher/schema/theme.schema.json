@@ -133,6 +133,24 @@
           "format": "color-hex",
           "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
         },
+        "solid": {
+          "description": "Filled buttons, switches and picks",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "solidHover": {
+          "description": "Filled buttons under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "solidText": {
+          "description": "Text on filled buttons",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
         "accentSoft": {
           "description": "Soft accent behind marks and picks",
           "type": "string",
@@ -338,6 +356,14 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "look": {
+          "description": "Look",
+          "enum": [
+            "legacy",
+            "redline"
+          ],
+          "default": "legacy"
+        },
         "smallRadius": {
           "description": "Corners of small parts",
           "type": "number",

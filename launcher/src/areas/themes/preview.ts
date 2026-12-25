@@ -1,6 +1,6 @@
 // Two sample themes, kept in memory, and stand-ins for what src-tauri/src/themes does with files.
 import type { Text } from "../../state/i18n.ts";
-import type { CustomTheme } from "../../theme/theme.ts";
+import type { CustomTheme, Look } from "../../theme/theme.ts";
 import type { PreviewArea, World } from "../preview.ts";
 import type { Themes } from "./facts.ts";
 
@@ -24,6 +24,7 @@ const files = new Map<string, CustomTheme>([
 ]);
 /** The css and layout the player said yes to. */
 const kept = new Set<string>();
+let look: Look = "redline";
 let active: string | null = null;
 let trial: { id: string; number: number; seconds: number } | null = null;
 let trials = 0;
@@ -34,6 +35,7 @@ const colorOf = (theme: CustomTheme, name: string) => (theme.colors as Record<st
 function known(): Themes {
   const shown = trial?.id ?? active;
   return {
+    look,
     list: [...files].map(([id, theme]) => ({
       id,
       name: theme.name,
@@ -123,6 +125,11 @@ export const preview: PreviewArea = {
   },
   actions: {
     use: ({ id }: { id: string | null }, world) => (id === null ? (turnOff(world), false) : turnOn(id, world)),
+    look: ({ look: picked }: { look: Look }, world) => {
+      look = picked;
+      turnOff(world);
+      return null;
+    },
     keep: ({ number }: { number: number }, world) => {
       if (trial?.number !== number) throw refuse(text("themes.tooLate"));
       const { id } = trial;

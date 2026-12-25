@@ -53,7 +53,7 @@ async function start(): Promise<void> {
     boot = await bridge.boot();
   } catch (error) {
     console.error(error);
-    applyTheme("Red");
+    applyTheme("Red", "redline");
     host.textContent = t("app.bootFailed");
     host.className = "boot-failed";
     return;

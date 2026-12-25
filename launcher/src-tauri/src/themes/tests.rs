@@ -124,6 +124,44 @@ fn a_theme_that_is_picked_sets_its_base_and_is_there_at_the_next_start() {
 }
 
 #[test]
+fn a_look_is_there_at_the_next_start_and_in_every_install_and_leaves_the_settings_alone() {
+    let t = with("themes-look", &[("calm", PLAIN)]);
+    assert_eq!(shown(&t)["look"], "redline");
+    act(&t.ctx, "use", json!({ "id": "calm" })).unwrap();
+    let running = second(&t, Options::default(), Box::new(NoWindow));
+    current::open(&running);
+    let ini = fs::read(t.install.root.join("jaxe.ini")).unwrap();
+    act(&t.ctx, "look", json!({ "look": "legacy" })).unwrap();
+    assert_eq!(shown(&t)["look"], "legacy");
+    // The player's own theme has its own look, so another one is a way back to the built-in themes.
+    assert_eq!(state(&t), (None, None));
+    assert_eq!(fs::read(t.install.root.join("jaxe.ini")).unwrap(), ini);
+    current::poll(&running);
+    assert_eq!(shown(&running)["look"], "legacy");
+    let elsewhere = Install::new(t.dir().join("another"), t.dir().join("local"));
+    let elsewhere = Ctx::new(elsewhere, Options::default(), Box::new(NoWindow));
+    current::open(&elsewhere);
+    assert_eq!(shown(&elsewhere)["look"], "legacy");
+    act(&t.ctx, "look", json!({ "look": "redline" })).unwrap();
+    assert_eq!(shown(&t)["look"], "redline");
+}
+
+#[test]
+fn a_look_that_does_not_exist_changes_nothing() {
+    let t = with("themes-looks", &[]);
+    act(&t.ctx, "look", json!({ "look": "legacy" })).unwrap();
+    for wrong in [json!({ "look": "../x" }), json!({ "look": 1 }), json!({})] {
+        assert!(act(&t.ctx, "look", wrong).is_err());
+    }
+    assert_eq!(shown(&t)["look"], "legacy");
+    // A file nobody can read is like none.
+    fs::write(folder(&t).path().join(".look"), "{").unwrap();
+    current::poll(&t.ctx);
+    assert_eq!(shown(&t)["look"], "redline");
+    assert_eq!(shown(&t)["list"], json!([]));
+}
+
+#[test]
 fn only_a_theme_that_is_in_the_folder_can_be_used() {
     let t = with("themes-ids", &[("calm", PLAIN), ("broken", "{ \"name\": ")]);
     t.file("secret.json", PLAIN);

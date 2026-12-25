@@ -61,7 +61,17 @@ const full = (end, extra) => ({
   ...extra,
 });
 
-afterEach(() => applyTheme("Red"));
+const rgba = (hex) => {
+  const digits = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c) : hex.slice(1).match(/../g);
+  const [r, g, b, a = 255] = digits.map((pair) => Number.parseInt(pair, 16));
+  return [r, g, b, a / 255];
+};
+const over = ([r, g, b, a], below) => [r, g, b].map((v, i) => v * a + below[i] * (1 - a));
+const light = (color) => color.slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+const ratioOf = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
+const contrast = (text, back) => ratioOf(rgba(text), rgba(back));
+
+afterEach(() => applyTheme("Red", "legacy"));
 
 test("every token has a type, one place it goes to, and what it is without a theme", () => {
   const ids = tokens.map(({ id }) => id);
@@ -83,13 +93,20 @@ test("every token has a type, one place it goes to, and what it is without a the
 test("theme.css has the defaults of the catalogue", () => {
   for (const token of tokens) {
     if (!token.var || colors.includes(token.id.toLowerCase())) continue;
+    // What follows the accent where it is used, so that css which changes the accent of one part changes these too.
+    if (token.id.startsWith("solid")) {
+      assert.equal(variables.get(token.var), undefined, token.id);
+      const uses = [...sheets.values()].join("\n").match(new RegExp(`var\\(${token.var}(?![\\w-]).{0,30}`, "g"));
+      assert.deepEqual(uses.filter((use) => !use.startsWith(`var(${token.var}, ${token.derived})`)), []);
+      continue;
+    }
     assert.equal(variables.get(token.var), token.derived ?? `${token.default}${token.unit ?? ""}`, token.id);
   }
 });
 
 test("every token does something in the styles", () => {
   const all = [...sheets.values()].join("\n");
-  assert.deepEqual(tokens.filter((token) => token.var && !all.includes(`var(${token.var})`)).map(({ id }) => id), []);
+  assert.deepEqual(tokens.filter((token) => token.var && !all.includes(`var(${token.var}`)).map(({ id }) => id), []);
   const choices = tokens.filter((token) => token.attr).flatMap((token) => token.choices.filter((choice) => choice !== token.default).map((choice) => `[${token.attr}="${choice}"]`));
   assert.deepEqual(choices.filter((selector) => !all.includes(selector)), []);
   const asked = [...all.matchAll(/\[(data-[a-z-]+)="/g)].map((m) => m[1]).filter((name) => /^data-(sidebar|help|dock|content|density|image|animations)/.test(name));
@@ -134,44 +151,115 @@ test("every group, token and choice has its text, and no text is left over", () 
 
 test("a built-in theme sets its thirteen colours and nothing else", () => {
   for (const { name, colors: own } of schema.themes) {
-    applyTheme(name);
+    applyTheme(name, "legacy");
     assert.deepEqual(now(), { variables: Object.fromEntries(Object.entries(own).map(([role, color]) => [`--${role.toLowerCase()}`, color]).sort()), attributes: {}, css: "", image: "" }, name);
   }
 });
 
+test("Redline sets its values for every built-in theme, and all of them can be read", () => {
+  const { redline } = JSON.parse(read("schema/looks.json"));
+  const { colors: all, ...others } = redline;
+  assert.deepEqual(Object.keys(all), schema.themes.map(({ name }) => name));
+  const token = (id) => tokens.find((item) => item.id === id);
+  for (const [group, values] of Object.entries(others)) for (const id of Object.keys(values)) assert.ok(groups.find((item) => item.id === group)?.tokens.includes(token(id)), `${group}.${id}`);
+  for (const { name } of schema.themes) {
+    applyTheme(name, "redline");
+    const { variables, attributes } = now();
+    assert.deepEqual(attributes, { "data-look": "redline" }, name);
+    const own = Object.entries({ ...all[name], ...Object.assign({}, ...Object.values(others)) });
+    for (const [id, value] of own) assert.equal(variables[token(id).var], cssValue(token(id), value), `${name}: ${id}`);
+    const c = (id) => variables[token(id).var] ?? { solid: variables["--accent"], solidHover: variables["--accent"], solidText: variables["--accentfg"] }[id];
+    // The darker stripes of the Play button: 18 % of the page's colour, as in redline.css.
+    const two = (color) => color.match(/[0-9a-f]{2}/gi).map((pair) => Number.parseInt(pair, 16));
+    const [solid, bg] = [two(c("solid")), two(c("bg"))];
+    const stripe = `#${solid.map((v, i) => Math.round(v * 0.82 + bg[i] * 0.18).toString(16).padStart(2, "0")).join("")}`;
+    for (const [text, places] of [["text", ["bg", "side", "surface", "surface2", "surface3"]], ["muted", ["bg", "side", "surface", "surface2", "surface3"]], ["faint", ["bg", "side", "surface", "surface2"]], ["accent", ["bg", "surface", "surface2"]], ["accentFg", ["accent"]], ["solidText", ["solid", "solidHover"]]])
+      for (const place of places) assert.ok(contrast(c(text), c(place)) >= 4.5, `${name}: ${text} on ${place} has ${contrast(c(text), c(place)).toFixed(2)}`);
+    // Marks and picks; under the pointer the text is the normal one.
+    for (const [text, strength] of [["accent", 38 / 255], ["text", 0.24]]) {
+      const accent = two(c("accent"));
+      const soft = `#${two(c("surface")).map((v, i) => Math.round(v * (1 - strength) + accent[i] * strength).toString(16).padStart(2, "0")).join("")}`;
+      assert.ok(contrast(c(text), soft) >= 4.5, `${name}: ${text} on the soft accent has ${contrast(c(text), soft).toFixed(2)}`);
+    }
+    assert.ok(contrast(c("solidText"), stripe) >= 4.5, `${name}: Play's stripes have ${contrast(c("solidText"), stripe).toFixed(2)}`);
+  }
+  applyTheme("Red", "legacy");
+  assert.deepEqual(now().attributes, {}, "nothing stays when the look changes");
+});
+
+test("a theme of the player's has the look its file says, Legacy without one, whatever is picked for the built-in ones", () => {
+  const mine = { name: "Mine", base: "Midnight" };
+  applyTheme("Red", "redline", mine);
+  const legacy = now();
+  applyTheme("Midnight", "legacy");
+  assert.deepEqual(legacy, now());
+  const red = { ...mine, base: "Red", shape: { look: "redline", cardRadius: 20 } };
+  applyTheme("Gold", "legacy", red);
+  assert.deepEqual([now().attributes["data-look"], now().variables["--r2"], now().variables["--r3"], now().variables["--solid"]], ["redline", "2px", "20px", "#cf333a"]);
+  // Its own accent also fills the buttons, which would stay red otherwise.
+  applyTheme("Gold", "legacy", { ...red, colors: { accent: "#28d7fe" } });
+  assert.deepEqual([now().variables["--accent"], now().variables["--solid"], now().variables["--solidfg"]], ["#28d7fe", undefined, undefined]);
+  // A colour for filled buttons does not turn into the look's under the pointer.
+  applyTheme("Gold", "legacy", { ...red, colors: { solid: "#5030a0" } });
+  assert.equal(now().variables["--solid-hover"], "#5030a0");
+  applyTheme("Gold", "legacy", { ...red, colors: { accentHover: "#00ffff" } });
+  assert.deepEqual([now().variables["--accent-hover"], now().variables["--solid-hover"]], ["#00ffff", undefined]);
+});
+
+test("the styles of Redline count for Redline only", () => {
+  const own = css("src/styles/redline.css").replace(/@keyframes [^{]+\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "").replace(/@media [^{]+\{([^]*)\}\s*$/, "$1");
+  let depth = 0;
+  const outer = [];
+  for (const part of own.split(/(?<=[{}])/)) {
+    if (part.endsWith("{") && depth++ === 0) outer.push(part.slice(0, -1).trim());
+    if (part.endsWith("}")) depth--;
+  }
+  assert.ok(outer.length > 1);
+  assert.deepEqual(outer.filter((selector) => !selector.startsWith(':where(:root[data-look="redline"]')), []);
+});
+
+test("no variable a theme sets reaches the editor and the question whether to keep it", () => {
+  const shelter = css("src/areas/themes/shelter.css");
+  const [, own] = /\.themes-shelter \{([^}]*)\}/.exec(shelter);
+  const used = ["base", "controls", "parts", "contrast"].map((name) => css(`src/styles/${name}.css`)).join("\n") + shelter + [...variables.values()].join("\n");
+  const open = tokens.filter((token) => token.var && !colors.includes(token.id.toLowerCase()) && new RegExp(`var\\(${token.var}(?![\\w-])`).test(used) && !variables.has(token.var));
+  assert.deepEqual(open.map((token) => token.var).filter((name) => !own.includes(`${name}: initial;`)), []);
+  assert.ok(open.length, "those of filled buttons");
+});
+
 test("a theme leaves nothing behind for the next one", () => {
-  applyTheme("Midnight");
+  applyTheme("Midnight", "legacy");
   const plain = now();
   const small = { name: "Small", base: "Midnight", shape: { cardRadius: 3 }, layout: { dock: "top" } };
-  applyTheme("Midnight", small);
+  applyTheme("Midnight", "legacy", small);
   const alone = now();
   assert.notDeepEqual(alone, plain);
-  applyTheme("Slate", full("min"));
+  applyTheme("Slate", "legacy", full("min"));
   assert.equal(root.variables.size + root.attributes.size, tokens.length, "all tokens but the image, and data-background");
   assert.equal(now().image, `body::after { background-image: url("${PIXEL}") }`);
   assert.equal(now().css, ".app { opacity: 1 }");
-  applyTheme("Slate", full("max"));
-  applyTheme("Midnight", small);
+  applyTheme("Slate", "legacy", full("max"));
+  applyTheme("Midnight", "legacy", small);
   assert.deepEqual(now(), alone);
-  applyTheme("Midnight");
+  applyTheme("Midnight", "legacy");
   assert.deepEqual(now(), plain);
 });
 
 test("a theme's own values count over its base, and its own base over the picked theme", () => {
-  applyTheme("Gold", { name: "Mine", base: "midnight", colors: { accent: "#28d7fe" }, text: { size: 14, font: "Bahnschrift" }, motion: { speed: 0.5 } });
+  applyTheme("Gold", "legacy", { name: "Mine", base: "midnight", colors: { accent: "#28d7fe" }, text: { size: 14, font: "Bahnschrift" }, motion: { speed: 0.5 } });
   const { variables } = now();
   assert.equal(variables["--accent"], "#28d7fe");
   assert.equal(variables["--bg"], schema.themes.find(({ name }) => name === "Midnight").colors.Bg);
   assert.equal(variables["--size"], "14px");
   assert.equal(variables["--speed"], "0.5");
   assert.equal(variables["--font"], `"Bahnschrift", ${tokens.find(({ id }) => id === "font").default}`);
-  applyTheme("Gold", { name: "Mine", base: "Vice" });
+  applyTheme("Gold", "legacy", { name: "Mine", base: "Vice" });
   assert.equal(now().variables["--bg"], schema.themes.find(({ name }) => name === "Red").colors.Bg);
 });
 
 test("an image is in no variable, for Chromium ignores one with more than two million characters", () => {
   const picture = (bytes) => `data:image/png;base64,${Buffer.alloc(bytes, bytes).toString("base64")}`;
-  const show = (image) => applyTheme("Red", { name: "A", base: "Red", background: { image } });
+  const show = (image) => applyTheme("Red", "legacy", { name: "A", base: "Red", background: { image } });
   show(picture(LARGEST_IMAGE));
   assert.ok(now().image.length > LARGEST_IMAGE * 1.3);
   assert.deepEqual([...root.variables].filter(([, value]) => value.length > 1000), []);
@@ -179,7 +267,7 @@ test("an image is in no variable, for Chromium ignores one with more than two mi
   const { replaceSync } = sheet;
   let set = 0;
   sheet.replaceSync = (text) => (set++, replaceSync.call(sheet, text));
-  for (const imageOpacity of [0.1, 0.2, 0.3]) applyTheme("Red", { name: "A", base: "Red", background: { image: picture(LARGEST_IMAGE), imageOpacity } });
+  for (const imageOpacity of [0.1, 0.2, 0.3]) applyTheme("Red", "legacy", { name: "A", base: "Red", background: { image: picture(LARGEST_IMAGE), imageOpacity } });
   assert.equal(set, 0, "the other values leave a large image as it is");
   show(PIXEL);
   assert.equal(now().image, `body::after { background-image: url("${PIXEL}") }`);
@@ -193,7 +281,7 @@ test("what moves is taken out of a theme's css, for reduced motion and for anima
   const left = (index) => document.adoptedStyleSheets[index].cssRules.map(({ values }) => [...values.keys()]);
   const all = [["color", "animation-name", "-webkit-animation-duration"], ["transition-property", "scroll-behavior", "translate"]];
   const still = [["color"], ["translate"]];
-  const show = (animations) => applyTheme("Red", { name: "A", base: "Red", css, motion: { animations } });
+  const show = (animations) => applyTheme("Red", "legacy", { name: "A", base: "Red", css, motion: { animations } });
   for (const [animations, moving] of [["on", all], ["off", still], ["on", all]]) {
     show(animations);
     assert.deepEqual([left(1), left(2)], [moving, still], animations);
@@ -203,23 +291,23 @@ test("what moves is taken out of a theme's css, for reduced motion and for anima
 });
 
 test("the background's own styles are on only while a theme sets something of it", () => {
-  applyTheme("Red", { name: "A", base: "Red", background: { cardOpacity: 0.5 } });
+  applyTheme("Red", "legacy", { name: "A", base: "Red", background: { cardOpacity: 0.5 } });
   assert.ok(root.attributes.has("data-background"));
-  applyTheme("Red", { name: "A", base: "Red", background: { cardOpacity: 5 }, colors: { bg: "#000" } });
+  applyTheme("Red", "legacy", { name: "A", base: "Red", background: { cardOpacity: 5 }, colors: { bg: "#000" } });
   assert.ok(!root.attributes.has("data-background"));
 });
 
 test("values that do not fit are left out, the rest of the theme counts", () => {
-  applyTheme("Red");
+  applyTheme("Red", "legacy");
   const plain = now();
   const wrong = { colors: { bg: "red", accent: 5, nope: "#123" }, background: { image: "https://example.org/a.png" }, shape: { cardRadius: 41 }, text: { size: "14", font: "a;b" }, layout: { dock: "left", sidebar: ["right"] }, motion: { speed: Number.NaN }, extra: { a: 1 }, css: 7 };
-  applyTheme("Red", { name: "Wrong", base: "Red", ...wrong });
+  applyTheme("Red", "legacy", { name: "Wrong", base: "Red", ...wrong });
   assert.deepEqual(now(), plain);
   for (const odd of [{}, { colors: null, shape: 3, layout: "x", motion: [] }, { base: 4 }, { css: "x".repeat(256 * 1024 + 1) }]) {
-    applyTheme("Red", odd);
+    applyTheme("Red", "legacy", odd);
     assert.deepEqual(now(), plain, JSON.stringify(odd).slice(0, 60));
   }
-  applyTheme("Red", { name: "Half", base: "Red", ...wrong, shape: { cardRadius: 41, controlRadius: 0 } });
+  applyTheme("Red", "legacy", { name: "Half", base: "Red", ...wrong, shape: { cardRadius: 41, controlRadius: 0 } });
   assert.deepEqual(now(), { ...plain, variables: { ...plain.variables, "--r2": "0px" } });
 });
 
@@ -298,14 +386,6 @@ test("THEMES.md names classes and variables that exist", () => {
 
 test("the example themes fit the catalogue and can be read", () => {
   assert.ok(examples.length >= 2);
-  const rgba = (hex) => {
-    const digits = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c) : hex.slice(1).match(/../g);
-    const [r, g, b, a = 255] = digits.map((pair) => Number.parseInt(pair, 16));
-    return [r, g, b, a / 255];
-  };
-  const over = ([r, g, b, a], below) => [r, g, b].map((v, i) => v * a + below[i] * (1 - a));
-  const light = (color) => color.slice(0, 3).map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-  const contrast = (a, b) => (Math.max(light(a), light(b)) + 0.05) / (Math.min(light(a), light(b)) + 0.05);
   for (const [file, theme] of examples) {
     const { $schema, name, author, base, css: own, ...rest } = theme;
     assert.ok($schema.endsWith("/launcher/schema/theme.schema.json") && name && author !== undefined, file);
@@ -325,7 +405,7 @@ test("the example themes fit the catalogue and can be read", () => {
     const shades = [...(theme.background?.gradient?.match(/#[0-9a-f]{3,8}\b/gi) ?? [])].map((color) => over(rgba(color), c.bg));
     for (const [text, places] of [["text", ["bg", "side", "surface", "surface2", "surface3"]], ["muted", ["bg", "side", "surface", "surface2"]], ["faint", ["bg", "side", "surface"]], ["accentFg", ["accent"]], ["accent", ["bg", "surface"]]]) {
       for (const [where, below] of [...places.map((place) => [place, c[place]]), ...(places.includes("bg") ? shades.map((shade, i) => [`gradient ${i}`, shade]) : [])]) {
-        const ratio = contrast(over(c[text], below), below);
+        const ratio = ratioOf(over(c[text], below), below);
         assert.ok(ratio >= 4.5, `${file}: ${text} on ${where} has ${ratio.toFixed(2)}`);
       }
     }

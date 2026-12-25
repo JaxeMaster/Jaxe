@@ -595,8 +595,8 @@
   flex: none;
   place-items: center;
   border-radius: min(50%, var(--round));
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
 }
 
 @keyframes rise {
@@ -728,13 +728,13 @@
   padding: 0 var(--s20);
   border: var(--line-width) solid transparent;
   border-radius: var(--r2);
-  background: var(--accent);
-  color: var(--accentfg);
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
   transition: background-color var(--pace) var(--ease);
 }
 
 .play:hover:enabled {
-  background: var(--accent-hover);
+  background: var(--solid-hover, var(--accent-hover));
 }
 
 .play:disabled {
@@ -766,7 +766,7 @@
   position: absolute;
   inset: 0;
   border-radius: var(--r1);
-  background: var(--accentfg);
+  background: var(--solidfg, var(--accentfg));
   content: "";
   opacity: 0.16;
 }

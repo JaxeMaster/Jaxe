@@ -10,7 +10,7 @@ import { note } from "../../pages/parts.ts";
 import { say, t, type Text } from "../../state/i18n.ts";
 import { schema } from "../../state/schema.ts";
 import { normalize } from "../../state/search.ts";
-import { themeOf, type CustomTheme } from "../../theme/theme.ts";
+import { startOf, themeOf, type CustomTheme } from "../../theme/theme.ts";
 import { cssValue, groups, tokens, type Token } from "../../theme/tokens.ts";
 import { Draft, isSame, valueOf, type Part } from "./draft.ts";
 import { cssField, fontList, partName, tokenField, wordsField, type Field, type Owner } from "./fields.ts";
@@ -91,13 +91,15 @@ export function freeName(name: string, taken: readonly string[]): string {
 
 const names = (app: App) => app.facts.known.themes?.list.map(({ name }) => name) ?? [];
 
-/** Opens a theme, or a new one that begins with the look of the built-in theme that is set. */
+/** Opens a theme, or a new one that begins with the built-in theme and the look that are set. */
 export async function openEditor(app: App, id: string | null): Promise<void> {
   if (session && id !== null && session.id === id) return panel?.focus();
   if (!(await leaveEditor())) return;
   if (id === null) {
     const { name: base } = themeOf(app.settings.values.Theme ?? "");
-    return begin(app, { id, notes: [], comments: false }, { name: freeName(t("themes.newName"), names(app)), base });
+    const theme: CustomTheme = { name: freeName(t("themes.newName"), names(app)), base };
+    const look = app.facts.known.themes?.look;
+    return begin(app, { id, notes: [], comments: false }, look === "redline" ? { ...theme, shape: { look } } : theme);
   }
   const read = await app.run<Read>("themes.read", { id });
   if (read) begin(app, { id, notes: read.notes, comments: read.comments }, read.theme);
@@ -136,13 +138,13 @@ function colorProbe(): { element: HTMLElement; read(theme: CustomTheme): (token:
   const colors = tokens.filter(({ type }) => type === "color");
   const spots = new Map(colors.map((token) => [token.id, h("i")]));
   const element = h("div", { class: "themes-shelter", attrs: { hidden: true } }, ...spots.values());
-  for (const { id, var: name } of colors) spots.get(id)!.style.setProperty("color", `var(${name})`);
+  for (const { id, var: name, derived } of colors) spots.get(id)!.style.setProperty("color", `var(${name}${derived ? `, ${derived}` : ""})`);
   return {
     element,
     read: (theme) => {
-      const built = new Map(Object.entries(themeOf(theme.base).colors).map(([role, color]) => [role.toLowerCase(), color]));
+      const start = startOf(theme);
       for (const token of colors) {
-        const value = cssValue(token, valueOf(theme, `colors.${token.id}`)) ?? built.get(token.id.toLowerCase());
+        const value = cssValue(token, valueOf(theme, `colors.${token.id}`)) ?? cssValue(token, start.get(token.id));
         if (value) element.style.setProperty(token.var!, value);
         else element.style.removeProperty(token.var!);
       }

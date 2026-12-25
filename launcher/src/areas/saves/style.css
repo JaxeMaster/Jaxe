@@ -70,8 +70,8 @@
 }
 
 :checked + .saves-mark {
-  border: 5px solid var(--accent);
-  background: var(--accentfg);
+  border: 5px solid var(--solid, var(--accent));
+  background: var(--solidfg, var(--accentfg));
 }
 
 .saves-profile:has(:focus-visible) {

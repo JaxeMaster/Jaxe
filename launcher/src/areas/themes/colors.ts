@@ -1,5 +1,5 @@
 // Colours as numbers: what a browser computed, and how well a text can be read on a background.
-import { themeOf, type CustomTheme } from "../../theme/theme.ts";
+import { startOf, type CustomTheme } from "../../theme/theme.ts";
 import { tokens } from "../../theme/tokens.ts";
 import { valueOf } from "./draft.ts";
 
@@ -51,11 +51,14 @@ export function contrast(text: string, back: string, ground = "#000000"): number
   return (Math.max(one, other) + 0.05) / (Math.min(one, other) + 0.05);
 }
 
-/** A colour that every built-in theme sets, or the theme's own. */
+/** What the colours of filled buttons are where nothing sets them. */
+const follows: Record<string, string> = { solid: "accent", solidText: "accentFg" };
+
+/** The theme's own colour, or the one it starts from. */
 function colorOf(theme: CustomTheme, id: string): string {
-  const built = Object.entries(themeOf(theme.base).colors).find(([role]) => role.toLowerCase() === id.toLowerCase());
-  const own = valueOf(theme, `colors.${id}`);
-  return typeof own === "string" ? own : (built?.[1] ?? String(tokens.find((token) => token.id === id)?.default ?? ""));
+  const color = valueOf(theme, `colors.${id}`) ?? startOf(theme).get(id);
+  if (color === undefined && follows[id]) return colorOf(theme, follows[id]);
+  return String(color ?? tokens.find((token) => token.id === id)?.default ?? "");
 }
 
 const pairs = [
@@ -65,6 +68,7 @@ const pairs = [
   ["muted", "bg"],
   ["muted", "surface"],
   ["accentFg", "accent"],
+  ["solidText", "solid"],
 ] as const;
 
 /** Texts that are hard to read, where the theme sets one of the two colours. */

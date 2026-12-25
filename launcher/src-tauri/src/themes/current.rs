@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::content::Theme;
-use super::folder::{Folder, Found, Marker, Stamp, read_theme};
+use super::folder::{Folder, Found, Look, Marker, Stamp, read_theme};
 use super::names::is_same;
 use super::values::plain_color;
 use crate::ctx::Ctx;
@@ -50,6 +50,7 @@ struct Inner {
     /// The theme that was on at the start is compared with what the player kept, or there was none.
     compared: bool,
     entries: HashMap<String, (Stamp, Entry)>,
+    look: Look,
     on: Option<On>,
     trial: Option<Trial>,
     /// The number of the last trial.
@@ -63,7 +64,7 @@ struct Inner {
 #[derive(Default, PartialEq)]
 struct Seen {
     files: Vec<Found>,
-    marker: Option<Stamp>,
+    marks: [Option<Stamp>; 2],
 }
 
 /// The theme that is on.
@@ -109,6 +110,8 @@ struct Entry {
 /// The fact `themes`.
 #[derive(Serialize)]
 struct Shown<'a> {
+    /// Of the built-in themes. The player's own have theirs in their file.
+    look: Look,
     list: Vec<&'a Entry>,
     /// The theme that is on. During a trial that is still the one before.
     active: Option<&'a str>,
@@ -217,7 +220,7 @@ impl Seen {
     fn now(folder: &Folder) -> Self {
         Self {
             files: folder.list(),
-            marker: folder.marker_stamp(),
+            marks: folder.stamps(),
         }
     }
 }
@@ -228,6 +231,7 @@ fn look(ctx: &Ctx, inner: &mut Inner) {
     inner.again = false;
     // Before the files are read: a change after that shows at the next look.
     inner.seen = Seen::now(&folder);
+    inner.look = folder.look();
     // Without the settings nothing says that the player picked another theme.
     let setting = ctx.store.known().map(|s| s.get("Theme").to_owned());
     let is_set = |theme: &str| match &setting {
@@ -392,6 +396,7 @@ fn show(ctx: &Ctx, inner: &Inner) {
         .map(|t| &t.theme)
         .or(on.and_then(|on| on.theme.as_ref()));
     let shown = Shown {
+        look: inner.look,
         list,
         active: on.map(|on| on.id.as_str()),
         trial: trial.map(|trial| Trying {
@@ -509,6 +514,13 @@ fn drop_unsure(ctx: &Ctx, inner: &mut Inner) {
     } else {
         forget(ctx, inner);
     }
+}
+
+/// Picks how the built-in themes look, and goes back to them: the player's own have a look of their own.
+pub fn set_look(ctx: &Ctx, look: Look) -> Done {
+    Folder::of(&ctx.install).set_look(look)?;
+    turn_off(ctx);
+    Ok(())
 }
 
 /// Turns the player's own theme off. The file stays, and `Theme` is the built-in one it was made from.

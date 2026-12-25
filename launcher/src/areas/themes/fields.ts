@@ -2,7 +2,7 @@
 import { button } from "../../controls/button.ts";
 import { arrowTarget, h, newId, setAttributes } from "../../dom.ts";
 import { t } from "../../state/i18n.ts";
-import type { CustomTheme } from "../../theme/theme.ts";
+import { startOf, type CustomTheme } from "../../theme/theme.ts";
 import { cssValue, type Token } from "../../theme/tokens.ts";
 import { hardToRead, toHex } from "./colors.ts";
 import { valueOf, type Part, type Value } from "./draft.ts";
@@ -154,7 +154,7 @@ function numberField(part: Part, token: Token, name: string, owner: Owner): Fiel
     words: `${name} ${token.id}`,
     sync: (theme) => {
       const set = valueOf(theme, part);
-      const now = typeof set === "number" ? set : Number(token.default);
+      const now = typeof set === "number" ? set : Number(startOf(theme).get(token.id) ?? token.default);
       input.valueAsNumber = now;
       input.style.setProperty("--part", String((now - min) / (max - min)));
       value.textContent = withUnit(now, token.unit);
@@ -206,10 +206,17 @@ const FONTS = ["Aptos", "Arial", "Bahnschrift", "Calibri", "Cascadia Mono", "Com
 export const fontList = (): HTMLElement => h("datalist", { attrs: { id: "themes-fonts" } }, ...FONTS.map((font) => h("option", { attrs: { value: font } })));
 
 function fontField(part: Part, token: Token, name: string, owner: Owner): Field {
-  const input = h("input", { class: "text", attrs: { type: "text", maxlength: 200, list: "themes-fonts", placeholder: String(token.default).split(",")[0]!.replaceAll('"', "") } });
+  const input = h("input", { class: "text", attrs: { type: "text", maxlength: 200, list: "themes-fonts" } });
   const read = (text: string) => (!text ? undefined : cssValue(token, text) === undefined ? "wrong" : text);
   const field = typed({ part, name, input, read, need: t("themes.need.font"), owner }, "wide");
-  return { element: field.element, words: `${name} ${token.id}`, sync: field.sync };
+  return {
+    element: field.element,
+    words: `${name} ${token.id}`,
+    sync: (theme) => {
+      input.placeholder = String(startOf(theme).get(token.id) ?? token.default).split(",")[0]!.replaceAll('"', "");
+      field.sync(theme);
+    },
+  };
 }
 
 function gradientField(part: Part, token: Token, name: string, owner: Owner): Field {
