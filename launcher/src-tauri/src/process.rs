@@ -168,7 +168,7 @@ pub fn none_runs(names: &[&str]) -> bool {
 
 pub fn engine_running() -> bool {
     // A game that is played, or the stand-in of another test, must not decide how a test ends.
-    if cfg!(all(test, windows)) {
+    if cfg!(test) {
         return false;
     }
     !running(&ENGINES).is_empty()
