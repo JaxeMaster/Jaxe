@@ -40,8 +40,9 @@ export function combo({ key, choices: first, labelledBy, describedBy, pick }: Co
 
   const options = () => [...(popup?.children ?? [])] as HTMLElement[];
 
+  /** Nothing is marked when the list opens with a value that is not in it: leaving it then changes nothing. */
   function mark(at: number, scroll = true): void {
-    marked = Math.max(0, Math.min(choices.length - 1, at));
+    marked = Math.min(choices.length - 1, at);
     options().forEach((option, i) => option.classList.toggle("marked", i === marked));
     const option = options()[marked];
     if (!option) return;
@@ -106,7 +107,7 @@ export function combo({ key, choices: first, labelledBy, describedBy, pick }: Co
     const repeated = [...typed].every((c) => c === typed[0]);
     const wanted = repeated ? typed[0]! : typed;
     const from = popup ? marked : choices.indexOf(value);
-    const order = choices.map((_, i) => (from + i + (repeated ? 1 : 0)) % choices.length);
+    const order = choices.map((_, i) => (choices.length + from + i + (repeated ? 1 : 0)) % choices.length);
     const hit = order.find((i) => choiceText(key, choices[i]!).replace(/^★\s*/, "").toLowerCase().startsWith(wanted));
     if (hit === undefined) return;
     if (popup) mark(hit);
