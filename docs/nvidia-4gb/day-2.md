@@ -77,6 +77,10 @@ Laps with the profile above, set beside laps at a like card clock:
 - The first start with the switch ended by itself after 40 s, with no error in the log and no crash record. The cause is
   not known. Two later laps with it ran to the end.
 
+A lap can be spoiled from outside: the driver's scheduled task "NVIDIA Shader Compiler" (`NvOSC.exe`) starts when Windows
+takes the PC for idle, which a lap without keyboard or mouse input allows. It used four cores and 5 GB of memory; that lap
+had 56 frames over 100 ms and is not counted. It was the only lap with medium reflections, which showed no clearer water.
+
 ## What limits the parked frame
 
 - The card. More recorder threads (8), an earlier start order and two shadow cascades changed nothing (61 to 64 ms).
